@@ -180,3 +180,9 @@ The words of an open index root SHALL wait for a rewrite while an index root tha
 - **GIVEN** a file that moved from `src1` to the open index root `src3`
 - **WHEN** the host protects `src3`
 - **THEN** a reader gets no summary of `src1` from that time, and the words wait after the next look at `src3`
+
+#### Scenario: The last file leaves
+
+- **GIVEN** the open index root `src1` with a summary
+- **WHEN** each of its files moves to the protected index root `src2`, and the profile of `src1` completes with no file to describe
+- **THEN** `src1` has no result, no words of it wait, and the host learns that it needs no profile

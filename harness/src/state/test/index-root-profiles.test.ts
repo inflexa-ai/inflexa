@@ -21,6 +21,7 @@ import { deleteListedFiles, upsertListedFiles, type ListedFile } from "../listed
 import {
     beginIndexRootProfile,
     claimIndexRootProfile,
+    claimWaitingWords,
     deleteIndexRootProfiles,
     endIndexRootProfile,
     ensureIndexRootRow,
@@ -32,6 +33,7 @@ import {
     readIndexRootProfiles,
     recordIndexRootListing,
     readAttemptState,
+    setIndexRootProtected,
     updateIndexRootFacts,
     type IndexRootProfile,
     type IndexRootProfileClaim,
@@ -73,7 +75,7 @@ async function end(indexRootId: string, workflowId: string, ending: IndexRootPro
 }
 
 const complete = (indexRootId: string, workflowId: string, result: DataProfileResult | null = RESULT): Promise<IndexRootProfileEnd> =>
-    end(indexRootId, workflowId, { status: "completed", result, attempt: null });
+    end(indexRootId, workflowId, { status: "completed", result, attempt: null, rewritten: false });
 
 const fail = (indexRootId: string, workflowId: string, reason: string): Promise<IndexRootProfileEnd> =>
     end(indexRootId, workflowId, { status: "failed", reason, failedListing: null });
@@ -256,7 +258,9 @@ describe("the ledger of the index root profiles", () => {
             await claim("s2", "wf-3");
             const after = await behind(
                 async (client) =>
-                    (await endIndexRootProfile(client, "s2", "wf-3", { status: "completed", result: null, attempt: null }, "wf-4"))._unsafeUnwrap(),
+                    (
+                        await endIndexRootProfile(client, "s2", "wf-3", { status: "completed", result: null, attempt: null, rewritten: false }, "wf-4")
+                    )._unsafeUnwrap(),
                 () => claim("s2", "wf-5"),
             );
             expect(after).toEqual({ kind: "claimed", deadWorkflowId: null });
@@ -301,6 +305,7 @@ describe("the ledger of the index root profiles", () => {
             status: "completed",
             result: RESULT,
             attempt: { digest, listedAt, succeeded },
+            rewritten: false,
         });
 
         const state = async ({ digest = "a", outputFolders = [] }: { readonly digest?: string; readonly outputFolders?: readonly string[] } = {}) =>
@@ -347,7 +352,7 @@ describe("the ledger of the index root profiles", () => {
             await attempt(completed(true, "a"));
             expect(await columns()).toEqual({ digest: "a", failures: 0, at_listing: true, error: null });
 
-            await attempt({ status: "completed", result: null, attempt: null });
+            await attempt({ status: "completed", result: null, attempt: null, rewritten: false });
             expect(await columns()).toEqual(NONE);
         });
 
@@ -906,6 +911,303 @@ describe("the ledger of the index root profiles", () => {
         it("is stored by the facts write without NUL and with no lone surrogate", async () => {
             expect((await updateIndexRootFacts(pool, "s1", undefined, unstorable, true))._unsafeUnwrap()).toBe(true);
             expect((await read("s1"))?.result).toEqual(kept);
+        });
+    });
+
+    describe("the words that wait for a rewrite", () => {
+        type Entry = { readonly path: string; readonly group: string | null };
+        const entries = (group: string | null, ...paths: string[]): Entry[] => paths.map((path) => ({ path, group }));
+
+        /** List each path with the path as its key, and with the group of its entry. */
+        async function list(indexRootId: string, listed: readonly Entry[]): Promise<void> {
+            const files = listed.map(({ path }): ListedFile => {
+                return {
+                    kind: "file",
+                    path,
+                    sizeBytes: 1,
+                    format: null,
+                    columns: null,
+                    version: "v",
+                    modifiedAt: "2026-12-01T00:00:00.000Z",
+                    fileKey: path,
+                };
+            });
+            (await upsertListedFiles(pool, indexRootId, files))._unsafeUnwrap();
+            await pool.query(
+                `UPDATE cortex_listed_files l SET group_key = r.key_of_group FROM json_to_recordset($2::json) AS r(path text, key_of_group text)
+                 WHERE l.index_root_id = $1 AND l.path = r.path`,
+                [
+                    indexRootId,
+                    JSON.stringify(
+                        listed.map(({ path, group }) => ({
+                            path,
+                            key_of_group: group,
+                        })),
+                    ),
+                ],
+            );
+        }
+
+        /** The paths leave `src` and arrive in the index root `to`. */
+        async function move(paths: readonly string[], to = "clinic"): Promise<void> {
+            (await deleteListedFiles(pool, "src", paths, []))._unsafeUnwrap();
+            await list(to, entries(null, ...paths));
+        }
+
+        async function protect(indexRootId: string, isProtected = true): Promise<void> {
+            (await setIndexRootProtected(pool, indexRootId, isProtected))._unsafeUnwrap();
+        }
+
+        async function claimWords(workflowId: string): Promise<{ groups: string[] | "all" } | null> {
+            const waiting = (await claimWaitingWords(pool, "src", workflowId))._unsafeUnwrap();
+            if (waiting === null) return null;
+            return {
+                groups: waiting.groups === "all" ? "all" : [...waiting.groups].sort(),
+            };
+        }
+
+        const wordsWait = async (indexRootId = "src"): Promise<boolean | undefined> => (await read(indexRootId))?.wordsWait;
+
+        /** The waiting words as the last success over the files `a` sees them. */
+        const waitsAtRest = async (): Promise<boolean | undefined> =>
+            (
+                await readAttemptState(pool, "src", {
+                    digest: "a",
+                    outputFolders: [],
+                })
+            )._unsafeUnwrap().last?.wordsWait;
+
+        async function notes(): Promise<string[]> {
+            const { rows } = await pool.query<{ key: string }>("SELECT key FROM cortex_group_notes WHERE owner_id = 'src' ORDER BY key");
+            return rows.map((row) => row.key);
+        }
+
+        async function leftKeys(): Promise<string[]> {
+            const { rows } = await pool.query<{ file_key: string }>("SELECT file_key FROM cortex_left_files ORDER BY file_key");
+            return rows.map((row) => row.file_key);
+        }
+
+        function dimensionNote(key: string): NoteWrite<ProfileNote> {
+            return {
+                note: { target: "dimension", key, name: key, seenIn: [] },
+                embedding: [1, 0, 0],
+                textDigest: null,
+            };
+        }
+
+        const NOTES = ["dimension/site", "group/reads", "group/tables"];
+
+        const writeNotes = async (keys: readonly string[], keepsOlder = false): Promise<void> => {
+            const writes = keys.map((key) => (key.startsWith("dimension/") ? dimensionNote(key) : groupNote(key)));
+            (await replaceProfileNotes(pool, "src", [writes], { keepsOlder }))._unsafeUnwrap();
+        };
+
+        const endWith = (workflowId: string, rewritten: boolean): Promise<IndexRootProfileEnd> =>
+            end("src", workflowId, {
+                status: "completed",
+                result: RESULT,
+                attempt: { digest: "a", listedAt: "2026-12-01 10:00:00+00", succeeded: true },
+                rewritten,
+            });
+
+        /** `src` with a success over the files `a`, two groups, and a dimension. `clinic` is protected. */
+        beforeEach(async () => {
+            await claim("src", "wf-0");
+            (await ensureIndexRootRow(pool, "clinic"))._unsafeUnwrap();
+            (await ensureIndexRootRow(pool, "other"))._unsafeUnwrap();
+            await list("src", [...entries("group/reads", "r1", "r2"), ...entries("group/tables", "t1"), ...entries(null, "solo")]);
+            await writeNotes(NOTES);
+            await end("src", "wf-0", {
+                status: "completed",
+                result: RESULT,
+                attempt: {
+                    digest: "a",
+                    listedAt: "2026-12-01 10:00:00+00",
+                    succeeded: true,
+                },
+                rewritten: false,
+            });
+            await protect("clinic");
+        });
+
+        it("makes the row of an index root that has none, and then changes only its protection", async () => {
+            await protect("new", false);
+            expect(await stored("new")).toMatchObject({
+                status: "pending",
+                protected: false,
+            });
+
+            const before = await stored("src");
+            await protect("src");
+            expect(await stored("src")).toEqual({ ...before, protected: true });
+        });
+
+        it("waits only while a protected index root lists the key, and only for an open index root", async () => {
+            await move(["r1"], "other");
+            expect([await wordsWait(), await waitsAtRest(), await claimWords("wf-1")]).toEqual([false, false, null]);
+
+            await protect("other");
+            expect([await wordsWait(), await waitsAtRest()]).toEqual([true, true]);
+
+            await protect("src");
+            expect([await wordsWait(), await waitsAtRest(), await claimWords("wf-1")]).toEqual([false, false, null]);
+
+            await protect("src", false);
+            await protect("other", false);
+            expect([await wordsWait(), await claimWords("wf-1")]).toEqual([false, null]);
+        });
+
+        it("gives the groups of the waiting files, no group for a file alone, and `all` for a file of any group", async () => {
+            await move(["solo"]);
+            await pool.query("UPDATE cortex_left_files SET any_group = false");
+            expect(await claimWords("wf-1")).toEqual({ groups: [] });
+
+            await move(["r1", "t1"]);
+            expect(await claimWords("wf-2")).toEqual({
+                groups: ["group/reads", "group/tables"],
+            });
+
+            await pool.query("UPDATE cortex_left_files SET any_group = true WHERE file_key = 'solo'");
+            expect(await claimWords("wf-3")).toEqual({ groups: "all" });
+        });
+
+        it("gives the same answer to the same workflow, and keeps a file that left after the claim for the next one", async () => {
+            await move(["r1"]);
+            await claim("src", "wf-1");
+            expect(await claimWords("wf-1")).toEqual({
+                groups: ["group/reads"],
+            });
+
+            await move(["t1"]);
+            expect(await claimWords("wf-1")).toEqual({
+                groups: ["group/reads"],
+            });
+            await writeNotes(["group/reads"]);
+            await endWith("wf-1", true);
+
+            expect(await leftKeys()).toEqual(["t1"]);
+            expect(await wordsWait()).toBe(true);
+            expect(await notes()).toEqual(["group/reads"]);
+        });
+
+        it("deletes the left files of the rewrite and the older notes that they shut, also after a cut listing", async () => {
+            await move(["r1", "r2"]);
+            await claim("src", "wf-1");
+            await claimWords("wf-1");
+            await writeNotes(["dimension/visit"], true);
+
+            await endWith("wf-1", true);
+
+            expect(await leftKeys()).toEqual([]);
+            expect(await notes()).toEqual(["dimension/visit", "group/tables"]);
+            expect([await wordsWait(), await waitsAtRest()]).toEqual([false, false]);
+        });
+
+        it("deletes each older group note for a file of any group", async () => {
+            await move(["r1"]);
+            await pool.query("UPDATE cortex_left_files SET any_group = true");
+            await claim("src", "wf-1");
+            await claimWords("wf-1");
+            await writeNotes(["group/new"], true);
+
+            await endWith("wf-1", true);
+
+            expect(await notes()).toEqual(["group/new"]);
+        });
+
+        it.each([
+            [
+                "a success that wrote no words",
+                {
+                    status: "completed",
+                    result: RESULT,
+                    attempt: null,
+                    rewritten: false,
+                },
+            ],
+            ["a failed end", { status: "failed", reason: "boom", failedListing: null }],
+            ["an unchanged end", { status: "unchanged" }],
+        ] as const)("keeps the left files and the notes after %s", async (_name, ending) => {
+            await move(["r1"]);
+            await claim("src", "wf-1");
+            await claimWords("wf-1");
+            await writeNotes([], true);
+
+            await end("src", "wf-1", ending);
+
+            expect([await leftKeys(), await notes(), await wordsWait()]).toEqual([["r1"], NOTES, true]);
+        });
+
+        it("keeps the left files at the end of another workflow", async () => {
+            await move(["r1"]);
+            await claim("src", "wf-1");
+            await claimWords("wf-1");
+            await writeNotes([], true);
+
+            expect(await endWith("wf-other", true)).toEqual({ kind: "lost" });
+            await endWith("wf-1", false);
+            await claim("src", "wf-2");
+            await endWith("wf-2", true);
+
+            expect([await leftKeys(), await notes()]).toEqual([["r1"], NOTES]);
+        });
+
+        it.each([
+            [
+                "a completed end with no result",
+                async () => {
+                    await claim("src", "wf-1");
+                    await end("src", "wf-1", { status: "completed", result: null, attempt: null, rewritten: true });
+                },
+            ],
+            [
+                "an empty completion that keeps no notes",
+                async () => {
+                    (await completeEmpty(pool, "src", false))._unsafeUnwrap();
+                },
+            ],
+        ])("deletes each left file of the index root after %s", async (_name, endWithNoResult) => {
+            await move(["r1"]);
+            await move(["t1"], "other");
+
+            await endWithNoResult();
+
+            expect([await leftKeys(), await wordsWait()]).toEqual([[], false]);
+        });
+
+        it("keeps the left files after an end with no result whose older notes did not go", async () => {
+            await move(["r1"]);
+            await claim("src", "wf-1");
+
+            await end("src", "wf-1", { status: "completed", result: null, attempt: null, rewritten: false });
+
+            expect([await leftKeys(), await wordsWait()]).toEqual([["r1"], true]);
+        });
+
+        it("keeps the left files after an empty completion that keeps the result", async () => {
+            await move(["r1"]);
+
+            (await completeEmpty(pool, "src", true))._unsafeUnwrap();
+
+            expect([await leftKeys(), await wordsWait()]).toEqual([["r1"], true]);
+        });
+
+        it("takes 1,000 files of an index root that the host protects later, in one claim", async () => {
+            const paths = Array.from({ length: 1000 }, (_, n) => `many/${n}`);
+            await list("src", entries("group/reads", ...paths));
+            await move(paths, "other");
+            expect(await wordsWait()).toBe(false);
+
+            await protect("other");
+            expect(await wordsWait()).toBe(true);
+            await claim("src", "wf-1");
+            const counted = countingQuerier(pool);
+            expect((await claimWaitingWords(counted.querier, "src", "wf-1"))._unsafeUnwrap()).toEqual({ groups: new Set(["group/reads"]) });
+            expect(counted.calls()).toBe(1);
+            await writeNotes([], true);
+            await endWith("wf-1", true);
+
+            expect([await leftKeys(), await notes(), await wordsWait()]).toEqual([[], ["group/tables"], false]);
         });
     });
 

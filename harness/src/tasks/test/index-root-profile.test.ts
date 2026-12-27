@@ -48,6 +48,7 @@ import {
     claimIndexRootProfile,
     deleteIndexRootProfiles,
     endIndexRootProfile,
+    readBoundedIndexRootProfiles,
     readIndexRootProfiles,
     type IndexRootProfile,
 } from "../../state/index-root-profiles.js";
@@ -150,7 +151,9 @@ function holdNextEmbedding(): { readonly entered: Promise<void>; readonly open: 
 async function indexedSource(indexRootId: string, entry = "group/earlier"): Promise<void> {
     (await claimIndexRootProfile(pool, indexRootId, `${indexRootId}-attempt`))._unsafeUnwrap();
     (await replaceProfileNotes(pool, indexRootId, [[groupNote(entry)]]))._unsafeUnwrap();
-    (await endIndexRootProfile(pool, indexRootId, `${indexRootId}-attempt`, { status: "completed", result: null, attempt: null }, "none"))._unsafeUnwrap();
+    (
+        await endIndexRootProfile(pool, indexRootId, `${indexRootId}-attempt`, { status: "completed", result: null, attempt: null, rewritten: false }, "none")
+    )._unsafeUnwrap();
 }
 
 /** The pool, with a look at each statement of a transaction before it goes out. A throw of the look fails the statement. */
@@ -1883,6 +1886,251 @@ describe("the words about one file hang on its key", () => {
         expect(row.result?.items.map(({ id }) => id)).toEqual(["group/reads"]);
         expect(await wordsOn(indexRootId, "samples")).toEqual({ [moved]: "The samples." });
     }, 30_000);
+});
+
+describe("the words of a drive after a file left into a protected drive", () => {
+    type Files = Readonly<Record<string, string>>;
+    const SHEET = "sample,condition\ns1,tumor\ns2,normal\n";
+    const OLD = { summary: "The old summary.", reads: "The old reads.", tables: "The old tables." };
+    const NEW = { summary: "The new summary.", reads: "The new reads.", tables: "The new tables." };
+
+    /** Each file that a test moves has one key, in each drive that lists it. */
+    function drive(files: Files, family: string): WorkspaceFilesystem {
+        const keys = Object.fromEntries(Object.keys(files).map((path) => [path, `${family}-${path.replace("in/", "")}`]));
+        return createWorkspaceFilesystem({ files: memoryHost(files, {}, keys).host, resolveProjectView });
+    }
+
+    function numbered(folder: string, count: number, extension: "fastq" | "csv", from = 1): Files {
+        return Object.fromEntries(
+            Array.from({ length: count }, (_, i) => [`${folder}/x${from + i}.${extension}`, extension === "csv" ? "gene,count\nA,1\n" : fastq(`x${i}`)]),
+        );
+    }
+
+    /** The accepted submission over the two groups and the sheet, with the ids of the files of now. */
+    async function wordsStep(indexRootId: string, workspaceFs: WorkspaceFilesystem, words: typeof OLD): Promise<ScriptStep> {
+        const setNote = async (name: "reads" | "tables", fragment: string, kind: string) => ({
+            target: { kind: "group", name, members: [{ kind: "set", setId: (await setOf(indexRootId, fragment, workspaceFs)).id }] },
+            description: words[name],
+            kind,
+        });
+        const sheet = `/project/${indexRootId}/meta/samples.csv`;
+        return callTools(
+            toolCall("s1", "submit_profile", {
+                notes: [
+                    await setNote("reads", "raw/", "reads"),
+                    await setNote("tables", "tables/", "count-matrix"),
+                    { target: { kind: "file", path: sheet, title: "Samples" }, description: "The samples.", kind: "sample-sheet" },
+                ],
+                summary: words.summary,
+                varies: [{ name: "condition", seenIn: [{ kind: "column", path: sheet, column: "condition" }] }],
+                organism: null,
+            }),
+        );
+    }
+
+    function show(indexRootId: string, workspaceFs: WorkspaceFilesystem, script: readonly ScriptStep[]) {
+        const run = caseOf(indexRootId, script);
+        cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs });
+        return run;
+    }
+
+    async function profile(indexRootId: string): Promise<IndexRootProfile> {
+        expect(await trigger(indexRootId)).toBe("started");
+        return settled(indexRootId, await runningWorkflowOf(indexRootId));
+    }
+
+    async function refresh(indexRootId: string): Promise<void> {
+        const workspaceFs = presentCase(indexRootId).workspaceFs;
+        if (shared === undefined || workspaceFs === undefined) throw new Error("no drive to refresh");
+        const deps = { logger: silentLogger, pool, workspaceFs, resolveProjectView, runAuthorizer };
+        const done = await refreshIndexRootFacts(deps, { identity: { user: BACKGROUND_USER, org: "org-1" }, auth: makeLocalAuth(), indexRootId });
+        expect(done._unsafeUnwrap().kind).toBe("updated");
+    }
+
+    /** What a reader of a project with the drives gets of the words of `indexRootId`. */
+    async function seen(indexRootId: string, drives: readonly string[]) {
+        const viewRoots = drives.map((id) => ({ indexRootId: id, protected: protectedRoots.has(id) }));
+        const row = presentFirst((await readBoundedIndexRootProfiles(pool, [indexRootId], 1, viewRoots))._unsafeUnwrap(), "the row of the drive");
+        const words = (id: string) => row.result?.items.find((item) => item.id === id)?.note?.description ?? null;
+        const { overview } = row.result ?? {};
+        return { summary: overview?.summary ?? null, varies: overview?.varies.length ?? 0, reads: words("group/reads"), tables: words("group/tables") };
+    }
+
+    async function needsProfile(indexRootId: string): Promise<boolean> {
+        return indexRootNeedsProfile(await rowOf(indexRootId));
+    }
+
+    /** A described open drive with `count` reads and `count` tables, and a second drive with one described sheet of its own. */
+    async function twoDrives(count: number, second: "open" | "protected") {
+        const family = rig.nextWorkflowId("fam-");
+        const [first, other] = [rig.nextWorkflowId("src-left-"), rig.nextWorkflowId("src-to-")];
+        for (const id of [first, other]) held.add(id);
+        if (second === "protected") protectedRoots.add(other);
+        const stays: Files = { ...numbered("raw", count, "fastq"), ...numbered("tables", count, "csv"), "meta/samples.csv": SHEET };
+        const own: Files = { "own/plan.csv": "visit,day\n1,2\n" };
+        const firstFs = drive(stays, family);
+        show(first, firstFs, [await wordsStep(first, firstFs, OLD), reply([text("done")])]);
+        expect((await profile(first)).status).toBe("completed");
+        show(other, drive(own, family), [
+            callTools(
+                toolCall("s1", "submit_profile", {
+                    notes: [
+                        { target: { kind: "file", path: `/project/${other}/own/plan.csv`, title: "Plan" }, description: "The plan.", kind: "sample-sheet" },
+                    ],
+                    summary: "The plan of the visits.",
+                    varies: [],
+                    organism: null,
+                }),
+            ),
+            reply([text("done")]),
+        ]);
+        expect((await profile(other)).status).toBe("completed");
+        /** Move files, by their path in the first drive, into the folder `in` of the second one. */
+        const move = (paths: readonly string[], script: readonly ScriptStep[]) => {
+            const moved = new Set(paths);
+            const left = Object.fromEntries(Object.entries(stays).filter(([path]) => !moved.has(path)));
+            const arrived = Object.fromEntries(paths.map((path) => [`in/${path}`, stays[path] ?? ""]));
+            const leftFs = drive(left, family);
+            return { run: show(first, leftFs, script), other: show(other, drive({ ...own, ...arrived }, family), []), leftFs };
+        };
+        return { first, other, move, drives: [first, other] };
+    }
+
+    const ALL_OLD = { summary: OLD.summary, varies: 1, reads: OLD.reads, tables: OLD.tables };
+    const SHUT = { summary: null, varies: 0, reads: null, tables: OLD.tables };
+
+    for (const order of ["the drive that the file left first", "the protected drive first"] as const) {
+        it(`shuts the words that can speak about the file, through each refresh, until a profile wrote them again: ${order}`, async () => {
+            const { first, other, move, drives } = await twoDrives(3, "protected");
+            expect(await seen(first, drives)).toEqual(ALL_OLD);
+            expect(await needsProfile(first)).toBe(false);
+            const steps: ScriptStep[] = [];
+            const { run, leftFs } = move(["raw/x3.fastq"], steps);
+            steps.push(await wordsStep(first, leftFs, NEW), reply([text("done")]));
+
+            for (const id of order === "the protected drive first" ? [other, first] : [first, other]) await refresh(id);
+            expect(await seen(first, drives)).toEqual(SHUT);
+            await refresh(first);
+            await refresh(first);
+            expect(await seen(first, drives)).toEqual(SHUT);
+            expect(await needsProfile(first)).toBe(true);
+
+            expect(await profile(first)).toMatchObject({ status: "completed", error: null });
+
+            const asked = JSON.stringify(presentFirst(run.calls, "the first request of the profile"));
+            expect(asked).not.toContain(OLD.summary);
+            expect(asked).not.toContain(OLD.reads);
+            expect(asked).toContain(OLD.tables);
+            expect(await seen(first, drives)).toEqual({ summary: NEW.summary, varies: 1, reads: NEW.reads, tables: NEW.tables });
+            expect(await needsProfile(first)).toBe(false);
+        }, 60_000);
+    }
+
+    it("A file leaves a folder that the agent called a dataset: the model does not get the old words of the folder", async () => {
+        const family = rig.nextWorkflowId("fam-");
+        const [first, other] = [rig.nextWorkflowId("src-left-"), rig.nextWorkflowId("src-to-")];
+        for (const id of [first, other]) held.add(id);
+        protectedRoots.add(other);
+        const folder = `/project/${first}/scans`;
+        const files: Files = { "scans/a.txt": "a", "scans/b.txt": "b", "scans/c.txt": "c", "meta/samples.csv": SHEET };
+        const submit = (words: string, summary: string): ScriptStep =>
+            callTools(
+                toolCall("s1", "submit_profile", {
+                    notes: [
+                        { target: { kind: "dataset", path: folder, title: "Scans" }, description: words, kind: "other" },
+                        {
+                            target: { kind: "file", path: `/project/${first}/meta/samples.csv`, title: "Samples" },
+                            description: "The samples.",
+                            kind: "sample-sheet",
+                        },
+                    ],
+                    summary,
+                    varies: [],
+                    organism: null,
+                }),
+            );
+        show(first, drive(files, family), [submit("The old scans.", OLD.summary), reply([text("done")])]);
+        expect((await profile(first)).status).toBe("completed");
+        const { "scans/c.txt": moved = "", ...left } = files;
+        const run = show(first, drive(left, family), [submit("The new scans.", NEW.summary), reply([text("done")])]);
+        show(other, drive({ "in/scans/c.txt": moved }, family), []);
+        for (const id of [first, other]) await refresh(id);
+
+        expect((await profile(first)).status).toBe("completed");
+
+        const asked = JSON.stringify(presentFirst(run.calls, "the first request of the profile"));
+        expect(asked).not.toContain("The old scans.");
+        expect(asked).toContain("The samples.");
+        const row = await rowOf(first);
+        expect(row?.result?.items.find((item) => item.target.kind === "dataset")?.note?.description).toBe("The new scans.");
+    }, 60_000);
+
+    it("Many files of two groups move at once: one profile asks the model, and the second trigger starts no work", async () => {
+        const { first, other, move, drives } = await twoDrives(502, "protected");
+        const steps: ScriptStep[] = [];
+        const { run, leftFs } = move([...Object.keys(numbered("raw", 500, "fastq")), ...Object.keys(numbered("tables", 500, "csv"))], steps);
+        steps.push(await wordsStep(first, leftFs, NEW), reply([text("done")]));
+        for (const id of [first, other]) await refresh(id);
+        expect(await seen(first, drives)).toEqual({ ...SHUT, tables: null });
+
+        await profile(first);
+        const { length: requests } = run.calls;
+        expect(requests).toBeGreaterThan(0);
+        await profile(first);
+
+        expect(run.calls).toHaveLength(requests);
+        expect(await seen(first, drives)).toEqual({ summary: NEW.summary, varies: 1, reads: NEW.reads, tables: NEW.tables });
+    }, 60_000);
+
+    it("The new profile fails: the words stay shut, and the next attempt after the wait writes them", async () => {
+        const { first, other, move, drives } = await twoDrives(3, "protected");
+        const steps: ScriptStep[] = [reported, reply([text("done")])];
+        const { run, leftFs } = move(["raw/x3.fastq"], steps);
+        for (const id of [first, other]) await refresh(id);
+
+        expect((await profile(first)).status).toBe("failed");
+        expect(await seen(first, drives)).toEqual(SHUT);
+        const { length: requests } = run.calls;
+        await profile(first);
+        expect(run.calls).toHaveLength(requests);
+        expect(await seen(first, drives)).toEqual(SHUT);
+
+        steps.splice(requests, steps.length, await wordsStep(first, leftFs, NEW), reply([text("done")]));
+        await pool.query("UPDATE cortex_index_root_profiles SET attempt_at = clock_timestamp() - interval '21 hours' WHERE index_root_id = $1", [first]);
+        expect((await profile(first)).status).toBe("completed");
+        expect(await seen(first, drives)).toMatchObject({ summary: NEW.summary, reads: NEW.reads });
+    }, 60_000);
+
+    it("A move between two open drives starts no sandbox and asks no model, and a later protection of the other drive shuts the words", async () => {
+        const { first, other, move, drives } = await twoDrives(3, "open");
+        const moves = move(["meta/samples.csv"], []);
+
+        for (const id of drives) expect(await profile(id)).toMatchObject({ status: "completed", error: null });
+
+        for (const { calls, leases } of [moves.run, moves.other])
+            expect({ calls: calls.length, sandboxes: leases.bindings.length }).toEqual({ calls: 0, sandboxes: 0 });
+        expect(await seen(first, drives)).toEqual({ ...ALL_OLD, varies: 0 });
+        expect(await needsProfile(first)).toBe(false);
+
+        protectedRoots.add(other);
+        expect(await seen(first, drives)).toEqual({ ...ALL_OLD, summary: null, varies: 0 });
+        expect(await needsProfile(first)).toBe(false);
+        await profile(other);
+        expect(await needsProfile(first)).toBe(true);
+    }, 60_000);
+
+    it("A drive whose last file left has no words that wait", async () => {
+        const { first, other, move } = await twoDrives(2, "protected");
+        move(["raw/x1.fastq", "raw/x2.fastq", "tables/x1.csv", "tables/x2.csv", "meta/samples.csv"], []);
+        const analysisId = await knownAnalysis();
+        cases.set(first, { ...presentCase(first), workspaceFs: drive({ [`out/${analysisId}/t.csv`]: "a\n1\n" }, analysisId) });
+
+        await profile(first);
+        await refresh(other);
+
+        expect(await rowOf(first)).toMatchObject({ status: "completed", result: null, wordsWait: false });
+        expect(await needsProfile(first)).toBe(false);
+    }, 60_000);
 });
 
 describe("the facts of an index root whose workflow is dead", () => {

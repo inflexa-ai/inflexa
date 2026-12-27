@@ -36,10 +36,11 @@ import {
     endIndexRootProfile,
     ensureIndexRootRow,
     lockIndexRootProfiles,
+    setIndexRootProtected,
     type IndexRootProfileEnd,
     type IndexRootProfileEnding,
 } from "../state/index-root-profiles.js";
-import { resolveProjectViewOf, type ResolveProjectView, type ViewSession } from "../workspace/project-view.js";
+import { resolveProjectViewOf, type ProjectIndexRoot, type ResolveProjectView, type ViewSession } from "../workspace/project-view.js";
 import { DATA_PROFILE_AGENT_ID, DATA_PROFILE_STEP_LITERAL, profileRevoke, runProfileBody, type DataProfileDeps } from "./data-profile.js";
 
 /** The name of the workflow of an index root profile. */
@@ -238,15 +239,16 @@ function viewRefusal(reason: string): GateRefusal {
     return { kind: "failed", gate: "resolveProjectView", reason, transient: false };
 }
 
-/** The refusal of an index root that the view of its own scope does not hold. */
+/** The index root as the view of its own scope holds it, or the refusal of one that the view does not hold. */
 export async function heldIndexRoot(
     resolveProjectView: ResolveProjectView,
     session: ViewSession,
     indexRootId: string,
     logger: Logger,
-): Promise<Result<void, GateRefusal>> {
+): Promise<Result<ProjectIndexRoot, GateRefusal>> {
     const view = await resolveProjectViewOf(resolveProjectView, session, undefined, logger);
-    if (view.isOk() && view.value.project.indexRoots.some((indexRoot) => indexRoot.indexRootId === indexRootId)) return ok(undefined);
+    const indexRoot = view.isOk() ? view.value.project.indexRoots.find((each) => each.indexRootId === indexRootId) : undefined;
+    if (indexRoot !== undefined) return ok(indexRoot);
     logger.warn("the view of the index root scope does not hold the index root", { failure: view.isErr() ? view.error.kind : "not_held" });
     return err(
         viewRefusal(view.isErr() ? "the view of the index root scope could not be resolved" : "the view of the index root scope does not hold the index root"),
@@ -282,27 +284,34 @@ async function authorizeAndTrigger(
         return err(held.error);
     }
 
-    return startOrRequest(deps, { indexRootId, runSession, priority }, logger);
+    return startOrRequest(deps, { indexRootId, runSession, priority }, held.value.protected, logger);
 }
 
-/** Claim the row and start a profile, or set the request flag of the one that runs. A run session that no profile holds is revoked. */
+/**
+ * Claim the row and start a profile, or set the request flag of the one that runs. A run session that no profile holds is
+ * revoked. The row gets the `protected` of the view in the same transaction, because the words of another index root can
+ * wait for it.
+ */
 async function startOrRequest(
     deps: IndexRootProfileTriggerDeps,
     input: IndexRootProfileWorkflowInput,
+    isProtected: boolean,
     logger: Logger,
 ): Promise<Result<IndexRootProfileTrigger, IndexRootProfileTriggerRefusal>> {
     const { indexRootId, runSession, priority } = input;
     const workflowId = indexRootProfileWorkflowId(indexRootId, randomUUID());
     const dead: RunSession[] = [];
     const launched = await deps.runLauncher.launchWith(deps.workflow, launchOptionsOf(deps.queue, workflowId, priority), (client) =>
-        claimIndexRootProfile(client, indexRootId, workflowId).andThen((claim) => {
-            if (claim.kind === "requested") return okAsync(null);
-            const ended = claim.deadWorkflowId === null ? [] : [claim.deadWorkflowId];
-            return runSessionsOf(ended)
-                .andTee((sessions) => dead.push(...sessions))
-                .andThen(() => clearPausesOfWorks(client, ended))
-                .map(() => input);
-        }),
+        setIndexRootProtected(client, indexRootId, isProtected)
+            .andThen(() => claimIndexRootProfile(client, indexRootId, workflowId))
+            .andThen((claim) => {
+                if (claim.kind === "requested") return okAsync(null);
+                const ended = claim.deadWorkflowId === null ? [] : [claim.deadWorkflowId];
+                return runSessionsOf(ended)
+                    .andTee((sessions) => dead.push(...sessions))
+                    .andThen(() => clearPausesOfWorks(client, ended))
+                    .map(() => input);
+            }),
     );
     await revokeSessions(deps, dead, "data-profile-ended", logger);
     let outcome: Result<boolean, DbError> = launched;

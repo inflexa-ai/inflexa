@@ -72,8 +72,16 @@ function groupKeyOf({ id, target, note }: DataProfileItem, members: readonly str
     if (target.kind === "group") return id;
     if (target.kind !== "dataset" || note === null || members.includes(target.path)) return undefined;
     const path = below(target.path);
-    const key = path === undefined ? "" : `dataset/${path}`;
+    const key = path === undefined ? "" : `${FOLDER_GROUP}${path}`;
     return isItemPath(key) ? key : undefined;
+}
+
+/** What the group key of a folder that an agent calls a dataset starts with. The rest is its path below the root. */
+const FOLDER_GROUP = "dataset/";
+
+/** The id of the item whose files have the group `key`. */
+export function itemIdOf(indexRootId: string, key: string): string {
+    return key.startsWith(FOLDER_GROUP) ? `${FOLDER_GROUP}${canonicalRootOf(indexRootId)}/${key.slice(FOLDER_GROUP.length)}` : key;
 }
 
 /** The one file of a group whose header speaks for the group: the file that the scan read, else the first table. */

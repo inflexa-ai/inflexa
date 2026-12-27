@@ -25,8 +25,8 @@ import { MAX_STORED_PATHS, scanMembers, UNCLASSIFIED_ID, type NotedTarget } from
 import type { Querier } from "../state/db.js";
 import {
     completeEmptyIndexRootProfile,
-    ensureIndexRootRow,
     readIndexRootProfiles,
+    setIndexRootProtected,
     updateIndexRootFacts,
     type IndexRootProfile,
 } from "../state/index-root-profiles.js";
@@ -69,11 +69,11 @@ export type IndexRootFactsRefusal = GateRefusal | IndexRootSyncFailure;
 
 /**
  * True when a profile with a model gives this index root more than its row holds: it has no row, its last profile
- * failed, or an item has no note. A row that runs needs nothing.
+ * failed, an item has no note, or its words wait for a rewrite. A row that runs needs nothing.
  */
-export function indexRootNeedsProfile(row: Pick<IndexRootProfile, "status" | "result"> | undefined): boolean {
+export function indexRootNeedsProfile(row: Pick<IndexRootProfile, "status" | "result" | "wordsWait"> | undefined): boolean {
     if (row === undefined || row.status === "pending" || row.status === "failed") return true;
-    return row.status === "completed" && undescribedItems(row.result) > 0;
+    return row.status === "completed" && (row.wordsWait || undescribedItems(row.result) > 0);
 }
 
 /** The items that no agent described. The rest of an earlier profile is not one of them: the agent left it out. */
@@ -156,13 +156,13 @@ async function refresh(deps: IndexRootFactsDeps, params: IndexRootFactsParams): 
     };
     const held = await heldIndexRoot(deps.resolveProjectView, session, indexRootId, logger);
     if (held.isErr()) return err(held.error);
+    const ensured = await setIndexRootProtected(deps.pool, indexRootId, held.value.protected);
+    if (ensured.isErr()) return storeFailed(ensured.error);
 
     const rows = await readIndexRootProfiles(deps.pool, [indexRootId]);
     if (rows.isErr()) return storeFailed(rows.error);
     const row = rows.value[0];
     if (row?.status === "running") return ok({ kind: "running" });
-    const ensured = await ensureIndexRootRow(deps.pool, indexRootId);
-    if (ensured.isErr()) return storeFailed(ensured.error);
     const synced = await syncIndexRootItems({ pool: deps.pool, workspaceFs: deps.workspaceFs, logger }, session, indexRootId);
     if (synced.isErr()) return err(synced.error);
     const { described, summary, outputFolders } = synced.value;

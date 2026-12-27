@@ -422,7 +422,7 @@ describe("the profiles of the sources of the view", () => {
             items: [{ id: "group/reads of src1" }, {}],
         });
 
-        await endSourceProfile(pool, "src2", "wf-src2", { status: "completed", result: sourceProfileResult("src2", 5), attempt: null });
+        await endSourceProfile(pool, "src2", "wf-src2", { status: "completed", result: sourceProfileResult("src2", 5), attempt: null, rewritten: false });
         const ask = await runAs(OWN, { scope: "items" });
         if (ask.state !== "index_roots") throw new Error("two profiled index roots give a list");
         expect(ask.message).toContain("indexRootId");

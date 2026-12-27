@@ -12,9 +12,7 @@ import type { Pool } from "pg";
 
 import { makeWorkflowTable, newDatabase, workflowStatuses, type OwnDatabase } from "../../__tests__/setup/own-database.js";
 import { createThreadStore } from "../../memory/thread-store.js";
-import { indexRootNeedsProfile } from "../../tasks/index-root-facts.js";
 import { upsertAnalysis } from "../analyses.js";
-import { readIndexRootProfiles } from "../index-root-profiles.js";
 import { forgetMigrationsFrom, migrateTo } from "./migration-replay.js";
 
 const PREVIOUS = "20261222130000_record_the_downloads";
@@ -136,11 +134,6 @@ async function indexRootRows(pool: Pool): Promise<IndexRootRow[]> {
          FROM cortex_index_root_profiles ORDER BY index_root_id`,
     );
     return rows;
-}
-
-async function needsProfile(pool: Pool, ids: readonly string[]): Promise<boolean[]> {
-    const rows = (await readIndexRootProfiles(pool, ids))._unsafeUnwrap();
-    return rows.map((row) => indexRootNeedsProfile(row));
 }
 
 function writeOutputGroup(pool: Pool): Promise<number | null> {
@@ -265,8 +258,6 @@ describe("the migration that clears the stored data profiles (scenario: a profil
         const before = await indexRootRows(pool);
         const generationOf = Object.fromEntries(before.map((row) => [row.id, row.generation]));
         expect(Number(generationOf["r-completed"])).toBeGreaterThan(0);
-        // The old result has no items, thus a completed row asks for no profile. A running row with no workflow reads as failed.
-        expect(await needsProfile(pool, ["r-completed", "r-running"])).toEqual([false, true]);
 
         await migrateTo(pool, MIGRATION);
 
@@ -288,7 +279,6 @@ describe("the migration that clears the stored data profiles (scenario: a profil
             { id: "r-pending", ...pending, generation: generationOf["r-pending"] },
             { id: "r-running", ...pending, generation: generationOf["r-running"] },
         ]);
-        expect(await needsProfile(pool, ["r-completed", "r-running"])).toEqual([true, true]);
         expect(await writeRootGroup(pool)).toBe(1);
     });
 

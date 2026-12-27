@@ -99,7 +99,7 @@ describe("The facts of an index root need no model and no sandbox", () => {
     });
 
     it("needs a profile, and its replay gives every file to the model", () => {
-        expect(indexRootNeedsProfile({ status: "completed", result })).toBe(true);
+        expect(indexRootNeedsProfile({ status: "completed", result, wordsWait: false })).toBe(true);
         expect(absorb(replayProfile({ result, words: [], waiting: null }, scanOf([...reads(4), META]))).kind).toBe("none");
     });
 
@@ -124,7 +124,7 @@ describe("the facts of a folder that a model described", () => {
             { name: "notes.md", files: 1, described: true },
         ]);
         expect(result.overview?.summary).toBe("Reads of a study.");
-        expect(indexRootNeedsProfile({ status: "completed", result })).toBe(false);
+        expect(indexRootNeedsProfile({ status: "completed", result, wordsWait: false })).toBe(false);
     });
 
     it("gives a new file with no note, and only that file is new to the next profile", () => {
@@ -132,7 +132,7 @@ describe("the facts of a folder that a model described", () => {
         const result = facts(files, prior);
 
         expect(shape(result).filter((item) => !item.described)).toEqual([{ name: "meta.csv", files: 1, described: false }]);
-        expect(indexRootNeedsProfile({ status: "completed", result })).toBe(true);
+        expect(indexRootNeedsProfile({ status: "completed", result, wordsWait: false })).toBe(true);
         const absorbed = absorb(replayProfile({ result, words: [], waiting: null }, scanOf(files)));
         expect(absorbed.kind === "partial" ? absorbed.delta : absorbed.kind).toEqual([META.path]);
     });
@@ -145,7 +145,7 @@ describe("the facts of a folder that a model described", () => {
         const files = [...reads(4), NOTES, META];
         const result = facts(files, describedProfile(files));
 
-        expect(indexRootNeedsProfile({ status: "completed", result })).toBe(false);
+        expect(indexRootNeedsProfile({ status: "completed", result, wordsWait: false })).toBe(false);
         expect(result.partition.unclassifiedFiles).toBe(1);
         expect(absorb(replayProfile({ result, words: [], waiting: null }, scanOf(files))).kind).toBe("full");
     });
@@ -165,9 +165,10 @@ describe("the facts of a folder that a model described", () => {
 describe("indexRootNeedsProfile", () => {
     it("asks for a profile of a failed row and of no row, and not of a row that runs or that holds no file", () => {
         expect(indexRootNeedsProfile(undefined)).toBe(true);
-        expect(indexRootNeedsProfile({ status: "failed", result: null })).toBe(true);
-        expect(indexRootNeedsProfile({ status: "running", result: null })).toBe(false);
-        expect(indexRootNeedsProfile({ status: "completed", result: null })).toBe(false);
+        expect(indexRootNeedsProfile({ status: "failed", result: null, wordsWait: false })).toBe(true);
+        expect(indexRootNeedsProfile({ status: "running", result: null, wordsWait: false })).toBe(false);
+        expect(indexRootNeedsProfile({ status: "completed", result: null, wordsWait: false })).toBe(false);
+        expect(indexRootNeedsProfile({ status: "completed", result: null, wordsWait: true })).toBe(true);
     });
 });
 

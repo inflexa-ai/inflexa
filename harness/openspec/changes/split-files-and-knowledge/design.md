@@ -53,16 +53,17 @@ The overview of a drive that shares one file with a protected drive is absent, b
 
 The words about a drive (the summary, what varies) and the words of a group can speak about a file that is not in the drive any more. When such a file is in a protected drive now, these words must not show (decision of 2026-12-27). Nothing in a summary says which files it speaks about, thus the listing must remember which files left.
 
-`cortex_left_files` — a file that left a drive since the words of the drive were written. Key `(index_root_id, file_key)`, foreign key to the profile row with `ON DELETE CASCADE`. Columns: `group_key` and `any_group` (what the listed row said when the file left, see `anyGroupSql`), and `rewrite_id` (the workflow that writes the words again). An index on `file_key`. A look writes the row in the statement that deletes the listed row, or that gives the listed row another key, only when the drive has a stored result, and when no other row of the drive lists the key. A file in the folder of a known analysis gets no row, because no profile describes it. A listed row with the key deletes the row. The cleanup asks about these keys too, and it deletes the rows of a gone file.
+`cortex_left_files` — a file that left a drive since the words of the drive were written. Key `(index_root_id, file_key)`, foreign key to the profile row with `ON DELETE CASCADE`. Columns: `group_key` and `any_group` (what the listed row said when the file left, see `anyGroupSql`), and `rewrite_id` (the workflow that writes the words again). An index on `file_key`. A look writes the row in the statement that deletes the listed row, or that gives the listed row another key, only when the drive has a stored result, and when no other row of the drive lists the key. A file in the folder of a known analysis gets no row, because no profile describes it. A listed row with the key deletes the row. A row that is still there when its file leaves again shuts each group when the two groups differ. The cleanup asks about these keys too, and it deletes the rows of a gone file.
 
 **The read.** A left file counts as a file of its drive for the rule of the group, of the variations, of the overview, and of the error. Thus a protected drive of the view that lists the key shuts them, from the look that sees the file go. A later refresh keeps them shut, because the row stays.
 
-**The rewrite.** The words of a drive wait for a rewrite when an index root that is protected lists the key of a left file, and the drive itself is open. The scope of a profile holds one index root only, thus the profile row holds `protected` as the last look of that index root got it from the host. It decides the start of the rewrite only. The rights always come from the view of the reader.
+**The rewrite.** The words of a drive wait for a rewrite when an index root that is protected lists the key of a left file, and the drive itself is open. The scope of a profile holds one index root only, thus the profile row holds `protected` as the last look of that index root got it from the host. A refresh writes it before its look, and a trigger writes it in the transaction of the claim. It decides the start of the rewrite only. The rights always come from the view of the reader.
 
 - An attempt over the files of the last success does not rest while words wait. The row says it (`wordsWait`), thus `indexRootNeedsProfile` is true, and the host triggers at its next moment.
-- The attempt marks each waiting left file with its workflow id, and it takes the groups of these files. The replay leaves out these groups, the summary, the organism, and what varies, also as a hint. Thus it never completes with no model. The agent gets the other stored notes, the files of these groups as new files, and the request for a new summary.
+- The attempt marks each waiting left file with its workflow id directly after its look, in the step of the look, and it takes the groups of these files. The replay leaves out these groups, the summary, the organism, and what varies, also as a hint. Thus it never completes with no model. The agent gets the other stored notes, the files of these groups as new files, and the request for a new summary.
 - One attempt takes all the files that wait at its start, thus many moved files give one profile. A file that leaves later stays for the next one.
 - The end of a success deletes the marked rows, and the older group and dimension notes that they shut, also with a cut listing, in the transaction that stores the result. A failure keeps the rows, and the words stay shut.
+- A drive with no stored result has no words, thus an end that stores no result deletes each left file of the drive, when the older notes went too.
 
 Rejected: to delete the words in the look. A drive can become open again before the profile runs, and a failed profile then leaves a drive with no words.
 Rejected: a rewrite for each file that leaves to any drive. A move between two open drives must start no sandbox.
@@ -99,7 +100,7 @@ The removal of an index root deletes the words that a profile wrote and the down
 - The rows of `cortex_items` go to the two tables, with keys, columns, and groups.
 - A note of an output goes to its key, or to the output. A note of a drive on a file with a key goes to the key. A note of a drive on a file with no key goes, and the attempt of that drive is cleared, thus the next profile writes it again from the stored result with no model.
 - A download row with no key goes: no deployed host holds one.
-- The target of each file and dataset item of a stored result gets `fileKey: null`.
+- The target of each file and dataset item of a stored result gets the key of the listed file at its path, else `fileKey: null`.
 - `cortex_analysis_projects.notes_generation` goes: no profile of an analysis exists.
 
 ## Rejected
