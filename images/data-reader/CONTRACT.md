@@ -130,7 +130,13 @@ The tables of a workbook are its sheets, also the hidden ones. A chart and a she
 
 ### The images
 
-The files with an image are OME-TIFF, plain TIFF, BigTIFF, TIFF of ImageJ, and the slide of an Aperio SVS file. The reader finds them by their content.
+The files with an image are OME-TIFF, plain TIFF, BigTIFF, TIFF of ImageJ, the slide of an Aperio SVS or a Hamamatsu NDPI file, Zeiss CZI, Nikon ND2, and Leica LIF. The reader finds them by their content.
+
+- Each scene of a CZI, each position of an ND2, and each image of a LIF is one entry of `images`. The facts have each one, also when it cannot open. A read of such an image then gives `too-large` or `unsupported`, and the other images open. When no image can open, the facts give this error.
+- An ND2 and a LIF store whole planes. A plane with more than 128 MiB of pixels gives `too-large`. The channels of an ND2 are in one plane, thus they count together.
+- A place of a CZI where the microscope stored no block is 0. A block that is smaller than the file says is filled up with 0, as Zeiss gives the rule.
+- The colors of a LIF are the channels `Red`, `Green`, and `Blue`.
+- An NDPI above 4 GiB, a CZI with its blocks in more than one file, an ND2 with lossy compression or in the old form of JPEG 2000, the raw photon times of a LIF, and channels of different types in one image give `unsupported`. More than one channel of floats in an image of a LIF gives it too.
 
 - `levels` has the levels of the file. When the smallest one is larger than one tile, the reader adds levels with half of the size, rounded up, until one tile holds the last one. A pixel of an added level is the mean of the pixels that it covers. A read of the last level can thus go through a whole plane, which can take seconds.
 - When this plane has more than 480 MiB of pixels, or when a compressed strip of the image unpacks to more than 64 MiB, the facts give `too-large`. One row of the image, or one tile with all numbers of its pixels, has the same bound of 64 MiB. A file whose pages need more than 600 waits for the storage gives it too.

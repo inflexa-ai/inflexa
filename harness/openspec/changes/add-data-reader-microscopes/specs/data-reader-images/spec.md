@@ -28,7 +28,7 @@ The reader SHALL open Zeiss CZI, Nikon ND2, and Leica LIF files with the viewer 
 
 ### Requirement: A Hamamatsu slide
 
-The reader SHALL open an NDPI file with the levels of the file. It SHALL give the tiles of a level that is one JPEG picture with restart marks, however large this picture is. An NDPI file above 4 GiB SHALL give 422 `unsupported`.
+The reader SHALL open an NDPI file with the levels of the file. It SHALL give the tiles of a level that is one JPEG picture with restart marks, however large this picture is, when the file also has a small level. An NDPI file above 4 GiB SHALL give 422 `unsupported`.
 
 #### Scenario: A large level in one picture
 - **WHEN** the full image of an NDPI is one JPEG picture that unpacks to more than 1 GiB, and the file has the places of its restart marks
@@ -52,7 +52,7 @@ The facts of a CZI, an ND2, or a LIF SHALL list each image, also one that the re
 
 ### Requirement: The bound of a whole plane
 
-An ND2 and a LIF have no tiles, thus a read takes a whole plane. A plane of such an image SHALL have at most 128 MiB of pixels, with all the channels that the file stores together in it. A read of an image above this bound SHALL be 422 `too-large`, before the reader fetches its pixels.
+An ND2 and a LIF have no tiles, thus a read takes a whole plane. A plane of a LIF, and a frame of an ND2 with all its channels, SHALL have at most 128 MiB. A read of an image above this bound SHALL be 422 `too-large`, before the reader fetches its pixels.
 
 #### Scenario: A plane at the bound
 - **WHEN** a plane of 8,192 x 8,192 pixels with 16 bits is in an ND2 or a LIF, compressed or not
@@ -79,7 +79,7 @@ The reader SHALL refuse a read with `unsupported`, and SHALL NOT answer with 0, 
 - **THEN** the read is 422 `unsupported`
 
 #### Scenario: A list of blocks that breaks
-- **WHEN** the list of the blocks of a CZI has a broken entry after good ones
+- **WHEN** the list of the blocks of a CZI has a broken entry after good ones, or names fewer blocks than it holds
 - **THEN** the answer to the facts is 422 `unsupported`, and no place of a missing block is 0
 
 #### Scenario: A channel that one image does not have
@@ -96,7 +96,15 @@ The reader SHALL refuse a read with `unsupported`, and SHALL NOT answer with 0, 
 
 #### Scenario: A lossy ND2
 - **WHEN** an ND2 has frames with lossy compression
-- **THEN** a read of a tile is 422 `unsupported`
+- **THEN** the answer to the facts is 422 `unsupported`
+
+#### Scenario: Channels of different types
+- **WHEN** an image of a LIF has a channel with 8 bits and one with 16 bits, or an ND2 has a color channel beside a gray one
+- **THEN** the image is refused with `unsupported`, and no channel has the numbers of another type
+
+#### Scenario: Four samples for each pixel
+- **WHEN** an ND2 has four samples in one channel, and nothing tells their order
+- **THEN** the image is refused with `unsupported`, and no picture has red in the place of blue
 
 ## MODIFIED Requirements
 

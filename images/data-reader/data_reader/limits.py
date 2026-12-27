@@ -55,6 +55,10 @@ KEYS_FETCH_SECONDS = 5
 PLANE_BYTES = 480 * MIB
 STRIP_BYTES = 64 * MIB
 BAND_BYTES = 64 * MIB
+# The library reads an ND2 and a LIF by whole planes. The packed plane, the plane, and its channels are in memory at the same time.
+WHOLE_PLANE_BYTES = 128 * MIB
+# The list of the parts of a file: the directory of a CZI, and the map of an ND2. 100,000 blocks of a CZI take 23 MB.
+DIRECTORY_BYTES = 32 * MIB
 # A chain of pages needs one wait for each page. More waits than this do not fit into the time of a read, and a new try cannot help.
 STORAGE_WAITS = 600
 

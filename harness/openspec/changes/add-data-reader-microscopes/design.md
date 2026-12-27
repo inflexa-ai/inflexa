@@ -59,6 +59,7 @@ The storage was simulated with 20 ms for each request and 625 Mbit/s. Each value
 The library goes from segment to segment through the size that each one names. The reader gives it the first segment with a size that spans the file. The walk then ends after one step, and the open takes the header, the directory, the text, and the few attachments. On four files the facts and the pixels were equal with and without this, and 101 reads became 2. In the reader, which fetches ahead, the walk over 210 MB took 85 requests and the whole file. A file above 512 MiB would not open at all.
 
 - The library also uses this walk to repair a directory that is broken. Without the walk it keeps the entries before the broken one, and the other blocks would show as 0. Thus the reader goes through the entries of the directory one time, and refuses a file whose directory breaks. It looks only at the mark and the size of each entry. The directory has at most 32 MiB.
+- An ND2 has the same problem with its map: when the map is broken, the library goes through the whole file. Thus the reader takes the map first, and from it the attributes of the frames: the count of the components, the stored size of a row, and the compression. The library gives the same numbers only with all its other text.
 - Alternative: our own parser for the whole directory. It would be a second reader of the format, and the library already refuses what it cannot read.
 - Alternative: fetch all heads at the same time. 100,000 blocks need up to 100,000 requests to the storage.
 - `entries()` of the library is not used for these formats. It takes 370 MiB for 100,000 blocks.
@@ -77,7 +78,17 @@ A LIF is a project with many images. One large tile scan must not hide the rest.
 
 The kind `hamamatsu-ndpi` opens. The bound of a strip does not apply to a JPEG page that has the places of its restart marks, because the library unpacks only the marked parts that a tile needs. The places in a file above 4 GiB need 64 bits, which the library does not read, thus such a file is refused.
 
+### 6. A wrong picture that the library does not name
+
+The review found three cases where the library gives pixels with no error, and they are not right. The reader refuses each one:
+
+- four samples in one channel of an ND2, because the library turns only three of them into red, green, and blue
+- channels of a LIF with different types, because the library reads each one in the type of the first. It tells the count of bits only when all channels agree, thus more than one channel of floats is refused too
+- an ND2 with a color channel beside a gray one, because each channel of the viewer has the same count of samples
+
 ## Risks / Trade-offs
+
+- [A block of a CZI in JPEG or JPEG XR is smaller than its entry says] → The rest of the block is 0. Zeiss gives this rule for each program that reads a CZI (libCZI, "Resolution Protocol", case 2), and the library does not tell about it. The contract says it.
 
 - [A block of a CZI is larger than the memory] → The library ends the process, and the answer is `unsupported` with the reason `crash` in the log. The reader does not know the size of a block before the call. A block is one picture of a camera, thus this is rare, and no answer is wrong.
 - [The walk of the library changes in a new version] → The version is fixed, and a test counts the requests for a file with many blocks.

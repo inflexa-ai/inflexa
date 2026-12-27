@@ -1,6 +1,6 @@
 """The viewer that a file is for."""
 
-from data_reader import cells_hdf5, cells_r, tables, tiff
+from data_reader import cells_hdf5, cells_r, tables
 from data_reader.cells import Cells
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Hdf5
@@ -8,16 +8,16 @@ from data_reader.r import RFile, is_r
 from data_reader.remote import Remote
 from data_reader.report import Report
 from data_reader.request import Read
-from data_reader.tiles import Images
+from data_reader.tiles import Images, is_image
 from data_reader.workbook import Workbook, is_workbook
 
 
 def answer_of(remote: Remote, named_r: bool, read: Read, report: Report) -> bytes:
-    first = remote.read(8)
+    first = remote.read(16)
     if is_r(first) != named_r:
         raise ReadError("unsupported", "layout")
     remote.seek(0)
-    if tiff.is_tiff(first):
+    if is_image(first):
         return Images(remote, report).answer(read)
     if is_workbook(first):
         return Workbook(remote, first, report).answer(read)

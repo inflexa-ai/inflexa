@@ -139,5 +139,6 @@ for _study in (_records(), *(_file(layout) for layout in ("dense", "csr_matrix",
             answer_of(Held(_study), False, Read(_kind, 1, _region, _name), Report())
 
 # The library of the images starts its threads at the first pixels, and a fork has no threads. Thus this process reads the facts only.
+# One format is enough, because the library is one file.
 answer_of(Held(_image()), False, Read("facts", 1), Report())
 jpeg(np.zeros((1, 1, 3), "u1"))
