@@ -1,12 +1,14 @@
 /** The listed files: what a written row takes from the row or the output of its key. */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { okAsync, type ResultAsync } from "neverthrow";
 import type { Pool, QueryConfig } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import type { DbError } from "../../lib/db-result.js";
 import { presentAt } from "../../lib/present.js";
 import type { Querier } from "../db.js";
-import { setListedGroups } from "../file-notes.js";
+import { queryEmbeddedDigests, readProfileWords, setListedGroups } from "../file-notes.js";
 import { isItemPath } from "../file-rows.js";
 import { deleteIndexRootProfiles, ensureIndexRootRow } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
@@ -493,4 +495,157 @@ describe("the plan of a write", () => {
         expect(thrownAway).toHaveLength(2);
         expect(thrownAway.filter((rows) => rows >= 10 * page)).toEqual([]);
     }, 30_000);
+});
+
+describe("the plan of a page", () => {
+    const page = 1000;
+    // With fewer rows and no statistics, the planner reads the whole table, whatever the form of the read.
+    const large = 40_000;
+
+    beforeEach(async () => {
+        for (const table of ["cortex_listed_files", "cortex_file_notes"]) {
+            await pool.query(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
+        }
+    });
+
+    /** List `count` files in an index root, each with a key and with the words of a profile on it. */
+    async function fill(indexRootId: string, count: number): Promise<void> {
+        (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
+        await pool.query(
+            `INSERT INTO cortex_listed_files (index_root_id, path, version, size_bytes, shape, modified_at, file_key)
+             SELECT $1, 'f' || lpad(g::text, 6, '0'), 'v1', 1, 'file', now(), $1 || '-' || g FROM generate_series(1, $2::int) g`,
+            [indexRootId, count],
+        );
+        await pool.query(
+            `INSERT INTO cortex_file_notes (file_key, index_root_id, generation, target, kind, words, text_digest, embedding)
+             SELECT $1 || '-' || g, $1, 1, 'item', 'document', 'w', 'd', '[1]'::vector
+             FROM generate_series(1, $2::int) g`,
+            [indexRootId, count],
+        );
+    }
+
+    type PlanNode = {
+        "Relation Name"?: string;
+        "Actual Rows": number;
+        "Actual Loops": number;
+        "Rows Removed by Filter"?: number;
+        "Rows Removed by Index Recheck"?: number;
+        Plans?: PlanNode[];
+    };
+    const nodesOf = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
+
+    /** Run a read, and give the count of the listed rows that each of its statements read. */
+    async function listedRowsRead(read: (q: Querier) => ResultAsync<unknown, DbError>): Promise<number[]> {
+        const sent: QueryConfig[] = [];
+        const recording: Querier = {
+            query: (config) => {
+                if (typeof config !== "string") sent.push(config);
+                return pool.query(config);
+            },
+        };
+        (await read(recording))._unsafeUnwrap();
+        const counts: number[] = [];
+        for (const statement of sent.filter(({ text }) => text.includes("cortex_listed_files"))) {
+            const { rows } = await pool.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${statement.text}`, statement.values);
+            counts.push(
+                rows
+                    .flatMap((row) => nodesOf(row["QUERY PLAN"][0].Plan))
+                    .filter((node) => node["Relation Name"] === "cortex_listed_files")
+                    .reduce(
+                        (sum, node) =>
+                            sum +
+                            (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0) + (node["Rows Removed by Index Recheck"] ?? 0)) * node["Actual Loops"],
+                        0,
+                    ),
+            );
+        }
+        return counts;
+    }
+
+    async function mostListedRows(read: (q: Querier) => ResultAsync<unknown, DbError>): Promise<number> {
+        return Math.max(0, ...(await listedRowsRead(read)));
+    }
+
+    /** Each page of the listing of an index root, as a look reads them. */
+    function readListing(q: Querier, indexRootId: string, after: string | null = null): ResultAsync<unknown, DbError> {
+        return readListedPage(q, indexRootId, after).andThen((files) => {
+            const last = files.at(-1);
+            return files.length < page || last === undefined ? okAsync(undefined) : readListing(q, indexRootId, last.path);
+        });
+    }
+
+    const name = (at: number): string => `f${String(at).padStart(6, "0")}`;
+
+    /** A middle page and the last page of `root` read about a page, and give no row of another index root. */
+    async function expectPagesOf(root: string): Promise<void> {
+        for (const [after, first, length] of [
+            [name(large / 2), name(large / 2 + 1), page],
+            [name(large - 10), name(large - 9), 10],
+        ] as const) {
+            const rows = (await readListedPage(pool, root, after))._unsafeUnwrap();
+            expect([rows.length, rows[0]?.path, rows.at(-1)?.path]).toEqual([length, first, name(Number(first.slice(1)) + length - 1)]);
+            expect(await mostListedRows((q) => readListedPage(q, root, after))).toBeLessThanOrEqual(2 * page);
+        }
+    }
+
+    it("reads the rows of an index root about one time over all its pages, at two sizes with no statistics", async () => {
+        const sizes = { src1: 30_000, src2: 60_000 };
+        const reads = { listing: readListing, words: readProfileWords, digests: queryEmbeddedDigests };
+        for (const [root, count] of Object.entries(sizes)) await fill(root, count);
+
+        const passes: Record<string, number> = {};
+        for (const [root, count] of Object.entries(sizes)) {
+            for (const [read, run] of Object.entries(reads)) {
+                const rows = (await listedRowsRead((q) => run(q, root))).reduce((sum, each) => sum + each, 0);
+                passes[`${read} of ${count}`] = Math.round((10 * rows) / count) / 10;
+            }
+        }
+
+        expect(passes).toEqual({
+            "listing of 30000": 1,
+            "words of 30000": 1,
+            "digests of 30000": 1,
+            "listing of 60000": 1,
+            "words of 60000": 1,
+            "digests of 60000": 1,
+        });
+    }, 60_000);
+
+    it("reads about a page of a large index root with no statistics", async () => {
+        await fill("src1", large);
+        await fill("src2", 3 * page);
+
+        await expectPagesOf("src1");
+    }, 60_000);
+
+    it("reads about a page of a large index root that the statistics do not know, between known roots and after each", async () => {
+        await fill("src1", 3 * page);
+        await fill("src3", 3 * page);
+        await pool.query("ANALYZE cortex_listed_files, cortex_file_notes");
+        await fill("src2", large);
+        await expectPagesOf("src2");
+
+        await fill("src4", large);
+        await fill("src5", 3 * page);
+        await expectPagesOf("src4");
+    }, 60_000);
+
+    it("reads about a page for each page of the words of a profile, in both states of the statistics", async () => {
+        await fill("src1", 3 * page);
+        await fill("src3", 3 * page);
+        const reads = [(q: Querier) => readProfileWords(q, "src2"), (q: Querier) => queryEmbeddedDigests(q, "src2")];
+        await fill("src2", large);
+        for (const read of reads) expect(await mostListedRows(read)).toBeLessThanOrEqual(2 * page);
+
+        // A drive with no words: the one page reads each of its files, and no file of the drive after it.
+        await pool.query("DELETE FROM cortex_file_notes WHERE index_root_id = 'src1'");
+        expect(await mostListedRows((q) => readProfileWords(q, "src1"))).toBeLessThanOrEqual(3 * page);
+
+        await pool.query("DELETE FROM cortex_listed_files WHERE index_root_id = 'src2'");
+        await pool.query("DELETE FROM cortex_file_notes WHERE index_root_id = 'src2'");
+        // The statistics of now do not know the index root that comes next.
+        await pool.query("VACUUM ANALYZE cortex_listed_files, cortex_file_notes");
+        await fill("src2", large);
+        for (const read of reads) expect(await mostListedRows(read)).toBeLessThanOrEqual(2 * page);
+    }, 120_000);
 });

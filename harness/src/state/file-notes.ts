@@ -429,6 +429,19 @@ function fileNoteOf({ title, words, kind, watch_out }: z.infer<typeof WordRowSch
 
 const ProfileWordRowSchema = WordRowSchema.extend({ file_key: z.string(), shape: z.string() });
 
+/**
+ * The words of a profile on the listed file `l`. The `OFFSET 0` makes the join read them one file at a time. Else, with
+ * no statistics, a page hashes the notes and sorts each listed file after the path before.
+ */
+const PROFILE_WORDS_OF_FILE = `CROSS JOIN LATERAL (SELECT title, words, kind, watch_out, embedding, text_digest FROM cortex_file_notes
+                                            WHERE file_key = l.file_key AND index_root_id IS NOT NULL OFFSET 0) AS n`;
+
+/**
+ * The page of {@link readByPath} of the drive `$1` after the path `$2`. The pair gives the walk of the primary key, and
+ * the upper bound stops it at the end of the drive, also when few files have words.
+ */
+const AFTER_PATH = "(l.index_root_id, l.path) > ($1, $2) AND l.index_root_id <= $1";
+
 /** Read the listed files of a drive in pages in the byte order of the paths. `text` takes the drive, the path before, and the page size. */
 async function readByPath<R extends { readonly path: string }>(q: Querier, text: string, indexRootId: string, parse: (row: unknown) => R): Promise<R[]> {
     const all: R[] = [];
@@ -450,8 +463,8 @@ export function readProfileWords(q: Querier, indexRootId: string): ResultAsync<P
         const rows = await readByPath(
             q,
             `SELECT l.path, l.file_key, l.shape, n.title, n.words, n.kind, n.watch_out
-             FROM cortex_listed_files l JOIN cortex_file_notes n ON n.file_key = l.file_key AND n.index_root_id IS NOT NULL
-             WHERE l.index_root_id = $1 AND l.path > $2 ORDER BY l.path LIMIT $3`,
+             FROM cortex_listed_files l ${PROFILE_WORDS_OF_FILE}
+             WHERE ${AFTER_PATH} ORDER BY l.index_root_id, l.path LIMIT $3`,
             indexRootId,
             (row) => ProfileWordRowSchema.parse(row),
         );
@@ -490,9 +503,9 @@ export function queryEmbeddedDigests(q: Querier, indexRootId: string): ResultAsy
         const words = await readByPath(
             q,
             `SELECT l.path, l.file_key, n.text_digest
-             FROM cortex_listed_files l JOIN cortex_file_notes n ON n.file_key = l.file_key AND n.index_root_id IS NOT NULL
-             WHERE l.index_root_id = $1 AND l.path > $2 AND n.embedding IS NOT NULL AND n.text_digest IS NOT NULL
-             ORDER BY l.path LIMIT $3`,
+             FROM cortex_listed_files l ${PROFILE_WORDS_OF_FILE}
+             WHERE ${AFTER_PATH} AND n.embedding IS NOT NULL AND n.text_digest IS NOT NULL
+             ORDER BY l.index_root_id, l.path LIMIT $3`,
             indexRootId,
             (row) => z.object({ path: z.string(), file_key: z.string(), text_digest: z.string() }).parse(row),
         );

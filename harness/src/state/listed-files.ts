@@ -109,12 +109,19 @@ function departedSql(gone: string, folders: string, after: string): string {
         RETURNING 1)`;
 }
 
-/** The next page of the listed files of an index root after the path `after`, in the byte order of the paths. */
+/**
+ * The next page of the listed files of an index root after the path `after`, in the byte order of the paths.
+ *
+ * The index root is a condition outside the subquery, and the subquery compares the pair. An equality beside the pair
+ * gives a bitmap scan and a sort of each row after `after` while the statistics do not count the index root. The price
+ * is at most one page of rows of the next index root.
+ */
 export function readListedPage(q: Querier, indexRootId: string, after: string | null): ResultAsync<StoredListedFile[], DbError> {
     return tryQuery("listedFiles.readPage", async () => {
         const { rows } = await q.query<ShapeColumns & { path: string; version: string; size: string; file_key: string | null }>({
-            text: `SELECT path, version, size_bytes AS size, shape, members, any_slice_name, file_key FROM cortex_listed_files
-                   WHERE index_root_id = $1 AND path > $2 ORDER BY path LIMIT $3`,
+            text: `SELECT path, version, size_bytes AS size, shape, members, any_slice_name, file_key
+                   FROM (SELECT * FROM cortex_listed_files WHERE (index_root_id, path) > ($1, $2) ORDER BY index_root_id, path LIMIT $3) AS l
+                   WHERE index_root_id = $1 ORDER BY path`,
             // The check of the table refuses an empty path, and `''` sorts before each other text.
             values: [indexRootId, after ?? "", ITEM_PAGE_ROWS],
         });
