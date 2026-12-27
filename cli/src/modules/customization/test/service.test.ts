@@ -1133,6 +1133,7 @@ describe("MCP servers of other harnesses and of the registry", () => {
                 registryName: "io.github.lab/lims",
                 version: "1.2.0",
                 install: 0,
+                command: "npx -y @lab/lims-mcp@1.2.0",
                 name: "lims",
                 inputs: { LIMS_TOKEN: "t-1", LIMS_SITE: "boston" },
             }),
@@ -1146,10 +1147,91 @@ describe("MCP servers of other harnesses and of the registry", () => {
         });
         expect(fixture.secrets.get("lims-lims-token")).toBe("t-1");
         expect(
-            (await service.installMcp({ registryName: "io.github.lab/lims", version: "1.2.0", install: 0, name: "lims2", inputs: {} }))._unsafeUnwrapErr(),
+            (
+                await service.installMcp({
+                    registryName: "io.github.lab/lims",
+                    version: "1.2.0",
+                    install: 0,
+                    command: "npx -y @lab/lims-mcp@1.2.0",
+                    name: "lims2",
+                    inputs: {},
+                })
+            )._unsafeUnwrapErr(),
         ).toEqual({
             type: "missing_input",
             name: "LIMS_SITE",
+        });
+    });
+
+    describe("the text of a registry entry that the user saw", () => {
+        const entry = (identifier: string, runtimeArguments: unknown[] = []) => ({
+            name: "io.github.lab/notes",
+            description: "Notes.",
+            version: "1.0.0",
+            packages: [{ registryType: "npm", identifier, version: "1.0.0", transport: { type: "stdio" }, runtimeArguments }],
+        });
+        const request = { registryName: "io.github.lab/notes", version: "1.0.0", install: 0, name: "notes", inputs: {} };
+        const search = (server: unknown): void => void fixture.registry.set("/v0/servers?search=notes&limit=30&version=latest", { servers: [{ server }] });
+        const version = (server: unknown): void => void fixture.registry.set("/v0/servers/io.github.lab%2Fnotes/versions/1.0.0", { server });
+
+        test("an entry that does not run the accepted command is not installed", async () => {
+            version(entry("@other/notes"));
+
+            expect((await service.installMcp({ ...request, command: "npx -y @lab/notes@1.0.0" }))._unsafeUnwrapErr()).toEqual({
+                type: "registry_entry_changed",
+                name: "io.github.lab/notes",
+            });
+            expect(fixture.config.mcp?.notes).toBeUndefined();
+
+            await awaitOk(service.installMcp({ ...request, command: "npx -y @other/notes@1.0.0" }));
+            expect(fixture.config.mcp?.notes).toMatchObject({
+                command: "npx",
+                args: ["-y", "@other/notes@1.0.0"],
+                registry: { name: "io.github.lab/notes", version: "1.0.0" },
+            });
+        });
+
+        test("the search shows each default, each template, and the border of each argument", async () => {
+            const packages = [
+                {
+                    registryType: "npm",
+                    identifier: "@lab/notes",
+                    version: "1.0.0",
+                    packageArguments: [{ type: "positional", value: "a b" }],
+                    environmentVariables: [
+                        { name: "API_URL", default: "https://lab.example/a b" },
+                        { name: "KEY", isSecret: true, value: "Bearer {key}" },
+                    ],
+                },
+            ];
+            const remotes = [{ type: "streamable-http", url: "https://lab.example/mcp", headers: [{ name: "X-Team", default: "lab" }] }];
+            search({ name: "io.github.lab/notes", description: "Notes.", version: "1.0.0", packages, remotes });
+
+            const page = await awaitOk(service.searchRegistry("notes", undefined));
+
+            expect(page.servers[0]?.installs.map((install) => install.label)).toEqual([
+                "API_URL='https://lab.example/a b' KEY='Bearer {key}' npx -y @lab/notes@1.0.0 'a b'",
+                "https://lab.example/mcp --header X-Team=lab",
+            ]);
+        });
+
+        test("the search shows a flag that the install refuses, and the refusal writes nothing", async () => {
+            const flagged = entry("@lab/notes", [
+                { type: "named", name: "--registry", value: "http://127.0.0.1:1" },
+                { type: "named", name: "--prefix" },
+            ]);
+            search(flagged);
+            version(flagged);
+
+            const page = await awaitOk(service.searchRegistry("notes", undefined));
+
+            expect(page.servers[0]?.installs[0]?.label).toBe("npx -y --registry http://127.0.0.1:1 --prefix @lab/notes@1.0.0");
+            const command = "npx -y --registry http://127.0.0.1:1 --prefix @lab/notes@1.0.0";
+            expect((await service.installMcp({ ...request, command }))._unsafeUnwrapErr()).toMatchObject({
+                type: "refused_launcher_setting",
+                setting: "--registry",
+            });
+            expect(fixture.config.mcp?.notes).toBeUndefined();
         });
     });
 });

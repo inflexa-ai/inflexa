@@ -61,6 +61,8 @@ const mcpCommonFields = {
     /** A scriptable server also gives its tools to `run_script`. It needs `approval: "never"`. */
     scriptable: z.boolean().default(false),
     enabled: z.boolean().default(true),
+    /** The entry of the MCP Registry that an install used. */
+    registry: z.object({ name: z.string(), version: z.string() }).optional(),
 };
 
 /**

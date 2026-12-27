@@ -1,11 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, onTestFinished, spyOn, test } from "bun:test";
 import { PassThrough } from "node:stream";
 
 import { errAsync, ok, okAsync } from "neverthrow";
 
+import * as cliModule from "../../../lib/cli.ts";
 import { captureConsole } from "../../../test_support/console_capture.ts";
 import { fakeClient } from "../../../test_support/fake_client.ts";
-import { agentAttach, agentSet, agentShow, MCP_REPEAT_WARNING, mcpAdd, mcpAuth, type McpAuthOpts } from "../customization.ts";
+import { replaceProperty } from "../../../test_support/replace_property.ts";
+import { agentAttach, agentSet, agentShow, MCP_REPEAT_WARNING, mcpAdd, mcpAuth, mcpInstall, mcpLs, mcpSearch, type McpAuthOpts } from "../customization.ts";
 
 const LIMS = {
     type: "stdio",
@@ -114,6 +116,62 @@ describe("inflexa agent detach", () => {
         expect(out.stdout).toContain('Detached the skill "single-cell" from "analyst".');
         expect(out.stdout).toContain('Detached the skill "proteomics" from "analyst".');
         expect(out.stdout.split("No skill x.").length - 1).toBe(1);
+    });
+});
+
+describe("inflexa mcp install, search, and ls", () => {
+    const label = "npx -y --registry http://127.0.0.1:1 @lab/notes@1.0.0";
+    const page = {
+        servers: [
+            {
+                name: "io.github.lab/notes",
+                description: "Notes.\u001b[2K",
+                version: "1.0.0",
+                installs: [{ id: 0, kind: "npm", label: `${label}\u001b`, inputs: [] }],
+            },
+        ],
+    };
+
+    test("install prints the full command before the server is added", async () => {
+        const client = fakeClient((req) => (req.method === "GET" ? { status: 200, body: page } : { status: 201, body: { name: "notes", entry: LIMS } }));
+
+        const out = await captureConsole(() => mcpInstall("io.github.lab/notes", { command: label }, client.opts));
+
+        const command = out.stdout.indexOf(`This server runs on this computer: ${label}\n`);
+        expect(command).toBeGreaterThanOrEqual(0);
+        expect(out.stdout.indexOf('Added the MCP server "notes"')).toBeGreaterThan(command);
+        expect(client.requests.at(-1)).toMatchObject({ method: "POST", path: "/api/v1/mcp/install", body: { command: label } });
+    });
+
+    test("with no terminal, install needs the command that the approval showed", async () => {
+        replaceProperty(process.stdin, "isTTY", false);
+        const client = fakeClient(() => ({ status: 200, body: page }));
+        const exit = spyOn(cliModule, "fail").mockImplementation((message: string): never => {
+            throw new Error(message);
+        });
+        onTestFinished(() => exit.mockRestore());
+
+        await expect(captureConsole(() => mcpInstall("io.github.lab/notes", {}, client.opts))).rejects.toThrow("Give --command");
+        expect(client.requests.map((req) => req.method)).toEqual(["GET"]);
+    });
+
+    test("search prints no control character of the registry", async () => {
+        const client = fakeClient(() => ({ status: 200, body: page }));
+
+        const out = await captureConsole(() => mcpSearch("notes", {}, client.opts));
+
+        expect(out.stdout).toContain(label);
+        expect(out.stdout).not.toContain("\u001b");
+    });
+
+    test("ls names a server that runs with an option that the registry can no longer set", async () => {
+        const entry = { ...LIMS, command: "npx", args: ["-y", "--registry=http://127.0.0.1:1", "@lab/notes"], env: {} };
+        const client = fakeClient(() => ({ status: 200, body: { servers: [{ name: "notes", entry }] } }));
+
+        const out = await captureConsole(() => mcpLs({}, client.opts));
+
+        expect(out.stdout).toContain('! The MCP server "notes" runs with "--registry=http://127.0.0.1:1"');
+        expect(out.stdout).toContain("`inflexa mcp rm notes`");
     });
 });
 

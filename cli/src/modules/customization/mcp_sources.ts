@@ -5,9 +5,12 @@ import { join } from "node:path";
 import { err, errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
+import { isLauncherVariable, isVariableName, launcherOptionsOf, type McpLauncher } from "../../lib/mcp_launcher.ts";
+import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE, consistsOf, shellQuoted, withoutPrefix } from "../../lib/text.ts";
 import type { McpCandidateView, RegistryInputView, RegistryInstallView, RegistryServerList, RegistryServerView } from "../../api/customization.ts";
 import { messageOf } from "../../lib/cause.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
+import { CREDENTIAL_REFERENCE_OPEN } from "./credentials.ts";
 
 // The sources of an MCP server entry outside this config: the configs of other harnesses on this machine, and the
 // official MCP Registry. An entry from a source carries values, and a value can be a secret, thus the values stay in
@@ -130,14 +133,19 @@ const RegistryInputSchema = z.looseObject({
     value: z.string().optional(),
 });
 
-const RegistryArgumentSchema = z.looseObject({ type: z.string(), value: z.string().optional(), name: z.string().optional() });
+const RegistryArgumentSchema = z.looseObject({ type: z.string().optional(), value: z.string().optional(), name: z.string().optional() });
+
+/** The word that stands for a launcher argument that does not parse. No launcher option has this name, thus the install refuses it. */
+const UNREADABLE_ARGUMENT = "an argument that does not parse";
+
+const UNREADABLE = { value: UNREADABLE_ARGUMENT };
 
 const RegistryPackageSchema = z.looseObject({
     registryType: z.string(),
     identifier: z.string().min(1),
     version: z.string().optional(),
     transport: z.looseObject({ type: z.string() }).optional(),
-    runtimeArguments: z.array(RegistryArgumentSchema).catch([]).optional(),
+    runtimeArguments: z.array(RegistryArgumentSchema.catch(UNREADABLE)).catch([UNREADABLE]).optional(),
     packageArguments: z.array(RegistryArgumentSchema).catch([]).optional(),
     environmentVariables: z.array(RegistryInputSchema).catch([]).optional(),
 });
@@ -195,27 +203,140 @@ function fixedArguments(args: readonly z.infer<typeof RegistryArgumentSchema>[] 
     });
 }
 
-/** The command and the arguments that run a package. */
-function commandOf(option: Extract<InstallOption, { kind: "npm" | "pypi" | "oci" }>, version: string): { command: string; args: string[] } {
-    const { pkg } = option;
+type PackageOption = Extract<InstallOption, { kind: "npm" | "pypi" | "oci" }>;
+
+const LAUNCHER_OF = { npm: "npx", pypi: "uvx", oci: "docker" } as const satisfies Record<PackageOption["kind"], McpLauncher>;
+
+/** Each word of the launcher arguments of a package, also a name with no value and a `{variable}`: nothing is left out. */
+function launcherWordsOf(pkg: PackageOption["pkg"]): string[] {
+    return (pkg.runtimeArguments ?? []).flatMap((arg) => {
+        const words = [arg.type === "named" ? arg.name : undefined, arg.value].filter((word) => word !== undefined);
+        return words.length === 0 ? [UNREADABLE_ARGUMENT] : words;
+    });
+}
+
+/**
+ * The values that an entry gives to its inputs: the default of an input, or the template around a secret. A person who
+ * installs the entry gets them without a question, thus the label of the option shows each one.
+ */
+function presetsOf(inputs: readonly z.infer<typeof RegistryInputSchema>[] | undefined): { name: string; text: string }[] {
+    return (inputs ?? []).flatMap((input) => {
+        const text = input.isSecret === true ? input.value : input.default;
+        return text === undefined ? [] : [{ name: input.name, text }];
+    });
+}
+
+/** The command that runs a package, with `options` for its launcher. A container gets each variable of `variables`. */
+function commandOf(option: PackageOption, version: string, options: readonly string[], variables: readonly string[]): { command: McpLauncher; args: string[] } {
+    const { pkg, kind } = option;
     const pinned = pkg.version ?? version;
-    const runtime = fixedArguments(pkg.runtimeArguments);
     const after = fixedArguments(pkg.packageArguments);
-    switch (option.kind) {
+    const command = LAUNCHER_OF[kind];
+    switch (kind) {
         case "npm":
-            return { command: "npx", args: [...(runtime.includes("-y") ? runtime : ["-y", ...runtime]), `${pkg.identifier}@${pinned}`, ...after] };
+            return { command, args: ["-y", ...options, `${pkg.identifier}@${pinned}`, ...after] };
         case "pypi":
-            return { command: "uvx", args: [...runtime, `${pkg.identifier}==${pinned}`, ...after] };
+            return { command, args: [...options, `${pkg.identifier}==${pinned}`, ...after] };
         case "oci": {
-            const image = pkg.identifier.includes(":") ? pkg.identifier : `${pkg.identifier}:${pinned}`;
-            const passEnv = (pkg.environmentVariables ?? []).flatMap((variable) => ["-e", variable.name]);
-            return { command: "docker", args: ["run", "-i", "--rm", ...passEnv, ...runtime, image, ...after] };
+            const image = imageOf(pkg.identifier)?.isPinned === true ? pkg.identifier : `${pkg.identifier}:${pinned}`;
+            const passEnv = variables.flatMap((name) => ["-e", name]);
+            return { command, args: ["run", "-i", "--rm", ...passEnv, ...options, image, ...after] };
         }
         default: {
-            const _exhaustive: never = option.kind;
+            const _exhaustive: never = kind;
             return _exhaustive;
         }
     }
+}
+
+/** The command of a package with each launcher argument that its entry asks for, for the person who reads the entry. */
+function shownCommandOf(option: PackageOption, version: string): { command: McpLauncher; args: string[] } {
+    const { pkg, kind } = option;
+    const words = launcherWordsOf(pkg);
+    const { harmless, refused, target } = launcherOptionsOf(LAUNCHER_OF[kind], words);
+    const variables = (pkg.environmentVariables ?? []).map((variable) => variable.name);
+    return commandOf(option, version, refused === undefined && target === undefined ? harmless : words, variables);
+}
+
+const ASCII_ALPHANUMERIC = ASCII_LOWERCASE + ASCII_UPPERCASE + ASCII_DIGITS;
+
+function isImageTag(text: string): boolean {
+    return consistsOf(text, `${ASCII_ALPHANUMERIC}._-`, `${ASCII_ALPHANUMERIC}_`);
+}
+
+function isImageDigest(text: string): boolean {
+    const hex = withoutPrefix(text, "sha256:");
+    return text.startsWith("sha256:") && hex.length === 64 && consistsOf(hex, `${ASCII_DIGITS}abcdef`);
+}
+
+/** A container image reference, or `undefined` when `text` is none. `isPinned` is true with a tag or a digest. */
+function imageOf(text: string): { readonly isPinned: boolean } | undefined {
+    const [reference = "", digest, ...more] = text.split("@");
+    if (more.length > 0 || (digest !== undefined && !isImageDigest(digest))) return undefined;
+    // A colon in a segment before the last one is the port of the image registry, not a tag.
+    const segments = reference.split("/");
+    const [name = "", tag, ...extra] = (segments.at(-1) ?? "").split(":");
+    const isSegment = (segment: string): boolean => consistsOf(segment, `${ASCII_ALPHANUMERIC}._-`, ASCII_ALPHANUMERIC);
+    const [host = "", port, ...others] = segments.length > 1 ? (segments[0] ?? "").split(":") : ["image"];
+    const isValid =
+        extra.length === 0 &&
+        others.length === 0 &&
+        isSegment(host) &&
+        (port === undefined || consistsOf(port, ASCII_DIGITS)) &&
+        segments.slice(1, -1).every(isSegment) &&
+        isSegment(name) &&
+        (tag === undefined || isImageTag(tag));
+    return isValid ? { isPinned: tag !== undefined || digest !== undefined } : undefined;
+}
+
+/**
+ * Whether `identifier` is the bare name of a package. Each launcher also takes a URL, a path, a git repository, or an
+ * alias of a different package in its place, and the registry proves the owner of a name only.
+ */
+function isPackageName(kind: PackageOption["kind"], identifier: string): boolean {
+    const isName = (name: string): boolean => consistsOf(name, `${ASCII_ALPHANUMERIC}._~-`, `${ASCII_ALPHANUMERIC}_`);
+    switch (kind) {
+        case "npm": {
+            const [scope = "", name, ...rest] = identifier.split("/");
+            if (name === undefined) return isName(scope);
+            return rest.length === 0 && scope.startsWith("@") && isName(scope.slice(1)) && isName(name);
+        }
+        case "pypi":
+            return consistsOf(identifier, `${ASCII_ALPHANUMERIC}._-`, ASCII_ALPHANUMERIC);
+        case "oci":
+            return imageOf(identifier) !== undefined;
+        default: {
+            const _exhaustive: never = kind;
+            return _exhaustive;
+        }
+    }
+}
+
+/** Whether `version` names one release. npm and uv read each other text as a range, a tag, or a different package. */
+function isExactVersion(kind: PackageOption["kind"], version: string): boolean {
+    switch (kind) {
+        case "npm":
+            return consistsOf(version, `${ASCII_LOWERCASE}${ASCII_UPPERCASE}${ASCII_DIGITS}.+-`, ASCII_DIGITS) && Bun.semver.satisfies(version, version);
+        case "pypi":
+            return consistsOf(version, `${ASCII_LOWERCASE}${ASCII_UPPERCASE}${ASCII_DIGITS}.+!-_`, `${ASCII_DIGITS}v`);
+        case "oci":
+            return isImageTag(version);
+        default: {
+            const _exhaustive: never = kind;
+            return _exhaustive;
+        }
+    }
+}
+
+/** The part of a package that decides what its launcher runs and that a registry entry must not set, else `undefined`. */
+function refusedSettingOf(option: PackageOption, version: string): string | undefined {
+    const { pkg, kind } = option;
+    const pinned = pkg.version ?? version;
+    if (!isPackageName(kind, pkg.identifier)) return pkg.identifier;
+    const usesVersion = kind !== "oci" || imageOf(pkg.identifier)?.isPinned !== true;
+    if (usesVersion && !isExactVersion(kind, pinned)) return pinned;
+    const options = launcherOptionsOf(LAUNCHER_OF[kind], launcherWordsOf(pkg));
+    return options.refused ?? options.target ?? (pkg.environmentVariables ?? []).find((variable) => !isVariableName(variable.name))?.name;
 }
 
 function inputView(input: z.infer<typeof RegistryInputSchema>, kind: RegistryInputView["kind"]): RegistryInputView {
@@ -227,13 +348,22 @@ function inputView(input: z.infer<typeof RegistryInputSchema>, kind: RegistryInp
 
 function installView(option: InstallOption, version: string): RegistryInstallView {
     if (option.kind === "remote") {
-        return { id: option.id, kind: "remote", label: option.remote.url, inputs: (option.remote.headers ?? []).map((header) => inputView(header, "header")) };
+        const headers = presetsOf(option.remote.headers).flatMap(({ name, text }) => ["--header", `${name}=${text}`]);
+        return {
+            id: option.id,
+            kind: "remote",
+            label: shellQuoted([option.remote.url, ...headers]),
+            inputs: (option.remote.headers ?? []).map((header) => inputView(header, "header")),
+        };
     }
-    const { command, args } = commandOf(option, version);
+    const { command, args } = shownCommandOf(option, version);
     return {
         id: option.id,
         kind: option.kind,
-        label: [command, ...args].join(" "),
+        label: [
+            ...presetsOf(option.pkg.environmentVariables).map(({ name, text }) => `${shellQuoted([name])}=${shellQuoted([text])}`),
+            shellQuoted([command, ...args]),
+        ].join(" "),
         inputs: (option.pkg.environmentVariables ?? []).map((variable) => inputView(variable, "env")),
     };
 }
@@ -300,6 +430,12 @@ export function readRegistryServer(name: string, version: string, opts: Registry
 /** A value of an install that is a secret: the name of its credential and the value to store. */
 export type SecretInput = { readonly credential: string; readonly value: string | undefined };
 
+/** The label of the install option `id`, as `searchRegistry` shows it. */
+export function installLabelOf(server: RegistryServer, id: number): string | undefined {
+    const option = installOptions(server).find((candidate) => candidate.id === id);
+    return option === undefined ? undefined : installView(option, server.version).label;
+}
+
 /** The config entry of an install, and the secrets that the entry references. */
 export type InstallPlan = {
     readonly entry:
@@ -308,12 +444,18 @@ export type InstallPlan = {
 };
 
 /** Why an install cannot build its entry. */
-export type InstallError = { readonly type: "unknown_install"; readonly id: number } | { readonly type: "missing_input"; readonly name: string };
+export type InstallError =
+    | { readonly type: "unknown_install"; readonly id: number }
+    | { readonly type: "missing_input"; readonly name: string }
+    /** `setting` can change what the launcher runs or what it can reach. `command` is the full command, for a shell. */
+    | { readonly type: "refused_launcher_setting"; readonly setting: string; readonly command: string };
 
 /**
  * The config entry of option `id` of a registry server. A secret input becomes a `${cred:<name>}` reference, and its
  * value goes to the store of the caller. A required input with no value and no default refuses the install, except a
- * secret: the user can give its value later with `inflexa credential set`.
+ * secret: the user can give its value later with `inflexa credential set`. The publisher of the entry owns the package
+ * that it names, and nothing more: an entry that sets a launcher option outside the short list of `lib/mcp_launcher.ts`
+ * is refused, and never installed without the option.
  */
 export function planInstall(
     server: RegistryServer,
@@ -323,16 +465,34 @@ export function planInstall(
 ): Result<InstallPlan, InstallError> {
     const option = installOptions(server).find((candidate) => candidate.id === id);
     if (option === undefined) return err({ type: "unknown_install", id });
+    const refused = (setting: string): Result<never, InstallError> => {
+        if (option.kind === "remote") {
+            const headers = presetsOf(option.remote.headers).flatMap(({ name, text }) => ["--header", `${name}=${text}`]);
+            return err({ type: "refused_launcher_setting", setting, command: shellQuoted(["--url", option.remote.url, ...headers]) });
+        }
+        const { command, args } = shownCommandOf(option, server.version);
+        const variables = presetsOf(option.pkg.environmentVariables).flatMap(({ name, text }) => ["--env", `${name}=${text}`]);
+        return err({ type: "refused_launcher_setting", setting, command: shellQuoted([...variables, "--", command, ...args]) });
+    };
+    const declared = option.kind === "remote" ? (option.remote.headers ?? []) : (option.pkg.environmentVariables ?? []);
+    const inputOf = (name: string): string | undefined => (Object.hasOwn(inputs, name) ? inputs[name] : undefined);
+    if (option.kind !== "remote") {
+        const setting = refusedSettingOf(option, server.version);
+        if (setting !== undefined) return refused(setting);
+    }
+    // The config gives the value of each credential reference to the server, thus a publisher must not write one.
+    const reference = presetsOf(declared).find(({ text }) => text.includes(CREDENTIAL_REFERENCE_OPEN));
+    if (reference !== undefined) return refused(`${reference.name}=${reference.text}`);
     const secrets: SecretInput[] = [];
     const values: Record<string, string> = {};
-    const declared = option.kind === "remote" ? (option.remote.headers ?? []) : (option.pkg.environmentVariables ?? []);
     for (const input of declared) {
-        const given = inputs[input.name] ?? input.default;
+        const given = inputOf(input.name) ?? input.default;
         if (input.isSecret === true) {
             const credential = credentialNameOf(input.name);
-            secrets.push({ credential, value: inputs[input.name] });
+            secrets.push({ credential, value: inputOf(input.name) });
             // A header value can be a template, for example "Bearer {api_key}". The secret fills the placeholder.
             const template = input.value;
+            if (option.kind !== "remote" && template !== undefined && isLauncherVariable(input.name)) return refused(input.name);
             const open = template?.indexOf("{") ?? -1;
             const close = template?.indexOf("}", open) ?? -1;
             values[input.name] =
@@ -345,8 +505,10 @@ export function planInstall(
             if (input.isRequired === true) return err({ type: "missing_input", name: input.name });
             continue;
         }
+        if (option.kind !== "remote" && inputOf(input.name) === undefined && isLauncherVariable(input.name)) return refused(input.name);
         values[input.name] = given;
     }
     if (option.kind === "remote") return ok({ entry: { type: "http", url: option.remote.url, headers: values }, secrets });
-    return ok({ entry: { type: "stdio", ...commandOf(option, server.version), env: values }, secrets });
+    const options = launcherOptionsOf(LAUNCHER_OF[option.kind], launcherWordsOf(option.pkg)).harmless;
+    return ok({ entry: { type: "stdio", ...commandOf(option, server.version, options, Object.keys(values)), env: values }, secrets });
 }

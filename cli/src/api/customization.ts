@@ -364,6 +364,9 @@ export type DeleteCredentialResponse = {
     deleted: true;
 };
 
+/** The entry of the MCP Registry that an install used. */
+export type McpRegistrySource = { name: string; version: string };
+
 /** An MCP server entry, as the config holds it. A secret in `env` or `headers` is a `${cred:<name>}` reference. */
 export type McpEntryView =
     | {
@@ -374,6 +377,8 @@ export type McpEntryView =
           approval: "always" | "never";
           scriptable: boolean;
           enabled: boolean;
+          /** Absent: the user wrote the entry, or an older install did not store its source. */
+          registry?: McpRegistrySource;
       }
     | {
           type: "http";
@@ -383,6 +388,8 @@ export type McpEntryView =
           approval: "always" | "never";
           scriptable: boolean;
           enabled: boolean;
+          /** Absent: the user wrote the entry, or an older install did not store its source. */
+          registry?: McpRegistrySource;
       };
 
 /** One MCP server of the config, valid or with the reason that it is not. */
@@ -533,6 +540,8 @@ export type InstallMcpServerRequest = {
     registryName: string;
     version: string;
     install: number;
+    /** The `label` of the option that the person accepted. The install is refused when the registry gives a different one. */
+    command: string;
     /** The name in this config. */
     name: string;
     inputs: Record<string, string>;
