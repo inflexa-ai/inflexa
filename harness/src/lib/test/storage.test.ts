@@ -10,7 +10,9 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, jest } from "bun:test";
+import { createRequire } from "node:module";
 import { setImmediate as macrotask } from "node:timers/promises";
+import { inspect } from "node:util";
 import { okAsync } from "neverthrow";
 import pg, { type Pool } from "pg";
 
@@ -28,9 +30,41 @@ function poolOn(server: SilentPostgres): Pool {
     return createPool({ host: "127.0.0.1", port: String(server.port), database: "d", user: "u", password: "p", sslMode: "disable" });
 }
 
+/** Each statement makes the server put a value of the row into another field of its error. */
+const REFUSED = {
+    detail: { statement: "INSERT INTO regions VALUES ('Tumor of Jane Doe')", kept: { code: "23514", constraint: "no_new_region" } },
+    where: { statement: "SELECT pg_temp.run($q$SELECT 1 / 0, 'Tumor of Jane Doe'$q$)", kept: { code: "22012" } },
+    internalQuery: { statement: "SELECT pg_temp.run($q$SELEC 'Tumor of Jane Doe'$q$)", kept: { code: "42601" } },
+};
+
 describe("createPool", () => {
     afterEach(() => {
         jest.useRealTimers();
+    });
+
+    for (const [field, { statement, kept }] of Object.entries(REFUSED)) {
+        it(`keeps the ${field} of a refused row out of each error, also on a client that is not of the pool`, async () => {
+            await createPool({ host: "127.0.0.1", port: "5432", database: "d", user: "u", password: "p", sslMode: "disable" }).end();
+            const client = new pg.Client((await getTestPool()).options);
+            await client.connect();
+            try {
+                await client.query(`CREATE TEMP TABLE regions (name TEXT CONSTRAINT no_new_region CHECK (name IS NULL));
+                    CREATE FUNCTION pg_temp.run(statement TEXT) RETURNS void LANGUAGE plpgsql AS $$ BEGIN EXECUTE statement; END $$`);
+                const error: unknown = await client.query(statement).catch((cause: unknown) => cause);
+                expect(error).toBeInstanceOf(pg.DatabaseError);
+                expect(error).toMatchObject(kept);
+                expect(inspect(new Error("outer", { cause: error }), { depth: 10, showHidden: true })).not.toContain("Jane Doe");
+                expect(JSON.stringify(error)).not.toContain("Jane Doe");
+            } finally {
+                await client.end();
+            }
+        });
+    }
+
+    it("shares the driver with DBOS, thus the errors of its connections have no row too", () => {
+        const here = createRequire(import.meta.url);
+        const ofDbos: unknown = createRequire(here.resolve("@dbos-inc/dbos-sdk"))("pg");
+        expect(ofDbos).toHaveProperty("DatabaseError", pg.DatabaseError);
     });
 
     it("bounds connection acquisition", async () => {

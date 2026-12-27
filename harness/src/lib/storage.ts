@@ -54,11 +54,24 @@ function poolOptions(config: PoolConfig): pg.PoolConfig {
 }
 
 /**
+ * PostgreSQL gives the values of a refused row in the `detail` of its error, and those of a statement in its `where` and
+ * its `internalQuery`. A value can be data of a patient, and each log line, stack text, and stored workflow error can
+ * take it. The driver assigns the fields one by one, thus a setter that keeps nothing drops them for each connection of
+ * the process, also for the ones that DBOS opens.
+ */
+function dropTheRowOfEachError(): void {
+    for (const field of ["detail", "where", "internalQuery"]) {
+        Object.defineProperty(pg.DatabaseError.prototype, field, { configurable: true, get: () => undefined, set: () => undefined });
+    }
+}
+
+/**
  * Construct the application `pg.Pool`. Called exactly once, at the process
  * composition root (`server.ts:main()`), and threaded as a constructor dep
  * from there. No module reaches for the pool ambiently (see the harness-durable-runtime spec).
  */
 export function createPool(config: PoolConfig): Pool {
+    dropTheRowOfEachError();
     const pool = new pg.Pool(poolOptions(config));
     // An `error` event with no listener ends the process. The statement of a lost connection fails by itself, and the
     // pool drops an idle one. pg-pool listens to a client only while it is idle, thus a client in use needs its own.
