@@ -20,6 +20,7 @@
  * caller reads later.
  */
 
+import type { ModelMessage } from "ai";
 import type { Result } from "neverthrow";
 import { z } from "zod";
 
@@ -164,6 +165,8 @@ export type ToolContext = {
     readonly session: AgentSession;
     readonly signal: AbortSignal;
     readonly emit: EmitFn;
+    /** The messages of the request that made the call. Absent for a call of a script. */
+    readonly messages?: readonly ModelMessage[];
     /**
      * The lock of the series that dispatched the call. Each call of a tool that is not `concurrent` runs under it, thus
      * the calls of one reply that change state run one at a time. `run_script` gives it to each nested call.

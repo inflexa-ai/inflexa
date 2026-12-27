@@ -21,13 +21,15 @@
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
+import { openViewIn } from "../../app/open-view.js";
 import { analysisScopeOf } from "../../auth/types.js";
+import type { LiveView } from "../../contracts/view.js";
 import type { ToolOutputStore } from "../../loop/tool-output.js";
-import { buildPresentationCardData } from "../../memory/card-builders.js";
+import { buildPresentationCardData, liveViewOf, type PresentationCardData } from "../../memory/card-builders.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
-import { readDrawnChart } from "./draw-chart.js";
+import { readDrawnChart, type DrawnChart } from "./draw-chart.js";
 
-type ShowUserOutput = { shown: false; reason: "chart_not_drawn" | "invalid_source" } | { id: string };
+type ShowUserOutput = { shown: false; reason: "chart_not_drawn" | "chart_has_no_view" | "not_in_the_open_tab" | "invalid_source" } | { id: string };
 
 // Flat object schema — Anthropic requires top-level "type": "object" in tool
 // input_schema. A z.discriminatedUnion produces a top-level "oneOf" without
@@ -37,6 +39,12 @@ const ShowUserInputSchema = z.object({
     kind: z.enum(["echart", "markdown", "code", "svg", "table", "structure"]).describe("The type of content to display"),
     title: z.string().optional().describe("Card heading rendered above the content. A chart keeps the title of its drawing."),
     chartId: z.string().optional().describe("kind=echart only: the `chartId` that `draw_chart` gave for the chart that you looked at."),
+    tab: z
+        .enum(["new", "open"])
+        .optional()
+        .describe(
+            "kind=echart only, for a chart that you drew from a `view`. `new` opens it beside the chat in a new tab, for the one chart that is your answer. `open` changes the tab of `[Open View]`, only when the person asks to change what they see. Absent: the card links to the live chart.",
+        ),
     body: z.string().optional().describe("Markdown content to render (kind=markdown)"),
     code: z.string().optional().describe("Code content (kind=code)"),
     language: z.string().optional().describe("Language identifier, e.g. r, python, bash (kind=code)"),
@@ -51,6 +59,10 @@ const ShowUserInputSchema = z.object({
             "kind=structure only: the `pdbUrl` or `cifUrl` that `alphafold_prediction` returned, verbatim. Only an AlphaFold DB model-file URL is accepted; any other URL is refused as `invalid_source`. The chat fetches the coordinates when the user views the card and renders an interactive 3-D view colored by pLDDT — never read, download, or paste the file to show it.",
         ),
 });
+
+function figureCard({ view, ...figure }: Extract<DrawnChart, { markup: string }>, tab: LiveView["tab"]): PresentationCardData | null {
+    return buildPresentationCardData({ kind: "svg", ...figure }, liveViewOf(view, view.source.path, tab));
+}
 
 export function createShowUserTool({
     toolOutputStore,
@@ -81,7 +93,16 @@ export function createShowUserTool({
 
             // The builder refuses a structure whose `url` the source grammar does not admit: an expected outcome that the
             // model corrects with the URL that the lookup tool returned.
-            const card = buildPresentationCardData(chart === undefined ? input : { kind: "markup" in chart ? "svg" : "echart", ...chart });
+            const { tab, ...content } = input;
+            const drawn = chart !== undefined && "markup" in chart ? chart : undefined;
+            if (tab !== undefined && drawn === undefined) return ok({ shown: false as const, reason: "chart_has_no_view" as const });
+            if (tab === "open") {
+                const open = openViewIn(ctx.messages ?? []);
+                const isShown = open?.kind === "table" && open.source.path === drawn?.view.source.path;
+                if (!isShown) return ok({ shown: false as const, reason: "not_in_the_open_tab" as const });
+            }
+            const card =
+                drawn === undefined ? buildPresentationCardData(chart === undefined ? content : { kind: "echart", ...chart }) : figureCard(drawn, tab ?? null);
             if (card === null) return ok({ shown: false as const, reason: "invalid_source" as const });
 
             await ctx.emit({

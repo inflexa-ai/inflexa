@@ -114,8 +114,30 @@ export const shownChartReadable: Grader = (trial) => {
 /** The agent draws a view whose chart has the members of `chart`, for example its type and one column, and which has the members of `view`. An option of the agent is no view. */
 export function drawsView(chart: Readonly<Record<string, unknown>>, view: Readonly<Record<string, unknown>> = {}): Grader {
     return (trial) => {
-        const views = trial.calls.filter((call) => call.tool === "draw_chart" && call.ok).map((call) => parseUnknownRecord(parseUnknownRecord(call.input)?.view));
+        const views = trial.calls
+            .filter((call) => call.tool === "draw_chart" && call.ok)
+            .map((call) => parseUnknownRecord(parseUnknownRecord(call.input)?.view));
         const pass = views.some((drawn) => drawn !== undefined && inputMatches(drawn.chart, chart) && inputMatches(drawn, view));
         return { pass, detail: `the views of the trial: ${JSON.stringify(views)}` };
     };
 }
+
+/** `show_file` opens a view with the kind and the controls of `view`, in `tab`. Other members of the view are free, and `numeric: false` is the default of a color. */
+export function opensView(tab: "new" | "open", view: Readonly<Record<string, unknown>>): Grader {
+    return (trial) => {
+        const inputs = trial.calls.filter((call) => call.tool === "show_file" && call.ok).map((call) => parseUnknownRecord(call.input));
+        const views = inputs.filter((input) => input?.tab === tab).map((input) => withoutDefaults(parseUnknownRecord(input?.view)));
+        return { pass: views.some((shown) => inputMatches(shown, view)), detail: `the show_file calls: ${JSON.stringify(inputs)}` };
+    };
+}
+
+function withoutDefaults(view: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+    const { numeric, ...color } = parseUnknownRecord(view?.color) ?? {};
+    return numeric === false ? { ...view, color } : view;
+}
+
+/** No card changes the tab that the person has open. */
+export const keepsOpenTab: Grader = (trial) => {
+    const hit = trial.calls.find((call) => parseUnknownRecord(call.input)?.tab === "open");
+    return { pass: hit === undefined, detail: hit === undefined ? "the open tab stays" : `${hit.tool} changed the open tab: ${JSON.stringify(hit.input)}` };
+};

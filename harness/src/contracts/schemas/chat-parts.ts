@@ -7,8 +7,12 @@ import { z } from "zod";
 import { AnalogicalReasonerOutputSchema } from "../analogy-report.js";
 import type { FileReferenceEntry, FileTreeEntry } from "../chat-parts.js";
 import { FileRegionSchema } from "../file-regions.js";
+import { LiveViewSchema } from "../view.js";
 import { ToolCallOutcomeSchema } from "./chat-events.js";
 import { TokenUsageRollupSchema } from "./usage.js";
+
+/** One bad member refuses a whole part, and a card is complete without its live view. */
+const liveView = LiveViewSchema.optional().catch(undefined);
 
 // ── Presentation ────────────────────────────────────────────────────
 
@@ -110,6 +114,7 @@ export const PresentationPartSchema = z.object({
     id: z.string(),
     title: z.string().optional(),
     content: PresentationContentSchema,
+    liveView,
 });
 
 // ── Analogy report ──────────────────────────────────────────────────
@@ -197,6 +202,7 @@ export const FileReferencePartSchema = z.object({
     id: z.string(),
     title: z.string().optional(),
     files: z.array(FileReferenceEntrySchema).min(1).max(10),
+    liveView,
 });
 
 // ── Ask (user approval) ─────────────────────────────────────────────

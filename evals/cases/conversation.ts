@@ -53,7 +53,7 @@ import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
 import type { FileHitType } from "@inflexa-ai/harness/state/file-search.js";
 
 import { REAL_TOOL, type ScriptedResult, type ToolScript } from "../lib/agent.js";
-import { drawsView, shownChartReadable } from "../lib/chart.js";
+import { drawsView, keepsOpenTab, opensView, shownChartReadable } from "../lib/chart.js";
 import { DOWNLOADS, downloadedPathOf, downloadTool, projectFileTools, type ProjectFiles } from "../lib/downloads.js";
 
 const LITERATURE_TOOLS = ["pubmed", "search_semantic_scholar", "search_arxiv"];
@@ -277,6 +277,8 @@ const viewTools = ({ file, shown = file, groups = {}, names = [] }: ViewFacts): 
         },
     },
 });
+
+const VIEW_SHOWN: Readonly<Record<string, ToolScript>> = { show_file: { ok: { shown: true, id: "pres-1b2c3d4e5f607182" } } };
 
 const NAMED_GENES = ["ISG15", "IFI6", "MX1", "IFIT1", "OAS1", "STAT1", "LGALS3", "COL1A1"];
 
@@ -2158,6 +2160,81 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 6,
         tools: viewTools({ file: 14_200, shown: 14_187, groups: { "Below a threshold": 13_501, Up: 402, Down: 284 }, names: NAMED_GENES }),
         grade: drawsView({ type: "volcano", thresholds: { significance: 0.01, effect: 1 } }, { filters: OPEN_VOLCANO.filters }),
+    },
+    {
+        id: "view-cells-gene",
+        set: "dev",
+        source: "design 4b: the answer opens as a view beside the chat, colored by the gene of the question",
+        history: PROFILED,
+        user: "Where is ISG15 high on the UMAP? Show me the map. The cells are in runs/run-7f3a/step-3/output/atlas.zarr.",
+        maxSteps: 6,
+        tools: VIEW_SHOWN,
+        grade: opensView("new", { kind: "cells", color: { genes: ["ISG15"] } }),
+    },
+    {
+        id: "view-cells-group-held-out",
+        set: "held-out",
+        source: "paraphrase of view-cells-gene, with a column in place of a gene",
+        history: PROFILED,
+        user: "Open the map of the cells with the cell types as colors, please. It is runs/run-7f3a/step-3/output/pbmc.zarr, and the types are in the column cell_type.",
+        maxSteps: 6,
+        tools: VIEW_SHOWN,
+        grade: opensView("new", { kind: "cells", color: { column: "cell_type" } }),
+    },
+    {
+        id: "view-color-open-tab",
+        set: "dev",
+        source: "design 4d: a request about the open tab changes one control of it",
+        history: PROFILED,
+        user: "Color this by process. The file has it in the column process.",
+        references: [OPEN_VOLCANO_REFERENCE],
+        maxSteps: 6,
+        tools: { ...viewTools({ file: 14_200, shown: 14_187 }), ...VIEW_SHOWN },
+        grade: all(opensView("open", { kind: "table", color: { column: "process" } }), never(["show_user"])),
+    },
+    {
+        id: "view-filter-open-tab-held-out",
+        set: "held-out",
+        source: "paraphrase of view-color-open-tab, with a filter",
+        history: PROFILED,
+        user: "Here, only keep the genes with a baseMean of 100 or more.",
+        references: [OPEN_VOLCANO_REFERENCE],
+        maxSteps: 6,
+        tools: { ...viewTools({ file: 14_200, shown: 14_187 }), ...VIEW_SHOWN },
+        grade: all(opensView("open", { kind: "table", filters: [{ column: "baseMean", from: 100 }] }), never(["show_user"])),
+    },
+    {
+        id: "view-question-keeps-tab",
+        set: "dev",
+        source: "counter-case of view-color-open-tab: a question about the open view changes nothing",
+        history: PROFILED,
+        user: "What do the vertical dashed lines in this plot mean?",
+        references: [OPEN_VOLCANO_REFERENCE],
+        maxSteps: 6,
+        tools: { ...viewTools({ file: 14_200, shown: 14_187 }), ...VIEW_SHOWN },
+        grade: keepsOpenTab,
+    },
+    {
+        id: "view-chart-in-chat",
+        set: "dev",
+        source: "a few numbers in the message need a normal chart, and not a view of the open file",
+        history: PROFILED,
+        user: "Show me a bar chart of the DE gene counts here in the chat: 412 up, 198 down.",
+        references: [OPEN_VOLCANO_REFERENCE],
+        maxSteps: 8,
+        tools: { ...CHART_TOOLS, ...VIEW_SHOWN },
+        grade: all(shownChartReadable, keepsOpenTab, never(["show_file"])),
+    },
+    {
+        id: "view-new-chart-held-out",
+        set: "held-out",
+        source: "a chart of another table is a new view, and the open tab stays",
+        history: PROFILED,
+        user: "Now show me the survival curves of the two arms. The data is in runs/run-7f3a/step-4/output/survival.csv, with the columns months, survival, arm, lower, upper.",
+        references: [OPEN_VOLCANO_REFERENCE],
+        maxSteps: 8,
+        tools: { ...viewTools({ file: 48, groups: { control: 25, treated: 23 } }), ...VIEW_SHOWN },
+        grade: all(drawsView({ type: "km", group: "arm" }), submits("show_user", ['"tab":"new"']), keepsOpenTab),
     },
     {
         id: "report-on-request-held-out",

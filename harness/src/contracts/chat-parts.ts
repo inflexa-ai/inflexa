@@ -24,6 +24,7 @@ import type { AnalogicalReasonerOutput } from "./analogy-report.js";
 import type { ToolCallOutcome } from "./chat-events.js";
 import type { FileRegion } from "./file-regions.js";
 import type { TokenUsageRollup } from "./usage.js";
+import type { LiveView } from "./view.js";
 
 // ── Presentation (agent-synthesized content) ────────────────────────
 
@@ -123,6 +124,8 @@ export type PresentationPart = {
     id: string;
     title?: string;
     content: PresentationContent;
+    /** The chart as a view that the app can open. A host withholds it from a reader who cannot read its files. */
+    liveView?: LiveView;
 };
 
 // ── Analogy report ──────────────────────────────────────────────────
@@ -217,6 +220,8 @@ export type FileReferencePart = {
     id: string;
     title?: string;
     files: FileReferenceEntry[];
+    /** How the one file of the card opens. A host withholds it from a reader who cannot read its files. */
+    liveView?: LiveView;
 };
 
 // ── Ask (user approval, reconciling) ────────────────────────────────

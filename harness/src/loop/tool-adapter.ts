@@ -18,7 +18,7 @@
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { durableTools } from "@dbos-inc/vercel-ai";
-import { jsonSchema, tool as aiTool, type ToolSet, type UIMessageStreamWriter } from "ai";
+import { jsonSchema, tool as aiTool, type ModelMessage, type ToolSet, type UIMessageStreamWriter } from "ai";
 import type { ToolResultOutput } from "@ai-sdk/provider-utils";
 import { err } from "neverthrow";
 import { z } from "zod";
@@ -265,10 +265,7 @@ function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: Cal
             inputSchema: jsonSchema(
                 harnessTool.backgroundable === true && run.background !== undefined ? withBackgroundField(harnessTool.jsonSchema) : harnessTool.jsonSchema,
             ),
-            execute: (
-                input: unknown,
-                options: { readonly toolCallId: string; readonly abortSignal?: AbortSignal },
-            ): Promise<ToolCallOutput | HostFailedCall | NotStartedCall> =>
+            execute: (input: unknown, options: ToolCallOptions): Promise<ToolCallOutput | HostFailedCall | NotStartedCall> =>
                 runToolCall(harnessTool, input, options, run, callLock, tickets.get(options.toolCallId)),
             toModelOutput: ({ output }: { readonly output: ToolCallOutput | HostFailedCall | NotStartedCall }): ToolResultOutput => {
                 if ("kind" in output) throw new Error("a call of a cut reply gives the model no output");
@@ -392,10 +389,12 @@ function splitBackground(raw: unknown): { readonly input: unknown; readonly back
     return { input, background: background === true };
 }
 
+type ToolCallOptions = { readonly toolCallId: string; readonly abortSignal?: AbortSignal; readonly messages: readonly ModelMessage[] };
+
 async function runToolCall(
     tool: Tool,
     rawInput: unknown,
-    options: { readonly toolCallId: string; readonly abortSignal?: AbortSignal },
+    options: ToolCallOptions,
     run: ToolRunContext,
     callLock: CallLock,
     ticket: CallTicket | undefined,
@@ -423,6 +422,7 @@ async function runToolCall(
         session: run.session,
         signal: options.abortSignal ?? new AbortController().signal,
         emit: run.emit,
+        messages: options.messages,
         callLock,
         turnUsage: run.turnUsage,
         childReplies: run.childReplies,

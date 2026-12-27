@@ -26,6 +26,7 @@ import { PlanPartSchema } from "../contracts/schemas/chat-parts.js";
 import { templateSourceOf } from "../catalog/templates.js";
 import { AnalysisPlanSchema, isTemplateStep, stepTemplateOf, type ClaimView } from "../schemas/workflow-state.js";
 import { loadPlan, loadPlanRecord, type PlanRecord, type PlanRowQuerier, type PlanViewer } from "../state/index.js";
+import { VIEW_VERSION, type FileView, type LiveView } from "../contracts/view.js";
 import { parseStructureUrl } from "../contracts/structure-source.js";
 import { normalizeEchartSpec } from "../tools/display/normalize-echart-spec.js";
 import { validatePath } from "../tools/lib/path-validation.js";
@@ -47,6 +48,7 @@ export type PresentationCardData = {
     id: string;
     title?: string;
     content: Record<string, unknown>;
+    liveView?: LiveView;
 };
 
 export type RunCardData = {
@@ -169,7 +171,7 @@ export function buildRunCardData(
  *
  *  The content of a `structure` comes from the parse of its URL alone, never from a spread of the flat tool input, so a
  *  stray field cannot ride along. A URL that the grammar refuses gives `null`. */
-export function buildPresentationCardData(input: Record<string, unknown>): PresentationCardData | null {
+export function buildPresentationCardData(input: Record<string, unknown>, liveView?: LiveView): PresentationCardData | null {
     const { kind, title, ...rest } = input;
     if (typeof kind !== "string") return null;
     const cardTitle = typeof title === "string" ? title : undefined;
@@ -186,10 +188,32 @@ export function buildPresentationCardData(input: Record<string, unknown>): Prese
         content = { kind, ...rest };
     }
     return {
-        id: presentationId(input),
+        id: presentationId(liveView === undefined ? input : { ...input, liveView }),
         title: cardTitle,
         content,
+        liveView,
     };
+}
+
+/** The live view of a card. It holds no selection of the person, and the app opens the file at its version of now. */
+export function liveViewOf(view: FileView, path: string, tab: LiveView["tab"]): LiveView {
+    const source = { path, version: null };
+    switch (view.kind) {
+        case "table":
+        case "cells":
+            return { version: VIEW_VERSION, view: { ...view, source, selection: null }, tab };
+        case "image":
+        case "volume":
+            return { version: VIEW_VERSION, view: { ...view, source, region: null }, tab };
+        case "file":
+        case "genome":
+        case "structure":
+            return { version: VIEW_VERSION, view: { ...view, source }, tab };
+        default: {
+            const unhandled: never = view;
+            throw new Error(`unhandled view: ${JSON.stringify(unhandled)}`);
+        }
+    }
 }
 
 /** Max files a `show_file` group may reference; multiple render as a gallery. */
@@ -208,10 +232,10 @@ export function deriveRunId(path: string): string | undefined {
     return undefined;
 }
 
-/** Stable dedup key over sorted paths + optional title. */
-export function fileGroupHash(paths: string[], title: string | undefined): string {
+/** Stable dedup key over sorted paths, the optional title, and the optional live view. */
+export function fileGroupHash(paths: string[], title: string | undefined, liveView?: LiveView): string {
     const sorted = [...paths].sort();
-    const material = JSON.stringify({ title: title ?? null, paths: sorted });
+    const material = JSON.stringify({ title: title ?? null, paths: sorted, liveView });
     return createHash("sha256").update(material).digest("hex").slice(0, 16);
 }
 
@@ -236,7 +260,12 @@ export function buildFileReferenceCardData(input: Record<string, unknown>): File
 }
 
 /** The `data-file-reference` payload of entries whose paths are decided. One path of two analyses gives two ids. */
-export function fileReferenceCard(title: string | undefined, entries: readonly Omit<FileReferenceEntry, "runId">[]): FileReferenceCardData {
+export function fileReferenceCard(
+    title: string | undefined,
+    entries: readonly Omit<FileReferenceEntry, "runId">[],
+    liveView?: LiveView,
+): FileReferenceCardData {
     const files = entries.map((entry): FileReferenceEntry => ({ ...entry, runId: deriveRunId(entry.path) }));
-    return { id: `pres-${fileGroupHash(files.map(fileReferencePath), title)}`, title, files };
+    const id = `pres-${fileGroupHash(files.map(fileReferencePath), title, liveView)}`;
+    return { id, title, files, liveView };
 }

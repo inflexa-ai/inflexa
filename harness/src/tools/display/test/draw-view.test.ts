@@ -3,11 +3,13 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import type { ModelMessage } from "ai";
 import { ok } from "neverthrow";
 import type { Pool } from "pg";
 import { z } from "zod";
 
 import { withSchema } from "../../../__tests__/setup/postgres.js";
+import { referenceRecords } from "../../../app/open-view.js";
 import type { PresentationPart } from "../../../contracts/chat-parts.js";
 import { ChartBlockSchema } from "../../../contracts/report-blocks.js";
 import { PresentationPartSchema } from "../../../contracts/schemas/chat-parts.js";
@@ -65,6 +67,9 @@ function tools() {
     const showUser = createShowUserTool({ toolOutputStore });
     return {
         drawChart,
+        showUser,
+        ctx,
+        emitted,
         files: { workspaceFs, session: ctx.session },
         draw: async (view: unknown, title?: string) => (await drawChart.execute(drawChart.inputSchema.parse({ title, view }), ctx))._unsafeUnwrap(),
         show: async (chartId: string) => {
@@ -893,5 +898,69 @@ describe("the tests of a run on a plot", () => {
         const view = viewOf("values.csv", { type: "box", x: "arm", y: "value", tests: { dataPath: `${STEP}/tests.csv`, first: "a", second: "b", p: "padj" } });
 
         expect(await refusalOf(view)).toContain("padj");
+    });
+});
+
+describe("the live view of a drawn chart", () => {
+    const filters = [{ kind: "text", column: "gene", test: "contains", value: "IS" }];
+    const view = viewOf("live.csv", { type: "scatter", x: "x", y: "y", label: "gene" }, { filters });
+    const OWN = "/analysis-a/live.csv";
+
+    async function shown(
+        input: { readonly tab?: "new" | "open" },
+        messages: readonly ModelMessage[] = [],
+        drawn: { view?: unknown; spec?: object } = { view },
+    ) {
+        await writeFile(join(root, "live.csv"), "gene,x,y\nISG15,1,2\nMYC,2,3\n");
+        const { drawChart, showUser, ctx, emitted } = tools();
+        const result = (await drawChart.execute(drawChart.inputSchema.parse(drawn), ctx))._unsafeUnwrap();
+        if (result.outcome !== "drawn") throw new Error(result.reason);
+        const answer = (await showUser.execute({ kind: "echart", chartId: result.chartId, ...input }, { ...ctx, messages }))._unsafeUnwrap();
+        const data = parseUnknownRecord(parseUnknownRecord(emitted.at(0))?.data);
+        return { answer, part: data && PresentationPartSchema.parse({ type: "data-presentation", ...data }) };
+    }
+
+    function openTab(path: string): ModelMessage[] {
+        const active = { tab: "t", view: { kind: "table", source: { path } } };
+        const reference = ViewTurnReferenceSchema.parse({ kind: "view", version: 1, active, screen: { theme: "dark", width: 800, height: 600 } });
+        return [{ role: "user", content: "Make it a scatter plot" }, ...referenceRecords([reference])];
+    }
+
+    it("scenario: A drawn view opens beside the chat", async () => {
+        const { part } = await shown({ tab: "new" });
+
+        expect(part?.content.kind).toBe("svg");
+        expect(part?.liveView).toMatchObject({
+            version: 1,
+            tab: "new",
+            view: { source: { path: OWN, version: null }, chart: { type: "scatter" }, filters },
+        });
+        expect((await shown({})).part?.liveView?.tab).toBeNull();
+    });
+
+    it("names each file of the view by its canonical path", async () => {
+        await writeFile(join(root, "tree.csv"), "parent,child,height\nr,a,1\nr,b,1\n");
+        await writeFile(join(root, "matrix.csv"), "sample,gene,z\na,G1,1\nb,G1,2\n");
+        const tree = { dataPath: "tree.csv", parent: "parent", child: "child", height: "height" };
+        const heatmap = viewOf("matrix.csv", { type: "heatmap", x: "sample", y: "gene", value: "z", trees: { x: tree } });
+
+        expect((await shown({ tab: "new" }, [], { view: heatmap })).part?.liveView?.view).toMatchObject({
+            source: { path: "/analysis-a/matrix.csv" },
+            chart: { trees: { x: { ...tree, dataPath: "/analysis-a/tree.csv" } } },
+        });
+    });
+
+    it("changes the open tab only when it shows the table", async () => {
+        expect((await shown({ tab: "open" }, openTab(OWN))).part?.liveView?.tab).toBe("open");
+        expect(await shown({ tab: "open" }, openTab("/analysis-a/other.csv"))).toEqual({
+            answer: { shown: false, reason: "not_in_the_open_tab" },
+            part: undefined,
+        });
+    });
+
+    it("scenario: A tab for a chart of an option", async () => {
+        const spec = { xAxis: { type: "category", data: ["a"] }, yAxis: {}, series: [{ type: "bar", data: [1] }] };
+
+        expect(await shown({ tab: "new" }, [], { spec })).toEqual({ answer: { shown: false, reason: "chart_has_no_view" }, part: undefined });
     });
 });

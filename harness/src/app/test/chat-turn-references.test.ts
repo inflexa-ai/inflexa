@@ -11,6 +11,7 @@ import { createNoopUsageRecorder } from "../../billing/noop-usage-recorder.js";
 import type { ChatFrame } from "../../contracts/chat-events.js";
 import { applyChatFrame, toChatFrame } from "../../contracts/chat-frame.js";
 import { TurnReferencesSchema, ViewTurnReferenceSchema, type AttachedReference, type TurnReference } from "../../contracts/turn-references.js";
+import { ViewSchema } from "../../contracts/view.js";
 import { createInboxHub } from "../../inbox/hub.js";
 import { putItem } from "../../inbox/items.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
@@ -28,7 +29,7 @@ import { createReadAccess } from "../../workspace/read-access.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
 import type { AgentDefinition } from "../../loop/types.js";
 import { runInProcessTurn } from "../in-process-turn.js";
-import { openViewGuard } from "../open-view.js";
+import { openViewGuard, withoutUnreadableViews } from "../open-view.js";
 import { createTurnInbox } from "../turn-inbox.js";
 import { formatOpenView, OPEN_VIEW_HEADER, TURN_REFERENCES_HEADER, WITHHELD_VIEW } from "../turn-references.js";
 import type { ChatTurnSession, RunChatTurnDeps } from "../chat-turn.js";
@@ -520,5 +521,67 @@ describe("the view of the app in a chat turn", () => {
         });
 
         expect(JSON.stringify(scripted.calls[0]?.prompt)).not.toContain("ISG15");
+    });
+});
+
+describe("the live view of a card", () => {
+    const TREATED = "/project/s-clinic/treated.csv";
+    const TESTS = "/project/s-clinic/tests.csv";
+    const OWN = `/${ANALYSIS_ID}/runs/r1/s1/de.csv`;
+    const cardOf = (path: string, chart: object | null = null) => ({
+        type: "data-presentation",
+        id: "pres-1",
+        content: { kind: "svg", markup: "<svg><text>ISG15</text></svg>" },
+        liveView: {
+            version: 1,
+            tab: "new",
+            view: ViewSchema.parse({ kind: "table", source: { path }, chart, filters: [{ kind: "set", column: "patient", values: ["Patient 17"] }] }),
+        },
+    });
+    const transcriptOf = (...parts: readonly object[]) => ({ messages: [{ role: "assistant", parts: [{ type: "text", text: "Here." }, ...parts] }] });
+
+    function readerOf(drives: readonly string[]) {
+        const indexRoots = drives.map((indexRootId) => ({ indexRootId, name: "Clinic", root: { hostPath: "/srv/clinic" }, protected: true }));
+        const readAccess = createReadAccess({
+            files: memoryHost({}).host,
+            resolveProjectView: () => Promise.resolve({ ...EMPTY_PROJECT_VIEW, project: { indexRoots } }),
+        });
+        return { readAccess, session: sessionFor() };
+    }
+
+    it("scenario: A filter value of a protected file", async () => {
+        const text = JSON.stringify(await withoutUnreadableViews(readerOf([]), transcriptOf(cardOf(TREATED), cardOf(OWN))));
+
+        expect(text.split("Patient 17")).toHaveLength(2);
+        expect(text).not.toContain(TREATED);
+        expect(text.split("<text>ISG15")).toHaveLength(3);
+    });
+
+    it("scenario: Only the file of the tests is protected", async () => {
+        const box = { type: "box", x: "arm", y: "value", tests: { dataPath: TESTS, first: "a", second: "b", p: "p" } };
+        const { liveView: _liveView, ...picture } = cardOf(OWN, box);
+
+        expect(await withoutUnreadableViews(readerOf([]), cardOf(OWN, box))).toEqual(picture);
+    });
+
+    it("scenario: A reader with the right", async () => {
+        const answer = transcriptOf(cardOf(TREATED));
+
+        expect(await withoutUnreadableViews(readerOf(["s-clinic"]), answer)).toEqual(answer);
+    });
+
+    it("is gone after a failed decision, and when nobody can read its form", async () => {
+        const later = { ...cardOf(OWN), liveView: { version: 2, view: { secret: "Patient 17" } } };
+
+        const failing = { allows: () => errAsync({ type: "read_failed" as const, op: "readAccess.view", cause: new Error("down") }) };
+
+        expect(JSON.stringify(await withoutUnreadableViews({ readAccess: failing, session: sessionFor() }, cardOf(OWN)))).not.toContain("Patient 17");
+        expect(JSON.stringify(await withoutUnreadableViews(readerOf([]), later))).not.toContain("Patient 17");
+    });
+
+    it("costs no decision and no copy in an answer with no view", async () => {
+        const answer = transcriptOf({ type: "data-plan", id: "p" });
+
+        expect(await withoutUnreadableViews({ readAccess: refusingReadAccess, session: sessionFor() }, answer)).toBe(answer);
     });
 });

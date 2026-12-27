@@ -619,3 +619,21 @@ export type View = z.infer<typeof ViewSchema>;
 /** A `View` as an agent or a link writes it: a member with a default can be absent. */
 export type ViewInput = z.input<typeof ViewSchema>;
 export type ViewOf<Kind extends View["kind"]> = Extract<View, { kind: Kind }>;
+
+/** A view of a file. */
+export type FileView = Extract<View, { source: unknown }>;
+
+/**
+ * What a card opens beside the chat. `new` opens a tab, and `open` changes the tab that was open when the person sent
+ * the message. Null is only a link. The view holds no selection, because that belongs to the person.
+ */
+export const LiveViewSchema = z.object({
+    version: z.literal(VIEW_VERSION),
+    view: ViewSchema.transform((view, ctx): FileView => {
+        if ("source" in view) return view;
+        ctx.addIssue({ code: "custom", message: "A live view shows a file." });
+        return z.NEVER;
+    }),
+    tab: z.enum(["new", "open"]).nullable(),
+});
+export type LiveView = z.infer<typeof LiveViewSchema>;
