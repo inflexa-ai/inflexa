@@ -126,6 +126,40 @@ describe("replaceProfileNotes", () => {
         expect(await wordsOnly()).toEqual(["new", "not listed", "of a step"]);
     });
 
+    /** The output folders of the drive, and the older words of a profile on a file at each kind of place. */
+    const OUTPUT_FOLDERS = ["out/a1", "out/a2"];
+    const OLDER = ["moved", "deep", "dataset", "near", "both"].map((name) => fileNote(`k-${name}`, name));
+
+    async function listAroundOutputFolders(): Promise<void> {
+        await list(
+            "src1",
+            listed("out/a1/moved.csv", "k-moved"),
+            listed("out/a1/deep/er/moved.csv", "k-deep"),
+            { ...listed("out/a2", "k-dataset"), kind: "dataset", dataset: "zarr", members: 2 },
+            listed("out/a10/near.csv", "k-near"),
+            listed("out/a1/copy.csv", "k-both"),
+            listed("data/copy.csv", "k-both"),
+        );
+        await replace("src1", OLDER);
+    }
+
+    it("keeps the older words of a file that the drive lists only in an output folder", async () => {
+        await listAroundOutputFolders();
+
+        const done = await replaceProfileNotes(pool, "src1", [], { outputFolders: OUTPUT_FOLDERS });
+
+        expect(await wordsOnly()).toEqual(["dataset", "deep", "moved"]);
+        expect(done._unsafeUnwrap().deleted).toBe(2);
+    });
+
+    it("keeps the same words at the completion of a drive with no file to describe", async () => {
+        await listAroundOutputFolders();
+
+        (await completeEmpty(pool, "src1", false, OUTPUT_FOLDERS))._unsafeUnwrap();
+
+        expect(await wordsOnly()).toEqual(["dataset", "deep", "moved"]);
+    });
+
     it("gives the words and the digests of the listed keys, and keeps a vector of an equal digest", async () => {
         await list("src1", listed("a.csv", "k1"));
         await replace("src2", [fileNote("k1", "from src2", "d1"), fileNote("k2", "not listed in src1", "d2")]);

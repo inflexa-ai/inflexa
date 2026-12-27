@@ -16,8 +16,8 @@ import { fileItem, profileResult } from "../../contracts/__fixtures__/data-profi
 import type { DataProfileResult } from "../../contracts/data-profile.js";
 import { tryMutation, withTransaction, type TransactionQuerier } from "../../lib/db-result.js";
 import type { Querier } from "../db.js";
-import { replaceProfileNotes, type NoteWrite } from "../file-notes.js";
-import { deleteListedItems, upsertListedItems, type ListedItem } from "../items.js";
+import { replaceProfileNotes, type NoteWrite, type ProfileNote } from "../file-notes.js";
+import { deleteListedFiles, upsertListedFiles, type ListedFile } from "../listed-files.js";
 import {
     beginIndexRootProfile,
     claimIndexRootProfile,
@@ -115,7 +115,7 @@ async function behind<T>(held: (client: PoolClient) => Promise<unknown>, other: 
 }
 
 /** The note of a group, as a profile writes it. */
-function groupNote(key: string): NoteWrite {
+function groupNote(key: string): NoteWrite<ProfileNote> {
     return { note: { target: "group", key, name: key, pattern: key, files: 1, note: null, header: null }, embedding: [1, 0, 0], textDigest: null };
 }
 
@@ -353,11 +353,11 @@ describe("the ledger of the index root profiles", () => {
 
         /** Write the listed items of `s1`: a file, or a dataset for a path in `datasets`. */
         async function items(paths: readonly string[], version = "v1", datasets: readonly string[] = []): Promise<void> {
-            const listed = paths.map((path): ListedItem => {
+            const listed = paths.map((path): ListedFile => {
                 const file = { path, sizeBytes: 1, format: null, columns: null, version, modifiedAt: "2026-12-01T00:00:00.000Z", fileKey: null };
                 return datasets.includes(path) ? { ...file, kind: "dataset", dataset: "zarr", members: 2 } : { ...file, kind: "file" };
             });
-            (await upsertListedItems(pool, { kind: "index_root", indexRootId: "s1" }, listed))._unsafeUnwrap();
+            (await upsertListedFiles(pool, "s1", listed))._unsafeUnwrap();
         }
 
         /** A success whose listing is the items of now. */
@@ -381,7 +381,7 @@ describe("the ledger of the index root profiles", () => {
             await items(["a.csv"]);
             await succeed();
 
-            (await deleteListedItems(pool, { kind: "index_root", indexRootId: "s1" }, ["a.csv"]))._unsafeUnwrap();
+            (await deleteListedFiles(pool, "s1", ["a.csv"]))._unsafeUnwrap();
             expect(await newer()).toBe(false);
             await items(["a.csv"]);
 
@@ -584,41 +584,40 @@ describe("the ledger of the index root profiles", () => {
             for (const indexRootId of ["s1", "s2"]) {
                 await claim(indexRootId, `wf-${indexRootId}`);
                 const row = groupNote("group/g");
-                (await replaceProfileNotes(pool, { kind: "index_root", indexRootId }, [[row]]))._unsafeUnwrap();
+                (await replaceProfileNotes(pool, indexRootId, [[row]]))._unsafeUnwrap();
                 await complete(indexRootId, `wf-${indexRootId}`, RESULT);
             }
 
             expect((await completeEmpty(pool, "s1"))._unsafeUnwrap()).toEqual({ kind: "completed", deadWorkflowId: null });
 
-            const { rows } = await pool.query<{ index_root_id: string }>("SELECT owner_id AS index_root_id FROM cortex_file_notes ORDER BY owner_id");
+            const { rows } = await pool.query<{ index_root_id: string }>("SELECT index_root_id FROM cortex_group_notes ORDER BY index_root_id");
             expect(rows).toEqual([{ index_root_id: "s2" }]);
         });
 
         it("keeps the notes and the result when the caller says so, and an older replace that ends later writes nothing", async () => {
-            const root = { kind: "index_root", indexRootId: "s1" } as const;
             await claim("s1", "wf-1");
-            (await replaceProfileNotes(pool, root, [[groupNote("group/g")]]))._unsafeUnwrap();
+            (await replaceProfileNotes(pool, "s1", [[groupNote("group/g")]]))._unsafeUnwrap();
             await complete("s1", "wf-1", RESULT);
-            async function* late(): AsyncGenerator<NoteWrite[]> {
+            async function* late(): AsyncGenerator<NoteWrite<ProfileNote>[]> {
                 expect((await completeEmpty(pool, "s1", true))._unsafeUnwrap()).toEqual({ kind: "completed", deadWorkflowId: null });
                 yield [groupNote("group/late")];
             }
 
-            (await replaceProfileNotes(pool, root, late()))._unsafeUnwrap();
+            (await replaceProfileNotes(pool, "s1", late()))._unsafeUnwrap();
 
             expect(await read("s1")).toMatchObject({ status: "completed", error: null, workflowId: null, result: RESULT });
-            const { rows } = await pool.query("SELECT key FROM cortex_file_notes WHERE owner_id = 's1'");
+            const { rows } = await pool.query("SELECT key FROM cortex_group_notes WHERE index_root_id = 's1'");
             expect(rows).toEqual([{ key: "group/g" }]);
         });
 
         it("keeps the notes of a running attempt, because it completes nothing", async () => {
             await claim("s1", "wf-1");
             const row = groupNote("group/g");
-            (await replaceProfileNotes(pool, { kind: "index_root", indexRootId: "s1" }, [[row]]))._unsafeUnwrap();
+            (await replaceProfileNotes(pool, "s1", [[row]]))._unsafeUnwrap();
 
             expect((await completeEmpty(pool, "s1"))._unsafeUnwrap()).toEqual({ kind: "held" });
 
-            expect((await pool.query("SELECT 1 FROM cortex_file_notes WHERE owner_id = 's1'")).rowCount).toBe(1);
+            expect((await pool.query("SELECT 1 FROM cortex_group_notes WHERE index_root_id = 's1'")).rowCount).toBe(1);
         });
 
         it("leaves the rows of a later profile alone, and rejects the page of an earlier replace that ends after the completion", async () => {
@@ -631,13 +630,13 @@ describe("the ledger of the index root profiles", () => {
             const atFirstPage = new Promise<void>((resolve) => {
                 reached = resolve;
             });
-            async function* earlier(): AsyncGenerator<NoteWrite[]> {
+            async function* earlier(): AsyncGenerator<NoteWrite<ProfileNote>[]> {
                 yield [groupNote("group/a")];
                 reached();
                 await held;
                 yield [groupNote("group/b")];
             }
-            const replace = replaceProfileNotes(pool, { kind: "index_root", indexRootId: "s1" }, earlier());
+            const replace = replaceProfileNotes(pool, "s1", earlier());
             await atFirstPage;
             // The row of the earlier attempt settles with a failure, then the index root has no file and completes empty.
             await fail("s1", "wf-1", "orphan");
@@ -645,7 +644,7 @@ describe("the ledger of the index root profiles", () => {
             release();
             (await replace)._unsafeUnwrap();
 
-            const { rows } = await pool.query<{ key: string }>("SELECT key FROM cortex_file_notes WHERE owner_id = 's1'");
+            const { rows } = await pool.query<{ key: string }>("SELECT key FROM cortex_group_notes WHERE index_root_id = 's1'");
             expect(rows).toEqual([]);
         });
 
@@ -659,7 +658,7 @@ describe("the ledger of the index root profiles", () => {
                 await page.query("BEGIN");
                 await page.query("SELECT 1 FROM cortex_index_root_profiles WHERE index_root_id = 's1' FOR SHARE");
                 await page.query(
-                    `INSERT INTO cortex_file_notes (owner_kind, owner_id, target, key, name, pattern, files, embedding, generation)
+                    `INSERT INTO cortex_group_notes (owner_kind, owner_id, target, key, name, pattern, files, embedding, generation)
                      VALUES ('index_root', 's1', 'group', 'group/g', 'g', 'g', 1, '[1,0,0]', nextval('cortex_notes_generation'))`,
                 );
 
@@ -679,7 +678,7 @@ describe("the ledger of the index root profiles", () => {
                 page.release();
             }
 
-            expect((await pool.query("SELECT 1 FROM cortex_file_notes WHERE owner_id = 's1'")).rowCount).toBe(0);
+            expect((await pool.query("SELECT 1 FROM cortex_group_notes WHERE index_root_id = 's1'")).rowCount).toBe(0);
         });
 
         it("clears the last attempt", async () => {
@@ -752,7 +751,7 @@ describe("the ledger of the index root profiles", () => {
         it("writes over the revision that the caller saw, also one with microseconds, and keeps its attempt, its start, and its notes", async () => {
             await claim("s1", "wf-1");
             const row = groupNote("group/g");
-            (await replaceProfileNotes(pool, { kind: "index_root", indexRootId: "s1" }, [[row]]))._unsafeUnwrap();
+            (await replaceProfileNotes(pool, "s1", [[row]]))._unsafeUnwrap();
             await complete("s1", "wf-1", RESULT);
             await pool.query("UPDATE cortex_index_root_profiles SET completed_at = '2026-01-02 03:04:05.678999+00' WHERE index_root_id = 's1'");
             const seen = await read("s1");
@@ -763,7 +762,7 @@ describe("the ledger of the index root profiles", () => {
             const after = await read("s1");
             expect(after).toMatchObject({ status: "completed", result: FACTS, workflowId: "wf-1", startedAt: seen?.startedAt });
             expect(after?.completedAt).not.toBe(seen?.completedAt);
-            expect((await pool.query("SELECT 1 FROM cortex_file_notes WHERE owner_id = 's1'")).rowCount).toBe(1);
+            expect((await pool.query("SELECT 1 FROM cortex_group_notes WHERE index_root_id = 's1'")).rowCount).toBe(1);
         });
 
         it("writes nothing over a newer completion", async () => {
@@ -1005,8 +1004,8 @@ describe("the ledger of the index root profiles", () => {
 
         async function item(indexRootId: string): Promise<void> {
             await pool.query(
-                `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, version, modified_at)
-                 VALUES ('index_root', $1, 'a.csv', 'listed', 'file', 1, '1', now())`,
+                `INSERT INTO cortex_listed_files (index_root_id, path, shape, size_bytes, version, modified_at)
+                 VALUES ($1, 'a.csv', 'file', 1, '1', now())`,
                 [indexRootId],
             );
         }

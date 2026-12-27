@@ -279,10 +279,25 @@ const REPLACE_PROFILE_GROUPS = `INSERT INTO cortex_group_notes AS n (owner_id, o
     ON CONFLICT (owner_id, owner_kind, target, key) DO UPDATE SET ${setsOf("n", GROUP_FIELDS)}`;
 
 /**
+ * Whether `path` is in no folder of `folders`, a `text[]`. A path is in a folder when it is the folder, for a dataset,
+ * or is below it. The test looks up each leading part of the path in the array, and PostgreSQL hashes the array of a
+ * custom plan, thus the cost for one path does not grow with the count of the folders.
+ */
+export function outsideFoldersSql(path: string, folders: string): string {
+    return `NOT EXISTS (
+        SELECT FROM string_to_array(${path}, '/') AS of_path(parts), generate_series(1, cardinality(of_path.parts)) AS upto(depth)
+        WHERE array_to_string(of_path.parts[1:upto.depth], '/') = ANY(${folders}::text[]))`;
+}
+
+/**
  * The end of a replace of the drive `$1` with the generation `$2`: delete the older group and dimension notes of the
- * drive, and the older words that a profile of any drive wrote on a key that this drive lists. It deletes nothing when
- * the profile row holds a newer generation. Words of a step have no generation. The `EXISTS` is inside the choice of
- * the words, thus the profile row is locked before the first word.
+ * drive, and the older words that a profile of any drive wrote on a key that this drive lists outside the output folders
+ * `$3`, because no profile describes a file in one. It deletes nothing when the profile row holds a newer generation.
+ * Words of a step have no generation. The `EXISTS` is inside the choice of the words, thus the profile row is locked
+ * before the first word.
+ *
+ * The folders are tested only for the keys with older words: a scalar subquery of each such word reads the listed files
+ * by the key alone. Thus no plan reads the files of the drive for each word, also with no statistics.
  */
 const DELETE_OLDER = `WITH groups AS (
         DELETE FROM cortex_group_notes
@@ -293,14 +308,15 @@ const DELETE_OLDER = `WITH groups AS (
         WHERE ${generationHeld("$2::bigint")}
           AND w.file_key = ANY(ARRAY(SELECT file_key FROM cortex_listed_files WHERE index_root_id = $1 AND file_key IS NOT NULL))
           AND w.index_root_id IS NOT NULL AND w.generation < $2::bigint
+          AND (SELECT bool_or(l.index_root_id = $1 AND ${outsideFoldersSql("l.path", "$3")}) FROM cortex_listed_files l WHERE l.file_key = w.file_key)
         ORDER BY w.file_key COLLATE "C" FOR UPDATE),
     words AS (DELETE FROM cortex_file_notes n USING chosen c WHERE n.file_key = c.file_key RETURNING 1)
     SELECT ((SELECT count(*) FROM groups) + (SELECT count(*) FROM words))::int AS deleted`;
 
 /** The delete of {@link DELETE_OLDER}, also for the completion of a drive with no file to describe. */
-export function deleteOlderProfileNotes(q: Querier, indexRootId: string, generation: string): ResultAsync<number, DbError> {
+export function deleteOlderProfileNotes(q: Querier, indexRootId: string, generation: string, outputFolders: readonly string[]): ResultAsync<number, DbError> {
     return tryMutation("fileNotes.deleteOlderProfile", async () => {
-        const { rows } = await q.query<{ deleted: number }>({ text: DELETE_OLDER, values: [indexRootId, generation] });
+        const { rows } = await q.query<{ deleted: number }>({ text: DELETE_OLDER, values: [indexRootId, generation, outputFolders] });
         return presentFirst(rows, "the count of a delete").deleted;
     });
 }
@@ -341,6 +357,7 @@ async function replace(
     indexRootId: string,
     pages: Iterable<readonly NoteWrite<ProfileNote>[]> | AsyncIterable<readonly NoteWrite<ProfileNote>[]>,
     keepsOlder: boolean,
+    outputFolders: readonly string[],
 ): Promise<Result<NotesReplaced, DbError>> {
     const generation = await tryMutation("fileNotes.replaceProfile.start", async () => {
         const { rows } = await q.query<{ generation: string; records: number }>({ text: START_REPLACE, values: [indexRootId] });
@@ -359,7 +376,7 @@ async function replace(
         refused += writable.refused;
     }
     if (keepsOlder) return ok({ deleted: 0, generation: generation.value, written, refused });
-    const deleted = await deleteOlderProfileNotes(q, indexRootId, generation.value);
+    const deleted = await deleteOlderProfileNotes(q, indexRootId, generation.value, outputFolders);
     if (deleted.isErr()) return err(deleted.error);
     return ok({ deleted: deleted.value, generation: generation.value, written, refused });
 }
@@ -372,16 +389,17 @@ async function replace(
  * The replace takes a new generation and sets it on the profile row at its start, also when it gives no page. With no
  * row the start fails. A page writes only while the row holds no newer generation. The words about a file replace the
  * words that its key has, of any writer. At the end, when no newer replace started, the older notes go: see
- * `DELETE_OLDER`. The caller sets `keepsOlder` when its listing does not prove that the other files are gone. An error,
- * or a throw of `pages`, stops the replace before its delete.
+ * `DELETE_OLDER`. The caller sets `keepsOlder` when its listing does not prove that the other files are gone, and it
+ * gives in `outputFolders` the folders, below the root, whose files the profile does not describe. An error, or a throw
+ * of `pages`, stops the replace before its delete.
  */
 export function replaceProfileNotes(
     q: Querier,
     indexRootId: string,
     pages: Iterable<readonly NoteWrite<ProfileNote>[]> | AsyncIterable<readonly NoteWrite<ProfileNote>[]>,
-    opts: { readonly keepsOlder?: boolean } = {},
+    opts: { readonly keepsOlder?: boolean; readonly outputFolders?: readonly string[] } = {},
 ): ResultAsync<NotesReplaced, DbError> {
-    return new ResultAsync(replace(q, indexRootId, pages, opts.keepsOlder ?? false));
+    return new ResultAsync(replace(q, indexRootId, pages, opts.keepsOlder ?? false, opts.outputFolders ?? []));
 }
 
 /** The words of a profile about one listed file of a drive. `isDataset` is true for a folder. */

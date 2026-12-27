@@ -24,7 +24,7 @@ import { presentFirst } from "../lib/present.js";
 import { storedJson } from "../lib/stored-json.js";
 import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "./db.js";
-import { deleteOlderProfileNotes } from "./file-notes.js";
+import { deleteOlderProfileNotes, outsideFoldersSql } from "./file-notes.js";
 
 export type IndexRootProfileLifecycleStatus = "pending" | "running" | "completed" | "failed";
 
@@ -295,9 +295,7 @@ export function readAttemptState(
                     (EXTRACT(EPOCH FROM clock_timestamp() - p.attempt_at) / 3600)::float8 AS "hoursAgo",
                     CASE WHEN p.attempt_digest = $3 AND p.attempt_failures = 0 THEN EXISTS (
                         SELECT FROM cortex_listed_files i
-                        WHERE i.index_root_id = $1 AND i.changed_at > p.attempt_at
-                          AND NOT EXISTS (
-                              SELECT FROM unnest($2::text[]) AS o(folder) WHERE i.path = o.folder OR starts_with(i.path, o.folder || '/'))
+                        WHERE i.index_root_id = $1 AND i.changed_at > p.attempt_at AND ${outsideFoldersSql("i.path", "$2")}
                     ) ELSE false END AS "hasNewerItem"
              FROM (SELECT) AS one LEFT JOIN cortex_index_root_profiles p ON p.index_root_id = $1`,
             [indexRootId, [...listing.outputFolders], listing.digest],
@@ -331,7 +329,8 @@ export function lockIndexRootProfiles(client: TransactionQuerier, indexRootIds: 
  * Complete the profile of an index root with no file to describe in the transaction of the caller. The last attempt goes.
  * The caller sets `keepsNotes` when its listing does not prove that the other files are gone, so the result and notes
  * stay, else the older notes go, as at the end of a replace
- * ({@link deleteOlderProfileNotes}). The listed files follow the listing. The first statement holds the lock of the row until the commit: it waits for a
+ * ({@link deleteOlderProfileNotes}), and the words on the files in `outputFolders` stay. The listed files follow the
+ * listing. The first statement holds the lock of the row until the commit: it waits for a
  * page of a replace that holds the share lock of the row, so a delete takes a new snapshot after that page commits. The
  * write takes a generation for the row, thus a replace of an earlier attempt that ends later writes nothing. A replace
  * that a later claim starts waits for the commit, then takes a newer generation and keeps its notes, because nothing
@@ -341,7 +340,7 @@ export function lockIndexRootProfiles(client: TransactionQuerier, indexRootIds: 
 export function completeEmptyIndexRootProfile(
     client: TransactionQuerier,
     indexRootId: string,
-    { keepsNotes }: { readonly keepsNotes: boolean },
+    { keepsNotes, outputFolders }: { readonly keepsNotes: boolean; readonly outputFolders: readonly string[] },
 ): ResultAsync<IndexRootProfileEmptyCompletion, DbError> {
     return lockOrInsertRow(client, indexRootId).andThen((row) =>
         tryMutation("indexRootProfiles.completeEmpty", async () => {
@@ -362,7 +361,7 @@ export function completeEmptyIndexRootProfile(
             if (completed === undefined) return okAsync({ kind: "held" });
             const done = { kind: "completed", deadWorkflowId: completed.deadWorkflowId } as const;
             if (keepsNotes) return okAsync(done);
-            return deleteOlderProfileNotes(client, indexRootId, completed.generation).map(() => done);
+            return deleteOlderProfileNotes(client, indexRootId, completed.generation, outputFolders).map(() => done);
         }),
     );
 }
