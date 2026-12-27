@@ -1351,6 +1351,7 @@ describe("the rights on the words of a file come from the drives that list it no
         const generation = await driveNotes("d1", [
             groupNote("g", { note: { description: "treated plots", kind: "figure" } }),
             dimensionNote("dimension/treated", "treated"),
+            fileNote(keyIn("d1", "other.csv"), "a table"),
         ]);
         const groups = ["g/a.csv", "g/b.csv"].map((path) => ({ path, key: "g" }));
         (await setListedGroups(pool, "d1", groups, generation))._unsafeUnwrap();
@@ -1367,6 +1368,64 @@ describe("the rights on the words of a file come from the drives that list it no
         expect((await search({ reach }))._unsafeUnwrap().hits).toEqual([]);
         expect(await found(reach, "b.csv")).toEqual([[root("d1"), "g/b.csv", null, ""]]);
         expect(await entriesOf(open, "treated")).toEqual(["dimension/treated", "g"]);
+    });
+
+    /** The index root `d1` with the groups `g` and `h` of its profile. */
+    async function twoGroups(): Promise<void> {
+        await listed("d1", ["g/a.csv", "g/b.csv", "h/c.csv"]);
+        const generation = await driveNotes("d1", [
+            groupNote("g", { note: { description: "treated plots", kind: "figure" } }),
+            groupNote("h", { note: { description: "treated maps", kind: "figure" } }),
+        ]);
+        const groups = [
+            { path: "g/a.csv", key: "g" },
+            { path: "g/b.csv", key: "g" },
+            { path: "h/c.csv", key: "h" },
+        ];
+        (await setListedGroups(pool, "d1", groups, generation))._unsafeUnwrap();
+    }
+
+    const byMeaningOf = async (view: FileSearchReach): Promise<string[]> =>
+        (await search({ reach: view }))
+            ._unsafeUnwrap()
+            .hits.map((hit) => hit.entry)
+            .sort();
+
+    it("keeps a group shut when a look sees its protected member at a new path", async () => {
+        await twoGroups();
+        await listed("d2", ["copy.csv"], { fileKey: keyIn("d1", "g/a.csv") });
+        await listed("d1", ["moved/a.csv"], { fileKey: keyIn("d1", "g/a.csv") });
+        await gone("d1", "g/a.csv");
+
+        expect(await entriesOf(reach, "treated")).toEqual(["h"]);
+        expect(await byMeaningOf(reach)).toEqual(["h"]);
+        expect(await found(reach, "b.csv")).toEqual([[root("d1"), "g/b.csv", null, ""]]);
+    });
+
+    it("gives no group of an index root with a protected file of no group and no words of a profile", async () => {
+        await twoGroups();
+        await listed("d1", ["new.csv"]);
+        await listed("d2", ["copy.csv"], { fileKey: keyIn("d1", "new.csv") });
+
+        expect(await entriesOf(reach, "treated")).toEqual([]);
+        expect(await byMeaningOf(reach)).toEqual([]);
+        expect(await found(reach, "b.csv")).toEqual([[root("d1"), "g/b.csv", null, ""]]);
+
+        await gone("d2", "copy.csv");
+
+        expect(await entriesOf(reach, "treated")).toEqual(["g", "h"]);
+        expect(await found(reach, "b.csv")).toEqual([[root("d1"), "g/b.csv", null, "treated plots"]]);
+    });
+
+    it("keeps the groups open for a protected file that the profile described alone", async () => {
+        await twoGroups();
+        await listed("d1", ["alone.csv"]);
+        await driveNotes("d1", [fileNote(keyIn("d1", "alone.csv"), "treated cells")]);
+        await listed("d2", ["copy.csv"], { fileKey: keyIn("d1", "alone.csv") });
+
+        expect(await entriesOf(reach, "treated")).toEqual(["g", "h"]);
+        expect(await byMeaningOf(reach)).toEqual(["g", "h"]);
+        expect(await found(reach, "b.csv")).toEqual([[root("d1"), "g/b.csv", null, "treated plots"]]);
     });
 
     it("gives no run, no step, no title of a step, and no thread for a hit that is not open", async () => {

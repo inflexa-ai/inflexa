@@ -16,8 +16,8 @@
  * it does not open matches by its name and its path only, and its hit gives no run, no step, no title of a step, and no
  * thread. A group note of an analysis is open when the analysis is open in the view and no output of the group is
  * protected, and a dimension note when no output of the analysis is. A group note of an index root is open when the index
- * root is open and no protected index root of the reach lists the key of a file of the group, and a dimension note when
- * none lists the key of a file of the index root.
+ * root is open and no protected index root of the reach lists the key of a file of the group, nor of a file of the index
+ * root that `anyGroupSql` names, and a dimension note when none lists the key of a file of the index root.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -31,7 +31,7 @@ import { HARNESS_PRIVATE_DIR } from "../lib/private-dir.js";
 import type { Querier } from "./db.js";
 import type { DatasetKind, ItemOwner } from "./file-rows.js";
 import { findWord, sentenceAround, type SearchWord } from "./search-words.js";
-import { keySetSql as keySet, rightsSql, type ListingSql } from "./word-rights.js";
+import { anyGroupSql, keySetSql as keySet, rightsSql, type ListingSql } from "./word-rights.js";
 
 export const FILE_HIT_TYPES = ["output", "output-group", "summary", "synthesis", "project-file", "project-file-group", "dimension"] as const;
 export type FileHitType = (typeof FILE_HIT_TYPES)[number];
@@ -257,15 +257,22 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
         openWithNoKey: `o.analysis_id = ANY(${openAnalyses})`,
     };
     // A note row holds no listing, thus the protected files of an owner give its protected notes: the group of each one,
-    // and each dimension of an owner that has one.
-    const shieldOf = (set: string, files: string, kind: ItemOwner["kind"]): string => `${set} AS MATERIALIZED (
+    // and each dimension of an owner that has one. `whole` also gives each group of an owner.
+    const ownersOf = (files: string): string => `ANY(ARRAY(SELECT DISTINCT owner_id FROM ${files}))`;
+    const shieldOf = (set: string, files: string, kind: ItemOwner["kind"], whole?: string): string => `${set} AS MATERIALIZED (
             ${keySet(
                 keyOf("k.owner_id", "k.target", "k.key"),
                 `(SELECT owner_id, 'group' AS target, group_key AS key FROM ${files}
                   UNION
                   SELECT d.owner_id, d.target, d.key FROM cortex_group_notes d
-                  WHERE d.owner_kind = '${kind}' AND d.target = 'dimension'
-                    AND d.owner_id = ANY(ARRAY(SELECT DISTINCT owner_id FROM ${files}))) AS k`,
+                  WHERE d.owner_kind = '${kind}' AND d.target = 'dimension' AND d.owner_id = ${ownersOf(files)}${
+                      whole === undefined
+                          ? ""
+                          : `
+                  UNION
+                  SELECT d.owner_id, d.target, d.key FROM cortex_group_notes d
+                  WHERE d.owner_kind = '${kind}' AND d.target = 'group' AND d.owner_id = ${ownersOf(whole)}`
+                  }) AS k`,
             )})`;
     if (openAnalysisIds.length > 0) {
         withs.push(`shielded_items AS (
@@ -275,9 +282,9 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
     // With no protected index root in the reach, no file of an open one is protected, and the statement reads none.
     if (shutRootIds.length > 0) {
         withs.push(`shielded_files AS (
-            SELECT f.index_root_id AS owner_id, f.group_key FROM cortex_listed_files f
+            SELECT f.index_root_id AS owner_id, f.group_key, ${anyGroupSql("f")} AS any_group FROM cortex_listed_files f
             WHERE f.index_root_id = ANY(${openRoots}) AND ${isShut("f.file_key")})`);
-        withs.push(shieldOf("shielded_roots", "shielded_files", "index_root"));
+        withs.push(shieldOf("shielded_roots", "shielded_files", "index_root", "shielded_files WHERE any_group"));
     }
     const openGroup = (alias: string): string => {
         const noteKey = keyOf(`${alias}.owner_id`, `${alias}.target`, `${alias}.key`);

@@ -45,6 +45,18 @@ export function keySetSql(key: string, from: string): string {
     return `SELECT COALESCE(jsonb_object_agg(${key}, 1) FILTER (WHERE ${key} IS NOT NULL), '{}') AS keys FROM ${from}`;
 }
 
+/**
+ * Whether the listed file `alias`, whose key a protected index root of the view lists, can be a member of any group of its
+ * index root: it has no group, and no profile described it on its own. Then each group of that index root is shut. A listed
+ * file with no key is no such case: the host gives a file one key that stays through each move, thus it was never in a
+ * protected drive.
+ */
+export function anyGroupSql(alias: string): string {
+    // A key has at most one note. A scalar subquery is one probe of that key for each row, where `NOT EXISTS` can become a
+    // hash of all notes.
+    return `${alias}.group_key IS NULL AND (SELECT n.index_root_id FROM cortex_file_notes n WHERE n.file_key = ${alias}.file_key AND n.target = 'item') IS NULL`;
+}
+
 export type ViewRoot = { readonly indexRootId: string; readonly protected: boolean };
 
 export type AskedItem =
@@ -92,14 +104,17 @@ function shutPartsSql(hasProtected: boolean): string {
         shut AS MATERIALIZED (
             ${keySetSql("s.file_key", "cortex_listed_files s WHERE s.index_root_id = ANY($3::text[])")}),
         hit AS MATERIALIZED (
-            SELECT h.index_root_id, h.group_key FROM cortex_listed_files h
+            SELECT h.index_root_id, h.group_key, ${anyGroupSql("h")} AS any_group FROM cortex_listed_files h
             WHERE h.index_root_id = ANY($4::text[]) AND ${isShut("h.file_key")}),
         grouped AS MATERIALIZED (
-            ${keySetSql("g.index_root_id || chr(10) || g.group_key", "hit AS g")})
+            ${keySetSql("g.index_root_id || chr(10) || g.group_key", "hit AS g")}),
+        all_shut AS MATERIALIZED (
+            ${keySetSql("a.index_root_id", "hit AS a WHERE a.any_group")})
         SELECT DISTINCT index_root_id, NULL::text AS id FROM hit
         UNION ALL
         SELECT i.index_root_id, i.id FROM items i
-        WHERE i.kind = 'group' AND (SELECT keys FROM grouped) ? (i.index_root_id || chr(10) || i.id)
+        WHERE i.kind = 'group'
+          AND ((SELECT keys FROM all_shut) ? i.index_root_id OR (SELECT keys FROM grouped) ? (i.index_root_id || chr(10) || i.id))
         UNION ALL
         ${files}`;
 }
@@ -111,7 +126,8 @@ function shutPartsSql(hasProtected: boolean): string {
  *
  * - a file or a dataset is shut unless an open index root of the view lists its key and no protected one does, and one
  *   with no key is open, but not a folder with a listed file below it that a protected index root lists too;
- * - a group, whose id is its group key, is shut when one of its listed files has a key that a protected index root lists;
+ * - a group, whose id is its group key, is shut when one of its listed files has a key that a protected index root lists, and
+ *   each group of an index root with such a file that {@link anyGroupSql} names;
  * - the overview is shut when any listed file of the index root has one.
  *
  * It sends one statement, and none when the view has no asked index root open.

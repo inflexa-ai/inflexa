@@ -98,6 +98,28 @@ async function keyRows(indexRootId: string): Promise<KeyRow[]> {
     return rows;
 }
 
+describe("the group of a moved file", () => {
+    const groupsOf = async (indexRootId: string): Promise<[string, string | null][]> => (await listedRows(indexRootId)).map((row) => [row.path, row.group_key]);
+
+    it("comes from a listed row of its key in the same index root, and only to a new path", async () => {
+        await look("src1", keyedFile("a.csv", "ka", "va"), keyedFile("b.csv", "kb", "vb"), keyedFile("none.csv", null, "v"));
+        await pool.query("UPDATE cortex_listed_files SET group_key = CASE path WHEN 'a.csv' THEN 'ga' WHEN 'b.csv' THEN 'gb' ELSE 'gn' END");
+
+        // `b.csv` takes the key of `a.csv`, and it keeps the group of its own row.
+        await look("src1", keyedFile("moved.csv", "ka", "another version"), keyedFile("b.csv", "ka", "va"), keyedFile("plain.csv", null, "v"));
+        await look("src2", keyedFile("copy.csv", "ka", "va"));
+
+        expect(await groupsOf("src1")).toEqual([
+            ["a.csv", "ga"],
+            ["b.csv", "gb"],
+            ["moved.csv", "ga"],
+            ["none.csv", "gn"],
+            ["plain.csv", null],
+        ]);
+        expect(await groupsOf("src2")).toEqual([["copy.csv", null]]);
+    });
+});
+
 describe("the listing", () => {
     const root = "src1";
 

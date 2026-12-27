@@ -81,19 +81,26 @@ export function readListedPage(q: Querier, indexRootId: string, after: string | 
  * a listed row with its key and version, else those of the output whose stored copy it is. A row with no key asks for
  * none. Each row reads them in place: with no statistics, a join of these reads with the input can become a nested loop,
  * which reads the columns of the whole page one time for each row.
+ *
+ * In the same way a new row takes the group of a listed row of its key in its own index root, thus a member that moved
+ * stays one until the next profile. A row that is there already keeps its group. The `OFFSET 0` keeps the index root out
+ * of the choice of the index: with no statistics, the primary key would read each row of the index root for each file.
  */
 const UPSERT_LISTED_FILES = `WITH input AS (
         SELECT * FROM json_to_recordset($2::json)
             AS r(${PAGE_FIELDS}, shape text, members int, any_slice_name boolean, version text, modified_at timestamptz, file_key text)),
     written AS (
-    INSERT INTO cortex_listed_files AS l (index_root_id, path, shape, members, any_slice_name, size_bytes, format, columns, version, modified_at, file_key)
+    INSERT INTO cortex_listed_files AS l (index_root_id, path, shape, members, any_slice_name, size_bytes, format, columns, version, modified_at, file_key, group_key)
     SELECT $1, r.path, r.shape, r.members, r.any_slice_name, r.size_bytes, r.format,
            COALESCE(r.columns, CASE WHEN r.file_key IS NOT NULL THEN COALESCE(
                (SELECT f.columns FROM cortex_listed_files f
                 WHERE f.file_key = r.file_key AND f.version = r.version AND f.columns IS NOT NULL LIMIT 1),
                (SELECT o.columns FROM cortex_outputs o
                 WHERE o.file_key = r.file_key AND o.stored_version = r.version AND o.columns IS NOT NULL LIMIT 1)) END),
-           r.version, r.modified_at, r.file_key
+           r.version, r.modified_at, r.file_key,
+           CASE WHEN r.file_key IS NOT NULL THEN
+               (SELECT g.group_key FROM (SELECT index_root_id, group_key FROM cortex_listed_files WHERE file_key = r.file_key OFFSET 0) AS g
+                WHERE g.index_root_id = $1 AND g.group_key IS NOT NULL LIMIT 1) END
     FROM input r
     WHERE ${ROOT_HELD}
     ORDER BY r.path COLLATE "C"

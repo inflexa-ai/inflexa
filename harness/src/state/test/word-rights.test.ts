@@ -7,8 +7,9 @@ import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { presentFirst } from "../../lib/present.js";
 import type { Querier } from "../db.js";
+import { replaceProfileNotes, type NoteWrite, type ProfileNote } from "../file-notes.js";
 import { initCortexState } from "../init.js";
-import { upsertListedFiles, type ListedFile } from "../listed-files.js";
+import { deleteListedFiles, upsertListedFiles, type ListedFile } from "../listed-files.js";
 import { queryShutParts, type AskedItem, type AskedProfile, type ViewRoot } from "../word-rights.js";
 
 let pool: Pool;
@@ -131,6 +132,49 @@ describe("queryShutParts", () => {
                 { indexRootId: "second", items },
             ]),
         ).toEqual({ open: [true, ["g1"]], second: [false, []] });
+    });
+
+    it("keeps a group shut when a look sees its protected member at a new path", async () => {
+        await list("open", { "g1/a.csv": "k-both", "g1/b.csv": "k-1" }, "g1");
+        await list("open", { "g2/a.csv": "k-2" }, "g2");
+        await list("shut", { "copy.csv": "k-both" });
+
+        await list("open", { "moved/a.csv": "k-both" });
+        (await deleteListedFiles(pool, "open", ["g1/a.csv"]))._unsafeUnwrap();
+
+        expect(await ask(openProfile(group("g1"), group("g2")))).toEqual({ open: [true, ["g1"]] });
+    });
+
+    it("shuts each group of an index root with a protected file of no group and no words of a profile", async () => {
+        await list("open", { "g1/a.csv": "k-1" }, "g1");
+        await list("open", { "g2/a.csv": "k-2" }, "g2");
+        await list("open", { "new.csv": "k-both" });
+        await list("second", { "g1/a.csv": "k-3" }, "g1");
+        await list("shut", { "copy.csv": "k-both" });
+        const asked = [
+            { indexRootId: "open", items: [group("g1"), group("g2")] },
+            { indexRootId: "second", items: [group("g1")] },
+        ];
+
+        expect(await ask(asked)).toEqual({ open: [true, ["g1", "g2"]], second: [false, []] });
+
+        (await deleteListedFiles(pool, "shut", ["copy.csv"]))._unsafeUnwrap();
+
+        expect(await ask(asked)).toEqual({ open: [false, []], second: [false, []] });
+    });
+
+    it("keeps the groups open for a protected file that a profile described alone", async () => {
+        await list("open", { "g1/a.csv": "k-1" }, "g1");
+        await list("open", { "alone.csv": "k-both" });
+        await list("shut", { "copy.csv": "k-both" });
+        const words: NoteWrite<ProfileNote> = {
+            note: { target: "item", fileKey: "k-both", note: { description: "a table", kind: "result-table" } },
+            embedding: null,
+            textDigest: null,
+        };
+        (await replaceProfileNotes(pool, "open", [[words]]))._unsafeUnwrap();
+
+        expect(await ask(openProfile(group("g1")))).toEqual({ open: [true, []] });
     });
 
     it("reads the rights of the view of the read, thus the parts show again when the index root is open again", async () => {
