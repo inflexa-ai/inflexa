@@ -19,8 +19,9 @@ import {
     type SkillList,
     type TemplateList,
 } from "../../api/customization.ts";
-import { fail, promptSecret } from "../../lib/cli.ts";
-import { terminalEnv } from "../../lib/env.ts";
+import { confirm, fail, promptSecret } from "../../lib/cli.ts";
+import { terminalEnv, visibleText } from "../../lib/env.ts";
+import { launcherNoticeOf } from "../../lib/mcp_launcher.ts";
 import { acceptPastedCallbacks, deliverCallback, pasteCallbackHint } from "../../lib/oauth_callback.ts";
 import { openUrl, signInOpenHint, sshForwardCommand, type OpenExternalError } from "../../lib/open_external.ts";
 import { describeClientError, DEFAULT_CLIENT_OPTS, type ClientError, type ClientOpts } from "../api.ts";
@@ -627,6 +628,8 @@ function printMcpServer(server: McpServerView): void {
     console.log(`  ${server.name}  ${server.entry.enabled ? "on " : "off"}  ${mcpEntryText(server.entry)}${signIn}`);
     if (server.startFailure !== undefined)
         console.log(`  ${" ".repeat(server.name.length)}  ! did not start at ${server.startFailure.at}: ${server.startFailure.reason}`);
+    const notice = launcherNoticeOf(server.name, server.entry);
+    if (notice !== null) console.log(`  ${" ".repeat(server.name.length)}  ! ${visibleText(notice)}`);
 }
 
 /** `inflexa mcp ls`: each MCP server of the config, valid or with its problem, and the sign-in state of each OAuth server. */
@@ -800,11 +803,13 @@ export async function mcpImport(sourcePath: string, name: string, flags: { as?: 
 }
 
 function printRegistryServer(server: RegistryServerView): void {
-    console.log(`  ${server.name}  ${server.version}${server.title === undefined ? "" : `  ${server.title}`}`);
-    if (server.description.length > 0) console.log(`    ${server.description}`);
+    // The publisher writes this text. An escape sequence in it could hide an option of the command.
+    const write = (line: string): void => console.log(visibleText(line));
+    write(`  ${server.name}  ${server.version}${server.title === undefined ? "" : `  ${server.title}`}`);
+    if (server.description.length > 0) write(`    ${server.description}`);
     for (const install of server.installs) {
         const inputs = install.inputs.map((input) => `${input.name}${input.secret ? " (secret)" : ""}${input.required ? "" : "?"}`);
-        console.log(`    [${install.id}] ${install.kind}  ${install.label}${inputs.length === 0 ? "" : `  needs: ${inputs.join(", ")}`}`);
+        write(`    [${install.id}] ${install.kind}  ${install.label}${inputs.length === 0 ? "" : `  needs: ${inputs.join(", ")}`}`);
     }
 }
 
@@ -822,12 +827,12 @@ export async function mcpSearch(text: string, flags: JsonFlag, opts: ClientOpts 
 }
 
 /** The flags of `inflexa mcp install`. */
-export type McpInstallFlags = { as?: string; option?: string; input?: string[] };
+export type McpInstallFlags = { as?: string; option?: string; command?: string; input?: string[] };
 
 /**
  * `inflexa mcp install <registry-name>`: add a server of the MCP Registry. A person at a terminal types each secret in
  * a masked prompt. With no terminal, for example from the chat agent, a secret stays empty, and
- * `inflexa credential set` gives it later.
+ * `inflexa credential set` gives it later. There, `--command` puts the command into the approval that the person reads.
  */
 export async function mcpInstall(registryName: string, flags: McpInstallFlags, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
     const page = (await searchMcpRegistry(registryName, undefined, opts)).match(identity, failOn);
@@ -835,13 +840,21 @@ export async function mcpInstall(registryName: string, flags: McpInstallFlags, o
     const optionId = flags.option === undefined ? server.installs[0]?.id : Number(flags.option);
     const install =
         server.installs.find((candidate) => candidate.id === optionId) ?? fail(`The server "${registryName}" has no install option ${flags.option ?? ""}.`);
+    const shown = visibleText(install.label);
+    console.log(install.kind === "remote" ? `This server is at: ${shown}` : `This server runs on this computer: ${shown}`);
+    if (flags.command === undefined) {
+        if (!process.stdin.isTTY) fail("Give --command <text>: the full command, or the URL, that `inflexa mcp search` shows for this option.");
+        if (!(await confirm("Install it?"))) fail("Nothing is installed.");
+    }
     const inputs: Record<string, string> = Object.fromEntries((flags.input ?? []).map((text) => keyValue("--input", text)));
     for (const input of install.inputs) {
         if (input.secret && inputs[input.name] === undefined && process.stdin.isTTY)
             inputs[input.name] = await promptSecret(`${input.name}${input.description === undefined ? "" : ` (${input.description})`}`);
     }
     const name = flags.as ?? registryName.slice(registryName.lastIndexOf("/") + 1).toLowerCase();
-    const added = (await installMcpServer({ registryName, version: server.version, install: install.id, name, inputs }, opts)).match(identity, failOn);
+    const added = (
+        await installMcpServer({ registryName, version: server.version, install: install.id, command: flags.command ?? shown, name, inputs }, opts)
+    ).match(identity, failOn);
     console.log(MCP_REPEAT_WARNING);
     console.log(`Added the MCP server "${added.name}" from the MCP Registry.`);
 }

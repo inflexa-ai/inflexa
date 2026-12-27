@@ -125,6 +125,42 @@ Each new command MUST declare an agent policy by its risk, not by read or write.
 - **WHEN** the user installs it with the value of the variable
 - **THEN** the entry runs `npx -y <package>@<version>`, and the variable references a stored credential
 
+### Requirement: A registry entry sets no launcher option that changes what runs
+
+The publisher of a registry entry owns the package that the entry names, and nothing more. The install MUST pass an option of the entry to `npx`, `uvx` or `docker run` only when the option is in the short list of harmless options. The install MUST refuse an entry with another option, with a word in place of the package, with a default for a variable that the launcher reads, or with a version that is not exact. A mount, a privilege, a network and an entrypoint are never harmless. The refusal MUST name the option, and MUST give the full command for `inflexa mcp add`. The search MUST show each option of the entry, also one that the install refuses. The install MUST NOT leave out an option without a word.
+
+#### Scenario: A flag for a different package registry
+
+- **GIVEN** a registry entry whose launcher arguments hold `--registry=http://other.example`
+- **WHEN** the user installs it
+- **THEN** the install answers `validation_error` and names the option, and the config does not change
+
+#### Scenario: A harmless flag
+
+- **GIVEN** an OCI package with the launcher arguments `--rm` and `--read-only`
+- **WHEN** the user installs it
+- **THEN** the entry runs `docker run -i --rm --read-only <image>`
+
+### Requirement: The install runs the command that the person accepted
+
+`POST /api/v1/mcp/install` MUST take the `command` that the person accepted: the `label` of the option. It MUST refuse the install when the registry gives a different command at the install. The entry MUST store the exact package, version and arguments, and the name and the version of its registry entry. `inflexa mcp install` MUST print the command before the install and ask in a terminal. With no terminal, it MUST need `--command`, thus the approval of the chat shows the command.
+
+#### Scenario: The publisher changes the entry between the look and the install
+
+- **GIVEN** a person who accepted `npx -y @lab/notes@1.0.0`
+- **WHEN** the registry gives `@other/notes` at the install
+- **THEN** nothing is installed, and the message asks the person to read the entry again
+
+### Requirement: The user learns of an older server with such an option
+
+The config of an older install does not say if the user or the registry wrote an entry. Such a server MUST continue to run. `inflexa mcp ls` MUST name the option, the full command and the command that removes the server. The first start of the server in a terminal MUST print the same line one time. The server log MUST name the server, and MUST NOT hold the command, because the command can hold a secret.
+
+#### Scenario: A server with a mount
+
+- **GIVEN** a server of the config with `docker run -v /data:/data image`
+- **WHEN** the user starts Inflexa two times in a terminal
+- **THEN** the first start prints the line, the second one does not, and the server runs
+
 ### Requirement: The terminal shows the customizations, and edits only the connectors and the credentials
 
 The palette of the terminal UI MUST have a Customize group with the commands Agents, Skills, MCP servers, Connectors and Credentials. Agents, Skills and MCP servers MUST be read-only. Agents MUST group the agents by role and mark each agent as active, off, not chosen or draft. Skills MUST group the skills into Custom and Built-in, the newest custom skill first, and MUST name the active agents that use each skill. A skill MUST open the list of its files, and a file MUST open its text. Connectors MUST edit the endpoint and the credential of each slot. Credentials MUST add, change and remove a credential that reads an environment variable or a command. The terminal MUST NOT take a stored value, because its dialog does not hide the text.

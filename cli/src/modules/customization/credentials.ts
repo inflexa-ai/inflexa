@@ -116,7 +116,8 @@ function asAuthConfig(source: Exclude<CredentialSourceConfig, { kind: "stored" }
     return { ...source, scheme: "bearer" };
 }
 
-const REFERENCE_OPEN = "${cred:";
+/** The start of a credential reference in a value of the config. */
+export const CREDENTIAL_REFERENCE_OPEN = "${cred:";
 
 /**
  * The text with each `${cred:<name>}` reference replaced by the value of the credential. A reference whose credential
@@ -126,11 +127,11 @@ export async function resolveCredentialReferences(text: string, reader: Credenti
     let out = "";
     let from = 0;
     for (;;) {
-        const start = text.indexOf(REFERENCE_OPEN, from);
+        const start = text.indexOf(CREDENTIAL_REFERENCE_OPEN, from);
         if (start === -1) return out + text.slice(from);
-        const end = text.indexOf("}", start + REFERENCE_OPEN.length);
+        const end = text.indexOf("}", start + CREDENTIAL_REFERENCE_OPEN.length);
         if (end === -1) return out + text.slice(from);
-        out += text.slice(from, start) + ((await reader.read(text.slice(start + REFERENCE_OPEN.length, end))) ?? "");
+        out += text.slice(from, start) + ((await reader.read(text.slice(start + CREDENTIAL_REFERENCE_OPEN.length, end))) ?? "");
         from = end + 1;
     }
 }

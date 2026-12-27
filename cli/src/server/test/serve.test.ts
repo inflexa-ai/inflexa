@@ -583,6 +583,23 @@ describe("the line that the server log gets at the stop", () => {
     });
 });
 
+describe("tellLauncherNotices", () => {
+    test("prints each notice at the first start in a terminal only", () => {
+        const dir = mkdtempSync(join(tmpdir(), "launchers-"));
+        onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+        const told = join(dir, "told");
+        const lines: string[] = [];
+        const start = (isTerminal: boolean): void =>
+            serveModule.tellLauncherNotices(told, ['The MCP server "notes" runs with "-v".'], { isTerminal, write: (line) => lines.push(line) });
+
+        start(false);
+        expect(lines).toEqual([]);
+        start(true);
+        start(true);
+        expect(lines).toEqual(['The MCP server "notes" runs with "-v".']);
+    });
+});
+
 describe("rotateServerLog", () => {
     test("a log below the bound, or no log, stays as it is", () => {
         const path = join(tempDir(), "server.dev.log");

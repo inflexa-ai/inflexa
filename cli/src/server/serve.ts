@@ -1,4 +1,4 @@
-import { closeSync, copyFileSync, fstatSync, openSync, readSync, statSync, truncateSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fstatSync, openSync, readSync, statSync, truncateSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 
@@ -19,13 +19,16 @@ import { describeCause } from "../lib/cause.ts";
 import { fail } from "../lib/cli.ts";
 import { selfInvocation } from "../lib/self_invocation.ts";
 import { SERVE_AFTER_PID_FLAG, SERVE_AFTER_START_FLAG, SERVE_DETACHED_CHILD_FLAG } from "../lib/child_flags.ts";
+import { readConfig } from "../lib/config.ts";
 import { env, fsPoolSize, printable, serverChildEnv, visibleText } from "../lib/env.ts";
 import { errnoCode, mkdirResult, READ_NO_FOLLOW_FLAGS, renameResult, rmResult, statResult, unlinkResult, writeFileResult, type FsError } from "../lib/fs.ts";
 import { foreignHost, isProcessAlive, ownProcessIdentity, type ProcessIdentity } from "../lib/lock.ts";
 import { getLogger } from "../lib/log.ts";
+import { launcherNoticeOf } from "../lib/mcp_launcher.ts";
 import { onShutdown, setSignalStop, shutdown, shutdownStarted, SIGINT_EXIT_CODE } from "../lib/shutdown.ts";
 import { runEvery } from "../lib/timer.ts";
 import { watchAnalysisActivity } from "../modules/analysis/activity.ts";
+import { mcpRecordsOf } from "../modules/customization/catalog.ts";
 import { watchPendingFlush } from "../modules/libs/store.ts";
 import { ownInstall, stableExecutable } from "../modules/update/channel.ts";
 import { buildApp } from "./app.ts";
@@ -234,6 +237,10 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
         lifecycle.stopForSignal(SIGINT_EXIT_CODE);
     });
 
+    // The command of a user can hold a secret, thus the log has the name of the server only.
+    for (const { name } of launcherNotices())
+        getLogger("server").warn({ server: name }, "an MCP server runs with a launcher setting that a registry entry must not set; `inflexa mcp ls` shows it");
+
     const url = serverBaseUrl(env.serverPort);
     // The requested size, not the measured one: the runtime clamps the value, and it gives no reader of its pool.
     const pool = fsPoolSize() ?? "default";
@@ -281,6 +288,33 @@ export async function runServeDetached(serveOpts: ServeDetachedOpts): Promise<vo
     answered.match(
         (server) => console.log(`Inflexa server started: pid ${server.discovery.pid}, port ${server.discovery.port}.\n  Log: ${env.serverLogPath}`),
         (e) => fail(describeServerError(e)),
+    );
+    const notices = launcherNotices().map(({ line }) => line);
+    tellLauncherNotices(`${env.serverFilePath}.launchers-told`, notices, { isTerminal: process.stderr.isTTY, write: (line) => console.error(line) });
+}
+
+/** Each MCP server of the config that `launcherNoticeOf` has a line for. */
+function launcherNotices(): { readonly name: string; readonly line: string }[] {
+    return mcpRecordsOf(readConfig()).flatMap((record) => {
+        const line = "entry" in record ? launcherNoticeOf(record.name, record.entry) : null;
+        return line === null ? [] : [{ name: record.name, line }];
+    });
+}
+
+/**
+ * Print `notices` at the first start of a server in a terminal, and never again: `inflexa mcp ls` and the server log keep
+ * them. The file at `toldPath` is the record. A start with no terminal, for example from the TUI, leaves the record open.
+ */
+export function tellLauncherNotices(
+    toldPath: string,
+    notices: readonly string[],
+    opts: { readonly isTerminal: boolean; readonly write: (line: string) => void },
+): void {
+    if (!opts.isTerminal || existsSync(toldPath)) return;
+    for (const notice of notices) opts.write(visibleText(notice));
+    writeFileResult(toldPath, "", "record the notices of the MCP servers", { mode: 0o600, flag: "wx" }).match(
+        () => undefined,
+        (e) => getLogger("server").warn({ err: e.cause, path: toldPath }, "could not record the notices of the MCP servers"),
     );
 }
 

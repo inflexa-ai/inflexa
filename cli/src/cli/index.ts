@@ -1210,10 +1210,11 @@ export function buildProgram(): Command {
             .argument("<registry-name>", "The name in the registry, for example io.github.owner/server")
             .option("--as <name>", "The name in this config")
             .option("--option <id>", "The install option that `inflexa mcp search` lists (default: the first)")
+            .option("--command <text>", "The full command or URL that you accept, as `inflexa mcp search` shows it; necessary with no terminal")
             .option("--input <key=value...>", "A value that the server asks for; a secret is typed in a masked prompt"),
         "instance",
         { kind: "approval", exactGrant: true },
-        async (registryName: string, options: { as?: string; option?: string; input?: string[] }) => {
+        async (registryName: string, options: { as?: string; option?: string; command?: string; input?: string[] }) => {
             const { mcpInstall } = await import("../client/commands/customization.ts");
             await mcpInstall(registryName, options);
         },

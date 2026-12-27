@@ -120,6 +120,7 @@ const installMcpBody = z.object({
     registryName: z.string().min(1),
     version: z.string().min(1),
     install: z.number().int().nonnegative(),
+    command: z.string().min(1),
     name: z.string().min(1),
     inputs: z.record(z.string(), z.string()),
 });
@@ -183,6 +184,8 @@ function codeOf(e: CustomizationError): ApiErrorCode | null {
         case "role_mismatch":
         case "unknown_install":
         case "missing_input":
+        case "refused_launcher_setting":
+        case "registry_entry_changed":
             return "validation_error";
         case "sign_in_failed":
         case "registry_unavailable":

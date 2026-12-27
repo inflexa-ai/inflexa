@@ -120,3 +120,10 @@ export function isPrintableAscii(char: string): boolean {
 export function isHttpsUrl(value: string): boolean {
     return URL.canParse(value) && new URL(value).protocol === "https:";
 }
+
+const SHELL_PLAIN_CHARS = ASCII_LOWERCASE + ASCII_UPPERCASE + ASCII_DIGITS + "@%+=:,./-_";
+
+/** `words` as one command line that a POSIX shell reads as the same words. */
+export function shellQuoted(words: readonly string[]): string {
+    return words.map((word) => (consistsOf(word, SHELL_PLAIN_CHARS) ? word : `'${word.replaceAll("'", `'\\''`)}'`)).join(" ");
+}

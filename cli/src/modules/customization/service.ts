@@ -99,7 +99,7 @@ import {
     type CredentialSourceConfig,
     type McpServerEntry,
 } from "../../lib/config.ts";
-import { env } from "../../lib/env.ts";
+import { env, visibleText } from "../../lib/env.ts";
 import { errnoCode, isAbsence, mkdirResult, readFileResult, renameResult, rmResult, writeFileResult, type FsError } from "../../lib/fs.ts";
 import { sha256Of } from "../../lib/hash.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
@@ -118,6 +118,8 @@ import {
     planInstall,
     readRegistryServer,
     searchRegistry,
+    installLabelOf,
+    type InstallError,
     type FoundMcpServer,
     type RegistryOpts,
 } from "./mcp_sources.ts";
@@ -143,8 +145,8 @@ export type CustomizationError =
     | { readonly type: "unknown_skill"; readonly name: string }
     | { readonly type: "unknown_candidate"; readonly name: string; readonly sourcePath: string }
     | { readonly type: "registry_unavailable"; readonly detail: string }
-    | { readonly type: "unknown_install"; readonly id: number }
-    | { readonly type: "missing_input"; readonly name: string }
+    | InstallError
+    | { readonly type: "registry_entry_changed"; readonly name: string }
     | { readonly type: "cannot_disable"; readonly id: string }
     | { readonly type: "builtin_agent"; readonly id: string }
     | { readonly type: "builtin_agent_file"; readonly id: string }
@@ -216,6 +218,15 @@ export function customizationErrorMessage(e: CustomizationError): string {
             return `The registry entry has no install option ${e.id}.`;
         case "missing_input":
             return `The server needs a value for "${e.name}".`;
+        case "refused_launcher_setting":
+            return visibleText(
+                `The registry entry sets "${e.setting}", which can change what runs on this computer or what it can reach, thus it is not installed. ` +
+                    `If you trust it, add the server yourself: inflexa mcp add <name> ${e.command}`,
+            );
+        case "registry_entry_changed":
+            return visibleText(
+                `The registry entry "${e.name}" does not run the command that you accepted, thus it is not installed. Read it again with \`inflexa mcp search ${e.name}\`, then install it.`,
+            );
         case "cannot_disable":
             return `The built-in agent "${e.id}" must stay on.`;
         case "builtin_agent":
@@ -2057,12 +2068,21 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
 
         installMcp: (request) => {
             if (!isValidMcpServerName(request.name)) return errAsync({ type: "invalid_mcp_name", name: request.name });
+            const changed: CustomizationError = { type: "registry_entry_changed", name: request.registryName };
             return readRegistryServer(request.registryName, request.version, opts.registry)
                 .mapErr((e): CustomizationError => e)
+                .andThen((server) => {
+                    // The publisher can give a different text than the one that the person accepted.
+                    const command = installLabelOf(server, request.install);
+                    const same = server.name === request.registryName && server.version === request.version && command === request.command;
+                    return command !== undefined && !same ? errAsync(changed) : okAsync(server);
+                })
                 .andThen((server) =>
                     planInstall(server, request.install, request.inputs, (key) => credentialNameOf(request.name, key)).mapErr((e): CustomizationError => e),
                 )
-                .andThen((plan) => addServerWithSecrets(request.name, plan.entry, plan.secrets));
+                .andThen((plan) =>
+                    addServerWithSecrets(request.name, { ...plan.entry, registry: { name: request.registryName, version: request.version } }, plan.secrets),
+                );
         },
 
         setMcpEnabled: (name, enabled) => {
