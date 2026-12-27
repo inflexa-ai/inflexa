@@ -3,9 +3,11 @@ import { timingSafeEqual } from "node:crypto";
 import type { McpServerFailure } from "@inflexa-ai/harness";
 import { Hono, type MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
+import { z } from "zod";
 
 import { db } from "../db/primary.ts";
 import { getLogger } from "../lib/log.ts";
+import { SERVER_PROOF_PATH, serverProof } from "../lib/server_proof.ts";
 import { isAsciiDigits } from "../lib/text.ts";
 import { createCustomizationService, defaultCustomizationOpts } from "../modules/customization/service.ts";
 import { createLicenseGate, type LicenseGateOpts } from "../modules/license/gate.ts";
@@ -69,6 +71,8 @@ export type AppOpts = {
     readonly updates: UpdateOpts;
 };
 
+const proofNonce = z.hex().length(64);
+
 /** The production {@link AppOpts}. */
 export const DEFAULT_APP_OPTS: AppOpts = { license: DEFAULT_LICENSE_GATE_OPTS, updates: DEFAULT_UPDATE_OPTS };
 
@@ -96,6 +100,12 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.use("*", hostOriginGuard());
     const sessions = deps.sessions;
     const license = createLicenseGate({ hasSessions: () => sessions.count() > 0, endSessions: () => sessions.clear() }, opts.license);
+    // Before the credential check: a client sends its credential only to a listener that proved itself here.
+    app.get(SERVER_PROOF_PATH, (c) => {
+        const nonce = proofNonce.safeParse(c.req.query("nonce"));
+        if (!nonce.success) return apiError(c, "validation_error", "`nonce` must be 64 hex characters.");
+        return c.text(serverProof(deps.token, listenerPort(c) ?? 0, nonce.data), 200, { "Cache-Control": "no-store" });
+    });
     app.use("/api/*", credentialAuth(deps.token, sessions));
     app.route(SIGN_IN_PATH, browserSessionRoutes(sessions));
     app.route("/api/v1/license", licenseRoutes(license));

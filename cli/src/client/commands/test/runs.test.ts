@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test, type Mock } from "bun:test";
-import { ok } from "neverthrow";
+import { okAsync } from "neverthrow";
 
 import type { RunDetail, RunList, RunSummary } from "../../../api/runs.ts";
 import type { ClientOpts } from "../../api.ts";
@@ -17,7 +17,7 @@ function serverOf(routes: Record<string, unknown>): { opts: ClientOpts; requests
     const requests: string[] = [];
     const served = new Map<string, number>();
     const opts: ClientOpts = {
-        discover: () => ok({ baseUrl: "http://server.test", token: "t" }),
+        discover: () => okAsync({ baseUrl: "http://server.test", token: "t" }),
         fetch: (url, init) => {
             const { pathname, search } = new URL(url);
             const key = `${init.method ?? "GET"} ${pathname}`;

@@ -48,6 +48,7 @@ import { z } from "zod";
 import { createEmbeddingProvider } from "@inflexa-ai/harness";
 import type { EmbeddingProvider, ProviderError, ResolvableSession } from "@inflexa-ai/harness";
 
+import { ensureLoopbackProxyBypass } from "../../lib/loopback_proxy.ts";
 import { env } from "../../lib/env.ts";
 import { onShutdown } from "../../lib/shutdown.ts";
 import { runAfter } from "../../lib/timer.ts";
@@ -947,48 +948,6 @@ async function defaultLaunch(modelPath: string): Promise<Result<SidecarHandle, P
     }
     await sweepOrphanedSidecars(runtime.value);
     return launchWithBinary(runtime.value, modelPath);
-}
-
-/**
- * Make this process's proxy-bypass env cover loopback before any sidecar traffic
- * flows. With `HTTP_PROXY`/`HTTPS_PROXY` set (corporate proxies) and no loopback
- * `NO_PROXY` entry, Bun's fetch routes even `http://127.0.0.1:<port>` requests through
- * the proxy — the sidecar spawns fine but the health poll never reaches it and times
- * out, and every embedding POST would transit the proxy (verified empirically with a
- * dead proxy address).
- *
- * Both `NO_PROXY` and `no_proxy` spellings are honored by different tools and Bun may
- * consult either; a user's corp-bypass entry can live in just one. So compute the
- * UNION of entries across both spellings, add the loopback hosts, and write that same
- * union back to BOTH — mutating each spelling independently could leave one without
- * the user's corp host. Whichever spelling Bun's fetch prefers, no previously honored
- * entry is shadowed and loopback is always bypassed. This fixes both consumers at once:
- * our health poll and the harness embedding client, which resolves the same process
- * env per request.
- *
- * Mutating our own process env is deliberate: it is the one channel that reaches the
- * harness client's fetch without adding configuration surface, and it is scoped to
- * sidecar launch — a process that never embeds locally never touches it. (lib/env.ts's
- * sole-reader convention governs config READS; this is a targeted mutation with the
- * invariant documented here.) Assignment only, never delete-then-set: after a
- * `delete process.env.NO_PROXY`, Bun (verified on 1.4.2) stops propagating later
- * NO_PROXY assignments to fetch's proxy resolution — plain read-append-assign works.
- */
-function ensureLoopbackProxyBypass(): void {
-    /* oxlint-disable no-restricted-properties -- env.ts owns config READS; this is the sidecar's
-       deliberate loopback-bypass MUTATION of the ambient proxy env (rationale in the JSDoc above). */
-    const union = new Set<string>();
-    for (const name of ["NO_PROXY", "no_proxy"] as const) {
-        for (const entry of (process.env[name] ?? "").split(",")) {
-            const trimmed = entry.trim();
-            if (trimmed.length > 0) union.add(trimmed);
-        }
-    }
-    for (const host of ["127.0.0.1", "localhost"]) union.add(host);
-    const merged = [...union].join(",");
-    process.env.NO_PROXY = merged;
-    process.env.no_proxy = merged;
-    /* oxlint-enable no-restricted-properties */
 }
 
 /**

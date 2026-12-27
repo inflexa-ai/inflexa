@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ok } from "neverthrow";
+import { okAsync } from "neverthrow";
 
 import type { ClientOpts } from "../api.ts";
 import { fetchArtifacts } from "../artifacts.ts";
@@ -13,7 +13,7 @@ function recording(respond: () => Response): { opts: ClientOpts; sent: Recorded[
     const sent: Recorded[] = [];
     return {
         opts: {
-            discover: () => ok({ baseUrl: BASE, token: "tok" }),
+            discover: () => okAsync({ baseUrl: BASE, token: "tok" }),
             fetch: (url, init) => {
                 sent.push({
                     method: init.method ?? "GET",

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { err, ok } from "neverthrow";
 
 import { API_VERSION, type BootRequest, type ServerBootState, type ServerDiscovery } from "../api/server.ts";
-import type { ClientOpts } from "../client/api.ts";
+import { proveServer, type ClientOpts } from "../client/api.ts";
 import { env } from "../lib/env.ts";
 import { ownProcessIdentity } from "../lib/lock.ts";
 import { buildApp, type AppDeps } from "../server/app.ts";
@@ -171,7 +171,7 @@ export function startTestServer(opts: { boot?: ServerBoot } = {}): TestServer {
         token,
         discoveryPath,
         childEnv: { INFLEXA_SERVER_FILE: discoveryPath },
-        clientOpts: { discover: () => ok({ baseUrl, token }), fetch: (url, init) => fetch(url, init) },
+        clientOpts: { discover: (signal) => proveServer({ baseUrl, token }, fetch, signal), fetch: (url, init) => fetch(url, init) },
         stop: async () => {
             await server.stop(true);
             rmSync(discoveryDir, { recursive: true, force: true });

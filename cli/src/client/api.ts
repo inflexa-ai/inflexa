@@ -1,11 +1,17 @@
+import { randomBytes } from "node:crypto";
+
 import { err, errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { apiErrorSchema, type ApiError } from "../api/common.ts";
 import { INSTALL_CHANNELS, type ServerDiscovery } from "../api/server.ts";
 import type { JsonParseError } from "../extensions/json.ext.ts";
+import { readPrefix } from "../lib/bytes.ts";
 import { env, terminalText, visibleRow, visibleText } from "../lib/env.ts";
 import { errnoCode, readFileResult, type FsError } from "../lib/fs.ts";
+import { foreignHost, isPidAlive } from "../lib/lock.ts";
+import { ensureLoopbackProxyBypass } from "../lib/loopback_proxy.ts";
+import { isServerProof, SERVER_PROOF_PATH } from "../lib/server_proof.ts";
 import { withoutPrefix, withoutSuffix } from "../lib/text.ts";
 
 /** Where a client sends its requests, and the bearer token that it sends with each one. */
@@ -18,6 +24,8 @@ export type ServerEndpoint = {
 export type ClientError =
     /** No server answers: no usable discovery file (no server runs), or no listener on the port. */
     | { type: "unreachable"; reason: "not_running" | "connection_failed"; baseUrl: string; cause: unknown }
+    /** A program answers at the address and did not prove that it is the server of the discovery file. It got no token and no request. */
+    | { type: "unproven"; baseUrl: string }
     /** The caller aborted the request through its signal. */
     | { type: "aborted" }
     /** The server answered with an error status and an {@link ApiError} body. */
@@ -39,7 +47,11 @@ export type ApiRequest = {
 
 /** How a client finds the server and sends a request. Tests replace both. */
 export type ClientOpts = {
-    readonly discover: () => Result<ServerEndpoint, ClientError>;
+    /**
+     * The server that proved itself for this one request ({@link proveServer}). Each request asks again, because a
+     * different program can take the port at any time after the end of the server.
+     */
+    readonly discover: (signal?: AbortSignal) => ResultAsync<ServerEndpoint, ClientError>;
     readonly fetch: (url: string, init: RequestInit) => Promise<Response>;
 };
 
@@ -90,19 +102,44 @@ export function readServerDiscovery(path: string = env.serverFilePath): Result<S
     );
 }
 
+/** More than each proof holds. A program that is not the server can send any length. */
+const PROOF_MAX_BYTES = 1024;
+
+/**
+ * Make sure that the listener at `endpoint` holds the token, before it gets the token or a request. The listener gets a
+ * new random nonce and nothing else, thus the answer to an old nonce is no proof. A proxy of the environment could pass on a
+ * correct proof and then read the request, thus this and each later request go with no proxy.
+ */
+export function proveServer(endpoint: ServerEndpoint, fetchFn: ClientOpts["fetch"], signal?: AbortSignal): ResultAsync<ServerEndpoint, ClientError> {
+    ensureLoopbackProxyBypass();
+    const { baseUrl, token } = endpoint;
+    const nonce = randomBytes(32).toString("hex");
+    // A redirect would send the nonce to a server that can answer it.
+    const init: RequestInit = signal === undefined ? { redirect: "manual" } : { redirect: "manual", signal };
+    return ResultAsync.fromPromise(
+        fetchFn(`${baseUrl}${SERVER_PROOF_PATH}?nonce=${nonce}`, init).then(async (response) => readPrefix(response.body, PROOF_MAX_BYTES)),
+        (cause) => connectionError(baseUrl, signal, cause),
+    ).andThen((answer): Result<ServerEndpoint, ClientError> => {
+        if (answer.end === "fault") return err(connectionError(baseUrl, signal, answer.cause));
+        return isServerProof(answer.text, token, Number(new URL(baseUrl).port), nonce) ? ok(endpoint) : err({ type: "unproven", baseUrl });
+    });
+}
+
 /**
  * Find the local server through its discovery file: its port, and the token that it wrote at its start. The
- * file is read again at each request, thus a client that outlives a server restart sends the new token.
+ * file is read again at each request, thus a client that outlives a server restart sends the new token. A file whose
+ * process on this machine is gone names no server, whatever listens on its port.
  */
-export function discoverServer(): Result<ServerEndpoint, ClientError> {
+function discoverServer(signal?: AbortSignal): ResultAsync<ServerEndpoint, ClientError> {
     const baseUrl = serverBaseUrl(env.serverPort);
     return readServerDiscovery()
         .mapErr((e): ClientError => ({ type: "unreachable", reason: "not_running", baseUrl, cause: e.cause }))
-        .andThen((discovery) =>
-            discovery === null
-                ? err<ServerEndpoint, ClientError>({ type: "unreachable", reason: "not_running", baseUrl, cause: null })
-                : ok({ baseUrl: serverBaseUrl(discovery.port), token: discovery.token }),
-        );
+        .asyncAndThen((discovery) => {
+            const gone = discovery === null || (foreignHost({ ...discovery, start: discovery.processStart }) === null && !isPidAlive(discovery.pid));
+            return gone
+                ? errAsync<ServerEndpoint, ClientError>({ type: "unreachable", reason: "not_running", baseUrl, cause: null })
+                : proveServer({ baseUrl: serverBaseUrl(discovery.port), token: discovery.token }, DEFAULT_CLIENT_OPTS.fetch, signal);
+        });
 }
 
 /**
@@ -116,6 +153,11 @@ let surface: ClientSurface = "command";
 /** Name the {@link ClientSurface} of this process. The chat sets `chat` one time, before it renders. */
 export function setClientSurface(next: ClientSurface): void {
     surface = next;
+}
+
+/** What a person does about a listener that did not prove itself. A server of an older version cannot do it. */
+export function unprovenMessage(baseUrl: string): string {
+    return `The program at ${baseUrl} did not prove that it is your Inflexa server, thus it got nothing. A server of an older version cannot prove it: run \`inflexa server stop\`, then start it again.`;
 }
 
 /**
@@ -133,6 +175,8 @@ export function describeClientError(e: ClientError): string {
                     : "The next inflexa command that needs a server starts it.";
             return `${missing} ${starter} \`inflexa server status\` shows it.`;
         }
+        case "unproven":
+            return unprovenMessage(e.baseUrl);
         case "aborted":
             return "The request to the Inflexa server was canceled.";
         case "http":
@@ -259,7 +303,7 @@ function send(
     accept: string,
     opts: ClientOpts,
 ): ResultAsync<{ response: Response; baseUrl: string }, ClientError> {
-    return opts.discover().asyncAndThen((endpoint) => {
+    return opts.discover(req.signal).andThen((endpoint) => {
         // Each optional key stays absent, not `undefined`: `fetch` turns the header record into `Headers`, where an
         // `undefined` value becomes the text "undefined", and `opts.fetch` is a replaceable function that can tell a
         // missing `body` or `signal` from an `undefined` one. A caller header passes through as it is.

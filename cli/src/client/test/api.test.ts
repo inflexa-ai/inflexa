@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { err, ok } from "neverthrow";
+import { errAsync, okAsync } from "neverthrow";
 import { z } from "zod";
 
 import { describeClientError, readSseFrames, request, setClientSurface, streamRequest, type ClientError, type ClientOpts } from "../api.ts";
@@ -15,7 +15,7 @@ function withFetch(respond: (url: string, init: RequestInit) => Promise<Response
     const calls: { url: string; init: RequestInit }[] = [];
     return {
         opts: {
-            discover: () => ok({ baseUrl: BASE, token: "tok" }),
+            discover: () => okAsync({ baseUrl: BASE, token: "tok" }),
             fetch: (url, init) => {
                 calls.push({ url, init });
                 return respond(url, init);
@@ -199,7 +199,7 @@ describe("request", () => {
     test("no discovery file is `unreachable` before any fetch", async () => {
         const calls: string[] = [];
         const opts: ClientOpts = {
-            discover: () => err({ type: "unreachable", reason: "not_running", baseUrl: BASE, cause: null }),
+            discover: () => errAsync({ type: "unreachable", reason: "not_running", baseUrl: BASE, cause: null }),
             fetch: (url) => {
                 calls.push(url);
                 return json({});

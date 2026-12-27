@@ -1,4 +1,4 @@
-import { ok } from "neverthrow";
+import { okAsync } from "neverthrow";
 import { z } from "zod";
 
 import type { ClientOpts } from "../client/api.ts";
@@ -22,7 +22,7 @@ export function fakeClient(answer: (req: FakeRequest) => FakeResponse): { opts: 
     return {
         requests,
         opts: {
-            discover: () => ok({ baseUrl: BASE_URL, token: "test-token" }),
+            discover: () => okAsync({ baseUrl: BASE_URL, token: "test-token" }),
             fetch: (url, init) =>
                 Promise.try(() => {
                     // `unknown`: the body is whatever JSON the client under test sent.
