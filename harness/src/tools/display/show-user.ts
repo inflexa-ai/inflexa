@@ -21,7 +21,7 @@
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import { readOpenView } from "../../app/open-view.js";
+import { canReadView, readOpenView } from "../../app/open-view.js";
 import { analysisScopeOf } from "../../auth/types.js";
 import type { LiveView } from "../../contracts/view.js";
 import type { ToolOutputStore } from "../../loop/tool-output.js";
@@ -98,6 +98,10 @@ export function createShowUserTool({
             // model corrects with the URL that the lookup tool returned.
             const { tab, ...content } = input;
             const drawn = chart !== undefined && "markup" in chart ? chart : undefined;
+            // Each person of the analysis can name a kept chart, and the rights of the person can change after the drawing.
+            if (drawn !== undefined && !(await canReadView({ readAccess, session: ctx.session }, drawn.view))) {
+                return ok({ shown: false as const, reason: "chart_not_drawn" as const });
+            }
             if (tab !== undefined && drawn === undefined) return ok({ shown: false as const, reason: "chart_has_no_view" as const });
             if (tab === "open") {
                 const open = await readOpenView(readAccess, ctx);

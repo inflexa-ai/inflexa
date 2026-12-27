@@ -24,8 +24,9 @@ import { deriveChartOption, type ChartRow } from "../../../report-render/chart.j
 import { createDrawView, type DrawView } from "../../../report-render/picture.js";
 import { createToolOutputStore } from "../../../state/tool-outputs.js";
 import type { HostTaskAnswer, ViewCardTask } from "../../../workspace/decode-tasks.js";
-import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
+import { diskReads, refusingReadAccess } from "../../../workspace/__fixtures__/read-access.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
+import type { ReadAccess } from "../../../workspace/read-access.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolResultImages } from "../../define-tool.js";
@@ -68,6 +69,7 @@ function tools() {
     return {
         drawChart,
         showUser,
+        toolOutputStore,
         ctx,
         emitted,
         files: { workspaceFs, session: ctx.session },
@@ -962,6 +964,31 @@ describe("the live view of a drawn chart", () => {
         const hidden = { kind: "table", source: { path: "/project/s-clinic/treated.csv" } };
 
         expect(await shown({ tab: "open" }, openTab(OWN, hidden))).toEqual({ answer: { shown: false, reason: "not_in_the_open_tab" }, part: undefined });
+    });
+
+    const lostAccess = (access: ReadAccess): ReadAccess => ({ ...access, allows: (session, paths) => refusingReadAccess.allows(session, paths) });
+
+    it("scenario: The person cannot read the file of a drawn chart", async () => {
+        await writeFile(join(root, "live.csv"), "gene,x,y\nISG15,1,2\nMYC,2,3\n");
+        const { files, toolOutputStore, draw, ctx, emitted } = tools();
+        const kept = await draw(view);
+        if (kept.outcome !== "drawn") throw new Error(kept.reason);
+        const showUser = createShowUserTool({ toolOutputStore, readAccess: lostAccess(files.workspaceFs.readAccess) });
+
+        expect((await showUser.execute({ kind: "echart", chartId: kept.chartId }, ctx))._unsafeUnwrap()).toEqual({ shown: false, reason: "chart_not_drawn" });
+        expect(emitted).toEqual([]);
+    });
+
+    it("keeps no chart when the person loses a file during the drawing", async () => {
+        await writeFile(join(root, "live.csv"), "gene,x,y\nISG15,1,2\nMYC,2,3\n");
+        const { files, toolOutputStore, ctx } = tools();
+        const workspaceFs = { ...files.workspaceFs, readAccess: lostAccess(files.workspaceFs.readAccess) };
+        const drawChart = createDrawChartTool({ workspaceFs, toolOutputStore });
+
+        expect((await drawChart.execute(drawChart.inputSchema.parse({ view }), ctx))._unsafeUnwrap()).toEqual({
+            outcome: "refused",
+            reason: "the person cannot read a file of the view",
+        });
     });
 
     it("gives a card an id that says nothing about its view", async () => {

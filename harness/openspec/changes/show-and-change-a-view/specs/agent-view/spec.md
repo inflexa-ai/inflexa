@@ -83,7 +83,7 @@ A color of a chart MUST change only the member that gives its colors. For a char
 
 ### Requirement: A reader gets a live view only of a file that the reader can read
 
-The harness MUST give a host a function that takes the live view out of each card of an answer when the session of the reader cannot read a file of the view. A failed decision MUST take it out too. The rest of the card MUST stay, also a column of its data with the name of the live view.
+The harness MUST give a host a function that takes the live view out of each card of an answer when the session of the reader cannot read a file of the view. A failed decision, and a path that does not name its analysis or its project, MUST take it out too. The rest of the card MUST stay, also a column of its data with the name of the live view.
 
 #### Scenario: A filter value of a protected file
 

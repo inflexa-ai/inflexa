@@ -40,11 +40,11 @@ export function openViewGuard(reader: Reader): LanguageModelMiddleware {
             if (views.length === 0) return params;
             const readable = await readablePaths(
                 reader,
-                views.flatMap((view) => view?.viewPaths ?? []),
+                views.flatMap((view) => pathsOfRecord(view) ?? []),
             );
             const prompt = params.prompt.map((message, index) => {
                 const record = records[index];
-                if (record?.kind !== "open-view" || record.viewPaths?.every((path) => readable.has(path)) === true) return message;
+                if (record?.kind !== "open-view" || pathsOfRecord(record)?.every((path) => readable.has(path)) === true) return message;
                 // The metadata of the record holds the view too.
                 const { [OPEN_VIEW_KEY]: _view, ...metadata } = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE] ?? {};
                 const providerOptions = { ...message.providerOptions, [HARNESS_PROVIDER_NAMESPACE]: metadata };
@@ -63,10 +63,26 @@ export async function readOpenView(
     readAccess: Pick<ReadAccess, "allows">,
     { session, messages = [] }: { readonly session: DecisionSession; readonly messages?: readonly ModelMessage[] },
 ): Promise<View | undefined> {
-    const { openView, viewPaths } = newestOpenView(messages) ?? {};
-    if (openView === undefined || viewPaths === undefined) return undefined;
-    const readable = await readablePaths({ readAccess, session }, viewPaths);
-    return viewPaths.every((path) => readable.has(path)) ? openView : undefined;
+    const record = newestOpenView(messages);
+    const paths = pathsOfRecord(record);
+    if (paths === undefined) return undefined;
+    return (await canReadEach({ readAccess, session }, paths)) ? record?.openView : undefined;
+}
+
+/** Whether the session can read each file of a view. A failed decision is a no. */
+export function canReadView(reader: Reader, view: View): Promise<boolean> {
+    return canReadEach(reader, pathsOfView(view));
+}
+
+async function canReadEach(reader: Reader, paths: readonly string[]): Promise<boolean> {
+    const readable = await readablePaths(reader, paths);
+    return paths.every((path) => readable.has(path));
+}
+
+/** The files of a record of the open tab, with the second side, or `undefined` for a record that names no list. */
+function pathsOfRecord(record: ReturnType<typeof contextRecordOf>): readonly string[] | undefined {
+    if (record?.viewPaths === undefined) return undefined;
+    return record.openView === undefined ? record.viewPaths : [...record.viewPaths, ...pathsOfView(record.openView)];
 }
 
 function newestOpenView(messages: readonly ModelMessage[]): ReturnType<typeof contextRecordOf> {
@@ -105,7 +121,9 @@ export async function withoutUnreadableViews(reader: Reader, answer: unknown): P
     );
     return withLiveViews(answer, (liveView) => {
         const live = LiveViewSchema.safeParse(liveView).data;
-        return pathsOf(live).every((path) => readable.has(path)) ? live : undefined;
+        const paths = pathsOf(live);
+        // A relative path means another file for a reader of another analysis.
+        return paths.length > 0 && paths.every((path) => path.startsWith("/") && readable.has(path)) ? live : undefined;
     });
 }
 

@@ -29,7 +29,7 @@ import { createReadAccess } from "../../workspace/read-access.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
 import type { AgentDefinition } from "../../loop/types.js";
 import { runInProcessTurn } from "../in-process-turn.js";
-import { openViewGuard, withoutUnreadableViews } from "../open-view.js";
+import { openViewGuard, readOpenView, withoutUnreadableViews } from "../open-view.js";
 import { createTurnInbox } from "../turn-inbox.js";
 import { formatOpenView, OPEN_VIEW_HEADER, TURN_REFERENCES_HEADER, WITHHELD_VIEW } from "../turn-references.js";
 import type { ChatTurnSession, RunChatTurnDeps } from "../chat-turn.js";
@@ -508,6 +508,18 @@ describe("the view of the app in a chat turn", () => {
         expect(guarded?.prompt.map(userPromptText)).toEqual([WITHHELD_VIEW]);
     });
 
+    it("in a stored record whose list leaves out a file of the view is withheld", async () => {
+        const reader = { readAccess: refusingReadAccess, session: sessionFor() };
+        const openView = ViewSchema.parse({ kind: "table", source: { path: "/project/s-clinic/de.csv" } });
+        const record = contextRecordMessage("open-view", "the genes of a file", { viewPaths: [], openView });
+        const prompt = [{ role: "user" as const, content: [{ type: "text" as const, text: "the genes of a file" }], providerOptions: record.providerOptions }];
+
+        const guarded = await openViewGuard(reader).transformParams?.({ type: "stream", params: { prompt }, model: new MockLanguageModelV4() });
+
+        expect(guarded?.prompt.map(userPromptText)).toEqual([WITHHELD_VIEW]);
+        expect(await readOpenView(reader.readAccess, { session: reader.session, messages: [record] })).toBeUndefined();
+    });
+
     it("is withheld while the host cannot decide the file", async () => {
         const { deps, scripted } = makeDeps(["Yes."], { allows: () => errAsync({ type: "read_failed", op: "readAccess.view", cause: new Error("down") }) });
         await runInProcessTurn(deps, {
@@ -578,6 +590,12 @@ describe("the live view of a card", () => {
 
         expect(await withoutUnreadableViews(readerOf([]), chart)).toEqual({ type: chart.type, id: chart.id, content: chart.content });
         expect(await withoutUnreadableViews(readerOf([]), longer)).toEqual(known);
+    });
+
+    it("is gone when a path does not name its analysis, because the reader can have another one", async () => {
+        const { liveView: _liveView, ...picture } = cardOf("runs/r1/s1/de.csv");
+
+        expect(await withoutUnreadableViews(readerOf([]), cardOf("runs/r1/s1/de.csv"))).toEqual(picture);
     });
 
     it("finds the view of a stored card", async () => {

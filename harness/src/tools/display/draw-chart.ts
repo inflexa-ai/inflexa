@@ -129,7 +129,9 @@ export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawChartInpu
                 const drawn = await drawView(view, title, { workspaceFs: deps.workspaceFs, session: ctx.session, draw: drawTable, signal: ctx.signal });
                 if (drawn.isErr()) return refused(drawn.error);
                 const { card, png, facts } = drawn.value;
-                const chart = { ...card, view: await canonicalView(view, { workspaceFs: deps.workspaceFs, session: ctx.session }) };
+                const placed = await canonicalView(view, { workspaceFs: deps.workspaceFs, session: ctx.session });
+                if (placed.isErr()) return refused(placed.error);
+                const chart = { ...card, view: placed.value };
                 const { length } = JSON.stringify(chart);
                 if (length > TOOL_OUTPUT_KEEP_MAX) {
                     return refused(
