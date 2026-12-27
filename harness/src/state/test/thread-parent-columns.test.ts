@@ -218,6 +218,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261226200000_keep_the_target_of_a_link",
             "20261226210000_keep_the_regions_of_a_file",
             "20261227200000_keep_the_line_about_an_analysis",
+            "20261228090000_keep_a_user_grant_in_one_organization",
         ]);
     }, 20_000);
 });

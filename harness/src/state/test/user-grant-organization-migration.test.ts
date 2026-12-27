@@ -1,13 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { Kysely, PostgresDialect } from "kysely";
+import { Migrator } from "kysely/migration";
 import type { Pool } from "pg";
 
 import type { OwnDatabase } from "../../__tests__/setup/own-database.js";
+import { createNoopLogger } from "../../lib/console-logger.js";
 import type { AskRequest } from "../../tools/approval/contract.js";
 import { createAskGateway } from "../../tools/approval/gateway.js";
 import { initCortexState } from "../init.js";
+import { cortexMigrations } from "../migrations/index.js";
 import { databaseAt } from "./migration-replay.js";
 
 const PREVIOUS = "20261226210000_keep_the_regions_of_a_file";
+const ANALYSIS_LINES = "20261227200000_keep_the_line_about_an_analysis";
+const APPROVALS = "20261228090000_keep_a_user_grant_in_one_organization";
 const CREATED_AT = "2026-12-27T00:00:00.000Z";
 
 let database: OwnDatabase;
@@ -26,7 +32,67 @@ async function grants(): Promise<Record<string, unknown>[]> {
     return (await pool.query<Record<string, unknown>>("SELECT * FROM cortex_user_grants ORDER BY user_id, grant_key")).rows;
 }
 
+async function ledger(): Promise<string[]> {
+    return (await pool.query<{ name: string }>("SELECT name FROM cortex_migration ORDER BY name")).rows.map(({ name }) => name);
+}
+
+/** The columns, the constraints, and the rows of the approvals, and the names of the applied migrations. */
+async function approvals(): Promise<Record<string, unknown>> {
+    const columns = await pool.query(
+        `SELECT table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name IN ('cortex_asks', 'cortex_user_grants') ORDER BY table_name, ordinal_position`,
+    );
+    const constraints = await pool.query(
+        `SELECT conrelid::regclass::text AS table_name, conname, pg_get_constraintdef(oid) AS definition FROM pg_constraint
+         WHERE conrelid IN ('cortex_asks'::regclass, 'cortex_user_grants'::regclass) ORDER BY 1, 2`,
+    );
+    const asks = await pool.query("SELECT * FROM cortex_asks ORDER BY id");
+    return { columns: columns.rows, constraints: constraints.rows, asks: asks.rows, grants: await grants(), ledger: await ledger() };
+}
+
+/** Run the migrations of a release that does not have the migration `missing`, and give its error. */
+async function migrateWithout(missing: string): Promise<unknown> {
+    const { [missing]: _missing, ...released } = cortexMigrations(createNoopLogger());
+    const db = new Kysely<unknown>({
+        dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }),
+    });
+    try {
+        const migrator = new Migrator({
+            db,
+            provider: { getMigrations: () => Promise.resolve(released) },
+            migrationTableName: "cortex_migration",
+            migrationLockTableName: "cortex_migration_lock",
+            migrationTableSchema: "public",
+        });
+        return (await migrator.migrateToLatest()).error;
+    } finally {
+        await db.destroy();
+    }
+}
+
 describe("the migration of user grants into organizations", () => {
+    it("refuses a release without the migration of the line about an analysis, changes nothing, and runs in a release with both", async () => {
+        await pool.query("INSERT INTO cortex_user_grants (user_id, grant_key, created_at) VALUES ('local', 'download', $1), ('user-1', 'download', $1)", [
+            CREATED_AT,
+        ]);
+        await pool.query(
+            `INSERT INTO cortex_asks (id, analysis_id, user_id, title, command, grant_scope, status, created_at)
+             VALUES ('old-ask', 'analysis-1', 'user-1', 'Download', 'download', 'user', 'pending', $1)`,
+            [CREATED_AT],
+        );
+        const before = await approvals();
+
+        expect(await migrateWithout(ANALYSIS_LINES)).toEqual(
+            new Error(`Cannot apply the approvals migration because ${ANALYSIS_LINES} is missing. Deploy a release that includes both migrations.`),
+        );
+        expect(await approvals()).toEqual(before);
+
+        await initCortexState(pool);
+
+        expect((await ledger()).slice(-3)).toEqual([PREVIOUS, ANALYSIS_LINES, APPROVALS]);
+        expect(await grants()).toStrictEqual([{ org_id: "local", user_id: "local", grant_key: "download", created_at: CREATED_AT }]);
+    });
+
     it("keeps the local grant and its approval, and removes the grant of a user with no known organization", async () => {
         const request: AskRequest = { title: "Download", command: "download", grantScope: "user" };
         await pool.query("INSERT INTO cortex_user_grants (user_id, grant_key, created_at) VALUES ('local', $1, $2), ('user-1', $1, $2)", [
