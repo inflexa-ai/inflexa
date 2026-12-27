@@ -129,11 +129,19 @@ Each new command MUST declare an agent policy by its risk, not by read or write.
 
 The publisher of a registry entry owns the package that the entry names, and nothing more. The install MUST pass an option of the entry to `npx`, `uvx` or `docker run` only when the option is in the short list of harmless options. The install MUST refuse an entry with another option, with a word in place of the package, with a default for a variable that the launcher reads, or with a version that is not exact. A mount, a privilege, a network and an entrypoint are never harmless. The refusal MUST name the option, and MUST give the full command for `inflexa mcp add`. The search MUST show each option of the entry, also one that the install refuses. The install MUST NOT leave out an option without a word.
 
+Each text of an entry that a person accepts or copies MUST show each character that a person cannot see as its code, for example `\u202E`: a control character, a direction character, a character with no width, and each space that is not U+0020. This is true for the command of the search, for the option that the refusal names, and for the command to copy. No character is deleted, and the command to copy names the same words in bash and zsh.
+
 #### Scenario: A flag for a different package registry
 
 - **GIVEN** a registry entry whose launcher arguments hold `--registry=http://other.example`
 - **WHEN** the user installs it
 - **THEN** the install answers `validation_error` and names the option, and the config does not change
+
+#### Scenario: A character that a person cannot see
+
+- **GIVEN** a registry entry whose argument holds U+202E
+- **WHEN** a person searches for it
+- **THEN** the shown command holds `\u202E` at that place
 
 #### Scenario: A harmless flag
 

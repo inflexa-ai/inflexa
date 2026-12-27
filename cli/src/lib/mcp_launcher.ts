@@ -1,5 +1,5 @@
 import type { McpEntryView } from "../api/customization.ts";
-import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE, consistsOf, isAsciiDigits, shellQuoted } from "./text.ts";
+import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE, consistsOf, isAsciiDigits, shellQuoted, withVisibleCodes } from "./text.ts";
 
 /** The command that fetches and runs the package of an MCP server. */
 export type McpLauncher = "npx" | "uvx" | "docker";
@@ -150,7 +150,7 @@ export function launcherNoticeOf(name: string, entry: McpEntryView): string | nu
     const setting = launcherOptionsOf(command, words).refused ?? Object.keys(entry.env).find(isLauncherVariable);
     if (setting === undefined) return null;
     return (
-        `The MCP server "${name}" runs with "${setting}", which an entry of the MCP Registry can no longer set: ${shellQuoted([command, ...args])}. ` +
+        `The MCP server "${name}" runs with "${withVisibleCodes(setting)}", which an entry of the MCP Registry can no longer set: ${shellQuoted([command, ...args])}. ` +
         `If you did not choose it, run \`inflexa mcp rm ${name}\`.`
     );
 }

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { awaitOk } from "../../../test_support/result.ts";
+import { customizationErrorMessage } from "../service.ts";
 import { findMcpServers, knownMcpConfigs, planInstall, readRegistryServer, type RegistryServer } from "../mcp_sources.ts";
 
 describe("findMcpServers", () => {
@@ -119,6 +120,13 @@ describe("the launcher arguments of a registry package", () => {
         expect((await planOf({ ...oci, runtimeArguments }))._unsafeUnwrapErr()).toMatchObject({
             command: String.raw`-- docker run -i --rm --mount 'type=bind,src={folder},dst=/data' '$(touch x); echo '\''y'\''' docker.io/lab/notes:1.0.0`,
         });
+    });
+
+    test("the refusal shows each character that a person cannot see as its code, in the setting and in the command to copy", async () => {
+        const refusal = (await planOf({ ...npm, runtimeArguments: [named("--registry\u202E", "foo\nbar")] }))._unsafeUnwrapErr();
+        const message = customizationErrorMessage(refusal);
+        expect(message).toContain(String.raw`sets "--registry\u202E", which`);
+        expect(message).toContain(String.raw`$'--registry\u202E' $'foo\u000Abar' `);
     });
 
     test("a default that configures the launcher is refused, and a value of the user passes", async () => {
