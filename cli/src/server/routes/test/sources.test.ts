@@ -567,7 +567,7 @@ describe("the profile and the pending work of a source view", () => {
                         result: null,
                         fileCount: null,
                         withheld: null,
-                        withheldItems: new Set(),
+                        withheldItems: new Map(),
                     },
                 ]);
             },
