@@ -6,12 +6,14 @@ import { z } from "zod";
 import { DEFAULT_THEME_ID, themeIds } from "./design_system.ts";
 import { ContainerRuntimeError, ensureReady, firstReadyRuntime, runtimeIds, runtimes, type ContainerRuntime } from "./container.ts";
 import { messageOf } from "./cause.ts";
-import { browserEnvValue, env, isReservedPostgresPort, reservedPostgresPorts } from "./env.ts";
+import { browserEnvValue, env, isReservedPostgresPort, LOOPBACK_HOST, reservedPostgresPorts } from "./env.ts";
 import { errnoCode, rmResult } from "./fs.ts";
 import { getLogger } from "./log.ts";
 import { unknownRecordSchema } from "./json_record.ts";
+import { isLoopbackHost } from "./model_endpoint.ts";
+import { trimTrailing } from "./text.ts";
 import { isMember } from "./types.ts";
-import { DEFAULT_DATABASE, DEFAULT_HOST, DEFAULT_PASSWORD, DEFAULT_USER, type PostgresConnection } from "../modules/infra/postgres_types.ts";
+import { DEFAULT_DATABASE, DEFAULT_PASSWORD, DEFAULT_USER, type PostgresConnection } from "../modules/infra/postgres_types.ts";
 
 /** The attachments that a change adds to a built-in agent, or removes from it. */
 const attachmentsChangeSchema = z.object({
@@ -736,11 +738,20 @@ export function postgresPortOf(persisted: number | undefined, stackPort: number,
 }
 
 /**
+ * The Postgres host of `host` in the config. Each name of this machine is {@link LOOPBACK_HOST}, because the container
+ * publishes there only. An empty host is no host: the Postgres client would read `PGHOST` in its place.
+ */
+export function postgresHostOf(host: string | undefined): string {
+    const name = trimTrailing((host ?? "").trim().toLowerCase(), ".");
+    return host === undefined || name === "" || name === "::1" || isLoopbackHost(name) ? LOOPBACK_HOST : host;
+}
+
+/**
  * Resolve the postgres config from {@link readConfig}, filling every unset field
  * per-field with the defaults from modules/infra/postgres_types.ts. The result is a
  * fully-populated {@link PostgresConnection} — no `undefined` fields — the
  * harness-wiring change will hand to `createPool` as a `PoolConfig`. Missing or
- * corrupt config yields all-defaults (db/user/password inflexa, host localhost, port
+ * corrupt config yields all-defaults (db/user/password inflexa, host {@link LOOPBACK_HOST}, port
  * the channel-aware `env.postgresPort`), so a fresh install never blocks boot. A
  * config.json `postgres.port` still wins — the per-field override contract is unchanged;
  * only the DEFAULT it falls back to is now channel-aware, so each build channel resolves
@@ -763,7 +774,7 @@ export function resolvePostgresConfig(): PostgresConnection {
     // would be pure noise.
     if (!env.postgresPortFromEnv && pg?.port !== undefined && isReservedPostgresPort(pg.port) && pg.port !== port) warnDiscardedReservedPort(pg.port, port);
     return {
-        host: pg?.host ?? DEFAULT_HOST,
+        host: postgresHostOf(pg?.host),
         port,
         database: pg?.database ?? DEFAULT_DATABASE,
         user: pg?.user ?? DEFAULT_USER,

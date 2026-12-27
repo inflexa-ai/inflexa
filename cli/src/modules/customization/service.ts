@@ -99,7 +99,7 @@ import {
     type CredentialSourceConfig,
     type McpServerEntry,
 } from "../../lib/config.ts";
-import { env, visibleText } from "../../lib/env.ts";
+import { env, LOOPBACK_HOST, visibleText } from "../../lib/env.ts";
 import { errnoCode, isAbsence, mkdirResult, readFileResult, renameResult, rmResult, writeFileResult, type FsError } from "../../lib/fs.ts";
 import { sha256Of } from "../../lib/hash.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
@@ -1500,7 +1500,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
         const listener = Result.fromThrowable(
             () =>
                 Bun.serve({
-                    hostname: "127.0.0.1",
+                    hostname: LOOPBACK_HOST,
                     port: 0,
                     fetch: (request) => {
                         const requestUrl = new URL(request.url);

@@ -849,7 +849,7 @@ describe("the settings", () => {
         expect(settings).toMatchObject({
             telemetry: false,
             runtime: null,
-            postgres: { host: "localhost", port: env.postgresPort, database: "inflexa", user: "inflexa", passwordSet: false },
+            postgres: { host: "127.0.0.1", port: env.postgresPort, database: "inflexa", user: "inflexa", passwordSet: false },
             embedding: { mode: "off", apiKeySet: false },
             embeddingDefaults: {
                 apiBaseUrl: "https://api.openai.com/v1",

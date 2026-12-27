@@ -13,9 +13,12 @@ import { describeConfigReadError, readConfigResult } from "./lib/config.ts";
 import { dataRoot, stackError } from "./lib/env.ts";
 import { addLogStream, flushLogsSync, getLogger } from "./lib/log.ts";
 import { createOtelLogStream, initOtel } from "./lib/otel.ts";
+import { ensureLoopbackProxyBypass } from "./lib/loopback_proxy.ts";
 import { onShutdown, shutdown, stopForSignal } from "./lib/shutdown.ts";
 import { pendingUpdate } from "./modules/update/latest.ts";
 import { printUpdateNotice } from "./modules/update/notice.ts";
+
+ensureLoopbackProxyBypass();
 
 // A setting that names a bad data root stops each command, the server included. A fall back to the default root would
 // put the data on the disk that the user tried to leave.

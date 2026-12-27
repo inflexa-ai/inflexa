@@ -370,6 +370,13 @@ export function devReaderImage(channel: string | undefined, raw: string | undefi
 }
 
 /**
+ * The one address on which a program of ours listens on this machine, and by which we reach it: the server, the
+ * containers, the local embedding server. Never the name `localhost`, which can resolve to an address on which
+ * nothing of ours listens.
+ */
+export const LOOPBACK_HOST = "127.0.0.1";
+
+/**
  * The host ports the stack binds and the host-side mount/compose paths it binds — split into pure
  * helpers so the whole stack identity derives from ONE channel signal ({@link isDevelopmentBuild} over the
  * baked build channel, never NODE_ENV), the same signal `compose.ts` names its containers/networks from.
@@ -864,8 +871,8 @@ export const env = Object.freeze({
      * production default, must not move it. The values are the historical host ports of the channels.
      */
     cliproxyContainerPort: isDevelopmentBuild(bakedEnv.buildChannel) ? 8318 : 8317,
-    cliproxyBaseUrl: `http://localhost:${stack.cliproxy}`, // human-facing, no /v1
-    cliproxyApiUrl: `http://localhost:${stack.cliproxy}/v1`, // chat backend endpoint
+    cliproxyBaseUrl: `http://${LOOPBACK_HOST}:${stack.cliproxy}`, // human-facing, no /v1
+    cliproxyApiUrl: `http://${LOOPBACK_HOST}:${stack.cliproxy}/v1`, // chat backend endpoint
     postgresPort: stack.postgres,
     /** True when `INFLEXA_POSTGRES_PORT` names {@link env.postgresPort}. See {@link StackSettings.postgresPortFromEnv}. */
     postgresPortFromEnv: stackConfig.postgresPortFromEnv,
@@ -875,11 +882,10 @@ export const env = Object.freeze({
      * SearXNG networking — the channel-aware port of {@link StackPorts.searxng} and the base URL the
      * harness conversation deps receive (`web_search` reads it). Excluded from envDoc/--help like the
      * other derived ports: the CLI owns the container, so the endpoint is NOT user-overridable — the
-     * same rule as the proxy endpoint. The URL names 127.0.0.1 because it is a machine-local container
-     * address, never a name a person types.
+     * same rule as the proxy endpoint.
      */
     searxngPort: stack.searxng,
-    searxngBaseUrl: `http://127.0.0.1:${stack.searxng}`,
+    searxngBaseUrl: `http://${LOOPBACK_HOST}:${stack.searxng}`,
     /** Host port that the local Inflexa server binds: the channel default of {@link StackPorts.server}. */
     serverPort: stack.server,
     /**

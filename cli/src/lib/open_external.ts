@@ -6,7 +6,7 @@ import { err, errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow
 
 import { describeCause } from "./cause.ts";
 import { browserMode, type BrowserMode } from "./config.ts";
-import { terminalEnv } from "./env.ts";
+import { LOOPBACK_HOST, terminalEnv } from "./env.ts";
 import { errnoCode } from "./fs.ts";
 
 // The two shared helpers of the artifact-open spec: the open of a document or a URL in its default application,
@@ -67,7 +67,7 @@ export function noDisplayReason(facts: DisplayFacts): NoDisplayReason | null {
  */
 export function sshForwardCommand(port: number, sshConnection: string | null = terminalEnv.sshConnection): string {
     const host = sshConnection?.split(" ")[2] ?? "<this-host>";
-    return `ssh -N -L ${port}:127.0.0.1:${port} ${userInfo().username}@${host}`;
+    return `ssh -N -L ${port}:${LOOPBACK_HOST}:${port} ${userInfo().username}@${host}`;
 }
 
 /**

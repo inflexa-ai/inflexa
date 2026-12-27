@@ -9,6 +9,7 @@ import { err, ok, ResultAsync, type Result } from "neverthrow";
 
 import { READER_READ_PATH, type ReaderGrant, type ReaderStartingDetails } from "../api/reader.ts";
 import { messageOf } from "../lib/cause.ts";
+import { LOOPBACK_HOST } from "../lib/env.ts";
 import { getLogger } from "../lib/log.ts";
 import { present } from "../lib/present.ts";
 import { runAfter, withinDeadline } from "../lib/timer.ts";
@@ -122,7 +123,7 @@ async function openFileListener(): Promise<FileListener> {
         };
         return serveHandle(c, DEFAULT_FILE_ROUTE_OPTS, shared, file.name, { download: false, headers: {}, notAFile: () => c.body(null, 404) });
     });
-    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch });
+    const server = Bun.serve({ hostname: LOOPBACK_HOST, port: 0, fetch: app.fetch });
 
     return {
         // Bun types the port as optional for a listener on a Unix socket.

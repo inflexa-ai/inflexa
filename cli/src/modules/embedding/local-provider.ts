@@ -48,6 +48,7 @@ import { z } from "zod";
 import { createEmbeddingProvider } from "@inflexa-ai/harness";
 import type { EmbeddingProvider, ProviderError, ResolvableSession } from "@inflexa-ai/harness";
 
+import { LOOPBACK_HOST } from "../../lib/env.ts";
 import { ensureLoopbackProxyBypass } from "../../lib/loopback_proxy.ts";
 import { env } from "../../lib/env.ts";
 import { onShutdown } from "../../lib/shutdown.ts";
@@ -474,7 +475,7 @@ function allocateFreePort(): Promise<Result<number, ProviderError>> {
     return new Promise((resolve) => {
         const srv = createServer();
         srv.once("error", (e) => resolve(err(providerFault(`Could not allocate a local port for the embedding runtime: ${e.message}`, true))));
-        srv.listen(0, "127.0.0.1", () => {
+        srv.listen(0, LOOPBACK_HOST, () => {
             const addr = srv.address();
             // A listening TCP server's address() is an AddressInfo object; it is only
             // `null`/string before listen or for a unix socket, neither of which applies here.
@@ -585,7 +586,7 @@ function terminateProcess(proc: Subprocess): Promise<void> {
 function spawnLlamaServer(serverBin: string, modelPath: string, port: number, key: string): Result<SpawnHandle, ProviderError> {
     try {
         const proc = Bun.spawn({
-            cmd: [serverBin, "-m", modelPath, "--embeddings", "--host", "127.0.0.1", "--port", String(port)],
+            cmd: [serverBin, "-m", modelPath, "--embeddings", "--host", LOOPBACK_HOST, "--port", String(port)],
             /* oxlint-disable no-restricted-properties -- the child inherits the parent's PATH/dyld env so
                llama-server can resolve its colocated shared libraries; LLAMA_API_KEY is layered onto the
                child's own env object only, never onto this process's env, so the secret stays off both the
@@ -833,7 +834,7 @@ export async function launchWithBinary(
         // success (ensureReady clears it when it promotes to `running`); cleared here on
         // failure, after the terminate that reaps this handle.
         spawnSlot = handle;
-        const origin = `http://127.0.0.1:${port.value}`;
+        const origin = `http://${LOOPBACK_HOST}:${port.value}`;
 
         // Race readiness against the child's exit. A server that dies during startup
         // (port already bound, unloadable model) fails this attempt as soon as we see

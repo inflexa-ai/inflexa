@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 
 import { ensureRuntime, resolveConnectionMode, resolvePostgresConfig } from "../../lib/config.ts";
-import { env } from "../../lib/env.ts";
+import { env, LOOPBACK_HOST } from "../../lib/env.ts";
 import { promptText } from "../../lib/cli.ts";
 import { composeDown, composeFileConflict, composeAvailable, composeMissingMessage, postgresDataLocation, removePostgresVolume } from "./compose.ts";
 import { removeReaderContainer } from "./reader_container.ts";
@@ -47,7 +47,7 @@ export async function up(): Promise<boolean> {
 
     console.log("  Containers are running.");
     console.log(`  Proxy: ${env.cliproxyBaseUrl}`);
-    console.log(`  Postgres: localhost:${resolvePostgresConfig().port}\n`);
+    console.log(`  Postgres: ${LOOPBACK_HOST}:${resolvePostgresConfig().port}\n`);
     return true;
 }
 

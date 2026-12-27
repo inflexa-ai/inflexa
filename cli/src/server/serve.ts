@@ -20,7 +20,7 @@ import { fail } from "../lib/cli.ts";
 import { selfInvocation } from "../lib/self_invocation.ts";
 import { SERVE_AFTER_PID_FLAG, SERVE_AFTER_START_FLAG, SERVE_DETACHED_CHILD_FLAG } from "../lib/child_flags.ts";
 import { readConfig } from "../lib/config.ts";
-import { env, fsPoolSize, printable, serverChildEnv, visibleText } from "../lib/env.ts";
+import { env, fsPoolSize, LOOPBACK_HOST, printable, serverChildEnv, visibleText } from "../lib/env.ts";
 import { errnoCode, mkdirResult, READ_NO_FOLLOW_FLAGS, renameResult, rmResult, statResult, unlinkResult, writeFileResult, type FsError } from "../lib/fs.ts";
 import { foreignHost, isProcessAlive, ownProcessIdentity, type ProcessIdentity } from "../lib/lock.ts";
 import { getLogger } from "../lib/log.ts";
@@ -452,7 +452,7 @@ export function serverStopLine(mode: ShutdownMode | null, pid: number, at: Date)
 /** Bind `app` on `127.0.0.1:port`. Port 0 binds a free port that the OS picks; the server gives it as `port`. */
 export function listen(app: Hono<ServerEnv>, port: number): Result<ReturnType<typeof Bun.serve>, { type: "bind_failed"; cause: unknown }> {
     try {
-        return ok(Bun.serve({ hostname: "127.0.0.1", port, fetch: app.fetch }));
+        return ok(Bun.serve({ hostname: LOOPBACK_HOST, port, fetch: app.fetch }));
     } catch (cause) {
         return err({ type: "bind_failed", cause });
     }
