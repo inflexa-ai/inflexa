@@ -130,12 +130,22 @@ describe("generateStepSummary", () => {
         expect(await lineOf("# QC\n\n2,300 of 2,710 cells stay.", " 2300 cells after\nthe filter ")).toBe("2300 cells after the filter");
         expect(await lineOf("ISG15 changes most, at padj 1.2e-30.", "ISG15 changes most, padj 1.2e-30")).toBe("ISG15 changes most, padj 1.2e-30");
         expect(await lineOf("No gene passes 0.05.", "No gene passes the threshold.")).toBe("No gene passes the threshold.");
+        expect(await lineOf("The mean log2FC of ISG15 is \u22122.4.", "ISG15 log2FC -2.4")).toBe("ISG15 log2FC -2.4");
+        expect(await lineOf("Between 10 and 20 cells, n=6.", "10-20 cells (n=6)")).toBe("10-20 cells (n=6)");
+        expect(await lineOf("Done.", "🧬".repeat(100))).toBe("🧬".repeat(100));
+        expect(await lineOf("Done.", undefined)).toBeUndefined();
     });
 
     it.each([
         ["scenario: A number that the summary does not have", "2,300 cells stay.", "2,400 cells after the filter"],
         ["a part of a number", "12,300 cells stay.", "300 cells after the filter"],
         ["a rounded number", "The share is 12.4%.", "12% of the cells"],
+        ["the number of a gene name", "ISG15 goes up.", "15 genes go up"],
+        ["the other sign", "The log2FC is 2.4.", "log2FC -2.4"],
+        ["a fraction with no zero", "5 samples stay.", ".5 of the samples"],
+        ["a number with a wrong separator", "1 of 23 genes.", "1,23 genes"],
+        ["digits of another script", "2,300 cells stay.", "２４００ cells"],
+        ["a sign that nobody sees", "Done.", "\u2800"],
         ["an empty line", "2,300 cells stay.", "  "],
         ["a line of 101 characters", "Done.", "a".repeat(101)],
     ])("%s gives the summary and no line", async (_name, summary, line) => {

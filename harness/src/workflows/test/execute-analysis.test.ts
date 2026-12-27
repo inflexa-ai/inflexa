@@ -157,7 +157,7 @@ type FakeDbosState = {
 let dbosState: FakeDbosState;
 
 type RunAgentScript =
-    | { readonly kind: "produced" }
+    | { readonly kind: "produced"; readonly aboutLine?: string }
     | { readonly kind: "blocker"; readonly reason: string }
     | { readonly kind: "no-summaries" }
     | { readonly kind: "failed"; readonly reason: string; readonly beforeStepsEnded?: boolean };
@@ -178,7 +178,7 @@ function scriptRunAgent(script: RunAgentScript): void {
                   findings: [{ title: "FOXP3 marks the response", confidence: "high" }],
                   text: "The synthesis is ready.",
                   synthesisPath: "runs/run-test/synthesis.json",
-                  aboutLine: "Interferon response of treated fibroblasts",
+                  aboutLine: script.aboutLine ?? "Interferon response of treated fibroblasts",
               }
             : script.kind === "failed"
               ? { status: "failed", reason: script.reason, findings: [], text: "" }
@@ -1334,6 +1334,16 @@ describe("executeAnalysis body", () => {
         const writes = synthesisWrites(pool);
         expect(writes.length).toBe(1);
         expect(presentAt(writes, 0).values).toEqual(["produced", null, "Interferon response of treated fibroblasts", "run-test"]);
+    });
+
+    it("produced synthesis with a line that the column refuses → records the outcome with no line", async () => {
+        const pool = makeFakePool();
+        const { deps } = makeDeps({ pool, childResults: completeResults("A") });
+        scriptRunAgent({ kind: "produced", aboutLine: "a".repeat(101) });
+
+        await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
+
+        expect(synthesisWrites(pool).map(({ values }) => values)).toEqual([["produced", null, null, "run-test"]]);
     });
 
     it("blocker synthesis → records synthesis_status 'skipped_blocker' with the reason; run still completed", async () => {

@@ -456,7 +456,7 @@ async function deliver(
                 return;
             }
             // The model never types the run id: the host stamps the id of its own run.
-            const synthesis: RunSynthesis = { runId: run.runId, ...found.synthesis };
+            const synthesis: RunSynthesis = { runId: run.runId, ...found.synthesis, aboutLine: shortLineOf(found.synthesis.aboutLine) };
             const path = await keepSynthesis(deps, run, synthesis, session);
             const findings = synthesis.findings.map((finding) => ({ title: finding.title, confidence: finding.confidence }));
             const summary =
@@ -467,7 +467,7 @@ async function deliver(
                 status: "produced",
                 findings,
                 synthesisPath: path,
-                aboutLine: shortLineOf(synthesis.aboutLine),
+                aboutLine: synthesis.aboutLine,
                 text: `The synthesis is ready. ${summary} The full synthesis is at ${path}.`,
             });
         },

@@ -20,7 +20,7 @@ const SubmitStepSummaryInputSchema = z.object({
         .string()
         .optional()
         .describe(
-            "The one result that a person wants to know before they open the step, in at most 12 words, for example `2,300 cells after the filter`. Copy each number from the summary as it stands there. Leave it out when the step has no such result.",
+            "The one result that a person wants to know before they open the step, in at most 12 words and 100 characters, for example `2,300 cells after the filter`. Copy each number from the summary as it stands there. Leave it out when the step has no such result.",
         ),
 });
 export type SubmittedStepSummary = z.infer<typeof SubmitStepSummaryInputSchema>;

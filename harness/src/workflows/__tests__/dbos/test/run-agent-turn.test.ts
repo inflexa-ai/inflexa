@@ -6,7 +6,7 @@
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -30,12 +30,14 @@ import { putItem } from "../../../../inbox/items.js";
 import { defaultKindRegistry } from "../../../../inbox/kinds.js";
 import { createSignalListener, type SignalListener } from "../../../../inbox/signals.js";
 import { withTransaction } from "../../../../lib/db-result.js";
+import { parseJsonAs } from "../../../../lib/parse-json.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
 import { createCallLock } from "../../../../loop/call-lock.js";
 import type { LoopOptions } from "../../../../loop/run-loop.js";
 import { createPostgresMemory } from "../../../../memory/postgres-memory.js";
 import { makeSession } from "../../../../providers/__fixtures__/session.js";
 import type { ChatProvider } from "../../../../providers/types.js";
+import { RunSynthesisSchema } from "../../../../schemas/run-synthesis.js";
 import type { RunnerBrief } from "../../../../schemas/workflow-state.js";
 import { insertRunAgent, readInstance, runAgentThreadIdOf, startStepInstance, stepThreadIdOf } from "../../../../state/agent-instances.js";
 import { insertRun, upsertAnalysis } from "../../../../state/index.js";
@@ -670,6 +672,8 @@ describe("the outcome of a run agent", () => {
     it.each([
         ["scenario: A synthesis with a line", "Interferon response of treated fibroblasts", "Interferon response of treated fibroblasts"],
         ["scenario: A line that is too long", "a".repeat(101), undefined],
+        ["an empty line", "  ", undefined],
+        ["no line", undefined, undefined],
     ])("%s", async (_name, aboutLine, sent) => {
         const run = await runOf(FIXED);
         const summaryPath = join(workspaceRoot, stepSummaryPaths(run.runId, "T2S1")[0]);
@@ -684,6 +688,8 @@ describe("the outcome of a run agent", () => {
         const outcome = await outcomeOf(run);
         expect(outcome.status).toBe("produced");
         expect(outcome.aboutLine).toBe(sent);
+        const kept = await readFile(join(workspaceRoot, `runs/${run.runId}/synthesis.json`), "utf8");
+        expect(parseJsonAs(kept, RunSynthesisSchema).aboutLine).toBe(sent);
     });
 
     it("persists an accepted synthesis with its item and its note, and sends produced", async () => {

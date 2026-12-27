@@ -4,7 +4,7 @@
 
 ### Requirement: The summary of a step can hold one result line
 
-The call that gives the step summary MUST take one optional line with the result of the step. The line MUST need no other model request. The `data-step-summary` part MUST hold the line, and it MUST have no such member when there is no line. The harness MUST drop a line that is empty, that is longer than 100 characters, or that has a number that the summary does not have. A dropped line MUST NOT change the summary. A thousands separator MUST NOT make two numbers different.
+The call that gives the step summary MUST take one optional line with the result of the step. The line MUST need no other model request. The `data-step-summary` part MUST hold the line, and it MUST have no such member when there is no line. The harness MUST drop a line that is empty, that is longer than 100 characters, or that has a number that the summary does not have. A dropped line MUST NOT change the summary. A thousands separator MUST NOT make two numbers different. A different sign MUST make them different. A digit inside a name, for example `ISG15`, MUST NOT count as a number.
 
 #### Scenario: A step with a result
 

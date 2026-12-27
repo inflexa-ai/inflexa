@@ -96,7 +96,7 @@ export const RunSynthesisSchema = z.object({
         .string()
         .optional()
         .describe(
-            "What the analysis is about, for a person who reads a list of analyses, in at most 12 words, for example `Interferon response of treated fibroblasts, 6 samples`. Leave it out when the run says nothing about the subject.",
+            "What the analysis is about, for a person who reads a list of analyses, in at most 12 words and 100 characters, for example `Interferon response of treated fibroblasts, 6 samples`. Leave it out when the run says nothing about the subject.",
         ),
 });
 

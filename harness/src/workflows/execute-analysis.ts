@@ -131,6 +131,7 @@ import type { PauseWaiter, RunCompletedPart, RunSynthesisPart } from "../contrac
 import type { TokenUsageRollup } from "../contracts/usage.js";
 import { loadStepSummaries, methodSourcesBlock, readRunSynthesis, type LoadedStepSummaries, type LoadStepSummariesInput } from "../execution/run-synthesis.js";
 import { readRunMethods } from "../execution/run-methods.js";
+import { shortLineOf } from "../execution/short-line.js";
 import { claimViewsOfGrounding } from "../execution/step-methods.js";
 import { MAX_UPSTREAM_ARTIFACTS, composeStepBriefing, emptyStepMemory, type StepBriefing, type UpstreamHandoff } from "../prompts/briefing.js";
 import { stepMemoryFromEntries } from "../memory/derive.js";
@@ -1466,7 +1467,7 @@ async function runPlan(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, p
         if (synthesisEnabled) synthesisOutcome = { status: "failed", reason: synthesisError, aboutLine: null };
     } else if (synthesisEnabled) {
         if (outcome.status === "produced") {
-            synthesisOutcome = { status: "produced", reason: null, aboutLine: outcome.aboutLine ?? null };
+            synthesisOutcome = { status: "produced", reason: null, aboutLine: shortLineOf(outcome.aboutLine) ?? null };
             synthesisFindings = outcome.findings;
             let part: RunSynthesisPart | null = null;
             try {
