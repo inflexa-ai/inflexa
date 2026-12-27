@@ -116,6 +116,47 @@ describe("recordGoneAnswer", () => {
         expect(await answer("o1", ["k1"], ["k1"])).toEqual({ marked: 1, deleted: 0 });
     });
 
+    it("counts no mark that a cleanup took while a look that was not committed listed the key", async () => {
+        await know("k1");
+        const look = await begin(pool);
+        try {
+            (await upsertListedFiles(look.client, "src1", [listedFile("a", "k1")]))._unsafeUnwrap();
+            expect(await answer("o1", ["k1"], ["k1"])).toEqual({ marked: 1, deleted: 0 });
+        } finally {
+            await look.client.query("COMMIT");
+            look.client.release();
+        }
+
+        // The cleanup of the next day finds no key to ask about, thus it reads one page and records no answer.
+        expect((await readUnlistedKeys(pool, null))._unsafeUnwrap()).toEqual([]);
+        await pool.query("DELETE FROM cortex_listed_files");
+        await age(30);
+
+        expect(await answer("o1", ["k1"], ["k1"])).toEqual({ marked: 1, deleted: 0 });
+        expect(await keysIn("cortex_file_notes")).toEqual(["k1"]);
+    });
+
+    it("does not deadlock with a look that lists a key that it asks about and a key that it calls gone", async () => {
+        await know("k1", "k5");
+        await answer("o1", ["k1", "k5"], ["k1", "k5"]);
+        // A look takes the marks of its keys by key, one after the other.
+        const look = await begin(pool);
+        const take = (key: string) => look.client.query("SELECT FROM cortex_gone_files WHERE file_key = $1 FOR UPDATE", [key]);
+        let cleaned: Promise<{ marked: number; deleted: number }> | undefined;
+        try {
+            await take("k1");
+            cleaned = answer("o1", ["k1", "k5"], ["k1"]);
+            await blockedBehind(pool, look.pid, 1);
+            await take("k5");
+        } finally {
+            await look.client.query("COMMIT");
+            look.client.release();
+        }
+
+        expect(await cleaned).toEqual({ marked: 0, deleted: 0 });
+        expect(await keysIn("cortex_gone_files")).toEqual(["k1"]);
+    });
+
     it("keeps all of a key that a look lists while the cleanup runs", async () => {
         await know("k1");
         await answer("o1", ["k1"], ["k1"]);

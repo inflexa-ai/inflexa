@@ -17,7 +17,9 @@
  *
  * The migrator holds `ACCESS EXCLUSIVE` on `cortex_items`, `cortex_file_notes`, `cortex_downloads`, and
  * `cortex_analysis_projects` until its commit, thus each read and each write of them waits. It takes `ROW EXCLUSIVE` on
- * `cortex_index_root_profiles`. The copies and the index builds grow with the count of the rows: about 2.5 s for
+ * `cortex_index_root_profiles`, and then the foreign keys `cortex_listed_files_index_root_fkey` and
+ * `cortex_group_notes_index_root_fkey` take `SHARE ROW EXCLUSIVE` on it: from then to the commit each write of a profile
+ * waits, and each read goes on. The copies and the index builds grow with the count of the rows: about 2.5 s for
  * 100,000 listed files, 100,000 outputs, 50,000 notes with vectors of 1536 numbers, and 10,000 download rows.
  */
 

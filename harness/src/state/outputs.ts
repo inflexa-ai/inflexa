@@ -9,10 +9,10 @@
  * costs only its own row. Each accessor takes the querier of the caller and opens no transaction, except
  * {@link replaceStepOutputs}, which takes a pool.
  *
- * Order of the row locks of {@link recordStoredFiles}: the outputs, the profile row of the drive, its listed rows, the
- * marks of the cleanup, then the words. Postgres runs a data-changing CTE that nothing reads after the rest of the
- * statement, the last one first: `listed` locks the profile row before a word, thus a removal of the drive cannot
- * deadlock with the record. Keep `listed` last.
+ * Order of the row locks of {@link recordStoredFiles}: the outputs by path, the profile row of the drive, its listed
+ * rows, the marks of the cleanup, then the words, those on keys before those on outputs. The profile row comes before a
+ * word, thus a removal of the drive cannot deadlock with the record. PostgreSQL promises no order of the data-changing
+ * parts of a statement, thus each step reads a count or the rows of the step before it.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -40,6 +40,7 @@ import {
     type ItemOwner,
     type Written,
 } from "./file-rows.js";
+import { unmarkSql } from "./listed-files.js";
 import { ArtifactTemplateSchema, type ArtifactOwnerKind, type ArtifactRole, type ArtifactTemplate } from "./schema.js";
 
 /** The shape of the output of a step: a file, or a folder that is one dataset. The path of the folder is the path of the output. */
@@ -228,21 +229,30 @@ export function deleteSessionOutputs(q: Querier, analysisId: string, paths: read
 
 /**
  * The move of the words that hang on the outputs of `$1` in `source` (`path`, `file_key`) to the keys. The newest note
- * of a key moves, and the note that the key had goes. `moved` reads `replaced` first, thus the delete runs before the
- * update takes the key.
+ * of a key moves, and the note that the key had goes. The rows on keys are locked first, by key, and then the rows on
+ * outputs, by path: the order of each writer of words. Each step reads the one before it, thus the delete runs before
+ * the update takes the key. `after` names a part of the statement whose row locks come before the first word.
  */
-function moveWordsSql(source: string): string {
+function moveWordsSql(source: string, after?: string): string {
     return `words AS (
         SELECT n.path, m.file_key, row_number() OVER (PARTITION BY m.file_key ORDER BY n.updated_at DESC, n.path) AS rank
         FROM ${source} m JOIN cortex_file_notes n ON n.analysis_id = $1 AND n.path = m.path
-        WHERE m.file_key IS NOT NULL),
-    replaced AS (
-        DELETE FROM cortex_file_notes AS n USING words w WHERE w.rank = 1 AND n.file_key = w.file_key RETURNING 1),
+        WHERE m.file_key IS NOT NULL${after === undefined ? "" : ` AND (SELECT count(*) FROM ${after}) >= 0`}),
+    held_keys AS (
+        SELECT k.file_key FROM cortex_file_notes k
+        WHERE k.file_key = ANY(ARRAY(SELECT file_key FROM words WHERE rank = 1))
+        ORDER BY k.file_key COLLATE "C" FOR UPDATE),
+    replaced AS (DELETE FROM cortex_file_notes AS n USING held_keys h WHERE n.file_key = h.file_key RETURNING 1),
+    held_paths AS (
+        SELECT u.path FROM cortex_file_notes u
+        WHERE u.analysis_id = $1 AND u.path = ANY(ARRAY(SELECT path FROM words)) AND (SELECT count(*) FROM replaced) >= 0
+        ORDER BY u.path COLLATE "C" FOR UPDATE),
     beaten AS (
-        DELETE FROM cortex_file_notes AS n USING words w WHERE w.rank > 1 AND n.analysis_id = $1 AND n.path = w.path),
+        DELETE FROM cortex_file_notes AS n USING words w
+        WHERE w.rank > 1 AND n.analysis_id = $1 AND n.path = w.path AND (SELECT count(*) FROM held_paths) >= 0),
     moved AS (
         UPDATE cortex_file_notes AS n SET file_key = w.file_key, path = NULL FROM words w
-        WHERE w.rank = 1 AND n.analysis_id = $1 AND n.path = w.path AND (SELECT count(*) FROM replaced) >= 0)`;
+        WHERE w.rank = 1 AND n.analysis_id = $1 AND n.path = w.path AND (SELECT count(*) FROM held_paths) >= 0)`;
 }
 
 /**
@@ -254,16 +264,25 @@ const MOVE_LATE_WORDS = `WITH keyed AS (SELECT path, file_key FROM cortex_output
     ${moveWordsSql("keyed")}
     SELECT 1`;
 
+/** A listed row of a file at the place of an output that is a folder dataset. */
+const BECOMES_DATASET = "l.shape = 'file' AND EXCLUDED.shape <> 'file'";
+
+function ofNewDataset(column: string): string {
+    return `CASE WHEN ${BECOMES_DATASET} THEN EXCLUDED.${column} ELSE l.${column} END`;
+}
+
 /**
  * One page of {@link recordStoredFiles}: `$1` the analysis, `$2` the index root, `$3` the entries, `$4` the folder of the
  * analysis in the index root. An entry is a stored file, or a folder with `entry`, which stands for a dataset. One
  * statement, thus the key of an output, its words, and its listed row change together.
  *
- * - `matched`: a file matches an output of its size. A folder matches a dataset only when the call proves its entry
+ * - `matched`: a file matches an output of its size. The matched outputs are locked in the order of the paths. A folder matches a dataset only when the call proves its entry
  *   file: a Zarr store by the metadata of its root, and a series by each of its files. A part of a series can have
  *   another first name than the whole, and a call with a part changes no key.
  * - The words of an output that has a key now move to the key: see {@link moveWordsSql}.
- * - `targets` are the rows of the listing. A dataset that is listed keeps its facts, and gets only the key.
+ * - `targets` are the rows of the listing. A dataset that is listed keeps its facts, and gets only the key. A listed row
+ *   of a file whose output is a dataset now takes the shape and the facts of the output.
+ * - Only a key that gets a listed row loses its marks: a path too long below the folder gets none.
  */
 const RECORD_STORED_PAGE = `WITH input AS (
         SELECT * FROM json_to_recordset($3::json) AS r(path text, version text, size_bytes bigint, file_key text, entry boolean, metadata boolean, files int)),
@@ -272,20 +291,20 @@ const RECORD_STORED_PAGE = `WITH input AS (
         FROM input r JOIN cortex_outputs o ON o.analysis_id = $1 AND o.path = r.path
         WHERE CASE WHEN NOT r.entry THEN o.shape = 'file' AND o.size_bytes = r.size_bytes
                    WHEN o.shape = 'zarr' THEN r.metadata OR r.files >= o.members
-                   ELSE o.shape <> 'file' AND r.files >= o.members END),
+                   ELSE o.shape <> 'file' AND r.files >= o.members END
+        ORDER BY o.path FOR NO KEY UPDATE OF o),
     written AS (
         UPDATE cortex_outputs AS o SET file_key = m.file_key, stored_version = CASE WHEN o.shape = 'file' THEN m.version END
         FROM matched m
         WHERE o.analysis_id = $1 AND o.path = m.path
           AND (o.file_key IS DISTINCT FROM m.file_key OR (o.shape = 'file' AND o.stored_version IS DISTINCT FROM m.version))
         RETURNING 1),
-    ${moveWordsSql("matched")},
-    root AS (SELECT FROM cortex_index_root_profiles WHERE index_root_id = $2 FOR KEY SHARE),
+    root AS (
+        SELECT FROM cortex_index_root_profiles
+        WHERE index_root_id = $2 AND (SELECT count(*) FROM written) >= 0 FOR KEY SHARE),
     targets AS (
         SELECT CASE WHEN $4 = '' THEN path ELSE $4 || '/' || path END AS path, file_key, version, shape, members, any_slice_name, size_bytes, format, columns
         FROM matched WHERE EXISTS (SELECT FROM root)),
-    unmarked AS (
-        DELETE FROM cortex_gone_files WHERE file_key IN (SELECT file_key FROM targets)),
     listed AS (
         INSERT INTO cortex_listed_files AS l (index_root_id, path, file_key, version, shape, members, any_slice_name, size_bytes, format, columns, modified_at)
         SELECT $2, t.path, t.file_key, t.version, t.shape, t.members, t.any_slice_name, t.size_bytes, t.format, t.columns, clock_timestamp()
@@ -293,10 +312,19 @@ const RECORD_STORED_PAGE = `WITH input AS (
         ORDER BY t.path COLLATE "C"
         ON CONFLICT (index_root_id, path) DO UPDATE SET
             file_key = COALESCE(EXCLUDED.file_key, l.file_key),
-            columns = COALESCE(EXCLUDED.columns, CASE WHEN l.version = EXCLUDED.version OR l.shape <> 'file' THEN l.columns END),
+            shape = ${ofNewDataset("shape")},
+            members = ${ofNewDataset("members")},
+            any_slice_name = ${ofNewDataset("any_slice_name")},
+            format = ${ofNewDataset("format")},
+            columns = CASE WHEN ${BECOMES_DATASET} THEN EXCLUDED.columns
+                ELSE COALESCE(EXCLUDED.columns, CASE WHEN l.version = EXCLUDED.version OR l.shape <> 'file' THEN l.columns END) END,
             version = CASE WHEN l.shape = 'file' THEN EXCLUDED.version ELSE l.version END,
             size_bytes = CASE WHEN l.shape = 'file' THEN EXCLUDED.size_bytes ELSE l.size_bytes END,
-            changed_at = CASE WHEN l.shape = 'file' AND l.version <> EXCLUDED.version THEN clock_timestamp() ELSE l.changed_at END)
+            changed_at = CASE WHEN l.shape = 'file' AND (l.version <> EXCLUDED.version OR EXCLUDED.shape <> 'file') THEN clock_timestamp()
+                ELSE l.changed_at END
+        RETURNING file_key),
+    ${unmarkSql("SELECT file_key FROM listed", "listed")},
+    ${moveWordsSql("matched", "unmarked")}
     SELECT count(*)::int AS changed FROM written`;
 
 /** An entry of {@link RECORD_STORED_PAGE}: a stored file, or the folder of a dataset with its entry file. */

@@ -62,7 +62,7 @@ A replace of the profile of a drive deletes the words that a profile wrote on th
 
 ### The cleanup
 
-`cleanGoneFiles` reads the keys with words or a download row that no index root lists, in pages of 1,000, and asks `findGoneKeys` for one organization. A key that is gone gets a mark with the time of the database. A key that is not gone loses the mark of that organization. A key with a mark of at least 30 days that the host calls gone again loses its words, its download row, and its mark. A look that lists a key deletes each mark of it in the statement that writes the row. A failure of the host changes nothing. The host calls the cleanup, for example once a day.
+`cleanGoneFiles` reads the keys with words or a download row that no index root lists, in pages of 1,000, and asks `findGoneKeys` for one organization. A key that is gone gets a mark with the time of the database. A key that is not gone loses the mark of that organization. A key with a mark of at least 30 days that the host calls gone again loses its words, its download row, and its mark. A look that lists a key deletes each mark of it in the statement that writes the row. A failure of the host changes nothing for the page that it asked about, and it ends the cleanup. The host calls the cleanup, for example once a day.
 
 A region stays. Only a person and the end of a project delete one (file-regions spec).
 

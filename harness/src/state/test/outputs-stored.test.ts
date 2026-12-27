@@ -151,6 +151,30 @@ describe("recordStoredFiles", () => {
     });
 });
 
+describe("the listed row of a stored output", () => {
+    it("deletes no mark of a key whose file gets no listed row, because its path is too long there", async () => {
+        const path = `runs/r1/de/output/${"x".repeat(1000)}.csv`;
+        await seed(output(path));
+        await pool.query("INSERT INTO cortex_gone_files (organization_id, file_key) VALUES ('o1', 'k1'), ('o1', 'k2')");
+        await seed(output(CSV));
+
+        await record(stored(path, "k1"), stored(CSV, "k2"));
+
+        expect(await rowsOf("SELECT file_key FROM cortex_gone_files")).toEqual([{ file_key: "k1" }]);
+    });
+
+    it("gives a listed file the shape and the facts of the dataset that the output is", async () => {
+        (await upsertListedFiles(pool, "src1", [{ ...listed(`out/a1/${STORE}`, "k-old", "v1", ["old"]), format: "bin", sizeBytes: 1 }]))._unsafeUnwrap();
+        await seed({ ...output(STORE, "zarr"), format: "zarr" });
+
+        await record(stored(`${STORE}/zarr.json`, "k-meta", 5));
+
+        expect(
+            await rowsOf("SELECT shape, members, any_slice_name, size_bytes::int AS size, format, columns, version, file_key FROM cortex_listed_files"),
+        ).toEqual([{ shape: "zarr", members: 3, any_slice_name: false, size: 120, format: "zarr", columns: null, version: "v3", file_key: "k-meta" }]);
+    });
+});
+
 describe("the key of a listed file", () => {
     it("stays for a null key of the same version, and goes with a new version", async () => {
         const write = async (file: ListedFile): Promise<void> => {
@@ -217,6 +241,31 @@ describe("recordStoredFiles beside another writer", () => {
         await recorded;
 
         expect(await notes()).toEqual([{ file_key: "k1", path: null, words: "late words" }]);
+    });
+
+    it("locks the outputs in the order of the paths, as a write of words does", async () => {
+        const paths = ["runs/r1/de/output/a.csv", "runs/r1/de/output/b.csv"] as const;
+        // The rows lie in the reverse order of the paths, thus a scan of the table meets the last path first.
+        await seed(output(paths[1]));
+        await seed(output(paths[0]));
+        const writer = await begin(pool);
+        const take = (path: string) => writer.client.query("SELECT FROM cortex_outputs WHERE path = $1 FOR NO KEY UPDATE", [path]);
+        let recorded: Promise<void> | undefined;
+        try {
+            await take(paths[0]);
+            recorded = record(stored(paths[1], "kb"), stored(paths[0], "ka"));
+            await blockedBehind(pool, writer.pid, 1);
+            await take(paths[1]);
+        } finally {
+            await writer.client.query("COMMIT");
+            writer.client.release();
+        }
+        await recorded;
+
+        expect(await outputs()).toEqual([
+            { path: paths[0], file_key: "ka", stored_version: "v3" },
+            { path: paths[1], file_key: "kb", stored_version: "v3" },
+        ]);
     });
 
     it("does not deadlock with a removal of its drive", async () => {

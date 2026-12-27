@@ -1,10 +1,10 @@
 /**
- * Artifact registration: the items of the files of a step (`cortex_items`), and
+ * Artifact registration: the outputs of a step (`cortex_outputs`), and
  * their registration with an injected provenance-agnostic `ArtifactRegistry`.
  *
- * The harness writes the items first, with the facts of each file, then calls
+ * The harness writes the outputs first, with the facts of each file, then calls
  * `registry.register(...)` for external provenance and writes the returned
- * external ids back onto the items. Which registry is wired (an external
+ * external ids back onto the outputs. Which registry is wired (an external
  * provenance ledger, or none) is a composition-root decision, thus this module
  * never names one.
  */

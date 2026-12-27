@@ -3,8 +3,14 @@
  * one for each organization and key. A look that lists a key deletes each mark of it in the statement that writes its
  * row (`listed-files.ts`, `recordStoredFiles`). A region stays.
  *
+ * A look that is not committed shows no row to a cleanup, and it deletes no mark that is not there yet, thus a cleanup
+ * can mark a key that the look lists. Each cleanup starts with the delete of the marks of the listed keys
+ * ({@link readUnlistedKeys}). One case stays: a key that leaves the listing again before the next cleanup keeps such a
+ * mark, thus its words can go up to one interval of the cleanup before 30 days.
+ *
  * Order of the row locks. {@link recordGoneAnswer} takes one advisory lock, thus one cleanup runs at a time. Then it
- * takes the marks, by `file_key COLLATE "C"`, then the words and the download rows, each in the same order, in one
+ * takes all marks of the asked keys, of each organization, by `file_key COLLATE "C"` and organization, the order of each
+ * writer of marks, then the words and the download rows, each by key, in one
  * statement of the shape that a removal of a drive has, thus both take the two tables in one order. A look
  * and `recordStoredFiles` take their marks before a word that the cleanup can delete, thus the mark is the row that
  * orders a cleanup and a look of one key.
@@ -36,15 +42,31 @@ const UNLISTED_KEYS = `SELECT k.file_key FROM (${unlistedKeysOf("cortex_file_not
     ORDER BY k.file_key LIMIT ${ITEM_PAGE_ROWS}`;
 
 /**
+ * The delete of each mark of a key that an index root lists, of each organization. The `LIMIT` of the lateral read keeps
+ * it one probe of the key for each mark: as an `EXISTS`, the planner can hash all listed files.
+ */
+const UNMARK_LISTED = `WITH marked AS (
+        SELECT g.file_key FROM cortex_gone_files g
+        CROSS JOIN LATERAL (SELECT FROM cortex_listed_files l WHERE l.file_key = g.file_key LIMIT 1) AS listed
+        ORDER BY g.file_key COLLATE "C", g.organization_id FOR UPDATE OF g)
+    DELETE FROM cortex_gone_files WHERE file_key = ANY(ARRAY(SELECT file_key FROM marked))`;
+
+/**
  * The next page of the keys after `after` that have words or a download row and that no index root lists, in order. A
  * page shorter than {@link ITEM_PAGE_ROWS} is not always the last one, thus read until a page is empty.
+ *
+ * The first page, `after` `null`, starts a cleanup: it deletes the marks of the listed keys before it reads. The delete
+ * is here, because a cleanup with no key to ask about records no answer.
  */
 export function readUnlistedKeys(q: Querier, after: string | null): ResultAsync<string[], DbError> {
-    return tryQuery("goneFiles.readUnlisted", async () => {
-        // The check of each table refuses an empty key, and `''` sorts before each other text.
-        const { rows } = await q.query<{ file_key: string }>({ text: UNLISTED_KEYS, values: [after ?? ""] });
-        return rows.map((row) => row.file_key);
-    });
+    const unmarked = after === null ? tryMutation("goneFiles.unmarkListed", () => q.query({ text: UNMARK_LISTED })).map(() => undefined) : okAsync(undefined);
+    return unmarked.andThen(() =>
+        tryQuery("goneFiles.readUnlisted", async () => {
+            // The check of each table refuses an empty key, and `''` sorts before each other text.
+            const { rows } = await q.query<{ file_key: string }>({ text: UNLISTED_KEYS, values: [after ?? ""] });
+            return rows.map((row) => row.file_key);
+        }),
+    );
 }
 
 /**
@@ -84,11 +106,15 @@ export function recordGoneAnswer(
     return withTransaction(pool, "goneFiles.record", (client) =>
         tryMutation("goneFiles.record", async () => {
             await client.query({ text: "SELECT pg_advisory_xact_lock($1)", values: [CLEANUP_LOCK] });
+            // The lock waits for a look that deletes a mark of these keys, thus each later statement sees its listed row.
+            await client.query({
+                text: `SELECT FROM cortex_gone_files WHERE file_key = ANY($1::text[]) ORDER BY file_key COLLATE "C", organization_id FOR UPDATE`,
+                values: [askedKeys],
+            });
             await client.query({
                 text: "DELETE FROM cortex_gone_files WHERE organization_id = $1 AND file_key = ANY($2::text[])",
                 values: [organizationId, kept],
             });
-            // The lock waits for a look that deletes a mark of these keys, thus each later statement sees its listed row.
             const { rows: marks } = await client.query<{ file_key: string; old: boolean }>({
                 text: `SELECT file_key, gone_since <= clock_timestamp() - make_interval(days => $3) AS old FROM cortex_gone_files
                        WHERE organization_id = $1 AND file_key = ANY($2::text[])

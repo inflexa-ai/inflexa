@@ -277,7 +277,7 @@ export function findDownloads(q: Querier, indexRootIds: readonly string[], reque
 /**
  * The row of each asked file `$1`, `$2`, with `$3` the index roots of the whole call. A file is the row whose key its
  * index root lists at its path. Else it is the row placed there, unless the path lists another key, or an index root of
- * the call lists the key of the row at another path.
+ * the call lists the key of the row at another place: another path, or the same path of another index root.
  */
 const READ_SOURCES = `SELECT k.index_root_id, k.path, d.version, d.size_bytes::text AS size_bytes, d.source, d.downloaded_at, d.reason
     FROM unnest($1::text[], $2::text[]) AS k(index_root_id, path)
@@ -290,7 +290,8 @@ const READ_SOURCES = `SELECT k.index_root_id, k.path, d.version, d.size_bytes::t
            AND NOT EXISTS (SELECT FROM cortex_listed_files f
                            WHERE f.index_root_id = k.index_root_id AND f.path = k.path AND f.file_key <> d.file_key)
            AND NOT EXISTS (SELECT FROM cortex_listed_files f
-                           WHERE f.file_key = d.file_key AND f.index_root_id = ANY($3::text[]) AND f.path <> k.path)
+                           WHERE f.file_key = d.file_key AND f.index_root_id = ANY($3::text[])
+                             AND (f.index_root_id, f.path) <> (k.index_root_id, k.path))
          ORDER BY d.downloaded_at DESC)
         LIMIT 1
     ) AS d`;

@@ -128,6 +128,13 @@ describe("readDownloadSources", () => {
         expect(await sourcesAt(["s1", "dl/a"], ["s2", "moved"])).toEqual(["s2/moved"]);
     });
 
+    it("gives no row of the placement while the file is at the same path of another drive", async () => {
+        await write(request(["a"]));
+        await list("s2", ["dl/a", "k-a"]);
+
+        expect(await sourcesAt(["s1", "dl/a"], ["s2", "dl/a"])).toEqual(["s2/dl/a"]);
+    });
+
     it("gives no row of the placement to a new file at an old path", async () => {
         await write(request(["a"]));
         await list("s1", ["dl/a", "k-new"]);
