@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
 
 import type { AgentSession } from "../../auth/types.js";
+import { errorMessageOf } from "../../lib/thrown.js";
 import type { Querier } from "../../state/db.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
@@ -288,7 +289,8 @@ describe("the keys of some paths", () => {
             [short, "0 answers for 1 paths"],
         ] as const) {
             const failed = (await fs.readAccess.fileKeysOf(session, ["raw/a.csv"], { make: false }))._unsafeUnwrapErr();
-            expect(failed).toMatchObject({ op: "hostFiles.fileKeysOf", cause: { message: expect.stringContaining(message) } });
+            expect(failed.op).toBe("hostFiles.fileKeysOf");
+            expect(errorMessageOf(failed.cause)).toContain(message);
         }
     });
 });

@@ -197,7 +197,7 @@ describe("inspectRun (dependency-bearing factory)", () => {
             query: (queryOrConfig) => {
                 const text = typeof queryOrConfig === "string" ? queryOrConfig : queryOrConfig.text;
                 if (text.includes("cortex_step_executions")) return Promise.resolve({ rows: steps, rowCount: steps.length });
-                if (text.includes("cortex_items")) {
+                if (text.includes("cortex_outputs")) {
                     // A summary with no run answers the query of each run.
                     const runId: unknown = typeof queryOrConfig === "string" ? undefined : queryOrConfig.values?.[1];
                     const rows = summaries.filter((row) => row.run_id === undefined || row.run_id === runId);

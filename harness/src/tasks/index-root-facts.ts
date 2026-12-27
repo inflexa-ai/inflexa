@@ -14,10 +14,9 @@ import type { GroupMembers } from "../contracts/file-notes.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import { detectSets } from "../input-scan/detect-sets.js";
 import { readHeaders } from "../input-scan/enrich.js";
-import { buildSetMenu, type SetMenu } from "../input-scan/menu.js";
+import { buildSetMenu } from "../input-scan/menu.js";
 import { MAX_LEFTOVER_READOUTS } from "../input-scan/readout-budget.js";
 import { scanListing, type TreeListing } from "../input-scan/scan.js";
-import type { DetectedSets } from "../input-scan/set-types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
 import type { GateRefusal } from "../lib/hooks.js";
@@ -166,11 +165,11 @@ async function refresh(deps: IndexRootFactsDeps, params: IndexRootFactsParams): 
     if (ensured.isErr()) return storeFailed(ensured.error);
     const synced = await syncIndexRootItems({ pool: deps.pool, workspaceFs: deps.workspaceFs, logger }, session, indexRootId);
     if (synced.isErr()) return err(synced.error);
-    const { described, summary } = synced.value;
+    const { described, summary, outputFolders } = synced.value;
     if (summary.count === 0) {
         const dead: RunSession[] = [];
         const completed = await withTransaction(deps.pool, "indexRootFacts.empty", (client) =>
-            completeEmptyIndexRootProfile(client, indexRootId, { keepsNotes: !summary.provesGone }).andThen((completion) => {
+            completeEmptyIndexRootProfile(client, indexRootId, { keepsNotes: !summary.provesGone, outputFolders }).andThen((completion) => {
                 const ended = completion.kind === "completed" && completion.deadWorkflowId !== null ? [completion.deadWorkflowId] : [];
                 return runSessionsOf(ended)
                     .andTee((sessions) => dead.push(...sessions))

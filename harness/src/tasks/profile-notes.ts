@@ -224,9 +224,11 @@ export async function writeProfileNotes(args: {
     readonly profile: NotedProfile;
     /** The listing behind the profile does not prove that the files of the other notes are gone. */
     readonly keepsOlder: boolean;
+    /** The folders of the known analyses, below the root. No profile describes a file there, thus its words stay. */
+    readonly outputFolders: readonly string[];
     readonly logger: Logger;
 }): Promise<boolean> {
-    const { pool, embedding, readAccess, indexRootId, session, profile, keepsOlder, logger } = args;
+    const { pool, embedding, readAccess, indexRootId, session, profile, keepsOlder, outputFolders, logger } = args;
     const root = canonicalRootOf(indexRootId);
     const lost: string[] = [];
     const failed = (part: string) => (error: DbError) => {
@@ -245,7 +247,8 @@ export async function writeProfileNotes(args: {
         failed("digests")(digests.error);
         return false;
     }
-    const generation = (await replaceProfileNotes(pool, indexRootId, embedNotes({ embedding, logger }, session, notes, digests.value), { keepsOlder })).match(
+    const pages = embedNotes({ embedding, logger }, session, notes, digests.value);
+    const generation = (await replaceProfileNotes(pool, indexRootId, pages, { keepsOlder, outputFolders })).match(
         ({ written, refused, deleted, generation }) => {
             logger.info("the notes of the profile landed", { written, refused, deleted });
             return generation;

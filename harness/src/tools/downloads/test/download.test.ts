@@ -328,6 +328,18 @@ describe("the reason of a call", () => {
         expect(await statOf(path)).toMatchObject({ status: "ok", source: url, reason: REASON });
     });
 
+    test("a download without a file key has no source record and transfers again on request", async () => {
+        serve("ftp.ensembl.org/pub/x.fa.gz", "ACGT");
+        keyless.add("downloads/ftp.ensembl.org/pub/x.fa.gz");
+
+        expect(await itemOf(urls(url))).toMatchObject({ status: "downloaded", path });
+        expect(await statOf(path)).toMatchObject({ status: "ok", source: undefined, reason: undefined });
+
+        requests = [];
+        expect(await itemOf(urls(url))).toMatchObject({ status: "downloaded", path });
+        expect(requests.map((request) => request.key)).toEqual(["ftp.ensembl.org/pub/x.fa.gz"]);
+    });
+
     test("a second call for a source that the project has keeps the first reason", async () => {
         serve("ftp.ensembl.org/pub/x.fa.gz", "ACGT");
         await run(urls(url));

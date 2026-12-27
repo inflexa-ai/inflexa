@@ -473,7 +473,7 @@ describe("registerStepArtifacts — a failed write of the items", () => {
 
             const registration = await register(refusingDelete(pool), second, `sha256:${"b".repeat(64)}`);
 
-            expect(registration._unsafeUnwrapErr()).toMatchObject({ kind: "ledger_failed", error: { op: "items.deleteOtherStep" } });
+            expect(registration._unsafeUnwrapErr()).toMatchObject({ kind: "ledger_failed", error: { op: "outputs.deleteOtherStep" } });
             expect(await itemsOf(pool)).toEqual(before);
         } finally {
             await drop();
@@ -496,7 +496,7 @@ describe("registerStepArtifacts — a failed write of the items", () => {
 
         const failure = registration._unsafeUnwrapErr();
         expect(failure.kind).toBe("ledger_failed");
-        expect(failure.kind === "ledger_failed" && failure.error.op).toBe("items.replaceStep");
+        expect(failure.kind === "ledger_failed" && failure.error.op).toBe("outputs.replaceStep");
     });
 });
 

@@ -21,7 +21,7 @@ export const PATH_KEYS: DiskFileKeys = {
     makeKeys: (_session, root, paths) => okAsync(paths.map((path) => pathKeyOf(root, path))),
 };
 
-function pathKeyOf(root: ReadRoot, path: string): string {
+export function pathKeyOf(root: ReadRoot, path: string): string {
     return `${root.kind === "index_root" ? root.indexRootId : root.kind}:${path}`;
 }
 

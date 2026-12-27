@@ -171,7 +171,7 @@ describe("a read of a file of the project", () => {
         (
             await writeDownloads(
                 pool,
-                names.map((path) => ({ ...row, path, requestKey: path })),
+                names.map((path) => ({ ...row, fileKey: path, path, requestKey: path })),
             )
         )._unsafeUnwrap();
 

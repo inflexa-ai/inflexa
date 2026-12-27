@@ -241,6 +241,7 @@ describe("the write of the notes of a profile", () => {
         const root = `/project/${indexRootId}`;
         return writeProfileNotes({
             keepsOlder,
+            outputFolders: [],
             pool: querier,
             embedding,
             readAccess: workspaceFs.readAccess,
@@ -251,8 +252,8 @@ describe("the write of the notes of a profile", () => {
         });
     }
 
-    /** The read of the digests is the one statement before a replace that names their column. */
-    const readsDigests = (text: string): boolean => text.startsWith("SELECT") && text.includes("text_digest") && !text.includes("EXISTS");
+    /** The read of the digests of the words on the listed files, the last read before a replace. */
+    const readsDigests = (text: string): boolean => text.startsWith("SELECT l.path, l.file_key, n.text_digest");
 
     async function itemsOf(indexRootId: string): Promise<{ path: string; columns: string[] | null; group_key: string | null }[]> {
         const { rows } = await pool.query<{ path: string; columns: string[] | null; group_key: string | null }>(
@@ -278,7 +279,11 @@ describe("the write of the notes of a profile", () => {
     it("keeps the note of a folder that no metadata proves, and a described file with no key is no failure", async () => {
         const embedding: EmbeddingProvider = { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [1, 0, 0])) };
         const profileUnder = (root: string): NotedProfile => {
-            const folder = { ...fileItem(`${root}/t`, SHEET_NOTE), id: `dataset/${root}/t`, target: { kind: "dataset" as const, path: `${root}/t`, fileKey: null } };
+            const folder = {
+                ...fileItem(`${root}/t`, SHEET_NOTE),
+                id: `dataset/${root}/t`,
+                target: { kind: "dataset" as const, path: `${root}/t`, fileKey: null },
+            };
             return profileOf(profileResult([folder, fileItem(`${root}/no-key.csv`, SHEET_NOTE)]), { [folder.id]: membersOf(root) });
         };
 
@@ -392,6 +397,7 @@ describe("the write of the notes of a profile", () => {
 
         await writeProfileNotes({
             keepsOlder: false,
+            outputFolders: [],
             pool,
             embedding: {
                 dimensions: 3,

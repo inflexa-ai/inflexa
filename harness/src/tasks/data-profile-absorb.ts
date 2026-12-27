@@ -175,27 +175,30 @@ export function replayReadoutTargets(detected: DetectedSets, prior: DataProfileR
 }
 
 /**
- * Replay an earlier profile, whose result has the paths of now ({@link followKeys}). The words on the key of a file come
- * first, also those from the profile of another drive. Then comes each stored item with a note that still resolves. `null`
- * for a drive whose data no agent described: the overview needs one.
+ * Replay an earlier profile, whose result has the paths of now ({@link followKeys}). Each stored item that still resolves
+ * keeps its place, and the words on the key of a file win over those of its item. Then comes each other file with words on
+ * its key, for example from the profile of another drive. `null` for a drive whose data no agent described: the overview
+ * needs one.
  */
 export function replayProfile({ result, words }: EarlierProfile, { detected, menu, columns, fileKeys }: ReplayScan): ProfileReplay | null {
     if (result === null || result.overview === null) return null;
     const { items, overview } = result;
     const kept = new Set(scanMembers(detected).keys());
     const ctx: ReplayContext = { setsByTemplate: new Map(menu.sets.map((set) => [set.pathTemplate, set])), kept };
-    const entries: NotedTarget[] = words
-        .filter(({ path }) => kept.has(path))
-        .map(({ path, isDataset, note }) => ({ target: { kind: isDataset ? "dataset" : "file", path }, note }));
-    const worded = new Set(words.map(({ path }) => path));
+    const worded = new Map(words.map((word) => [word.path, word]));
+    const entries: NotedTarget[] = [];
     const lostGroups: LostGroup[] = [];
     for (const item of items) {
-        const { target, note } = item;
-        if (note === null || ((target.kind === "file" || target.kind === "dataset") && worded.has(target.path))) continue;
+        const { target } = item;
+        const word = target.kind === "file" || target.kind === "dataset" ? worded.get(target.path) : undefined;
+        if (word !== undefined) worded.delete(word.path);
+        const note = word?.note ?? item.note;
+        if (note === null) continue;
         const now = replayTarget(ctx, item);
         if (now !== undefined) entries.push({ target: now, note });
         else if (target.kind === "group") lostGroups.push({ name: target.name, note });
     }
+    for (const { path, isDataset, note } of worded.values()) if (kept.has(path)) entries.push({ target: { kind: isDataset ? "dataset" : "file", path }, note });
     const { summary, organism, varies } = overview;
     const replayed: ProfileEntries = { entries, overview: { summary, organism, varies: varies.flatMap((variation) => replayVariation(ctx, variation)) } };
     const leftOut = new Set(items.flatMap(({ target }) => (target.kind === "unclassified" ? target.paths.filter((path) => kept.has(path)) : [])));

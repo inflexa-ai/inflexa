@@ -390,7 +390,7 @@ function countsAsFailure(err: unknown, hasPaidCall: boolean): boolean {
  * ({@link restsAfter}). `settle` ends each path but a cancel.
  */
 export async function runProfileBody({ indexRootId, runSession, workflowId, deps, logger, settle }: ProfileAttempt): Promise<void> {
-    const writeNotes = (profile: NotedProfile, keepsOlder: boolean): Promise<boolean> =>
+    const writeNotes = (profile: NotedProfile, older: { readonly keepsOlder: boolean; readonly outputFolders: readonly string[] }): Promise<boolean> =>
         writeProfileNotes({
             pool: deps.pool,
             embedding: deps.embedding,
@@ -398,7 +398,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             indexRootId,
             session: runSession,
             profile,
-            keepsOlder,
+            ...older,
             logger,
         });
     /** The listing since the first model request, and whether a model call finished. */
@@ -408,8 +408,8 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
         // The listing of the sync, for the scan after it. A recovery replays the step of the sync, thus it lists again.
         let described: TreeListing | undefined;
         const summary = await DBOS.runStep(
-            // The output of the earlier release has no `listedAt` and no `rests`.
-            async (): Promise<ListingSummary & { readonly listedAt?: string; readonly rests?: boolean }> => {
+            // The output of the earlier release has no `listedAt`, no `rests`, and no `outputFolders`.
+            async (): Promise<ListingSummary & { readonly listedAt?: string; readonly rests?: boolean; readonly outputFolders?: readonly string[] }> => {
                 unwrapOrThrow(await beginIndexRootProfile(deps.pool, indexRootId, workflowId));
                 const synced = await syncIndexRootItems({ pool: deps.pool, workspaceFs: deps.workspaceFs, logger }, runSession, indexRootId);
                 if (synced.isErr()) throw syncError(synced.error);
@@ -417,18 +417,18 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
                 const { summary, outputFolders } = synced.value;
                 const { digest } = summary.signature;
                 const { now, last } = unwrapOrThrow(await readAttemptState(deps.pool, indexRootId, { digest, outputFolders }));
-                return { ...summary, listedAt: now, rests: restsAfter(last, digest) };
+                return { ...summary, listedAt: now, rests: restsAfter(last, digest), outputFolders };
             },
             { name: "index-root-profile.items" },
         );
-        // A step of the earlier release recorded no `provesGone`, thus its profile keeps the notes too.
-        let keepsOlder = !summary.provesGone;
+        // A step of the earlier release recorded no `provesGone` or no `outputFolders`, thus its profile keeps the notes too.
+        let older = { keepsOlder: !summary.provesGone || summary.outputFolders === undefined, outputFolders: summary.outputFolders ?? [] };
         logger.info("the files of the profile", { count: summary.count, totalBytes: summary.totalBytes });
         if (summary.count === 0) {
             logger.warn("no file to describe");
             logProfileMonitoring(logger, { repairRounds: 0, absorb: "none" });
-            await writeNotes("empty", keepsOlder);
-            const held = keepsOlder ? unwrapOrThrow(await readIndexRootProfiles(deps.pool, [indexRootId]))[0]?.result : undefined;
+            await writeNotes("empty", older);
+            const held = older.keepsOlder ? unwrapOrThrow(await readIndexRootProfiles(deps.pool, [indexRootId]))[0]?.result : undefined;
             await settle({ status: "completed", result: held ?? null, attempt: null });
             return;
         }
@@ -467,7 +467,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             if (listed.isErr()) throw syncError(listed.error);
             ({ described } = listed.value);
             // The notes come from this listing, thus it must prove the delete too.
-            keepsOlder ||= !provesGone(listed.value.all);
+            older = { keepsOlder: older.keepsOlder || !provesGone(listed.value.all), outputFolders: listed.value.places.map(({ folder }) => folder) };
         }
         const scan = await scanListing({ session, fs: deps.workspaceFs, root: canonicalRootOf(indexRootId) }, described);
         const detected = detectSets(scan.files);
@@ -489,7 +489,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
         ): Promise<void> => {
             const resolved = buildDataProfileResult(resolution, summary.signature, new Date().toISOString());
             const { result, isWhole } = await withKeysOfNotedFiles({ readAccess: deps.workspaceFs.readAccess, session, result: resolved, files, logger });
-            const landed = await writeNotes({ result, memberPaths: resolution.memberPaths }, keepsOlder);
+            const landed = await writeNotes({ result, memberPaths: resolution.memberPaths }, older);
             const succeeded = isWhole && landed;
             logProfileMonitoring(logger, { result, ...monitoring });
             await settle({ status: "completed", result, attempt: listing === null ? null : { ...listing, succeeded } });

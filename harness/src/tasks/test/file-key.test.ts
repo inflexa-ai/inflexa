@@ -36,7 +36,8 @@ afterEach(async () => {
     await drop();
 });
 
-const keysOf = (drive: Drive): Record<string, string> => Object.fromEntries(Object.entries(drive).flatMap(([path, key]) => (key === null ? [] : [[path, key]])));
+const keysOf = (drive: Drive): Record<string, string> =>
+    Object.fromEntries(Object.entries(drive).flatMap(([path, key]) => (key === null ? [] : [[path, key]])));
 /** The files that prove a dataset, by name. */
 const METADATA: Readonly<Record<string, string>> = { "zarr.json": '{"zarr_format":3}', "matrix.mtx": "%%MatrixMarket matrix coordinate integer general" };
 const contentOf = (drive: Drive): Record<string, string> =>
@@ -70,7 +71,7 @@ async function describeFiles(words: Readonly<Record<string, string>>): Promise<v
 
 const PLACE = { analysisId: "A", indexRootId: "src1", folder: "out/A" };
 
-async function hitsFor(word: string, { analysisIds = [] as string[] } = {}): Promise<FileHit[]> {
+async function hitsFor(word: string, analysisIds: readonly string[] = []): Promise<FileHit[]> {
     const reach = { ownAnalysisId: null, analysisIds, indexRootIds: ["src1", "src2"], outputs: [PLACE], namesOnly: { analysisIds: [], indexRootIds: [] } };
     return (await searchFiles(pool, { ...searchedText(word), vector: null, reach, limit: 20 }))._unsafeUnwrap().hits;
 }
@@ -102,8 +103,7 @@ const drawOn = async (fileKey: string): Promise<void> =>
     void (
         await makeFileRegion(pool, regionFile(fileKey), { author: "ada", byAgent: false, region: { name: "Tumor", versionTag: null, place: OUTLINE } })
     )._unsafeUnwrap();
-const regionsOf = async (fileKey: string): Promise<string[]> =>
-    (await listFileRegions(pool, regionFile(fileKey)))._unsafeUnwrap().map(({ name }) => name);
+const regionsOf = async (fileKey: string): Promise<string[]> => (await listFileRegions(pool, regionFile(fileKey)))._unsafeUnwrap().map(({ name }) => name);
 
 const SOURCE = { kind: "url", url: "https://data.test/a.csv" } as const;
 const recordDownload = async (fileKey: string, path: string): Promise<void> => {
@@ -203,7 +203,7 @@ describe("a stored output that moves", () => {
     });
 
     const places = async (): Promise<unknown[]> =>
-        (await hitsFor("treated", { analysisIds: ["A"] })).map(({ owner, entry, words, origin }) => [owner, entry, words, origin.runId, origin.stepId]);
+        (await hitsFor("treated", ["A"])).map(({ owner, entry, words, origin }) => [owner, entry, words, origin.runId, origin.stepId]);
 
     it("is found with its words before the first look", async () => {
         expect(await places()).toEqual([[{ kind: "analysis", analysisId: "A" }, OUTPUT, "treated against control", "r1", "s1"]]);
@@ -259,7 +259,8 @@ describe("the facts of a gone file go after 30 days", () => {
             asked.push({ organizationId, keys });
             return okAsync(gone === "all" ? [...keys] : keys.filter((key) => gone.includes(key)));
         };
-    const clean = async (findGoneKeys: FindGoneKeys, organizationId = "o1") => (await cleanGoneFiles({ pool, findGoneKeys }, { organizationId }))._unsafeUnwrap();
+    const clean = async (findGoneKeys: FindGoneKeys, organizationId = "o1") =>
+        (await cleanGoneFiles({ pool, findGoneKeys }, { organizationId }))._unsafeUnwrap();
     const passDays = (days: number) => pool.query("UPDATE cortex_gone_files SET gone_since = gone_since - make_interval(days => $1)", [days]);
     const wordsLeft = async (): Promise<string[]> =>
         (await pool.query<{ file_key: string }>("SELECT file_key FROM cortex_file_notes ORDER BY file_key")).rows.map((row) => row.file_key);

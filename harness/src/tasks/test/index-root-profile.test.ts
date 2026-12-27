@@ -69,7 +69,7 @@ import {
 } from "../index-root-profile.js";
 import { profileWordsOf } from "../__fixtures__/profile-words.js";
 import { indexRootNeedsProfile, refreshIndexRootFacts, type IndexRootFactsDeps } from "../index-root-facts.js";
-import { diskReads, endlessHost, memoryHost, PATH_KEYS } from "../../workspace/__fixtures__/read-access.js";
+import { diskReads, endlessHost, memoryHost, PATH_KEYS, pathKeyOf } from "../../workspace/__fixtures__/read-access.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -353,7 +353,8 @@ async function setOf(indexRootId: string, fragment: string, workspaceFs?: Worksp
         auth: makeLocalAuth(),
     };
     const fs =
-        workspaceFs ?? createWorkspaceFilesystem(diskReads({ ...PATH_KEYS, resolveProjectView, resolveWorkspaceRoot: () => Promise.reject(new Error("no analysis")) }));
+        workspaceFs ??
+        createWorkspaceFilesystem(diskReads({ ...PATH_KEYS, resolveProjectView, resolveWorkspaceRoot: () => Promise.reject(new Error("no analysis")) }));
     const scan = await scanInputTree({ session, fs, root: `/project/${indexRootId}` });
     const menu = buildSetMenu(detectSets(scan.files));
     return presentFind(menu.sets, (set) => set.pathTemplate.includes(fragment), "the set of the fragment");
@@ -542,8 +543,11 @@ describe("a listing that takes longer than a trigger can wait", () => {
         expect(await trigger(indexRootId)).toBe("started");
         await settled(indexRootId, await runningWorkflowOf(indexRootId));
         const itemsOf = async (): Promise<unknown[]> =>
-            (await pool.query<{ path: string; version: string }>("SELECT path, version FROM cortex_listed_files WHERE index_root_id = $1 ORDER BY path", [indexRootId]))
-                .rows;
+            (
+                await pool.query<{ path: string; version: string }>("SELECT path, version FROM cortex_listed_files WHERE index_root_id = $1 ORDER BY path", [
+                    indexRootId,
+                ])
+            ).rows;
         const before = await itemsOf();
         const { host } = memoryHost({});
         const files: HostFiles = { ...host, list: () => errAsync({ type: "read_failed", op: "hostFiles.list", cause: new Error("the host is down") }) };
@@ -597,7 +601,7 @@ describe("the profile of a source", () => {
 
         const written = await notesOf(closed);
 
-        expect(written.some((row) => row.title !== null && row.embedded === true)).toBe(true);
+        expect(written.some((row) => row.title !== null && row.embedded)).toBe(true);
         expect(written).toEqual(await notesOf(open));
     }, 30_000);
 
@@ -761,39 +765,44 @@ describe("the profile of a source", () => {
         expect((await day(indexRootId, run.calls)).modelCalls).toBe(1);
     }, 30_000);
 
-    /** The reads of a source from memory, thus a file that is back has the version that it had. */
-    const over = (files: Readonly<Record<string, string>>): WorkspaceFilesystem =>
-        createWorkspaceFilesystem({ files: memoryHost(files).host, resolveProjectView });
+    /** The key of each file, by its path in the source. */
+    const keysIn = (indexRootId: string, files: Readonly<Record<string, string>>): Record<string, string> =>
+        Object.fromEntries(Object.keys(files).map((path) => [path, pathKeyOf({ kind: "index_root", indexRootId }, path)]));
+    /** The reads of a source from memory, thus a file that is back has the version that it had. A file with no entry in `keys` has no key. */
+    const over = (files: Readonly<Record<string, string>>, keys: Readonly<Record<string, string>> = {}): WorkspaceFilesystem =>
+        createWorkspaceFilesystem({ files: memoryHost(files, {}, keys).host, resolveProjectView });
     const { "meta/samples.csv": _sheet, ...WITHOUT_SHEET } = READS;
 
-    async function dayOver(indexRootId: string, files: Readonly<Record<string, string>>, calls: readonly unknown[]): ReturnType<typeof day> {
-        cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs: over(files) });
+    async function dayOver(indexRootId: string, workspaceFs: WorkspaceFilesystem, calls: readonly unknown[]): ReturnType<typeof day> {
+        cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs });
         return day(indexRootId, calls);
     }
 
-    it("A file that goes, a refused credential, and the file is back: its note is written again", async () => {
+    it("A file that goes, a profile that fails, and the file is back: its words are there, with no model call and no embedding", async () => {
         const indexRootId = await newSource(READS);
         const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")]), modelError(401)]);
-        await dayOver(indexRootId, READS, run.calls);
-        const notes = await notesOf(indexRootId);
-        expect(notes).toHaveLength(3);
+        const whole = over(READS, keysIn(indexRootId, READS));
+        await dayOver(indexRootId, whole, run.calls);
+        const words = await profileWordsOf(pool, indexRootId);
+        expect(words.map(({ key }) => key)).toEqual(["dimension/condition", "group/reads", "meta/samples.csv"]);
 
-        expect((await dayOver(indexRootId, WITHOUT_SHEET, run.calls)).row.status).toBe("failed");
-        expect(await notesOf(indexRootId)).toHaveLength(2);
+        const changed = { ...WITHOUT_SHEET, "notes/new.txt": "a new file" };
+        expect((await dayOver(indexRootId, over(changed, keysIn(indexRootId, changed)), run.calls)).row.status).toBe("failed");
+        expect((await notesOf(indexRootId)).map(({ key }) => key)).toEqual(["dimension/condition", "group/reads"]);
 
-        expect((await dayOver(indexRootId, READS, run.calls)).row.status).toBe("completed");
-        expect(await notesOf(indexRootId)).toEqual(notes);
+        expect(await dayOver(indexRootId, whole, run.calls)).toMatchObject({ row: { status: "completed" }, modelCalls: 0, embedded: [] });
+        expect(await profileWordsOf(pool, indexRootId)).toEqual(words);
     }, 30_000);
 
-    it("A file that goes, a refresh, and the file is back: the next trigger gives it to the agent as new", async () => {
+    it("A file with no key that goes, a refresh, and the file is back: the next trigger gives it to the agent as new", async () => {
         const indexRootId = await newSource(READS);
         const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")]), reported]);
-        await dayOver(indexRootId, READS, run.calls);
+        await dayOver(indexRootId, over(READS), run.calls);
         const params = { identity: { user: BACKGROUND_USER, org: "org-1" }, auth: makeLocalAuth(), indexRootId };
         const refreshed = await refreshIndexRootFacts({ pool, workspaceFs: over(WITHOUT_SHEET), resolveProjectView, runAuthorizer }, params);
         expect(refreshed._unsafeUnwrap()).toMatchObject({ kind: "updated" });
 
-        expect((await dayOver(indexRootId, READS, run.calls)).modelCalls).toBe(1);
+        expect((await dayOver(indexRootId, over(READS), run.calls)).modelCalls).toBe(1);
 
         expect(JSON.stringify(run.calls.at(-1))).toContain(`- /project/${indexRootId}/meta/samples.csv`);
     }, 30_000);
@@ -801,7 +810,7 @@ describe("the profile of a source", () => {
     /** A refresh that read the row, and that waits for its listing. `land` gives it the listing of `files` and waits for its end. */
     async function slowRefresh(indexRootId: string, files: Readonly<Record<string, string>>): Promise<{ readonly land: () => Promise<unknown> }> {
         const listed = gate();
-        const { host } = memoryHost(files);
+        const { host } = memoryHost(files, {}, keysIn(indexRootId, files));
         const slow: HostFiles = { ...host, list: (...args) => ResultAsync.fromSafePromise(listed.wait()).andThen(() => host.list(...args)) };
         const params = { identity: { user: BACKGROUND_USER, org: "org-1" }, auth: makeLocalAuth(), indexRootId };
         const refreshed = refreshIndexRootFacts(
@@ -818,11 +827,11 @@ describe("the profile of a source", () => {
     }
 
     it.each(["during the write of the notes", "after the end of the profile"] as const)(
-        "An old listing of a refresh deletes a described file %s: the next trigger writes its note again, and the day after is quiet",
+        "An old listing of a refresh takes a described file off the list %s: the next trigger finds its words again with no embedding, and the day after is quiet",
         async (moment) => {
             const indexRootId = await newSource(READS);
             const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
-            cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs: over(READS) });
+            cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs: over(READS, keysIn(indexRootId, READS)) });
             const refresh = await slowRefresh(indexRootId, WITHOUT_SHEET);
             const embeddingHeld = moment === "during the write of the notes" ? holdNextEmbedding() : undefined;
             expect(await trigger(indexRootId)).toBe("started");
@@ -838,9 +847,11 @@ describe("the profile of a source", () => {
 
             const next = await day(indexRootId, run.calls);
 
-            expect(next).toMatchObject({ row: { status: "completed" }, modelCalls: 0, embedded: [expect.stringContaining("The samples.")] });
+            expect(next).toMatchObject({ row: { status: "completed" }, modelCalls: 0, embedded: [] });
             const rows = await profileWordsOf(pool, indexRootId);
-            expect(rows.map(({ key, embedded }) => ({ key, embedded }))).toEqual(["dimension/condition", "group/reads", "meta/samples.csv"].map((key) => ({ key, embedded: true })));
+            expect(rows.map(({ key, embedded }) => ({ key, embedded }))).toEqual(
+                ["dimension/condition", "group/reads", "meta/samples.csv"].map((key) => ({ key, embedded: true })),
+            );
             expect(await day(indexRootId, run.calls)).toMatchObject({ row: { status: "completed", result: next.row.result }, modelCalls: 0, embedded: [] });
         },
         30_000,
@@ -910,8 +921,7 @@ describe("the profile of a source", () => {
     it("One refused embedding: after the wait only its text is embedded, with no model call, and the next day embeds nothing", async () => {
         const indexRootId = await newSource(READS);
         const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
-        const vectors = async (): Promise<string[]> =>
-            (await profileWordsOf(pool, indexRootId)).filter(({ embedded }) => embedded).map(({ key }) => key);
+        const vectors = async (): Promise<string[]> => (await profileWordsOf(pool, indexRootId)).filter(({ embedded }) => embedded).map(({ key }) => key);
         refusedText = "The samples.";
         const first = await day(indexRootId, run.calls).finally(() => {
             refusedText = undefined;
@@ -1155,7 +1165,7 @@ describe("the profile of a source", () => {
         30_000,
     );
 
-    it("deletes the notes and the items of the files that a complete listing with other files does not name", async () => {
+    it("drops absent files from the listing and keeps their words by key", async () => {
         const indexRootId = await newSource(READS);
         caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
@@ -1167,6 +1177,7 @@ describe("the profile of a source", () => {
         expect(await emptied(indexRootId)).toMatchObject({ status: "completed", result: null });
         expect(await notesOf(indexRootId)).toEqual([]);
         expect((await pool.query("SELECT path FROM cortex_listed_files WHERE index_root_id = $1 AND path !~ '^out/'", [indexRootId])).rows).toEqual([]);
+        expect((await pool.query("SELECT words FROM cortex_file_notes WHERE index_root_id = $1", [indexRootId])).rows).toEqual([{ words: "The samples." }]);
     }, 30_000);
 
     it("cancels a profile that a removal meets, and leaves no row", async () => {
@@ -1231,7 +1242,7 @@ describe("the profile of a source", () => {
 
         (await removeIndexRootProfiles(deps, { indexRootIds: [...indexRootIds, ...indexRootIds.slice(0, 1)] }))._unsafeUnwrap();
 
-        expect(statements).toEqual(["BEGIN", "SELECT", "DELETE", "COMMIT"]);
+        expect(statements).toEqual(["BEGIN", "SELECT", "WITH", "COMMIT"]);
         expect((await readIndexRootProfiles(pool, indexRootIds))._unsafeUnwrap()).toEqual([]);
         expect(await notesOf(presentAt(indexRootIds, 0, "the first source"))).toEqual([]);
     });
@@ -1461,8 +1472,11 @@ describe("a listing that is not complete deletes no note", () => {
                 list: (session, query) =>
                     files
                         .list(session, query)
-                        .map((page) => (page.kind === "ok" ? { ...page, files: page.files.map((file) => ({ ...file, fileKey: file.path })) } : page)),
-                fileKeysOf: (_session, _root, paths) => okAsync({ kind: "ok", files: paths.map((path) => ({ status: "key", fileKey: path }) as const) }),
+                        .map((page) =>
+                            page.kind === "ok" ? { ...page, files: page.files.map((file) => ({ ...file, fileKey: pathKeyOf(query.root, file.path) })) } : page,
+                        ),
+                fileKeysOf: (_session, root, paths) =>
+                    okAsync({ kind: "ok", files: paths.map((path) => ({ status: "key", fileKey: pathKeyOf(root, path) }) as const) }),
             },
             resolveProjectView,
         });
@@ -1775,16 +1789,16 @@ describe("the words about one file hang on its key", () => {
         return settled(indexRootId, await runningWorkflowOf(indexRootId));
     }
 
-    /** A drive with a described group of reads and a described sample sheet with the key `k-sheet`. */
     async function describedDrive() {
         const indexRootId = rig.nextWorkflowId("src-key-");
+        const sheetKey = `sheet-${indexRootId}`;
         held.add(indexRootId);
-        const workspaceFs = drive({ ...READS_OF("raw"), "meta/samples.csv": SHEET }, { "meta/samples.csv": "k-sheet" });
+        const workspaceFs = drive({ ...READS_OF("raw"), "meta/samples.csv": SHEET }, { "meta/samples.csv": sheetKey });
         const run = caseOf(indexRootId, [submission(indexRootId, (await setOf(indexRootId, "raw/", workspaceFs)).id), reply([text("done")])]);
         expect((await profileOver(indexRootId, workspaceFs)).status).toBe("completed");
         const { length: callsOfFirst } = run.calls;
         const { length: machinesOfFirst } = run.leases.bindings;
-        return { indexRootId, modelCalls: () => run.calls.length - callsOfFirst, sandboxes: () => run.leases.bindings.length - machinesOfFirst };
+        return { indexRootId, sheetKey, modelCalls: () => run.calls.length - callsOfFirst, sandboxes: () => run.leases.bindings.length - machinesOfFirst };
     }
 
     async function wordsOn(indexRootId: string, word: string): Promise<Record<string, string>> {
@@ -1801,9 +1815,9 @@ describe("the words about one file hang on its key", () => {
     }
 
     it("One described file gets a new name: the profile starts no sandbox and asks no model", async () => {
-        const { indexRootId, modelCalls, sandboxes } = await describedDrive();
+        const { indexRootId, sheetKey, modelCalls, sandboxes } = await describedDrive();
 
-        const row = await profileOver(indexRootId, drive({ ...READS_OF("raw"), "meta/design.csv": SHEET }, { "meta/design.csv": "k-sheet" }));
+        const row = await profileOver(indexRootId, drive({ ...READS_OF("raw"), "meta/design.csv": SHEET }, { "meta/design.csv": sheetKey }));
 
         expect(row).toMatchObject({ status: "completed", error: null });
         expect({ modelCalls: modelCalls(), sandboxes: sandboxes() }).toEqual({ modelCalls: 0, sandboxes: 0 });
@@ -1822,6 +1836,17 @@ describe("the words about one file hang on its key", () => {
         expect({ modelCalls: modelCalls(), sandboxes: sandboxes() }).toEqual({ modelCalls: 0, sandboxes: 0 });
         expect(row.result?.items.map(({ id }) => id)).toEqual(["group/reads"]);
         expect(await wordsOn(indexRootId, "samples")).toEqual({});
+    }, 30_000);
+
+    it("keeps the words of a described file that moves into an analysis folder", async () => {
+        const { indexRootId, sheetKey } = await describedDrive();
+        const moved = `out/${await knownAnalysis()}/samples.csv`;
+
+        const row = await profileOver(indexRootId, drive({ ...READS_OF("raw"), [moved]: SHEET }, { [moved]: sheetKey }));
+
+        expect(row).toMatchObject({ status: "completed", error: null });
+        expect(row.result?.items.map(({ id }) => id)).toEqual(["group/reads"]);
+        expect(await wordsOn(indexRootId, "samples")).toEqual({ [moved]: "The samples." });
     }, 30_000);
 });
 
@@ -2045,7 +2070,7 @@ describe("a removal and the queue", () => {
     it("A delete that fails after the cancel: revokes the session, the row reads as failed, and a second removal deletes the row", async () => {
         const { indexRootId, workflowId, open } = await heldProfile();
         const failing = watchedPool((statement) => {
-            if (statement.startsWith("DELETE FROM cortex_index_root_profiles")) throw new Error("the delete fails");
+            if (statement.includes("DELETE FROM cortex_index_root_profiles")) throw new Error("the delete fails");
         });
         const removeOver = (over: Connectable): ReturnType<typeof removeIndexRootProfiles> =>
             removeIndexRootProfiles({ pool: over, logger: silentLogger, runAuthorizer }, { indexRootIds: [indexRootId] });

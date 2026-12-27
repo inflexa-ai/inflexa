@@ -7,10 +7,10 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { newDatabase, type OwnDatabase } from "../../__tests__/setup/own-database.js";
-import { initCortexState } from "../init.js";
 import { migrateTo } from "./migration-replay.js";
 
 const PREVIOUS = "20261226090000_drop_the_guidance_corpus";
+const MIGRATION = "20261226200000_keep_the_target_of_a_link";
 
 let database: OwnDatabase;
 let pool: Pool;
@@ -42,13 +42,13 @@ describe("the migration of the target of a link", () => {
         );
         const before = await items();
 
-        await initCortexState(pool);
+        await migrateTo(pool, MIGRATION);
 
         expect(await items()).toStrictEqual(before.map((row) => ({ ...row, link_target: null })));
     });
 
     it("refuses a target on an item that no step wrote", async () => {
-        await initCortexState(pool);
+        await migrateTo(pool, MIGRATION);
 
         const session = pool.query(
             `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, hash, thread_id, link_target)
@@ -66,13 +66,13 @@ describe("the migration of the target of a link", () => {
         );
 
     it("refuses a target on a folder dataset of a step", async () => {
-        await initCortexState(pool);
+        await migrateTo(pool, MIGRATION);
 
         await expect(stepRow("zarr", "runs/r1/s1/work/cells.zarr")).rejects.toMatchObject({ code: "23514", constraint: "cortex_items_link_target_check" });
     });
 
     it("refuses a target that breaks the rule of the path of an item", async () => {
-        await initCortexState(pool);
+        await migrateTo(pool, MIGRATION);
 
         for (const target of ["a\u0007b", "a\u202eb", "a\\b", "../x", "/x", "a//b", "a/", "", "é".repeat(512) + "x"]) {
             await expect(stepRow("file", target)).rejects.toMatchObject({ code: "23514", constraint: "cortex_items_link_target_check" });

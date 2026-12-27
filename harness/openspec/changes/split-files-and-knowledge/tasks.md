@@ -12,7 +12,7 @@
 - [ ] 2.3 `state/file-notes.ts`: the words by key, the group notes, the replace of a drive, `queryFileNotes` with the rights of the listing
 - [ ] 2.4 `state/file-search.ts`: one hit for each file at its place now, and the rights by key
 - [ ] 2.5 `state/downloads.ts` by key, `state/file-regions.ts` with one key, `state/gone-files.ts`, the removal of a drive, the purge
-- [ ] 2.6 Delete `state/file-moves.ts`
+- [x] 2.6 Delete `state/file-moves.ts`
 
 ## 3. The port and the look
 

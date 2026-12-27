@@ -4,9 +4,13 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { ensureIndexRootRow } from "../index-root-profiles.js";
+import { presentAt } from "../../lib/present.js";
+import { setListedGroups } from "../file-notes.js";
+import { isItemPath } from "../file-rows.js";
+import { deleteIndexRootProfiles, ensureIndexRootRow } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
-import { upsertListedFiles, type ListedFile } from "../listed-files.js";
+import { queryDatasets } from "../outputs.js";
+import { deleteListedFiles, readListedPage, upsertListedFiles, writeListedColumns, type ListedFile } from "../listed-files.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -22,7 +26,7 @@ afterEach(async () => {
     await drop();
 });
 
-function listed(path: string, fileKey: string | null, version: string, columns: string[] | null = null): ListedFile {
+function keyedFile(path: string, fileKey: string | null, version: string, columns: string[] | null = null): ListedFile {
     return { kind: "file", path, sizeBytes: 1, format: null, columns, version, modifiedAt: "2026-12-01T00:00:00.000Z", fileKey };
 }
 
@@ -40,10 +44,10 @@ async function columnsOf(indexRootId: string): Promise<unknown[]> {
 
 describe("the columns of a moved file", () => {
     it("come from the listed row of its key and version, also when two files change places", async () => {
-        await look("src1", listed("a.csv", "ka", "va", ["a"]), listed("b.csv", "kb", "vb", ["b"]));
+        await look("src1", keyedFile("a.csv", "ka", "va", ["a"]), keyedFile("b.csv", "kb", "vb", ["b"]));
 
-        await look("src1", listed("a.csv", "kb", "vb"), listed("b.csv", "ka", "va"));
-        await look("src2", listed("moved.csv", "ka", "va"), listed("new.csv", "ka", "another version"));
+        await look("src1", keyedFile("a.csv", "kb", "vb"), keyedFile("b.csv", "ka", "va"));
+        await look("src2", keyedFile("moved.csv", "ka", "va"), keyedFile("new.csv", "ka", "another version"));
 
         expect(await columnsOf("src1")).toEqual([
             { path: "a.csv", columns: ["b"] },
@@ -61,11 +65,273 @@ describe("the columns of a moved file", () => {
              VALUES ('a1', 'x.csv', 'thread', 'file', 1, '{gene}', 'h', 't1', 'k1', 'v1')`,
         );
 
-        await look("src1", listed("x.csv", "k1", "v1"), listed("y.csv", "k1", "v2"));
+        await look("src1", keyedFile("x.csv", "k1", "v1"), keyedFile("y.csv", "k1", "v2"));
 
         expect(await columnsOf("src1")).toEqual([
             { path: "x.csv", columns: ["gene"] },
             { path: "y.csv", columns: null },
         ]);
+    });
+});
+
+function listed(path: string, version = "v1", over: Partial<{ sizeBytes: number; columns: string[] | null; fileKey: string | null }> = {}): ListedFile {
+    return { path, sizeBytes: 10, format: "csv", columns: null, version, modifiedAt: "2026-12-01T00:00:00.000Z", kind: "file", fileKey: null, ...over };
+}
+
+type ListedRow = { path: string; version: string; columns: string[] | null; group_key: string | null; changed_at: Date };
+
+async function listedRows(indexRootId: string): Promise<ListedRow[]> {
+    const { rows } = await pool.query<ListedRow>(
+        "SELECT path, version, columns, group_key, changed_at FROM cortex_listed_files WHERE index_root_id = $1 ORDER BY path",
+        [indexRootId],
+    );
+    return rows;
+}
+
+type KeyRow = { path: string; file_key: string | null; columns: string[] | null; changed_at: Date };
+
+async function keyRows(indexRootId: string): Promise<KeyRow[]> {
+    const { rows } = await pool.query<KeyRow>("SELECT path, file_key, columns, changed_at FROM cortex_listed_files WHERE index_root_id = $1 ORDER BY path", [
+        indexRootId,
+    ]);
+    return rows;
+}
+
+describe("the listing", () => {
+    const root = "src1";
+
+    it("refuses a path that breaks the rule, and the predicate agrees", async () => {
+        for (const path of ["../x", "/x", "a//b", "a\\b", "a\u202eb", "./a", "a/", "", "a\u2066b", "a\u2028b", "a\u0085b", "é".repeat(512) + "x"]) {
+            expect(isItemPath(path)).toBe(false);
+            await expect(
+                pool.query({
+                    text: `INSERT INTO cortex_listed_files (index_root_id, path, size_bytes, shape, version, modified_at)
+                           VALUES ('src1', $1, 1, 'file', 'v', now())`,
+                    values: [path],
+                }),
+            ).rejects.toMatchObject({ constraint: "cortex_listed_files_path_check" });
+        }
+        expect(isItemPath("a\u0000b")).toBe(false);
+        expect(isItemPath("a\ud800b")).toBe(false);
+    });
+
+    it("accepts dotfiles and Unicode paths at the byte limit, and rejects a negative size", async () => {
+        const owner = "src1";
+        const paths = [".hidden", "dir/数据.csv", "é".repeat(512)];
+        (
+            await upsertListedFiles(
+                pool,
+                owner,
+                paths.map((path) => listed(path)),
+            )
+        )._unsafeUnwrap();
+        expect((await listedRows(owner)).map((row) => row.path)).toEqual(paths);
+        const bad = await upsertListedFiles(pool, owner, [listed("bad.csv", "v1", { sizeBytes: -1 })]);
+        expect(bad._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "cortex_listed_files_size_bytes_check" });
+    });
+
+    it("refuses an item of an index root with no profile row", async () => {
+        await expect(
+            pool.query(
+                "INSERT INTO cortex_listed_files (index_root_id, path, version, size_bytes, shape, modified_at) VALUES ('no-root', 'a.csv', 'v', 1, 'file', now())",
+            ),
+        ).rejects.toMatchObject({
+            constraint: "cortex_listed_files_index_root_fkey",
+        });
+    });
+    it("writes the new and the changed items only, and a changed version loses its columns and keeps its group", async () => {
+        const first = [listed("a.csv", "v1", { columns: ["x"] }), listed("b.csv", "v1"), listed("c.csv", "v1")];
+        expect((await upsertListedFiles(pool, root, first))._unsafeUnwrap()).toEqual({ written: 3, refused: 0 });
+        (await setListedGroups(pool, root, [{ path: "a.csv", key: "g" }], "0"))._unsafeUnwrap();
+        const before = await listedRows(root);
+
+        const second = [listed("a.csv", "v2"), listed("b.csv", "v1"), listed("d.csv", "v1")];
+        expect((await upsertListedFiles(pool, root, second))._unsafeUnwrap()).toEqual({ written: 2, refused: 0 });
+        expect((await deleteListedFiles(pool, root, ["c.csv", "none.csv"]))._unsafeUnwrap()).toBe(1);
+
+        const after = await listedRows(root);
+        expect(after.map((row) => [row.path, row.version, row.columns, row.group_key])).toEqual([
+            ["a.csv", "v2", null, "g"],
+            ["b.csv", "v1", null, null],
+            ["d.csv", "v1", null, null],
+        ]);
+        expect(after[0]?.changed_at).not.toEqual(before[0]?.changed_at);
+        expect(after[1]?.changed_at).toEqual(before[1]?.changed_at);
+    });
+
+    it("reads the listed items in pages of 1000 in the byte order of the paths", async () => {
+        const items = Array.from({ length: 1500 }, (_, i) => listed(`p/f${String(i).padStart(4, "0")}`));
+        (await upsertListedFiles(pool, root, [...items, listed("B"), listed("a")]))._unsafeUnwrap();
+        const owner = root;
+
+        const first = (await readListedPage(pool, owner, null))._unsafeUnwrap();
+        const second = (await readListedPage(pool, owner, first.at(-1)?.path ?? null))._unsafeUnwrap();
+
+        expect(first.length).toBe(1000);
+        expect(first.slice(0, 3)).toEqual([
+            { path: "B", version: "v1", sizeBytes: 10, kind: "file", fileKey: null },
+            { path: "a", version: "v1", sizeBytes: 10, kind: "file", fileKey: null },
+            { path: "p/f0000", version: "v1", sizeBytes: 10, kind: "file", fileKey: null },
+        ]);
+        expect(second.length).toBe(502);
+    });
+
+    it("gives the size and the shape of each listed item", async () => {
+        const owner = root;
+        (
+            await upsertListedFiles(pool, owner, [
+                // Above the range of a 32-bit integer.
+                listed("a.csv", "v1", { sizeBytes: 3_000_000_000 }),
+                { ...listed("cells.zarr", "v2", { sizeBytes: 40 }), kind: "dataset", dataset: "zarr", members: 7 },
+                { ...listed("reads.bam", "v3", { sizeBytes: 20 }), kind: "dataset", dataset: "indexed", members: 2 },
+            ])
+        )._unsafeUnwrap();
+
+        expect((await readListedPage(pool, owner, null))._unsafeUnwrap()).toEqual([
+            { path: "a.csv", version: "v1", sizeBytes: 3_000_000_000, kind: "file", fileKey: null },
+            { path: "cells.zarr", version: "v2", sizeBytes: 40, kind: "dataset", dataset: "zarr", members: 7, fileKey: null },
+            { path: "reads.bam", version: "v3", sizeBytes: 20, kind: "dataset", dataset: "indexed", members: 2, fileKey: null },
+        ]);
+    });
+
+    it("rolls back listed writes and deletes in the transaction of the caller", async () => {
+        const drive = "src1";
+        (await upsertListedFiles(pool, drive, [listed("kept.csv")]))._unsafeUnwrap();
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+            (await upsertListedFiles(client, drive, [listed("new.csv")]))._unsafeUnwrap();
+            expect((await deleteListedFiles(client, drive, ["kept.csv"]))._unsafeUnwrap()).toBe(1);
+            expect((await readListedPage(client, drive, null))._unsafeUnwrap()).toEqual([
+                { path: "new.csv", version: "v1", sizeBytes: 10, kind: "file", fileKey: null },
+            ]);
+        } finally {
+            await client.query("ROLLBACK");
+            client.release();
+        }
+
+        expect((await readListedPage(pool, drive, null))._unsafeUnwrap()).toEqual([
+            { path: "kept.csv", version: "v1", sizeBytes: 10, kind: "file", fileKey: null },
+        ]);
+    });
+
+    it("writes columns only at the same version, and only where they differ", async () => {
+        (await upsertListedFiles(pool, root, [listed("col.csv", "v1")]))._unsafeUnwrap();
+        const columnsOfCol = async (): Promise<unknown> => (await listedRows(root)).find((row) => row.path === "col.csv")?.columns;
+
+        (await writeListedColumns(pool, root, [{ path: "col.csv", version: "v0", columns: ["stale"] }]))._unsafeUnwrap();
+        expect(await columnsOfCol()).toBeNull();
+        (await writeListedColumns(pool, root, [{ path: "col.csv", version: "v1", columns: ["gene\u0000", "padj"] }]))._unsafeUnwrap();
+        expect(await columnsOfCol()).toEqual(["gene", "padj"]);
+    });
+
+    it("sets the group of exactly the given listed items, and writes only the rows that differ", async () => {
+        const owner = "src1";
+        const items = Array.from({ length: 2500 }, (_, i) => listed(`f${String(i).padStart(4, "0")}`));
+        (await upsertListedFiles(pool, owner, items))._unsafeUnwrap();
+        const all = items.map((item) => ({ path: item.path, key: "g1" }));
+
+        expect((await setListedGroups(pool, owner, all, "0"))._unsafeUnwrap()).toBe(2500);
+        expect((await setListedGroups(pool, owner, all, "0"))._unsafeUnwrap()).toBe(0);
+        const next = [{ path: "f0000", key: "g2" }, ...all.slice(1, 1200)];
+        expect((await setListedGroups(pool, owner, next, "0"))._unsafeUnwrap()).toBe(1301);
+        const { rows } = await pool.query(
+            "SELECT group_key, count(*)::int AS n FROM cortex_listed_files WHERE index_root_id = 'src1' GROUP BY 1 ORDER BY 1 NULLS LAST",
+        );
+        expect(rows).toEqual([
+            { group_key: "g1", n: 1199 },
+            { group_key: "g2", n: 1 },
+            { group_key: null, n: 1300 },
+        ]);
+    });
+
+    it("deletes the items of a removed index root with its profile, and a late writer writes nothing", async () => {
+        await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('gone-root', 'pending')");
+        const drive = "gone-root";
+        (await upsertListedFiles(pool, drive, [listed("a.csv")]))._unsafeUnwrap();
+
+        (await deleteIndexRootProfiles(pool, ["gone-root"]))._unsafeUnwrap();
+        expect(await listedRows(drive)).toEqual([]);
+
+        const late = await upsertListedFiles(pool, drive, [listed("late.csv")]);
+        expect(await listedRows(drive)).toEqual([]);
+        expect(late._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "cortex_listed_files_index_root_fkey" });
+    });
+
+    it("finds folder datasets and checks whether each folder contains other files", async () => {
+        const files: ListedFile[] = [
+            { ...listed("cells.zarr"), kind: "dataset", dataset: "zarr", members: 40 },
+            { ...listed("sc"), kind: "dataset", dataset: "10x", members: 3 },
+            listed("sc/qc/metrics.csv"),
+            { ...listed("s1"), kind: "dataset", dataset: "dicom", members: 2, anySliceName: false },
+            listed("s10/a.csv"),
+            listed("plain.csv"),
+            { ...listed("reads.bam"), kind: "dataset", dataset: "indexed", members: 2 },
+        ];
+        await look(root, ...files);
+        const paths = [...files.map((file) => file.path), "missing"];
+        const found = (await queryDatasets(pool, { kind: "index_root", indexRootId: root }, paths))._unsafeUnwrap();
+        expect(found).toEqual(
+            new Map([
+                ["cells.zarr", { kind: "zarr", files: 40, sizeBytes: 10, otherFiles: false }],
+                ["sc", { kind: "10x", files: 3, sizeBytes: 10, otherFiles: true }],
+                ["s1", { kind: "dicom", files: 2, sizeBytes: 10, otherFiles: false }],
+            ]),
+        );
+        expect((await queryDatasets(pool, { kind: "index_root", indexRootId: "src2" }, paths))._unsafeUnwrap()).toEqual(new Map());
+    });
+
+    it("keeps the slice name rule through successive DICOM listings", async () => {
+        const path = "series";
+        for (const [version, anySliceName] of [
+            ["v1", true],
+            ["v2", false],
+            ["v3", true],
+        ] as const) {
+            await look(root, { ...listed(path, version), kind: "dataset", dataset: "dicom", members: 3, anySliceName });
+            expect((await readListedPage(pool, root, null))._unsafeUnwrap()).toEqual([
+                { path, version, sizeBytes: 10, kind: "dataset", dataset: "dicom", members: 3, anySliceName, fileKey: null },
+            ]);
+        }
+    });
+});
+
+describe("the key of a file", () => {
+    it("keeps the key of a listed file, and reads it", async () => {
+        const owner = "src1";
+        (await upsertListedFiles(pool, owner, [listed("a.csv", "v1", { fileKey: "k1" }), listed("b.csv")]))._unsafeUnwrap();
+
+        const page = (await readListedPage(pool, owner, null))._unsafeUnwrap();
+
+        expect(page.map(({ path, fileKey }) => ({ path, fileKey }))).toEqual([
+            { path: "a.csv", fileKey: "k1" },
+            { path: "b.csv", fileKey: null },
+        ]);
+    });
+
+    it("writes a key that is new for a file of the same version, and keeps what a reader found", async () => {
+        const owner = "src1";
+        (await upsertListedFiles(pool, owner, [listed("a.csv")]))._unsafeUnwrap();
+        (await writeListedColumns(pool, owner, [{ path: "a.csv", version: "v1", columns: ["gene"] }]))._unsafeUnwrap();
+        const before = presentAt(await keyRows(owner), 0, "the item");
+
+        expect((await upsertListedFiles(pool, owner, [listed("a.csv", "v1", { fileKey: "k1" })]))._unsafeUnwrap().written).toBe(1);
+
+        expect(await keyRows(owner)).toEqual([{ path: "a.csv", file_key: "k1", columns: ["gene"], changed_at: before.changed_at }]);
+        expect((await upsertListedFiles(pool, owner, [listed("a.csv", "v1", { fileKey: "k1" })]))._unsafeUnwrap().written).toBe(0);
+    });
+
+    it("takes no key that no file can have as a key", async () => {
+        const owner = "src1";
+        const bad = ["", "k".repeat(201), "a\u0000b"];
+        (
+            await upsertListedFiles(
+                pool,
+                owner,
+                bad.map((fileKey, at) => listed(`${at}.csv`, "v1", { fileKey })),
+            )
+        )._unsafeUnwrap();
+
+        expect((await keyRows(owner)).map((row) => row.file_key)).toEqual([null, null, null]);
     });
 });

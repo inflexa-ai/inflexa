@@ -145,6 +145,7 @@ describe("list_files", () => {
         (
             await writeDownloads(pool, [
                 {
+                    fileKey: "x.fa.gz",
                     indexRootId: "src1",
                     path: "raw/x.fa.gz",
                     version: found.version,

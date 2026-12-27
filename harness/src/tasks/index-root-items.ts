@@ -6,7 +6,7 @@
  * is listed, and no model is asked about it, because a step described it.
  */
 
-import { err, errAsync, ok, ResultAsync, type Result } from "neverthrow";
+import { err, errAsync, ok, ResultAsync } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
 import type { DataProfileInputSignature } from "../contracts/data-profile.js";
@@ -187,13 +187,11 @@ export function syncIndexRootItems(deps: IndexRootItemsDeps, session: AgentSessi
                     logger.warn("the metadata of folders that can be datasets was not read", { unreadCandidates: unreadCandidates.length });
                 return new ResultAsync(writeListing({ pool: deps.pool, logger }, indexRootId, listing.all))
                     .andThen(() => (truncated ? ok(undefined) : recordIndexRootListing(deps.pool, indexRootId, listedAfter)))
-                    .map(
-                        (): SyncedIndexRoot => ({
-                            described: listing.described,
-                            summary: summaryOf(canonicalRootOf(indexRootId), listing),
-                            outputFolders: listing.places.map(({ folder }) => folder),
-                        }),
-                    )
+                    .map((): SyncedIndexRoot => ({
+                        described: listing.described,
+                        summary: summaryOf(canonicalRootOf(indexRootId), listing),
+                        outputFolders: listing.places.map(({ folder }) => folder),
+                    }))
                     .mapErr((cause): IndexRootSyncFailure => ({ kind: "store_failed", cause }));
             }),
         );

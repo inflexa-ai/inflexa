@@ -21,7 +21,8 @@ import { errorOf } from "../../lib/thrown.js";
 import { textOf } from "../../lib/unknown-text.js";
 import { searchFiles } from "../file-search.js";
 import { initCortexState } from "../init.js";
-import { pathsOfRuns, queryAnalysisArtifacts, queryArtifactPage, queryStepTemplateArtifacts, queryUnsyncedStepArtifacts, readListedPage } from "../items.js";
+import { readListedPage, upsertListedFiles } from "../listed-files.js";
+import { pathsOfRuns, queryAnalysisArtifacts, queryArtifactPage, queryStepTemplateArtifacts } from "../outputs.js";
 import { cortexMigrations } from "../migrations/index.js";
 import { migrateTo } from "./migration-replay.js";
 
@@ -188,12 +189,17 @@ describe("the migration that keeps one item for each file", () => {
             step_title: string | null;
             group_key: string | null;
             stored_version: string | null;
-            stored_index_root_id: string | null;
+            file_key: string | null;
+            artifact_id: string | null;
         }>(
-            `SELECT path, origin, format, columns, step_title, group_key, stored_version, stored_index_root_id
-             FROM cortex_items WHERE owner_id = 'a1' ORDER BY path`,
+            `SELECT path, origin, format, columns, step_title, group_key, stored_version, file_key, artifact_id
+             FROM cortex_outputs WHERE analysis_id = 'a1' ORDER BY path`,
         );
-        expect(rows.every((row) => row.stored_version === null && row.stored_index_root_id === null)).toBe(true);
+        expect(rows.every((row) => row.stored_version === null)).toBe(true);
+        expect(rows.filter((row) => row.artifact_id !== null).map((row) => [row.artifact_id, row.file_key])).toEqual([
+            ["art-1", "file-1"],
+            ["art-2", null],
+        ]);
         expect(rows.map((row) => [row.path, row.origin, row.format, row.columns, row.step_title, row.group_key])).toEqual([
             ["conversation-sessions/t1/derived/top.csv", "thread", "csv", ["symbol"], null, null],
             ["notes/summary.md", "analysis", "md", null, null, null],
@@ -206,46 +212,78 @@ describe("the migration that keeps one item for each file", () => {
         expect((await queryAnalysisArtifacts(pool, "a2"))._unsafeUnwrap()).toEqual([
             { path: "runs/r9/s1/output/unindexed.csv", hash: "sha256:u", fileType: "output" },
         ]);
-        expect((await pool.query("SELECT step_title, format FROM cortex_items WHERE owner_id = 'a2'")).rows).toEqual([{ step_title: "s1", format: "csv" }]);
-        expect((await queryUnsyncedStepArtifacts(pool, "a1", "r1", "de"))._unsafeUnwrap().map((row) => row.artifactId)).toEqual(["art-2"]);
+        expect((await pool.query("SELECT step_title, format FROM cortex_outputs WHERE analysis_id = 'a2'")).rows).toEqual([
+            { step_title: "s1", format: "csv" },
+        ]);
         expect((await queryStepTemplateArtifacts(pool, "a1", "r1", "de"))._unsafeUnwrap().map((row) => row.path)).toEqual(["runs/r1/de/scripts/de.py"]);
         expect((await pathsOfRuns(pool, "a1", [{ runId: "r1", stepId: null }]))._unsafeUnwrap().length).toBe(5);
-        expect((await readListedPage(pool, { kind: "index_root", indexRootId: "d1" }, null))._unsafeUnwrap()).toEqual([]);
+        expect((await readListedPage(pool, "d1", null))._unsafeUnwrap()).toEqual([]);
     });
 
     it("copies the notes of the outputs, the summaries, the syntheses, and the groups, with their embeddings", async () => {
         await initCortexState(pool);
 
-        const { rows } = await pool.query<{ target: string; key: string; words: string; kind: string | null; generation: string | null; embedding: string }>(
-            `SELECT target, key, words, kind, name, pattern, files, run_id, step_title, generation, embedding::text AS embedding
-             FROM cortex_file_notes ORDER BY key`,
+        const { rows: notes } = await pool.query<{
+            target: string;
+            path: string | null;
+            file_key: string | null;
+            words: string;
+            kind: string | null;
+            embedding: string | null;
+        }>(
+            `SELECT target, path, file_key, words, kind, embedding::text AS embedding
+             FROM cortex_file_notes ORDER BY path NULLS FIRST`,
         );
-        expect(rows.map((row) => [row.target, row.key, row.words, row.kind])).toEqual([
-            ["group", "runs/r1/de/g-plots", "volcano plots", "figure"],
-            ["item", "runs/r1/de/output/de.csv", "the genes Watch out: log2", "result-table"],
-            ["text", "runs/r1/de/output/summary.md", "# What the step found", null],
-            ["item", "runs/r1/de/scripts/de.py", "an old script", "other"],
-            ["text", "runs/r1/synthesis.json", "what the run found", null],
+        expect(notes).toEqual([
+            { target: "item", path: null, file_key: "file-1", words: "the genes Watch out: log2", kind: "result-table", embedding: VECTOR },
+            { target: "text", path: "runs/r1/de/output/summary.md", file_key: null, words: "# What the step found", kind: null, embedding: VECTOR },
+            { target: "item", path: "runs/r1/de/scripts/de.py", file_key: null, words: "an old script", kind: "other", embedding: VECTOR },
+            { target: "text", path: "runs/r1/synthesis.json", file_key: null, words: "what the run found", kind: null, embedding: VECTOR },
         ]);
-        expect(rows.every((row) => row.embedding === VECTOR && row.generation === null)).toBe(true);
-        expect(rows[0]).toMatchObject({
-            name: "plots",
-            pattern: "runs/r1/de/output/figures/{gene}.png",
-            files: 12,
-            run_id: "r1",
-            step_title: "Differential expression",
-        });
+        const { rows: groups } = await pool.query(
+            `SELECT key, words, kind, name, pattern, files, run_id, step_title, generation, embedding::text AS embedding FROM cortex_group_notes`,
+        );
+        expect(groups).toEqual([
+            {
+                key: "runs/r1/de/g-plots",
+                words: "volcano plots",
+                kind: "figure",
+                name: "plots",
+                pattern: "runs/r1/de/output/figures/{gene}.png",
+                files: 12,
+                run_id: "r1",
+                step_title: "Differential expression",
+                generation: null,
+                embedding: VECTOR,
+            },
+        ]);
+
+        const output = { analysisId: "a1", indexRootId: "d1", folder: "a1" };
+        (
+            await upsertListedFiles(pool, output.indexRootId, [
+                {
+                    kind: "file",
+                    path: "a1/runs/r1/de/output/de.csv",
+                    fileKey: "file-1",
+                    sizeBytes: 100,
+                    version: "v1",
+                    format: "csv",
+                    columns: ["gene", "padj"],
+                    modifiedAt: "2026-12-01T10:00:00.000Z",
+                },
+            ])
+        )._unsafeUnwrap();
 
         const found = (
             await searchFiles(pool, {
-                reach: { ownAnalysisId: null, analysisIds: ["a1"], indexRootIds: ["d1"], outputs: [], namesOnly: { analysisIds: [], indexRootIds: [] } },
+                reach: { ownAnalysisId: null, analysisIds: ["a1"], indexRootIds: ["d1"], outputs: [output], namesOnly: { analysisIds: [], indexRootIds: [] } },
                 vector: [1, 0, 0],
                 minSimilarity: null,
                 ...searchedText("padj"),
                 limit: 10,
             })
         )._unsafeUnwrap();
-        expect(found.items).toBe(7);
+        expect(found.items).toBe(8);
         expect(found.hits[0]).toMatchObject({
             entry: "runs/r1/de/output/de.csv",
             why: [{ place: "column", text: "padj" }],
@@ -286,7 +324,7 @@ describe("the migration that keeps one item for each file", () => {
     });
 
     it("changes nothing when it runs a second time", async () => {
-        await initCortexState(pool);
+        await migrateTo(pool, MIGRATION);
         await pool.query("UPDATE cortex_index_root_profiles SET status = 'completed', completed_at = now()");
         await pool.query(
             `INSERT INTO cortex_downloads (index_root_id, path, version, size_bytes, request_key, request_path, request_files, source, analysis_id)
@@ -296,14 +334,40 @@ describe("the migration that keeps one item for each file", () => {
         const counts = "SELECT (SELECT count(*) FROM cortex_items)::int AS items, (SELECT count(*) FROM cortex_file_notes)::int AS notes";
         const rowsBefore = (await pool.query(counts)).rows;
 
-        await pool.query("DELETE FROM cortex_migration WHERE name >= $1", [MIGRATION]);
-        await initCortexState(pool);
+        await pool.query("DELETE FROM cortex_migration WHERE name = $1", [MIGRATION]);
+        await migrateTo(pool, MIGRATION);
 
         expect(await tables()).toEqual(before);
         expect((await pool.query(counts)).rows).toEqual(rowsBefore);
         expect((await pool.query("SELECT status FROM cortex_index_root_profiles")).rows).toEqual([{ status: "completed" }]);
         expect((await pool.query("SELECT count(*)::int AS n FROM cortex_downloads")).rows).toEqual([{ n: 1 }]);
     });
+});
+
+it("permits a dataset of a step after the dataset migration and keeps the existing output", async () => {
+    await migrateTo(pool, MIGRATION);
+    await pool.query(
+        `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, hash, thread_id)
+         VALUES ('analysis', 'a1', 'notes.md', 'thread', 'file', 3, 'sha256:s', 't1')`,
+    );
+    const path = "runs/r1/s1/output/cells";
+    const writeDataset = () =>
+        pool.query(
+            `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, members, size_bytes, hash, run_id, step_id, step_title, role, artifact_type)
+         VALUES ('analysis', 'a1', $1, 'step', 'zarr', 3, 10, 'sha256:h', 'r1', 's1', 'DE', 'output', 'output')`,
+            [path],
+        );
+    await expect(writeDataset()).rejects.toMatchObject({ constraint: "cortex_items_kind_check" });
+
+    await migrateTo(pool, "20261223130000_permit_a_dataset_of_a_step");
+    await writeDataset();
+    await initCortexState(pool);
+
+    const { rows } = await pool.query("SELECT path, shape FROM cortex_outputs WHERE analysis_id = 'a1' ORDER BY path");
+    expect(rows).toEqual([
+        { path: "notes.md", shape: "file" },
+        { path, shape: "zarr" },
+    ]);
 });
 
 describe("the workflows that moved the old index", () => {

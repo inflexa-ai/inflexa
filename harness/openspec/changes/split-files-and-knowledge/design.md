@@ -58,7 +58,7 @@ One replay serves the profile and the refresh of the facts. Each kept file with 
 
 Before the notes land, the harness asks the host to make the keys of the noted files, in parts of 100. A busy path is asked again three times. A file with no key keeps its words in the stored result only, the log names it, and the attempt does not count as a success, thus the next attempt writes them. The one exception is `none`: the host has no such file, and no later attempt helps.
 
-A replace of the profile of a drive deletes the words that a profile wrote on the keys that the drive lists and that the new generation did not write. It deletes no words of a step. The groups and the dimensions of the drive go by generation as today.
+A replace of the profile of a drive deletes the words that a profile wrote on the keys that the drive lists outside of the folders of the known analyses and that the new generation did not write. No profile describes a file in such a folder, thus the words of a file that moves there stay. It deletes no words of a step. The groups and the dimensions of the drive go by generation as today.
 
 ### The cleanup
 
