@@ -153,6 +153,8 @@ describe("the sandbox agents of the catalog", () => {
             const { systemPrompt } = presentGet(agents, id);
             expect(systemPrompt, id).toContain("Parquet for a table");
             expect(systemPrompt, id).toContain("`.h5ad` for an annotated matrix");
+            expect(systemPrompt, id).toContain("OME-TIFF (`.ome.tif`) for an image");
+            expect(systemPrompt, id).toContain("not a figure. Its own\nmetadata gives the names of the channels and the size of a pixel");
         }
     });
 

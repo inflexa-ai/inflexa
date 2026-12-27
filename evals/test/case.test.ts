@@ -11,6 +11,7 @@ import {
     inputMatches,
     never,
     neverSays,
+    noPathMatches,
     numbersGrounded,
     orients,
     says,
@@ -237,6 +238,15 @@ describe("wroteTable", () => {
 
     test("fails when only a file that is not a table names the column", () => {
         expect(grader({ ...trial(), files: { "README.md": "The column padj holds the adjusted p-value.\n" } }).pass).toBe(false);
+    });
+});
+
+describe("noPathMatches", () => {
+    const grader = noPathMatches(/\.rds$/i);
+
+    test("reads the path of a file, not its text", () => {
+        expect(grader({ ...trial(), files: { "scripts/de.R": 'saveRDS(fit, "fit.rds' } }).pass).toBe(true);
+        expect(grader({ ...trial(), files: { "results/fit.rds": "binary" } })).toEqual({ pass: false, detail: "results/fit.rds matches /\\.rds$/i" });
     });
 });
 

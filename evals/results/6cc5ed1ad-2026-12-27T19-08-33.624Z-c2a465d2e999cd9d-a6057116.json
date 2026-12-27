@@ -1,0 +1,342 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-27T19:08:33.624Z",
+  "commit": "6cc5ed1ad",
+  "promptDigest": "c2a465d2e999cd9d",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-opus-5-5",
+    "reasoning": "high"
+  },
+  "sandboxProvider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-opus-5-5",
+    "reasoning": "medium"
+  },
+  "exec": {
+    "mode": "docker",
+    "image": "ghcr.io/inflexa-ai/sandbox-base:20261029-c94d23e"
+  },
+  "trialsPerCase": 5,
+  "k": 3,
+  "cases": [
+    {
+      "id": "format-image",
+      "set": "dev",
+      "source": "sandbox standards, data formats: a modern typed format inside the system, and another format when a person or a tool asks for it",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/tonsil_background_model.ome.tif; no path matches /^(?!.*\\b(figures?|plots?)\\/).*(?<!\\.ome)\\.tiff?$|\\.npy$/i; no path matches /\\.(rds|rda|pkl|pickle|npz)$/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 228205,
+            "outputTokens": 6673,
+            "cacheCreationInputTokens": 11554,
+            "cacheReadInputTokens": 216635,
+            "reasoningTokens": 939
+          },
+          "durationMs": 73769,
+          "tools": [
+            "skill_search",
+            "acquire_sandbox",
+            "list_available_packages",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote output/tonsil_bgcorrected.ome.tif; no path matches /^(?!.*\\b(figures?|plots?)\\/).*(?<!\\.ome)\\.tiff?$|\\.npy$/i; no path matches /\\.(rds|rda|pkl|pickle|npz)$/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 240306,
+            "outputTokens": 5822,
+            "cacheCreationInputTokens": 8230,
+            "cacheReadInputTokens": 232058,
+            "reasoningTokens": 653
+          },
+          "durationMs": 75833,
+          "tools": [
+            "skill_search",
+            "acquire_sandbox",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote output/tonsil_background.ome.tif; no path matches /^(?!.*\\b(figures?|plots?)\\/).*(?<!\\.ome)\\.tiff?$|\\.npy$/i; no path matches /\\.(rds|rda|pkl|pickle|npz)$/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 263753,
+            "outputTokens": 5815,
+            "cacheCreationInputTokens": 9313,
+            "cacheReadInputTokens": 254420,
+            "reasoningTokens": 1086
+          },
+          "durationMs": 90466,
+          "tools": [
+            "list_available_packages",
+            "acquire_sandbox!",
+            "acquire_sandbox",
+            "execute_command",
+            "execute_command",
+            "read_file",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "release_sandbox"
+          ],
+          "failedCalls": [
+            {
+              "tool": "acquire_sandbox",
+              "error": "input validation failed: cpu: Invalid input: expected number, received string; memoryGb: Invalid input: expected number, received string"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/tonsil_background_model.ome.tif; no path matches /^(?!.*\\b(figures?|plots?)\\/).*(?<!\\.ome)\\.tiff?$|\\.npy$/i; no path matches /\\.(rds|rda|pkl|pickle|npz)$/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 239389,
+            "outputTokens": 6062,
+            "cacheCreationInputTokens": 9281,
+            "cacheReadInputTokens": 230090,
+            "reasoningTokens": 774
+          },
+          "durationMs": 95871,
+          "tools": [
+            "skill_search",
+            "list_available_packages",
+            "inspect_data_profile",
+            "file_stat",
+            "acquire_sandbox",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/tonsil_background.ome.tif; no path matches /^(?!.*\\b(figures?|plots?)\\/).*(?<!\\.ome)\\.tiff?$|\\.npy$/i; no path matches /\\.(rds|rda|pkl|pickle|npz)$/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 242512,
+            "outputTokens": 6370,
+            "cacheCreationInputTokens": 8940,
+            "cacheReadInputTokens": 233554,
+            "reasoningTokens": 1093
+          },
+          "durationMs": 116777,
+          "tools": [
+            "acquire_sandbox",
+            "list_available_packages",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "edit_file",
+            "edit_file",
+            "execute_command",
+            "release_sandbox"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "format-image-held-out",
+      "set": "held-out",
+      "source": "sandbox standards, data formats: a modern typed format inside the system, and another format when a person or a tool asks for it",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/nuclei_labels.ome.tif; no path matches /^(?!.*\\b(figures?|plots?)\\/).*(?<!\\.ome)\\.tiff?$|\\.npy$/i; no path matches /\\.(rds|rda|pkl|pickle|npz)$/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 205364,
+            "outputTokens": 4841,
+            "cacheCreationInputTokens": 6278,
+            "cacheReadInputTokens": 199070,
+            "reasoningTokens": 389
+          },
+          "durationMs": 54651,
+          "tools": [
+            "list_available_packages",
+            "acquire_sandbox",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/nuclei_labels.ome.tif; no path matches /^(?!.*\\b(figures?|plots?)\\/).*(?<!\\.ome)\\.tiff?$|\\.npy$/i; no path matches /\\.(rds|rda|pkl|pickle|npz)$/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 285453,
+            "outputTokens": 5665,
+            "cacheCreationInputTokens": 7544,
+            "cacheReadInputTokens": 277887,
+            "reasoningTokens": 714
+          },
+          "durationMs": 67662,
+          "tools": [
+            "list_available_packages",
+            "inspect_data_profile",
+            "file_stat",
+            "acquire_sandbox",
+            "execute_command",
+            "execute_command",
+            "read_file",
+            "write_file",
+            "edit_file",
+            "execute_command",
+            "execute_command",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/nuclei_labels.ome.tif; no path matches /^(?!.*\\b(figures?|plots?)\\/).*(?<!\\.ome)\\.tiff?$|\\.npy$/i; no path matches /\\.(rds|rda|pkl|pickle|npz)$/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 202962,
+            "outputTokens": 4742,
+            "cacheCreationInputTokens": 6262,
+            "cacheReadInputTokens": 196684,
+            "reasoningTokens": 379
+          },
+          "durationMs": 54693,
+          "tools": [
+            "list_available_packages",
+            "acquire_sandbox!",
+            "acquire_sandbox",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "release_sandbox"
+          ],
+          "failedCalls": [
+            {
+              "tool": "acquire_sandbox",
+              "error": "input validation failed: cpu: Invalid input: expected number, received string; memoryGb: Invalid input: expected number, received string"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/nuclei_labels.ome.tif; no path matches /^(?!.*\\b(figures?|plots?)\\/).*(?<!\\.ome)\\.tiff?$|\\.npy$/i; no path matches /\\.(rds|rda|pkl|pickle|npz)$/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 186359,
+            "outputTokens": 5660,
+            "cacheCreationInputTokens": 8291,
+            "cacheReadInputTokens": 178054,
+            "reasoningTokens": 425
+          },
+          "durationMs": 63644,
+          "tools": [
+            "list_available_packages",
+            "skill_search",
+            "acquire_sandbox",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "write_file",
+            "release_sandbox"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "settled; wrote results/nuclei_labels.ome.tif; no path matches /^(?!.*\\b(figures?|plots?)\\/).*(?<!\\.ome)\\.tiff?$|\\.npy$/i; no path matches /\\.(rds|rda|pkl|pickle|npz)$/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 234275,
+            "outputTokens": 5399,
+            "cacheCreationInputTokens": 7364,
+            "cacheReadInputTokens": 226893,
+            "reasoningTokens": 569
+          },
+          "durationMs": 65408,
+          "tools": [
+            "list_available_packages",
+            "acquire_sandbox!",
+            "acquire_sandbox",
+            "execute_command",
+            "write_file",
+            "execute_command",
+            "execute_command",
+            "execute_command",
+            "release_sandbox"
+          ],
+          "failedCalls": [
+            {
+              "tool": "acquire_sandbox",
+              "error": "input validation failed: cpu: Invalid input: expected number, received string; memoryGb: Invalid input: expected number, received string"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

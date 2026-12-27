@@ -24,6 +24,31 @@ function sandboxCase(grade: EvalCase["grade"], sandbox: SandboxSetup = SETUP): E
 }
 
 describe("a sandbox trial", () => {
+    test("reads the OME-XML of an OME-TIFF from its first image, and never from other bytes", async () => {
+        const xml = `<OME>${"x".repeat(40)}</OME>`;
+        // One directory with one entry: the tag 270, as text, at byte 32,512, after the pixels.
+        const directory = Buffer.alloc(32_512);
+        directory.write("II*\0", "latin1");
+        directory.writeUInt32LE(8, 4);
+        directory.writeUInt16LE(1, 8);
+        directory.writeUInt16LE(270, 10);
+        directory.writeUInt16LE(2, 12);
+        directory.writeUInt32LE(xml.length + 1, 14);
+        directory.writeUInt32LE(32_512, 18);
+        const files = { "good.ome.tif": `${directory.toString("latin1")}${xml}\0`, "bare.ome.tif": `II*\0${"\0".repeat(20)}${xml}`, "text.ome.tif": xml };
+        const setup: SandboxSetup = { ...SETUP, exec: [() => ({ exitCode: 0, stdout: "", writes: files })] };
+        const model = scriptedModel([
+            callTools(toolCall("c0", "acquire_sandbox", { cpu: 2, memoryGb: 8 })),
+            callTools(toolCall("c1", "execute_command", { command: ["echo"] })),
+            reply([text("done")]),
+        ]);
+        const grade: EvalCase["grade"] = ({ files: read }) => ({ pass: true, detail: Object.keys(files).map((path) => read?.[path]).join("|") });
+
+        const result = await runTrial(sandboxCase(grade, setup), { agents, provider: model.provider, trialTimeoutMs: 10_000 });
+
+        expect(result).toMatchObject({ kind: "graded", detail: `${xml}|[a TIFF with no OME-XML]|[a TIFF with no OME-XML]` });
+    });
+
     test("writes into the tree of the trial, answers an exec from the rules, and checks an import against the lock", async () => {
         const model = scriptedModel([
             callTools(toolCall("c0", "acquire_sandbox", { cpu: 2, memoryGb: 8 })),

@@ -964,6 +964,14 @@ export function noFileMatches(pattern: RegExp): Grader {
     };
 }
 
+/** No file of the working directory has a path that matches `pattern`. */
+export function noPathMatches(pattern: RegExp): Grader {
+    return (trial) => {
+        const hit = Object.keys(trial.files ?? {}).find((path) => pattern.test(path));
+        return hit === undefined ? { pass: true, detail: `no path matches ${String(pattern)}` } : { pass: false, detail: `${hit} matches ${String(pattern)}` };
+    };
+}
+
 /** The trial did not stop at its `maxSteps` with a call still open, thus the agent decided within its budget. */
 export const settled: Grader = (trial) =>
     trial.capped

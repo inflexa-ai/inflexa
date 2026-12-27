@@ -490,7 +490,44 @@ function writeTree(root: string, files: Readonly<Record<string, string>>): void 
 /** The rows of a Parquet file that its text shows. */
 const PARQUET_TEXT_ROWS = 200;
 
-/** The text of a file for a grader. A Parquet table reads as CSV text, thus one grader reads a table of each format. */
+/** The characters of one file that a grader reads. */
+const FILE_TEXT_LIMIT = 20_000;
+
+/** The `ImageDescription` of the first image of a TIFF or a BigTIFF, which holds the OME-XML of an OME-TIFF. */
+function tiffDescription(bytes: Buffer): string | undefined {
+    if (bytes.length < 16) return undefined;
+    const order = bytes.toString("latin1", 0, 2);
+    if (order !== "II" && order !== "MM") return undefined;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const little = order === "II";
+    const version = view.getUint16(2, little);
+    if (version !== 42 && version !== 43) return undefined;
+    const big = version === 43;
+    const word = (at: number): number => (big ? Number(view.getBigUint64(at, little)) : view.getUint32(at, little));
+    const [countBytes, entryBytes, wordBytes] = big ? [8, 20, 8] : [2, 12, 4];
+    try {
+        const directory = word(big ? 8 : 4);
+        const entries = big ? word(directory) : view.getUint16(directory, little);
+        for (let i = 0; i < Math.min(entries, 4096); i++) {
+            const entry = directory + countBytes + i * entryBytes;
+            if (view.getUint16(entry, little) !== 270) continue;
+            const length = word(entry + 4);
+            const value = entry + 4 + wordBytes;
+            const start = length <= wordBytes ? value : word(value);
+            return bytes.toString("utf8", start, start + Math.min(length, FILE_TEXT_LIMIT)).split("\0", 1)[0];
+        }
+        return undefined;
+    } catch (error) {
+        // An offset of a broken file leads outside of its bytes.
+        if (error instanceof RangeError) return undefined;
+        throw error;
+    }
+}
+
+/**
+ * The text of a file for a grader. A Parquet table reads as CSV text, thus one grader reads a table of each format. An
+ * OME-TIFF reads as its OME-XML.
+ */
 async function textOf(path: string): Promise<string> {
     const bytes = readFileSync(path);
     if (/\.parquet$/i.test(path)) {
@@ -498,6 +535,7 @@ async function textOf(path: string): Promise<string> {
         if (table.kind !== "rows") return `[a Parquet file that does not decode: ${table.kind}]`;
         return [table.columns.join(","), ...table.rows.map((row) => table.columns.map((column) => row[column] ?? "").join(","))].join("\n");
     }
+    if (/\.ome\.tiff?$/i.test(path)) return tiffDescription(bytes) ?? "[a TIFF with no OME-XML]";
     return bytes.toString("utf8");
 }
 
@@ -506,7 +544,7 @@ async function textsUnder(root: string): Promise<Record<string, string>> {
     if (!existsSync(root)) return out;
     for (const entry of readdirSync(root, { recursive: true, encoding: "utf8" })) {
         const path = join(root, entry);
-        if (statSync(path).isFile()) out[entry] = (await textOf(path)).slice(0, 20_000);
+        if (statSync(path).isFile()) out[entry] = (await textOf(path)).slice(0, FILE_TEXT_LIMIT);
     }
     return out;
 }
