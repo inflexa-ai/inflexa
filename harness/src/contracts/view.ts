@@ -499,6 +499,8 @@ const cellFilter = z.discriminatedUnion("kind", [
 
 const GENOME_TRACKS = ["genes", "coverage", "reads", "variants"] as const;
 
+const labelPoints = listOf(ViewRowSchema, MAX_VIEW_NAMES).describe("The points that show their name beside them.");
+
 const CELL_COLUMN =
     "A column names a column of the cells, else the names of the cells, else the gene of that name. The names of the cells have the name of the index in the file, or `cell` when the index has no name.";
 
@@ -515,7 +517,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         labels: z
             .strictObject({
                 top: orNull(z.int().min(0).max(MAX_VIEW_NAMES)).describe("The count of the names that the chart picks. Null is the count of the chart."),
-                points: listOf(ViewRowSchema, MAX_VIEW_NAMES).describe("The points that show their name beside them."),
+                points: labelPoints,
             })
             .prefault({}),
         selection: orNull(ViewSelectionSchema),
@@ -563,6 +565,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         pointSize,
         hiddenGroups,
         hideNames: z.boolean().default(false).describe("The names of the groups on the map."),
+        labels: z.strictObject({ points: labelPoints }).prefault({}),
         filters: listOf(cellFilter, MAX_VIEW_FILTERS).describe(CELL_COLUMN),
         table: tableState.describe(CELL_COLUMN),
         genes: listOf(z.string().min(1), MAX_TABLE_GENES).describe("The genes that the table shows as columns."),

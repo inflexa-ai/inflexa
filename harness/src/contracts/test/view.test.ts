@@ -297,6 +297,15 @@ describe("a view", () => {
         expect(refusalOf(withEffect(-1))).toStartWith("chart.thresholds.effect: Too small");
     });
 
+    it("scenario: Cells with a name on the map", () => {
+        const points = (count: number): object[] => Array.from({ length: count }, (_, row) => ({ row, name: `AAAC-${String(row)}` }));
+        const cells = (labels: object): object => ({ kind: "cells", source, labels });
+
+        expect(ViewSchema.parse(cells({ points: points(50) }))).toMatchObject({ labels: { points: points(50) } });
+        expect(ViewSchema.parse({ kind: "cells", source })).toMatchObject({ labels: { points: [] } });
+        expect(refusalOf(cells({ points: points(51) }))).toStartWith("labels.points: Too big");
+    });
+
     it("scenario: The table of the cells", () => {
         const state = { sort: [{ column: "n_genes", descending: true }], hidden: ["barcode"], search: "T cell" };
         const cells = { kind: "cells", source, form: "both", table: state } as const;
