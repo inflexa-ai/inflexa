@@ -67,7 +67,7 @@ describe("readMountsOf", () => {
         });
     });
 
-    it("mounts no sibling whose tree is absent or whose .sandbox is a symlink, and makes a .sandbox that is absent, thus the mount can hide it", async () => {
+    it("mounts no sibling whose tree is absent or whose .sandbox is a symlink, and makes an absent .sandbox before the mount", async () => {
         const view: ProjectView = {
             project: { indexRoots: [] },
             output: null,
