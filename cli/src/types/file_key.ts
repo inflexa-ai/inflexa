@@ -11,20 +11,14 @@ export type FileKeyRow = {
     readonly path: string;
     /** The inode and the birth time of the file, or `null` when no look saw them at {@link path}. */
     readonly identity: string | null;
-    readonly sizeBytes: number;
-    readonly mtimeNs: bigint;
-    /** 64 lowercase hex digits, or `null` until a pass gave it. */
-    readonly sha256: string | null;
     /** Epoch milliseconds, or `null` while the file is at its path. */
     readonly goneAt: number | null;
     readonly owner: FileKeyOwner;
 };
 
-/** A row whose file the caller found after a pass, and where. */
+/** A row that the caller keeps after a pass: where it is, and its identity. */
 export type FileKeyFact = {
     readonly key: string;
     readonly path: string;
     readonly identity: string | null;
-    /** `false`: a file is at the path, but nothing says that it is the file of the row. */
-    readonly sure: boolean;
 };

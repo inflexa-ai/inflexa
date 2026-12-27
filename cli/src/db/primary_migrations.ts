@@ -771,9 +771,6 @@ export const migrations: Migration[] = [
         // The key of each file that got a region, in a source or in the workspace of an analysis: exactly one of the two.
         // A person makes the rows by hand, thus an owner has few of them.
         //
-        // `mtime_ns` is a 64-bit integer as decimal text, because a JS number cannot hold it. The CHECK refuses each
-        // other text: a cast clamps a number past 64 bits, thus it does not give the text back.
-        //
         // The unique indexes of the key lead with the owner, thus they also serve the reads of an owner and the two
         // cascades. A path is unique only between the rows that are not gone. Each index holds only the rows of its kind of
         // owner: a comparison of the owner column with a value implies `IS NOT NULL`, thus each query still uses it.
@@ -788,9 +785,6 @@ export const migrations: Migration[] = [
                 key TEXT NOT NULL CHECK (length(key) BETWEEN 1 AND 200),
                 path TEXT NOT NULL CHECK (path <> ''),
                 identity TEXT CHECK (identity <> ''),
-                size_bytes INTEGER NOT NULL CHECK (typeof(size_bytes) = 'integer' AND size_bytes >= 0),
-                mtime_ns TEXT NOT NULL CHECK (mtime_ns = CAST(CAST(mtime_ns AS INTEGER) AS TEXT)),
-                sha256 TEXT CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
                 gone_at INTEGER CHECK (gone_at IS NULL OR (typeof(gone_at) = 'integer' AND gone_at >= 0)),
                 source_id TEXT REFERENCES sources(id) ON DELETE CASCADE,
                 analysis_id TEXT REFERENCES analyses(id) ON DELETE CASCADE,

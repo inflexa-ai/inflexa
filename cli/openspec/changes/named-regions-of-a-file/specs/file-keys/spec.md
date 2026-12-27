@@ -41,6 +41,31 @@ The server MUST give each file with a region a key of 1 to 200 characters. The k
 - **WHEN** a person renames a file with a region on a drive that takes no hard links, and a pass ends
 - **THEN** its key is the same
 
+#### Scenario: Two copied files change places
+
+- **WHEN** two files with regions on a drive that takes no hard links exchange their names, and a pass ends
+- **THEN** each file keeps its own key
+
+#### Scenario: The original of a copy is not there
+
+- **WHEN** a pass ends while the drive of a copied file is not connected
+- **THEN** its key and its path are the same
+
+#### Scenario: Another file with the same content
+
+- **WHEN** a person deletes a file with a region, and another file of the source holds the same bytes and the same time
+- **THEN** the other file does not have the key
+
+### Requirement: One key names one file
+
+Two files MUST NOT get one key, also in one call for many files. When another call adds a key while a call looks, the call MUST look at the disk again before it decides. A folder that the server cannot list MUST be an error.
+
+#### Scenario: A moved file and a new file in one call
+
+- **GIVEN** a file with a key that moved to another folder, and a new file at its old path
+- **WHEN** the harness asks for the keys of the two files
+- **THEN** the moved file has its key, and the new file has another one
+
 ### Requirement: The harness gets the key of each linked file
 
 The server MUST give the harness, for each path of a source or of an analysis, the key of its file, or `null` when it has none. It MUST NOT write for this answer. A file with no region whose staged entry is a hard link MUST have a key that a rename does not change.
@@ -76,7 +101,7 @@ After each complete pass of a source, the server MUST bring the places of its ke
 
 ### Requirement: The server says which files are gone
 
-At its start, the server MUST ask the harness to clean up what it knows about files that are gone. A key is gone only when no live key row has it and no staged entry of any source has it as its identity. A failed read, and a staged entry that a record names and the server cannot see, MUST be an error, and never the answer that a file is gone. A failure MUST NOT stop the start.
+At its start, the server MUST ask the harness to clean up what it knows about files that are gone. A key is gone only when no live key row has it, and no staged entry of any source has the identity of its file: the key itself, or the identity that a row with the key holds. When a new file gets a key at the path of a file that moved, the row of the moved file MUST stay live at its new path, when the server sees that path. A failed read, and a staged entry that a record names and the server cannot see, MUST be an error, and never the answer that a file is gone. A failure MUST NOT stop the start.
 
 #### Scenario: A file with no key row
 

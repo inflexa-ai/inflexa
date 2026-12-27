@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { asStr256 } from "../../lib/types.ts";
 import { buildAnalysis } from "../../test_support/builders.ts";
 import { freshDb, insertTestAnalysis } from "../../test_support/db.ts";
-import type { FileKeyOwner, FileKeyRow } from "../../types/file_key.ts";
+import type { FileKeyFact, FileKeyOwner, FileKeyRow } from "../../types/file_key.ts";
 import { migrations, runMigrations } from "../primary_migrations.ts";
 import {
     addFileKey,
@@ -19,15 +19,15 @@ import {
     writeStagedFiles,
 } from "../primary_mutation.ts";
 import {
-    LIST_LIVE_FILE_KEYS_SQL,
+    LIST_KEY_ROWS_SQL,
     LIST_STAGED_PLACES_SQL,
     LIST_STAGED_SINCE_SQL,
     listFileKeys,
     listFileKeysSql,
-    listLiveFileKeys,
+    listKeyRows,
+    listStagedAt,
     listStagedPlaces,
     listStagedSince,
-    STAGED_CONTENT_SQL,
     STAGED_FILE_PAGE,
     STAGED_FILES_AT_SQL,
 } from "../primary_query.ts";
@@ -71,15 +71,11 @@ function record(owner: FileKeyOwner, contents: Record<string, string>): void {
     )._unsafeUnwrap();
 }
 
-/** Replaces the records of a source. */
-function records(owner: FileKeyOwner, contents: Record<string, string>): void {
-    conn.query("DELETE FROM staged_files WHERE source_id = ?").run(owner.id);
-    record(owner, contents);
-}
+/** The row `key`, found to belong to another file, whose own file is now at `movedTo`. */
+const overOf = (key: string, movedTo: string | null = null): { key: string; movedTo: string | null } => ({ key, movedTo });
 
-function add(owner: FileKeyOwner, key: string, path: string, letter = "a", over: string | null = null): FileKeyRow {
-    const input = { key, path, identity: `id-${key}`, sizeBytes: letter.charCodeAt(0), mtimeNs: mtimeOf(letter), recorded: false, over };
-    return addFileKey(owner, input)._unsafeUnwrap();
+function add(owner: FileKeyOwner, key: string, path: string, over: string | null = null): FileKeyRow {
+    return addFileKey(owner, { key, path, identity: `id-${key}`, over: over === null ? null : overOf(over) })._unsafeUnwrap();
 }
 
 function rowsOf(owner: FileKeyOwner): Map<string, FileKeyRow> {
@@ -95,49 +91,17 @@ function placesOf(owner: FileKeyOwner): Record<string, string> {
     return Object.fromEntries([...rowsOf(owner)].map(([key, row]) => [key, row.goneAt === null ? row.path : `gone ${row.path}`]));
 }
 
-const fact = (key: string, path: string) => ({ key, path, identity: `id-${key}`, sure: true });
+const fact = (key: string, path: string, identity: string | null = `id-${key}`): FileKeyFact => ({ key, path, identity });
 
-/** A file is at the path of the row, and nothing says that it is the file of the row. */
-const unsure = (key: string, path: string) => ({ ...fact(key, path), sure: false });
-
-const settle = (owner: FileKeyOwner, facts: ReturnType<typeof fact>[] = []): number => settleFileKeys(owner.id, facts)._unsafeUnwrap();
-
-/** A source whose rows have the content of their records: each key is at its path, with the content of its letter. */
-function sourceWith(files: Record<string, [path: string, letter: string]>): FileKeyOwner {
-    const { owner } = sourceOf("p");
-    record(owner, Object.fromEntries(Object.values(files).map(([path, letter]) => [path, letter])));
-    for (const [key, [path, letter]] of Object.entries(files)) add(owner, key, path, letter);
-    settle(
-        owner,
-        Object.entries(files).map(([key, [path]]) => fact(key, path)),
-    );
-    return owner;
-}
+const settle = (owner: FileKeyOwner, facts: FileKeyFact[] = []): number => settleFileKeys(owner.id, facts)._unsafeUnwrap();
 
 describe("addFileKey", () => {
-    test("gives the row, with no hash and not gone, and keeps each digit of the mtime", () => {
+    test("gives the row, not gone", () => {
         const { owner } = sourceOf("add");
 
-        const row = addFileKey(owner, {
-            key: "k",
-            path: "a.tiff",
-            identity: null,
-            sizeBytes: 5 * 1000 ** 4,
-            mtimeNs: -9_223_372_036_854_775_808n,
-            recorded: false,
-            over: null,
-        })._unsafeUnwrap();
+        const row = addFileKey(owner, { key: "k", path: "a.tiff", identity: null, over: null })._unsafeUnwrap();
 
-        expect(row).toMatchObject({
-            key: "k",
-            path: "a.tiff",
-            identity: null,
-            sizeBytes: 5 * 1000 ** 4,
-            mtimeNs: -9_223_372_036_854_775_808n,
-            sha256: null,
-            goneAt: null,
-            owner,
-        });
+        expect(row).toMatchObject({ key: "k", path: "a.tiff", identity: null, goneAt: null, owner });
         expect(listFileKeys(owner)._unsafeUnwrap()).toEqual([row]);
     });
 
@@ -145,7 +109,7 @@ describe("addFileKey", () => {
         const { owner } = sourceOf("again");
         const first = add(owner, "k", "a.tiff");
 
-        expect(add(owner, "k", "b.tiff", "z")).toEqual(first);
+        expect(add(owner, "k", "b.tiff")).toEqual(first);
         expect(listFileKeys(owner)._unsafeUnwrap()).toEqual([first]);
     });
 
@@ -153,7 +117,7 @@ describe("addFileKey", () => {
         const { owner } = sourceOf("path");
         add(owner, "old", "a.tiff");
 
-        add(owner, "new", "a.tiff", "a", "old");
+        add(owner, "new", "a.tiff", "old");
 
         expect(placesOf(owner)).toEqual({ new: "a.tiff", old: "gone a.tiff" });
         expect(() => conn.run("UPDATE file_keys SET gone_at = NULL WHERE key = 'old'")).toThrow(
@@ -168,25 +132,64 @@ describe("addFileKey", () => {
 
     test.each(identities)("gives back a live row of the path that the caller did not see, %s, and writes nothing", (_name, identity) => {
         const { owner } = sourceOf("between");
-        const input = { key: "new", path: "a.csv", identity, sizeBytes: 1, mtimeNs: 1n, recorded: false };
+        const input = { key: "new", path: "a.csv", identity };
         add(owner, "seen", "a.csv");
-        const between = add(owner, "between", "a.csv", "a", "seen");
+        const between = add(owner, "between", "a.csv", "seen");
         const before = rowsOf(owner);
 
-        for (const over of [null, "seen"]) {
+        for (const over of [null, overOf("seen"), overOf("seen", "b.csv")]) {
             expect(addFileKey(owner, { ...input, over })._unsafeUnwrap()).toEqual(between);
         }
         expect(rowsOf(owner)).toEqual(before);
     });
 
-    test.each(identities)("marks the row `over` as gone and gives its path to the new key, %s", (_name, identity) => {
+    test.each(identities)("marks the row `over` with no `movedTo` as gone and gives its path to the new key, %s", (_name, identity) => {
         const { owner } = sourceOf("over");
         add(owner, "seen", "a.csv");
 
-        const row = addFileKey(owner, { key: "new", path: "a.csv", identity, sizeBytes: 1, mtimeNs: 1n, recorded: false, over: "seen" })._unsafeUnwrap();
+        const row = addFileKey(owner, { key: "new", path: "a.csv", identity, over: overOf("seen") })._unsafeUnwrap();
 
         expect(row).toMatchObject({ key: "new", path: "a.csv", identity, goneAt: null });
         expect(placesOf(owner)).toEqual({ new: "a.csv", seen: "gone a.csv" });
+    });
+
+    test("moves the row `over` to `movedTo`, where it stays live, and gives its old path to the new key", () => {
+        const { owner } = sourceOf("moved");
+        const run = analysisOf("a1");
+        add(run, "other-owner", "b.csv");
+        add(owner, "gone-there", "b.csv");
+        conn.query("UPDATE file_keys SET gone_at = 5 WHERE key = 'gone-there'").run();
+        add(owner, "seen", "a.csv");
+
+        const row = addFileKey(owner, { key: "new", path: "a.csv", identity: "id-new", over: overOf("seen", "b.csv") })._unsafeUnwrap();
+
+        expect(row).toMatchObject({ key: "new", path: "a.csv", goneAt: null });
+        expect(placesOf(owner)).toEqual({ new: "a.csv", seen: "b.csv", "gone-there": "gone b.csv" });
+        expect(rowsOf(owner).get("seen")).toMatchObject({ identity: "id-seen", goneAt: null, updatedAt: row.createdAt });
+    });
+
+    test.each([
+        ["a live row of the owner has `movedTo`", "taken.csv"],
+        ["`movedTo` is the path itself", "a.csv"],
+    ])("marks the row `over` as gone when %s", (_name, movedTo) => {
+        const { owner } = sourceOf("taken");
+        add(owner, "holder", "taken.csv");
+        add(owner, "seen", "a.csv");
+
+        addFileKey(owner, { key: "new", path: "a.csv", identity: null, over: overOf("seen", movedTo) })._unsafeUnwrap();
+
+        expect(placesOf(owner)).toEqual({ new: "a.csv", seen: "gone a.csv", holder: "taken.csv" });
+    });
+
+    test("keeps the row `over` at its path when the new row fails", () => {
+        const { owner } = sourceOf("rollback");
+        add(owner, "seen", "a.csv");
+        const before = rowsOf(owner);
+
+        const result = addFileKey(owner, { key: "", path: "a.csv", identity: null, over: overOf("seen", "b.csv") });
+
+        expect(result._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "check" });
+        expect(rowsOf(owner)).toEqual(before);
     });
 
     test("adds a key with no identity over a gone row of the path", () => {
@@ -194,7 +197,7 @@ describe("addFileKey", () => {
         add(owner, "old", "a.csv");
         conn.query("UPDATE file_keys SET gone_at = 5 WHERE key = 'old'").run();
 
-        const row = addFileKey(owner, { key: "new", path: "a.csv", identity: null, sizeBytes: 1, mtimeNs: 1n, recorded: false, over: null })._unsafeUnwrap();
+        const row = addFileKey(owner, { key: "new", path: "a.csv", identity: null, over: null })._unsafeUnwrap();
 
         expect(row).toMatchObject({ key: "new", goneAt: null });
         expect(placesOf(owner)).toEqual({ old: "gone a.csv", new: "a.csv" });
@@ -213,7 +216,7 @@ describe("addFileKey", () => {
     });
 
     test("fails on the foreign key for an owner that is gone", () => {
-        const input = { key: "k", path: "a", identity: null, sizeBytes: 1, mtimeNs: 1n, recorded: false, over: null };
+        const input = { key: "k", path: "a", identity: null, over: null };
 
         const result = addFileKey({ kind: "analysis", id: "none" }, input);
 
@@ -225,13 +228,10 @@ describe("addFileKey", () => {
         ["a key of 201 characters", { key: "k".repeat(201) }],
         ["an empty path", { path: "" }],
         ["an empty identity", { identity: "" }],
-        ["a negative size", { sizeBytes: -1 }],
-        ["a size that is a fraction", { sizeBytes: 1.5 }],
-        ["an mtime past 64 bits", { mtimeNs: 9_223_372_036_854_775_808n }],
     ])("refuses %s", (_name, bad) => {
         const { owner } = sourceOf("bad");
 
-        const result = addFileKey(owner, { key: "k", path: "a", identity: null, sizeBytes: 1, mtimeNs: 1n, recorded: false, over: null, ...bad });
+        const result = addFileKey(owner, { key: "k", path: "a", identity: null, over: null, ...bad });
 
         expect(result._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "check" });
     });
@@ -240,49 +240,6 @@ describe("addFileKey", () => {
         const { owner } = sourceOf("long");
 
         expect(add(owner, "é".repeat(200), "a").key).toHaveLength(200);
-    });
-
-    /** A look that saw the size and the mtime of the content `letter`. */
-    function addSeen(owner: FileKeyOwner, recorded: boolean, sizeBytes: number, mtimeNs: bigint): FileKeyRow {
-        return addFileKey(owner, { key: "k", path: "a", identity: null, sizeBytes, mtimeNs, recorded, over: null })._unsafeUnwrap();
-    }
-
-    test("takes the size, the mtime, and the hash of the record for a look at the staged entry", () => {
-        const { owner } = sourceOf("staged");
-        record(owner, { a: "a" });
-
-        const row = addSeen(owner, true, 1, mtimeOf("z"));
-
-        expect(row).toMatchObject({ sizeBytes: 97, mtimeNs: mtimeOf("a"), sha256: hashOf("a") });
-        expect(listFileKeys(owner)._unsafeUnwrap()).toEqual([row]);
-    });
-
-    test.each([
-        ["the size and the mtime of the record", 97, mtimeOf("a"), hashOf("a")],
-        ["another size", 1, mtimeOf("a"), null],
-        ["another mtime", 97, mtimeOf("a") + 1n, null],
-    ])("gives a look at the file of the person with %s its hash or none", (_name, sizeBytes, mtimeNs, sha256) => {
-        const { owner } = sourceOf("person");
-        record(owner, { a: "a" });
-
-        const row = addSeen(owner, false, sizeBytes, mtimeNs);
-
-        expect(row).toMatchObject({ sizeBytes, mtimeNs, sha256 });
-        expect(listFileKeys(owner)._unsafeUnwrap()).toEqual([row]);
-    });
-
-    test.each([true, false])("gives no hash for a path with no record, recorded %p", (recorded) => {
-        const { owner } = sourceOf("none");
-        record(owner, { b: "a" });
-
-        expect(addSeen(owner, recorded, 97, mtimeOf("a"))).toMatchObject({ sizeBytes: 97, mtimeNs: mtimeOf("a"), sha256: null });
-    });
-
-    test("gives no hash to a row of an analysis", () => {
-        const { owner } = sourceOf("p");
-        record(owner, { a: "a" });
-
-        expect(addSeen(analysisOf("a1"), true, 97, mtimeOf("a"))).toMatchObject({ sha256: null });
     });
 
     test.each(["created_at", "updated_at", "gone_at"])("holds %s to an integer that is not negative", (column) => {
@@ -306,282 +263,114 @@ describe("addFileKey", () => {
 });
 
 describe("settleFileKeys", () => {
-    test("follows a copy that was drawn on and then renamed before one more pass", () => {
-        const { owner } = sourceOf("copy");
+    /** A source with a live row of each key at its path. */
+    function sourceWith(files: Record<string, string>): FileKeyOwner {
+        const { owner } = sourceOf("p");
+        for (const [key, path] of Object.entries(files)) add(owner, key, path);
+        return owner;
+    }
+
+    const changes = (): unknown => conn.query("SELECT total_changes() AS n").get();
+
+    test("gives a row the path and the identity of its fact, and writes nothing the next time", () => {
+        const owner = sourceWith({ k: "a" });
+
+        expect(settle(owner, [fact("k", "b", "id-new")])).toBe(1);
+
+        expect(rowsOf(owner).get("k")).toMatchObject({ path: "b", identity: "id-new", goneAt: null });
+        const before = changes();
+        expect(settle(owner, [fact("k", "b", "id-new")])).toBe(0);
+        expect(changes()).toEqual(before);
+    });
+
+    test("gives a row the identity of its fact, also when that is none", () => {
+        const owner = sourceWith({ k: "a" });
+
+        expect(settle(owner, [fact("k", "a", null)])).toBe(1);
+
+        expect(rowsOf(owner).get("k")).toMatchObject({ path: "a", identity: null, goneAt: null });
+    });
+
+    test("marks a live row with no fact as gone, whatever the records hold", () => {
+        const { owner } = sourceOf("p");
+        record(owner, { a: "a", b: "b" });
+        add(owner, "moved", "a");
+        add(owner, "stays", "b");
+        conn.query("DELETE FROM staged_files WHERE source_id = ? AND path = 'a'").run(owner.id);
+        record(owner, { c: "a" });
+
+        expect(settle(owner)).toBe(2);
+
+        expect(placesOf(owner)).toEqual({ moved: "gone a", stays: "gone b" });
+    });
+
+    test("keeps a gone row and its time when it has no fact, and brings it back by a fact", () => {
+        const { owner } = sourceOf("p");
         record(owner, { a: "a" });
-        // The staged entry is a copy, thus it has an mtime of its own and no identity.
-        addFileKey(owner, { key: "k", path: "a", identity: null, sizeBytes: 97, mtimeNs: mtimeOf("z"), recorded: true, over: null })._unsafeUnwrap();
-        records(owner, { b: "a" });
+        add(owner, "k", "a");
+        conn.run("UPDATE file_keys SET gone_at = 5");
+        const gone = rowsOf(owner);
 
-        settle(owner);
+        expect(settle(owner)).toBe(0);
+        expect(rowsOf(owner)).toEqual(gone);
 
+        expect(settle(owner, [fact("k", "b")])).toBe(1);
         expect(placesOf(owner)).toEqual({ k: "b" });
     });
 
-    test("takes the size,the mtime, and the hash from the record at the path, and changes nothing the next time", () => {
-        const { owner } = sourceOf("content");
-        add(owner, "k", "a", "a");
-        record(owner, { a: "b" });
-
-        expect(settle(owner, [fact("k", "a")])).toBe(1);
-
-        expect(rowsOf(owner).get("k")).toMatchObject({ path: "a", sizeBytes: 98, mtimeNs: mtimeOf("b"), sha256: hashOf("b"), goneAt: null });
-        const after = rowsOf(owner);
-        expect(settle(owner, [fact("k", "a")])).toBe(0);
-        expect(rowsOf(owner)).toEqual(after);
-    });
-
     test("writes an exchange of two paths", () => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "b"] });
-        records(owner, { a: "b", b: "a" });
+        const owner = sourceWith({ one: "a", two: "b" });
 
         expect(settle(owner, [fact("one", "b"), fact("two", "a")])).toBe(2);
 
         expect(placesOf(owner)).toEqual({ one: "b", two: "a" });
-        expect(rowsOf(owner).get("one")?.sha256).toBe(hashOf("a"));
     });
 
     test("writes a chain: a to b, b to c", () => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "b"] });
-        records(owner, { b: "a", c: "b" });
+        const owner = sourceWith({ one: "a", two: "b" });
 
         expect(settle(owner, [fact("one", "b"), fact("two", "c")])).toBe(2);
 
         expect(placesOf(owner)).toEqual({ one: "b", two: "c" });
     });
 
-    test("finds a chain and an exchange by content, with no fact", () => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "b"] });
-        records(owner, { b: "a", c: "b" });
-
-        expect(settle(owner)).toBe(2);
-        expect(placesOf(owner)).toEqual({ one: "b", two: "c" });
-
-        records(owner, { b: "b", c: "a" });
-        expect(settle(owner)).toBe(2);
-        expect(placesOf(owner)).toEqual({ one: "c", two: "b" });
-    });
-
-    test("finds a file by its content, and drops its identity", () => {
-        const owner = sourceWith({ k: ["a", "a"] });
-        records(owner, { "x/moved": "a" });
-
-        expect(settle(owner)).toBe(1);
-
-        expect(rowsOf(owner).get("k")).toMatchObject({ path: "x/moved", identity: null, sha256: hashOf("a"), goneAt: null });
-    });
-
-    test.each([
-        ["another hash", { sha256: hashOf("f"), sizeBytes: 97, mtime: mtimeOf("a") }],
-        ["another size", { sha256: hashOf("a"), sizeBytes: 1, mtime: mtimeOf("a") }],
-        ["another mtime", { sha256: hashOf("a"), sizeBytes: 97, mtime: mtimeOf("a") + 1n }],
-    ])("does not take a record with %s", (_name, other) => {
-        const owner = sourceWith({ k: ["a", "a"] });
-        records(owner, {});
-        writeStagedFiles(owner.id, [{ path: "b", versionTag: `1:${other.mtime}:7`, sizeBytes: other.sizeBytes, sha256: other.sha256 }])._unsafeUnwrap();
-
-        settle(owner);
-
-        expect(placesOf(owner)).toEqual({ k: "gone a" });
-    });
-
-    test("guesses nothing between two records with the same content", () => {
-        const owner = sourceWith({ k: ["a", "a"] });
-        records(owner, { b: "a", c: "a" });
-
-        expect(settle(owner)).toBe(1);
-
-        expect(placesOf(owner)).toEqual({ k: "gone a" });
-    });
-
-    test("guesses nothing when two rows want one record", () => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "a"] });
-        records(owner, { c: "a" });
-
-        expect(settle(owner)).toBe(2);
-
-        expect(placesOf(owner)).toEqual({ one: "gone a", two: "gone b" });
-    });
-
-    test("takes the free record of a content when a found row holds the other one", () => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "a"] });
-        records(owner, { b: "a", c: "a" });
-
-        expect(settle(owner, [fact("two", "b")])).toBe(1);
-
-        expect(placesOf(owner)).toEqual({ one: "c", two: "b" });
-    });
-
-    test("keeps the time of a gone row, and brings the row back when its content comes back", () => {
-        const owner = sourceWith({ k: ["a", "a"] });
-        records(owner, {});
-        settle(owner);
-        const gone = rowsOf(owner);
-
-        expect(settle(owner)).toBe(0);
-        expect(rowsOf(owner)).toEqual(gone);
-
-        record(owner, { back: "a" });
-        expect(settle(owner)).toBe(1);
-        expect(placesOf(owner)).toEqual({ k: "back" });
-    });
-
-    test("brings a gone row back by a fact", () => {
-        const owner = sourceWith({ k: ["a", "a"] });
-        records(owner, {});
-        settle(owner);
-
-        expect(settle(owner, [fact("k", "a")])).toBe(1);
-
-        expect(placesOf(owner)).toEqual({ k: "a" });
-    });
-
-    test("gives no hash for a record with no hash, and never finds it by content", () => {
-        const owner = sourceWith({ k: ["a", "a"] });
-        records(owner, { b: "b" });
-        clearStagedFileHashes(owner.id, ["b"])._unsafeUnwrap();
-
-        settle(owner, [fact("k", "b")]);
-        expect(rowsOf(owner).get("k")).toMatchObject({ path: "b", sizeBytes: 98, mtimeNs: mtimeOf("b"), sha256: null });
-
-        record(owner, { c: "b" });
-        records(owner, { c: "b" });
-        settle(owner);
-        expect(placesOf(owner)).toEqual({ k: "gone b" });
-    });
-
-    test("keeps the content of a row whose path has no record", () => {
-        const owner = sourceWith({ k: ["a", "a"] });
-        records(owner, {});
-
-        settle(owner, [fact("k", "b")]);
-
-        expect(rowsOf(owner).get("k")).toMatchObject({ path: "b", sizeBytes: 97, mtimeNs: mtimeOf("a"), sha256: hashOf("a"), goneAt: null });
-    });
-
     test("takes the path of a live row that it has no fact for", () => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "b"] });
-        records(owner, { b: "a" });
+        const owner = sourceWith({ one: "a", two: "b" });
 
-        settle(owner, [fact("one", "b")]);
+        expect(settle(owner, [fact("one", "b")])).toBe(2);
 
         expect(placesOf(owner)).toEqual({ one: "b", two: "gone b" });
     });
 
     test("takes the first of two facts of one path or one key, and passes a key with no row", () => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "b"] });
-        records(owner, { c: "a", d: "d" });
+        const owner = sourceWith({ one: "a", two: "b" });
 
         settle(owner, [fact("none", "c"), fact("one", "c"), fact("two", "c"), fact("one", "d")]);
 
         expect(placesOf(owner)).toEqual({ one: "c", two: "gone b" });
     });
 
-    test("follows a chain on facts that are not sure", () => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "b"] });
-        records(owner, { b: "a", c: "b" });
+    test("sends the same statements for any count of rows, and reads no record", () => {
+        const statementsOf = (count: number): string[] => {
+            const { owner } = sourceOf(`n${count}`);
+            const keys = Array.from({ length: count }, (_, i) => `k${i}`);
+            for (const key of keys) add(owner, key, `a/${key}`);
+            const queries = spyOn(conn, "query");
+            expect(
+                settle(
+                    owner,
+                    keys.map((key) => fact(key, `b/${key}`)),
+                ),
+            ).toBe(count);
+            const statements = queries.mock.calls.map(([sql]) => sql);
+            queries.mockRestore();
+            return statements;
+        };
 
-        expect(settle(owner, [unsure("two", "b")])).toBe(2);
+        const few = statementsOf(2);
 
-        expect(placesOf(owner)).toEqual({ one: "b", two: "c" });
-    });
-
-    test("follows an exchange on facts that are not sure", () => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "b"] });
-        records(owner, { a: "b", b: "a" });
-
-        expect(settle(owner, [unsure("one", "a"), unsure("two", "b")])).toBe(2);
-
-        expect(placesOf(owner)).toEqual({ one: "b", two: "a" });
-        expect(rowsOf(owner).get("one")).toMatchObject({ identity: null, sha256: hashOf("a") });
-    });
-
-    test("keeps an edited file at its path on a fact that is not sure", () => {
-        const owner = sourceWith({ k: ["a", "a"] });
-        records(owner, { a: "e" });
-
-        expect(settle(owner, [unsure("k", "a")])).toBe(1);
-
-        expect(rowsOf(owner).get("k")).toMatchObject({ path: "a", identity: "id-k", sizeBytes: 101, sha256: hashOf("e"), goneAt: null });
-    });
-
-    test("gives a path to a sure fact before an earlier fact that is not sure", () => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "b"] });
-        records(owner, { b: "a" });
-
-        settle(owner, [unsure("two", "b"), fact("one", "b")]);
-
-        expect(placesOf(owner)).toEqual({ one: "b", two: "gone b" });
-    });
-
-    test("takes the content at another path over a fact that is not sure", () => {
-        const owner = sourceWith({ k: ["a", "a"] });
-        records(owner, { a: "e", c: "a" });
-
-        settle(owner, [unsure("k", "a")]);
-
-        expect(rowsOf(owner).get("k")).toMatchObject({ path: "c", identity: null, sha256: hashOf("a"), goneAt: null });
-    });
-
-    test.each([
-        ["a new name", "c"],
-        ["the name of the deleted one", "a"],
-    ])("follows the live one of two equal files to %s, and not the deleted one", (_name, to) => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "a"] });
-        records(owner, { b: "a" });
-        settle(owner, [unsure("two", "b")]);
-        expect(placesOf(owner)).toEqual({ one: "gone a", two: "b" });
-
-        records(owner, { [to]: "a" });
-        settle(owner);
-
-        expect(placesOf(owner)).toEqual({ one: "gone a", two: to });
-    });
-
-    test("finds the renamed one of two equal files while the other one stays", () => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "a"] });
-        records(owner, { a: "a", c: "a" });
-
-        settle(owner, [unsure("one", "a")]);
-
-        expect(placesOf(owner)).toEqual({ one: "a", two: "c" });
-        expect(rowsOf(owner).get("one")?.identity).toBe("id-one");
-    });
-
-    test("gives a gone row no content that live rows still look for", () => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "a"], old: ["c", "a"] });
-        records(owner, { a: "a", b: "a" });
-        settle(owner);
-        records(owner, { d: "a" });
-
-        settle(owner);
-
-        expect(placesOf(owner)).toEqual({ one: "gone a", two: "gone b", old: "gone c" });
-    });
-
-    test("sends each hash of the match by content one time", () => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "a"] });
-        records(owner, { c: "a" });
-        // `query` keeps one statement for one text, thus this is the statement that the settle runs.
-        const match = spyOn(conn.query(STAGED_CONTENT_SQL), "all");
-
-        settle(owner);
-
-        const params = match.mock.calls.map((call) => call[1]);
-        match.mockRestore();
-        expect(params).toEqual([JSON.stringify([hashOf("a")])]);
-    });
-
-    test("reads not each record for copies that did not change", () => {
-        const owner = sourceWith({ one: ["a", "a"], two: ["b", "b"] });
-        const queries = spyOn(conn, "query");
-
-        expect(settle(owner, [unsure("one", "a"), unsure("two", "b")])).toBe(0);
-
-        const statements = queries.mock.calls.map(([sql]) => sql);
-        queries.mockRestore();
-        expect(statements).toContain(STAGED_FILES_AT_SQL);
-        expect(statements).not.toContain(STAGED_CONTENT_SQL);
+        expect(statementsOf(50)).toEqual(few);
+        expect(few.filter((sql) => sql.includes("staged_files"))).toEqual([]);
     });
 
     test("writes only the rows of its source", () => {
@@ -594,6 +383,31 @@ describe("settleFileKeys", () => {
 
         expect(placesOf(other)).toEqual({ k: "a" });
         expect(placesOf(run)).toEqual({ k: "a" });
+    });
+});
+
+describe("listStagedAt", () => {
+    test("gives the size and each digit of the mtime of the records of the source at the paths", () => {
+        const { owner } = sourceOf("at");
+        const other = sourceOf("other").owner;
+        record(owner, { a: "a", b: "b", "no-hash": "c", unasked: "d" });
+        record(other, { a: "e", elsewhere: "e" });
+        clearStagedFileHashes(owner.id, ["no-hash"])._unsafeUnwrap();
+
+        const listed = listStagedAt(owner.id, ["b", "a", "no-hash", "elsewhere", "none", "a"])._unsafeUnwrap();
+
+        expect(listed.sort((x, y) => x.path.localeCompare(y.path))).toEqual([
+            { path: "a", sizeBytes: 97, mtimeNs: String(mtimeOf("a")) },
+            { path: "b", sizeBytes: 98, mtimeNs: String(mtimeOf("b")) },
+            { path: "no-hash", sizeBytes: 99, mtimeNs: String(mtimeOf("c")) },
+        ]);
+    });
+
+    test("gives nothing for no path", () => {
+        const { owner } = sourceOf("at");
+        record(owner, { a: "a" });
+
+        expect(listStagedAt(owner.id, [])._unsafeUnwrap()).toEqual([]);
     });
 });
 
@@ -633,30 +447,34 @@ describe("listStagedSince", () => {
     });
 });
 
-describe("listLiveFileKeys", () => {
-    test("gives each asked key that a live row of any owner has, one time, and no gone or unknown key", () => {
-        const { owner } = sourceOf("live");
+describe("listKeyRows", () => {
+    test("gives each row of any owner with an asked key, live or gone, and nothing for an unknown key", () => {
+        const { owner } = sourceOf("rows");
         const run = analysisOf("a1");
-        add(owner, "of-source", "a");
-        add(run, "of-analysis", "a");
-        add(owner, "of-both", "b");
-        add(run, "of-both", "b");
-        add(owner, "gone", "c");
-        add(owner, "gone-in-one", "d");
-        add(run, "gone-in-one", "d");
+        add(owner, "live", "a");
+        add(owner, "gone", "b");
+        add(owner, "of-both", "c");
+        add(run, "of-both", "c");
+        addFileKey(run, { key: "no-identity", path: "d", identity: null, over: null })._unsafeUnwrap();
         add(owner, "not-asked", "e");
-        conn.query("UPDATE file_keys SET gone_at = 5 WHERE key = 'gone' OR (key = 'gone-in-one' AND source_id IS NOT NULL)").run();
+        conn.query("UPDATE file_keys SET gone_at = 5 WHERE key = 'gone' OR (key = 'of-both' AND source_id IS NOT NULL)").run();
 
-        const live = listLiveFileKeys(["of-source", "of-analysis", "of-both", "of-both", "gone", "gone-in-one", "unknown"])._unsafeUnwrap();
+        const rows = listKeyRows(["live", "gone", "of-both", "of-both", "no-identity", "unknown"])._unsafeUnwrap();
 
-        expect(live.sort()).toEqual(["gone-in-one", "of-analysis", "of-both", "of-source"]);
+        expect(rows.sort((x, y) => x.key.localeCompare(y.key) || Number(x.isLive) - Number(y.isLive))).toEqual([
+            { key: "gone", identity: "id-gone", isLive: false },
+            { key: "live", identity: "id-live", isLive: true },
+            { key: "no-identity", identity: null, isLive: true },
+            { key: "of-both", identity: "id-of-both", isLive: false },
+            { key: "of-both", identity: "id-of-both", isLive: true },
+        ]);
     });
 
     test("gives an empty list for an empty list", () => {
         const { owner } = sourceOf("empty");
         add(owner, "k", "a");
 
-        expect(listLiveFileKeys([])._unsafeUnwrap()).toEqual([]);
+        expect(listKeyRows([])._unsafeUnwrap()).toEqual([]);
     });
 });
 
@@ -705,8 +523,8 @@ describe("the plans", () => {
         expect(planOf(LIST_STAGED_PLACES_SQL, "s", "a", STAGED_FILE_PAGE)).toEqual(["SEARCH staged_files USING PRIMARY KEY ((source_id,path)>(?,?))"]);
     });
 
-    test("the live keys of a list are one read of the rows of the keys", () => {
-        const reads = planOf(LIST_LIVE_FILE_KEYS_SQL, "[]").filter((line) => line.includes("file_keys"));
+    test("the rows of a list of keys are one read of the table", () => {
+        const reads = planOf(LIST_KEY_ROWS_SQL, "[]").filter((line) => line.includes("file_keys"));
 
         expect(reads).toEqual(["SCAN file_keys"]);
     });
@@ -720,12 +538,6 @@ describe("the plans", () => {
 
         expect(planOf(PLACE_FILE_KEYS_SQL, "s", 1, "[]")).toEqual(["MATERIALIZE c", "SCAN json_each VIRTUAL TABLE INDEX 1:", "SCAN c", `SEARCH ${lookup}`]);
         expect(planOf(LIFT_FILE_KEYS_SQL, "s", 1, "[]")[0]).toBe("SEARCH file_keys USING INDEX uq_file_keys_source_key (source_id=? AND key=?)");
-    });
-
-    test("the match by content reads the records of the source one time", () => {
-        const reads = planOf(STAGED_CONTENT_SQL, "s", "[]", "[]").filter((line) => line.includes("staged_files"));
-
-        expect(reads).toEqual(["SEARCH staged_files USING PRIMARY KEY (source_id=?)"]);
     });
 });
 
@@ -753,7 +565,7 @@ describe("the migration of file_keys", () => {
         expect(db.query("SELECT * FROM file_keys").all()).toEqual([]);
         expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
         expect(db.query("SELECT name FROM pragma_table_info('file_keys') ORDER BY cid").all()).toEqual(
-            ["created_at", "updated_at", "key", "path", "identity", "size_bytes", "mtime_ns", "sha256", "gone_at", "source_id", "analysis_id"].map((name) => ({
+            ["created_at", "updated_at", "key", "path", "identity", "gone_at", "source_id", "analysis_id"].map((name) => ({
                 name,
             })),
         );

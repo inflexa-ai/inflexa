@@ -115,6 +115,24 @@ describe("the keys whose file is gone", () => {
         expect(await goneOf(keys)).toEqual([]);
     });
 
+    test("a file that is back is not gone, although a pass marked its row and a save gave it another identity than its key", async () => {
+        await stage("a.csv");
+        const key = await madeKey("a.csv");
+        const again = async (): Promise<void> => {
+            await rm(join(staged, "a.csv"));
+            await enter("a.csv");
+        };
+        await writeFile(join(mine, "tmp"), "a save");
+        await rename(join(mine, "tmp"), join(mine, "a.csv"));
+        await again();
+        (await settleKeysOfSource(sourceId, staged, 0))._unsafeUnwrap();
+        await leave("a.csv");
+        (await settleKeysOfSource(sourceId, staged, 0))._unsafeUnwrap();
+        expect(await goneOf([key])).toEqual([key]);
+        await enter("a.csv");
+        expect(await goneOf([key])).toEqual([]);
+    });
+
     test("a copy keeps its key while its row lives, and the key of a deleted copy is gone after the pass", async () => {
         await stage("a.csv", "copy");
         const key = await madeKey("a.csv");
@@ -148,7 +166,7 @@ describe("an answer that is not sure is an error, and no key is gone", () => {
     });
 
     test.each([
-        ["file_keys", "listLiveFileKeys"],
+        ["file_keys", "listKeyRows"],
         ["staged_files", "listStagedPlaces"],
     ])("the read of %s fails", async (table, op) => {
         await stage("a.csv");

@@ -2,7 +2,7 @@
 
 ### Requirement: The keys of the files
 
-Migration 20 MUST add the table `file_keys`, with one row for each file that got a region. A row MUST have the key, the path in its owner, the identity of the file or `NULL`, its size, the time of its last change as text, its SHA-256 or `NULL`, and the time at which a pass did not find it, or `NULL`. Its owner is a source or an analysis, exactly one of them, with `ON DELETE CASCADE`. A key MUST be unique in its owner, and two live rows of an owner MUST NOT have one path.
+Migration 20 MUST add the table `file_keys`, with one row for each file that got a region. A row MUST have the key, the path in its owner, the identity of the file or `NULL`, and the time at which a pass did not find it, or `NULL`. Its owner is a source or an analysis, exactly one of them, with `ON DELETE CASCADE`. A key MUST be unique in its owner, and two live rows of an owner MUST NOT have one path.
 
 #### Scenario: A deleted project
 

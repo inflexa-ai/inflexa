@@ -10,9 +10,6 @@ import {
     fileKeyFromRow,
     fileKeyOwnerColumn,
     listFileKeysSql,
-    STAGED_CONTENT_SQL,
-    STAGED_FILES_AT_SQL,
-    type StagedContentRow,
     folderAndAboveJson,
     ITEM_OVER_PATH_SQL,
     PROJECT_COLS,
@@ -874,24 +871,19 @@ export type NewFileKey = {
     readonly key: string;
     readonly path: string;
     readonly identity: string | null;
-    readonly sizeBytes: number;
-    readonly mtimeNs: bigint;
-    /** `true`: the caller looked at the staged entry of the path. `false`: at the file of the person. */
-    readonly recorded: boolean;
-    /** The key of the live row at the path that the caller saw and found to be another file, or `null` when it saw none. */
-    readonly over: string | null;
+    /**
+     * The live row at the path that the caller found to belong to another file, or `null` when it found none. `movedTo` is
+     * the path in the same owner where the file of that row is now, or `null` when the caller does not know it.
+     */
+    readonly over: { readonly key: string; readonly movedTo: string | null } | null;
 };
 
 /**
  * Adds the key of a file, in one transaction. A row of this key that exists wins: it is given back, and nothing is
- * written. A live row at the path whose key is not `over` also wins: it was added while the caller looked, thus the
- * caller did not compare its file. Else the row `over` gets `gone_at`, because its file is not there any more. An owner
- * with no row fails on the foreign key.
- *
- * A row of a source takes its content from the record at the path, thus a settle can find the file at another path
- * before one more pass. For a staged entry it takes the size, the mtime, and the hash of the record, because a copy has
- * other times than its original. For the file of the person it takes the hash only when the record has the size and the
- * mtime of that file. A row of an analysis has no hash.
+ * written. A live row at the path whose key is not `over.key` also wins: it was added while the caller looked, thus the
+ * caller did not compare its file. Else the row `over` leaves the path. It stays live at `over.movedTo` when no live row
+ * has that path, because the key of a file that lives must not count as gone. Otherwise it gets `gone_at`. An owner with
+ * no row fails on the foreign key.
  */
 export function addFileKey(owner: FileKeyOwner, input: NewFileKey): Result<FileKeyRow, DbError> {
     return withTransaction("addFileKey", () =>
@@ -903,32 +895,33 @@ export function addFileKey(owner: FileKeyOwner, input: NewFileKey): Result<FileK
                 .get(owner.id, input.key);
             if (existing !== null) return fileKeyFromRow(existing, owner);
             // The statement selects `FILE_KEY_COLS`, the columns of the row type.
-            const live = conn
-                .query<FileKeyDbRow, [string, string]>(`SELECT ${FILE_KEY_COLS} FROM file_keys WHERE ${column} = ?1 AND path = ?2 AND gone_at IS NULL`)
-                .get(owner.id, input.path);
-            if (live !== null && live.key !== input.over) return fileKeyFromRow(live, owner);
-            const record =
-                owner.kind === "index_root"
-                    ? // The statement selects each column of the row type by name.
-                      conn.query<StagedContentRow, [string, string]>(STAGED_FILES_AT_SQL).get(owner.id, JSON.stringify([input.path]))
-                    : null;
-            const seenMtime = input.mtimeNs.toString();
-            const held = record !== null && (input.recorded || (record.size_bytes === input.sizeBytes && record.mtime_ns === seenMtime)) ? record : null;
-            const sizeBytes = held?.size_bytes ?? input.sizeBytes;
-            const mtimeNs = held?.mtime_ns ?? seenMtime;
-            const sha256 = held?.sha256 ?? null;
-            const now = Date.now();
-            conn.query(`UPDATE file_keys SET updated_at = ?1, gone_at = ?1 WHERE ${column} = ?2 AND path = ?3 AND gone_at IS NULL`).run(
-                now,
-                owner.id,
-                input.path,
+            const liveAt = conn.query<FileKeyDbRow, [string, string]>(
+                `SELECT ${FILE_KEY_COLS} FROM file_keys WHERE ${column} = ?1 AND path = ?2 AND gone_at IS NULL`,
             );
-            conn.query(
-                `INSERT INTO file_keys (created_at, updated_at, key, path, identity, size_bytes, mtime_ns, sha256, ${column})
-                 VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
-            ).run(now, input.key, input.path, input.identity, sizeBytes, mtimeNs, sha256, owner.id);
+            const live = liveAt.get(owner.id, input.path);
+            if (live !== null && live.key !== input.over?.key) return fileKeyFromRow(live, owner);
+            const now = Date.now();
+            if (live !== null) {
+                // The row itself is live at `input.path`, thus a `movedTo` equal to that path also counts as taken.
+                const movedTo = input.over?.movedTo ?? null;
+                const stays = movedTo !== null && liveAt.get(owner.id, movedTo) === null;
+                conn.query(`UPDATE file_keys SET updated_at = ?1, path = ?2, gone_at = ?3 WHERE ${column} = ?4 AND key = ?5`).run(
+                    now,
+                    stays ? movedTo : live.path,
+                    stays ? null : now,
+                    owner.id,
+                    live.key,
+                );
+            }
             const { key, path, identity } = input;
-            return { createdAt: now, updatedAt: now, key, path, identity, sizeBytes, mtimeNs: BigInt(mtimeNs), sha256, goneAt: null, owner };
+            conn.query(`INSERT INTO file_keys (created_at, updated_at, key, path, identity, ${column}) VALUES (?1, ?1, ?2, ?3, ?4, ?5)`).run(
+                now,
+                key,
+                path,
+                identity,
+                owner.id,
+            );
+            return { createdAt: now, updatedAt: now, key, path, identity, goneAt: null, owner };
         }),
     );
 }
@@ -943,144 +936,41 @@ export const LIFT_FILE_KEYS_SQL = `UPDATE file_keys SET gone_at = ?2
  * each row of the source.
  */
 export const PLACE_FILE_KEYS_SQL = `WITH c AS MATERIALIZED (
-     SELECT value ->> 'key' AS key, value ->> 'path' AS path, value ->> 'identity' AS identity, value ->> 'size_bytes' AS size_bytes,
-         value ->> 'mtime_ns' AS mtime_ns, value ->> 'sha256' AS sha256, value ->> 'gone_at' AS gone_at
+     SELECT value ->> 'key' AS key, value ->> 'path' AS path, value ->> 'identity' AS identity, value ->> 'gone_at' AS gone_at
      FROM json_each(?3))
- UPDATE file_keys SET updated_at = ?2, path = c.path, identity = c.identity, size_bytes = c.size_bytes, mtime_ns = c.mtime_ns,
-     sha256 = c.sha256, gone_at = c.gone_at
+ UPDATE file_keys SET updated_at = ?2, path = c.path, identity = c.identity, gone_at = c.gone_at
  FROM c
  WHERE file_keys.source_id = ?1 AND file_keys.key = c.key`;
 
 /**
  * Brings the file keys of a source up to date after a pass, in one transaction, and returns the count of the changed
- * rows. Nothing is deleted. The count of the statements does not grow with the rows or the records.
+ * rows. Nothing is deleted. The count of the statements does not grow with the rows.
  *
- * A path belongs to the first row that gets it, in this order:
- *
- * 1. A row with a sure fact gets its path. Of two sure facts with one path or one key, the first counts.
- * 2. Each other live row looks for its content (hash, size, and mtime). It stays at its own path when the record there
- *    holds that content. Else it gets the one free path with that content, when no other row that still looks wants it.
- * 3. Each gone row does the same. It gets no content that a live row still looks for.
- * 4. A row with a fact that is not sure stays at the path of the fact: a person edited the file.
- * 5. Each other live row gets `gone_at`, and a gone row keeps the one that it has.
- *
- * A row at a path gets the content of the record there: with no hash in the record it has none, and with no record it
- * stays. It gets the identity of its fact for that path, else none.
+ * A row with a fact gets the path and the identity of the fact. A fact of a key with no row counts for nothing, and of
+ * two facts with one key or one path, the first counts. Each other live row gets `gone_at`, and a gone row keeps the
+ * one that it has.
  */
 export function settleFileKeys(sourceId: string, facts: readonly FileKeyFact[]): Result<number, DbError> {
     return withTransaction("settleFileKeys", () =>
         tryMutation("settleFileKeys", (conn) => {
-            const owner: FileKeyOwner = { kind: "index_root", id: sourceId };
             // The statement selects `FILE_KEY_COLS`, the columns of the row type.
-            const rows = conn.query<FileKeyDbRow, [string]>(listFileKeysSql("source_id")).all(owner.id);
+            const rows = conn.query<FileKeyDbRow, [string]>(listFileKeysSql("source_id")).all(sourceId);
             if (rows.length === 0) return 0;
 
             const keys = new Set(rows.map((row) => row.key));
-            const sure = new Map<string, FileKeyFact>();
-            const unsure = new Map<string, FileKeyFact>();
-            const places = new Map<string, string>();
+            const placed = new Map<string, FileKeyFact>();
             const taken = new Set<string>();
-            const place = (key: string, path: string): void => {
-                places.set(key, path);
-                taken.add(path);
-            };
             for (const fact of facts) {
-                if (!keys.has(fact.key)) continue;
-                if (!fact.sure) {
-                    if (!unsure.has(fact.key)) unsure.set(fact.key, fact);
-                } else if (!sure.has(fact.key) && !taken.has(fact.path)) {
-                    sure.set(fact.key, fact);
-                    place(fact.key, fact.path);
-                }
+                if (!keys.has(fact.key) || placed.has(fact.key) || taken.has(fact.path)) continue;
+                placed.set(fact.key, fact);
+                taken.add(fact.path);
             }
-
-            const seekers = rows.filter((row) => !sure.has(row.key) && row.sha256 !== null);
-            const lookups = new Set([...taken, ...Array.from(unsure.values(), (fact) => fact.path), ...seekers.map((row) => row.path)]);
-            // The statement selects each column of the row type by name.
-            const records = new Map(
-                conn
-                    .query<StagedContentRow, [string, string]>(STAGED_FILES_AT_SQL)
-                    .all(sourceId, JSON.stringify([...lookups]))
-                    .map((record) => [record.path, record]),
-            );
-
-            // A hash has only hex digits and a size and an mtime only digits and a sign, thus the joined text is one content.
-            const contentOf = (row: { sha256: string | null; size_bytes: number; mtime_ns: string }): string =>
-                `${row.sha256 ?? ""}:${row.size_bytes}:${row.mtime_ns}`;
-            const atOwnPath = (row: FileKeyDbRow): boolean => {
-                const record = records.get(row.path);
-                return record !== undefined && !taken.has(row.path) && contentOf(record) === contentOf(row);
-            };
-            for (const row of seekers) if (row.gone_at === null && atOwnPath(row)) place(row.key, row.path);
-
-            // The gone rows whose own path still has their content, by that path. Of two such rows, the one that went last.
-            const returns = new Map<string, FileKeyDbRow>();
-            const goneSeekers = seekers.filter((row) => row.gone_at !== null).sort((a, b) => (b.gone_at ?? 0) - (a.gone_at ?? 0));
-            for (const row of goneSeekers) if (!returns.has(row.path) && atOwnPath(row)) returns.set(row.path, row);
-
-            const liveLooking = seekers.filter((row) => row.gone_at === null && !places.has(row.key));
-            const goneLooking = goneSeekers.filter((row) => returns.get(row.path) !== row);
-            const looking = [...liveLooking, ...goneLooking];
-            // The only read of each record of the source, and only for a row that is not at its own path.
-            const matches = new Map(
-                looking.length === 0
-                    ? []
-                    : conn
-                          // The statement selects each column of the row type by name.
-                          .query<StagedContentRow & { paths: number }, [string, string, string]>(STAGED_CONTENT_SQL)
-                          .all(sourceId, JSON.stringify([...new Set(looking.map((row) => row.sha256))]), JSON.stringify([...taken, ...returns.keys()]))
-                          .map((match) => [contentOf(match), match]),
-            );
-            const countByContent = (list: readonly FileKeyDbRow[]): Map<string, number> => {
-                const counts = new Map<string, number>();
-                for (const row of list) counts.set(contentOf(row), (counts.get(contentOf(row)) ?? 0) + 1);
-                return counts;
-            };
-
-            // The match leaves out the paths of `returns`, but they are free for a live row, which comes first.
-            const returnPaths = new Map<string, string[]>();
-            for (const [path, row] of returns) {
-                const paths = returnPaths.get(contentOf(row));
-                if (paths === undefined) returnPaths.set(contentOf(row), [path]);
-                else paths.push(path);
-            }
-            const wantedByLive = countByContent(liveLooking);
-            for (const row of liveLooking) {
-                const content = contentOf(row);
-                const match = matches.get(content);
-                const gonePaths = returnPaths.get(content) ?? [];
-                if (wantedByLive.get(content) !== 1 || (match?.paths ?? 0) + gonePaths.length !== 1) continue;
-                const path = match?.path ?? gonePaths[0];
-                if (path !== undefined) place(row.key, path);
-            }
-
-            for (const [path, row] of returns) if (!taken.has(path)) place(row.key, path);
-            const wantedByGone = countByContent(goneLooking);
-            for (const row of goneLooking) {
-                const content = contentOf(row);
-                const match = matches.get(content);
-                if (!wantedByLive.has(content) && wantedByGone.get(content) === 1 && match?.paths === 1) place(row.key, match.path);
-            }
-
-            for (const fact of unsure.values()) if (!places.has(fact.key) && !taken.has(fact.path)) place(fact.key, fact.path);
 
             const now = Date.now();
-            const next = (row: FileKeyDbRow): FileKeyDbRow => {
-                const path = places.get(row.key);
-                if (path === undefined) return { ...row, gone_at: row.gone_at ?? now };
-                const fact = sure.get(row.key) ?? unsure.get(row.key);
-                return { ...row, ...records.get(path), path, identity: fact?.path === path ? fact.identity : null, gone_at: null };
-            };
             const changed = rows.flatMap((row) => {
-                const to = next(row);
-                const same =
-                    to.path === row.path &&
-                    to.identity === row.identity &&
-                    to.size_bytes === row.size_bytes &&
-                    to.mtime_ns === row.mtime_ns &&
-                    to.sha256 === row.sha256 &&
-                    to.gone_at === row.gone_at;
-                return same ? [] : [to];
+                const fact = placed.get(row.key);
+                const to = fact === undefined ? { ...row, gone_at: row.gone_at ?? now } : { ...row, path: fact.path, identity: fact.identity, gone_at: null };
+                return to.path === row.path && to.identity === row.identity && to.gone_at === row.gone_at ? [] : [to];
             });
             if (changed.length === 0) return 0;
 

@@ -1588,24 +1588,28 @@ export function listStagedPlaces(after: { readonly sourceId: string; readonly pa
     });
 }
 
-/** The mtime in the version tag `size:mtime:ctime` of a record, as the text that `file_keys.mtime_ns` holds. */
+/** The mtime in the version tag `size:mtime:ctime` of a record, as decimal text: a JS number cannot hold it. */
 const RECORD_MTIME_SQL = "substr(version_tag, instr(version_tag, ':') + 1, instr(substr(version_tag, instr(version_tag, ':') + 1), ':') - 1)";
 
-/** The content that the record of a staged file names, in the form of the columns of `file_keys`. */
-export type StagedContentRow = { path: string; size_bytes: number; mtime_ns: string; sha256: string | null };
-
-/** The records of a source at a JSON array of paths. */
-export const STAGED_FILES_AT_SQL = `SELECT path, size_bytes, ${RECORD_MTIME_SQL} AS mtime_ns, sha256 FROM staged_files
+/** The records of a source at a JSON array of paths. Exported for the plan test. */
+export const STAGED_FILES_AT_SQL = `SELECT path, size_bytes, ${RECORD_MTIME_SQL} AS mtime_ns FROM staged_files
  WHERE source_id = ?1 AND path IN (SELECT value FROM json_each(?2))`;
 
 /**
- * For each content (hash, size, and mtime) with a hash of the JSON array `?2`: how many records of the source hold it at
- * a path that is not in the JSON array `?3`, and one of these paths. One read of the records of the source, and at most
- * one row for each content, however many files are equal.
+ * The size and the mtime of the records of a source at `paths`, in one statement of lookups of the primary key. The
+ * caller gives at most {@link STAGED_FILE_PAGE} paths. A path with no record has no entry. An empty list sends no query.
  */
-export const STAGED_CONTENT_SQL = `SELECT sha256, size_bytes, ${RECORD_MTIME_SQL} AS mtime_ns, COUNT(*) AS paths, MIN(path) AS path FROM staged_files
- WHERE source_id = ?1 AND sha256 IN (SELECT value FROM json_each(?2)) AND path NOT IN (SELECT value FROM json_each(?3))
- GROUP BY sha256, size_bytes, mtime_ns`;
+export function listStagedAt(sourceId: string, paths: readonly string[]): Result<{ path: string; sizeBytes: number; mtimeNs: string }[], DbError> {
+    return tryQuery("listStagedAt", (conn) => {
+        const param = jsonIdsParam(paths);
+        if (param === null) return [];
+        // The statement selects each column of the row type by name, so the row shape below holds.
+        return conn
+            .query<{ path: string; size_bytes: number; mtime_ns: string }, [string, string]>(STAGED_FILES_AT_SQL)
+            .all(sourceId, param)
+            .map((r) => ({ path: r.path, sizeBytes: r.size_bytes, mtimeNs: r.mtime_ns }));
+    });
+}
 
 /** A row of `file_keys` with no owner columns: each read names its owner. */
 export type FileKeyDbRow = {
@@ -1614,13 +1618,10 @@ export type FileKeyDbRow = {
     key: string;
     path: string;
     identity: string | null;
-    size_bytes: number;
-    mtime_ns: string;
-    sha256: string | null;
     gone_at: number | null;
 };
 
-export const FILE_KEY_COLS = "created_at, updated_at, key, path, identity, size_bytes, mtime_ns, sha256, gone_at";
+export const FILE_KEY_COLS = "created_at, updated_at, key, path, identity, gone_at";
 
 /** The column of `file_keys` that holds the id of an owner. */
 export function fileKeyOwnerColumn(owner: FileKeyOwner): "source_id" | "analysis_id" {
@@ -1643,9 +1644,6 @@ export function fileKeyFromRow(row: FileKeyDbRow, owner: FileKeyOwner): FileKeyR
         key: row.key,
         path: row.path,
         identity: row.identity,
-        sizeBytes: row.size_bytes,
-        mtimeNs: BigInt(row.mtime_ns),
-        sha256: row.sha256,
         goneAt: row.gone_at,
         owner,
     };
@@ -1667,22 +1665,22 @@ export function listFileKeys(owner: FileKeyOwner): Result<FileKeyRow[], DbError>
     });
 }
 
-/** The keys of the JSON array `?1` that a live row of any owner has. No index leads with `key`, thus it reads the table one time. Exported for the plan test. */
-export const LIST_LIVE_FILE_KEYS_SQL = "SELECT DISTINCT key FROM file_keys WHERE gone_at IS NULL AND key IN (SELECT value FROM json_each(?1))";
+/** The rows of any owner with a key of the JSON array `?1`. No index leads with `key`, thus it reads the table one time. Exported for the plan test. */
+export const LIST_KEY_ROWS_SQL = "SELECT key, identity, gone_at IS NULL AS is_live FROM file_keys WHERE key IN (SELECT value FROM json_each(?1))";
 
 /**
- * Of `keys`, the ones that a row of any owner has with no `gone_at`, each one time, in one statement. A key that is not in
- * the answer is gone or has no row. An empty list sends no query.
+ * Each row of any owner that has one of `keys`, live or gone, in one statement. Owners can give the same key, thus a key
+ * can have more than one row. A key with no row is not in the answer. An empty list sends no query.
  */
-export function listLiveFileKeys(keys: readonly string[]): Result<string[], DbError> {
-    return tryQuery("listLiveFileKeys", (conn) => {
+export function listKeyRows(keys: readonly string[]): Result<{ key: string; identity: string | null; isLive: boolean }[], DbError> {
+    return tryQuery("listKeyRows", (conn) => {
         const param = jsonIdsParam(keys);
         if (param === null) return [];
-        // The statement selects `key` by name, so the row shape below holds.
+        // The statement selects each column of the row type by name, so the row shape below holds.
         return conn
-            .query<{ key: string }, [string]>(LIST_LIVE_FILE_KEYS_SQL)
+            .query<{ key: string; identity: string | null; is_live: number }, [string]>(LIST_KEY_ROWS_SQL)
             .all(param)
-            .map((r) => r.key);
+            .map((r) => ({ key: r.key, identity: r.identity, isLive: r.is_live === 1 }));
     });
 }
 
