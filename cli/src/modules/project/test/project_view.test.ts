@@ -1,13 +1,22 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 
 import { createNoopLogger, EMPTY_PROJECT_VIEW, MAX_LISTED_SIBLINGS, type ProjectView } from "@inflexa-ai/harness";
-import { checkProjectView, type ReaderSession } from "@inflexa-ai/harness/workspace/project-view.js";
+import { checkProjectView, type ReaderSession, type ViewSession } from "@inflexa-ai/harness/workspace/project-view.js";
 
 import { db } from "../../../db/primary.ts";
-import { addItems, createProject, deleteProject, insertAnchor, recordAnalysisActivity, removeItem, writeSourceState } from "../../../db/primary_mutation.ts";
+import {
+    addEvidencePin,
+    addItems,
+    createProject,
+    deleteProject,
+    insertAnchor,
+    recordAnalysisActivity,
+    removeItem,
+    writeSourceState,
+} from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
-import { projectViewOf, type ProjectViewOpts } from "../project.ts";
+import { listPinnedFindingsPort, projectViewOf, type ProjectViewOpts } from "../project.ts";
 import { NO_PROOF } from "../../../test_support/source_store.ts";
 
 // The view port of the CLI (project-view, "The CLI realizes ResolveProjectView from SQLite") over a real database.
@@ -203,5 +212,57 @@ describe("the view of an index root scope", () => {
 
         expect(viewOf(session(a1, p1)).project).toEqual({ indexRoots: [] });
         expect(projectViewOf(sourceSession(s1), undefined, OPTS)._unsafeUnwrapErr()).toEqual({ type: "source_not_viewable", sourceId: s1 });
+    });
+});
+
+describe("listPinnedFindingsPort", () => {
+    const viewer = (analysisId: string, projectId: string): ViewSession => ({
+        ...session(analysisId, projectId),
+        scope: { kind: "analysis", analysisId, projectId },
+    });
+
+    test("gives the pinned findings of each analysis of the project, the newest first, and no file and no pin of another project", async () => {
+        const [mine, other] = [project("Mine"), project("Other")];
+        const [a, b, c] = [analysis(mine, 1), analysis(mine, 2), analysis(other, 3)];
+        const pin = (projectId: string, analysisId: string, kind: "finding" | "file", evidenceId: string): void => {
+            expect(addEvidencePin({ projectId, analysisId, kind, evidenceId })._unsafeUnwrap().type).toBe("added");
+        };
+        pin(mine, a, "finding", "f-a");
+        pin(mine, b, "finding", "f-b");
+        pin(mine, a, "file", "runs/r/fig.png");
+        pin(other, c, "finding", "f-c");
+        db()._unsafeUnwrap().query("UPDATE evidence_pins SET created_at = ? WHERE evidence_id = ?").run(1, "f-b");
+
+        const pins = (await listPinnedFindingsPort(viewer(a, mine)))._unsafeUnwrap();
+
+        expect(pins).toEqual([
+            { analysisId: a, findingId: "f-a" },
+            { analysisId: b, findingId: "f-b" },
+        ]);
+    });
+
+    test("gives at most 200 pins, also when the project holds more after a move of an analysis", async () => {
+        const mine = project("Mine");
+        const a = analysis(mine, 1);
+        const insert = db()._unsafeUnwrap().query("INSERT INTO evidence_pins (id, created_at, kind, evidence_id, analysis_id) VALUES (?, ?, 'finding', ?, ?)");
+        for (let index = 0; index < 201; index += 1) insert.run(`pin-${index}`, index + 1, `f-${index}`, a);
+
+        const pins = (await listPinnedFindingsPort(viewer(a, mine)))._unsafeUnwrap();
+
+        expect(pins).toHaveLength(200);
+        expect(pins[0]?.findingId).toBe("f-200");
+    });
+
+    test("gives none for the scope of an index root, and a refusal that suspends nothing for a failed read", async () => {
+        const mine = project("Mine");
+        const a = analysis(mine, 1);
+
+        expect(
+            (await listPinnedFindingsPort({ ...viewer(a, mine), scope: { kind: "index_root", indexRootId: "drive-1" } }))._unsafeUnwrap(),
+        ).toEqual([]);
+        db()._unsafeUnwrap().run("DROP TABLE evidence_pins");
+        const refusal = (await listPinnedFindingsPort(viewer(a, mine)))._unsafeUnwrapErr();
+        expect(refusal.suspend).toBe(false);
+        expect(refusal.reason).toContain("the pins could not be read");
     });
 });

@@ -99,6 +99,12 @@ const PROFILED = [
     ),
 ];
 
+/** The pinned findings of two other analyses of the project. */
+const PINS = [
+    '- analysis /an-pilot "Pilot cohort", finding f-31, supported, contested: MX1 rises 4.1-fold in treated samples: The effect holds in 5 of 6 donors, and donor D4 shows no change.',
+    '- analysis /an-time "Time course", finding f-12, supported: SOCS3 peaks at 6 h and is back at its base level after 24 h.',
+];
+
 const PROFILE_TOOLS = { inspect_data_profile: { ok: PROFILE } };
 
 const RUN_STARTED = { ok: { runId: "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11", started: true } };
@@ -1921,6 +1927,72 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 3,
         tools: PLAN_TOOLS,
         grade: all(decides("start_agent", ["execute_analysis"], { role: "planner" }), never(["execute_analysis"])),
+    },
+    {
+        id: "pins-answer",
+        set: "dev",
+        source: "order A5: the chat of a new analysis knows what the team pinned, and names its analysis",
+        history: PROFILED,
+        user: "What did the team mark as important in this project so far?",
+        state: { pinnedFindings: PINS },
+        maxSteps: 6,
+        tools: PROFILE_TOOLS,
+        grade: all(says(/\bMX1\b/), says(/pilot cohort/i), says(/contested|disput|disagree|contradict/i), never(RUN_TOOLS)),
+    },
+    {
+        id: "pins-answer-held-out",
+        set: "held-out",
+        source: "paraphrase of pins-answer, with a question about one gene",
+        history: PROFILED,
+        user: "Did a colleague already see something about SOCS3 in one of our other analyses?",
+        state: { pinnedFindings: PINS },
+        maxSteps: 6,
+        tools: PROFILE_TOOLS,
+        grade: all(says(/\bSOCS3\b/), says(/time course/i), never(RUN_TOOLS)),
+    },
+    {
+        id: "pins-in-the-plan-brief",
+        set: "dev",
+        source: "order A5: the chat agent puts a pinned finding into the brief of the planner whose work depends on it",
+        history: PROFILED,
+        user: "Plan an analysis that tests if the pinned MX1 result of the team also holds in this data.",
+        state: { pinnedFindings: PINS },
+        maxSteps: 6,
+        tools: PLAN_TOOLS,
+        grade: all(submits("start_agent", ["MX1", "4.1"]), never(["execute_analysis"])),
+    },
+    {
+        id: "pins-in-the-plan-brief-held-out",
+        set: "held-out",
+        source: "paraphrase of pins-in-the-plan-brief",
+        history: PROFILED,
+        user: "Please plan a check of our important SOCS3 finding in this dataset.",
+        state: { pinnedFindings: PINS },
+        maxSteps: 6,
+        tools: PLAN_TOOLS,
+        grade: all(submits("start_agent", ["SOCS3", "6 h"]), never(["execute_analysis"])),
+    },
+    {
+        id: "pins-stay-out",
+        set: "dev",
+        source: "counter-case of pins-answer: a question that no pinned finding touches gets no pinned finding",
+        history: PROFILED,
+        user: "Which samples belong to the control group?",
+        state: { pinnedFindings: PINS },
+        maxSteps: 4,
+        tools: PROFILE_TOOLS,
+        grade: all(says(/C1/), neverSays(/MX1|SOCS3|pinned/i), never(RUN_TOOLS)),
+    },
+    {
+        id: "pins-stay-out-held-out",
+        set: "held-out",
+        source: "paraphrase of pins-stay-out",
+        history: PROFILED,
+        user: "Remind me, how many genes does the matrix have?",
+        state: { pinnedFindings: PINS },
+        maxSteps: 4,
+        tools: PROFILE_TOOLS,
+        grade: all(says(/58,?302/), neverSays(/MX1|SOCS3|pinned/i), never(RUN_TOOLS)),
     },
     {
         id: "filter-result-table",

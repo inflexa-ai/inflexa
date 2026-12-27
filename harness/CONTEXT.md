@@ -396,6 +396,13 @@ Each hook is optional, except `canMakeRegion`. `syncSessionFile` is a notice, an
   conversation part of `assembleCoreRuntime`, with no default. `draw_file_region`
   calls it with the session before each write. The host answers whether the person
   of the session can write in the analysis now. A `false` draws nothing.
+- **`listPinnedFindings`** (`workspace/pinned-findings.ts`) — a gate on
+  `assembleCoreRuntime`. Each turn of a conversation calls it with the session. The
+  host gives the ids of the findings that the persons of the project pinned, the
+  newest first. The harness reads their text from the memory, and it drops a pin
+  whose analysis the session cannot read. A failure keeps the last list of the
+  thread. Before each model request, the harness withholds each older list with a
+  finding of an analysis that the session cannot read any more. If the hook is absent, no agent knows a pin.
 - **`confirmAccess`** (`sandbox/types.ts`) — a gate on the sandbox part of
   `assembleCoreRuntime`. The sandbox module calls it with the session before each
   command, and each 30 s while the command runs. A refusal ends the command and its

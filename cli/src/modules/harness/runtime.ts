@@ -65,7 +65,7 @@ import { withinDeadline } from "../../lib/timer.ts";
 import { nameFromGoalAfterTurn, type GoalNameRuntime } from "../analysis/goal_name.ts";
 import { resolveWorkspaceRootPort } from "../analysis/output.ts";
 import { analysisFarmPath, linkPackagesIntoFarm, resolveAnalysisFarm } from "../libs/composition.ts";
-import { resolveProjectViewPort } from "../project/project.ts";
+import { listPinnedFindingsPort, resolveProjectViewPort } from "../project/project.ts";
 import { keyedDiskFiles } from "./disk_file_keys.ts";
 import { readPoolInventorySections } from "../libs/packages.ts";
 import { classifyPoolMiss } from "../libs/store_flight.ts";
@@ -1502,6 +1502,7 @@ async function bootHarnessRuntimeOnce(
             // runtime. It is present in a release build only, where the extract above staged the bytes.
             core: {
                 resolveProjectView,
+                listPinnedFindings: listPinnedFindingsPort,
                 // Inflexa local has one library, thus each owner of the harness reads the same catalog.
                 catalogs: singleCatalog(catalog),
                 // A local install runs the MCP servers of its own person, thus a local (stdio) server is permitted.

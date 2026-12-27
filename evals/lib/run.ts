@@ -12,6 +12,7 @@ import {
     contextRecordsFor,
     sanitizedUserMessage,
 } from "@inflexa-ai/harness/app/message-assembly.js";
+import { PINNED_FINDINGS_HEADER } from "@inflexa-ai/harness/workspace/pinned-findings.js";
 import { runAgentHandleOf } from "@inflexa-ai/harness/agents/run-agent.js";
 import { renderRoster } from "@inflexa-ai/harness/agents/instances.js";
 import { allWithConcurrency } from "@inflexa-ai/harness/lib/async-utils.js";
@@ -289,6 +290,10 @@ export async function turnInputOf(
             userInput: evalCase.user ?? "",
             references: evalCase.references,
             projectMapContext: state.projectMap ?? evalProjectMap(),
+            pinnedFindingsContext:
+                state.pinnedFindings === undefined
+                    ? undefined
+                    : { text: [PINNED_FINDINGS_HEADER, ...state.pinnedFindings].join("\n"), analysisIds: [] },
             rosterContext: rosterOf(state.runningRuns ?? []),
             memory: memoryPortOf(state.memoryCard ?? "", state.preferences ?? []),
         },

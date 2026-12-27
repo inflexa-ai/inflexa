@@ -41,6 +41,7 @@ import type { UsageRecorder } from "../billing/usage-recorder.js";
 import type { ProjectDownloadOptions } from "../downloads/port.js";
 import { refreshIndexRootFacts, type IndexRootFacts, type IndexRootFactsParams, type IndexRootFactsRefusal } from "../tasks/index-root-facts.js";
 import type { DownloadToolBase } from "../tools/downloads/download.js";
+import type { ListPinnedFindings } from "../workspace/pinned-findings.js";
 import type { ResolveProjectView } from "../workspace/project-view.js";
 import type { ResourcePolicy } from "../config/resource-limits.js";
 import { registerSubAgent, type SubAgentPauses, type SubAgentRegistrar } from "../loop/sub-agent.js";
@@ -201,6 +202,8 @@ export type CoreRuntimeDeps = {
      * harness ships no realization: each embedder gives the view of its own project model and access control.
      */
     readonly resolveProjectView: ResolveProjectView;
+    /** The findings that the persons of a project pinned. The chat agent gets them in each conversation. Absent: the host has no pins. */
+    readonly listPinnedFindings?: ListPinnedFindings;
     /**
      * The agent catalogs of the host: one catalog for each owner, with the agents, the skills, the templates, the
      * connector settings, the MCP servers, and the credentials of that owner. The harness reads a catalog when it uses
@@ -769,6 +772,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         logger: conversation.logger,
         provenance: deps.provenance,
         resolveProjectView: deps.resolveProjectView,
+        listPinnedFindings: deps.listPinnedFindings,
         readAccess: conversation.workspaceFs.readAccess,
         agents: agentResolver,
         provider: conversation.provider,

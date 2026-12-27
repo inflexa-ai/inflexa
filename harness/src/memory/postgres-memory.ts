@@ -7,7 +7,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { err, errAsync, ok, ResultAsync, type Result } from "neverthrow";
+import { err, errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
@@ -19,13 +19,14 @@ import type { Logger } from "../lib/logger.js";
 import type { ObserverModel } from "../loop/compaction.js";
 import type { EmbeddingProvider } from "../providers/types.js";
 import type { Querier } from "../state/db.js";
-import { buildCatchingUpView, buildEvidenceView, deriveEntries, isDuplicateEntry, lexicalRelevanceScore } from "./derive.js";
+import { buildCatchingUpView, buildEvidenceView, deriveEntries, isDuplicateEntry, lexicalRelevanceScore, shownFindingsOf } from "./derive.js";
 import { foldRunSynthesis } from "./fold.js";
 import { recordMemoryEntryWritten, recordMemoryRecall, recordMemoryTurnInjectedChars } from "./metrics.js";
 import {
     appendAnalysisEntries,
     appendUserPreferences,
     loadAnalysisEntries,
+    loadFindingNeighborhoods,
     loadNewestPreferences,
     readMemoryWriteReplay,
     scoreMemoryEmbeddings,
@@ -38,6 +39,9 @@ import type {
     AnalysisRecallHit,
     CatchingUpView,
     EvidenceView,
+    FindingNeighborhoodsTooLarge,
+    FindingRef,
+    FindingsView,
     MemoryAuthor,
     MemoryEntryWithState,
     MemoryPort,
@@ -51,8 +55,10 @@ import type {
     MemoryWriteInput,
     MemoryWriteRejected,
     MemoryWriteResult,
+    TooManyFindingRefs,
     UserPreference,
 } from "./port.js";
+import { MAX_FINDING_REFS } from "./port.js";
 import { MAX_CARD_PREFERENCES, MEMORY_TURN_RECALL_LIMIT, renderMemoryCard, renderMemoryDelta } from "./render.js";
 
 const MAX_ENTRY_CHARS = 4_000;
@@ -502,11 +508,39 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
         return ok({ kind: "analysis", hits });
     }
 
+    function readFindings(refs: readonly FindingRef[]): ResultAsync<FindingsView, MemoryPortError | TooManyFindingRefs | FindingNeighborhoodsTooLarge> {
+        if (refs.length > MAX_FINDING_REFS) return errAsync({ type: "too_many_finding_refs", limit: MAX_FINDING_REFS });
+        if (refs.length === 0) return okAsync({ view: "findings", findings: [] });
+        return loadFindingNeighborhoods(deps.pool, refs).map((logs): FindingsView => {
+            const shown = new Map<string, FindingsView["findings"][number]>();
+            for (const [analysisId, log] of logs) {
+                for (const finding of shownFindingsOf(buildEvidenceView(analysisId, deriveEntries(log)))) {
+                    shown.set(finding.id, { ...finding, analysisId });
+                }
+            }
+            const findings: FindingsView["findings"][number][] = [];
+            for (const ref of refs) {
+                const finding = shown.get(ref.findingId);
+                if (finding?.analysisId !== ref.analysisId) continue;
+                findings.push(finding);
+                shown.delete(ref.findingId);
+            }
+            return { view: "findings", findings };
+        });
+    }
+
     function readViewImpl(input: Extract<MemoryReadViewInput, { readonly view: "evidence" }>): ResultAsync<EvidenceView, MemoryPortError>;
     function readViewImpl(input: Extract<MemoryReadViewInput, { readonly view: "catching-up" }>): ResultAsync<CatchingUpView, MemoryPortError>;
     function readViewImpl(input: Extract<MemoryReadViewInput, { readonly view: "about-me" }>): ResultAsync<AboutMeView, MemoryPortError | InvalidCursor>;
-    function readViewImpl(input: MemoryReadViewInput): ResultAsync<MemoryView, MemoryPortError | InvalidCursor>;
-    function readViewImpl(input: MemoryReadViewInput): ResultAsync<MemoryView, MemoryPortError | InvalidCursor> {
+    function readViewImpl(
+        input: Extract<MemoryReadViewInput, { readonly view: "findings" }>,
+    ): ResultAsync<FindingsView, MemoryPortError | TooManyFindingRefs | FindingNeighborhoodsTooLarge>;
+    function readViewImpl(
+        input: MemoryReadViewInput,
+    ): ResultAsync<MemoryView, MemoryPortError | InvalidCursor | TooManyFindingRefs | FindingNeighborhoodsTooLarge>;
+    function readViewImpl(
+        input: MemoryReadViewInput,
+    ): ResultAsync<MemoryView, MemoryPortError | InvalidCursor | TooManyFindingRefs | FindingNeighborhoodsTooLarge> {
         if (input.view === "about-me") {
             const orgId = input.scope.orgId.trim();
             if (orgId.length === 0 || input.viewer.orgId !== input.scope.orgId || input.viewer.userId !== input.scope.userId) {
@@ -537,6 +571,8 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
                 reason: "Analysis memory views require a non-empty viewer userId.",
             });
         }
+
+        if (input.view === "findings") return readFindings(input.refs);
 
         return loadAnalysisEntries(deps.pool, input.scope.analysisId).map((entries): MemoryView => {
             const derived = deriveEntries(entries);

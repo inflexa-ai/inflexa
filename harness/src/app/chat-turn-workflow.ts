@@ -956,7 +956,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                 session: agentSession,
                 userInput: input.userText,
                 references: input.references,
-                ...(await readTurnContext(deps, session, input.threadId)),
+                ...(await readTurnContext(deps, session, input)),
                 history,
                 memory,
                 logger: deps.logger,

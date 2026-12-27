@@ -12,6 +12,7 @@ import { NOT_RUN_TOOL_RESULT } from "../../memory/tool-call-integrity.js";
 import { liveIdentity, turnCredentials } from "../../loop/turn-credentials.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { reply, scriptedModel, text } from "../../testing.js";
+import { NO_PINNED_FINDINGS } from "../../workspace/pinned-findings.js";
 
 const CARD_TEXT = "[Analysis memory]\nNo adopted goal yet.";
 const ROSTER = "[Agent Roster]\nThe agents of this conversation. Each one keeps its context between your messages.\n- planner-1: idle, 1 report(s)";
@@ -274,6 +275,32 @@ describe("assembleMessages", () => {
         };
 
         expect(await cardFor({ orgId: "org-1", userId: "user-1" })).toEqual([]);
+    });
+
+    test("a pinned-findings record comes with a new list only, and an empty list only after a list", async () => {
+        const turn = (pinned: string | undefined, window: ModelMessage[]) =>
+            assembleMessages({
+                threadId: "thread-1",
+                threadType: "conversation",
+                analysisId: "analysis-1",
+                userId: "user-1",
+                userInput: "go on",
+                pinnedFindingsContext: pinned === undefined ? undefined : { text: pinned, analysisIds: ["analysis-2"] },
+                history: stubHistory(window),
+                memory: stubMemory(),
+            });
+        const pinsOf = (records: readonly ModelMessage[]) => records.filter((record) => contextRecordOf(record)?.kind === "pinned-findings").map(contentText);
+        const list = "[Pinned Findings]\n- this analysis, finding f1: MX1 rises.";
+
+        const never = await turn(NO_PINNED_FINDINGS, []);
+        const first = await turn(list, []);
+        const window = [first.userMessage, ...first.contextRecords];
+
+        expect(pinsOf(never.contextRecords)).toEqual([]);
+        expect(pinsOf(first.contextRecords)).toEqual([list]);
+        expect(pinsOf((await turn(list, window)).contextRecords)).toEqual([]);
+        expect(pinsOf((await turn(undefined, window)).contextRecords)).toEqual([]);
+        expect(pinsOf((await turn(NO_PINNED_FINDINGS, window)).contextRecords)).toEqual([NO_PINNED_FINDINGS]);
     });
 
     test("a report thread loads a view that keeps the seed", async () => {

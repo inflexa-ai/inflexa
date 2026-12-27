@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { MockLanguageModelV4 } from "ai/test";
-import { errAsync } from "neverthrow";
+import { errAsync, okAsync } from "neverthrow";
 import type { Pool } from "pg";
 import { z } from "zod";
 
@@ -12,6 +12,7 @@ import type { ChatFrame } from "../../contracts/chat-events.js";
 import { applyChatFrame, toChatFrame } from "../../contracts/chat-frame.js";
 import { TurnReferencesSchema, ViewTurnReferenceSchema, type AttachedReference, type TurnReference } from "../../contracts/turn-references.js";
 import { ViewSchema } from "../../contracts/view.js";
+import { presentFirst } from "../../lib/present.js";
 import { createInboxHub } from "../../inbox/hub.js";
 import { putItem } from "../../inbox/items.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
@@ -19,17 +20,19 @@ import { contextRecordMessage, contextRecordOf, withTurnStart } from "../../memo
 import { createConversationDisplayRecorder } from "../../memory/conversation-display-recorder.js";
 import { storedMessagesToChat } from "../../memory/conversation-display-replay.js";
 import { conversationUIToChatMessages, envelopeDisplayMessages, parseStoredDisplayEnvelope } from "../../memory/conversation-display-storage.js";
+import { createPostgresMemory } from "../../memory/postgres-memory.js";
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { createThreadAgentResolver } from "../../runtime/assemble.js";
 import { upsertAnalysis } from "../../state/index.js";
 import { reply, scriptedModel, text } from "../../testing.js";
 import { memoryHost, refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
+import { NO_PINNED_FINDINGS, WITHHELD_PINS } from "../../workspace/pinned-findings.js";
 import { createReadAccess } from "../../workspace/read-access.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
 import type { AgentDefinition } from "../../loop/types.js";
 import { runInProcessTurn } from "../in-process-turn.js";
-import { openViewGuard, readOpenView, withoutUnreadableViews } from "../open-view.js";
+import { contextRecordGuard, readOpenView, withoutUnreadableViews } from "../open-view.js";
 import { createTurnInbox } from "../turn-inbox.js";
 import { formatOpenView, OPEN_VIEW_HEADER, TURN_REFERENCES_HEADER, WITHHELD_VIEW } from "../turn-references.js";
 import type { ChatTurnSession, RunChatTurnDeps } from "../chat-turn.js";
@@ -495,7 +498,7 @@ describe("the view of the app in a chat turn", () => {
         ["a path that is no text", "user", [7]],
         ["no paths, in a message of the assistant", "assistant", undefined],
     ])("in a stored record with %s is withheld", async (_name, role, viewPaths) => {
-        const guard = openViewGuard({
+        const guard = contextRecordGuard({
             readAccess: createReadAccess({ files: memoryHost({}).host, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }),
             session: sessionFor(),
         });
@@ -514,7 +517,7 @@ describe("the view of the app in a chat turn", () => {
         const record = contextRecordMessage("open-view", "the genes of a file", { viewPaths: [], openView });
         const prompt = [{ role: "user" as const, content: [{ type: "text" as const, text: "the genes of a file" }], providerOptions: record.providerOptions }];
 
-        const guarded = await openViewGuard(reader).transformParams?.({ type: "stream", params: { prompt }, model: new MockLanguageModelV4() });
+        const guarded = await contextRecordGuard(reader).transformParams?.({ type: "stream", params: { prompt }, model: new MockLanguageModelV4() });
 
         expect(guarded?.prompt.map(userPromptText)).toEqual([WITHHELD_VIEW]);
         expect(await readOpenView(reader.readAccess, { session: reader.session, messages: [record] })).toBeUndefined();
@@ -524,7 +527,7 @@ describe("the view of the app in a chat turn", () => {
         const record = contextRecordMessage("open-view", "the genes of a file", { viewPaths: [] });
         const providerOptions = { cortex: { ...record.providerOptions?.cortex, openView: { kind: "later" } } };
         const prompt = [{ role: "user" as const, content: [{ type: "text" as const, text: "the genes of a file" }], providerOptions }];
-        const guard = openViewGuard({ readAccess: refusingReadAccess, session: sessionFor() });
+        const guard = contextRecordGuard({ readAccess: refusingReadAccess, session: sessionFor() });
 
         const guarded = await guard.transformParams?.({ type: "stream", params: { prompt }, model: new MockLanguageModelV4() });
 
@@ -629,5 +632,66 @@ describe("the live view of a card", () => {
         const answer = transcriptOf({ type: "data-plan", id: "p" });
 
         expect(await withoutUnreadableViews({ readAccess: refusingReadAccess, session: sessionFor() }, answer)).toBe(answer);
+    });
+});
+
+describe("the pinned findings in a chat turn", () => {
+    const OTHER_ID = "analysis-refs-2";
+    const TEXT = "MX1 rises 4-fold in treated cells.";
+
+    /** The turns of one person. `now` holds what the person can read and what is pinned at the moment of each request. */
+    async function turnsWith(now: { readable: boolean; pinned: boolean }) {
+        (await upsertAnalysis(pool, OTHER_ID))._unsafeUnwrap();
+        const written = (
+            await createPostgresMemory({ pool }).write({
+                scope: { kind: "analysis", analysisId: OTHER_ID },
+                draft: { kind: "entry", type: "finding", text: TEXT, verdict: "supported", confidence: "high" },
+                author: { kind: "agent", id: "conversation-agent" },
+            })
+        )._unsafeUnwrap();
+        if (!written.accepted) throw new Error(written.reason);
+        const findingId = presentFirst(written.entryIds);
+        const sibling = { analysisId: OTHER_ID, name: "Pilot cohort", output: null, outputsProtected: false };
+        const resolveProjectView = () => Promise.resolve({ ...EMPTY_PROJECT_VIEW, siblings: now.readable ? [sibling] : [] });
+        const { deps, scripted } = makeDeps(["Yes.", "No."], createReadAccess({ files: memoryHost({}).host, resolveProjectView }));
+        const listPinnedFindings = () => okAsync(now.pinned ? [{ analysisId: OTHER_ID, findingId }] : []);
+        const send = (userInput: string) =>
+            runInProcessTurn(
+                { ...deps, resolveProjectView, listPinnedFindings },
+                {
+                    analysisId: ANALYSIS_ID,
+                    threadId: THREAD_ID,
+                    userInput,
+                    session: sessionFor(),
+                    signal: new AbortController().signal,
+                    emit: () => undefined,
+                },
+            );
+        const pinsOf = (call: number): string[] =>
+            (scripted.calls[call]?.prompt ?? []).filter((message) => contextRecordOf(message)?.kind === "pinned-findings").map(userPromptText);
+        return { send, pinsOf };
+    }
+
+    it("are gone from an older message when the person lost the right to their analysis", async () => {
+        const now = { readable: true, pinned: true };
+        const { send, pinsOf } = await turnsWith(now);
+
+        await send("What do we know?");
+        expect(pinsOf(0).join()).toContain(TEXT);
+        now.readable = false;
+        await send("And now?");
+
+        expect(pinsOf(1)).toEqual([WITHHELD_PINS, NO_PINNED_FINDINGS]);
+    });
+
+    it("stay in an older message after an unpin", async () => {
+        const now = { readable: true, pinned: true };
+        const { send, pinsOf } = await turnsWith(now);
+
+        await send("What do we know?");
+        now.pinned = false;
+        await send("And now?");
+
+        expect(pinsOf(1)).toEqual([...pinsOf(0), NO_PINNED_FINDINGS]);
     });
 });

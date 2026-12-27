@@ -103,6 +103,8 @@ export type TurnState = {
     readonly memoryCard?: string;
     /** What the person asked for in earlier chats. A report thread gets them as its card. */
     readonly preferences?: readonly string[];
+    /** The lines of the pinned findings of the project, as the harness renders them. Absent: the host has no pins. */
+    readonly pinnedFindings?: readonly string[];
 };
 
 export type EvalCase = {

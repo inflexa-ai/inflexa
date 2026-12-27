@@ -1,9 +1,10 @@
 /**
- * The context records of the references of a message, and the guard of the views among them.
+ * The context records of the references of a message, and the guard of each record that holds content of a file or of
+ * another analysis.
  *
- * A view holds names and values of its file, and it stays in the thread. Thus the guard decides the file again before each
- * request, with the session of the request: a person who cannot read the file any more gets none of its content through
- * the agent, also from an older message.
+ * A view holds names and values of its file, a list of pins holds findings of other analyses, and both stay in the thread.
+ * Thus the guard decides their paths again before each request, with the session of the request: a person who lost the
+ * right to one gets none of its content through the agent, also from an older message.
  */
 
 import type { LanguageModelMiddleware, ModelMessage } from "ai";
@@ -13,7 +14,15 @@ import { attachedOf, type TurnReference } from "../contracts/turn-references.js"
 import { LiveViewSchema, type FileView, type LiveView, type View } from "../contracts/view.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import { contextRecordMessage, contextRecordOf, HARNESS_PROVIDER_NAMESPACE, isSyntheticUserMessage, OPEN_VIEW_KEY } from "../memory/ai-sdk-message-storage.js";
+import {
+    contextRecordMessage,
+    contextRecordOf,
+    HARNESS_PROVIDER_NAMESPACE,
+    isSyntheticUserMessage,
+    OPEN_VIEW_KEY,
+    type ContextKind,
+} from "../memory/ai-sdk-message-storage.js";
+import { WITHHELD_PINS } from "../workspace/pinned-findings.js";
 import type { DecisionSession, ReadAccess } from "../workspace/read-access.js";
 import { formatOpenView, formatTurnReferences, pathsOfReference, pathsOfView, WITHHELD_VIEW } from "./turn-references.js";
 
@@ -30,25 +39,28 @@ export function referenceRecords(references: readonly TurnReference[], inboxItem
     ];
 }
 
-/** The middleware that withholds each view whose files the session cannot read. A failed decision, and a record that names no list of files, withhold the view too. */
-export function openViewGuard(reader: Reader): LanguageModelMiddleware {
+const WITHHELD_TEXTS: Partial<Record<ContextKind, string>> = { "open-view": WITHHELD_VIEW, "pinned-findings": WITHHELD_PINS };
+
+/** The middleware that withholds each record with a path that the session cannot read. A failed decision, and a record that names no list of paths, withhold it too. */
+export function contextRecordGuard(reader: Reader): LanguageModelMiddleware {
     return {
         specificationVersion: "v4",
         transformParams: async ({ params }) => {
             const records = params.prompt.map(contextRecordOf);
-            const views = records.filter((record) => record?.kind === "open-view");
-            if (views.length === 0) return params;
+            const guarded = records.filter((record) => record !== undefined && WITHHELD_TEXTS[record.kind] !== undefined);
+            if (guarded.length === 0) return params;
             const readable = await readablePaths(
                 reader,
-                views.flatMap((view) => pathsOfRecord(view) ?? []),
+                guarded.flatMap((record) => pathsOfRecord(record) ?? []),
             );
             const prompt = params.prompt.map((message, index) => {
                 const record = records[index];
-                if (record?.kind !== "open-view" || pathsOfRecord(record)?.every((path) => readable.has(path)) === true) return message;
-                // The metadata of the record holds the view too.
+                const withheld = record && WITHHELD_TEXTS[record.kind];
+                if (withheld === undefined || pathsOfRecord(record)?.every((path) => readable.has(path)) === true) return message;
+                // The metadata of a view holds the view too.
                 const { [OPEN_VIEW_KEY]: _view, ...metadata } = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE] ?? {};
                 const providerOptions = { ...message.providerOptions, [HARNESS_PROVIDER_NAMESPACE]: metadata };
-                return { role: "user" as const, content: [{ type: "text" as const, text: WITHHELD_VIEW }], providerOptions };
+                return { role: "user" as const, content: [{ type: "text" as const, text: withheld }], providerOptions };
             });
             return { ...params, prompt };
         },
@@ -57,7 +69,7 @@ export function openViewGuard(reader: Reader): LanguageModelMiddleware {
 
 /**
  * The view of the tab that was open when the person sent the newest message, for a tool that changes it. An older message
- * does not count. The session must read each file of the record, as the model does (`openViewGuard`).
+ * does not count. The session must read each file of the record, as the model does (`contextRecordGuard`).
  */
 export async function readOpenView(
     readAccess: Pick<ReadAccess, "allows">,
@@ -79,7 +91,7 @@ async function canReadEach(reader: Reader, paths: readonly string[]): Promise<bo
     return paths.every((path) => readable.has(path));
 }
 
-/** The files of a record of the open tab, with the second side, or `undefined` for a record that names no list. */
+/** The paths of a record, with the second side of an open tab, or `undefined` for a record that names no list. */
 function pathsOfRecord(record: ReturnType<typeof contextRecordOf>): readonly string[] | undefined {
     if (record?.viewPaths === undefined) return undefined;
     return record.openView === undefined ? record.viewPaths : [...record.viewPaths, ...pathsOfView(record.openView)];

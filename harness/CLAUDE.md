@@ -536,7 +536,8 @@ is an embedder concern.
     is cleaned.
   - `src/app/open-view.ts` makes the context records after the user message:
     `turn-references` and `open-view`. Before each model request, its guard
-    withholds a view whose file the person cannot read.
+    withholds a view whose file the person cannot read, and a list of pinned
+    findings with an analysis that the person cannot read.
 
 ### Analysis Lifecycle
 

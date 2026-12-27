@@ -1,6 +1,6 @@
 /**
  * Chat-turn message assembly: the view of the latest compaction marker, the user message, and then the
- * context records. Non-memory kinds (`project-map`, `agent-roster`) append only when
+ * context records. Non-memory kinds (`project-map`, `pinned-findings`, `agent-roster`) append only when
  * absent from the view or when their hash changes. Memory records come from `MemoryPort.readTurn`:
  * a `memory-card` when the view holds no card (first turn or after compaction) and a `memory-delta`
  * only when unseen external entries or bounded recall exist. A `report` thread gets a `memory-card` with the
@@ -26,12 +26,13 @@ import type { Logger } from "../lib/logger.js";
 import { safeParseJsonAs } from "../lib/parse-json.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { LoopMessage } from "../loop/types.js";
-import { contextRecordMessage, contextRecordOf, type ContextKind } from "../memory/ai-sdk-message-storage.js";
+import { contextRecordMessage, contextRecordOf, type ContextKind, type ContextRecordMeta } from "../memory/ai-sdk-message-storage.js";
 import type { MemoryContextRecord, MemoryPort } from "../memory/port.js";
 import { CARD_PREFERENCES_HEADING, MAX_CARD_PREFERENCES, renderPreferencesCard, stripPreferencesFromCard } from "../memory/render.js";
 import type { ThreadHistory } from "../memory/thread-history.js";
 import type { ThreadType } from "../memory/thread-store.js";
 import { answerUnansweredToolCalls } from "../memory/tool-call-integrity.js";
+import { NO_PINNED_FINDINGS, type PinnedFindingsList } from "../workspace/pinned-findings.js";
 import type { ViewSession } from "../workspace/project-view.js";
 import { normalizeUnicode, redactSecrets } from "../input-sanitization.js";
 import { referenceRecords } from "./open-view.js";
@@ -55,6 +56,8 @@ export type AssembleMessagesArgs = {
     readonly references?: readonly TurnReference[];
     /** The project map of the session. Absent: the turn keeps the last map that it stored. */
     readonly projectMapContext?: string;
+    /** The pinned findings of the project. Absent: the turn keeps the last list that it stored. */
+    readonly pinnedFindingsContext?: PinnedFindingsList;
     /** The roster of the agent instances and the run agents of the thread. Absent: the roster is empty. */
     readonly rosterContext?: string;
     /** The conversation message store — supplies the view of the thread. */
@@ -278,7 +281,7 @@ export function memoryViewStateOf(
     return { hasCard, cursor, seenEntryIds: [...seen] };
 }
 
-/** The context records of one turn, in the order project map, agent roster, memory records. */
+/** The context records of one turn, in the order project map, pinned findings, agent roster, memory records. */
 export async function contextRecordsFor(
     args: Pick<
         AssembleMessagesArgs,
@@ -291,26 +294,32 @@ export async function contextRecordsFor(
         | "userInput"
         | "references"
         | "projectMapContext"
+        | "pinnedFindingsContext"
         | "rosterContext"
         | "memory"
     >,
     history: readonly ModelMessage[],
 ): Promise<ModelMessage[]> {
-    const texts: [ContextKind, string][] = [];
-    if (args.projectMapContext !== undefined) texts.push(["project-map", args.projectMapContext]);
-    if (args.rosterContext !== undefined) texts.push(["agent-roster", args.rosterContext]);
-
     const latestHash = new Map<ContextKind, string>();
     for (const message of history) {
         const record = contextRecordOf(message);
         if (record !== undefined) latestHash.set(record.kind, record.hash);
     }
+    const texts: [ContextKind, string, ContextRecordMeta?][] = [];
+    if (args.projectMapContext !== undefined) texts.push(["project-map", args.projectMapContext]);
+    const pinned = args.pinnedFindingsContext;
+    // A view that never held a pin gains nothing from a record that there is none.
+    if (pinned !== undefined && (pinned.text !== NO_PINNED_FINDINGS || latestHash.has("pinned-findings"))) {
+        texts.push(["pinned-findings", pinned.text, { viewPaths: pinned.analysisIds.map((id) => `/${id}`) }]);
+    }
+    if (args.rosterContext !== undefined) texts.push(["agent-roster", args.rosterContext]);
+
     const records: ModelMessage[] = [];
     // Per-message references are never deduplicated against earlier turns: repeating a reference on a later turn
     // still attaches it directly after that turn's user message.
     records.push(...referenceRecords(args.references ?? []));
-    for (const [kind, text] of texts) {
-        const record = contextRecordMessage(kind, text);
+    for (const [kind, text, meta] of texts) {
+        const record = contextRecordMessage(kind, text, meta);
         if (contextRecordOf(record)?.hash !== latestHash.get(kind)) records.push(record);
     }
 

@@ -449,6 +449,9 @@ export type {
     CatchingUpView,
     ContestedPairView,
     EvidenceView,
+    FindingRef,
+    FindingNeighborhoodsTooLarge,
+    FindingsView,
     GoalChainView,
     MemoryAuthor,
     MemoryConfidence,
@@ -482,6 +485,7 @@ export type {
     UserPreferenceDraft,
     UserPreferencesBatchDraft,
     UserRecallHit,
+    TooManyFindingRefs,
 } from "./memory/port.js";
 export { createPostgresMemory } from "./memory/postgres-memory.js";
 export type { PostgresMemoryDeps } from "./memory/postgres-memory.js";
@@ -787,6 +791,8 @@ export type {
     ReaderSession,
     ResolveProjectView,
 } from "./workspace/project-view.js";
+// The pinned findings of a project: the port of the embedder.
+export type { ListPinnedFindings, PinnedFinding } from "./workspace/pinned-findings.js";
 // The search over the files that a session or a person can read, for a route of a host. It calls no model.
 export { searchReadableFiles } from "./workspace/file-search.js";
 export type {

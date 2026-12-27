@@ -90,13 +90,14 @@ const CONTEXT_KINDS = [
     // No turn adds this kind. Stored threads hold records of it, and `contextRecordOf` must still read them.
     "analysis-context",
     "project-map",
+    "pinned-findings",
     "agent-roster",
     "working-memory",
     "memory-card",
     "memory-delta",
 ] as const;
 
-/** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the paths of the files of an `open-view` record. */
+/** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the paths that a reader of a record must be able to read: the files of an `open-view` record, and the trees of the other analyses of a `pinned-findings` record. */
 export const VIEW_PATHS_KEY = "viewPaths";
 
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the view of the open tab of an `open-view` record. */

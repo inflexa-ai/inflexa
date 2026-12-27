@@ -56,7 +56,7 @@ import { viewCode, viewFields, viewJson, viewText } from "../../tools/tool-view.
 import { createRememberTool } from "../../tools/memory/remember.js";
 import { createReadToolOutputTool } from "../../tools/read-tool-output.js";
 import { pauseReasonOf } from "../../workflows/pause.js";
-import { OUTPUT_LIMIT_REASON, prepareChatTurn, type RunChatTurnDeps } from "../chat-turn.js";
+import { OUTPUT_LIMIT_REASON, prepareChatTurn, readTurnContext, type RunChatTurnDeps } from "../chat-turn.js";
 import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 import { inProcessChatTurns, openInProcessTurn, runInProcessTurn, type InProcessTurnParams } from "../in-process-turn.js";
 
@@ -180,6 +180,36 @@ describe("prepareChatTurn", () => {
         expect(records).not.toContain("[Run Activity]");
         expect(records).toContain("[Analysis memory]");
         expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["project-map", "memory-card"]);
+    });
+
+    it("tells a new conversation what a person pinned in another analysis of the project, and tells no planner and no report", async () => {
+        const memory = createPostgresMemory({ pool });
+        const written = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_B },
+                draft: { kind: "entry", type: "finding", text: "MX1 rises 4-fold in treated cells.", verdict: "supported", confidence: "high" },
+                author: { kind: "agent", id: "conversation-agent" },
+            })
+        )._unsafeUnwrap();
+        if (!written.accepted) throw new Error(written.reason);
+        const findingId = presentFirst(written.entryIds);
+        const sibling = { analysisId: ANALYSIS_B, name: "Pilot cohort", output: null, outputsProtected: false };
+        const deps = {
+            pool,
+            resolveProjectView: () => Promise.resolve({ ...EMPTY_PROJECT_VIEW, siblings: [sibling] }),
+            listPinnedFindings: () => okAsync([{ analysisId: ANALYSIS_B, findingId }]),
+        };
+
+        const result = await prepareChatTurn(deps, { analysisId: ANALYSIS_A, threadId: "t-pins", userInput: "what do we know?" }, PERSON);
+
+        if (result.kind !== "ok") throw new Error(`expected ok, got ${result.kind}`);
+        expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["project-map", "pinned-findings", "memory-card"]);
+        expect(contentText(presentAt(result.contextRecords, 1).content)).toContain(
+            `- analysis /${ANALYSIS_B} "Pilot cohort", finding ${findingId}, supported: MX1 rises 4-fold in treated cells.`,
+        );
+        for (const threadType of ["planner", "report"] as const) {
+            expect((await readTurnContext(deps, PERSON, { threadId: `t-${threadType}`, threadType })).pinnedFindingsContext).toBeUndefined();
+        }
     });
 
     it("loads a stored thread with an analysis-context record, and adds no record of that kind", async () => {
