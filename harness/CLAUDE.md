@@ -677,6 +677,9 @@ belongs to a project and to the key of its file. The host gives the key
 (`HostFiles.fileKeysOf`), and it stays when the file gets another path.
 `cleanGoneFiles` asks the host which keys have no file any more, and it deletes what
 the harness knows about such a file after 30 days.
+`cortex_left_files` holds the files that left a drive after a profile wrote its words.
+When a protected drive lists such a file, these words are shut until a new profile
+wrote them again.
 The rich data (the summaries, the findings) is in files and in the
 notes of the files (`cortex_file_notes`, and `cortex_group_notes` for the groups). The connection parameters come from
 `DB_PG_HOST`, `DB_PG_PORT`, `DB_PG_NAME`, `DB_PG_USER`, `DB_PG_PASSWORD`, and
