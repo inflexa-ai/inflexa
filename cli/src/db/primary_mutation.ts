@@ -844,15 +844,32 @@ export function writeStagedFiles(sourceId: string, files: readonly StagedFile[])
     });
 }
 
-/** Clears the hash of the records of a set of paths of a source, in one statement. Exported for the plan test. */
-export const CLEAR_STAGED_FILE_HASHES_SQL = `UPDATE staged_files SET sha256 = NULL, staged_at = NULL
+/**
+ * {@link writeStagedFiles} for the files of a download, which stages beside the pass: in one transaction it writes the
+ * records, raises `record_changes` of the source, and says that its records are not whole. A pass that read the count
+ * before this call then does not prove the source. It makes no state row: {@link markProfilePending} made it before the
+ * first change of the download. An empty list changes nothing.
+ */
+export function writeArrivedFiles(sourceId: string, files: readonly StagedFile[]): Result<void, DbError> {
+    if (files.length === 0) return ok(undefined);
+    return withTransaction("writeArrivedFiles", () =>
+        writeStagedFiles(sourceId, files).andThen(() =>
+            tryMutation("writeArrivedFiles", (conn) => {
+                conn.query("UPDATE source_states SET record_changes = record_changes + 1, records_whole = 0 WHERE source_id = ?").run(sourceId);
+            }),
+        ),
+    );
+}
+
+/** Clears the records of a set of paths of a source, in one statement. Exported for the plan test. */
+export const CLEAR_STAGED_FILES_SQL = `UPDATE staged_files SET sha256 = NULL, staged_at = NULL, identity = NULL
  WHERE source_id = ?1 AND path IN (SELECT value FROM json_each(?2))`;
 
-/** Clears the hash and the staged time of the records of a set of paths of a source: they then name no bytes. */
-export function clearStagedFileHashes(sourceId: string, paths: readonly string[]): Result<void, DbError> {
-    return tryMutation("clearStagedFileHashes", (conn) => {
+/** Clears the hash, the staged time, and the identity of the records of a set of paths of a source: they then name no bytes and no file. */
+export function clearStagedFiles(sourceId: string, paths: readonly string[]): Result<void, DbError> {
+    return tryMutation("clearStagedFiles", (conn) => {
         if (paths.length === 0) return;
-        conn.query(CLEAR_STAGED_FILE_HASHES_SQL).run(sourceId, JSON.stringify(paths));
+        conn.query(CLEAR_STAGED_FILES_SQL).run(sourceId, JSON.stringify(paths));
     });
 }
 
@@ -886,14 +903,17 @@ export function writeFileKeysSql(column: "source_id" | "analysis_id"): string {
      gone_at = iif(excluded.gone_at IS NULL, NULL, gone_at)`;
 }
 
+/** The most rows of one statement of {@link writeFileKeys}. */
+export const FILE_KEY_CHUNK = 1000;
+
 /**
  * Writes the rows of the keys of an owner in one transaction, thus each row or none. A key with a row gets the path and
  * the identity, and a new key gets a row. A live row has no `gone_at`, and a row that is not live keeps the one that it
  * has, or gets the time of the write. A row that the list does not name stays as it is.
  *
  * The rows can exchange paths and identities: a unique index is tested at each row, thus the rows of the list leave the
- * indexes first. A violation that stays is a `constraint_violation`. The caller gives each key one time. The count of the
- * statements does not grow with the rows, and an empty list sends none.
+ * indexes first. A violation that stays is a `constraint_violation`. The caller gives each key one time. It sends the
+ * rows in chunks of {@link FILE_KEY_CHUNK}, and an empty list sends no statement.
  */
 export function writeFileKeys(owner: FileKeyOwner, rows: readonly FileKeyFact[]): Result<void, DbError> {
     if (rows.length === 0) return ok(undefined);
@@ -901,9 +921,14 @@ export function writeFileKeys(owner: FileKeyOwner, rows: readonly FileKeyFact[])
         tryMutation("writeFileKeys", (conn) => {
             const column = fileKeyOwnerColumn(owner);
             const now = Date.now();
-            const json = JSON.stringify(rows);
-            conn.query(liftFileKeysSql(column)).run(owner.id, now, json);
-            conn.query(writeFileKeysSql(column)).run(owner.id, now, json);
+            const chunks = Array.from({ length: Math.ceil(rows.length / FILE_KEY_CHUNK) }, (_, at) =>
+                JSON.stringify(rows.slice(at * FILE_KEY_CHUNK, (at + 1) * FILE_KEY_CHUNK)),
+            );
+            const lift = conn.query(liftFileKeysSql(column));
+            const write = conn.query(writeFileKeysSql(column));
+            // Each row of each chunk leaves the indexes before the first write, thus rows of two chunks can exchange paths.
+            for (const json of chunks) lift.run(owner.id, now, json);
+            for (const json of chunks) write.run(owner.id, now, json);
         }),
     );
 }
@@ -1156,8 +1181,10 @@ export function relocateAnchors(relocations: readonly AnchorRelocation[], fromPr
 /**
  * Marks the profile of a source pending, and its records as not whole: one upsert that makes the state row when the
  * source has none. A caller calls it before its first change of a record or a staged file, and before the delete of a
- * tombstone, thus a stop after a change keeps the two marks. Only {@link writeSourceState} says that the records are
- * whole again. Returns rows changed: `0` when the source row is gone, and then the caller stops.
+ * tombstone, thus a stop after a change keeps the two marks. A change of identities only takes
+ * {@link markRecordsNotWhole}. Only {@link writeSourceState} says that the records are
+ * whole again. It does not raise `record_changes`, because the pass calls it too. Returns rows changed: `0` when the
+ * source row is gone, and then the caller stops.
  */
 export function markProfilePending(sourceId: string): Result<number, DbError> {
     return tryMutation("markProfilePending", (conn) => {
@@ -1167,6 +1194,17 @@ export function markProfilePending(sourceId: string): Result<number, DbError> {
                  ON CONFLICT (source_id) DO UPDATE SET profile_pending = 1, records_whole = 0`,
             )
             .run(sourceId).changes;
+    });
+}
+
+/**
+ * Marks the records of a source as not whole, and keeps its profile mark and `record_changes`. The pass calls it before a
+ * write of new identities only: no byte changed, thus no profile must start. It makes no state row. Returns rows changed:
+ * `0` when the source has no state row, which is not only the case of a source that is gone.
+ */
+export function markRecordsNotWhole(sourceId: string): Result<number, DbError> {
+    return tryMutation("markRecordsNotWhole", (conn) => {
+        return conn.query("UPDATE source_states SET records_whole = 0 WHERE source_id = ?").run(sourceId).changes;
     });
 }
 
@@ -1185,16 +1223,33 @@ export function markSourceBlocked(sourceId: string): Result<number, DbError> {
 export type ItemPassOutcome = ItemOutcome & { itemId: string };
 
 /**
- * What the last write of a pass records for its source: the staged bytes, whether the pass saw each file (`recordsWhole`), the report as JSON text (the pass owns its shape), and the outcome of each item.
+ * What the last write of a pass records for its source: the staged bytes, what the pass proved, the report as JSON text (the pass owns its shape), and the outcome of each item.
  * The write reads `items` once, and holds at most {@link ITEM_STATE_CHUNK} of them, thus a caller can stream the outcomes from a file.
  */
 export type SourceStateWrite = {
     stagedBytes: number;
-    recordsWhole: boolean;
+    /** The items that the pass proved: each file of such an item has a true record from this pass. */
+    provenItems: number;
+    /** `recordChanges` of the source at the start of the pass, `0` when it had no state row. */
+    changesBefore: number;
+    /** The places that the pass did not prove, or `null` when they are not known. The caller bounds the list. */
+    unprovenPlaces: readonly string[] | null;
     reportJson: string;
     items: Iterable<ItemPassOutcome>;
     blocked?: boolean;
 };
+
+/**
+ * The state upsert of {@link writeSourceState}. `records_whole` is 1 only when `$provenItems` is the count of the live items
+ * and `record_changes` is still `$changesBefore`, which a new row has at 0. It never writes `record_changes`. A source row
+ * that is gone changes no row. Exported for the plan test.
+ */
+export const UPSERT_SOURCE_STATE_SQL = `WITH proof AS MATERIALIZED (
+     SELECT (SELECT COUNT(*) FROM source_items WHERE source_id = $sourceId AND removed_at IS NULL) = $provenItems AS is_each_item)
+ INSERT INTO source_states (staged_bytes, blocked, records_whole, source_id)
+ SELECT $stagedBytes, $blocked, $changesBefore = 0 AND (SELECT is_each_item FROM proof), id FROM sources WHERE id = $sourceId
+ ON CONFLICT (source_id) DO UPDATE SET staged_bytes = excluded.staged_bytes, blocked = excluded.blocked,
+     records_whole = (record_changes = $changesBefore AND (SELECT is_each_item FROM proof))`;
 
 /** The count of items that one statement of {@link writeSourceState} writes. */
 export const ITEM_STATE_CHUNK = 1000;
@@ -1219,32 +1274,31 @@ const UPSERT_ITEM_STATES_SQL = `INSERT INTO source_item_states (state, rule, rea
         excluded.skipped_files, excluded.refused_files, excluded.uncopied_files)`;
 
 /**
- * The last write of a pass, in one transaction: an upsert of the state row with the staged bytes and the two flags, an upsert of the report
- * row, and one upsert of the item states for each chunk of {@link ITEM_STATE_CHUNK} items, read from the iterable one chunk at a time. If the iterable throws, the transaction rolls back and the call gives `mutation_failed`. It leaves the pending mark as it
+ * The last write of a pass, in one transaction: {@link UPSERT_SOURCE_STATE_SQL} for the state row, an upsert of the report
+ * row with the unproven places, and one upsert of the item states for each chunk of {@link ITEM_STATE_CHUNK} items, read from the iterable one chunk at a time. If the iterable throws, the transaction rolls back and the call gives `mutation_failed`. It leaves the pending mark as it
  * is: the mark comes before the first change, and only {@link clearProfilePending} clears it. The statements bind named values.
- * Returns the rows changed by the state upsert: `0` when the source row is gone, and then no statement writes a row.
+ * Returns rows changed: `0` when the source row is gone, and then no statement writes a row.
  */
 export function writeSourceState(sourceId: string, state: SourceStateWrite): Result<number, DbError> {
     return withTransaction("writeSourceState", () =>
         tryMutation("writeSourceState", (conn) => {
-            const changes = conn
-                .query(
-                    `INSERT INTO source_states (staged_bytes, blocked, records_whole, source_id)
-                     SELECT $stagedBytes, $blocked, $recordsWhole, id FROM sources WHERE id = $sourceId
-                     ON CONFLICT (source_id) DO UPDATE SET staged_bytes = excluded.staged_bytes, blocked = excluded.blocked,
-                         records_whole = excluded.records_whole`,
-                )
-                .run({
-                    $stagedBytes: state.stagedBytes,
-                    $blocked: state.blocked === true ? 1 : 0,
-                    $recordsWhole: state.recordsWhole ? 1 : 0,
-                    $sourceId: sourceId,
-                }).changes;
+            const changes = conn.query(UPSERT_SOURCE_STATE_SQL).run({
+                $stagedBytes: state.stagedBytes,
+                $blocked: state.blocked === true ? 1 : 0,
+                $provenItems: state.provenItems,
+                $changesBefore: state.changesBefore,
+                $sourceId: sourceId,
+            }).changes;
             if (changes === 0) return 0;
             conn.query(
-                `INSERT INTO source_reports (report, source_id) SELECT $report, source_id FROM source_states WHERE source_id = $sourceId
-                 ON CONFLICT (source_id) DO UPDATE SET report = excluded.report`,
-            ).run({ $report: state.reportJson, $sourceId: sourceId });
+                `INSERT INTO source_reports (report, unproven_places, source_id)
+                 SELECT $report, $unprovenPlaces, source_id FROM source_states WHERE source_id = $sourceId
+                 ON CONFLICT (source_id) DO UPDATE SET report = excluded.report, unproven_places = excluded.unproven_places`,
+            ).run({
+                $report: state.reportJson,
+                $unprovenPlaces: state.unprovenPlaces === null ? null : JSON.stringify(state.unprovenPlaces),
+                $sourceId: sourceId,
+            });
             let chunk: ItemPassOutcome[] = [];
             for (const item of state.items) {
                 chunk.push(item);

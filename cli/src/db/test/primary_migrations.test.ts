@@ -581,8 +581,8 @@ describe("migration 14 — the shape of the tables", () => {
             "item_id",
             "uncopied_files",
         ]);
-        expect(columnsOf(db, "source_states")).toEqual(["staged_bytes", "profile_pending", "blocked", "source_id", "records_whole"]);
-        expect(columnsOf(db, "source_reports")).toEqual(["report", "source_id"]);
+        expect(columnsOf(db, "source_states")).toEqual(["staged_bytes", "profile_pending", "blocked", "source_id", "records_whole", "record_changes"]);
+        expect(columnsOf(db, "source_reports")).toEqual(["report", "source_id", "unproven_places"]);
         expect(columnsOf(db, "legacy_input_moves")).toEqual(["analysis_id"]);
     });
 
@@ -667,6 +667,9 @@ describe("migration 14 — the shape of the tables", () => {
             "trg_analyses_project_insert",
             "trg_analyses_project_update",
             "trg_file_keys_key",
+            "trg_source_items_changes_delete",
+            "trg_source_items_changes_insert",
+            "trg_source_items_changes_update",
             "trg_source_items_entry_insert",
             "trg_source_items_entry_update",
             "trg_source_items_tombstone",

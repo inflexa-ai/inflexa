@@ -1,4 +1,5 @@
-import type { Result } from "neverthrow";
+import { err, type Result } from "neverthrow";
+import { z } from "zod";
 // The data profile's synthetic run id, imported so the CLI never writes it: the harness authors the
 // value where it stamps the frame, and a copy here would keep compiling through a rename there —
 // silently returning the profile's rows to the run grouping as an unnamed run, which is the exact
@@ -1522,7 +1523,9 @@ export type StagedFileRecord = {
     readonly sha256: string | null;
     /** Epoch milliseconds. `null` exactly when `sha256` is. */
     readonly stagedAt: number | null;
-    /** false: no pass read the identity of the file yet. */
+    /** The identity of the file that the record names, or `null`. */
+    readonly identity: string | null;
+    /** false: the record names no file, because no pass read its identity yet or a clear removed it. true with a `null` identity: the file system gives none. */
     readonly identityRead: boolean;
 };
 
@@ -1530,7 +1533,8 @@ export type StagedFileRecord = {
 export const STAGED_FILE_PAGE = 1000;
 
 /** The page of the records of a source after a path. Exported for the plan test. */
-export const LIST_STAGED_FILES_SQL = `SELECT path, version_tag, size_bytes, sha256, staged_at, identity IS NOT NULL AS identity_read FROM staged_files
+export const LIST_STAGED_FILES_SQL = `SELECT path, version_tag, size_bytes, sha256, staged_at, nullif(identity, '') AS identity, identity IS NOT NULL AS identity_read
+ FROM staged_files
  WHERE source_id = ?1 AND path > ?2 ORDER BY path LIMIT ?3`;
 
 /**
@@ -1544,7 +1548,15 @@ export function listStagedFiles(sourceId: string, after: string | null): Result<
         // refuses an empty path, thus `''` starts at the first path.
         const rows = conn
             .query<
-                { path: string; version_tag: string; size_bytes: number; sha256: string | null; staged_at: number | null; identity_read: number },
+                {
+                    path: string;
+                    version_tag: string;
+                    size_bytes: number;
+                    sha256: string | null;
+                    staged_at: number | null;
+                    identity: string | null;
+                    identity_read: number;
+                },
                 [string, string, number]
             >(LIST_STAGED_FILES_SQL)
             .all(sourceId, after ?? "", STAGED_FILE_PAGE);
@@ -1554,6 +1566,7 @@ export function listStagedFiles(sourceId: string, after: string | null): Result<
             sizeBytes: r.size_bytes,
             sha256: r.sha256,
             stagedAt: r.staged_at,
+            identity: r.identity,
             identityRead: r.identity_read === 1,
         }));
     });
@@ -1564,28 +1577,45 @@ export function listStagedFiles(sourceId: string, after: string | null): Result<
  * find one time. The planner has no statistics, and it reads each record of the source for the identities through the
  * primary key, thus `INDEXED BY` names the index. Exported for the plan test.
  */
-export const LIST_STAGED_IDENTITIES_SQL = `SELECT path, nullif(identity, '') AS identity FROM staged_files
+export const LIST_STAGED_IDENTITIES_SQL = `SELECT path, nullif(identity, '') AS identity, identity IS NOT NULL AS identity_read FROM staged_files
  WHERE source_id = ?1 AND path IN (SELECT value FROM json_each(?2))
  UNION
- SELECT path, nullif(identity, '') FROM staged_files INDEXED BY idx_staged_files_identity
+ SELECT path, nullif(identity, ''), identity IS NOT NULL FROM staged_files INDEXED BY idx_staged_files_identity
  WHERE source_id = ?1 AND identity IN (SELECT value FROM json_each(?3) WHERE value <> '')
  ORDER BY path`;
 
+/** The most paths, and the most identities, of one statement of {@link listStagedIdentities}. */
+export const STAGED_IDENTITY_CHUNK = 1000;
+
 /**
  * Each record of a source whose path is in `paths` or whose identity is in `identities`, one time, in the byte order of
- * the UTF-8 paths. `identity` is `null` when no pass read it, and when the file system gives none. An empty string in
- * `identities` finds nothing. A caller gives at most some thousand paths and identities. Two empty lists send no query.
+ * the UTF-8 paths. `identity` and `identityRead` mean the same as in {@link StagedFileRecord}. An empty string in
+ * `identities` finds nothing. It sends the lists in chunks of {@link STAGED_IDENTITY_CHUNK}, and two empty lists send no query.
  */
 export function listStagedIdentities(
     sourceId: string,
     asked: { readonly paths: readonly string[]; readonly identities: readonly string[] },
-): Result<{ path: string; identity: string | null }[], DbError> {
+): Result<{ path: string; identity: string | null; identityRead: boolean }[], DbError> {
     return tryQuery("listStagedIdentities", (conn) => {
-        if (asked.paths.length === 0 && asked.identities.length === 0) return [];
+        const chunks = Math.ceil(Math.max(asked.paths.length, asked.identities.length) / STAGED_IDENTITY_CHUNK);
+        if (chunks === 0) return [];
+        const chunkAt = (list: readonly string[], at: number): string =>
+            JSON.stringify(list.slice(at * STAGED_IDENTITY_CHUNK, (at + 1) * STAGED_IDENTITY_CHUNK));
         // The statement selects each column of the row type by name, so the row shape below holds.
-        return conn
-            .query<{ path: string; identity: string | null }, [string, string, string]>(LIST_STAGED_IDENTITIES_SQL)
-            .all(sourceId, JSON.stringify(asked.paths), JSON.stringify(asked.identities));
+        const query = conn.query<{ path: string; identity: string | null; identity_read: number }, [string, string, string]>(LIST_STAGED_IDENTITIES_SQL);
+        const readChunk = (at: number): { path: string; identity: string | null; identityRead: boolean }[] =>
+            query
+                .all(sourceId, chunkAt(asked.paths, at), chunkAt(asked.identities, at))
+                .map((r) => ({ path: r.path, identity: r.identity, identityRead: r.identity_read === 1 }));
+        if (chunks === 1) return readChunk(0);
+        // One read transaction, thus the chunks see one state of the database: another process can commit between two statements.
+        const pages = conn.transaction(() => Array.from({ length: chunks }, (_, at) => readChunk(at)))();
+        // Two chunks can find one record, and the order of the pages is not the order of the paths.
+        const records = new Map(pages.flat().map((row) => [row.path, row]));
+        return [...records.values()]
+            .map((row) => ({ row, bytes: Buffer.from(row.path) }))
+            .sort((a, b) => Buffer.compare(a.bytes, b.bytes))
+            .map(({ row }) => row);
     });
 }
 
@@ -1643,9 +1673,16 @@ export function listFileKeys(owner: FileKeyOwner): Result<FileKeyRow[], DbError>
     });
 }
 
+/** The most keys of one {@link findGoneKeys}, the most that the harness asks for in one call. */
+export const MAX_GONE_KEYS = 1000;
+
+/** {@link findGoneKeys} got more than {@link MAX_GONE_KEYS} keys. */
+export type TooManyGoneKeys = { type: "too_many_gone_keys"; count: number; limit: number };
+
 /**
  * The keys of the JSON array `?1` whose file is gone, each one time, in the order of the array. A first row with no key
- * says that a record has no identity yet, or that the records of a source are not whole. A mark is an identity that keeps its key: the key itself, and the identity of
+ * says that the answer has no proof: a record has no identity yet, a source has no state row with whole records, or there
+ * is no source. A mark is an identity that keeps its key: the key itself, and the identity of
  * each row with the key. No index of `file_keys` leads with `key`, thus `held` reads that table one time. Exported for
  * the plan test.
  */
@@ -1661,17 +1698,19 @@ export const FIND_GONE_KEYS_SQL = `WITH asked AS MATERIALIZED (
      AND key NOT IN (SELECT key FROM marks WHERE identity IN (SELECT identity FROM recorded))
  UNION ALL
  SELECT NULL, -1 WHERE EXISTS (SELECT 1 FROM staged_files WHERE identity IS NULL)
-     OR EXISTS (SELECT 1 FROM source_states WHERE records_whole = 0)
+     OR NOT EXISTS (SELECT 1 FROM sources)
+     OR EXISTS (SELECT 1 FROM sources s LEFT JOIN source_states st ON st.source_id = s.id WHERE st.records_whole IS NOT 1)
  ORDER BY ord`;
 
 /**
  * Those of `keys` with no live row of any owner, and with no record of any source that holds their file: a record whose
- * identity is the key, or the identity of a row with the key, live or gone. `isSure` is false when a record has no
- * identity yet, because that record can hold any of the files, and when the records of a source are not whole, because
- * one of the files can have no record. One statement, thus one state of the database. A caller
- * gives at most 1,000 keys.
+ * identity is the key, or the identity of a row with the key, live or gone. `isSure` is true only when the database has a
+ * source, each source has a state row with whole records, and each record has an identity. Else one of the files can have
+ * no record, or a record can hold any of them. One statement, thus one state of the database. More than
+ * {@link MAX_GONE_KEYS} keys is an error.
  */
-export function findGoneKeys(keys: readonly string[]): Result<{ gone: string[]; isSure: boolean }, DbError> {
+export function findGoneKeys(keys: readonly string[]): Result<{ gone: string[]; isSure: boolean }, DbError | TooManyGoneKeys> {
+    if (keys.length > MAX_GONE_KEYS) return err({ type: "too_many_gone_keys", count: keys.length, limit: MAX_GONE_KEYS });
     return tryQuery("findGoneKeys", (conn) => {
         // The statement selects `key` by name, and only its last branch gives NULL, so the row shape below holds.
         const rows = conn.query<{ key: string | null }, [string]>(FIND_GONE_KEYS_SQL).all(JSON.stringify(keys));
@@ -1880,14 +1919,13 @@ export function getProjectSource(projectId: string): Result<SourceDetail | null,
                     item_count: number;
                     staged_bytes: number | null;
                     profile_pending: number | null;
-                    records_whole: number | null;
                     counts: string | null;
                 },
                 [string]
             >(
                 `SELECT s.id, s.created_at, s.updated_at,
                         (SELECT COUNT(*) FROM source_items i WHERE i.source_id = s.id AND i.removed_at IS NULL) AS item_count,
-                        st.staged_bytes, st.profile_pending, st.records_whole, json_extract(r.report, '$.counts') AS counts
+                        st.staged_bytes, st.profile_pending, json_extract(r.report, '$.counts') AS counts
                  FROM sources s
                  LEFT JOIN source_states st ON st.source_id = s.id
                  LEFT JOIN source_reports r ON r.source_id = s.id
@@ -1899,10 +1937,7 @@ export function getProjectSource(projectId: string): Result<SourceDetail | null,
             source: { id: row.id, createdAt: row.created_at, updatedAt: row.updated_at, kind: "local", projectId },
             itemCount: row.item_count,
             // `staged_bytes` is NOT NULL in the table, thus a NULL comes only from a missing row of the LEFT JOIN.
-            state:
-                row.staged_bytes === null
-                    ? null
-                    : { stagedBytes: row.staged_bytes, profilePending: row.profile_pending === 1, recordsWhole: row.records_whole === 1 },
+            state: row.staged_bytes === null ? null : { stagedBytes: row.staged_bytes, profilePending: row.profile_pending === 1 },
             countsJson: row.counts,
         };
     });
@@ -1953,24 +1988,56 @@ export function getSource(sourceId: string): Result<SourceRef | null, DbError> {
     });
 }
 
+/** The unproven places as `source_reports` holds them. */
+const UNPROVEN_PLACES_SCHEMA = z.array(z.string());
+
+/** The stored state of a source, with what its last pass proved. */
+export type StoredSourceState = {
+    state: SourceState;
+    /** JSON text, or `null` with no report. The pass owns its shape. */
+    reportJson: string | null;
+    blocked: boolean;
+    /** False from the first change of a record or a live item until a pass proves each item of the source. */
+    recordsWhole: boolean;
+    /** The count of the changes that are not of a pass. A pass gives the value of its start back to `writeSourceState`. */
+    recordChanges: number;
+    /** The places that the last pass did not prove, or `null` when they are not known. */
+    unprovenPlaces: string[] | null;
+};
+
 /**
  * The state of a source and the report of its last pass, in one statement, or `null` when the source has no state row:
- * the next pass is its first pass. The report is JSON text, and the pass owns its shape.
+ * the next pass is its first pass.
  */
-export function getSourceState(sourceId: string): Result<{ state: SourceState; reportJson: string | null; blocked: boolean } | null, DbError> {
+export function getSourceState(sourceId: string): Result<StoredSourceState | null, DbError> {
     return tryQuery("getSourceState", (conn) => {
         const row = conn
-            .query<{ staged_bytes: number; profile_pending: number; records_whole: number; report: string | null; blocked: number }, [string]>(
-                `SELECT st.staged_bytes, st.profile_pending, st.records_whole, r.report, st.blocked
+            .query<
+                {
+                    staged_bytes: number;
+                    profile_pending: number;
+                    blocked: number;
+                    records_whole: number;
+                    record_changes: number;
+                    report: string | null;
+                    unproven_places: string | null;
+                },
+                [string]
+            >(
+                `SELECT st.staged_bytes, st.profile_pending, st.blocked, st.records_whole, st.record_changes, r.report, r.unproven_places
                  FROM source_states st LEFT JOIN source_reports r ON r.source_id = st.source_id
                  WHERE st.source_id = ?1`,
             )
             .get(sourceId);
         if (row === null) return null;
         return {
-            state: { stagedBytes: row.staged_bytes, profilePending: row.profile_pending === 1, recordsWhole: row.records_whole === 1 },
+            state: { stagedBytes: row.staged_bytes, profilePending: row.profile_pending === 1 },
             reportJson: row.report,
             blocked: row.blocked === 1,
+            recordsWhole: row.records_whole === 1,
+            recordChanges: row.record_changes,
+            // A value of a different shape, which only a hand edit makes, is not known.
+            unprovenPlaces: row.unproven_places === null ? null : JSON.parseWith(row.unproven_places, UNPROVEN_PLACES_SCHEMA),
         };
     });
 }

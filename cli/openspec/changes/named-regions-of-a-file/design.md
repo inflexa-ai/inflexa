@@ -18,7 +18,11 @@
 
 **The calls of one owner that look and then write run one after the other.** A look takes time, and a decision on an older look can give the key of one file to another one. One process of a data home has a runtime, thus a queue in the process is enough. A unique index on the identity refuses a second row for one file.
 
-**A source says if its records show each file.** A pass removes the older record of a renamed file before it writes the newer one. It can stop between the two, and it can meet a file that it cannot read. `source_states.records_whole` is 0 from the first change of a record until a pass ends that saw each file. While it is 0, no answer says that a file is gone. A new file at the path of a row is not a save when the pass could not read a file that the pass before it did not name: that file can be the renamed one. A file that stays unreadable does not count again, else no save in its source would ever settle.
+**A pass proves the files of a source, and no proof is "not known".** A pass removes the older record of a renamed file before it writes the newer one. It can stop between the two, and it can meet a file that it cannot read. Thus a missing record is not a sign that a file is gone. Each item starts a pass with a debt of one name, its root. A folder that was listed to its end adds its names, and only a proof takes a name away: that listing, a true record of this pass, or a rule that leaves the name out. An item with no debt is proven. A list of the failures is not used: a branch that forgets to add its failure would count as a proof, and this way it leaves the item not proven.
+
+**The end of a pass says that a source is whole in one statement.** `source_states.records_whole` is 1 when each live item is proven and `record_changes` is still the count of the start of the pass. A download and each change of an item raise the count, thus a pass beside them proves nothing. Triggers raise it for the items, thus a later writer cannot forget it. The default is 0, and a source with no state row is not whole.
+
+**A new file at the path of a row is not a save when the pass lost sight of a place.** The older file can be at that place. The state keeps the places with no proof of the last pass, at most 100. A place that is not on that list, more places than the list holds, and a change beside the pass are a lost sight. A place that stays on the list does not count again, else no save in its source would ever settle.
 
 **A read never makes a key.** The list of a file with no region is empty, and only a new region writes a row.
 
@@ -35,8 +39,9 @@
 - When a person saves a file and draws on the new file under another name before the next pass, the file gets a new key.
 - A file that leaves the source and changes at the same time is a new file. When a new file comes to its old path before the next pass, it gets the key, because this looks like a save.
 - A file system that gives no birth time shows no identity. There a rename loses the key.
-- A drive that gives other inodes after a new connection also loses the key at a rename.
+- A drive that gives other inodes after a new connection also loses the key at a rename before the next pass. The pass writes the new identities.
 - A renamed file that two passes in sequence cannot read loses its key to a new file at its old path.
-- A file that a rule keeps out of the source counts as gone, for example a renamed file with a dot name, or a file that needs a copy and has no consent to one. What the harness knows about it stays for 30 days.
-- A source with a file that the server can never read keeps what the harness knows about gone files, because each answer is unsure.
+- A file that moves during a pass, from a folder that the pass did not read yet to one that it read already, has no record until the next pass, and nothing shows it. It counts as gone only when two starts of the server, 30 days apart, both come after such a pass. It loses its key only when a new file is also at its old path.
+- A file that a rule keeps out of the source counts as gone, for example a renamed file with a dot name. What the harness knows about it stays for 30 days.
+- One source that is not whole stops the cleanup of all sources, because a file can move between sources. A drive that never comes back, a refused item, a file that the server can never read, and a file with no consent to its copy do this. The only effect is that the old text about files that are gone stays.
 - An empty file on exFAT and FAT32 has no lasting inode, thus it has no identity until it holds a byte.

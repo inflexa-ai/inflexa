@@ -8,6 +8,7 @@ import { addItems, createProject, deleteProject, insertAnchor, recordAnalysisAct
 import { asStr256 } from "../../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { projectViewOf, type ProjectViewOpts } from "../project.ts";
+import { NO_PROOF } from "../../../test_support/source_store.ts";
 
 // The view port of the CLI (project-view, "The CLI realizes ResolveProjectView from SQLite") over a real database.
 // Each view also passes the check of the harness, thus the harness takes it whole.
@@ -57,7 +58,7 @@ function analysis(projectId: string, activity: number, name = orderedId("a")): s
 function source(projectId: string, path: string, passed = true): string {
     const outcome = addItems(projectId, [{ id: orderedId("i"), path, isDir: true }], orderedId("s"), new Set())._unsafeUnwrap();
     if (outcome.sourceId === null) throw new Error(`no add of ${path}`);
-    if (passed) writeSourceState(outcome.sourceId, { stagedBytes: 1, reportJson: "{}", recordsWhole: true, items: [] })._unsafeUnwrap();
+    if (passed) writeSourceState(outcome.sourceId, { stagedBytes: 1, reportJson: "{}", ...NO_PROOF, items: [] })._unsafeUnwrap();
     return outcome.sourceId;
 }
 
@@ -195,7 +196,7 @@ describe("the view of an index root scope", () => {
         const s1 = added.sourceId;
         const itemId = added.items[0]?.id;
         if (s1 === null || itemId === undefined) throw new Error("expected source and item");
-        writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", recordsWhole: true, items: [] })._unsafeUnwrap();
+        writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", ...NO_PROOF, items: [] })._unsafeUnwrap();
         const a1 = analysis(p1, 10);
 
         removeItem(p1, itemId, Date.now())._unsafeUnwrap();

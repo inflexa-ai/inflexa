@@ -39,8 +39,6 @@ export type SourceState = {
     stagedBytes: number;
     /** True while a change of the staged files waits for its profile. */
     profilePending: boolean;
-    /** False from the first change of a record until a pass ends that saw each file. While false, a file that lives can have no record. */
-    recordsWhole: boolean;
 };
 
 /**

@@ -2,7 +2,7 @@ import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { FsError } from "@inflexa-ai/harness/lib/fs-result.js";
-import { listBelow, openBelow } from "@inflexa-ai/harness/workspace/confined-open.js";
+import { listBelow, openBelow, pathThrough } from "@inflexa-ai/harness/workspace/confined-open.js";
 import { randomUUIDv7 } from "bun";
 import { err, ok, Result } from "neverthrow";
 import PQueue from "p-queue";
@@ -11,6 +11,7 @@ import type { DbError } from "../../db/errors.ts";
 import { writeFileKeys } from "../../db/primary_mutation.ts";
 import { getSourceState, listFileKeys, listStagedIdentities } from "../../db/primary_query.ts";
 import type { FileKeyFact, FileKeyOwner, FileKeyRow } from "../../types/file_key.ts";
+import type { PassSight } from "../staging/pass.ts";
 import { lastingIdentityOf } from "../staging/staging.ts";
 
 /** How many files one call looks at together. */
@@ -27,6 +28,7 @@ export type KeyedFiles = Extract<FileKeyOwner, { kind: "index_root" }> | (Extrac
 
 /** A file that a person has open: its path in its owner, and where the person has it, below a folder that the owner holds. */
 export type KeyPlace = {
+    /** It ends with `below`. */
     readonly path: string;
     readonly root: string;
     readonly below: string;
@@ -35,17 +37,22 @@ export type KeyPlace = {
 };
 
 /**
- * Why no key was given or made. `out_of_scope`: a link leads out of the folder. `not_settled`: the file at the path is
- * new since the last pass, and only the end of a pass shows if it replaced the older file or came after a rename of it.
+ * Why no key was given or made. `out_of_scope`: a path does not name a file below its folder. `not_settled`: the file at the path is
+ * new since the last pass, or a pass staged it and could not finish. Only the end of a pass shows if it replaced the older
+ * file or came after a rename of it.
  */
 export type FileKeyError =
     DbError | FsError | { readonly type: "out_of_scope"; readonly path: string } | { readonly type: "not_settled"; readonly path: string };
 
-/** What a look at one path of a disk gives. Only a path with no file is `absent`: each doubt is `failed`. */
+/**
+ * What a look at one path of a disk gives. Only a path with no file is `absent`: each doubt is `failed`. `link`: the entry
+ * or a folder above it is a link, thus the path names no file of its folder.
+ */
 type Look =
     /** `identity` is `null` when the file system gives none. */
     | { readonly kind: "seen"; readonly identity: string | null; readonly names: bigint }
     | { readonly kind: "absent" }
+    | { readonly kind: "link" }
     | { readonly kind: "failed"; readonly error: FileKeyError };
 
 /** The staged entries of a source: the files that an agent reads. */
@@ -62,7 +69,7 @@ async function lookAt(root: string, below: string): Promise<Look> {
         case "not_found":
             return { kind: "absent" };
         case "out_of_scope":
-            return { kind: "failed", error: { type: "out_of_scope", path: below } };
+            return { kind: "link" };
         default: {
             const exhaustive: never = opened.value;
             throw new Error(`unhandled confined outcome: ${JSON.stringify(exhaustive)}`);
@@ -188,69 +195,106 @@ function answer(rows: readonly FileKeyFact[], shown: Shown, paths: readonly stri
     return ok({ keys, added });
 }
 
+/** The files that a call knows, and the paths of the files whose identity no pass read. */
+type Recorded = { readonly shown: Shown; readonly unread: ReadonlySet<string> };
+
 /** The records of `paths` and of the files of `rows`. */
-function recordsFor(sourceId: string, rows: readonly FileKeyRow[], paths: readonly string[]): Result<Shown, DbError> {
+function recordsFor(sourceId: string, rows: readonly FileKeyRow[], paths: readonly string[]): Result<Recorded, DbError> {
     const asked = { paths: [...paths, ...rows.map((row) => row.path)], identities: rows.flatMap((row) => row.identity ?? []) };
-    return listStagedIdentities(sourceId, asked).map((records) => new Map(records.map(({ path, identity }) => [path, identity])));
+    return listStagedIdentities(sourceId, asked).map((records) => ({
+        shown: new Map(records.flatMap(({ path, identity, identityRead }) => (identityRead ? [[path, identity] as const] : []))),
+        unread: new Set(records.flatMap(({ path, identityRead }) => (identityRead ? [] : [path]))),
+    }));
 }
 
 /** A part of a disk with files of an owner. The path in the owner is `above` before the path below `root`. */
 type DiskPart = { readonly root: string; readonly above: string; readonly alone: boolean };
 
+/** What a look at asked paths found: the files, and the asked paths that have none. A path in neither is a link. */
+type Looked = { readonly shown: Shown; readonly absent: ReadonlySet<string> };
+
 /**
  * The files at `paths` below the root of `part`. When a live row at a path has another identity, also the files beside
  * it, because its file can have another name now. One failed look fails the call.
  */
-async function lookFor({ root, above, alone }: DiskPart, rows: readonly FileKeyRow[], paths: readonly string[]): Promise<Result<Shown, FileKeyError>> {
+async function lookFor({ root, above, alone }: DiskPart, rows: readonly FileKeyRow[], paths: readonly string[]): Promise<Result<Looked, FileKeyError>> {
     const shown = new Map<string, string | null>();
+    const absent = new Set<string>();
     const live = new Map(rows.flatMap((row) => (row.goneAt === null ? [[row.path, row] as const] : [])));
     const folders = new Set<string>();
     for (const [at, look] of (await lookAtAll(root, paths)).entries()) {
         const below = paths[at] ?? "";
-        if (look.kind === "absent") continue;
-        if (look.kind === "failed") {
-            // A link is no file of its folder, thus it has no key, and the answer is sure.
-            if (look.error.type === "out_of_scope") continue;
-            return err(look.error);
+        switch (look.kind) {
+            case "seen": {
+                shown.set(above + below, look.identity);
+                const row = live.get(above + below);
+                const isOther = row !== undefined && row.identity !== null && look.identity !== null && row.identity !== look.identity;
+                if (isOther && !alone) folders.add(below.slice(0, Math.max(0, below.lastIndexOf("/"))));
+                break;
+            }
+            case "absent":
+                absent.add(above + below);
+                break;
+            case "link":
+                break;
+            case "failed":
+                return err(look.error);
+            default: {
+                const exhaustive: never = look;
+                throw new Error(`unhandled look: ${JSON.stringify(exhaustive)}`);
+            }
         }
-        shown.set(above + below, look.identity);
-        const row = live.get(above + below);
-        const isOther = row !== undefined && row.identity !== null && look.identity !== null && row.identity !== look.identity;
-        if (isOther && !alone) folders.add(below.slice(0, Math.max(0, below.lastIndexOf("/"))));
     }
     for (const folder of folders) {
         const beside = await filesIn(root, folder);
         if (beside.isErr()) return err(beside.error);
         for (const [below, identity] of beside.value) shown.set(above + below, identity);
     }
-    return ok(shown);
+    return ok({ shown, absent });
 }
 
-/** The files of a folder that a look saw a file in. A folder of more than {@link MAX_BESIDE} names gives none. */
+/**
+ * The files of a folder that a look saw a file in. Each name must be a file with an identity or a link: a name that went
+ * after the listing can be the file that the caller looks for. A folder of more than {@link MAX_BESIDE} names gives none.
+ */
 async function filesIn(root: string, folder: string): Promise<Result<Shown, FileKeyError>> {
+    const unsure = (cause: string): FileKeyError => ({ type: "read_failed", op: "fileKeys.list", path: join(root, folder), cause: new Error(cause) });
     const listed = await listBelow(root, folder, { from: "", limit: MAX_BESIDE });
     if (listed.isErr()) return err(listed.error);
     // The folder held a file a moment before, thus each answer but a listing is a doubt.
-    if (listed.value.kind !== "ok") {
-        return err({ type: "read_failed", op: "fileKeys.list", path: join(root, folder), cause: new Error(`the folder of a file is ${listed.value.kind}`) });
-    }
+    if (listed.value.kind !== "ok") return err(unsure(`the folder of a file is ${listed.value.kind}`));
     if (listed.value.value.next !== null) return ok(new Map());
-    const paths = listed.value.value.entries.flatMap(({ type, name }) => (type === "file" ? [folder === "" ? name : `${folder}/${name}`] : []));
+    const names = listed.value.value.entries.flatMap(({ type, name }) => (type === "file" ? [name] : []));
+    const belowOf = (name: string): string => (folder === "" ? name : `${folder}/${name}`);
     const shown = new Map<string, string | null>();
-    for (const [at, look] of (await lookAtAll(root, paths)).entries()) {
-        const below = paths[at] ?? "";
-        if (look.kind === "seen") shown.set(below, look.identity);
-        else if (look.kind === "failed" && !(look.error.type === "out_of_scope" && (await isLink(join(root, below))))) return err(look.error);
+    const links: string[] = [];
+    for (const [at, look] of (await lookAtAll(root, names.map(belowOf))).entries()) {
+        const name = names[at] ?? "";
+        switch (look.kind) {
+            case "seen":
+                shown.set(belowOf(name), look.identity);
+                break;
+            case "absent":
+                return err(unsure(`${name} went during the look`));
+            case "link":
+                links.push(name);
+                break;
+            case "failed":
+                return err(look.error);
+            default: {
+                const exhaustive: never = look;
+                throw new Error(`unhandled look: ${JSON.stringify(exhaustive)}`);
+            }
+        }
     }
-    return ok(shown);
-}
-
-/** Whether the entry itself is a link. Else a folder above it became one during the look. */
-function isLink(path: string): Promise<boolean> {
-    return lstat(path).then(
-        (facts) => facts.isSymbolicLink(),
-        () => false,
-    );
+    if (links.length === 0) return ok(shown);
+    // The folder itself can be the link, and then each name in it looks like one.
+    const areLinks = await openBelow(root, folder, "directory", async (opened) => {
+        const facts = await Promise.all(links.map((name) => lstat(join(pathThrough(opened), name))));
+        return facts.every((entry) => entry.isSymbolicLink());
+    });
+    if (areLinks.isErr()) return err(areLinks.error);
+    return areLinks.value.kind === "ok" && areLinks.value.value ? ok(shown) : err(unsure("the folder of a file became a link"));
 }
 
 const turns = new Map<string, Promise<unknown>>();
@@ -276,15 +320,17 @@ function inTurn<T>({ kind, id }: FileKeyOwner, work: () => Promise<T>): Promise<
 /** The rows of an owner, what is known about its files, and the rows at their places by it. */
 type Placed = { readonly rows: readonly FileKeyRow[]; readonly shown: Shown; readonly placed: readonly FileKeyFact[] };
 
-async function placedOf(files: KeyedFiles, paths: readonly string[]): Promise<Result<Placed, FileKeyError>> {
+async function placedOf(files: KeyedFiles, paths: readonly string[]): Promise<Result<Placed & Recorded, FileKeyError>> {
     const rows = listFileKeys(files);
     if (rows.isErr()) return err(rows.error);
     const isSource = files.kind === "index_root";
-    const shown = isSource ? recordsFor(files.id, rows.value, paths) : await lookFor({ root: files.directory, above: "", alone: false }, rows.value, paths);
-    if (shown.isErr()) return err(shown.error);
+    const recorded: Result<Recorded, FileKeyError> = isSource
+        ? recordsFor(files.id, rows.value, paths)
+        : (await lookFor({ root: files.directory, above: "", alone: false }, rows.value, paths)).map(({ shown }) => ({ shown, unread: new Set() }));
+    if (recorded.isErr()) return err(recorded.error);
     // During a pass, the record of a renamed file can come after the one of the new file at its old path.
     const saves: ReadonlySet<string> = new Set(isSource ? [] : paths);
-    return ok({ rows: rows.value, shown: shown.value, placed: placeRows(rows.value, { shown: shown.value, saves, isWhole: false }) });
+    return ok({ rows: rows.value, ...recorded.value, placed: placeRows(rows.value, { shown: recorded.value.shown, saves, isWhole: false }) });
 }
 
 /** The key of each path of an owner, in the order of the paths, or `null` for a path with no file or with no sure key. It writes nothing. */
@@ -298,12 +344,14 @@ export async function findFileKeys(files: KeyedFiles, paths: readonly string[]):
 /** The key of each file that an agent draws on or describes, in the order of the paths, made when it has none. `null`: no file is there. */
 export function makeFileKeys(files: KeyedFiles, paths: readonly string[]): Promise<Result<(string | null)[], FileKeyError>> {
     return inTurn(files, async () =>
-        (await placedOf(files, paths)).andThen(({ rows, shown, placed }) =>
-            answer(placed, shown, paths, true).andThen(({ keys, added }) => {
+        (await placedOf(files, paths)).andThen(({ rows, shown, unread, placed }) => {
+            const path = paths.find((asked) => unread.has(asked));
+            if (path !== undefined) return err<(string | null)[], FileKeyError>({ type: "not_settled", path });
+            return answer(placed, shown, paths, true).andThen(({ keys, added }) => {
                 const moved = files.kind === "analysis" ? changed(rows, placed) : roomFor(added, rows, placed);
                 return writeFileKeys(files, [...moved, ...added]).map(() => keys);
-            }),
-        ),
+            });
+        }),
     );
 }
 
@@ -311,30 +359,32 @@ export function makeFileKeys(files: KeyedFiles, paths: readonly string[]): Promi
  * What the disk of the person shows of a file that is open. The person can be ahead of the last pass, thus the disk decides
  * and not the record. `stagedDir` holds the staged entries of a source, and is `null` for an analysis.
  */
-async function placedOfOpenFile(owner: FileKeyOwner, place: KeyPlace, stagedDir: string | null): Promise<Result<Placed, FileKeyError>> {
+async function placedOfOpenFile(owner: FileKeyOwner, place: KeyPlace, stagedDir: string | null): Promise<Result<Placed & Looked, FileKeyError>> {
+    if (!place.path.endsWith(place.below)) return err({ type: "out_of_scope", path: place.path });
     const rows = listFileKeys(owner);
     if (rows.isErr()) return err(rows.error);
-    // The path in the owner ends with the path below `root`.
     const above = place.path.slice(0, place.path.length - place.below.length);
-    const shown = await lookFor({ root: place.root, above, alone: place.alone }, rows.value, [place.below]);
-    if (shown.isErr()) return err(shown.error);
+    const looked = await lookFor({ root: place.root, above, alone: place.alone }, rows.value, [place.below]);
+    if (looked.isErr()) return err(looked.error);
+    const { shown, absent } = looked.value;
     let away: string | undefined;
     const older = rows.value.find((row) => row.goneAt === null && row.path === place.path)?.identity ?? null;
-    if (stagedDir !== null && older !== null && shown.value.has(place.path) && ![...shown.value.values()].includes(older)) {
+    if (stagedDir !== null && older !== null && shown.has(place.path) && ![...shown.values()].includes(older)) {
         // The person can also move the file to another folder. A staged entry that is a link then still holds it, and it has a second name.
         const staged = await lookAt(stagedDir, place.path);
         if (staged.kind === "failed") return err(staged.error);
+        if (staged.kind === "link") return err({ type: "out_of_scope", path: place.path });
         if (staged.kind === "seen" && staged.identity === older && staged.names > 1n) away = older;
     }
-    const view: View = { shown: shown.value, away, saves: new Set([place.path]), isWhole: false };
-    return ok({ rows: rows.value, shown: shown.value, placed: placeRows(rows.value, view) });
+    const view: View = { shown, away, saves: new Set([place.path]), isWhole: false };
+    return ok({ rows: rows.value, shown, absent, placed: placeRows(rows.value, view) });
 }
 
-/** The key of the file that a person has open, or `null` when it has no region yet. A file that is gone has the key of the row at its path. It writes nothing. */
+/** The key of the file that a person has open, or `null` when it has no region yet. A file that is gone has the key of the row at its path, and a link has none. It writes nothing. */
 export function keyOfOpenFile(owner: FileKeyOwner, place: KeyPlace, stagedDir: string | null): Promise<Result<string | null, FileKeyError>> {
     return inTurn(owner, async () =>
-        (await placedOfOpenFile(owner, place, stagedDir)).andThen(({ placed, shown }) => {
-            if (!shown.has(place.path)) return ok(placed.find((row) => row.isLive && row.path === place.path)?.key ?? null);
+        (await placedOfOpenFile(owner, place, stagedDir)).andThen(({ placed, shown, absent }) => {
+            if (absent.has(place.path)) return ok(placed.find((row) => row.isLive && row.path === place.path)?.key ?? null);
             return answer(placed, shown, [place.path], false).map(({ keys: [key = null] }) => (placed.some((row) => row.key === key) ? key : null));
         }),
     );
@@ -356,21 +406,21 @@ export function makeKeyOfOpenFile(owner: FileKeyOwner, place: KeyPlace, stagedDi
 /**
  * Bring the rows of a source up to date with its records after a pass, and give the count of the changed rows. `before` are
  * the rows at the start of the pass. A row that changed since then can be newer than the records, thus it stays for the
- * next pass. `lostSight`: a file that the pass could not read can be the older file of a path, thus no new file there
- * counts as a save. A file that stays unreadable must not hold each save back, thus only the first pass waits.
+ * next pass. `sight`: a file at a place that the pass did not prove can be the older file of a path, thus no new file there
+ * counts as a save. The same is true after a change beside the pass. A place that stays without a proof must not hold each
+ * save back, thus only the first pass waits.
  */
-export function settleKeysOfSource(sourceId: string, before: readonly FileKeyRow[], lostSight: boolean): Promise<Result<number, DbError>> {
+export function settleKeysOfSource(sourceId: string, before: readonly FileKeyRow[], sight: PassSight): Promise<Result<number, DbError>> {
     const owner: FileKeyOwner = { kind: "index_root", id: sourceId };
     return inTurn(owner, () =>
         Promise.resolve(
             Result.combine([listFileKeys(owner), getSourceState(sourceId)]).andThen(([rows, state]) => {
-                if (rows.length === 0) return ok(0);
-                // A file that the pass could not read can be the one of a row, thus a path with no file proves nothing.
-                const isWhole = state?.state.recordsWhole === true;
+                if (rows.length === 0 || state === null) return ok(0);
+                const saves: View["saves"] = sight.isLost || state.recordChanges !== sight.recordChanges ? new Set() : "all";
                 const old = new Map(before.map((row) => [row.key, row]));
                 const held = rows.filter((row) => !Bun.deepEquals(row, old.get(row.key))).map((row) => row.key);
-                return recordsFor(sourceId, rows, []).andThen((shown) => {
-                    const moved = changed(rows, placeRows(rows, { shown, saves: lostSight ? new Set() : "all", isWhole }, new Set(held)));
+                return recordsFor(sourceId, rows, []).andThen(({ shown }) => {
+                    const moved = changed(rows, placeRows(rows, { shown, saves, isWhole: state.recordsWhole }, new Set(held)));
                     return writeFileKeys(owner, moved).map(() => moved.length);
                 });
             }),

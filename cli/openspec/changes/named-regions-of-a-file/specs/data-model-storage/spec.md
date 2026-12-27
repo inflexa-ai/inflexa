@@ -2,7 +2,7 @@
 
 ### Requirement: The keys of the files
 
-Migration 20 MUST add the table `file_keys`, with one row for each file that got a region. A row MUST have the key, the path in its owner, the identity of the file or `NULL`, and the time at which a pass did not find it, or `NULL`. Its owner is a source or an analysis, exactly one of them, with `ON DELETE CASCADE`. A key MUST be unique in its owner, two live rows of an owner MUST NOT have one path, and two rows of an owner MUST NOT have one identity. The migration MUST also add `staged_files.identity` (`NULL` until a pass reads it, and empty when the file system gives none) and `source_states.records_whole`.
+Migration 20 MUST add the table `file_keys`, with one row for each file that got a region. A row MUST have the key, the path in its owner, the identity of the file or `NULL`, and the time at which a pass did not find it, or `NULL`. Its owner is a source or an analysis, exactly one of them, with `ON DELETE CASCADE`. A key MUST be unique in its owner, two live rows of an owner MUST NOT have one path, and two rows of an owner MUST NOT have one identity. The migration MUST also add `staged_files.identity` (`NULL` until a pass reads it and while a record names no bytes, and empty when the file system gives none), `source_states.records_whole` with the default 0, `source_states.record_changes` for the count of the changes that are not of a pass, and `source_reports.unproven_places` (`NULL` when they are not known). Each change of the live items of a source MUST raise the count and set `records_whole` to 0.
 
 #### Scenario: A deleted project
 

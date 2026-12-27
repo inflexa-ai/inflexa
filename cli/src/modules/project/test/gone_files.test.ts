@@ -10,11 +10,12 @@ import { addItems } from "../../../db/primary_mutation.ts";
 import { listFileKeys } from "../../../db/primary_query.ts";
 import { present } from "../../../lib/present.ts";
 import { freshDb } from "../../../test_support/db.ts";
+import { fakeTransactionalPool } from "../../../test_support/fake_pool.ts";
 import { keyedSource, type KeyedSource } from "../../../test_support/keyed_source.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 import { SOURCE_RECORDS } from "../../staging/pass.ts";
 import { findFileKeys, makeFileKeys } from "../file_keys.ts";
-import { goneFileKeys } from "../gone_files.ts";
+import { clearGoneFiles, goneFileKeys } from "../gone_files.ts";
 
 let home: string;
 let mine: string;
@@ -177,6 +178,44 @@ describe("an answer that is not sure is an error, and no key is gone", () => {
         },
     );
 
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+        "a file moved to the place of a file item, whose folder the pass could not read",
+        async () => {
+            const other = join(home, "other");
+            await mkdir(other);
+            await writeFile(join(other, "b.csv"), "b");
+            source.add(join(other, "b.csv"), false);
+            await write("a.csv");
+            await write("stays.csv");
+            await source.pass();
+            const key = await listedKey("a.csv");
+            await rename(join(mine, "a.csv"), join(other, "b.csv"));
+            chmodSync(other, 0o000);
+            await source.pass();
+            chmodSync(other, 0o755);
+            expect(refusalOf([key])).toMatchObject({ type: "read_failed", op: "goneFiles.read" });
+            await source.pass();
+            expect(goneOf([key])).toEqual([]);
+        },
+    );
+
+    test("a download took the path of a file that moved while the pass ran", async () => {
+        await write("a.csv");
+        await source.pass();
+        const key = await listedKey("a.csv");
+        await write("new.csv");
+        await source.pass("link", {
+            afterWalk: async () => {
+                await move("a.csv", "0.csv");
+                await write("a.csv");
+                expect(await source.arrive("a.csv")).toMatchObject([{ kind: "staged" }]);
+            },
+        });
+        expect(refusalOf([key])).toMatchObject({ type: "read_failed", op: "goneFiles.read" });
+        await source.pass();
+        expect(goneOf([key])).toEqual([]);
+    });
+
     test("no pass read the identity of a staged file yet, and the next pass reads it", async () => {
         await write("a.csv");
         await source.pass();
@@ -193,5 +232,36 @@ describe("an answer that is not sure is an error, and no key is gone", () => {
         const key = await listedKey("a.csv");
         db()._unsafeUnwrap().run(`ALTER TABLE ${table} RENAME TO hidden_rows`);
         expect(refusalOf([key])).toMatchObject({ type: "read_failed", op: "goneFiles.read", cause: { op: "findGoneKeys" } });
+    });
+});
+
+describe("the cleanup of the files that are gone", () => {
+    /** The keys that the harness marks as gone, when it asks one time about `asked`. */
+    async function marked(asked: readonly string[]): Promise<{ marks: unknown[]; asked: number }> {
+        const marks: unknown[] = [];
+        let pages = 0;
+        await clearGoneFiles(
+            fakeTransactionalPool(({ text, values }) => {
+                if (text.startsWith("SELECT k.file_key")) return pages++ === 0 ? asked.map((key) => ({ file_key: key })) : [];
+                if (text.startsWith("INSERT INTO cortex_gone_files")) marks.push(values);
+                return [];
+            }),
+        );
+        return { marks, asked: pages };
+    }
+
+    test("it marks the key of a deleted file, and not the one of a file that lives", async () => {
+        await write("a.csv");
+        await write("b.csv");
+        await source.pass();
+        const [a, b] = [await listedKey("a.csv"), await listedKey("b.csv")];
+        await rm(join(mine, "a.csv"));
+        await source.pass();
+        expect(await marked([a, b])).toEqual({ marks: [["local", [a]]], asked: 2 });
+    });
+
+    test("an answer that is not sure marks nothing, and the call ends", async () => {
+        await write("a.csv");
+        expect(await marked(["never-seen"])).toEqual({ marks: [], asked: 1 });
     });
 });

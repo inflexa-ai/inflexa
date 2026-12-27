@@ -23,7 +23,7 @@ import { join, sep } from "node:path";
 import { diskVersionOf } from "@inflexa-ai/harness/workspace/confined-open.js";
 import { err } from "neverthrow";
 
-import { addItems, clearProfilePending, createProject, removeItem, writeStagedFiles } from "../../../db/primary_mutation.ts";
+import { addItems, clearProfilePending, createProject, removeItem, writeStagedFiles, type StagedFile } from "../../../db/primary_mutation.ts";
 import {
     getItemOverPath,
     getSourceState,
@@ -782,6 +782,222 @@ describe("the state of each item", () => {
     });
 });
 
+describe("what a pass proves", () => {
+    const isWhole = (sourceId: string): boolean | undefined => getSourceState(sourceId)._unsafeUnwrap()?.recordsWhole;
+    const stagedFileOf = (path: string): StagedFile => ({ path, versionTag: "1:1:1", sizeBytes: 1, sha256: sha256("a"), identity: null });
+    const placesOf = (sourceId: string): string[] | null | undefined => getSourceState(sourceId)._unsafeUnwrap()?.unprovenPlaces;
+    /** Run `work` one time after the walk of a pass, at its first link. */
+    const afterWalk = (work: () => void): LinkCall => {
+        let isDone = false;
+        return (from, to) => {
+            if (!isDone) work();
+            isDone = true;
+            return DEFAULT_LINK(from, to);
+        };
+    };
+
+    test("each file with a record, and each name that a rule leaves out, is a proof", async () => {
+        const dir = folderWith({ "a.csv": "a", "x/b.csv": "b", ".env": "s", "node_modules/c.js": "c", "._a.csv": "q" });
+        symlinkSync(join(dir, "a.csv"), join(dir, "link.csv"));
+        symlinkSync(join(dir, "nothing"), join(dir, "broken.csv"));
+        const { sourceId, projectId } = add(dir);
+        add(join(folderWith({ "one.csv": "1", "two.csv": "2" }, "single"), "one.csv"), false, projectId);
+        add(folderWith({}, "empty"), true, projectId);
+
+        for (let i = 0; i < 2; i++) {
+            const { sight } = passed(await pass(sourceId));
+            expect([isWhole(sourceId), placesOf(sourceId), sight.isLost]).toEqual([true, [], false]);
+        }
+    });
+
+    test("a file item whose folder lists other names and not the one of the item is proven to be gone", async () => {
+        const dir = folderWith({ "one.csv": "1", "two.csv": "2" });
+        const { sourceId } = add(join(dir, "one.csv"), false);
+        await pass(sourceId);
+        rmSync(join(dir, "one.csv"));
+        await pass(sourceId);
+        expect([recordsOf(sourceId), isWhole(sourceId)]).toEqual([[], true]);
+    });
+
+    const files = { "a.csv": "a", "x/b.csv": "b" };
+    type Case = { name: string; isDir?: boolean; place: string; make: (dir: string) => void; opts?: () => Partial<PassOpts> };
+    const cases: Case[] = [
+        { name: "a folder that is not there", place: "trial", make: (dir) => renameSync(dir, `${dir}-away`) },
+        {
+            name: "a folder that is now a file",
+            place: "trial",
+            make: (dir) => {
+                renameSync(dir, `${dir}-away`);
+                writeFileSync(dir, "a file");
+            },
+        },
+        {
+            name: "a folder that is empty and was not",
+            place: "trial",
+            make: (dir) => {
+                renameSync(dir, `${dir}-away`);
+                mkdirSync(dir);
+            },
+        },
+        {
+            name: "a file item whose folder is not there",
+            isDir: false,
+            place: "trial/a.csv",
+            make: (dir) => renameSync(dir, `${dir}-away`),
+        },
+        {
+            name: "a file item that is a link to nothing",
+            isDir: false,
+            place: "trial/a.csv",
+            make: (dir) => {
+                rmSync(join(dir, "a.csv"));
+                symlinkSync(join(dir, "nothing"), join(dir, "a.csv"));
+            },
+        },
+        {
+            name: "a file that needs a copy and has no consent",
+            place: "trial/new.csv",
+            make: (dir) => writeFileSync(join(dir, "new.csv"), "new"),
+            opts: () => ({ link: failingLink("EXDEV") }),
+        },
+    ];
+    const closed: Case[] = [
+        { name: "a folder that cannot be read", place: "trial", make: (dir) => chmodSync(dir, 0o000) },
+        { name: "a folder in a folder that cannot be read", place: "trial/x", make: (dir) => chmodSync(join(dir, "x"), 0o000) },
+        { name: "a file that cannot be read", place: "trial/a.csv", make: (dir) => chmodSync(join(dir, "a.csv"), 0o000) },
+        { name: "a file item whose folder cannot be read", isDir: false, place: "trial/a.csv", make: (dir) => chmodSync(dir, 0o000) },
+    ];
+    const isRoot = process.getuid?.() === 0;
+
+    test.each([...cases, ...(noPosixModes || isRoot ? [] : closed)])(
+        "$name is no proof, and only the first pass that meets it lost sight",
+        async ({ isDir = true, place, make, opts = () => ({}) }) => {
+            const dir = folderWith(files);
+            const { sourceId } = add(isDir ? dir : join(dir, "a.csv"), isDir);
+            await pass(sourceId);
+            const before = recordsOf(sourceId);
+            expect(isWhole(sourceId)).toBe(true);
+            make(dir);
+            const first = passed(await pass(sourceId, optsWith(opts())));
+            expect([isWhole(sourceId), placesOf(sourceId), first.sight.isLost]).toEqual([false, [place], true]);
+            const second = passed(await pass(sourceId, optsWith(opts())));
+            expect([isWhole(sourceId), placesOf(sourceId), second.sight.isLost]).toEqual([false, [place], false]);
+            expect(recordsOf(sourceId)).toEqual(before);
+        },
+    );
+
+    test("a refused item is no proof", async () => {
+        const dir = folderWith(files);
+        const { sourceId } = add(dir);
+        const facts = statSync(dir, { bigint: true });
+        const identity = new Set([`${facts.dev}:${facts.ino}`]);
+        const folders: ProtectedFolders = { ...(await readProtectedFolders()), cliFolders: identity, cliFoldersAndAbove: identity };
+        await pass(sourceId, optsWith({ protectedFolders: () => Promise.resolve(folders) }));
+        expect([isWhole(sourceId), placesOf(sourceId)]).toEqual([false, ["trial"]]);
+    });
+
+    test.each<[string, (path: string) => void]>([
+        ["goes", (path) => rmSync(path)],
+        [
+            "becomes a link",
+            (path) => {
+                rmSync(path);
+                symlinkSync(`${path}-target`, path);
+            },
+        ],
+    ])("a file that %s after the walk saw it is no proof, because it can be at a place that the walk read before", async (_, change) => {
+        const dir = folderWith({ ...files, "z.csv": "z" });
+        const { sourceId } = add(dir);
+        const lost = passed(await pass(sourceId, optsWith({ link: afterWalk(() => change(join(dir, "z.csv"))) })));
+        expect([isWhole(sourceId), placesOf(sourceId), lost.sight.isLost]).toEqual([false, ["trial/z.csv"], true]);
+        await pass(sourceId);
+        expect([isWhole(sourceId), placesOf(sourceId)]).toEqual([true, []]);
+    });
+
+    test("more places than the state holds are a lost sight in each pass", async () => {
+        const many = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`${i}.csv`, "x"]));
+        const { sourceId } = add(folderWith(many));
+        for (let i = 0; i < 2; i++) {
+            const { sight } = passed(await pass(sourceId, optsWith({ link: failingLink("EXDEV") })));
+            expect([isWhole(sourceId), placesOf(sourceId), sight.isLost]).toEqual([false, null, true]);
+        }
+    });
+
+    test("an item that a person adds, removes, or adds while the pass runs is no proof before the next pass", async () => {
+        const { sourceId, projectId } = add(folderWith(files));
+        await pass(sourceId);
+        const second = add(folderWith({ "c.csv": "c" }, "second"), true, projectId);
+        expect(isWhole(sourceId)).toBe(false);
+        await pass(sourceId);
+        expect(isWhole(sourceId)).toBe(true);
+        removeItem(projectId, second.itemId, Date.now())._unsafeUnwrap();
+        expect(isWhole(sourceId)).toBe(false);
+        const third = folderWith({ "d.csv": "d" }, "third");
+        const link = afterWalk(() => add(folderWith({ "e.csv": "e" }, "fourth"), true, projectId));
+        add(third, true, projectId);
+        await pass(sourceId, optsWith({ link }));
+        expect(isWhole(sourceId)).toBe(false);
+        await pass(sourceId);
+        expect(isWhole(sourceId)).toBe(true);
+    });
+
+    test("a file whose stage fails after its publish leaves a record that names no file", async () => {
+        const dir = folderWith({ "a.csv": "older" });
+        const { sourceId } = add(dir);
+        await pass(sourceId);
+        writeFileSync(join(dir, "new"), "newer");
+        renameSync(join(dir, "new"), join(dir, "a.csv"));
+        // The file changes again after each publish, thus no hash of it is true.
+        let count = 0;
+        const publish: PublishLock = async (_sourceId, fn) => {
+            const result = await fn();
+            renameSync(join(dir, "a.csv"), join(tmp("inflexa-pass-old-"), "a.csv"));
+            writeFileSync(join(dir, "a.csv"), `newest ${count++}`);
+            return result;
+        };
+        await pass(sourceId, optsWith({ publish }));
+        expect(recordOf(sourceId, "trial/a.csv")).toMatchObject({ sha256: null, identity: null, identityRead: false });
+        expect([isWhole(sourceId), placesOf(sourceId)]).toEqual([false, ["trial/a.csv"]]);
+        await pass(sourceId);
+        expect(recordOf(sourceId, "trial/a.csv")).toMatchObject({ sha256: sha256(`newest ${count - 1}`), identityRead: true });
+        expect(isWhole(sourceId)).toBe(true);
+    });
+
+    test("a file with the tag of its record and another identity gets the new identity, and no byte is staged again", async () => {
+        const dir = folderWith({ "a.csv": "a" });
+        const { sourceId } = add(dir);
+        await pass(sourceId);
+        const before = recordOf(sourceId, "trial/a.csv");
+        db()._unsafeUnwrap().run("UPDATE staged_files SET identity = 'of-the-last-connection'");
+        const outcome = passed(await pass(sourceId, optsWith({ link: () => Promise.reject(new Error("no stage")) })));
+        const { identity, sha256: hash } = recordOf(sourceId, "trial/a.csv") ?? {};
+        expect([identity, hash]).toEqual([before?.identity, before?.sha256]);
+        expect([outcome.report.counts.unchanged, outcome.retagged, isWhole(sourceId)]).toEqual([1, true, true]);
+    });
+
+    test("a pass that stops between two new identities leaves the source not whole", async () => {
+        const { sourceId } = add(folderWith({ "a.csv": "a", "b.csv": "b" }));
+        await pass(sourceId);
+        // Without a profile, a pass marks the source at its start.
+        profiled(sourceId);
+        db()._unsafeUnwrap().run("UPDATE staged_files SET identity = 'of-the-last-connection'");
+        expect(isWhole(sourceId)).toBe(true);
+        const failing: SourceRecords = { ...records, write: () => writeStagedFiles("no such source", [stagedFileOf("trial/a.csv")]) };
+        (await runPass(sourceId, "refresh", optsWith({ records: failing })))._unsafeUnwrapErr();
+        expect(isWhole(sourceId)).toBe(false);
+    });
+
+    test("a source that goes during its pass gives `gone`", async () => {
+        const { sourceId, projectId } = add(folderWith(files));
+        await pass(sourceId);
+        const status: PassOpts["protectedFolders"] = () => {
+            db()._unsafeUnwrap().run("DELETE FROM projects WHERE id = ?", [projectId]);
+            return readProtectedFolders();
+        };
+        expect(await pass(sourceId, optsWith({ protectedFolders: status }))).toEqual({ kind: "gone" });
+    });
+});
+
 describe("the remove of an item", () => {
     test("scenario: A removed item leaves the staged files: the pass removes its entry and records, marks the profile, and deletes the tombstone", async () => {
         const dir = folderWith({ "counts.csv": "a" });
@@ -858,9 +1074,9 @@ describe("the pending profile of a source", () => {
         const markedAtClear: boolean[] = [];
         const watching: SourceRecords = {
             ...records,
-            clearHashes: (id, paths) => {
+            clear: (id, paths) => {
                 markedAtClear.push(getSourceState(id)._unsafeUnwrap()?.state.profilePending ?? false);
-                return records.clearHashes(id, paths);
+                return records.clear(id, paths);
             },
         };
 
@@ -958,9 +1174,9 @@ describe("review regressions", () => {
         const order: string[] = [];
         const watching: SourceRecords = {
             ...records,
-            clearHashes: (id, paths) => {
+            clear: (id, paths) => {
                 order.push(`clear:${String(getSourceState(id)._unsafeUnwrap()?.state.profilePending ?? false)}`);
-                return records.clearHashes(id, paths);
+                return records.clear(id, paths);
             },
         };
         const trackingPublish: PublishLock = (id, fn) => {
@@ -1119,7 +1335,7 @@ describe("review regressions", () => {
         // The test stages and removes 1050 files: about 2.5 s on macOS, and 4.7 s to 5.3 s on the Windows runner.
     }, 30_000);
 
-    test("DB6: consecutive refused items batch into one clearHashes and one remove call", async () => {
+    test("DB6: consecutive refused items batch into one clear and one remove call", async () => {
         const dir = folderWith(Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`r${String(i).padStart(2, "0")}.csv`, `v${i}`])), "refuse-batch");
         const projectId = newProject();
         const refs = Array.from({ length: 10 }, (_, i) => ({
@@ -1143,9 +1359,9 @@ describe("review regressions", () => {
         let removeCalls = 0;
         const counting: SourceRecords = {
             ...records,
-            clearHashes: (id, paths) => {
+            clear: (id, paths) => {
                 clearCalls += 1;
-                return records.clearHashes(id, paths);
+                return records.clear(id, paths);
             },
             remove: (id, paths) => {
                 removeCalls += 1;

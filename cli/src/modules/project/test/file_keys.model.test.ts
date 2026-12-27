@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { accessSync, chmodSync, constants, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { findGoneKeys, listFileKeys } from "../../../db/primary_query.ts";
@@ -9,13 +9,19 @@ import { keyedSource, type KeyedSource } from "../../../test_support/keyed_sourc
 import { recordsOf } from "../../../test_support/source_store.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 import { SOURCE_RECORDS, type SourceRecords } from "../../staging/pass.ts";
-import { findFileKeys, keyOfOpenFile, makeFileKeys, makeKeyOfOpenFile } from "../file_keys.ts";
+import { lastingIdentityOf } from "../../staging/staging.ts";
+import { findFileKeys, keyOfOpenFile, makeFileKeys, makeKeyOfOpenFile, type KeyPlace } from "../file_keys.ts";
 
-// Random steps of a person, a pass and an agent on a real folder, with the real pass and a real SQLite, against a plain
+// Random steps of a person, a pass and an agent on real folders, with the real pass and a real SQLite, against a plain
 // list that knows which file is which. The list names a file by a number that no code under test sees.
 
 const STEPS = 1_000;
-const NAMES = ["a", "b", "c", "d", "x/a", "x/b", "y/a"] as const;
+/** The source has the folders `mine` and `other`, and the file `single/one`. */
+const NAMES = ["mine/a", "mine/b", "mine/c", "mine/x/a", "mine/x/b", "mine/y/a", "other/a", "other/b", "other/x/a", "single/one"] as const;
+/** A folder with no name in it looks like a disk that is not connected, thus these files stay. */
+const STAYS: readonly string[] = ["mine/stays", "other/stays", "single/beside"];
+/** A pass always finds this file new, thus it always has a file to stage after its walk. */
+const TICK = "mine/tick";
 
 /** Whether `chmod 000` closed a path: it does nothing on win32 and on exFAT, and root reads each file. */
 function isClosed(path: string): boolean {
@@ -25,6 +31,10 @@ function isClosed(path: string): boolean {
     } catch {
         return true;
     }
+}
+
+function isBelow(path: string, folder: string): boolean {
+    return path === folder || path.startsWith(`${folder}/`);
 }
 
 /** A repeatable random source (mulberry32). */
@@ -42,15 +52,18 @@ function randomOf(seed: number): (below: number) => number {
 type Held = { readonly key: string; file: number; path: string; isLive: boolean };
 
 let root: string;
-let mine: string;
 let source: KeyedSource;
+/** The entry of `other` and of `single/one` in the source. */
+let entries: { readonly other: string; readonly single: string };
 
 beforeEach(() => {
     freshDb();
     // With `TMPDIR` on an exFAT drive, each file is a real copy, and a new file can get the inode of a deleted one.
     root = realTempDir("key-model-");
-    mine = join(root, "mine");
-    source = keyedSource(root, mine);
+    source = keyedSource(root, join(root, "mine"));
+    for (const folder of ["other", "single"]) mkdirSync(join(root, folder));
+    writeFileSync(join(root, "single/one"), "one");
+    entries = { other: source.add(join(root, "other"), true), single: source.add(join(root, "single/one"), false) };
 });
 
 afterEach(() => {
@@ -61,8 +74,16 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
     test.each([1, 2])(
         `${STEPS} random steps, seed %i`,
         async (seed: number) => {
-            const { owner, inSource, place, stagedDir } = source;
+            const { owner, stagedDir } = source;
             const sourceId = owner.id;
+            const at = (path: string): string => join(root, path);
+            const place = (path: string): KeyPlace => {
+                if (path.startsWith("mine/")) return source.place(path.slice("mine/".length));
+                if (path === "single/one") return { path: entries.single, root: at("single"), below: "one", alone: true };
+                const below = path.slice("other/".length);
+                return { path: `${entries.other}/${below}`, root: at("other"), below, alone: false };
+            };
+            const inSource = (path: string): string => place(path).path;
             const random = randomOf(seed);
             const pick = <T>(from: readonly T[]): T => present(from[random(from.length)], "a choice");
             const log: string[] = [];
@@ -76,14 +97,25 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
             /** The key of each file with no row that a call gave. */
             const loose = new Map<number, string>();
             let files = 0;
-            /** The folder went away and comes back with the same files. */
-            let isAway = false;
+            const links = new Set<string>();
 
             const holder = (file: number): Held | undefined => held.find((one) => one.file === file);
             const isAlive = (file: number): boolean => [...disk.values()].includes(file);
+            /** A path that a file or a link can come to: a write through a link would change another file. */
+            const clear = (path: string): void => {
+                mkdirSync(dirname(at(path)), { recursive: true });
+                if (links.delete(path)) unlinkSync(at(path));
+            };
             const write = (path: string): void => {
-                mkdirSync(dirname(join(mine, path)), { recursive: true });
-                writeFileSync(join(mine, path), `${path} ${random(1_000_000)}`);
+                clear(path);
+                writeFileSync(at(path), `${path} ${random(1_000_000)}`);
+            };
+            /** A file that the steps can move, or `none`. */
+            const anyFile = (): string => pick([...[...disk.keys()].filter((path) => path !== TICK && !STAYS.includes(path)), "none"]);
+            const tick = (): void => {
+                rmSync(at(TICK), { force: true });
+                write(TICK);
+                disk.set(TICK, (files += 1));
             };
 
             /** Give a key that a call made to its file, at `path`. */
@@ -114,49 +146,53 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
                     if (!disk.has(path)) disk.set(path, (files += 1));
                 },
                 rename: () => {
-                    const [from, to] = [pick([...disk.keys()].filter((path) => path !== "stays").concat("none")), pick(NAMES)];
+                    const [from, to] = [anyFile(), pick(NAMES)];
                     const file = disk.get(from);
                     if (file === undefined || from === to) return;
-                    mkdirSync(dirname(join(mine, to)), { recursive: true });
-                    renameSync(join(mine, from), join(mine, to));
+                    clear(to);
+                    renameSync(at(from), at(to));
                     disk.delete(from);
                     disk.set(to, file);
                 },
                 exchange: () => {
-                    const [one, two] = [
-                        pick([...disk.keys()].filter((path) => path !== "stays").concat("none")),
-                        pick([...disk.keys()].filter((path) => path !== "stays").concat("none")),
-                    ];
+                    const [one, two] = [anyFile(), anyFile()];
                     const [first, second] = [disk.get(one), disk.get(two)];
                     if (first === undefined || second === undefined || one === two) return;
-                    renameSync(join(mine, one), join(root, "between"));
-                    renameSync(join(mine, two), join(mine, one));
-                    renameSync(join(root, "between"), join(mine, two));
+                    renameSync(at(one), at("between"));
+                    renameSync(at(two), at(one));
+                    renameSync(at("between"), at(two));
                     disk.set(one, second);
                     disk.set(two, first);
                 },
                 save: () => {
-                    const path = pick([...disk.keys()].filter((path) => path !== "stays").concat("none"));
+                    const path = anyFile();
                     if (!disk.has(path)) return;
-                    writeFileSync(join(root, "saved"), `a save ${random(1_000_000)}`);
-                    renameSync(join(root, "saved"), join(mine, path));
+                    writeFileSync(at("saved"), `a save ${random(1_000_000)}`);
+                    renameSync(at("saved"), at(path));
                     disk.set(path, (files += 1));
                 },
                 copy: () => {
-                    const [from, to] = [pick([...disk.keys()].filter((path) => path !== "stays").concat("none")), pick(NAMES)];
+                    const [from, to] = [anyFile(), pick(NAMES)];
                     if (!disk.has(from) || disk.has(to)) return;
-                    mkdirSync(dirname(join(mine, to)), { recursive: true });
-                    writeFileSync(join(mine, to), readdirSync(mine).join());
+                    write(to);
                     disk.set(to, (files += 1));
                 },
+                "a link comes to a path": () => {
+                    const [to, target] = [pick(NAMES), pick(NAMES)];
+                    // The pass takes the target of a link at the path of a file item as the file of the item.
+                    if (disk.has(to) || links.has(to) || to === target || to === "single/one") return;
+                    clear(to);
+                    symlinkSync(at(target), at(to));
+                    links.add(to);
+                },
                 remove: () => {
-                    const path = pick([...disk.keys()].filter((path) => path !== "stays").concat("none"));
-                    if (disk.delete(path)) unlinkSync(join(mine, path));
+                    const path = anyFile();
+                    if (disk.delete(path)) unlinkSync(at(path));
                 },
                 "delete, then a new file at the same path": () => {
-                    const path = pick([...disk.keys()].filter((path) => path !== "stays").concat("none"));
+                    const path = anyFile();
                     if (!disk.has(path)) return;
-                    unlinkSync(join(mine, path));
+                    unlinkSync(at(path));
                     write(path);
                     disk.set(path, (files += 1));
                 },
@@ -164,32 +200,56 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
                     expect(await source.pass(how)).toBe(true);
                     settle();
                 },
-                "the folder goes away for a pass": async () => {
-                    renameSync(mine, `${mine}-away`);
-                    isAway = true;
-                    const before = [recordsOf(sourceId), listFileKeys(owner)._unsafeUnwrap()];
+                "a folder goes away for a pass": async () => {
+                    const folder = pick(["mine", "other", "single"]);
+                    renameSync(at(folder), at("away"));
+                    const under = (): unknown => recordsOf(sourceId).filter((one) => one.path.startsWith(`${dirname(inSource(`${folder}/one`))}/`));
+                    const before = under();
                     expect(await source.pass(how)).toBe(true);
-                    expect([recordsOf(sourceId), listFileKeys(owner)._unsafeUnwrap()]).toEqual(before);
-                    await check();
-                    renameSync(`${mine}-away`, mine);
-                    isAway = false;
+                    expect(under()).toEqual(before);
+                    renameSync(at("away"), at(folder));
+                    noKeyIsWrong();
+                    expect(await source.pass(how)).toBe(true);
+                    settle();
+                },
+                "a download comes beside a pass": async () => {
+                    const [from, to] = [anyFile(), pick(NAMES)];
+                    const file = disk.get(from);
+                    if (file === undefined || disk.has(to) || !from.startsWith("mine/")) return;
+                    tick();
+                    const passed = await source.pass(how, {
+                        afterWalk: async () => {
+                            clear(to);
+                            renameSync(at(from), at(to));
+                            write(from);
+                            disk.set(to, file);
+                            disk.set(from, (files += 1));
+                            expect(await source.arrive(from.slice("mine/".length), how)).toMatchObject([{ kind: "staged" }]);
+                        },
+                    });
+                    expect(passed).toBe(true);
+                    noKeyIsWrong();
+                    expect(await source.pass(how)).toBe(true);
+                    settle();
                 },
                 "a failed look inside the pass": async () => {
-                    const path = pick([...disk.keys()].filter((path) => path !== "stays").concat("none"));
+                    const path = anyFile();
                     // Only a file that did not change since the last pass has a record that must stay.
                     if (!disk.has(path) || staged.get(path) !== disk.get(path)) return;
-                    const target = path.includes("/") && random(2) === 0 ? dirname(path) : path;
-                    const covered = recordsOf(sourceId).filter((one) => one.path === inSource(target) || one.path.startsWith(`${inSource(target)}/`));
-                    chmodSync(join(mine, target), 0o000);
+                    // Also the folder of an item, and the folder of a file item.
+                    const target = random(2) === 0 ? dirname(path) : path;
+                    const covered = recordsOf(sourceId).filter((one) => [...disk.keys()].some((name) => isBelow(name, target) && one.path === inSource(name)));
+                    chmodSync(at(target), 0o000);
                     try {
-                        if (!isClosed(join(mine, target))) return;
+                        if (!isClosed(at(target))) return;
                         expect(await source.pass(how)).toBe(true);
-                        const after = recordsOf(sourceId).filter((one) => covered.some(({ path: at }) => at === one.path));
+                        const after = recordsOf(sourceId).filter((one) => covered.some((older) => older.path === one.path));
                         expect(after).toEqual(covered);
-                        noLivingFileIsGone();
+                        expect(findGoneKeys(["never seen"])._unsafeUnwrap().isSure).toBe(false);
                     } finally {
-                        chmodSync(join(mine, target), 0o755);
+                        chmodSync(at(target), 0o755);
                     }
+                    noKeyIsWrong();
                     expect(await source.pass(how)).toBe(true);
                     settle();
                 },
@@ -203,7 +263,7 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
                     const rows = listFileKeys(owner)._unsafeUnwrap();
                     if (!(await source.pass(how, { records: failing }))) {
                         expect(listFileKeys(owner)._unsafeUnwrap()).toEqual(rows);
-                        noLivingFileIsGone();
+                        noKeyIsWrong();
                     }
                     expect(await source.pass(how)).toBe(true);
                     settle();
@@ -212,8 +272,9 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
                     const paths = [pick(NAMES), pick(NAMES), pick(NAMES)];
                     const made = await makeFileKeys(owner, paths.map(inSource));
                     if (made.isErr()) {
-                        // The person drew on a newer file at one of the paths.
+                        // A person drew on a newer file at one of the paths, and no pass ended since.
                         expect(made.error).toMatchObject({ type: "not_settled" });
+                        expect(paths.some((path) => held.some((one) => one.isLive && one.path === path && one.file !== staged.get(path)))).toBe(true);
                         return;
                     }
                     for (const [at, key] of made.value.entries()) {
@@ -227,7 +288,7 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
                     }
                 },
                 "two draw at one time": async () => {
-                    const path = pick([...disk.keys()].filter((path) => path !== "stays").concat("none"));
+                    const path = anyFile();
                     const file = disk.get(path);
                     // Before a pass, a new file at an old path is a save to a person, and unknown to an agent.
                     if (file === undefined || staged.get(path) !== file) return;
@@ -243,7 +304,7 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
                     else expect(key).toBe(known.key);
                 },
                 "a person draws while a pass runs": async () => {
-                    const path = pick([...disk.keys()].filter((path) => path !== "stays").concat("none"));
+                    const path = anyFile();
                     const file = disk.get(path);
                     if (file === undefined || staged.get(path) !== file) return;
                     const [passed, drawn] = await Promise.all([source.pass(how), makeKeyOfOpenFile(owner, place(path), stagedDir)]);
@@ -268,8 +329,23 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
                 if (isSure) expect(gone).toEqual([]);
             };
 
-            const check = async (): Promise<void> => {
+            /** Also in the middle of the work: the row of each file that lives still has the identity of that file. */
+            const noKeyIsWrong = (): void => {
                 noLivingFileIsGone();
+                const rows = new Map(
+                    listFileKeys(owner)
+                        ._unsafeUnwrap()
+                        .map((row) => [row.key, row.identity]),
+                );
+                for (const one of held) {
+                    const path = [...disk].find(([, file]) => file === one.file)?.[0];
+                    if (path === undefined) continue;
+                    expect([one.key, rows.get(one.key)]).toEqual([one.key, lastingIdentityOf(lstatSync(at(path), { bigint: true }))]);
+                }
+            };
+
+            const check = async (): Promise<void> => {
+                noKeyIsWrong();
                 const paths = [...staged.keys()];
                 const found = (await findFileKeys(owner, paths.map(inSource)))._unsafeUnwrap();
                 const namedBy = new Map<string, number>();
@@ -284,7 +360,7 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
                     expect(loose.get(file) ?? key).toBe(key);
                     loose.set(file, key);
                 }
-                if (isAway) return;
+                for (const path of links) expect([path, (await keyOfOpenFile(owner, place(path), stagedDir))._unsafeUnwrap()]).toEqual([path, null]);
                 for (const [path, file] of disk) {
                     const key = (await keyOfOpenFile(owner, place(path), stagedDir))._unsafeUnwrap();
                     const known = holder(file);
@@ -294,9 +370,13 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
                 }
             };
 
-            // A pass takes an empty folder for a disk that is not connected, thus one file always stays.
-            write("stays");
-            disk.set("stays", (files += 1));
+            for (const path of ["single/one", ...STAYS]) {
+                write(path);
+                disk.set(path, (files += 1));
+            }
+            // No item holds the file beside the file item.
+            disk.delete("single/beside");
+            tick();
             const names = Object.keys(steps);
             for (let at = 0; at < STEPS; at++) {
                 const name = pick(names);

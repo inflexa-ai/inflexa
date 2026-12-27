@@ -777,16 +777,26 @@ export const migrations: Migration[] = [
         // of owner: a comparison of the owner column with a value implies `IS NOT NULL`, thus each query still uses it.
         //
         // `staged_files.identity` is the identity of the file that the pass staged: for a copy, the one of the original.
-        // NULL: no pass read it yet. '': the file system gives none. Else it is the identity. The `ADD COLUMN` appends it
-        // after the foreign key, and rewrites no row.
+        // NULL: no pass read it yet, or a clear removed it with the hash. '': the file system gives none. Else it is the identity. The `CHECK` holds that a record
+        // with no hash names no file, also not with ''. The `ADD COLUMN` appends the column after the foreign key, and rewrites no
+        // row. SQLite reads each row one time to test the `CHECK`.
         //
         // `idx_staged_files_identity` serves the reads by identity, of one source and of all sources: the table is
         // `WITHOUT ROWID`, thus each entry also holds the source and the path. It holds the NULL entries too, which the
         // gone keys ask for. A write of a page of records pays for it.
         //
-        // `source_states.records_whole = 1` says that the last change of the records of the staged files ended with a pass
-        // that saw each file. A pass can stop with a moved file in no record, thus the pending mark sets 0 before the first
-        // change. A state from before the column takes 1: its records have no identity, thus the gone keys are unsure.
+        // `source_states.records_whole = 1` says that a pass proved a true record for each file of the source, and that no
+        // other writer changed the records or the live items since the start of that pass. While it is 1, a cleanup can
+        // delete the words of a key that no record holds, thus the default and each writer that proves nothing give 0. A
+        // state from before the column takes 0, because no pass proved it.
+        //
+        // `record_changes` counts the changes that are not of a pass. A pass reads it at its start, and its last write gives
+        // 1 only while the count is the same. The triggers of `source_items` raise it, thus a later writer of the items
+        // cannot forget it, and `writeArrivedFiles` raises it for the records of a download. A trigger only updates: a new
+        // state row would make its source visible in the views. A source with no state row counts as not whole.
+        //
+        // `source_reports.unproven_places` holds the places that the last pass did not prove. NULL: they are not known. It is
+        // not in `source_states`, because the views and the routes read that table.
         //
         // `deleted_projects` holds each deleted project whose regions can still be in Postgres. It has no foreign key,
         // because the project is gone. It has no index on `created_at`: it holds only the deletes that wait for Postgres.
@@ -809,9 +819,20 @@ export const migrations: Migration[] = [
             CREATE UNIQUE INDEX uq_file_keys_analysis_path ON file_keys(analysis_id, path) WHERE analysis_id IS NOT NULL AND gone_at IS NULL;
             CREATE UNIQUE INDEX uq_file_keys_source_identity ON file_keys(source_id, identity) WHERE source_id IS NOT NULL AND identity IS NOT NULL;
             CREATE UNIQUE INDEX uq_file_keys_analysis_identity ON file_keys(analysis_id, identity) WHERE analysis_id IS NOT NULL AND identity IS NOT NULL;
-            ALTER TABLE staged_files ADD COLUMN identity TEXT;
+            ALTER TABLE staged_files ADD COLUMN identity TEXT CHECK (identity IS NULL OR sha256 IS NOT NULL);
             CREATE INDEX idx_staged_files_identity ON staged_files(identity);
-            ALTER TABLE source_states ADD COLUMN records_whole INTEGER NOT NULL DEFAULT 1 CHECK (records_whole IN (0, 1));
+            ALTER TABLE source_states ADD COLUMN records_whole INTEGER NOT NULL DEFAULT 0 CHECK (records_whole IN (0, 1));
+            ALTER TABLE source_states ADD COLUMN record_changes INTEGER NOT NULL DEFAULT 0 CHECK (typeof(record_changes) = 'integer' AND record_changes >= 0);
+            ALTER TABLE source_reports ADD COLUMN unproven_places TEXT
+                CHECK (unproven_places IS NULL OR iif(json_valid(unproven_places), json_type(unproven_places) = 'array', 0));
+            CREATE TRIGGER trg_source_items_changes_insert AFTER INSERT ON source_items WHEN NEW.removed_at IS NULL
+                BEGIN UPDATE source_states SET record_changes = record_changes + 1, records_whole = 0 WHERE source_id = NEW.source_id; END;
+            CREATE TRIGGER trg_source_items_changes_update AFTER UPDATE OF path, is_dir, copy_allowed, removed_at ON source_items
+                WHEN (OLD.removed_at IS NULL OR NEW.removed_at IS NULL)
+                    AND (OLD.path, OLD.is_dir, OLD.copy_allowed, OLD.removed_at) IS NOT (NEW.path, NEW.is_dir, NEW.copy_allowed, NEW.removed_at)
+                BEGIN UPDATE source_states SET record_changes = record_changes + 1, records_whole = 0 WHERE source_id = NEW.source_id; END;
+            CREATE TRIGGER trg_source_items_changes_delete AFTER DELETE ON source_items WHEN OLD.removed_at IS NULL
+                BEGIN UPDATE source_states SET record_changes = record_changes + 1, records_whole = 0 WHERE source_id = OLD.source_id; END;
             CREATE TRIGGER trg_file_keys_key BEFORE UPDATE OF key ON file_keys
                 BEGIN SELECT RAISE(ABORT, 'file_keys.key never changes'); END;
             CREATE TABLE deleted_projects (

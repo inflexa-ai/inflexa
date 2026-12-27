@@ -45,6 +45,7 @@ import {
     type PassError,
     type PassOutcome,
     type PassProgress,
+    type PassSight,
     type ProfileStatusOf,
     type PublishLock,
     type SourceRecords,
@@ -357,8 +358,8 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
     }
 
     /** Bring the keys of the files of a source up to date after its pass. `before` are the rows at its start. */
-    async function settleKeys(sourceId: string, before: readonly FileKeyRow[], lostSight: boolean): Promise<void> {
-        const settled = await settleKeysOfSource(sourceId, before, lostSight);
+    async function settleKeys(sourceId: string, before: readonly FileKeyRow[], sight: PassSight): Promise<void> {
+        const settled = await settleKeysOfSource(sourceId, before, sight);
         if (settled.isErr()) log.warn({ err: settled.error, sourceId }, "the keys of the files of a source did not settle, and the next pass tries again");
     }
 
@@ -503,7 +504,7 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
                     if (!arrivals.has(sourceId)) await rm(arrivedDirOf(opts.sourcesDir, sourceId), { recursive: true, force: true });
                     const passed = await runPass(sourceId, cause, passOpts, progress);
                     // The refresh of the facts reads the keys, thus they settle before it.
-                    if (passed.isOk() && passed.value.kind !== "gone" && keysBefore !== null) await settleKeys(sourceId, keysBefore, passed.value.lostSight);
+                    if (passed.isOk() && passed.value.kind !== "gone" && keysBefore !== null) await settleKeys(sourceId, keysBefore, passed.value.sight);
                     return passed;
                 } catch (thrown) {
                     return err<PassOutcome, PassError>({ type: "io_failed", op: "pass", cause: thrown });

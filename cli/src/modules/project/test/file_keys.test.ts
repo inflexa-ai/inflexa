@@ -252,7 +252,7 @@ describe("a source whose files are copies", () => {
         const key = await draw("a.tiff");
         await rename(join(mine, "a.tiff"), join(mine, "b.tiff"));
         await write("a.tiff", "new one");
-        (await settleKeysOfSource(owner.id, listFileKeys(owner)._unsafeUnwrap(), false))._unsafeUnwrap();
+        (await settleKeysOfSource(owner.id, listFileKeys(owner)._unsafeUnwrap(), { isLost: false, recordChanges: 0 }))._unsafeUnwrap();
         await pass("copy");
         expect([await opened("b.tiff"), await read("b.tiff"), await opened("a.tiff"), await read("a.tiff")]).toEqual([key, key, null, identityAt("a.tiff")]);
     });
@@ -570,6 +570,19 @@ describe("a region that an agent draws", () => {
         expect(listFileKeys(owner)._unsafeUnwrap()).toHaveLength(30);
     });
 
+    test.each(["link", "copy"] as const)("one call for a moved file and a new file at its old path, each staged entry a %s", async (how) => {
+        await write("a.tiff", "one");
+        await pass(how);
+        const key = await drawn("a.tiff");
+        await mkdir(join(mine, "sub"));
+        await rename(join(mine, "a.tiff"), join(mine, "sub/a.tiff"));
+        await write("a.tiff", "new");
+        await pass(how);
+        const asked = [inSource("a.tiff"), inSource("sub/a.tiff")];
+        expect((await makeFileKeys(owner, asked))._unsafeUnwrap()).toEqual([identityAt("a.tiff"), key]);
+        expect((await findFileKeys(owner, asked))._unsafeUnwrap()).toEqual([identityAt("a.tiff"), key]);
+    });
+
     test("a file that is not staged gets no key", async () => {
         expect(await drawn("a.tiff")).toBeNull();
         expect(listFileKeys(owner)._unsafeUnwrap()).toEqual([]);
@@ -679,6 +692,25 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a loo
         expect([await read("b.tiff"), await read("a.tiff")]).toEqual([key, identityAt("a.tiff")]);
     });
 
+    test("a new file at the old path of a file that moved to a folder of the source that the pass cannot read does not get its key", async () => {
+        const other = join(home, "other");
+        await mkdir(other);
+        const entry = source.add(other, true);
+        await write("a.tiff", "one");
+        await write("stays.tiff", "stays");
+        await pass();
+        const key = await draw("a.tiff");
+        const rows = listFileKeys(owner)._unsafeUnwrap();
+        await rename(join(mine, "a.tiff"), join(other, "a.tiff"));
+        await write("a.tiff", "new");
+        chmodSync(other, 0o000);
+        await pass();
+        chmodSync(other, 0o755);
+        expect([listFileKeys(owner)._unsafeUnwrap(), await read("a.tiff")]).toEqual([rows, null]);
+        await pass();
+        expect((await findFileKeys(owner, [`${entry}/a.tiff`, inSource("a.tiff")]))._unsafeUnwrap()).toEqual([key, identityAt("a.tiff")]);
+    });
+
     test("a file that stays unreadable does not hold the save of another file back", async () => {
         await write("a.tiff", "one");
         await write("closed.tiff", "closed");
@@ -718,4 +750,19 @@ test("a new file with the size and the time of a file whose staged link stayed d
     await pass();
     expect(await read("a.tiff")).toBe(identityAt("a.tiff"));
     expect(identityAt("a.tiff")).not.toBe(older ?? "");
+});
+
+test("a link at the path of a file with a region gives nobody the key of that file, and a deleted file still gives it", async () => {
+    await write("a.tiff", "one");
+    await write("stays.tiff", "stays");
+    await pass();
+    const key = await draw("a.tiff");
+    await rename(join(mine, "a.tiff"), join(home, "away.tiff"));
+    expect(await opened("a.tiff")).toBe(key);
+    for (const target of [join(home, "away.tiff"), join(mine, "stays.tiff"), join(home, "nothing")]) {
+        await symlink(target, join(mine, "a.tiff"));
+        expect([target, await opened("a.tiff")]).toEqual([target, null]);
+        expect((await makeKeyOfOpenFile(owner, place("a.tiff"), source.stagedDir))._unsafeUnwrap()).toBeNull();
+        await rm(join(mine, "a.tiff"));
+    }
 });

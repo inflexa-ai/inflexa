@@ -5,16 +5,18 @@ import type { Database } from "bun:sqlite";
 import { freshDb } from "../../test_support/db.ts";
 import { asStr256 } from "../../lib/types.ts";
 import {
-    CLEAR_STAGED_FILE_HASHES_SQL,
-    clearStagedFileHashes,
+    CLEAR_STAGED_FILES_SQL,
+    clearStagedFiles,
     createProject,
     DELETE_STAGED_FILES_SQL,
     deleteProject,
     deleteStagedFiles,
+    markProfilePending,
     type StagedFile,
+    writeArrivedFiles,
     writeStagedFiles,
 } from "../primary_mutation.ts";
-import { LIST_STAGED_FILES_SQL, listStagedFiles, STAGED_FILE_PAGE, type StagedFileRecord } from "../primary_query.ts";
+import { getSourceState, LIST_STAGED_FILES_SQL, listStagedFiles, STAGED_FILE_PAGE, type StagedFileRecord } from "../primary_query.ts";
 
 let conn: Database;
 
@@ -106,10 +108,10 @@ describe("listStagedFiles", () => {
         writeStagedFiles(sourceId, [staged("a"), staged("b", { identity: null })])._unsafeUnwrap();
         conn.query("INSERT INTO staged_files (path, version_tag, size_bytes, source_id) VALUES ('c', '1:1:1', 1, ?)").run(sourceId);
 
-        expect(recordsOf(sourceId).map((r) => [r.path, r.identityRead])).toEqual([
-            ["a", true],
-            ["b", true],
-            ["c", false],
+        expect(recordsOf(sourceId).map((r) => [r.path, r.identity, r.identityRead])).toEqual([
+            ["a", "i-1", true],
+            ["b", null, true],
+            ["c", null, false],
         ]);
     });
 
@@ -134,7 +136,7 @@ describe("writeStagedFiles", () => {
     test("replaces the record of a path, and a path named two times keeps its last entry", () => {
         const { sourceId } = sourceOf("upsert");
         writeStagedFiles(sourceId, [staged("a", { sizeBytes: 1 }), staged("b", { sizeBytes: 1 })])._unsafeUnwrap();
-        clearStagedFileHashes(sourceId, ["a"])._unsafeUnwrap();
+        clearStagedFiles(sourceId, ["a"])._unsafeUnwrap();
 
         writeStagedFiles(sourceId, [
             staged("a", { sizeBytes: 2 }),
@@ -189,21 +191,97 @@ describe("writeStagedFiles", () => {
     });
 });
 
-describe("clearStagedFileHashes and deleteStagedFiles", () => {
-    test("clear sets the hash and the staged time of the named paths of one source to null", () => {
+describe("the schema of the identity of a record", () => {
+    test.each(["i-1", ""])("a record with no hash takes no identity %j, at its insert and at an update", (identity) => {
+        const { sourceId } = sourceOf("no-hash");
+        writeStagedFiles(sourceId, [staged("a")])._unsafeUnwrap();
+        const insert = conn.query("INSERT INTO staged_files (path, version_tag, size_bytes, identity, source_id) VALUES ('b', '1:1:1', 1, ?, ?)");
+        const clearHashOnly = conn.query("UPDATE staged_files SET sha256 = NULL, staged_at = NULL, identity = ? WHERE source_id = ?");
+
+        expect(() => insert.run(identity, sourceId)).toThrow("CHECK constraint failed: identity IS NULL OR sha256 IS NOT NULL");
+        expect(() => clearHashOnly.run(identity, sourceId)).toThrow("CHECK constraint failed: identity IS NULL OR sha256 IS NOT NULL");
+
+        expect(pathsOf(sourceId)).toEqual(["a"]);
+        expect(identitiesOf(sourceId)).toEqual(["i-1"]);
+    });
+});
+
+describe("writeArrivedFiles", () => {
+    /** A source with whole records: it has no item, thus only the flag says so. */
+    function wholeSource(): string {
+        const { sourceId } = sourceOf("arrived");
+        markProfilePending(sourceId)._unsafeUnwrap();
+        conn.query("UPDATE source_states SET records_whole = 1 WHERE source_id = ?").run(sourceId);
+        return sourceId;
+    }
+
+    const proofOf = (sourceId: string): { recordsWhole: boolean; recordChanges: number } | null => {
+        const state = getSourceState(sourceId)._unsafeUnwrap();
+        return state === null ? null : { recordsWhole: state.recordsWhole, recordChanges: state.recordChanges };
+    };
+
+    test("writes the records, raises the counter, and says that the records are not whole, also in a source that was whole", () => {
+        const sourceId = wholeSource();
+
+        writeArrivedFiles(sourceId, [staged("a"), staged("b")])._unsafeUnwrap();
+
+        expect(pathsOf(sourceId)).toEqual(["a", "b"]);
+        expect(proofOf(sourceId)).toEqual({ recordsWhole: false, recordChanges: 1 });
+
+        writeArrivedFiles(sourceId, [staged("a")])._unsafeUnwrap();
+
+        expect(proofOf(sourceId)).toEqual({ recordsWhole: false, recordChanges: 2 });
+    });
+
+    test("writes no record and keeps the proof when a record is refused", () => {
+        const sourceId = wholeSource();
+
+        const written = writeArrivedFiles(sourceId, [staged("a"), staged("")]);
+
+        expect(written._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "check" });
+        expect(pathsOf(sourceId)).toEqual([]);
+        expect(proofOf(sourceId)).toEqual({ recordsWhole: true, recordChanges: 0 });
+    });
+
+    test("keeps the proof for an empty list, and for the write of a pass", () => {
+        const sourceId = wholeSource();
+
+        writeArrivedFiles(sourceId, [])._unsafeUnwrap();
+        writeStagedFiles(sourceId, [staged("a")])._unsafeUnwrap();
+
+        expect(proofOf(sourceId)).toEqual({ recordsWhole: true, recordChanges: 0 });
+    });
+
+    test("makes no state row", () => {
+        const { sourceId } = sourceOf("no-row");
+
+        writeArrivedFiles(sourceId, [staged("a")])._unsafeUnwrap();
+
+        expect(pathsOf(sourceId)).toEqual(["a"]);
+        expect(proofOf(sourceId)).toBeNull();
+    });
+});
+
+describe("clearStagedFiles and deleteStagedFiles", () => {
+    test("clear sets the hash, the staged time, and the identity of the named paths of one source to null", () => {
         const { sourceId } = sourceOf("clear");
         const { sourceId: other } = sourceOf("clear-other");
         writeStagedFiles(sourceId, [staged("a"), staged("b")])._unsafeUnwrap();
         writeStagedFiles(other, [staged("a")])._unsafeUnwrap();
 
-        clearStagedFileHashes(sourceId, ["a", "a", "missing"])._unsafeUnwrap();
+        clearStagedFiles(sourceId, ["a", "a", "missing"])._unsafeUnwrap();
 
         expect(recordsOf(sourceId).map((r) => [r.path, r.sha256 === null, r.stagedAt === null])).toEqual([
             ["a", true, true],
             ["b", false, false],
         ]);
         expect(recordsOf(other)[0]?.sha256).toBe("a".repeat(64));
-        expect(identitiesOf(sourceId)).toEqual(["i-1", "i-1"]);
+        expect(identitiesOf(sourceId)).toEqual([null, "i-1"]);
+        expect(identitiesOf(other)).toEqual(["i-1"]);
+        expect(recordsOf(sourceId).map((r) => [r.identity, r.identityRead])).toEqual([
+            [null, false],
+            ["i-1", true],
+        ]);
     });
 
     test("delete removes the records of the named paths of one source", () => {
@@ -226,22 +304,22 @@ describe("clearStagedFileHashes and deleteStagedFiles", () => {
             paths.map((path) => staged(path)),
         )._unsafeUnwrap();
 
-        clearStagedFileHashes(sourceId, paths)._unsafeUnwrap();
+        clearStagedFiles(sourceId, paths)._unsafeUnwrap();
         expect(conn.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM staged_files WHERE sha256 IS NULL").get()?.n).toBe(paths.length);
         deleteStagedFiles(sourceId, paths)._unsafeUnwrap();
         expect(recordsOf(sourceId)).toEqual([]);
     });
 
     test("each statement probes the key once for each path", () => {
-        for (const sql of [CLEAR_STAGED_FILE_HASHES_SQL, DELETE_STAGED_FILES_SQL]) {
+        for (const sql of [CLEAR_STAGED_FILES_SQL, DELETE_STAGED_FILES_SQL]) {
             expect(planOf(sql, "s", "[]")[0]).toBe("SEARCH staged_files USING PRIMARY KEY (source_id=? AND path=?)");
         }
     });
 
     test("a source with no row and an empty list are no error", () => {
-        expect(clearStagedFileHashes("s-deleted", ["a"]).isOk()).toBe(true);
+        expect(clearStagedFiles("s-deleted", ["a"]).isOk()).toBe(true);
         expect(deleteStagedFiles("s-deleted", ["a"]).isOk()).toBe(true);
-        expect(clearStagedFileHashes("s-deleted", []).isOk()).toBe(true);
+        expect(clearStagedFiles("s-deleted", []).isOk()).toBe(true);
         expect(deleteStagedFiles("s-deleted", []).isOk()).toBe(true);
     });
 });
