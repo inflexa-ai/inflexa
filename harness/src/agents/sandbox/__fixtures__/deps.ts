@@ -94,10 +94,10 @@ export function makeFakeSandboxAgentDeps(over: MakeDepsOverrides = {}): SandboxA
 export function healthySandboxTail(): Pick<SandboxClient, "isAlive" | "isAliveById" | "teardown" | "teardownById" | "waitUntilGone" | "listManagedSandboxes"> {
     return {
         isAlive() {
-            return Promise.resolve({ alive: true, oomKilled: false });
+            return Promise.resolve({ alive: true });
         },
         isAliveById() {
-            return Promise.resolve({ alive: true, oomKilled: false });
+            return Promise.resolve({ alive: true });
         },
         async teardown() {},
         async teardownById() {},

@@ -1241,19 +1241,16 @@ describe("docker teardown / isAlive", () => {
         // 404 (never created) → dead.
         expect((await ops.isAlive({ sandboxId: "missing", host: "h", port: 1, backend: "docker" }))._unsafeUnwrap()).toEqual({
             alive: false,
-            oomKilled: false,
         });
 
         running.set("alive", true);
         expect((await ops.isAlive({ sandboxId: "alive", host: "h", port: 1, backend: "docker" }))._unsafeUnwrap()).toEqual({
             alive: true,
-            oomKilled: false,
         });
 
         running.set("stopped", false);
         expect((await ops.isAlive({ sandboxId: "stopped", host: "h", port: 1, backend: "docker" }))._unsafeUnwrap()).toEqual({
             alive: false,
-            oomKilled: false,
         });
     });
 
@@ -1269,7 +1266,7 @@ describe("docker teardown / isAlive", () => {
         oomKilled.add("oomed");
         expect((await ops.isAlive({ sandboxId: "oomed", host: "h", port: 1, backend: "docker" }))._unsafeUnwrap()).toEqual({
             alive: false,
-            oomKilled: true,
+            passedLimit: "memory",
         });
     });
 

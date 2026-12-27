@@ -175,8 +175,8 @@ const client: SandboxClient = {
         backend.execIds.push(execId);
         return backend.exec(ref, request, emit, access);
     },
-    isAlive: () => Promise.resolve({ alive: true, oomKilled: false }),
-    isAliveById: () => Promise.resolve({ alive: true, oomKilled: false }),
+    isAlive: () => Promise.resolve({ alive: true }),
+    isAliveById: () => Promise.resolve({ alive: true }),
     teardown: (ref) => teardown(ref.sandboxId),
     teardownById: teardown,
     waitUntilGone: (sandboxId) =>

@@ -12,7 +12,7 @@
 
 import { errorMessageOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
-import type { ExecResult, SandboxLiveness, SandboxRef } from "./types.js";
+import type { ExecResult, SandboxLimit, SandboxLiveness, SandboxRef } from "./types.js";
 
 /**
  * Consecutive `unavailable` polls tolerated before probing. On the fast poll
@@ -26,7 +26,7 @@ export const PROBE_AFTER_UNAVAILABLE_POLLS = 4;
 export type PollLivenessOutcome = "ok" | "unavailable";
 
 export type ProbeVerdict =
-    | { readonly kind: "dead"; readonly oomKilled: boolean }
+    | { readonly kind: "dead"; readonly passedLimit?: SandboxLimit }
     | { readonly kind: "alive" }
     | { readonly kind: "inconclusive"; readonly detail: string };
 
@@ -67,7 +67,7 @@ export async function probeLiveness(isAlive: (ref: SandboxRef) => Promise<Sandbo
     } catch (cause) {
         return { kind: "inconclusive", detail: errorMessageOf(cause) ?? textOf(cause) };
     }
-    return liveness.alive ? { kind: "alive" } : { kind: "dead", oomKilled: liveness.oomKilled };
+    return liveness.alive ? { kind: "alive" } : { kind: "dead", passedLimit: liveness.passedLimit };
 }
 
 /**
@@ -75,14 +75,15 @@ export async function probeLiveness(isAlive: (ref: SandboxRef) => Promise<Sandbo
  * exec cut by the end of the earlier machine. `sandbox-no-exec-token`: the machine has no exec token, thus the
  * command did not run, and the lease replaces the machine.
  */
-export type SyntheticFailureReason = "sandbox-oom-killed" | "sandbox-dead" | "sandbox-replaced" | "sandbox-no-exec-token";
+export type SyntheticFailureReason = "sandbox-oom-killed" | "sandbox-disk-full" | "sandbox-dead" | "sandbox-replaced" | "sandbox-no-exec-token";
 
 /**
- * An OOM-killed machine gets a distinguishable reason so the step failure
- * reads "exceeded its memory limit", not a mystery death.
+ * A machine that passed a limit gets its own reason, so the step failure
+ * names the limit, not a mystery death.
  */
-export function syntheticFailureReason(liveness: Pick<SandboxLiveness, "oomKilled">): SyntheticFailureReason {
-    return liveness.oomKilled ? "sandbox-oom-killed" : "sandbox-dead";
+export function syntheticFailureReason(passedLimit: SandboxLimit | undefined): SyntheticFailureReason {
+    if (passedLimit === undefined) return "sandbox-dead";
+    return passedLimit === "memory" ? "sandbox-oom-killed" : "sandbox-disk-full";
 }
 
 /** The synthetic-failure `ExecResult` for an exec whose machine died under it. */

@@ -506,8 +506,8 @@ function sandboxClientOf(spawn: SandboxClient["createSandbox"]): SandboxClient {
     return {
         createSandbox: spawn,
         exec: () => Promise.reject(new Error("exec: the steps run a tool-less agent")),
-        isAlive: () => Promise.resolve({ alive: true, oomKilled: false }),
-        isAliveById: () => Promise.resolve({ alive: true, oomKilled: false }),
+        isAlive: () => Promise.resolve({ alive: true }),
+        isAliveById: () => Promise.resolve({ alive: true }),
         teardown: () => Promise.resolve(undefined),
         teardownById: () => Promise.resolve(undefined),
         waitUntilGone: () => Promise.resolve(undefined),

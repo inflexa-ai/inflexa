@@ -10,7 +10,7 @@ import type { SandboxClient } from "../../../sandbox/client.js";
 import type { ExecEmit, ExecRequest, ExecResult, SandboxRef } from "../../../sandbox/types.js";
 import { createExecuteCommandTool, execNote } from "../execute-command.js";
 import { leaseOverClient } from "../../../sandbox/__fixtures__/leases.js";
-import { EXEC_STREAM_BYTE_CAP } from "../result-bounds.js";
+import { boundExecResult, EXEC_STREAM_BYTE_CAP } from "../result-bounds.js";
 import { presentAt } from "../../../lib/present.js";
 import { awaitOk } from "../../../lib/test/result-assert.js";
 import { healthySandboxTail } from "../../../agents/sandbox/__fixtures__/deps.js";
@@ -307,6 +307,28 @@ describe("a command whose list of files passed the limit", () => {
 
         expect(output).toMatchObject({ status: "ok", exitCode: 0, stdout: "done" });
         expect(JSON.stringify(output)).toContain("the list of the files that it read and wrote is incomplete");
+    });
+});
+
+describe("the description of execute_command", () => {
+    it("says where large temporary files go, before a command can pass the disk limit", () => {
+        const tool = createExecuteCommandTool({ lease: leaseOverClient(makeFakeClient({}), makeSandboxRef()), defaultCwd: DEFAULT_CWD });
+
+        expect(tool.description).toContain("TMPDIR");
+        expect(tool.description).toContain("working directory");
+    });
+});
+
+describe("execNote — a machine that passed its disk limit", () => {
+    it("says that the disk was the cause, and where large temporary files go", () => {
+        const note = execNote({
+            ...boundExecResult({ execId: "e1", exitCode: null, stdout: "", stderr: "", durationMs: null, timedOut: false }),
+            syntheticFailure: { reason: "sandbox-disk-full" },
+        });
+
+        expect(note).toContain("used more disk than permitted");
+        expect(note).toContain("working directory");
+        expect(note).not.toContain("more memory");
     });
 });
 

@@ -29,7 +29,7 @@ import { sandboxExecOutcomeOf } from "./exec-outcome.js";
 import { createK8sSandboxOps } from "./k8s-client.js";
 import { mountCoordsOf, sandboxWriteTail, type MountPlanCoords } from "./mount-plan.js";
 import { SandboxFailure, startRefused, type SandboxError } from "./sandbox-error.js";
-import type { FarmSource, ResolveSandboxLabels, SandboxLabels, SandboxLiveness, SandboxRef, SandboxSpec, ToolchainSource } from "./types.js";
+import type { FarmSource, ResolveSandboxLabels, SandboxDisk, SandboxLabels, SandboxLiveness, SandboxRef, SandboxSpec, ToolchainSource } from "./types.js";
 import { workloadIdentityOf, type SandboxExecutor } from "./workload-identity.js";
 
 /**
@@ -122,6 +122,8 @@ export type CreateSandboxClientConfig = {
      * on the farm resolver.
      */
     libStorePvcRoot?: string;
+    /** K8s, and required there. */
+    disk?: SandboxDisk;
     /** K8s: node selector pinning sandbox pods to the dedicated agent pool. */
     nodeSelector?: Record<string, string>;
     /** K8s: tolerations letting sandbox pods land on the tainted agent nodes. */
@@ -183,6 +185,13 @@ export async function precreateRecordDir(deps: { ownRoot: string; stepTreeAccess
     if (deps.stepTreeAccess === "world-writable") await chmod(recordDir, 0o777);
 }
 
+function kubernetesDisk(disk: SandboxDisk | undefined): SandboxDisk {
+    if (disk === undefined || !(disk.requestGb > 0 && disk.requestGb <= disk.limitGb)) {
+        throw new Error("createSandboxClient: the k8s backend needs a disk limit, and a request up to it — else one sandbox can fill the disk of its node");
+    }
+    return disk;
+}
+
 export function createSandboxClient(config: CreateSandboxClientConfig): SandboxClient {
     const backend = config.backend ?? config.env.backend;
     // Normalized once, here, and handed to the backends and to the client
@@ -240,6 +249,7 @@ export function createSandboxClient(config: CreateSandboxClientConfig): SandboxC
                   farmSource: config.farmSource,
                   toolchainSource,
                   packageStore: config.packageStore,
+                  disk: kubernetesDisk(config.disk),
                   nodeSelector: config.nodeSelector,
                   tolerations: config.tolerations,
                   runtimeClassName: config.runtimeClassName,

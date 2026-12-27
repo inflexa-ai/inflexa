@@ -20,6 +20,7 @@ import { errAsync, okAsync } from "neverthrow";
 import { createK8sSandboxOps, waitForPodReady, type BatchJobApi, type CorePodApi, type K8sClientConfig } from "../k8s-client.js";
 import { waitUntilMachineGone } from "../machine-gone.js";
 import { keyedSandboxIdentity } from "../identity.js";
+import { PROBE_AFTER_UNAVAILABLE_POLLS } from "../liveness.js";
 import type { ConfirmStart, FarmSource, SandboxReadMounts } from "../types.js";
 import { splitSpawn, type TestSpawn } from "../__fixtures__/spawn.js";
 import { passGate } from "../../lib/hooks.js";
@@ -124,6 +125,7 @@ async function spawnSandbox(
         image: "sandbox-base:latest",
         namespace: "sandbox",
         farmSource: FIXED_FARM,
+        disk: { requestGb: 10, limitGb: 50 },
         sessionPvcRoot: SESSION_PVC_ROOT,
         sessionPvc: "cortex-sessions",
         batchApi: stub.batchApi,
@@ -134,6 +136,25 @@ async function spawnSandbox(
     const result = await ops.createSandbox(...splitSpawn(spawn), keyedSandboxIdentity(spawn.runId, "lease#1"), {});
     return { stub, ops, result };
 }
+
+describe("the disk of a sandbox", () => {
+    const running: V1Pod = { status: { phase: "Running", podIP: "10.0.0.1", conditions: [{ type: "Ready", status: "True" }] }, metadata: { name: "p" } };
+
+    test("has the limit of the config, and the node reserves the request", async () => {
+        const { stub } = await spawnSandbox([running], { ops: { disk: { requestGb: 12, limitGb: 70 } } });
+
+        const { resources } = presentAt(presentAt(stub.createdJobs, 0).spec?.template.spec?.containers ?? [], 0);
+        expect(resources?.limits?.["ephemeral-storage"]).toBe("70Gi");
+        expect(resources?.requests?.["ephemeral-storage"]).toBe("12Gi");
+    });
+
+    test("the ended pod stays until the exec can read its cause", async () => {
+        const { stub } = await spawnSandbox([running]);
+        const slowestProbeSeconds = PROBE_AFTER_UNAVAILABLE_POLLS * (10 + 10);
+
+        expect(presentAt(stub.createdJobs, 0).spec?.ttlSecondsAfterFinished).toBeGreaterThan(2 * slowestProbeSeconds);
+    });
+});
 
 describe("k8s createSandbox", () => {
     test("creates a Job with no egress target", async () => {
@@ -509,6 +530,7 @@ describe("k8s host-side lock gate (libStorePvcRoot)", () => {
             image: "sandbox-base:latest",
             namespace: "sandbox",
             farmSource: FIXED_FARM,
+            disk: { requestGb: 10, limitGb: 50 },
             sessionPvcRoot: SESSION_PVC_ROOT,
             sessionPvc: "cortex-sessions",
             libStorePvc: "cortex-libs",
@@ -768,6 +790,7 @@ describe("k8s job ownership labels", () => {
             image: "sandbox-base:latest",
             namespace: "sandbox",
             farmSource: FIXED_FARM,
+            disk: { requestGb: 10, limitGb: 50 },
             sessionPvcRoot: SESSION_PVC_ROOT,
             sessionPvc: "cortex-sessions",
             batchApi: stub.batchApi,
@@ -792,6 +815,7 @@ describe("k8s label set", () => {
             image: "sandbox-base:latest",
             namespace: "sandbox",
             farmSource: FIXED_FARM,
+            disk: { requestGb: 10, limitGb: 50 },
             sessionPvcRoot: SESSION_PVC_ROOT,
             sessionPvc: "cortex-sessions",
             batchApi: stub.batchApi,
@@ -893,6 +917,7 @@ describe("k8s teardown", () => {
             image: "sandbox-base:latest",
             namespace: "sandbox",
             farmSource: FIXED_FARM,
+            disk: { requestGb: 10, limitGb: 50 },
             sessionPvcRoot: SESSION_PVC_ROOT,
             batchApi: stub.batchApi,
             coreApi: stub.coreApi,
@@ -913,6 +938,7 @@ describe("k8s teardown", () => {
             image: "sandbox-base:latest",
             namespace: "sandbox",
             farmSource: FIXED_FARM,
+            disk: { requestGb: 10, limitGb: 50 },
             sessionPvcRoot: SESSION_PVC_ROOT,
             batchApi: stub.batchApi,
             coreApi: stub.coreApi,
@@ -981,6 +1007,7 @@ describe("k8s isAlive", () => {
                 image: "sandbox-base:latest",
                 namespace: "sandbox",
                 farmSource: FIXED_FARM,
+                disk: { requestGb: 10, limitGb: 50 },
                 sessionPvcRoot: SESSION_PVC_ROOT,
                 batchApi: stub.batchApi,
                 coreApi: stub.coreApi,
@@ -994,8 +1021,25 @@ describe("k8s isAlive", () => {
                 })
             )._unsafeUnwrap();
             expect(liveness.alive).toBe(expected);
-            expect(liveness.oomKilled).toBe(false);
+            expect(liveness.passedLimit).toBeUndefined();
         }
+    });
+
+    // The texts of the kubelet (`pkg/kubelet/eviction/helpers.go`).
+    test.each([
+        ["Pod ephemeral local storage usage exceeds the total limit of containers 50Gi. ", "disk"],
+        ['Container sandbox exceeded its local ephemeral storage limit "50Gi". ', "disk"],
+        ["The node was low on resource: ephemeral-storage. Threshold quantity: 2146223340, available: 1Gi. ", undefined],
+    ] as const)("an evicted pod with the message %p gives the limit %p", async (message, passedLimit) => {
+        const { ops } = await spawnSandbox([
+            { status: { phase: "Running", podIP: "10.0.0.1", conditions: [{ type: "Ready", status: "True" }] }, metadata: { name: "p" } },
+            { status: { phase: "Failed", reason: "Evicted", message }, metadata: { name: "p" } },
+        ]);
+
+        const liveness = (await ops.isAlive({ sandboxId: "sbx-disk", host: "h", port: 1, backend: "k8s" }))._unsafeUnwrap();
+
+        expect(liveness.alive).toBe(false);
+        expect(liveness.passedLimit).toBe(passedLimit);
     });
 
     test("Failed pod with an OOMKilled container reports the OOM cause", async () => {
@@ -1021,6 +1065,7 @@ describe("k8s isAlive", () => {
             image: "sandbox-base:latest",
             namespace: "sandbox",
             farmSource: FIXED_FARM,
+            disk: { requestGb: 10, limitGb: 50 },
             sessionPvcRoot: SESSION_PVC_ROOT,
             batchApi: stub.batchApi,
             coreApi: stub.coreApi,
@@ -1033,7 +1078,7 @@ describe("k8s isAlive", () => {
                 backend: "k8s",
             })
         )._unsafeUnwrap();
-        expect(liveness).toEqual({ alive: false, oomKilled: true });
+        expect(liveness).toEqual({ alive: false, passedLimit: "memory" });
     });
 });
 
@@ -1052,6 +1097,7 @@ describe("k8s createSandbox — the farm mounts", () => {
             image: "sandbox-base:latest",
             namespace: "sandbox",
             farmSource,
+            disk: { requestGb: 10, limitGb: 50 },
             toolchainSource,
             sessionPvcRoot: SESSION_PVC_ROOT,
             sessionPvc: "cortex-sessions",

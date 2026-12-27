@@ -380,7 +380,8 @@ and it MUST NOT throw:
 - **dead**: the machine is observably dead. The exec MUST return a
   synthetic-failure `ExecResult` with no wait for the deadline. The reason MUST
   be `"sandbox-oom-killed"` when the backend gives the memory limit as the cause
-  of the death, and `"sandbox-dead"` for each other cause.
+  of the death, `"sandbox-disk-full"` when the backend gives the disk limit of the
+  machine as the cause, and `"sandbox-dead"` for each other cause.
 - **alive**: the machine runs, for example with a slow exec or a non-200 answer.
   The exec MUST reset the count and continue to poll, bounded by the deadline.
 - **inconclusive**: the inspect threw, for example on a transient error of the
@@ -403,6 +404,13 @@ and only the deadline bounds it.
 - **GIVEN** an exec whose machine the backend reports as OOM-killed
 - **WHEN** the probe runs
 - **THEN** the synthetic-failure result carries the reason `"sandbox-oom-killed"`
+
+#### Scenario: A machine that passed its disk limit gives its own reason
+
+- **GIVEN** an exec whose pod the kubelet evicted for the disk limit of the pod
+- **WHEN** the probe runs
+- **THEN** the synthetic-failure result carries the reason `"sandbox-disk-full"`
+- **AND** an eviction for a full node carries the reason `"sandbox-dead"`
 
 #### Scenario: A slow machine that is alive never fails the exec
 

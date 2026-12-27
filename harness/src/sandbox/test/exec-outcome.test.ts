@@ -21,8 +21,9 @@ describe("sandboxExecOutcomeOf", () => {
             sandboxExecOutcomeOf(execResult({ exitCode: 124, timedOut: true })),
             sandboxExecOutcomeOf(execResult({ exitCode: null, timedOut: true, syntheticFailure: { reason: "sandbox-dead" } })),
             sandboxExecOutcomeOf(execResult({ exitCode: 137, timedOut: true, syntheticFailure: { reason: "sandbox-oom-killed" } })),
+            sandboxExecOutcomeOf(execResult({ exitCode: null, syntheticFailure: { reason: "sandbox-disk-full" } })),
         ];
-        expect(outcomes).toEqual(["ok", "nonzero", "nonzero", "timeout", "synthetic-dead", "synthetic-oom"]);
+        expect(outcomes).toEqual(["ok", "nonzero", "nonzero", "timeout", "synthetic-dead", "synthetic-oom", "synthetic-disk"]);
     });
 });
 

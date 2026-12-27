@@ -45,7 +45,7 @@ function sweep(opts: { readonly machines?: readonly ManagedSandbox[]; readonly r
             pool,
             sandboxClient: {
                 listManagedSandboxes: () => Promise.resolve([...(opts.machines ?? [])]),
-                isAliveById: (sandboxId) => Promise.resolve({ alive: opts.alive?.includes(sandboxId) ?? false, oomKilled: false }),
+                isAliveById: (sandboxId) => Promise.resolve({ alive: opts.alive?.includes(sandboxId) ?? false }),
                 teardownById: (sandboxId) => {
                     if (sandboxId === "sbx-stuck") return Promise.reject(new Error("the backend does not answer"));
                     removed.push(sandboxId);

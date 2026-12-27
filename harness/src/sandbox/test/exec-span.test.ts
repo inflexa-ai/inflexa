@@ -49,7 +49,7 @@ const deadMachineClient = createSandboxClient({
     farmSource: { kind: "fixed", location: { farmPath: "/store/farms/catalog" } },
     execDeps: {
         fetch: Object.assign(() => Promise.reject(new Error("connection refused")), { preconnect: fetch.preconnect }),
-        isAlive: () => Promise.resolve({ alive: false, oomKilled: false }),
+        isAlive: () => Promise.resolve({ alive: false }),
     },
 });
 

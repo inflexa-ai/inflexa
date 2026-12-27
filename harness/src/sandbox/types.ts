@@ -115,16 +115,23 @@ export type PackageRequestOutcome =
 export type ExtendAnalysisFarm = (analysisId: string, queries: readonly PackageQuery[]) => ResultAsync<readonly PackageRequestOutcome[], GateFailure>;
 
 /**
- * Per-sandbox-machine liveness verdict. `oomKilled` is meaningful only when
- * `alive` is false: true when the backend reports the machine was killed for
- * exceeding its memory limit (Docker `State.OOMKilled`; K8s container
- * terminated reason `OOMKilled`) — the exec surfaces it as the
- * `sandbox-oom-killed` failure reason instead of the generic `sandbox-dead`.
+ * Per-sandbox-machine liveness verdict. `passedLimit` is there only when
+ * `alive` is false and the backend names the limit that ended the machine:
+ * the memory (Docker `State.OOMKilled`; K8s container terminated reason
+ * `OOMKilled`) or the disk of the pod (an eviction by the kubelet).
  */
 export type SandboxLiveness = {
     readonly alive: boolean;
-    readonly oomKilled: boolean;
+    readonly passedLimit?: SandboxLimit;
 };
+
+export type SandboxLimit = "memory" | "disk";
+
+/**
+ * The disk of one sandbox on its node, in GiB: `/tmp`, and each other file outside the mounts. The node reserves
+ * `requestGb`. When its disk gets full, the kubelet first ends the pods that use more than their request.
+ */
+export type SandboxDisk = { readonly requestGb: number; readonly limitGb: number };
 
 export type SandboxRef = PersistedSandboxRef;
 

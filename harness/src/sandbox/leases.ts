@@ -66,6 +66,7 @@ import type { SandboxClient } from "./client.js";
 import { noteExecOutcome, summarizeExec } from "./exec-outcome.js";
 import { ACCESS_VALID_MS, leaseStepExecId, type ExecAccess } from "./exec.js";
 import { keyedSandboxIdentity } from "./identity.js";
+import { syntheticFailureReason } from "./liveness.js";
 import { LEASE_OBJECT, leaseIdPrefix, leaseRecordsDirOf, leaseRecordTail, newLeaseId, withoutLeaseIds } from "./lease-names.js";
 import { readMountsOf } from "./read-mounts.js";
 import { registerSandboxReconciler } from "./reconciler.js";
@@ -102,6 +103,21 @@ const HEALTH_TIMEOUT_MS = 10_000;
 /** The most that the host reads of a health answer. */
 const MAX_HEALTH_BYTES = 64 * 1024;
 const HealthSchema = z.object({ runningExecs: z.number().int().nonnegative().optional() });
+
+/** Why the lease needs a new machine after a synthetic failure. `undefined`: the machine still runs. */
+function replacementCauseOf(reason: string): MachineReplacementCause | undefined {
+    switch (reason) {
+        case "sandbox-oom-killed":
+            return "oom";
+        case "sandbox-disk-full":
+            return "disk";
+        case "sandbox-dead":
+        case "sandbox-no-exec-token":
+            return "dead";
+        default:
+            return undefined;
+    }
+}
 
 /** The spawn settings of a consumer, beside the size. */
 export type LeaseSpawnSpec = {
@@ -402,7 +418,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
             if (running === "unreachable") {
                 const liveness = await client.isAlive(lease.machine).catch(() => undefined);
                 if (liveness?.alive !== false) return;
-                cause = liveness.oomKilled ? "oom" : "dead";
+                cause = replacementCauseOf(syntheticFailureReason(liveness.passedLimit)) ?? "dead";
             } else if (running > 0) {
                 // A command that runs keeps its machine, also when no host polls it, for example during a restart.
                 unwrapOrThrow(await touchLease(pool, leaseId));
@@ -736,10 +752,11 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         noteExecOutcome(leaseKey, summarizeExec(result));
         const failure = result.syntheticFailure;
         if (failure === undefined) return ok(result);
-        if (failure.reason === "sandbox-dead" || failure.reason === "sandbox-oom-killed" || failure.reason === "sandbox-no-exec-token") {
+        const cause = replacementCauseOf(failure.reason);
+        if (cause !== undefined) {
             // The row forgets the dead or untokened machine before the exec returns, thus the next exec asks for a new one.
             const lost = unwrapOrThrow(await clearMachine(pool, lease.leaseId, machine.sandboxId));
-            if (lost) recordMachineReplaced({ cause: failure.reason === "sandbox-oom-killed" ? "oom" : "dead" });
+            if (lost) recordMachineReplaced({ cause });
             logger.warn("the machine of a lease was lost during an exec", {
                 leaseKey,
                 leaseId: lease.leaseId,

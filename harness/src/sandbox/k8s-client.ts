@@ -48,6 +48,8 @@ import type {
     ManagedSandbox,
     SandboxIdentity,
     SandboxLabels,
+    SandboxDisk,
+    SandboxLimit,
     SandboxLiveness,
     SandboxRef,
     SandboxSpec,
@@ -96,6 +98,12 @@ export type CorePodApi = {
     listNamespacedPod(request: { namespace: string; labelSelector?: string }): Promise<V1PodList>;
 };
 
+/** The liveness probe of an exec asks after 4 polls without an answer, up to 80 s, and it reads the cause from the ended pod. */
+const ENDED_POD_TTL_SECONDS = 600;
+
+/** The two texts of the kubelet for a pod that passed its own limit (`pkg/kubelet/eviction/helpers.go`). */
+const OWN_DISK_LIMIT_TEXTS = ["ephemeral local storage usage exceeds", "exceeded its local ephemeral storage limit"];
+
 export type K8sClientConfig = {
     /** Operational logging seam; omitted falls back to no-op. */
     readonly logger?: Logger;
@@ -141,6 +149,7 @@ export type K8sClientConfig = {
      * without a breaking change.
      */
     packageStore?: "required";
+    disk: SandboxDisk;
     /** Node selector pinning sandbox pods to the dedicated agent pool. Omit for default scheduling. */
     nodeSelector?: Record<string, string>;
     /** Tolerations letting sandbox pods land on tainted agent nodes (e.g. `platform.io/agent-only:NoSchedule`). Omit for none. */
@@ -257,7 +266,7 @@ function buildJobSpec(
         [EXEC_TOKEN_ENV]: execToken,
     }).map(([name, value]) => ({ name, value }));
 
-    // requests == limits → Guaranteed QoS and a predictable OOM bound; also
+    // cpu and memory: requests == limits → Guaranteed QoS and a predictable OOM bound; also
     // satisfies the namespace ResourceQuota, which rejects any pod that omits
     // requests.cpu/memory. The CPU limit can throttle a hot step, but a throttle
     // beats an eviction.
@@ -266,7 +275,10 @@ function buildJobSpec(
         memory: `${spec.memoryGb}Gi`,
     };
     if (spec.gpu) quantities["nvidia.com/gpu"] = String(spec.gpu.count);
-    const resources = { requests: quantities, limits: quantities };
+    const resources = {
+        requests: { ...quantities, "ephemeral-storage": `${config.disk.requestGb}Gi` },
+        limits: { ...quantities, "ephemeral-storage": `${config.disk.limitGb}Gi` },
+    };
 
     const volumes: V1Volume[] = [];
     const volumeMounts: V1VolumeMount[] = [];
@@ -417,7 +429,7 @@ function buildJobSpec(
         },
         spec: {
             backoffLimit: 0,
-            ttlSecondsAfterFinished: 60,
+            ttlSecondsAfterFinished: ENDED_POD_TTL_SECONDS,
             template: {
                 metadata: {
                     annotations: {
@@ -429,6 +441,16 @@ function buildJobSpec(
             },
         },
     };
+}
+
+/** The limit that ended a pod. An eviction for a full node names no limit of the pod: another pod can have filled the disk. */
+function passedLimitOf({ status }: V1Pod): SandboxLimit | undefined {
+    const isOomKilled = (status?.containerStatuses ?? []).some(
+        (cs) => cs.state?.terminated?.reason === "OOMKilled" || cs.lastState?.terminated?.reason === "OOMKilled",
+    );
+    if (isOomKilled) return "memory";
+    const { reason, message = "" } = status ?? {};
+    return reason === "Evicted" && OWN_DISK_LIMIT_TEXTS.some((text) => message.includes(text)) ? "disk" : undefined;
 }
 
 type PodStatusSnapshot = {
@@ -786,21 +808,16 @@ export function createK8sSandboxOps(config: K8sClientConfig): {
         )
             .map((pods) => {
                 const pod = pods.items[0];
-                if (!pod) return { alive: false, oomKilled: false };
+                if (!pod) return { alive: false };
                 const phase = pod.status?.phase;
                 // `Pending` and `Running` are alive; `Succeeded`, `Failed`,
                 // `Unknown` are dead. `Pending` covers startup.
                 const alive = phase === "Pending" || phase === "Running";
-                const oomKilled =
-                    !alive &&
-                    (pod.status?.containerStatuses ?? []).some(
-                        (cs) => cs.state?.terminated?.reason === "OOMKilled" || cs.lastState?.terminated?.reason === "OOMKilled",
-                    );
-                return { alive, oomKilled };
+                return { alive, passedLimit: alive ? undefined : passedLimitOf(pod) };
             })
             .orElse((e) =>
                 // A 404 means the pod is gone — observably dead.
-                statusOf(e) === 404 ? ok({ alive: false, oomKilled: false }) : err(e),
+                statusOf(e) === 404 ? ok({ alive: false }) : err(e),
             );
     }
 }

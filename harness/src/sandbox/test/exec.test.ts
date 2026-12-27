@@ -263,7 +263,7 @@ describe("the submit", () => {
         const result = await runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, {
             ...BASE,
             fetch: refusing,
-            isAlive: () => Promise.resolve({ alive: false, oomKilled: false }),
+            isAlive: () => Promise.resolve({ alive: false }),
         });
 
         expect(result.syntheticFailure?.reason).toBe("sandbox-dead");
@@ -274,7 +274,7 @@ describe("the submit", () => {
         const result = await runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, {
             ...BASE,
             fetch: refusing,
-            isAlive: () => Promise.resolve({ alive: false, oomKilled: true }),
+            isAlive: () => Promise.resolve({ alive: false, passedLimit: "memory" }),
         });
 
         expect(result.syntheticFailure?.reason).toBe("sandbox-dead");
@@ -284,7 +284,7 @@ describe("the submit", () => {
         const run = runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, {
             ...BASE,
             fetch: refusing,
-            isAlive: () => Promise.resolve({ alive: true, oomKilled: false }),
+            isAlive: () => Promise.resolve({ alive: true }),
         });
 
         await expect(run).rejects.toThrow("fetch failed");
@@ -520,7 +520,7 @@ describe("the liveness escalation", () => {
             fetch: sandbox(["unavailable"]),
             isAlive: () => {
                 probes++;
-                return Promise.resolve({ alive: false, oomKilled: false });
+                return Promise.resolve({ alive: false });
             },
         });
         expect(result.syntheticFailure?.reason).toBe("sandbox-dead");
@@ -535,7 +535,7 @@ describe("the liveness escalation", () => {
             ...BASE,
             ...execDeps,
             fetch: sandbox(["unavailable"]),
-            isAlive: () => Promise.resolve({ alive: false, oomKilled: true }),
+            isAlive: () => Promise.resolve({ alive: false, passedLimit: "memory" }),
         });
         expect(result.syntheticFailure?.reason).toBe("sandbox-oom-killed");
     });
@@ -550,7 +550,7 @@ describe("the liveness escalation", () => {
                 fetch: sandbox(["unavailable"]),
                 isAlive: () => {
                     probes++;
-                    return Promise.resolve({ alive: true, oomKilled: false });
+                    return Promise.resolve({ alive: true });
                 },
             }),
         ).rejects.toBeInstanceOf(ExecTimeoutError);
@@ -569,7 +569,7 @@ describe("the liveness escalation", () => {
             ]),
             isAlive: () => {
                 probes++;
-                return Promise.resolve({ alive: true, oomKilled: false });
+                return Promise.resolve({ alive: true });
             },
         });
         expect(result.exitCode).toBe(0);
@@ -595,10 +595,7 @@ describe("the liveness escalation", () => {
 
     test("a probe that finds the machine alive re-arms, and a later dead verdict ends the exec", async () => {
         const { execDeps } = tickingClock();
-        const verdicts: SandboxLiveness[] = [
-            { alive: true, oomKilled: false },
-            { alive: false, oomKilled: false },
-        ];
+        const verdicts: SandboxLiveness[] = [{ alive: true }, { alive: false }];
         let probe = 0;
         const result = await runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, {
             ...BASE,
@@ -848,7 +845,7 @@ describe("the access of the host", () => {
     ];
     for (const { name, deadlineMs, poll, seen } of ends) {
         const end = (elapsed: number) => (elapsed < 40_000 || poll === "running" ? running() : poll);
-        const deps: ExecDeps = { isAlive: () => Promise.resolve({ alive: false, oomKilled: false }) };
+        const deps: ExecDeps = { isAlive: () => Promise.resolve({ alive: false }) };
 
         test(`holds ${name} until the host confirms`, async () => {
             const { outcome, endedAtMs } = await execUnder((elapsed) => (elapsed < 400_000 ? "outage" : "confirms"), end, { deadlineMs, deps });

@@ -294,8 +294,8 @@ function makeSandboxClient(spawns: Array<{ session: SpawnSession; spec: SandboxS
         exec: () => {
             return Promise.reject(new Error("exec: the usage tests run a tool-less agent"));
         },
-        isAlive: () => Promise.resolve({ alive: true, oomKilled: false }),
-        isAliveById: () => Promise.resolve({ alive: true, oomKilled: false }),
+        isAlive: () => Promise.resolve({ alive: true }),
+        isAliveById: () => Promise.resolve({ alive: true }),
         teardown: () => Promise.resolve(undefined),
         teardownById: () => Promise.resolve(undefined),
         waitUntilGone: () => Promise.resolve(undefined),

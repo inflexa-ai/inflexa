@@ -106,6 +106,13 @@ export function execNote(result: BoundedExecResult, provenance?: ProvenanceFrame
     const notes: string[] = [];
     if (result.syntheticFailure?.reason === "sandbox-no-exec-token") {
         notes.push("The sandbox of the lease is from before the exec token, thus the command did not run. The next command runs on a new sandbox.");
+    } else if (result.syntheticFailure?.reason === "sandbox-disk-full") {
+        notes.push(
+            "The command used more disk than permitted for files outside its mounts, for example in `/tmp`, and the sandbox ended under it. " +
+                "The command can have left partial files, and nothing runs it again. The next command runs on a new sandbox. Run it again with its " +
+                'temporary files in your working directory, which has no such limit: `export TMPDIR="$PWD/tmp"; mkdir -p "$TMPDIR"`. A tool with its own ' +
+                "option for a temporary folder needs that option. Delete the folder at the end.",
+        );
     } else if (result.syntheticFailure !== undefined) {
         notes.push(
             "The sandbox ended under the command" +
@@ -162,7 +169,9 @@ export function createExecuteCommandTool(
             "A command runs only on the sandbox that `acquire_sandbox` granted, thus acquire it before the first command. " +
             "Use it for scripts, CLI tools, and shell pipes; read and write files with the file tools, which need no sandbox. " +
             "A failed command is data, not an error: read `exitCode`. stdout and stderr are not a deliverable, thus a result that " +
-            "you only print is lost. Write a script, and persist its outputs as files in your working directory.",
+            "you only print is lost. Write a script, and persist its outputs as files in your working directory. " +
+            "`/tmp` is small. When a command can write more than a few GB of temporary files, for example a sort of a large alignment, " +
+            'start it with `export TMPDIR="$PWD/tmp"; mkdir -p "$TMPDIR"` in your working directory, and delete that folder at the end.',
         inputSchema: ExecuteCommandInputSchema,
         view: "none",
         // The script is what a reader recognises, and it survives a long
