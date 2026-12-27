@@ -4,9 +4,14 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"slices"
+	"strconv"
+	"strings"
+	"syscall"
 )
 
 const (
@@ -14,24 +19,79 @@ const (
 	envTreeDiffInterval = "SANDBOX_TREE_DIFF_INTERVAL_MS"
 	envEgressFirewall   = "SANDBOX_EGRESS_FIREWALL"
 	envExecToken        = "SANDBOX_EXEC_TOKEN"
+	// The pipe with the exec token, from the first start of the server to the second one.
+	envExecTokenFD = "SANDBOX_EXEC_TOKEN_FD"
 )
 
 // errNoExecToken refuses a start with no exec token: each route but /health
 // would then refuse each request.
 var errNoExecToken = errors.New(envExecToken + " is not set: the harness gives each machine an exec token, and the server refuses each exec without it")
 
-// takeExecToken reads the exec token and removes it from the env of this
-// process. A command inherits the env of the server (buildCommand), thus the
-// token must leave the env before the first exec.
+// takeExecToken gives the exec token, and leaves it in no place that a command
+// can read. A command has the uid of this server, and the kernel shows the env
+// that a process started with in /proc, also after an Unsetenv. Thus the first
+// start puts the token into a pipe and runs this program again without it, and
+// the second start reads the pipe.
 func takeExecToken() (string, error) {
-	token := os.Getenv(envExecToken)
-	if err := os.Unsetenv(envExecToken); err != nil {
-		return "", fmt.Errorf("remove %s from the env: %w", envExecToken, err)
+	if token := os.Getenv(envExecToken); token != "" {
+		return "", restartWithoutToken(token)
 	}
-	if token == "" {
+	fdText := os.Getenv(envExecTokenFD)
+	if err := os.Unsetenv(envExecTokenFD); err != nil {
+		return "", fmt.Errorf("remove %s from the env: %w", envExecTokenFD, err)
+	}
+	fd, err := strconv.Atoi(fdText)
+	if err != nil {
 		return "", errNoExecToken
 	}
-	return token, nil
+	if err := forbidProcessRead(); err != nil {
+		return "", fmt.Errorf("hide the memory of the server: %w", err)
+	}
+	pipe := os.NewFile(uintptr(fd), "exec token")
+	if pipe == nil {
+		return "", errNoExecToken
+	}
+	info, err := pipe.Stat()
+	if err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		return "", errors.Join(errNoExecToken, err, pipe.Close())
+	}
+	token, err := io.ReadAll(pipe)
+	if err := errors.Join(err, pipe.Close()); err != nil {
+		return "", fmt.Errorf("read the exec token: %w", err)
+	}
+	if len(token) == 0 {
+		return "", errNoExecToken
+	}
+	return string(token), nil
+}
+
+// restartWithoutToken replaces this process with a new start of the same
+// program, which reads the token from a pipe. It returns only an error.
+func restartWithoutToken(token string) error {
+	read, write, err := os.Pipe()
+	if err != nil {
+		return fmt.Errorf("make the pipe of the exec token: %w", err)
+	}
+	// The token is far smaller than the buffer of a pipe, thus the write does not wait for a reader.
+	_, err = write.WriteString(token)
+	if err := errors.Join(err, write.Close()); err != nil {
+		return fmt.Errorf("write the exec token: %w", err)
+	}
+	// The files of `os` close at an exec, and a duplicate stays open.
+	fd, err := syscall.Dup(int(read.Fd()))
+	runtime.KeepAlive(read)
+	if err != nil {
+		return fmt.Errorf("keep the pipe of the exec token: %w", err)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("find the server program: %w", err)
+	}
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, envExecToken+"=") || strings.HasPrefix(kv, envExecTokenFD+"=")
+	})
+	err = syscall.Exec(program, os.Args, append(env, fmt.Sprintf("%s=%d", envExecTokenFD, fd))) //nolint:gosec // G204: the program is this one
+	return fmt.Errorf("start the server again: %w", err)
 }
 
 // requireExecToken lets a request through only with `Authorization: Bearer

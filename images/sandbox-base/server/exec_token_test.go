@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"slices"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -58,26 +60,31 @@ func TestExecToken_TheRightTokenPasses(t *testing.T) {
 	}
 }
 
-func TestTakeExecToken_RemovesTheTokenFromTheEnvOfEachCommand(t *testing.T) {
-	t.Setenv(envExecToken, testToken)
-
-	token, err := takeExecToken()
-	if err != nil || token != testToken {
-		t.Fatalf("takeExecToken: got %q, %v", token, err)
-	}
-	if _, set := os.LookupEnv(envExecToken); set {
-		t.Fatalf("the token is still in the env of the process")
-	}
-	cmd := buildCommand(t.Context(), execSubmitRequest{Command: []string{"env"}})
-	if slices.ContainsFunc(cmd.Env, func(kv string) bool { return strings.HasPrefix(kv, envExecToken+"=") }) {
-		t.Fatalf("the env of a command holds the token")
-	}
-}
-
 func TestTakeExecToken_NoTokenRefusesTheStart(t *testing.T) {
 	t.Setenv(envExecToken, "")
 
 	if _, err := takeExecToken(); !errors.Is(err, errNoExecToken) {
 		t.Fatalf("got %v, want errNoExecToken", err)
+	}
+}
+
+func TestTakeExecToken_AFileThatIsNoPipeRefusesTheStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "chosen")
+	if err := os.WriteFile(path, []byte("chosen"), 0o600); err != nil {
+		t.Fatalf("write the file: %v", err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open the file: %v", err)
+	}
+	fd, err := syscall.Dup(int(file.Fd()))
+	if err := errors.Join(err, file.Close()); err != nil {
+		t.Fatalf("duplicate the file: %v", err)
+	}
+	t.Setenv(envExecToken, "")
+	t.Setenv(envExecTokenFD, strconv.Itoa(fd))
+
+	if token, err := takeExecToken(); !errors.Is(err, errNoExecToken) {
+		t.Fatalf("got the token %q and %v, want errNoExecToken", token, err)
 	}
 }
