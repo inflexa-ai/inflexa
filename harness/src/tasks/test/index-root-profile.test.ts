@@ -1764,6 +1764,73 @@ describe("a listing that is not complete deletes no note", () => {
     );
 });
 
+describe("the words about one file hang on its key", () => {
+    const SHEET = "sample,condition\ns1,tumor\ns2,normal\n";
+    const READS_OF = (folder: string): Record<string, string> => ({ [`${folder}/s1.fastq`]: fastq("s1"), [`${folder}/s2.fastq`]: fastq("s2") });
+
+    /** A host over `files`, whose key of each file is `keyOf` its path. */
+    const drive = (files: Readonly<Record<string, string>>, keyOf: Readonly<Record<string, string>>): WorkspaceFilesystem =>
+        createWorkspaceFilesystem({
+            files: memoryHost(files, {}, Object.fromEntries(Object.entries(keyOf).map(([path, fileKey]) => [path, { fileKey }]))).host,
+            resolveProjectView,
+        });
+
+    async function profileOver(indexRootId: string, workspaceFs: WorkspaceFilesystem): Promise<IndexRootProfile> {
+        cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs });
+        expect(await trigger(indexRootId)).toBe("started");
+        return settled(indexRootId, await runningWorkflowOf(indexRootId));
+    }
+
+    /** A drive with a described group of reads and a described sample sheet with the key `k-sheet`. */
+    async function describedDrive() {
+        const indexRootId = rig.nextWorkflowId("src-key-");
+        held.add(indexRootId);
+        const workspaceFs = drive({ ...READS_OF("raw"), "meta/samples.csv": SHEET }, { "meta/samples.csv": "k-sheet" });
+        const run = caseOf(indexRootId, [submission(indexRootId, (await setOf(indexRootId, "raw/", workspaceFs)).id), reply([text("done")])]);
+        expect((await profileOver(indexRootId, workspaceFs)).status).toBe("completed");
+        const { length: callsOfFirst } = run.calls;
+        const { length: machinesOfFirst } = run.leases.bindings;
+        return { indexRootId, modelCalls: () => run.calls.length - callsOfFirst, sandboxes: () => run.leases.bindings.length - machinesOfFirst };
+    }
+
+    async function wordsOn(indexRootId: string, word: string): Promise<Record<string, string>> {
+        const { hits } = (
+            await searchFiles(pool, {
+                vector: null,
+                words: searchWordsOf(word)._unsafeUnwrap(),
+                phrase: needleOf(word),
+                reach: { ownAnalysisId: null, analysisIds: [], indexRootIds: [indexRootId], outputs: [], namesOnly: { analysisIds: [], indexRootIds: [] } },
+                limit: 10,
+            })
+        )._unsafeUnwrap();
+        return Object.fromEntries(hits.map(({ entry, words }) => [entry, words]));
+    }
+
+    it("One described file gets a new name: the profile starts no sandbox and asks no model", async () => {
+        const { indexRootId, modelCalls, sandboxes } = await describedDrive();
+
+        const row = await profileOver(indexRootId, drive({ ...READS_OF("raw"), "meta/design.csv": SHEET }, { "meta/design.csv": "k-sheet" }));
+
+        expect(row).toMatchObject({ status: "completed", error: null });
+        expect({ modelCalls: modelCalls(), sandboxes: sandboxes() }).toEqual({ modelCalls: 0, sandboxes: 0 });
+        expect(await wordsOn(indexRootId, "samples")).toEqual({ "meta/design.csv": "The samples." });
+        expect(row.result?.overview?.varies).toMatchObject([
+            { name: "condition", seenIn: [{ kind: "column", path: `/project/${indexRootId}/meta/design.csv`, column: "condition" }] },
+        ]);
+    }, 30_000);
+
+    it("One described file goes away: the profile starts no sandbox and asks no model", async () => {
+        const { indexRootId, modelCalls, sandboxes } = await describedDrive();
+
+        const row = await profileOver(indexRootId, drive(READS_OF("raw"), {}));
+
+        expect(row).toMatchObject({ status: "completed", error: null });
+        expect({ modelCalls: modelCalls(), sandboxes: sandboxes() }).toEqual({ modelCalls: 0, sandboxes: 0 });
+        expect(row.result?.items.map(({ id }) => id)).toEqual(["group/reads"]);
+        expect(await wordsOn(indexRootId, "samples")).toEqual({});
+    }, 30_000);
+});
+
 describe("the facts of an index root whose workflow is dead", () => {
     const refresh = async (indexRootId: string, over: IndexRootFactsDeps["pool"] = pool): Promise<Awaited<ReturnType<typeof refreshIndexRootFacts>>> => {
         if (shared === undefined) throw new Error("no shared deps");
