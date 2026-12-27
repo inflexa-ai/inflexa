@@ -179,7 +179,8 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
     if (parsedSeen.success) record.seenEntryIds = parsedSeen.data;
     if (memoryOrgId !== undefined) record.memoryOrgId = memoryOrgId;
     if (inboxItemId !== undefined) record.inboxItemId = inboxItemId;
-    if (viewPaths.success) record.viewPaths = viewPaths.data;
+    // Without its view, nobody can say that the list of the files is complete. A record with no list is withheld.
+    if (viewPaths.success && (openView.success || harness?.[OPEN_VIEW_KEY] === undefined)) record.viewPaths = viewPaths.data;
     if (openView.success) record.openView = openView.data;
     return record;
 }

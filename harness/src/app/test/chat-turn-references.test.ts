@@ -520,6 +520,17 @@ describe("the view of the app in a chat turn", () => {
         expect(await readOpenView(reader.readAccess, { session: reader.session, messages: [record] })).toBeUndefined();
     });
 
+    it("in a stored record with a view that this build cannot read is withheld", async () => {
+        const record = contextRecordMessage("open-view", "the genes of a file", { viewPaths: [] });
+        const providerOptions = { cortex: { ...record.providerOptions?.cortex, openView: { kind: "later" } } };
+        const prompt = [{ role: "user" as const, content: [{ type: "text" as const, text: "the genes of a file" }], providerOptions }];
+        const guard = openViewGuard({ readAccess: refusingReadAccess, session: sessionFor() });
+
+        const guarded = await guard.transformParams?.({ type: "stream", params: { prompt }, model: new MockLanguageModelV4() });
+
+        expect(guarded?.prompt.map(userPromptText)).toEqual([WITHHELD_VIEW]);
+    });
+
     it("is withheld while the host cannot decide the file", async () => {
         const { deps, scripted } = makeDeps(["Yes."], { allows: () => errAsync({ type: "read_failed", op: "readAccess.view", cause: new Error("down") }) });
         await runInProcessTurn(deps, {

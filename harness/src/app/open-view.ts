@@ -10,7 +10,7 @@ import type { LanguageModelMiddleware, ModelMessage } from "ai";
 import { z } from "zod";
 
 import { attachedOf, type TurnReference } from "../contracts/turn-references.js";
-import { LiveViewSchema, type LiveView, type View } from "../contracts/view.js";
+import { LiveViewSchema, type FileView, type LiveView, type View } from "../contracts/view.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { contextRecordMessage, contextRecordOf, HARNESS_PROVIDER_NAMESPACE, isSyntheticUserMessage, OPEN_VIEW_KEY } from "../memory/ai-sdk-message-storage.js";
@@ -70,7 +70,7 @@ export async function readOpenView(
 }
 
 /** Whether the session can read each file of a view. A failed decision is a no. */
-export function canReadView(reader: Reader, view: View): Promise<boolean> {
+export function canReadView(reader: Reader, view: FileView): Promise<boolean> {
     return canReadEach(reader, pathsOfView(view));
 }
 
