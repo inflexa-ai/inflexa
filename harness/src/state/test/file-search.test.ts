@@ -868,7 +868,7 @@ describe("one file gives one hit, at its place now", () => {
             );
             const loopsOf = (part: string): number | undefined => nodes.find((node) => node["Subplan Name"] === `CTE ${part}`)?.["Actual Loops"];
 
-            for (const part of ["shut", "listed_keys", "homes", "covered", "shielded"]) expect(loopsOf(part)).toBeGreaterThan(0);
+            for (const part of ["shut", "unlisted", "shielded"]) expect(loopsOf(part)).toBeGreaterThan(0);
             expect(thrownAway).toBeLessThan(10 * count);
         }
     });

@@ -178,14 +178,15 @@ function lowerSql(text: string): string {
 /**
  * The search as one statement: its text and its values.
  *
- * Directly after a mass write the statistics do not know the owners, the planner then expects one row for a set, and a
- * join with such a set reads it again for each row of the other side. Thus no `WITH` query is the inner side of a join.
- * The protected keys (`shut`), the keys of the outputs that the reach lists (`listed_keys`), the outputs at their own places (`homes`), the covered places (`covered`), and the shielded
- * notes are each one `jsonb` object, and the test of a row is one key lookup with `?`. Two sets meet by `INTERSECT` or
- * `UNION`, which are a hash or a sort and never a nested loop. Each other partner of a join is a table with an index on
- * the joined columns.
+ * Directly after a mass write the statistics do not know the owners, the planner then expects one row for a set, and it
+ * reads the other side of a join one time for each row of the set. Thus the two large joins, of the listed files with
+ * the outputs and of these rows with their words, are full joins, which are a hash or a merge and never a nested loop.
+ * The protected keys (`shut`), the keys of the outputs that no index root of the reach lists (`unlisted`), and the
+ * shielded notes are each one `jsonb` object, and the test of a row is one key lookup with `?`. Two sets meet by
+ * `EXCEPT` or `UNION`, which are a hash or a sort and never a nested loop. Each other partner of a join is a table with
+ * an index on the joined columns.
  *
- * `judged` holds each output of the reach. `found` holds each file, group note, and dimension note of the reach that can
+ * `found` holds each file, group note, and dimension note of the reach that can
  * be a hit: with a `rank` for a match by words, and with a `distance` for an open note with an embedding of the width of
  * the query. It keeps the distance, not the embedding, thus no sort and no hash holds a vector. `worded` takes at most
  * `limit` of the matches. With no vector it takes them after the position of `after`. Each distance is then NULL, thus the
@@ -240,60 +241,25 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
     withs.push(`outs AS MATERIALIZED (
         SELECT o.analysis_id, o.path, o.file_key, o.group_key, o.columns, o.origin, o.role, ${placeRoot} AS root, ${placePath} AS place_path
         FROM cortex_outputs o WHERE o.analysis_id = ANY(${analyses}))`);
-    withs.push(`listed_keys AS MATERIALIZED (
+    // The keys of the outputs that no index root of the reach lists. No fact of an output row says it, thus no index
+    // finds them. The set is read only for an output with no listed row at its own place, and for a group note.
+    withs.push(`unlisted AS MATERIALIZED (
         ${keySet(
             "c.key",
             `(SELECT file_key FROM outs WHERE file_key IS NOT NULL
-              INTERSECT
+              EXCEPT
               SELECT f.file_key FROM cortex_listed_files f WHERE f.index_root_id = ANY(${roots})) AS c(key)`,
         )})`);
-    // The outputs whose key is listed at their own place. A probe for each output costs the same when it runs, but the
-    // estimate charges it for each output of the reach, and that estimate turns on the costly steps of JIT.
-    let atHome = "false";
-    if (places.length > 0) {
-        const placeRoots = `${param([...new Set(places.map((one) => one.indexRootId))])}::text[]`;
-        withs.push(`homes AS MATERIALIZED (
-            ${keySet(
-                keyOf("c.root", "c.path", "c.file_key"),
-                `(SELECT root, place_path, file_key FROM outs WHERE root IS NOT NULL AND file_key IS NOT NULL
-                  INTERSECT
-                  SELECT f.index_root_id, f.path, f.file_key FROM cortex_listed_files f WHERE f.index_root_id = ANY(${placeRoots})) AS c(root, path, file_key)`,
-            )})`);
-        atHome = `COALESCE(${inSet("homes", keyOf("o.root", "o.place_path", "o.file_key"))}, false)`;
-    }
     const ofOutput: ListingSql = {
-        key: "j.file_key",
-        openListed: "j.listed",
-        protectedListed: isShut("j.file_key"),
-        openWithNoKey: `j.analysis_id = ANY(${openAnalyses})`,
+        key: "o.file_key",
+        openListed: `NOT (${inSet("unlisted", "o.file_key")})`,
+        protectedListed: isShut("o.file_key"),
+        openWithNoKey: `o.analysis_id = ANY(${openAnalyses})`,
     };
-    // A row in a protected index root has its key in `shut`.
-    const ofListed: ListingSql = {
-        key: "l.file_key",
-        openListed: "true",
-        protectedListed: isShut("l.file_key"),
-        openWithNoKey: `l.index_root_id = ANY(${openRoots})`,
-    };
-    // For a listed row that has the file rule in `is_open`.
-    const judgedListed: ListingSql = { key: "l.file_key", openListed: "l.is_open", protectedListed: "false", openWithNoKey: "l.is_open" };
-    // Materialized, thus the test of an output runs one time, not one time for each reader.
-    withs.push(`judged AS MATERIALIZED (
-        SELECT j.*, ${rightsSql(ofOutput)} AS is_open
-        FROM (SELECT h.*, CASE WHEN h.home THEN true WHEN h.file_key IS NULL THEN false ELSE ${inSet("listed_keys", "h.file_key")} END AS listed
-              FROM (SELECT o.*, ${atHome} AS home FROM outs o) AS h) AS j)`);
-
-    let notCovered = "true";
-    if (places.length > 0) {
-        // An output with no key covers each file at its place, and an output at its own place the file of its key.
-        withs.push(`covered AS MATERIALIZED (
-            ${keySet("c.key", `(SELECT ${keyOf("root", "place_path")} FROM outs WHERE file_key IS NULL) AS c(key)`)})`);
-        const at = keyOf("l.index_root_id", "l.path");
-        notCovered = `NOT (${inSet("covered", at)}) AND NOT COALESCE(${inSet("homes", keyOf("l.index_root_id", "l.path", "l.file_key"))}, false)`;
-    }
     // A note row holds no listing, thus the outputs give the keys of the protected notes of an analysis.
     if (openAnalysisIds.length > 0) {
         withs.push(`shielded_items AS (
-            SELECT analysis_id, group_key FROM judged WHERE analysis_id = ANY(${openAnalyses}) AND NOT is_open)`);
+            SELECT o.analysis_id, o.group_key FROM outs o WHERE o.analysis_id = ANY(${openAnalyses}) AND NOT ${rightsSql(ofOutput)})`);
         withs.push(`shielded AS MATERIALIZED (
             ${keySet(
                 keyOf("k.owner_id", "k.target", "k.key"),
@@ -323,15 +289,28 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
 
     const words = query.words.map(({ longest, needle }) => ({ longest: `${param(longest)}::text`, needle: `${param(needle)}::text` }));
     type Word = (typeof words)[number];
-    // One join for the outputs with a key and one for those without: a join on either condition has no hash and no index.
-    const outputBranch = (note: string, on: string, only: string): string =>
-        `SELECT j.analysis_id AS owner_id, 'analysis' AS owner_kind, 'item' AS scope, j.path AS key, NULL::text AS name, j.path,
-                CASE WHEN j.is_open THEN j.columns END AS columns, ${noteText(note)} AS note, ${distanceOf(note)} AS distance,
-                j.file_key, j.is_open, ${note}.words IS NOT NULL AS noted
-         FROM judged j
-         LEFT JOIN cortex_file_notes ${note} ON ${on} AND ${rightsSql(ofOutput, { note, named: analyses })}
-         WHERE ${only} AND (j.home OR NOT j.listed) AND ${visibleSql("j.path")}
-           AND ${types === null ? "true" : `${outputTypeSql("j")} = ANY(${types})`}`;
+    const typed = (type: string): string => (types === null ? "true" : `${type} = ANY(${types})`);
+    // The listed files and the outputs meet in one join. A pair is an output at its own place: the output is the hit and
+    // the listed row is none. An output with no key also takes each listed row at its place, and its hit comes from the
+    // branch below. A full join is a hash or a merge, never a nested loop, thus it needs no statistics.
+    const placed = `SELECT COALESCE(o.analysis_id, f.index_root_id) AS owner_id,
+                           CASE WHEN o.analysis_id IS NULL THEN 'index_root' ELSE 'analysis' END AS owner_kind,
+                           COALESCE(o.path, f.path) AS key, COALESCE(o.file_key, f.file_key) AS file_key,
+                           CASE WHEN o.analysis_id IS NULL THEN f.columns ELSE o.columns END AS columns,
+                           f.path IS NOT NULL AS listed,
+                           CASE WHEN o.analysis_id IS NULL THEN 'project-file' ELSE ${outputTypeSql("o")} END AS type
+                    FROM (SELECT index_root_id, path, file_key, columns FROM cortex_listed_files WHERE index_root_id = ANY(${roots})) AS f
+                    FULL JOIN outs o ON o.root = f.index_root_id AND o.place_path = f.path AND (o.file_key IS NULL OR o.file_key = f.file_key)
+                    WHERE o.analysis_id IS NULL
+                       OR (o.file_key IS NOT NULL AND CASE WHEN f.path IS NULL THEN ${inSet("unlisted", "o.file_key")} ELSE true END)`;
+    const ofPlaced: ListingSql = {
+        key: "p.file_key",
+        openListed: "p.listed",
+        protectedListed: isShut("p.file_key"),
+        openWithNoKey: `p.owner_id = ANY(${openRoots})`,
+    };
+    // For a row that has the file rule in `is_open`.
+    const judged: ListingSql = { key: "t.file_key", openListed: "t.is_open", protectedListed: "false", openWithNoKey: "t.is_open" };
     // A `CASE`, not an `AND`: only it splits no text before the cheap test, and the split costs much more.
     const holds = (text: string, lowered: string, { longest, needle }: Word): string =>
         `CASE WHEN strpos(${lowered}, ${longest}) > 0 THEN strpos(${splitSql(text)}, ${needle}) > 0 END`;
@@ -383,20 +362,34 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
                                ${lowerSql("t.name")} AS name_lower, ${lowerSql("t.path")} AS path_lower,
                                ${lowerSql("array_to_string(t.columns, chr(10))")} AS columns_lower, ${lowerSql("t.note")} AS note_lower
                         FROM (
-                            ${outputBranch("k", "k.file_key = j.file_key", "j.file_key IS NOT NULL")}
+                            -- The words of each listed key of the reach, one time. The full join is a hash or a merge, never a
+                            -- nested loop, and its hash holds the distance, not the vector. Each \`OFFSET 0\` keeps a level: without
+                            -- the outer one the last test makes the join a left join.
+                            SELECT * FROM (
+                                SELECT t.owner_id, t.owner_kind, 'item' AS scope, t.key, NULL::text AS name, t.key AS path,
+                                       CASE WHEN t.is_open THEN t.columns END AS columns, ${noteText("n")} AS note, n.distance,
+                                       t.file_key, t.is_open, n.words IS NOT NULL AS noted
+                                FROM (SELECT p.*, ${rightsSql(ofPlaced)} AS is_open
+                                      FROM (${placed} OFFSET 0) AS p
+                                      WHERE ${visibleSql("p.key")} AND ${typed("p.type")}
+                                      OFFSET 0) AS t
+                                FULL JOIN (SELECT m.file_key, m.analysis_id, m.words, m.watch_out, ${distanceOf("m")} AS distance
+                                           FROM cortex_file_notes m
+                                           WHERE m.file_key = ANY(ARRAY(SELECT file_key FROM cortex_listed_files
+                                                                        WHERE index_root_id = ANY(${roots}) AND file_key IS NOT NULL))) AS n
+                                    ON n.file_key = t.file_key AND ${rightsSql(judged, { note: "n", named: analyses })}
+                                OFFSET 0) AS k
+                            WHERE k.owner_id IS NOT NULL
                             UNION ALL
-                            ${outputBranch("u", "u.analysis_id = j.analysis_id AND u.path = j.path", "j.file_key IS NULL")}
-                            UNION ALL
-                            -- The \`OFFSET 0\` keeps the file rule at one evaluation for each row.
-                            SELECT l.index_root_id, 'index_root', 'item', l.path, NULL, l.path,
-                                   CASE WHEN l.is_open THEN l.columns END, ${noteText("n")}, ${distanceOf("n")},
-                                   l.file_key, l.is_open, n.words IS NOT NULL
-                            FROM (SELECT l.index_root_id, l.path, l.columns, l.file_key, ${rightsSql(ofListed)} AS is_open
-                                  FROM cortex_listed_files l
-                                  WHERE l.index_root_id = ANY(${roots}) AND ${visibleSql("l.path")} AND ${notCovered}
-                                    AND ${types === null ? "true" : `'project-file' = ANY(${types})`}
-                                  OFFSET 0) AS l
-                            LEFT JOIN cortex_file_notes n ON n.file_key = l.file_key AND ${rightsSql(judgedListed, { note: "n", named: analyses })}
+                            -- The words of an output with no key hang on the output.
+                            SELECT t.analysis_id, 'analysis', 'item', t.path, NULL, t.path,
+                                   CASE WHEN t.is_open THEN t.columns END, ${noteText("u")}, ${distanceOf("u")},
+                                   NULL, t.is_open, u.words IS NOT NULL
+                            FROM (SELECT o.analysis_id, o.path, o.file_key, o.columns, ${rightsSql(ofOutput)} AS is_open
+                                  FROM outs o
+                                  WHERE o.file_key IS NULL AND ${visibleSql("o.path")} AND ${typed(outputTypeSql("o"))}
+                                  OFFSET 0) AS t
+                            LEFT JOIN cortex_file_notes u ON u.analysis_id = t.analysis_id AND u.path = t.path AND ${rightsSql(judged, { note: "u", named: analyses })}
                             UNION ALL
                             SELECT n.owner_id, n.owner_kind, n.target, n.key, n.name, n.pattern,
                                    CASE n.target WHEN 'group' THEN n.header_columns
@@ -404,7 +397,7 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
                                    ${noteText("n")}, ${distanceOf("n")}, NULL, true, false
                             FROM cortex_group_notes n
                             WHERE ${openGroup("n")} AND ${visibleSql("n.key")}
-                              AND ${types === null ? "true" : `${noteType} = ANY(${types})`}
+                              AND ${typed(noteType)}
                         ) AS t
                         OFFSET 0
                     ) AS l
@@ -473,7 +466,7 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
         LEFT JOIN LATERAL (
             -- The run and the step of a listed file that is an output of an analysis of the view.
             SELECT m.run_id, m.step_id, m.step_title FROM cortex_outputs m
-            WHERE m.file_key = l.file_key AND m.analysis_id = ANY(${analyses})
+            WHERE l.file_key IS NOT NULL AND m.file_key = l.file_key AND m.analysis_id = ANY(${analyses})
             ORDER BY m.created_at DESC, m.analysis_id, m.path LIMIT 1) AS w ON true
         ORDER BY h.rank, h.other, h.distance, h.key, h.owner_id, h.owner_kind, h.scope`;
     return { text: statement, values };
