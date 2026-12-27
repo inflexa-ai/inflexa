@@ -9,7 +9,7 @@ The read is between an app and the reader. The grant is between a host and the r
 ```ts
 type ReadRequest = {
   grant: string
-  /** The most cells of an answer, 1 to 500,000. A read of rows or tiles does not use it. */
+  /** The most cells, or the most points of a spectrum, 1 to 500,000. The other reads do not use it. */
   limit: number
   /** Only the cells inside of the rectangle, with its edges. */
   region?: { map: string; x: [number, number]; y: [number, number] }
@@ -29,6 +29,9 @@ type ReadRequest = {
         channels: number[] // places in `channels`, 1 to 100, and none for an image of colors
         tiles: [column: number, row: number][] // 1 to 100
       }
+    | { kind: 'scans'; from: number; count: number } // the scans in the order of the file, from 0. count: 1 to 170,000
+    | { kind: 'spectrum'; scan: number; mz: [number, number] | null } // scan: its place in the file, from 0
+    | { kind: 'ion'; mz: [number, number]; level: number } // level: 1 to 127
 }
 ```
 
@@ -37,7 +40,7 @@ type ReadRequest = {
 `facts`, `features`, and `rows` are `application/json`. The facts name the viewer, and each viewer has its own facts and reads:
 
 ```ts
-type Facts = Cells | Tables | Tiles | Summary // later also 'spectra' and 'contacts'
+type Facts = Cells | Tables | Tiles | Spectra | Summary // later also 'contacts'
 type Cells = {
   viewer: 'cells'
   cells: number    // in the file
@@ -73,6 +76,8 @@ type Tiles = {
   }[]
 }
 
+type Spectra = { viewer: 'spectra'; scans: number }
+
 type Summary = {
   viewer: 'summary'
   format: string
@@ -85,7 +90,7 @@ A read that the viewer of the file does not have gives 404. The `path` of a summ
 
 A read of the `index` gives a column of groups. Its `names` are the names of the shown cells only, and two cells can have the same one. Nearly each cell has its own name, thus the names of many cells are larger than an answer of 5 MB, and the read gives `too-large`. For names with 18 characters, this occurs at about 190,000 cells. Then ask for fewer cells. `index` is `null` when the file has no such names.
 
-`map`, `column`, `feature`, and `tiles` are `application/octet-stream`: the length of the header (`uint32`), the header (UTF-8 JSON), zeros up to a multiple of 8 bytes, and then each array at the next multiple of 8 bytes.
+`map`, `column`, `feature`, `tiles`, `scans`, `spectrum`, and `ion` are `application/octet-stream`: the length of the header (`uint32`), the header (UTF-8 JSON), zeros up to a multiple of 8 bytes, and then each array at the next multiple of 8 bytes.
 
 ```ts
 type Header = {
@@ -97,6 +102,10 @@ type TilesHeader = {
   tiles: { width: number; height: number }[] // the first of the asked tiles, in their order
   arrays: { name: string; type: 'u1' | 'u2' | 'f4'; length: number }[]
 }
+// Each of these also has `arrays`, as the first header.
+type ScansHeader = { scans: number; from: number; count: number } // scans: all of the file. count: the ones of this answer
+type SpectrumHeader = { points: number; shown: number; isProfile: boolean } // points: the ones in the range
+type IonHeader = {}
 ```
 
 | Read | Arrays |
@@ -107,6 +116,9 @@ type TilesHeader = {
 | `feature` | `values`, as for a column, only the entries of the part |
 | `tiles` of an image with channels | `<tile>/<channel>`, both by their place in the read. The values of the tile, row by row, in the type of the facts |
 | `tiles` of an image of colors | `<tile>/0`: `u1`, a JPEG picture |
+| `scans` | `number`: `f8`, `level`: `i1`, `time`: `f4`, `total`: `f4`, `highest`: `f4`, `precursor`: `f8`, `count` entries |
+| `spectrum` | `mz`: `f8`, `intensity`: `f4`, `shown` entries |
+| `ion` | `scan`: `i4`, `time`: `f4`, `intensity`: `f4`, one entry for each scan of the level |
 
 ### The tables
 
@@ -153,6 +165,32 @@ The files with an image are OME-TIFF, plain TIFF, BigTIFF, TIFF of ImageJ, the s
 - The reader refuses inverted gray, colors through a table, CMYK, and CIELAB with `unsupported`. When a plane is in another file, a read of it is `unsupported`, and the other planes open.
 - A tile shows the pixels in the order of the file. The reader does not turn an image whose file asks for it.
 
+### The runs of a mass spectrometer
+
+The files with spectra are mzML, mzXML, and Thermo `.raw`. The reader finds them by their content.
+
+- Entry `i` of an answer to `scans` is the scan at the place `from + i`. The reads and `scan` of an ion use this place. `number` is the number that the instrument gave, and it is the one for a person. It can start at another number, and two scans can have the same one.
+- `level` is 1 for a full scan, and 2 or more for fragments. It is 0 when the file does not tell it. `time` is in seconds. `total` and `highest` are the total intensity and the one of the highest peak, as the file has them. `precursor` is an m/z. A value that the file does not have is `NaN`.
+- A `from` after the last scan gives 0 scans. A `scan` after the last one gives `not_found`. A `level` that the run does not have gives an ion with no entry.
+- A range of m/z has both its edges.
+- `isProfile` is `true` when the points are a line, and `false` when each one is a peak. A Thermo scan can have both, and the spectrum then has the profile.
+- A spectrum with more points than `limit`, or than 400,000, comes in this many parts with an equal count of points, and each part gives its highest point. `shown` is then smaller than `points`. Ask for a smaller range to see each point.
+- An `ion` is the sum of the intensity in the range. For a scan with a profile and peaks, it is the sum of the peaks. For a scan with only a profile, it is the sum of its points, which grows with their count.
+- In an mzML and an mzXML, the list of the scans takes the whole file, and an ion takes it two times. Thus the list can give `too-large` for a file above 512 MiB, and an ion for a file above 256 MiB. The facts and a spectrum still open when the file has an index.
+- An imaging run (imzML), a file that is cut, a file in gzip, a file whose index leaves scans out, a spectrum of an optical detector, and a spectrum that lost its points give `unsupported`.
+
+**A selection.** When a person asks about a spectrum or a part of it, the app records:
+
+```ts
+type SpectrumSelection = {
+  scan: number // the place in the file, for a read
+  number: number // the number of the instrument, for a person and for other programs
+  mz: [number, number] | null // the selected range, or null for the whole spectrum
+}
+```
+
+The version of the file belongs to the record too, as for each other viewer, because a place is only right for one version.
+
 ### Which cells
 
 1. `rows` is the list of the cells in the order of the file that are inside of the region, or all cells. A cell whose coordinate is `NaN` is in no region.
@@ -170,7 +208,7 @@ JSON `{ "error": string }`. Only the marked ones are worth a new try.
 | 400, 413 | `bad_request` | the request does not have this form or this `Content-Type`, or it is larger than 1 MB |
 | 401 | `grant_expired` | **again**, with a new grant. A grant can also end during a read. See "The end of a grant" |
 | 401 | `grant_invalid` | the grant is missing or not valid |
-| 404 | `not_found` | no such map, column, feature, table, image, level, plane, time, channel, or tile, or a read of another viewer |
+| 404 | `not_found` | no such map, column, feature, table, image, level, plane, time, channel, tile, or scan, or a read of another viewer |
 | 409 | `file_changed` | open the file again |
 | 422 | `too-large`, `unsupported` | the reader cannot show this file, and a new try gives the same answer |
 | 502 | `storage_failed` | **again** |

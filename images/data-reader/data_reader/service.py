@@ -43,7 +43,8 @@ STATUS: dict[Code, int] = {
 
 _CELL_FORMATS = ("h5ad", "h5mu", "loom", "10x", "h5seurat", "rds", "rdata")
 _IMAGE_FORMATS = ("ome-tiff", "tiff", "imagej", "svs", "ndpi", "czi", "nd2", "lif", "mrxs")
-_FORMATS = (*_CELL_FORMATS, *_IMAGE_FORMATS, "xlsx", "xlsb", "xls", "ods")
+_RUN_FORMATS = ("thermo-raw", "mzml", "mzxml")
+_FORMATS = (*_CELL_FORMATS, *_IMAGE_FORMATS, *_RUN_FORMATS, "xlsx", "xlsb", "xls", "ods")
 _LAYOUTS = ("by_cell", "by_feature", "dense", "none", "tiles", "strips", "planes", "made")
 _DECODER_ERRORS = ("bad_request", "not_found", "too-large", "unsupported")
 _RANGES = 16_384

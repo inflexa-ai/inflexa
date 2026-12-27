@@ -155,8 +155,8 @@ class Slide:
                 f"MICROMETER_PER_PIXEL_X = 0,{25 << at}",
                 f"MICROMETER_PER_PIXEL_Y = 0.{25 << at}",
             ]
-        for at, (name, stored) in enumerate(self.filters):
-            lines += [f"[FILTER_{at}]", f"FILTER_NAME = {name}", f"STORING_CHANNEL_NUMBER = {stored}"]
+        for at, (name, color) in enumerate(self.filters):
+            lines += [f"[FILTER_{at}]", f"FILTER_NAME = {name}", f"STORING_CHANNEL_NUMBER = {color}"]
         pairs = [line.partition(" = ") for line in lines]
         text = "\r\n".join(f"{name}{between}{self.settings.get(name, value)}" for name, between, value in pairs)
         return {

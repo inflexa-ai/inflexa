@@ -10,6 +10,7 @@ from data_reader.r import RFile, is_r
 from data_reader.remote import Range, Remote
 from data_reader.report import Report
 from data_reader.request import Read
+from data_reader.spectra import Run, is_run
 from data_reader.tiles import Images, is_image
 from data_reader.workbook import Workbook, is_workbook
 
@@ -26,6 +27,8 @@ def answer_of(remote: Remote, named_r: bool, read: Read, report: Report, slide: 
         return Images(remote, report).answer(read)
     if is_workbook(first):
         return Workbook(remote, first, report).answer(read)
+    if is_run(first):
+        return Run(remote, report).answer(read)
     if not named_r:
         return Cells(cells_hdf5.opened(Hdf5(remote)), report).answer(read)
     file = RFile(remote, cells_r.NEVER_NEEDED | (set() if read.kind == "feature" else {cells_r.NUMBERS}))

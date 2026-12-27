@@ -16,6 +16,12 @@ TILE = 512
 # The most tiles, and the most channels, of one read.
 TILES = 100
 
+# The most scans of one read. Each takes 29 bytes of the answer. The level of a scan is one byte with a sign.
+SCANS = 170_000
+LEVELS = 127
+# A point of a spectrum, and a scan of an ion, takes 12 bytes of the answer.
+SPECTRUM_POINTS = 400_000
+
 READ_SECONDS = 20
 READ_BYTES = 512 * MIB
 DECODER_MEMORY = 1 * GIB

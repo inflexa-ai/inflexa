@@ -62,7 +62,8 @@ class Remote:
     Thus a node that goes by brings all its children at the same time.
 
     A library can hide an error of this object, thus the object also keeps it in `error`. `waits` is how often a read may still wait for the
-    storage. `files` has the start of each file, when there is more than one. `has_nodes` says that the file is HDF5. In another file, bytes that look like a node are something else.
+    storage. `files` has the start of each file, when there is more than one. `has_nodes` says that the file is HDF5. In another file,
+    bytes that look like a node are something else.
     """
 
     def __init__(self, descriptor: int, size: int) -> None:

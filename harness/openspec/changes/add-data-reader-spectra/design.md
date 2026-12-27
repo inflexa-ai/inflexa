@@ -14,6 +14,19 @@ One run of a Q Exactive with 14,431 scans, in two formats: Zenodo record 3666069
 | List of the scans | 0.11 s, 9 MB | 0.58 s, 99 MB |
 | 400 spectra | 0.16 s, 6 MB | 0.14 s, not measured alone |
 
+### The result, measured through the service on 2026-12-27
+
+The storage was simulated with 20 ms for each request and 625 Mbit/s. Each value is one run on a laptop. No real cloud ran.
+
+| Read | Thermo `.raw`, 142 MB | mzML, 100 MB |
+| --- | --- | --- |
+| Facts | 0.8 s, 24 MB | 0.5 s, 6 MB |
+| List of the scans | 0.9 s, 24 MB | 3.1 s, 105 MB |
+| One spectrum | 0.8 s, 24 MB | 0.5 s, 6 MB |
+| One ion over 1,350 full scans | 3.5 s, 149 MB | 5.3 s, 205 MB |
+
+The memory was at most 176 MiB. The number, the level, the time, the totals, and the precursor of each scan are equal in the two formats, and so is the ion. `pyteomics` 4 reads the mzML with the same values, the same points in three spectra, and the same ion.
+
 ## Goals / Non-Goals
 
 **Goals:** the three reads of the page, with the numbers of the file.
@@ -38,12 +51,17 @@ A Thermo scan often has a profile and the peaks. The sum of a profile depends on
 
 A line through each tenth point can lose the peak that a person looks for. Thus a part gives its highest point. The parts have equal counts of points, as the entries of a map of cells do.
 
-### 5. What a selection records
+### 5. A run that is cut or imaging is refused before the library opens it
+
+For a cut file the library gives the spectra before the cut, and only a note says so. For an imaging run it gives each spectrum with no point. Both look like a good run. The reader looks for the end mark of the file, and for the terms of an imaging run in its first 256 KiB. The library also takes a broken index as it is, thus the reader compares its count with the one that the mzML declares. It refuses a spectrum with no point when the file says that it has some.
+
+### 6. What a selection records
 
 `{ scan, number, mz }`: the place of the scan in the file, which a read takes, the number of the instrument, which a person and other tools know, and the range of m/z or `null`. The harness has the kinds `image`, `volume`, and `cells` for a named region (`contracts/file-regions.ts`). A kind `spectrum` with these three members is its own change there.
 
 ## Risks / Trade-offs
 
 - [A run in mzML above 512 MiB has no list] → The answer is `too-large`. The Thermo file of the same run opens. A second step can use the totals that some files store in one place.
+- [An ion of an mzML reads the file two times, thus it stops at 256 MiB] → The library has the level of a scan only in its list. One pass over all spectra takes 4.5 s of work for 100 MB, because it also decodes the fragments, and that would reach the limit of 20 s at about the same size.
 - [An ion takes seconds in a long run] → The read has the limit of 20 s, and then gives `too-large`.
 - [The list uses a call of the library that is not public] → The version is fixed, and each test of the list goes through it.
