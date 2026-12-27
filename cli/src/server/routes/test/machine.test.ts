@@ -977,6 +977,44 @@ describe("the settings", () => {
         expect(config["embedding"]).toEqual({ mode: "api-key", apiKey: "sk-secret-1", model: "text-embedding-3-large" });
     });
 
+    describe("a stored embedding key and the address of its endpoint", () => {
+        const STORED = { mode: "api-key", apiKey: "sk-secret-1", baseURL: "https://first.example/v1" };
+
+        async function patchEmbedding(stored: object, embedding: object): Promise<Response> {
+            writeFileSync(env.configPath, JSON.stringify({ telemetry: false, embedding: stored }));
+            return routesWith({ checkHost: () => Promise.resolve(ok(undefined)) }).request("/settings", json("PATCH", { embedding }));
+        }
+
+        test("a new address with no key is refused with 400, and the config stays whole", async () => {
+            for (const next of [
+                { mode: "api-key", baseURL: "https://second.example/v1" },
+                { mode: "api-key", model: "text-embedding-3-large" },
+            ]) {
+                const response = await patchEmbedding(STORED, next);
+                expect(response.status).toBe(400);
+                expect(await jsonBody(response)).toMatchObject({
+                    error: "validation_error",
+                    details: { fieldErrors: { embedding: ["The stored api key belongs to a different address, thus a new address must send its key."] } },
+                });
+                expect(persistedConfig()["embedding"]).toEqual(STORED);
+            }
+        });
+
+        test("a new address with its key replaces the stored key", async () => {
+            const next = { mode: "api-key", baseURL: "https://second.example/v1", apiKey: "sk-secret-2" };
+            expect((await patchEmbedding(STORED, next)).status).toBe(200);
+            expect(persistedConfig()["embedding"]).toEqual(next);
+        });
+
+        test("the same address keeps the stored key, also when only one side names the default address", async () => {
+            expect((await patchEmbedding(STORED, { mode: "api-key", baseURL: STORED.baseURL, model: "m" })).status).toBe(200);
+            expect(persistedConfig()["embedding"]).toEqual({ ...STORED, model: "m" });
+            const defaultAddress = { mode: "api-key", baseURL: "https://api.openai.com/v1" };
+            expect((await patchEmbedding({ mode: "api-key", apiKey: "sk-secret-1" }, defaultAddress)).status).toBe(200);
+            expect(persistedConfig()["embedding"]).toEqual({ ...defaultAddress, apiKey: "sk-secret-1" });
+        });
+    });
+
     test("PATCH refuses an `api-key` block with no key when the config holds none, with 400", async () => {
         const response = await routesWith().request("/settings", json("PATCH", { embedding: { mode: "api-key" } }));
         expect(response.status).toBe(400);

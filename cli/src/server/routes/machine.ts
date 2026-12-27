@@ -349,9 +349,16 @@ export function machineRoutes(
             if (booting !== null) return booting;
         }
         const embedding = body.value.embedding;
-        if (embedding?.mode === "api-key" && embedding.apiKey === undefined && readConfig().embedding.apiKey === undefined) {
-            const message = "The config holds no api key, thus an `api-key` backend must send one.";
-            return apiError(c, "validation_error", message, { formErrors: [], fieldErrors: { embedding: [message] } });
+        if (embedding?.mode === "api-key" && embedding.apiKey === undefined) {
+            const stored = readConfig().embedding;
+            const sameAddress = (embedding.baseURL ?? DEFAULT_API_BASE_URL) === (stored.baseURL ?? DEFAULT_API_BASE_URL);
+            const message =
+                stored.apiKey === undefined
+                    ? "The config holds no api key, thus an `api-key` backend must send one."
+                    : sameAddress
+                      ? null
+                      : "The stored api key belongs to a different address, thus a new address must send its key.";
+            if (message !== null) return apiError(c, "validation_error", message, { formErrors: [], fieldErrors: { embedding: [message] } });
         }
         return saveSettings(body.value).match(
             () => {
@@ -600,7 +607,7 @@ function serverSettings(): ServerSettings {
  * Write the keys of `patch` over the config. A Postgres field that equals its channel default is not
  * frozen into the file, because `config.json` is shared by both build channels, and an all-defaults
  * connection drops the `postgres` key (refer to `explicitPostgresFields`). A secret that the patch does not
- * send keeps its stored value, because no client has it.
+ * send keeps its stored value, because no client has it. The route refuses a new embedding address with no key first.
  */
 function saveSettings(patch: SettingsPatch): Result<void, ConfigError> {
     const read = readConfigForWrite();
