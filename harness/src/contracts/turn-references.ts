@@ -131,7 +131,7 @@ const NOTES: ReadonlySet<string> = new Set([
     "the names of the cells: the selection names their largest groups",
 ]);
 
-const COUNTED_NOTES = ["the hidden columns", "the names of the selection", "the names of the columns for a person"] as const;
+const COUNTED_NOTES = ["the hidden columns", "the labels of the points", "the names of the selection", "the names of the columns for a person"] as const;
 type CountedNote = (typeof COUNTED_NOTES)[number];
 
 const countNote = (what: CountedNote, shown: number, total: number): string => `${what}: ${String(shown)} of ${String(total)}`;

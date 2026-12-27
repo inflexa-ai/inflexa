@@ -465,6 +465,7 @@ describe("the view of the app", () => {
             "the chart: you drew it in an earlier message",
             "the names of the cells: the selection names their largest groups",
             "the names of the selection: 50 of 412",
+            "the labels of the points: 0 of 50",
             "the open tab, a view of the kind table",
         ];
         const free = ["lost-cohort.csv", "the names of the selection: TP53", "the names of the selection: 50 of 412 of lost-cohort.csv"];
