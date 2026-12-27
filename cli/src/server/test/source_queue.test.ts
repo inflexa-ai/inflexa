@@ -26,7 +26,7 @@ import { getItemOverPath, getSource, getSourceState, listFileKeys, type HoldingI
 import { asStr256 } from "../../lib/types.ts";
 import type { ProjectId } from "../../types/project.ts";
 import type { ListModelsError } from "../../modules/harness/model_listing.ts";
-import { makeFileKey } from "../../modules/project/file_keys.ts";
+import { makeFileKeys } from "../../modules/project/file_keys.ts";
 import { DEFAULT_LINK, type LinkCall } from "../../modules/staging/link.ts";
 import type { SourceRecords } from "../../modules/staging/pass.ts";
 import { readProtectedFolders, type ProtectedFolders } from "../../modules/staging/rules.ts";
@@ -879,7 +879,7 @@ describe("the keys of the files with a region", () => {
     async function drawn(work: SourceWork): Promise<{ id: string; dir: string }> {
         const { id, dir } = folderSource();
         (await work.pass(id, "remove"))._unsafeUnwrap();
-        (await makeFileKey({ kind: "index_root", id }, stagedDir(id), "trial/counts.csv"))._unsafeUnwrap();
+        (await makeFileKeys({ kind: "index_root", id }, stagedDir(id), ["trial/counts.csv"]))._unsafeUnwrap();
         return { id, dir };
     }
 

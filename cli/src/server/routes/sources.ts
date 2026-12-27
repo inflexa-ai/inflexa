@@ -41,7 +41,7 @@ import type { DbError } from "../../db/errors.ts";
 import { isMember } from "../../lib/types.ts";
 import { getLogger } from "../../lib/log.ts";
 import { farmIdOf } from "../../modules/harness/runtime.ts";
-import { lockProjects } from "../../modules/project/project.ts";
+import { lockProjects, openViewRoot } from "../../modules/project/project.ts";
 import { copyConsented, copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts, type CopyWarning } from "../../modules/staging/link.ts";
 import type { PassProgress } from "../../modules/staging/pass.ts";
 import { checkSourcePaths, readProtectedFolders, stringRuleOf, type ProtectedFolders } from "../../modules/staging/rules.ts";
@@ -114,7 +114,7 @@ export const DEFAULT_SOURCE_ROUTE_OPTS: SourceRouteOpts<PoolRuntime> = {
     copyProbe: DEFAULT_COPY_PROBE_OPTS,
     work: sourceWork,
     // No full result: the view gives the state of a profile, not its result.
-    profiles: (runtime, sourceIds) => readBoundedIndexRootProfiles(runtime.reads, sourceIds, 0),
+    profiles: (runtime, sourceIds) => readBoundedIndexRootProfiles(runtime.reads, sourceIds, 0, sourceIds.map(openViewRoot)),
     sandboxRefusal: (sourceId) => sandboxRefusal(farmIdOf({ resourceType: "index_root", resourceId: sourceId }), DEFAULT_SANDBOX_GATE_OPTS),
 };
 

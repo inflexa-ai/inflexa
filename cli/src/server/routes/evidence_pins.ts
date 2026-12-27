@@ -1,5 +1,5 @@
 import { MAX_REFERENCE_ID_CHARS } from "@inflexa-ai/harness/contracts/turn-references.js";
-import { isItemPath } from "@inflexa-ai/harness/state/items.js";
+import { isItemPath } from "@inflexa-ai/harness/state/file-rows.js";
 import { Hono, type Context } from "hono";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";

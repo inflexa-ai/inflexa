@@ -144,7 +144,7 @@ describe("the path of a person names the file of a region", () => {
         stage(path, entry);
         await added(path);
         const [key] = (await findFileKeys({ kind: "index_root", id: sourceId }, staged, [entry]))._unsafeUnwrap();
-        expect(stored.map((row) => row.file)).toEqual([{ projectId: p1, fileKey: present(key, "the key of the entry"), previousKeys: [] }]);
+        expect(stored.map((row) => row.file)).toEqual([{ projectId: p1, fileKey: present(key, "the key of the entry") }]);
     });
 
     test("a file of an analysis has a key of that analysis, although a source folder holds the workspace", async () => {
@@ -158,7 +158,7 @@ describe("the path of a person names the file of a region", () => {
                 .map((row) => row.path),
         ).toEqual(["runs/r1/plot.png"]);
         const [key] = (await findFileKeys({ kind: "analysis", id: "b1" }, workspace, ["runs/r1/plot.png"]))._unsafeUnwrap();
-        expect(stored.map((row) => row.file)).toEqual([{ projectId: p2, fileKey: present(key, "the key of the output"), previousKeys: [] }]);
+        expect(stored.map((row) => row.file)).toEqual([{ projectId: p2, fileKey: present(key, "the key of the output") }]);
     });
 
     test("a renamed file shows its regions, and a new file at its old path shows none", async () => {

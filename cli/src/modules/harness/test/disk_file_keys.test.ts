@@ -53,7 +53,7 @@ describe("the keys that the harness asks for", () => {
         for (const { root, owner } of roots) {
             const [none, found] = (await keys.findKeys(own, root, ["gone.png", "a.png"]))._unsafeUnwrap();
             expect([none, typeof found, listFileKeys(owner)._unsafeUnwrap().length]).toEqual([null, "string", 0]);
-            expect((await keys.makeKey(own, root, "a.png"))._unsafeUnwrap()).toBe(found ?? "");
+            expect((await keys.makeKeys(own, root, ["gone.png", "a.png"]))._unsafeUnwrap()).toEqual([null, found ?? ""]);
             expect(
                 listFileKeys(owner)
                     ._unsafeUnwrap()
@@ -67,13 +67,13 @@ describe("the keys that the harness asks for", () => {
         writeFileSync(join(home, "own", "a.png"), "x");
         const keys = diskFileKeys(directoryOf);
         expect((await keys.findKeys(session, { kind: "own" }, ["a.png"]))._unsafeUnwrap()).toEqual([null]);
-        expect((await keys.makeKey(session, { kind: "own" }, "a.png"))._unsafeUnwrap()).toBeNull();
+        expect((await keys.makeKeys(session, { kind: "own" }, ["a.png"]))._unsafeUnwrap()).toEqual([null]);
     });
 
     test("a root that does not resolve is a failure, and not a file with no key", async () => {
         const keys = diskFileKeys(() => Promise.reject(new Error("no drive")));
         expect((await keys.findKeys(own, { kind: "own" }, ["a.png"]))._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "fileKeys.find" });
-        expect((await keys.makeKey(own, { kind: "own" }, "a.png"))._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "fileKeys.make" });
+        expect((await keys.makeKeys(own, { kind: "own" }, ["a.png"]))._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "fileKeys.make" });
     });
 
     test("an error of SQLite is a failure, and not a file with no key", async () => {
@@ -81,6 +81,6 @@ describe("the keys that the harness asks for", () => {
         writeFileSync(join(home, "own", "a.png"), "x");
         db()._unsafeUnwrap().run("ALTER TABLE file_keys RENAME TO hidden_keys");
         expect((await keys.findKeys(own, { kind: "own" }, ["a.png"]))._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "fileKeys.find" });
-        expect((await keys.makeKey(own, { kind: "own" }, "a.png"))._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "fileKeys.make" });
+        expect((await keys.makeKeys(own, { kind: "own" }, ["a.png"]))._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "fileKeys.make" });
     });
 });

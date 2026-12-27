@@ -719,6 +719,13 @@ describe("GET {A}/artifacts", () => {
         expect(list.extensionCounts).toEqual(extensionCounts);
     });
 
+    test("400 `validation_error` for `role=input`, because the inputs are not in the ledger", async () => {
+        const response = await appWith(UNEXPECTED).request("/api/v1/analyses/a1/artifacts?role=input");
+
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ error: "validation_error", details: { fieldErrors: { role: ["must be step_output or step_summary"] } } });
+    });
+
     test("400 `validation_error` for a sort value that is not path or recent, with no read", async () => {
         const response = await appWith(UNEXPECTED).request("/api/v1/analyses/a1/artifacts?sort=size");
 
@@ -726,7 +733,7 @@ describe("GET {A}/artifacts", () => {
         expect(await response.json()).toMatchObject({ error: "validation_error", details: { fieldErrors: { sort: anyOf(Array) } } });
     });
 
-    test.each(["input", "step_output"] as const)("`role=%s` reaches the read, and the filter rides with the other filters", async (role) => {
+    test.each(["step_output", "step_summary"] as const)("`role=%s` reaches the read, and the filter rides with the other filters", async (role) => {
         const { app: routes, reads } = listing();
 
         const response = await routes.request(`/api/v1/analyses/a1/artifacts?role=${role}&runId=r1`);

@@ -10,7 +10,7 @@ import { asStr256 } from "../../../lib/types.ts";
 import { buildAnalysis } from "../../../test_support/builders.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import type { FileKeyOwner } from "../../../types/file_key.ts";
-import { findFileKeys, keyOfOpenFile, makeFileKey, makeKeyOfOpenFile, settleKeysOfSource } from "../file_keys.ts";
+import { findFileKeys, keyOfOpenFile, makeFileKeys, makeKeyOfOpenFile, settleKeysOfSource } from "../file_keys.ts";
 
 let home: string;
 /** The folder of the person. */
@@ -325,7 +325,7 @@ describe("a file of an analysis, which has no pass", () => {
         await write("runs/r1/b.png", "three");
         expect([await person("r1/c.png"), await agent("r1/c.png"), await person("r1/b.png")]).toEqual([other, other, null]);
         expect(await agent("r1/b.png")).not.toBe(other);
-        expect((await makeFileKey(analysis, root(), "r1/b.png"))._unsafeUnwrap()).not.toBe(other);
+        expect((await makeFileKeys(analysis, root(), ["r1/b.png"]))._unsafeUnwrap()).not.toEqual([other]);
     });
 });
 
@@ -339,14 +339,14 @@ describe("a link that leads out of the root", () => {
         await symlink(join(home, "secret.tiff"), join(mine, "file.tiff"));
         for (const path of ["out/secret.tiff", "file.tiff", "../secret.tiff"]) {
             expect([path, (await makeKeyOfOpenFile(owner, place(path), staged))._unsafeUnwrap()]).toEqual([path, null]);
-            expect([path, await read(path), (await makeFileKey(owner, staged, path))._unsafeUnwrap()]).toEqual([path, null, null]);
+            expect([path, await read(path), (await makeFileKeys(owner, staged, [path]))._unsafeUnwrap()]).toEqual([path, null, [null]]);
         }
         expect(listFileKeys(owner)._unsafeUnwrap()).toEqual([]);
     });
 });
 
 describe("a region that an agent draws", () => {
-    const drawn = async (path: string): Promise<string | null> => (await makeFileKey(owner, staged, path))._unsafeUnwrap();
+    const drawn = async (path: string): Promise<string | null> => (await makeFileKeys(owner, staged, [path]))._unsafeUnwrap()[0] ?? null;
 
     test("the person gets the key of the agent, and the agent the key of the person", async () => {
         await write("a.tiff", "one");
@@ -401,6 +401,30 @@ describe("a region that an agent draws", () => {
         expect(await Promise.all(paths.map(opened))).toEqual(persons);
         const older = await Promise.all(paths.map((path) => opened(`sub/${path}`)));
         expect(persons.filter((key, at) => key === older[at])).toEqual([]);
+    });
+
+    test("one call makes the key of each file in the order of the paths, and one file with two names has one key", async () => {
+        const paths = ["b.tiff", "sub/c.tiff", "a.tiff"];
+        for (const path of paths) await write(path, path);
+        await link(join(mine, "a.tiff"), join(mine, "again.tiff"));
+        await pass([...paths, "again.tiff"]);
+        const known = await drawn("sub/c.tiff");
+        const [b, c, a, gone, again, twice] = (
+            await makeFileKeys(owner, staged, ["b.tiff", "sub/c.tiff", "a.tiff", "gone.tiff", "again.tiff", "b.tiff"])
+        )._unsafeUnwrap();
+        expect([c, gone, again, twice]).toEqual([known, null, a, b]);
+        expect(new Set([a, b, c]).size).toBe(3);
+        expect(listFileKeys(owner)._unsafeUnwrap()).toHaveLength(3);
+        expect(await Promise.all([opened("b.tiff"), opened("sub/c.tiff"), opened("a.tiff")])).toMatchObject([b, c, a]);
+    });
+
+    test("two calls at one time over the same files that are copies give the same keys", async () => {
+        const paths = Array.from({ length: 30 }, (_, i) => `${i}.tiff`);
+        for (const path of paths) await write(path, path);
+        await pass(paths, "copy");
+        const [one, two] = await Promise.all([makeFileKeys(owner, staged, paths), makeFileKeys(owner, staged, [...paths].reverse())]);
+        expect(one._unsafeUnwrap()).toEqual(two._unsafeUnwrap().toReversed());
+        expect(listFileKeys(owner)._unsafeUnwrap()).toHaveLength(30);
     });
 
     test("a file that is not staged gets no key", async () => {

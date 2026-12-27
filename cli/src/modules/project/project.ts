@@ -291,8 +291,13 @@ function projectView(projectId: string, ownId: string | null, asked: readonly st
     );
 }
 
+/** The rights of a source in a view: the person of this machine reads each file of it, thus it is never protected. */
+export function openViewRoot(sourceId: string): Pick<ProjectIndexRoot, "indexRootId" | "protected"> {
+    return { indexRootId: sourceId, protected: false };
+}
+
 function viewSourceOf(source: ViewSource, sourcesDir: string): ProjectIndexRoot {
-    return { indexRootId: source.id, name: source.name, root: { hostPath: join(sourcesDir, source.id) }, protected: false };
+    return { ...openViewRoot(source.id), name: source.name, root: { hostPath: join(sourcesDir, source.id) } };
 }
 
 /** A path on the disk to look up. The source keeps some hidden files, and no other hidden entry. */

@@ -60,7 +60,7 @@ export function fileRegionRoutes<R extends PoolRuntime & { readonly pool: Connec
         const key = await keyOfOpenFile(place.value.owner, place.value, place.value.stagedDir);
         if (key.isErr()) return internalError(c, key.error, "read the key of the file");
         if (key.value === null) return c.json<FileRegionList>({ regions: [] });
-        return (await opts.list(c.get("runtime").reads, { projectId: project.value, fileKey: key.value, previousKeys: [] })).match(
+        return (await opts.list(c.get("runtime").reads, { projectId: project.value, fileKey: key.value })).match(
             (regions) => c.json<FileRegionList>({ regions: regions.map(withNoPerson) }),
             (e) => internalError(c, e, "list the regions of the file"),
         );
@@ -80,7 +80,7 @@ export function fileRegionRoutes<R extends PoolRuntime & { readonly pool: Connec
         const key = await makeKeyOfOpenFile(place.value.owner, place.value, place.value.stagedDir);
         if (key.isErr()) return internalError(c, key.error, "make the key of the file");
         if (key.value === null) return apiError(c, "not_found", "The file is not on the disk.");
-        const file = { projectId: project.value, fileKey: key.value, previousKeys: [] };
+        const file = { projectId: project.value, fileKey: key.value };
         const made = await opts.make(c.get("runtime").pool, file, { author: null, byAgent: false, region });
         return made.match(
             (added) => c.json(withNoPerson(added), 201),

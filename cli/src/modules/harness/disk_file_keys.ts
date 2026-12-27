@@ -6,7 +6,7 @@ import { err, ok, ResultAsync, type Result } from "neverthrow";
 
 import type { DbError } from "../../db/errors.ts";
 import type { FileKeyOwner } from "../../types/file_key.ts";
-import { findFileKeys, makeFileKey } from "../project/file_keys.ts";
+import { findFileKeys, makeFileKeys } from "../project/file_keys.ts";
 
 type DirectoryOf = DiskFilesDeps["directoryOf"];
 
@@ -49,10 +49,10 @@ export function diskFileKeys(directoryOf: DirectoryOf): DiskFileKeys {
                 const owner = ownerOf(session, root);
                 return owner === null ? ok(paths.map(() => null)) : findFileKeys(owner, await directoryOf(session, root), paths);
             }),
-        makeKey: (session, root, path) =>
-            readKeys("fileKeys.make", async () => {
+        makeKeys: (session, root, paths) =>
+            readKeys<readonly (string | null)[]>("fileKeys.make", async () => {
                 const owner = ownerOf(session, root);
-                return owner === null ? ok(null) : makeFileKey(owner, await directoryOf(session, root), path);
+                return owner === null ? ok(paths.map(() => null)) : makeFileKeys(owner, await directoryOf(session, root), paths);
             }),
     };
 }

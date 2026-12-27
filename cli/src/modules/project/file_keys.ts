@@ -98,13 +98,17 @@ function identitiesBeside(root: string): (path: string) => Promise<ReadonlySet<s
 
 const NO_IDENTITIES: Promise<ReadonlySet<string>> = Promise.resolve(new Set<string>());
 
-type Known = { readonly byIdentity: ReadonlyMap<string, FileKeyRow>; readonly byPath: ReadonlyMap<string, FileKeyRow> };
+type Known = { readonly byIdentity: Map<string, FileKeyRow>; readonly byPath: Map<string, FileKeyRow> };
+
+function learn(known: Known, row: FileKeyRow): void {
+    if (row.identity !== null) known.byIdentity.set(row.identity, row);
+    if (row.goneAt === null) known.byPath.set(row.path, row);
+}
 
 function knownOf(rows: readonly FileKeyRow[]): Known {
-    return {
-        byIdentity: new Map(rows.flatMap((row) => (row.identity === null ? [] : [[row.identity, row] as const]))),
-        byPath: new Map(rows.filter((row) => row.goneAt === null).map((row) => [row.path, row])),
-    };
+    const known: Known = { byIdentity: new Map(), byPath: new Map() };
+    for (const row of rows) learn(known, row);
+    return known;
 }
 
 /**
@@ -147,14 +151,28 @@ function lasts(owner: FileKeyOwner, entry: Seen): boolean {
 }
 
 /**
- * The key of an entry that an agent draws on, made when it has none. `null`: no file is there. `directory` is the one of
- * {@link findFileKeys}.
+ * The key of each entry that an agent draws on or describes, in the order of the paths, made when it has none. `null`: no
+ * file is there. `directory` is the one of {@link findFileKeys}.
  */
-export async function makeFileKey(owner: FileKeyOwner, directory: string, path: string): Promise<Result<string | null, DbError>> {
-    const [seen] = await lookAll(directory, [path]);
-    if (seen === undefined || seen === null) return ok(null);
-    const file = lasts(owner, seen) ? seen : { ...seen, identity: null };
-    return makeKey(owner, path, { ...file, recorded: true }, (known) => rowOf(known, path, seen, () => identitiesBeside(directory)(path)));
+export async function makeFileKeys(owner: FileKeyOwner, directory: string, paths: readonly string[]): Promise<Result<(string | null)[], DbError>> {
+    const seen = await lookAll(directory, paths);
+    const rows = listFileKeys(owner);
+    if (rows.isErr()) return err(rows.error);
+    const known = knownOf(rows.value);
+    const beside = identitiesBeside(directory);
+    const keys: (string | null)[] = [];
+    for (const [at, path] of paths.entries()) {
+        const entry = seen[at] ?? null;
+        if (entry === null) {
+            keys.push(null);
+            continue;
+        }
+        const file = lasts(owner, entry) ? entry : { ...entry, identity: null };
+        const key = await makeKey(owner, path, { ...file, recorded: true }, known, () => rowOf(known, path, entry, () => beside(path)));
+        if (key.isErr()) return err(key.error);
+        keys.push(key.value);
+    }
+    return ok(keys);
 }
 
 /**
@@ -172,7 +190,10 @@ export async function keyOfOpenFile(owner: FileKeyOwner, place: KeyPlace, staged
 export async function makeKeyOfOpenFile(owner: FileKeyOwner, place: KeyPlace, stagedDir: string | null): Promise<Result<string | null, DbError>> {
     const [seen] = await lookAll(place.root, [place.below]);
     if (seen === undefined || seen === null) return ok(null);
-    return makeKey(owner, place.path, { ...seen, recorded: false }, (known) => rowOfOpenFile(known, place, seen, stagedDir));
+    const rows = listFileKeys(owner);
+    if (rows.isErr()) return err(rows.error);
+    const known = knownOf(rows.value);
+    return makeKey(owner, place.path, { ...seen, recorded: false }, known, () => rowOfOpenFile(known, place, seen, stagedDir));
 }
 
 async function rowOfOpenFile(known: Known, place: KeyPlace, seen: Seen | null, stagedDir: string | null): Promise<FileKeyRow | undefined> {
@@ -183,24 +204,24 @@ async function rowOfOpenFile(known: Known, place: KeyPlace, seen: Seen | null, s
     return staged?.identity === row.identity && staged.names > 1n ? undefined : row;
 }
 
+/** The key of a file, made when `find` gives no row. It adds each row that it learns to `known`. */
 async function makeKey(
     owner: FileKeyOwner,
     path: string,
     file: Seen & Pick<NewFileKey, "recorded">,
-    find: (known: Known) => Promise<FileKeyRow | undefined>,
+    known: Known,
+    find: () => Promise<FileKeyRow | undefined>,
 ): Promise<Result<string, DbError>> {
-    const rows = listFileKeys(owner);
-    if (rows.isErr()) return err(rows.error);
-    const known = knownOf(rows.value);
-    const row = await find(known);
+    const row = await find();
     if (row !== undefined) return ok(row.key);
     const { identity, sizeBytes, mtimeNs, recorded } = file;
     const key = identity ?? randomUUIDv7();
     const over = known.byPath.get(path)?.key ?? null;
     const added = addFileKey(owner, { key, path, identity, sizeBytes, mtimeNs, recorded, over });
     if (added.isErr()) return err(added.error);
+    learn(known, added.value);
     // Another call added a row at the path while this one looked. It can be the row of another file, thus look again with it.
-    return added.value.key === key ? ok(key) : makeKey(owner, path, file, find);
+    return added.value.key === key ? ok(key) : makeKey(owner, path, file, known, find);
 }
 
 /**
