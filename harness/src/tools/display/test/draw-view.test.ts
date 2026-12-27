@@ -64,7 +64,7 @@ function tools() {
         diskReads({ resolveWorkspaceRoot: () => Promise.resolve(root), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }),
     );
     const drawChart = createDrawChartTool({ workspaceFs, toolOutputStore });
-    const showUser = createShowUserTool({ toolOutputStore });
+    const showUser = createShowUserTool({ toolOutputStore, readAccess: workspaceFs.readAccess });
     return {
         drawChart,
         showUser,
@@ -920,8 +920,8 @@ describe("the live view of a drawn chart", () => {
         return { answer, part: data && PresentationPartSchema.parse({ type: "data-presentation", ...data }) };
     }
 
-    function openTab(path: string): ModelMessage[] {
-        const active = { tab: "t", view: { kind: "table", source: { path } } };
+    function openTab(path: string, compare?: object): ModelMessage[] {
+        const active = { tab: "t", view: { kind: "table", source: { path } }, compare: compare && { view: compare } };
         const reference = ViewTurnReferenceSchema.parse({ kind: "view", version: 1, active, screen: { theme: "dark", width: 800, height: 600 } });
         return [{ role: "user", content: "Make it a scatter plot" }, ...referenceRecords([reference])];
     }
@@ -956,6 +956,24 @@ describe("the live view of a drawn chart", () => {
             answer: { shown: false, reason: "not_in_the_open_tab" },
             part: undefined,
         });
+    });
+
+    it("changes no tab with a file that the person cannot read", async () => {
+        const hidden = { kind: "table", source: { path: "/project/s-clinic/treated.csv" } };
+
+        expect(await shown({ tab: "open" }, openTab(OWN, hidden))).toEqual({ answer: { shown: false, reason: "not_in_the_open_tab" }, part: undefined });
+    });
+
+    it("gives a card an id that says nothing about its view", async () => {
+        const other = { ...view, filters: [{ ...filters[0], value: "SG" }] };
+
+        expect((await shown({}, [], { view: other })).part?.id).toBe((await shown({})).part?.id ?? "");
+    });
+
+    it("refuses a view whose card passes the limit of the store", async () => {
+        const columnNames = Array.from({ length: 1_000 }, () => ({ column: "x", name: "n".repeat(TOOL_OUTPUT_KEEP_MAX / 1_000) }));
+
+        expect(await refusalOf({ ...view, columnNames })).toContain(`over the limit of ${String(TOOL_OUTPUT_KEEP_MAX)}`);
     });
 
     it("scenario: A tab for a chart of an option", async () => {

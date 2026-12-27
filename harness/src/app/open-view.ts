@@ -7,14 +7,15 @@
  */
 
 import type { LanguageModelMiddleware, ModelMessage } from "ai";
+import { z } from "zod";
 
 import { attachedOf, type TurnReference } from "../contracts/turn-references.js";
-import { LiveViewSchema, type View } from "../contracts/view.js";
+import { LiveViewSchema, type LiveView, type View } from "../contracts/view.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import { contextRecordMessage, contextRecordOf, isSyntheticUserMessage } from "../memory/ai-sdk-message-storage.js";
+import { contextRecordMessage, contextRecordOf, HARNESS_PROVIDER_NAMESPACE, isSyntheticUserMessage, OPEN_VIEW_KEY } from "../memory/ai-sdk-message-storage.js";
 import type { DecisionSession, ReadAccess } from "../workspace/read-access.js";
-import { formatOpenView, formatTurnReferences, pathsOfReference, pathsOfView, readOpenView, WITHHELD_VIEW } from "./turn-references.js";
+import { formatOpenView, formatTurnReferences, pathsOfReference, pathsOfView, WITHHELD_VIEW } from "./turn-references.js";
 
 /** The records that come after a user message: what the person attached, and what the app showed. */
 export function referenceRecords(references: readonly TurnReference[], inboxItemId?: string): ModelMessage[] {
@@ -23,87 +24,106 @@ export function referenceRecords(references: readonly TurnReference[], inboxItem
     const item = inboxItemId === undefined ? {} : { inboxItemId };
     return [
         ...(attached.length === 0 ? [] : [contextRecordMessage("turn-references", formatTurnReferences(attached), item)]),
-        ...(view === undefined ? [] : [contextRecordMessage("open-view", formatOpenView(view), { ...item, viewPaths: pathsOfReference(view) })]),
+        ...(view === undefined
+            ? []
+            : [contextRecordMessage("open-view", formatOpenView(view), { ...item, viewPaths: pathsOfReference(view), openView: view.active?.view })]),
     ];
 }
 
 /** The middleware that withholds each view whose files the session cannot read. A failed decision, and a record that names no list of files, withhold the view too. */
-export function openViewGuard(args: { readonly readAccess: Pick<ReadAccess, "allows">; readonly session: DecisionSession }): LanguageModelMiddleware {
-    const { readAccess, session } = args;
+export function openViewGuard(reader: Reader): LanguageModelMiddleware {
     return {
         specificationVersion: "v4",
         transformParams: async ({ params }) => {
             const records = params.prompt.map(contextRecordOf);
             const views = records.filter((record) => record?.kind === "open-view");
             if (views.length === 0) return params;
-            const paths = [...new Set(views.flatMap((view) => view?.viewPaths ?? []))];
-            const decisions = paths.length === 0 ? [] : (await readAccess.allows(session, paths)).unwrapOr([]);
-            const readable = new Set(paths.filter((_path, index) => decisions[index]?.kind === "ok"));
+            const readable = await readablePaths(
+                reader,
+                views.flatMap((view) => view?.viewPaths ?? []),
+            );
             const prompt = params.prompt.map((message, index) => {
                 const record = records[index];
                 if (record?.kind !== "open-view" || record.viewPaths?.every((path) => readable.has(path)) === true) return message;
-                return { role: "user" as const, content: [{ type: "text" as const, text: WITHHELD_VIEW }], providerOptions: message.providerOptions };
+                // The metadata of the record holds the view too.
+                const { [OPEN_VIEW_KEY]: _view, ...metadata } = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE] ?? {};
+                const providerOptions = { ...message.providerOptions, [HARNESS_PROVIDER_NAMESPACE]: metadata };
+                return { role: "user" as const, content: [{ type: "text" as const, text: WITHHELD_VIEW }], providerOptions };
             });
             return { ...params, prompt };
         },
     };
 }
 
-/** The view of the tab that was open when the person sent the newest message. An older message does not count. */
-export function openViewIn(messages: readonly ModelMessage[]): View | undefined {
+/**
+ * The view of the tab that was open when the person sent the newest message, for a tool that changes it. An older message
+ * does not count. The session must read each file of the record, as the model does (`openViewGuard`).
+ */
+export async function readOpenView(
+    readAccess: Pick<ReadAccess, "allows">,
+    { session, messages = [] }: { readonly session: DecisionSession; readonly messages?: readonly ModelMessage[] },
+): Promise<View | undefined> {
+    const { openView, viewPaths } = newestOpenView(messages) ?? {};
+    if (openView === undefined || viewPaths === undefined) return undefined;
+    const readable = await readablePaths({ readAccess, session }, viewPaths);
+    return viewPaths.every((path) => readable.has(path)) ? openView : undefined;
+}
+
+function newestOpenView(messages: readonly ModelMessage[]): ReturnType<typeof contextRecordOf> {
     for (const message of [...messages].reverse()) {
-        if (contextRecordOf(message)?.kind === "open-view") return typeof message.content === "string" ? readOpenView(message.content) : undefined;
+        const record = contextRecordOf(message);
+        if (record?.kind === "open-view") return record;
         if (message.role === "user" && !isSyntheticUserMessage(message)) return undefined;
     }
     return undefined;
 }
 
-const LIVE_VIEW_KEY = "liveView";
+type Reader = { readonly readAccess: Pick<ReadAccess, "allows">; readonly session: DecisionSession };
+
+/** The paths that the session can read. A failed decision gives none. */
+async function readablePaths({ readAccess, session }: Reader, paths: readonly string[]): Promise<ReadonlySet<string>> {
+    const asked = [...new Set(paths)];
+    const decisions = asked.length === 0 ? [] : (await readAccess.allows(session, asked)).unwrapOr([]);
+    return new Set(asked.filter((_path, index) => decisions[index]?.kind === "ok"));
+}
+
+const LiveCardSchema = z.looseObject({ type: z.enum(["data-presentation", "data-file-reference"]) });
 
 /**
  * An answer to a reader, for example a frame or a page of a transcript, without each live view that has a file that the
  * reader cannot read. A live view holds more than the picture of its card, for example the values of a filter, and it
  * stays in the thread. Thus a failed decision and a form that this build cannot read take it out too.
  */
-export async function withoutUnreadableViews(
-    args: { readonly readAccess: Pick<ReadAccess, "allows">; readonly session: DecisionSession },
-    answer: unknown,
-): Promise<unknown> {
-    const pathsOf = new Map<unknown, readonly string[]>();
-    collectLiveViews(answer, pathsOf);
-    if (pathsOf.size === 0) return answer;
-    const paths = [...new Set([...pathsOf.values()].flat())];
-    const decisions = paths.length === 0 ? [] : (await args.readAccess.allows(args.session, paths)).unwrapOr([]);
-    const readable = new Set(paths.filter((_path, index) => decisions[index]?.kind === "ok"));
-    const isReadable = (view: unknown): boolean => {
-        const files = pathsOf.get(view) ?? [];
-        return files.length > 0 && files.every((path) => readable.has(path));
-    };
-    return withLiveViews(answer, isReadable);
+export async function withoutUnreadableViews(reader: Reader, answer: unknown): Promise<unknown> {
+    const held: unknown[] = [];
+    withLiveViews(answer, (liveView) => void held.push(liveView));
+    if (held.length === 0) return answer;
+    const pathsOf = (liveView: LiveView | undefined): string[] => (liveView === undefined ? [] : pathsOfView(liveView.view));
+    const readable = await readablePaths(
+        reader,
+        held.flatMap((liveView) => pathsOf(LiveViewSchema.safeParse(liveView).data)),
+    );
+    return withLiveViews(answer, (liveView) => {
+        const live = LiveViewSchema.safeParse(liveView).data;
+        return pathsOf(live).every((path) => readable.has(path)) ? live : undefined;
+    });
 }
 
-function collectLiveViews(value: unknown, pathsOf: Map<unknown, readonly string[]>): void {
-    if (isUnknownArray(value)) {
-        for (const item of value) collectLiveViews(item, pathsOf);
-        return;
-    }
-    for (const [key, member] of Object.entries(parseUnknownRecord(value) ?? {})) {
-        if (key !== LIVE_VIEW_KEY) collectLiveViews(member, pathsOf);
-        else if (member !== undefined) {
-            const live = LiveViewSchema.safeParse(member);
-            pathsOf.set(member, live.success ? pathsOfView(live.data.view) : []);
-        }
-    }
-}
-
-function withLiveViews(value: unknown, isKept: (view: unknown) => boolean): unknown {
-    if (isUnknownArray(value)) return value.map((item) => withLiveViews(item, isKept));
+/** `value` with the answer of `replace` in place of each live view. Only a card holds one: a table of a card can have a column of the same name. */
+function withLiveViews(value: unknown, replace: (liveView: unknown) => LiveView | undefined): unknown {
+    if (isUnknownArray(value)) return value.map((item) => withLiveViews(item, replace));
     const members = parseUnknownRecord(value);
     if (members === undefined) return value;
-    return Object.fromEntries(
-        Object.entries(members).flatMap(([key, member]) => {
-            if (key !== LIVE_VIEW_KEY) return [[key, withLiveViews(member, isKept)]];
-            return isKept(member) ? [[key, member]] : [];
-        }),
-    );
+    const ofCard = (card: Record<string, unknown>): Record<string, unknown> => {
+        const { liveView, ...rest } = card;
+        if (liveView === undefined) return card;
+        const kept = replace(liveView);
+        return kept === undefined ? rest : { ...rest, liveView: kept };
+    };
+    if (LiveCardSchema.safeParse(members).success) {
+        // A stored part holds the members of its card in `data`.
+        const data = parseUnknownRecord(members.data);
+        return ofCard(data === undefined ? members : { ...members, data: ofCard(data) });
+    }
+    return Object.fromEntries(Object.entries(members).map(([key, member]) => [key, withLiveViews(member, replace)]));
 }

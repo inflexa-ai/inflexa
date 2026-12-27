@@ -21,11 +21,12 @@
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import { openViewIn } from "../../app/open-view.js";
+import { readOpenView } from "../../app/open-view.js";
 import { analysisScopeOf } from "../../auth/types.js";
 import type { LiveView } from "../../contracts/view.js";
 import type { ToolOutputStore } from "../../loop/tool-output.js";
 import { buildPresentationCardData, liveViewOf, type PresentationCardData } from "../../memory/card-builders.js";
+import type { ReadAccess } from "../../workspace/read-access.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { readDrawnChart, type DrawnChart } from "./draw-chart.js";
 
@@ -60,14 +61,16 @@ const ShowUserInputSchema = z.object({
         ),
 });
 
-function figureCard({ view, ...figure }: Extract<DrawnChart, { markup: string }>, tab: LiveView["tab"]): PresentationCardData | null {
-    return buildPresentationCardData({ kind: "svg", ...figure }, liveViewOf(view, view.source.path, tab));
+function figureCard({ view, ...figure }: Extract<DrawnChart, { markup: string }>, tab: LiveView["tab"], callId: string): PresentationCardData | null {
+    return buildPresentationCardData({ kind: "svg", ...figure }, { liveView: liveViewOf(view, view.source.path, tab), callId });
 }
 
 export function createShowUserTool({
     toolOutputStore,
+    readAccess,
 }: {
     readonly toolOutputStore: ToolOutputStore;
+    readonly readAccess: Pick<ReadAccess, "allows">;
 }): Tool<z.infer<typeof ShowUserInputSchema>, ShowUserOutput> {
     return defineTool({
         id: "show_user",
@@ -97,12 +100,14 @@ export function createShowUserTool({
             const drawn = chart !== undefined && "markup" in chart ? chart : undefined;
             if (tab !== undefined && drawn === undefined) return ok({ shown: false as const, reason: "chart_has_no_view" as const });
             if (tab === "open") {
-                const open = openViewIn(ctx.messages ?? []);
+                const open = await readOpenView(readAccess, ctx);
                 const isShown = open?.kind === "table" && open.source.path === drawn?.view.source.path;
                 if (!isShown) return ok({ shown: false as const, reason: "not_in_the_open_tab" as const });
             }
             const card =
-                drawn === undefined ? buildPresentationCardData(chart === undefined ? content : { kind: "echart", ...chart }) : figureCard(drawn, tab ?? null);
+                drawn === undefined
+                    ? buildPresentationCardData(chart === undefined ? content : { kind: "echart", ...chart })
+                    : figureCard(drawn, tab ?? null, ctx.invocationId);
             if (card === null) return ok({ shown: false as const, reason: "invalid_source" as const });
 
             await ctx.emit({

@@ -13,6 +13,7 @@ import {
     ViewRowSchema,
     ViewSchema,
     type FileView,
+    type ViewChartType,
     type ViewFilter,
     type ViewOf,
 } from "../../contracts/view.js";
@@ -134,16 +135,34 @@ function tableChanges(short: ShortView, base: ViewOf<"table">): Result<Changes, 
     );
 }
 
+/** The members of a chart that only give its colors. The `group` of each other type also splits the rows, for example into chromosomes. */
+const CHART_COLORS: Partial<Readonly<Record<ViewChartType, readonly ("group" | "color")[]>>> = {
+    volcano: ["group", "color"],
+    scatter: ["group", "color"],
+    embedding: ["group", "color"],
+    dotplot: ["color"],
+    pca: ["group"],
+    histogram: ["group"],
+    sankey: ["group"],
+};
+
 function chartColored(color: ShortView["color"], chart: ViewOf<"table">["chart"]): Result<unknown, string> {
     if (color === undefined) return ok(chart);
     if (color.column === undefined || color.genes !== undefined) return err("the `color` of a table is one `column`");
     if (chart === null) return err("this view has no chart to color; draw one with `draw_chart`, and show it with `show_user`");
+    const member = color.numeric === true ? "color" : "group";
+    if (CHART_COLORS[chart.type]?.includes(member) !== true) {
+        const kind = color.numeric === true ? "numbers" : "categories";
+        return err(
+            `the colors of a ${chart.type} chart cannot come from a column of ${kind}; draw another chart with \`draw_chart\`, and show it with \`show_user\``,
+        );
+    }
     const { group: _group, color: _color, ...rest }: Record<string, unknown> = chart;
-    return ok({ ...rest, [color.numeric === true ? "color" : "group"]: color.column });
+    return ok({ ...rest, [member]: color.column });
 }
 
 function cellsChanges(short: ShortView, base: ViewOf<"cells">): Result<Changes, string> {
-    return cellsColor(short.color).andThen((color) =>
+    return cellsColor(short.color, base.color).andThen((color) =>
         withFilters(base.filters, short.filters ?? []).map((filters) => ({
             ...given({ form: short.form, map: short.map, split: short.split, color }),
             // The ends of the scale and the hidden groups are values of the color before.
@@ -155,11 +174,11 @@ function cellsChanges(short: ShortView, base: ViewOf<"cells">): Result<Changes, 
     );
 }
 
-function cellsColor(color: ShortView["color"]): Result<Changes | undefined, string> {
+function cellsColor(color: ShortView["color"], held: ViewOf<"cells">["color"]): Result<Changes | undefined, string> {
     if (color === undefined) return ok(undefined);
     const { column, genes } = color;
     if (column !== undefined && genes === undefined) return ok({ by: "column", column });
-    if (column === undefined && genes !== undefined) return ok({ by: "genes", genes });
+    if (column === undefined && genes !== undefined) return ok({ by: "genes", genes, average: held?.by === "genes" && held.average });
     return err("the `color` of cells is one `column` or `genes`");
 }
 

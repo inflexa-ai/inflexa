@@ -49,7 +49,7 @@ import type { ChatProvider } from "../../providers/types.js";
 import type { ThreadAgentResolver } from "../../runtime/assemble.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptEntry, type ScriptStep } from "../../testing.js";
 import { createAskGateway } from "../../tools/approval/gateway.js";
-import { defineTool } from "../../tools/define-tool.js";
+import { defineTool, type ToolContext } from "../../tools/define-tool.js";
 import { createReadToolOutputTool } from "../../tools/read-tool-output.js";
 import { createToolOutputStore } from "../../state/tool-outputs.js";
 import { queryPausesOfWork } from "../../state/paused-work.js";
@@ -211,10 +211,11 @@ const gateTool = defineTool({
     },
 });
 
-const probe: { signal?: AbortSignal } = {};
+const probe: { signal?: AbortSignal; messages?: ToolContext["messages"] } = {};
 const probedSignal = (): AbortSignal | undefined => probe.signal;
+const probedMessages = (): ToolContext["messages"] => probe.messages;
 
-/** A tool that keeps the signal of its call, thus a test can read it after the call. */
+/** A tool that keeps the signal and the messages of its call, thus a test can read it after the call. */
 const signalProbe = defineTool({
     id: "signal_probe",
     description: "Keeps its signal.",
@@ -223,6 +224,7 @@ const signalProbe = defineTool({
     describeCall: "none",
     execute: (_input, ctx) => {
         probe.signal = ctx.signal;
+        probe.messages = ctx.messages;
         return Promise.resolve(ok({ kept: true }));
     },
 });
@@ -2060,6 +2062,34 @@ describe("the inbox of a chat turn workflow", () => {
         expect(await DBOS.retrieveWorkflow(turnId).getResult()).toMatchObject({ status: "done" });
 
         expect(promptTexts(controlled.calls[1]).slice(-2)).toEqual(["user:and this one?", `user:${isShown ? formatOpenView(reference) : WITHHELD_VIEW}`]);
+    });
+
+    it("gives a tool the message that preempted its request", async () => {
+        let isWaiting = false;
+        const controlled = controlledModel([
+            async function* (call) {
+                yield { type: "stream-start", warnings: [] };
+                isWaiting = true;
+                await new Promise<void>((resolve) => call.abortSignal?.addEventListener("abort", () => resolve(), { once: true }));
+            },
+            async function* () {
+                await Promise.resolve();
+                yield { type: "stream-start", warnings: [] };
+                yield { type: "tool-call", toolCallId: "m1", toolName: "signal_probe", input: "{}" };
+                yield { ...FINISH_PART, finishReason: { unified: "tool-calls", raw: "tool_use" } };
+            },
+            () => textParts("Done."),
+        ]);
+        provider = controlled.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "first question");
+        await waitUntil(() => isWaiting);
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "color this by process" });
+        expect(await DBOS.retrieveWorkflow(turnId).getResult()).toMatchObject({ status: "done" });
+
+        expect(probedMessages()?.at(-1)).toMatchObject({ role: "user", content: "color this by process" });
+        expect(probedMessages()?.filter(({ content }) => content === "color this by process")).toHaveLength(1);
     });
 
     it("preempts a request before its first token, records one model call, and a replay sends no request", async () => {

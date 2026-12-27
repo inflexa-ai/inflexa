@@ -129,8 +129,14 @@ export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawChartInpu
                 const drawn = await drawView(view, title, { workspaceFs: deps.workspaceFs, session: ctx.session, draw: drawTable, signal: ctx.signal });
                 if (drawn.isErr()) return refused(drawn.error);
                 const { card, png, facts } = drawn.value;
-                const shown = await canonicalView(view, { workspaceFs: deps.workspaceFs, session: ctx.session });
-                return withPicture({ outcome: "drawn", chartId: await keep({ ...card, view: shown }), missingColumns: undefined, note: undefined, facts }, png);
+                const chart = { ...card, view: await canonicalView(view, { workspaceFs: deps.workspaceFs, session: ctx.session }) };
+                const { length } = JSON.stringify(chart);
+                if (length > TOOL_OUTPUT_KEEP_MAX) {
+                    return refused(
+                        `the chart and its view hold ${String(length)} characters, over the limit of ${String(TOOL_OUTPUT_KEEP_MAX)}; make the view shorter, for example its \`columnNames\``,
+                    );
+                }
+                return withPicture({ outcome: "drawn", chartId: await keep(chart), missingColumns: undefined, note: undefined, facts }, png);
             }
             if (spec === undefined) return refused(ONE_FORM);
 

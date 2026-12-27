@@ -6,7 +6,7 @@
 
 ## 2. The tools
 
-- [x] 2.1 A tool call can read the messages of its request, and `openViewIn` reads the open view, with a red test through the loop
+- [x] 2.1 A tool call can read the messages of its request, and `readOpenView` reads the open view, with a red test through the loop
 - [x] 2.2 `show_file` takes the short form, for a new tab and for the open tab, with a red test for each scenario of `agent-view`
 - [x] 2.3 `draw_chart` keeps the view, and `show_user` shows it and takes the tab, with a red test for each scenario of `chart-look`
 

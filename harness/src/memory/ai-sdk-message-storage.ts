@@ -7,6 +7,8 @@ import { isJSONValue, type JSONValue, type LanguageModelV4Prompt } from "@ai-sdk
 import type { ProviderOptions } from "@ai-sdk/provider-utils";
 import { z } from "zod";
 import { AttachedReferencesSchema, type AttachedReference } from "../contracts/turn-references.js";
+import { ViewSchema, type View } from "../contracts/view.js";
+import { parseJsonAs } from "../lib/parse-json.js";
 
 export const SUPPORTED_AI_SDK_MAJOR = 7;
 
@@ -97,6 +99,9 @@ const CONTEXT_KINDS = [
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the paths of the files of an `open-view` record. */
 export const VIEW_PATHS_KEY = "viewPaths";
 
+/** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the view of the open tab of an `open-view` record. */
+export const OPEN_VIEW_KEY = "openView";
+
 const ContextKindSchema = z.enum(CONTEXT_KINDS);
 
 /** The kinds of per-turn context that a chat turn stores after its user message. */
@@ -108,6 +113,7 @@ export type ContextRecordMeta = {
     readonly memoryOrgId?: string;
     readonly inboxItemId?: string;
     readonly viewPaths?: readonly string[];
+    readonly openView?: View;
 };
 
 /**
@@ -122,6 +128,7 @@ export function contextRecordMessage(kind: ContextKind, text: string, meta?: Con
     if (meta?.memoryOrgId !== undefined && meta.memoryOrgId.trim().length > 0) harness[MEMORY_ORG_ID_KEY] = meta.memoryOrgId.trim();
     if (meta?.inboxItemId !== undefined && meta.inboxItemId.length > 0) harness[CONTEXT_INBOX_ITEM_ID_KEY] = meta.inboxItemId;
     if (meta?.viewPaths !== undefined) harness[VIEW_PATHS_KEY] = [...meta.viewPaths];
+    if (meta?.openView !== undefined) harness[OPEN_VIEW_KEY] = parseJsonAs(JSON.stringify(meta.openView), z.json());
     return {
         role: "user",
         content: text,
@@ -139,6 +146,7 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
           readonly memoryOrgId?: string;
           readonly inboxItemId?: string;
           readonly viewPaths?: readonly string[];
+          readonly openView?: View;
       }
     | undefined {
     const harness = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE];
@@ -153,6 +161,7 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
     const rawInboxItemId = harness?.[CONTEXT_INBOX_ITEM_ID_KEY];
     const inboxItemId = typeof rawInboxItemId === "string" && rawInboxItemId.length > 0 ? rawInboxItemId : undefined;
     const viewPaths = z.array(z.string()).safeParse(harness?.[VIEW_PATHS_KEY]);
+    const openView = ViewSchema.safeParse(harness?.[OPEN_VIEW_KEY]);
     const record: {
         kind: ContextKind;
         hash: string;
@@ -161,6 +170,7 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
         memoryOrgId?: string;
         inboxItemId?: string;
         viewPaths?: readonly string[];
+        openView?: View;
     } = {
         kind: kind.data,
         hash,
@@ -170,6 +180,7 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
     if (memoryOrgId !== undefined) record.memoryOrgId = memoryOrgId;
     if (inboxItemId !== undefined) record.inboxItemId = inboxItemId;
     if (viewPaths.success) record.viewPaths = viewPaths.data;
+    if (openView.success) record.openView = openView.data;
     return record;
 }
 

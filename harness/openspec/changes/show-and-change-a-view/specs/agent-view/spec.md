@@ -4,7 +4,7 @@
 
 ### Requirement: A card can hold a live view
 
-The card of a chart and the card of files MUST be able to hold a live view: the version of the contract, one complete view of a file, and its tab. The tab MUST be `new` (open it in a new tab), `open` (change the tab that was open when the person sent the message), or null (only a link). The source of the view MUST name the canonical path of the file, and its version MUST be null. The view MUST hold no selection and no selected region. A reader that cannot read the live view MUST keep the rest of the card. The live view MUST be the same on the stream and after a reload.
+The card of a chart and the card of files MUST be able to hold a live view: the version of the contract, one complete view of a file, and its tab. The tab MUST be `new` (open it in a new tab), `open` (change the tab that was open when the person sent the message), or null (only a link). The source of the view MUST name the canonical path of the file, and its version MUST be null. The view MUST hold no selection and no selected region. A reader that cannot read the live view MUST keep the rest of the card. The live view MUST be the same on the stream and after a reload. The id of the card MUST come from its content without the live view, and from the call that shows it, because a reader who does not get the live view gets the id.
 
 #### Scenario: A live view that the reader does not know
 
@@ -42,7 +42,9 @@ A filter MUST be one shape for tables and cells: a column with a set of values, 
 
 ### Requirement: A change of the open view keeps what the agent does not name
 
-With the tab `open`, `show_file` MUST put the short form over the open view of the newest message of the person. When that message holds no view, no card MUST show, also when an older message holds one. Each member that the agent does not name MUST stay, also one end of an axis whose other end the agent gives. A limit of null MUST be the limit of the data. A new color MUST show each group again, and it MUST end the limits of the color scale, because both hold values of the color before. A slice MUST replace the point of the three planes. A filter MUST replace the filters of its column only, and a filter with a column and no condition MUST remove them. When the open tab does not show this file, or shows it as another kind, no card MUST show, and the result MUST say so.
+With the tab `open`, `show_file` MUST put the short form over the open view of the newest message of the person. When that message holds no view, no card MUST show, also when an older message holds one. Each member that the agent does not name MUST stay, also one end of an axis whose other end the agent gives. A limit of null MUST be the limit of the data. A new color MUST show each group again, and it MUST end the limits of the color scale, because both hold values of the color before. A slice MUST replace the point of the three planes. A filter MUST replace the filters of its column only, and a filter with a column and no condition MUST remove them. A color by genes MUST keep the mean of the genes. The newest message MUST include one that came during the request that made the call. When the open tab does not show this file, shows it as another kind, or shows a file that the person of the session cannot read, no card MUST show, and the result MUST say so. Two forms of one path MUST name the same file.
+
+A color of a chart MUST change only the member that gives its colors. For a chart whose `group` also splits its rows, for example a Manhattan plot, no card MUST show, and the result MUST send the agent to `draw_chart`.
 
 #### Scenario: Color the open volcano by a column
 
@@ -67,9 +69,21 @@ With the tab `open`, `show_file` MUST put the short form over the open view of t
 - **WHEN** the agent changes the open tab and names a file that the tab does not show
 - **THEN** no card shows, and the result says that the open tab does not show this file
 
+#### Scenario: A chart whose group is no color
+
+- **GIVEN** an open Manhattan plot, whose group is the chromosome
+- **WHEN** the agent changes its color to the column `process`
+- **THEN** no card shows, and the result names `draw_chart`
+
+#### Scenario: The person cannot read one of the open files
+
+- **GIVEN** an open tab that compares two files, and the person has no right to the second one
+- **WHEN** the agent changes the first one
+- **THEN** no card shows, and the result says that the open tab does not show this file
+
 ### Requirement: A reader gets a live view only of a file that the reader can read
 
-The harness MUST give a host a function that takes the live view out of each card of an answer when the session of the reader cannot read a file of the view. A failed decision MUST take it out too. The rest of the card MUST stay.
+The harness MUST give a host a function that takes the live view out of each card of an answer when the session of the reader cannot read a file of the view. A failed decision MUST take it out too. The rest of the card MUST stay, also a column of its data with the name of the live view.
 
 #### Scenario: A filter value of a protected file
 

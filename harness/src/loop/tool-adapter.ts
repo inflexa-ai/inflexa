@@ -153,6 +153,8 @@ export type ToolRunContext = {
     readonly started: (toolCallId: string) => void;
     /** Takes what the step of a call recorded, on the first run and on each replay. */
     readonly settled: (toolCallId: string, step: SettledStep) => void;
+    /** The messages that a preempt took for the request of the running reply. The SDK gives a tool the messages before them. */
+    readonly preempted: () => readonly ModelMessage[];
     /**
      * Receives the chunks that a tool step writes through `toolWriter()` of the library. A chunk that is not
      * transient is checkpointed with the step, and a replay of the step gives it again.
@@ -422,7 +424,7 @@ async function runToolCall(
         session: run.session,
         signal: options.abortSignal ?? new AbortController().signal,
         emit: run.emit,
-        messages: options.messages,
+        messages: [...options.messages, ...run.preempted()],
         callLock,
         turnUsage: run.turnUsage,
         childReplies: run.childReplies,

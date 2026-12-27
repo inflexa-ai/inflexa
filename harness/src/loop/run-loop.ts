@@ -90,7 +90,7 @@ import { READ_TOOL_OUTPUT_TOOL_ID, type ToolOutputStore } from "./tool-output.js
 import { textToolValue } from "./tool-value.js";
 import type { ToolCallValue } from "../contracts/chat-events.js";
 import type { AgentDefinition, EmitFn, EventSource, LoopMessage } from "./types.js";
-import { INTERRUPT_MEDIA_TYPE, interruptLengthOf, PREEMPT_PART_KIND, preemptedMessagesOf } from "./preempt.js";
+import { INTERRUPT_MEDIA_TYPE, interruptLengthOf, PREEMPT_PART_KIND, preemptedMessagesOf, preemptedMiddleware } from "./preempt.js";
 import { AccessRefused, fatalHostFailureOf, type HostFailure } from "../catalog/sign-in.js";
 
 export type AgentFinish = {
@@ -1071,6 +1071,7 @@ async function runSeries(
             model: bound.model,
             middleware: [
                 rollupMiddleware(target.rollups),
+                preemptedMiddleware((preempted) => open.preempted.push(...preempted)),
                 durableCalls({ name: modelStepName(agent.id), retriesAllowed: false, durableStream: target.textStream }),
                 accountingMiddleware({
                     session,
@@ -1136,6 +1137,7 @@ async function runSeries(
         settled: (toolCallId, step) => {
             open.settled.set(toolCallId, step);
         },
+        preempted: () => open.preempted,
         background: opts.background,
     });
 
@@ -1304,9 +1306,7 @@ async function runSeries(
                 }
                 case "custom": {
                     const preempted = preemptedMessagesOf(chunk);
-                    if (preempted === undefined) return;
-                    open.preempted.push(...preempted);
-                    await opts.inbox?.adopt?.(preempted);
+                    if (preempted !== undefined) await opts.inbox?.adopt?.(preempted);
                     return;
                 }
                 default:

@@ -1,5 +1,6 @@
 /** The defects of a chart that a person sees, measured in the SVG that the harness draws of its option. */
 
+import { isUnknownArray } from "@inflexa-ai/harness/lib/unknown-array.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 import { loadChartRuntime, renderCardSvg } from "@inflexa-ai/harness/report-render/chart-export.js";
 import { chartPageSize } from "@inflexa-ai/harness/report-render/design.js";
@@ -122,13 +123,19 @@ export function drawsView(chart: Readonly<Record<string, unknown>>, view: Readon
     };
 }
 
-/** `show_file` opens a view with the kind and the controls of `view`, in `tab`. Other members of the view are free, and `numeric: false` is the default of a color. */
-export function opensView(tab: "new" | "open", view: Readonly<Record<string, unknown>>): Grader {
+/** One card, a `show_file` of `path` with the kind and the controls of `view`, opens in a tab, and it is `tab`. Other members of the view are free, and `numeric: false` is the default of a color. */
+export function opensView(tab: "new" | "open", path: string, view: Readonly<Record<string, unknown>>): Grader {
     return (trial) => {
-        const inputs = trial.calls.filter((call) => call.tool === "show_file" && call.ok).map((call) => parseUnknownRecord(call.input));
-        const views = inputs.filter((input) => input?.tab === tab).map((input) => withoutDefaults(parseUnknownRecord(input?.view)));
-        return { pass: views.some((shown) => inputMatches(shown, view)), detail: `the show_file calls: ${JSON.stringify(inputs)}` };
+        const inTab = trial.calls.filter((call) => call.ok && parseUnknownRecord(call.input)?.tab !== undefined);
+        const input = parseUnknownRecord(inTab[0]?.input);
+        const isShown = inTab[0]?.tool === "show_file" && input?.tab === tab && pathsOfFiles(input).join() === path;
+        const pass = inTab.length === 1 && isShown && inputMatches(withoutDefaults(parseUnknownRecord(input?.view)), view);
+        return { pass, detail: `the cards with a tab: ${JSON.stringify(inTab.map((call) => ({ tool: call.tool, input: call.input })))}` };
     };
+}
+
+function pathsOfFiles({ files }: Record<string, unknown>): unknown[] {
+    return isUnknownArray(files) ? files.map((file) => parseUnknownRecord(file)?.path) : [];
 }
 
 function withoutDefaults(view: Record<string, unknown> | undefined): Record<string, unknown> | undefined {

@@ -16,7 +16,7 @@ The message of a person carries the open tab as a `View` (`contracts/turn-refere
 
 **A short form in `show_file`.** The schema of each view of a file is 20,000 characters in each request of the chat. The short form has about 2,300, and it holds the controls that an answer sets. The other members stay as they are.
 
-**The harness merges the short form.** It reads the open view from the messages of the request, which the AI SDK gives to each tool call. The other way was a list of the given members on the card and a merge in each app, which is a second contract.
+**The harness merges the short form.** It reads the open view from the metadata of its record in the messages of the request, which the AI SDK gives to each tool call. The text of the record leaves out the defaults, thus it is no source for a merge. The loop adds the messages that came during the request, because the SDK does not know them. The other way was a list of the given members on the card and a merge in each app, which is a second contract.
 
 **A filter replaces the filters of its column.** The short form cannot express each filter of a person, for example a lasso. A list that replaces the whole list would remove it.
 

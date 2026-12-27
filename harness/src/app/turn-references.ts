@@ -37,7 +37,6 @@ import {
 import type { RegionPlace } from "../contracts/file-regions.js";
 import type { View } from "../contracts/view.js";
 import { normalizeUnicode, redactSecrets } from "../input-sanitization.js";
-import { safeParseJsonAs } from "../lib/parse-json.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { REGION_UNITS } from "../prompts/region-units.js";
@@ -432,11 +431,4 @@ export function pathsOfView(view: View): string[] {
     const trees = chart?.type === "heatmap" ? chart.trees : undefined;
     const tests = chart?.type === "bar" || chart?.type === "box" ? chart.tests : undefined;
     return [view.source.path, ...[trees?.x, trees?.y, tests].flatMap((file) => (file === undefined ? [] : [file.dataPath]))];
-}
-
-const RecordedViewSchema = ViewTurnReferenceSchema.omit({ kind: true, version: true });
-
-/** The open tab of the text of {@link formatOpenView}, whose last line is the view. */
-export function readOpenView(text: string): View | undefined {
-    return safeParseJsonAs(text.slice(text.lastIndexOf("\n") + 1), RecordedViewSchema).data?.active?.view;
 }

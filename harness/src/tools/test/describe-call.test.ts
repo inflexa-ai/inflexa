@@ -323,7 +323,7 @@ describe("describeCall — conversation roster", () => {
     });
 
     it("show_user names the kind, plus the title when the call carries one", () => {
-        const tool = createShowUserTool({ toolOutputStore: EMPTY_TOOL_OUTPUT_STORE });
+        const tool = createShowUserTool({ toolOutputStore: EMPTY_TOOL_OUTPUT_STORE, readAccess: refusingReadAccess });
         expect(describeCall(tool, { kind: "markdown", body: "## Results" })).toBe("markdown");
         expect(describeCall(tool, { kind: "markdown", title: "Results", body: "b" })).toBe("markdown: Results");
         expect(describeCall(tool, { kind: "echart", title: "Results", chartId: "chart_1" })).toBe("echart");

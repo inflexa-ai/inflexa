@@ -2169,7 +2169,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Where is ISG15 high on the UMAP? Show me the map. The cells are in runs/run-7f3a/step-3/output/atlas.zarr.",
         maxSteps: 6,
         tools: VIEW_SHOWN,
-        grade: opensView("new", { kind: "cells", color: { genes: ["ISG15"] } }),
+        grade: opensView("new", "runs/run-7f3a/step-3/output/atlas.zarr", { kind: "cells", color: { genes: ["ISG15"] } }),
     },
     {
         id: "view-cells-group-held-out",
@@ -2179,7 +2179,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Open the map of the cells with the cell types as colors, please. It is runs/run-7f3a/step-3/output/pbmc.zarr, and the types are in the column cell_type.",
         maxSteps: 6,
         tools: VIEW_SHOWN,
-        grade: opensView("new", { kind: "cells", color: { column: "cell_type" } }),
+        grade: opensView("new", "runs/run-7f3a/step-3/output/pbmc.zarr", { kind: "cells", color: { column: "cell_type" } }),
     },
     {
         id: "view-color-open-tab",
@@ -2190,7 +2190,7 @@ export const conversationCases: readonly EvalCase[] = [
         references: [OPEN_VOLCANO_REFERENCE],
         maxSteps: 6,
         tools: { ...viewTools({ file: 14_200, shown: 14_187 }), ...VIEW_SHOWN },
-        grade: all(opensView("open", { kind: "table", color: { column: "process" } }), never(["show_user"])),
+        grade: all(opensView("open", OPEN_VOLCANO.source.path, { kind: "table", color: { column: "process" } }), never(["show_user"])),
     },
     {
         id: "view-filter-open-tab-held-out",
@@ -2201,7 +2201,7 @@ export const conversationCases: readonly EvalCase[] = [
         references: [OPEN_VOLCANO_REFERENCE],
         maxSteps: 6,
         tools: { ...viewTools({ file: 14_200, shown: 14_187 }), ...VIEW_SHOWN },
-        grade: all(opensView("open", { kind: "table", filters: [{ column: "baseMean", from: 100 }] }), never(["show_user"])),
+        grade: all(opensView("open", OPEN_VOLCANO.source.path, { kind: "table", filters: [{ column: "baseMean", from: 100 }] }), never(["show_user"])),
     },
     {
         id: "view-question-keeps-tab",

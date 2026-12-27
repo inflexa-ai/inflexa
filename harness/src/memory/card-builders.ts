@@ -171,7 +171,7 @@ export function buildRunCardData(
  *
  *  The content of a `structure` comes from the parse of its URL alone, never from a spread of the flat tool input, so a
  *  stray field cannot ride along. A URL that the grammar refuses gives `null`. */
-export function buildPresentationCardData(input: Record<string, unknown>, liveView?: LiveView): PresentationCardData | null {
+export function buildPresentationCardData(input: Record<string, unknown>, live?: LiveViewOfCall): PresentationCardData | null {
     const { kind, title, ...rest } = input;
     if (typeof kind !== "string") return null;
     const cardTitle = typeof title === "string" ? title : undefined;
@@ -188,12 +188,15 @@ export function buildPresentationCardData(input: Record<string, unknown>, liveVi
         content = { kind, ...rest };
     }
     return {
-        id: presentationId(liveView === undefined ? input : { ...input, liveView }),
+        id: presentationId(live === undefined ? input : { ...input, callId: live.callId }),
         title: cardTitle,
         content,
-        liveView,
+        liveView: live?.liveView,
     };
 }
+
+/** A live view and the call that shows it. The id of the card comes from the call, because each reader gets the id, and not each reader gets the view. */
+export type LiveViewOfCall = { readonly liveView: LiveView; readonly callId: string };
 
 /** The live view of a card. It holds no selection of the person, and the app opens the file at its version of now. */
 export function liveViewOf(view: FileView, path: string, tab: LiveView["tab"]): LiveView {
@@ -232,10 +235,10 @@ export function deriveRunId(path: string): string | undefined {
     return undefined;
 }
 
-/** Stable dedup key over sorted paths, the optional title, and the optional live view. */
-export function fileGroupHash(paths: string[], title: string | undefined, liveView?: LiveView): string {
+/** Stable dedup key over sorted paths, the optional title, and the call of a live view. */
+export function fileGroupHash(paths: string[], title: string | undefined, callId?: string): string {
     const sorted = [...paths].sort();
-    const material = JSON.stringify({ title: title ?? null, paths: sorted, liveView });
+    const material = JSON.stringify({ title: title ?? null, paths: sorted, callId });
     return createHash("sha256").update(material).digest("hex").slice(0, 16);
 }
 
@@ -263,9 +266,9 @@ export function buildFileReferenceCardData(input: Record<string, unknown>): File
 export function fileReferenceCard(
     title: string | undefined,
     entries: readonly Omit<FileReferenceEntry, "runId">[],
-    liveView?: LiveView,
+    live?: LiveViewOfCall,
 ): FileReferenceCardData {
     const files = entries.map((entry): FileReferenceEntry => ({ ...entry, runId: deriveRunId(entry.path) }));
-    const id = `pres-${fileGroupHash(files.map(fileReferencePath), title, liveView)}`;
-    return { id, title, files, liveView };
+    const id = `pres-${fileGroupHash(files.map(fileReferencePath), title, live?.callId)}`;
+    return { id, title, files, liveView: live?.liveView };
 }

@@ -76,6 +76,29 @@ export function preemptedMessagesOf(part: { readonly type: string; readonly kind
     return metadata.success ? metadata.data[HARNESS_PROVIDER_NAMESPACE].messages : undefined;
 }
 
+/**
+ * Gives the messages that a preempt took to `observe`, also on a replay. It wraps the durable step of the call, and the
+ * SDK reads a tool call only after the parts before it passed here. Thus a tool of the reply finds the messages.
+ */
+export function preemptedMiddleware(observe: (messages: readonly ModelMessage[]) => void): LanguageModelMiddleware {
+    return {
+        specificationVersion: "v4",
+        wrapStream: async ({ doStream }) => {
+            const { stream, ...rest } = await doStream();
+            const observed = stream.pipeThrough(
+                new TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>({
+                    transform(part, controller) {
+                        const messages = preemptedMessagesOf(part);
+                        if (messages !== undefined) observe(messages);
+                        controller.enqueue(part);
+                    },
+                }),
+            );
+            return { ...rest, stream: observed };
+        },
+    };
+}
+
 export function preemptMiddleware(options: PreemptOptions): LanguageModelMiddleware {
     return {
         specificationVersion: "v4",

@@ -40,6 +40,13 @@ describe("createReadToolOutputTool", () => {
         expect(tool.describeCall?.({ ref: REF, pattern: "Traceback" })).toBe(`Traceback in ${REF}`);
     });
 
+    it("gives no chart of draw_chart, because its view needs a decision for each file", async () => {
+        const store = storeWith("Patient 17");
+        const charts: ToolOutputStore = { ...store, get: (id, ref) => store.get(id, ref).map((kept) => kept && { ...kept, toolName: "draw_chart" }) };
+
+        expect(await read(charts, { ref: REF })).toEqual({ status: "not_found", ref: REF });
+    });
+
     it("gives a page of 8,192 characters from the offset 4,096, with its end and the kept length", async () => {
         const text = digits(100_000);
 

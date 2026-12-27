@@ -32,7 +32,7 @@ const TABLE = "/project/s1/de.csv";
 const VOLCANO = { type: "volcano", x: "lfc", y: "padj", thresholds: { significance: 0.01, effect: 2 } };
 
 /** A message of a person with the open tab that shows `view`, as the turn gives it to the model. */
-function message(view: object | undefined, text = "Color this by process"): ModelMessage[] {
+function message(view: object | undefined, { text = "Color this by process", compare }: { text?: string; compare?: object } = {}): ModelMessage[] {
     const records =
         view === undefined
             ? []
@@ -40,7 +40,7 @@ function message(view: object | undefined, text = "Color this by process"): Mode
                   ViewTurnReferenceSchema.parse({
                       kind: "view",
                       version: 1,
-                      active: { tab: "de.csv", view },
+                      active: { tab: "de.csv", view, compare: compare && { view: compare } },
                       screen: { theme: "light", width: 900, height: 600 },
                   }),
               ]);
@@ -51,7 +51,7 @@ async function show(input: unknown, messages: readonly ModelMessage[] = []) {
     const { ctx, emitted } = makeToolContext();
     const result = (await tool.execute(tool.inputSchema.parse(input), { ...ctx, messages }))._unsafeUnwrap();
     const data = parseUnknownRecord(parseUnknownRecord(emitted.at(0))?.data);
-    return { result, live: data && FileReferencePartSchema.parse({ type: "data-file-reference", ...data }).liveView };
+    return { result, emitted, live: data && FileReferencePartSchema.parse({ type: "data-file-reference", ...data }).liveView };
 }
 
 /** The view that `show_file` puts on the card for a change of the open tab. */
@@ -126,17 +126,18 @@ describe("show_file with a view", () => {
         ["a page and a line", { view: { kind: "file", page: 1, line: 2 } }, "`page` or `line`"],
         ["a tab with no view", { tab: "new" }, "give `view`"],
     ])("shows no card for %s", async (_name, input, detail) => {
-        const { result, live } = await show({ files: [{ path: TABLE }], tab: "new", ...input });
+        const { result, emitted } = await show({ files: [{ path: TABLE }], tab: "new", ...input });
 
-        expect(live).toBeUndefined();
+        expect(emitted).toEqual([]);
         expect(result).toMatchObject({ shown: false, reason: "invalid_view" });
         expect(result).toHaveProperty("detail", expect.stringContaining(detail));
     });
 
     it("shows no card for a view of two files", async () => {
-        const { result } = await show({ files: [{ path: "a.csv" }, { path: "b.csv" }], view: { kind: "table" }, tab: "new" });
+        const { result, emitted } = await show({ files: [{ path: "a.csv" }, { path: "b.csv" }], view: { kind: "table" }, tab: "new" });
 
         expect(result).toEqual({ shown: false, reason: "invalid_view", detail: "a `view` is for one file" });
+        expect(emitted).toEqual([]);
     });
 });
 
@@ -213,7 +214,48 @@ describe("show_file for the open tab", () => {
         ["scenario: The newest message has no view", [...message(table({})), { role: "assistant" as const, content: "Done." }, ...message(undefined)]],
         ["no message", []],
     ])("shows no card when %s", async (_name, messages) => {
-        expect(await show(change, messages)).toEqual({ result: NOT_OPEN, live: undefined });
+        expect(await show(change, messages)).toEqual({ result: NOT_OPEN, emitted: [], live: undefined });
+    });
+
+    it("scenario: The person cannot read one of the open files", async () => {
+        const other = { kind: "table", source: { path: "/project/s2/other.csv" } };
+
+        expect(await show(change, message(table({}), { compare: other }))).toEqual({ result: NOT_OPEN, emitted: [], live: undefined });
+    });
+
+    it("changes a tab with a filter on the rows with no value", async () => {
+        const filters = [{ kind: "set", column: "gene", values: ["ISG15"], group: { column: "arm", value: null }, exclude: false }];
+
+        expect(await changed(table({ filters }), { kind: "table", sort: { column: "padj" } })).toMatchObject({ filters });
+    });
+
+    it("finds the open file under another form of its path", async () => {
+        const open = { kind: "table", source: { path: "/analysis-001/runs/r1/de.csv" } };
+
+        expect(await changed(open, { kind: "table", sort: { column: "padj" } }, "./runs/r1/de.csv")).toMatchObject({
+            source: { path: "/analysis-001/runs/r1/de.csv" },
+        });
+    });
+
+    it.each([
+        ["manhattan", { type: "manhattan", x: "pos", y: "p", group: "chromosome" }],
+        ["upset", { type: "upset", x: "gene", group: "set" }],
+        ["bar", { type: "bar", x: "arm", y: "value", group: "sex" }],
+    ])("scenario: A chart whose group is no color (%s)", async (type, chart) => {
+        const input = { files: [{ path: TABLE }], view: { kind: "table", color: { column: "process" } }, tab: "open" };
+        const { result, emitted } = await show(input, message(table({ chart })));
+
+        expect(result).toMatchObject({ reason: "invalid_view" });
+        expect(result).toHaveProperty("detail", expect.stringContaining(`a ${type} chart`));
+        expect(emitted).toEqual([]);
+    });
+
+    it("keeps the mean of the genes when the genes change", async () => {
+        const open = { kind: "cells", source: { path: TABLE }, color: { by: "genes", genes: ["MX1", "IFI6"], average: true } };
+
+        expect(await changed(open, { kind: "cells", color: { genes: ["ISG15", "OAS1"] } })).toMatchObject({
+            color: { by: "genes", genes: ["ISG15", "OAS1"], average: true },
+        });
     });
 
     it("reads the open view from the messages of the turn", async () => {

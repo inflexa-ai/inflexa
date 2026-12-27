@@ -9,7 +9,7 @@ import { withSchema } from "../../../__tests__/setup/postgres.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { createToolOutputStore } from "../../../state/tool-outputs.js";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
-import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
+import { diskReads, refusingReadAccess } from "../../../workspace/__fixtures__/read-access.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 import { TOOL_OUTPUT_KEEP_MAX } from "../../../loop/tool-output.js";
@@ -30,7 +30,7 @@ const BY_COLUMN = { xAxis: { type: "category" }, yAxis: { type: "value" }, serie
 
 describe("the input schemas", () => {
     const drawChart = createDrawChartTool({ workspaceFs: makeFakeWorkspaceFs(), toolOutputStore: EMPTY_TOOL_OUTPUT_STORE });
-    const showUser = createShowUserTool({ toolOutputStore: EMPTY_TOOL_OUTPUT_STORE });
+    const showUser = createShowUserTool({ toolOutputStore: EMPTY_TOOL_OUTPUT_STORE, readAccess: refusingReadAccess });
 
     it.each([drawChart, showUser])(
         "$id carries no $ref and no $defs, because the recursive json schema does not reach every model backend",
@@ -72,7 +72,7 @@ describe("draw_chart and show_user", () => {
             diskReads({ resolveWorkspaceRoot: () => Promise.resolve(root), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }),
         );
         const drawChart = createDrawChartTool({ workspaceFs, toolOutputStore });
-        const showUser = createShowUserTool({ toolOutputStore });
+        const showUser = createShowUserTool({ toolOutputStore, readAccess: workspaceFs.readAccess });
         return {
             emitted,
             draw: async (chart: DrawChartInput) => (await drawChart.execute(chart, ctx))._unsafeUnwrap(),

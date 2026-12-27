@@ -570,6 +570,23 @@ describe("the live view of a card", () => {
         expect(await withoutUnreadableViews(readerOf(["s-clinic"]), answer)).toEqual(answer);
     });
 
+    it("leaves the data of a card alone, and gives no member that the contract does not name", async () => {
+        const rows = [{ gene: "ISG15", liveView: "a column" }];
+        const chart = { ...cardOf(TREATED), content: { kind: "echart", spec: { dataset: { source: rows } } } };
+        const known = cardOf(OWN);
+        const longer = { ...known, liveView: { ...known.liveView, later: "Patient 18" } };
+
+        expect(await withoutUnreadableViews(readerOf([]), chart)).toEqual({ type: chart.type, id: chart.id, content: chart.content });
+        expect(await withoutUnreadableViews(readerOf([]), longer)).toEqual(known);
+    });
+
+    it("finds the view of a stored card", async () => {
+        const { type, ...data } = cardOf(TREATED);
+        const { liveView: _liveView, ...picture } = data;
+
+        expect(await withoutUnreadableViews(readerOf([]), { type, id: data.id, data })).toEqual({ type, id: data.id, data: picture });
+    });
+
     it("is gone after a failed decision, and when nobody can read its form", async () => {
         const later = { ...cardOf(OWN), liveView: { version: 2, view: { secret: "Patient 17" } } };
 

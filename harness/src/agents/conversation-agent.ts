@@ -454,7 +454,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             }),
             // Display.
             createDrawChartTool({ workspaceFs, toolOutputStore }),
-            createShowUserTool({ toolOutputStore }),
+            createShowUserTool({ toolOutputStore, readAccess: workspaceFs.readAccess }),
             createShowPlanTool(pool),
             createReadPlanTool(pool),
             createShowFileTool(workspaceFs),
