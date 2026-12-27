@@ -12,7 +12,7 @@
 
 `cortex_downloads` — key `file_key`. It keeps `index_root_id`, `path`, and `request_path`, which say where the host placed the file at that time.
 
-`cortex_gone_files` — `file_key`, `gone_since`. The mark of the cleanup.
+`cortex_gone_files` — key `(organization_id, file_key)`, `gone_since`. The mark of the cleanup. One database can hold many organizations, and the host calls a key of another organization not gone, thus an answer changes only the marks of the organization that asked.
 
 ## Decisions
 
@@ -62,7 +62,7 @@ A replace of the profile of a drive deletes the words that a profile wrote on th
 
 ### The cleanup
 
-`cleanGoneFiles` reads the keys with words or a download row that no index root lists, in pages of 1,000, and asks `findGoneKeys`. A key that is gone gets a mark with the time of the database. A key that is not gone loses its mark. A key with a mark of at least 30 days that the host calls gone again loses its words, its download row, and its mark. A look that lists a key deletes its mark in the statement that writes the row. A failure of the host changes nothing. The host calls the cleanup, for example once a day.
+`cleanGoneFiles` reads the keys with words or a download row that no index root lists, in pages of 1,000, and asks `findGoneKeys` for one organization. A key that is gone gets a mark with the time of the database. A key that is not gone loses the mark of that organization. A key with a mark of at least 30 days that the host calls gone again loses its words, its download row, and its mark. A look that lists a key deletes each mark of it in the statement that writes the row. A failure of the host changes nothing. The host calls the cleanup, for example once a day.
 
 A region stays. Only a person and the end of a project delete one (file-regions spec).
 

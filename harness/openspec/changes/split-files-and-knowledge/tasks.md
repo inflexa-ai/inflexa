@@ -2,7 +2,7 @@
 
 ## 1. Before the code
 
-- [ ] 1.1 Measure the look at 100,000 files (done) and the search over 50,000 files on the base
+- [x] 1.1 Measure the look at 100,000 files and the search over 50,000 files on the base
 - [x] 1.2 Red tests of the replay: a described file with a new name, and one that goes
 
 ## 2. The state

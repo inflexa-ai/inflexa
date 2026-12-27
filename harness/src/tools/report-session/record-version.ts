@@ -39,7 +39,7 @@ import { finishDraft, type FinishGap, type SessionDerivation } from "../../repor
 import { computeDraftHash } from "../../report-model/draft-hash.js";
 import type { ReferenceResolver, ReportResolverScope } from "../../report-model/reference-resolver.js";
 import type { Querier } from "../../state/db.js";
-import { deleteSessionItems } from "../../state/items.js";
+import { deleteSessionOutputs } from "../../state/outputs.js";
 import type { RecordVersionError, ReportVersionStore } from "../../state/report-versions.js";
 import { reportSessionDerivedDir, resolveWorkspacePath, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
@@ -182,7 +182,7 @@ async function pruneUnusedDerivations(args: {
         }
         gone.push(record.outputPath);
     }
-    const forgotten = await deleteSessionItems(args.pool, args.analysisId, gone);
+    const forgotten = await deleteSessionOutputs(args.pool, args.analysisId, gone);
     if (forgotten.isErr()) {
         args.logger.warn("the items of the pruned derivations did not go", {
             threadId: args.threadId,

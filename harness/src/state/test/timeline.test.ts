@@ -5,7 +5,7 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { upsertAnalysis } from "../analyses.js";
 import type { Querier } from "../db.js";
 import { seedSessionItem } from "../__fixtures__/items.js";
-import { upsertStepItems } from "../items.js";
+import { upsertStepOutputs } from "../outputs.js";
 import type { RunStatus } from "../schema.js";
 import { queryAnalysisTimeline, TIMELINE_KINDS, type TimelineKind, type TimelinePage } from "../timeline.js";
 
@@ -192,7 +192,7 @@ describe("queryAnalysisTimeline", () => {
         analysisId?: string;
     }): Promise<void> {
         const analysisId = item.analysisId ?? ANALYSIS;
-        const written = await upsertStepItems(pool, { kind: "analysis", analysisId, projectId: "project-1" }, [
+        const written = await upsertStepOutputs(pool, { kind: "analysis", analysisId, projectId: "project-1" }, [
             {
                 kind: "file",
                 path: item.path,
@@ -214,7 +214,7 @@ describe("queryAnalysisTimeline", () => {
         ]);
         expect(written._unsafeUnwrap().written).toBe(1);
         await pool.query({
-            text: "UPDATE cortex_items SET created_at = $3 WHERE owner_id = $1 AND owner_kind = 'analysis' AND path = $2",
+            text: "UPDATE cortex_outputs SET created_at = $3 WHERE analysis_id = $1 AND path = $2",
             values: [analysisId, item.path, item.createdAt],
         });
     }
@@ -285,9 +285,9 @@ describe("queryAnalysisTimeline", () => {
         it("An analysis with many figures", async () => {
             await seedRun({ runId: "run-1", startedAt: "2026-12-01T09:00:00.000Z" });
             await pool.query({
-                text: `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, hash, run_id, step_id, step_title,
-                                                 role, artifact_type, created_at)
-                       SELECT 'analysis', $1, 'fig/' || lpad(g::text, 5, '0') || '.png', 'step', 'file', 1, 'h', 'run-1', 'step-1', 'Step',
+                text: `INSERT INTO cortex_outputs (analysis_id, path, origin, shape, size_bytes, hash, run_id, step_id, step_title,
+                                                   role, artifact_type, created_at)
+                       SELECT $1, 'fig/' || lpad(g::text, 5, '0') || '.png', 'step', 'file', 1, 'h', 'run-1', 'step-1', 'Step',
                               'output', 'figure', timestamptz '2026-12-01T10:00:00Z' + g * interval '1 second'
                          FROM generate_series(1, 5000) g`,
                 values: [ANALYSIS],
@@ -515,7 +515,7 @@ describe("queryAnalysisTimeline", () => {
             );
             await seedChat("t1", "u1");
             await seedSessionItem(pool, ANALYSIS, "notes/a.md", "t1");
-            await pool.query("UPDATE cortex_items SET created_at = '2026-12-01T10:00:00.000Z' WHERE owner_id = $1", [ANALYSIS]);
+            await pool.query("UPDATE cortex_outputs SET created_at = '2026-12-01T10:00:00.000Z' WHERE analysis_id = $1", [ANALYSIS]);
             const kinds = new Set<TimelineKind>(["planApproved", "runPaused", "fileWritten"]);
 
             const seen: string[] = [];
@@ -542,7 +542,7 @@ describe("queryAnalysisTimeline", () => {
             await seedChat("t1", "u1");
             await seedChat("t2", "u2");
             await seedSessionItem(pool, ANALYSIS, "notes/a.md", "t1", "sha256:one");
-            await pool.query("UPDATE cortex_items SET created_at = '2026-12-01T10:00:00.000Z' WHERE owner_id = $1", [ANALYSIS]);
+            await pool.query("UPDATE cortex_outputs SET created_at = '2026-12-01T10:00:00.000Z' WHERE analysis_id = $1", [ANALYSIS]);
             await seedSessionItem(pool, ANALYSIS, "notes/a.md", "t2", "sha256:two");
 
             expect((await read()).events).toEqual([
@@ -564,7 +564,7 @@ describe("queryAnalysisTimeline", () => {
         it("An item with no first thread gives no event", async () => {
             await seedChat("t1", "u1");
             await seedSessionItem(pool, ANALYSIS, "notes/a.md", "t1");
-            await pool.query("UPDATE cortex_items SET first_thread_id = NULL WHERE owner_id = $1", [ANALYSIS]);
+            await pool.query("UPDATE cortex_outputs SET first_thread_id = NULL WHERE analysis_id = $1", [ANALYSIS]);
 
             expect((await read()).events).toEqual([]);
         });
@@ -619,13 +619,8 @@ describe("queryAnalysisTimeline", () => {
         it("An item that is not a figure of a step", async () => {
             const createdAt = "2026-12-01T10:00:00.000Z";
             await pool.query({
-                text: `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, hash, thread_id, created_at)
-                       VALUES ('analysis', $1, 'session.png', 'thread', 'file', 1, 'h', 'thread-1', $2)`,
-                values: [ANALYSIS, createdAt],
-            });
-            await pool.query({
-                text: `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, version, modified_at, created_at)
-                       VALUES ('analysis', $1, 'input.png', 'listed', 'file', 1, 'v1', $2, $2)`,
+                text: `INSERT INTO cortex_outputs (analysis_id, path, origin, shape, size_bytes, hash, thread_id, created_at)
+                       VALUES ($1, 'session.png', 'thread', 'file', 1, 'h', 'thread-1', $2)`,
                 values: [ANALYSIS, createdAt],
             });
             await seedStepItem({ path: "table.csv", createdAt, artifactType: "table" });

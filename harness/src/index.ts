@@ -655,6 +655,8 @@ export type { Pool } from "pg";
 // and `CoreRuntime.removeIndexRootProfiles`. A removal takes at most
 // `INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS` ids, thus an embedder with more index roots to remove sends them in chunks of that size.
 export { INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS } from "./tasks/index-root-profile.js";
+// A host calls it for each organization, for example one time a day.
+export { cleanGoneFiles, type CleanedGoneFiles, type CleanGoneFilesDeps } from "./tasks/gone-files.js";
 // The free facts of an index root: `CoreRuntime.refreshIndexRootFacts` after each stage.
 export type { IndexRootFacts, IndexRootFactsParams, IndexRootFactsRefusal } from "./tasks/index-root-facts.js";
 export type {
@@ -693,6 +695,7 @@ export { upsertAnalysis } from "./state/analyses.js";
 export type {
     DataProfileCompanions,
     DataProfileFacts,
+    DataProfileFileTarget,
     DataProfileHeader,
     DataProfileInputSignature,
     DataProfileItem,
@@ -726,13 +729,13 @@ export type { InvalidCursor } from "./lib/cursor.js";
 export type { TimelineEvent, TimelineKind, TimelinePage } from "./state/timeline.js";
 
 // The reads of the files of one analysis: one page with an exact total, the origin of each path of a list, and the step-output count of each run of a list, each list in one statement.
-export { queryArtifactPage, queryArtifactOrigins, countArtifactsByRuns } from "./state/items.js";
+export { queryArtifactPage, queryArtifactOrigins, countArtifactsByRuns } from "./state/outputs.js";
 // Which folders of an analysis or of an index root are one dataset. A host asks for the paths that it shows, after its own access check.
-export { queryDatasets } from "./state/items.js";
-export type { Dataset } from "./state/items.js";
+export { queryDatasets } from "./state/outputs.js";
+export type { Dataset } from "./state/outputs.js";
 // A host calls `recordStoredFiles` after it stored outputs of an analysis, with the version that its storage gave.
-export { recordStoredFiles } from "./state/items.js";
-export type { StoredFile } from "./state/items.js";
+export { recordStoredFiles } from "./state/outputs.js";
+export type { StoredFile } from "./state/outputs.js";
 export type {
     ArtifactExtensionCount,
     ArtifactOrigin,
@@ -741,7 +744,7 @@ export type {
     ArtifactPageQuery,
     ArtifactPageSort,
     RunArtifactCount,
-} from "./state/items.js";
+} from "./state/outputs.js";
 // The own notes of the files of a list of paths, for a host that lists the files from another store.
 export { queryFileNotes, type FileNotesAccess } from "./state/file-notes.js";
 
@@ -866,11 +869,12 @@ export { createWorkspaceDiskFiles, type DiskRootsDeps } from "./workspace/disk-r
 export type { DiskFileKeys } from "./workspace/disk-files.js";
 export type {
     FileAtVersion,
-    FileKeys,
+    FileKeyAnswer,
     FileKeysOutcome,
     FileRange,
     FolderPage,
     FolderQuery,
+    FindGoneKeys,
     HostFiles,
     ListedFile,
     RangeOutcome,

@@ -164,11 +164,16 @@ type NoteRow = {
     embedded: boolean;
 };
 
-/** The notes of the analysis, in the order of their keys. */
+/** The notes of the analysis, in the order of their paths and keys. */
 async function readNotes(pool: Pool, analysisId: string): Promise<NoteRow[]> {
     const { rows } = await pool.query<NoteRow>(
-        `SELECT target, key, words, kind, watch_out, name, pattern, files, header_path, header_columns, step_title, embedding IS NOT NULL AS embedded
-         FROM cortex_file_notes WHERE owner_id = $1 ORDER BY key`,
+        `SELECT * FROM (
+             SELECT target, key, words, kind, watch_out, name, pattern, files, header_path, header_columns, step_title, embedding IS NOT NULL AS embedded
+             FROM cortex_group_notes WHERE owner_kind = 'analysis' AND owner_id = $1
+             UNION ALL
+             SELECT target, path, words, kind, watch_out, NULL, NULL, NULL, NULL, NULL, NULL, embedding IS NOT NULL
+             FROM cortex_file_notes WHERE analysis_id = $1) AS n
+         ORDER BY key COLLATE "C"`,
         [analysisId],
     );
     return rows;
@@ -438,7 +443,7 @@ describe("a store of a step", () => {
 
         await registerAndNote(makeDeps(pool, recordingEmbedding(), createCapturingLogger()), makePostCtx(analysisId, { stepDir }), artifacts);
 
-        const { rows } = await pool.query("SELECT path, shape, members FROM cortex_items WHERE owner_id = $1 ORDER BY path", [analysisId]);
+        const { rows } = await pool.query("SELECT path, shape, members FROM cortex_outputs WHERE analysis_id = $1 ORDER BY path", [analysisId]);
         expect(rows).toEqual([
             { path: entryOf("work/output/cells.zarr"), shape: "zarr", members: 21 },
             { path: entryOf("work/output/de.csv"), shape: "file", members: null },

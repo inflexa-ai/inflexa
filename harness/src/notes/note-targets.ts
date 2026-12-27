@@ -6,7 +6,7 @@
  * the caller decides if a fault refuses the submission.
  */
 
-import type { DataProfileFacts, DataProfileHeader, DataProfileMembers, DataProfileSlot, DataProfileTarget } from "../contracts/data-profile.js";
+import type { DataProfileFacts, DataProfileHeader, DataProfileMembers, DataProfileSlot } from "../contracts/data-profile.js";
 import type { FileNote, NoteTarget } from "../contracts/file-notes.js";
 import { assessCompleteness, fileCountOf } from "../input-scan/companions.js";
 import type { SetMenu } from "../input-scan/menu.js";
@@ -42,7 +42,9 @@ export type ScanMember = { readonly file: MemberFile; readonly set?: { readonly 
 
 export type ResolvedTarget = {
     readonly id: string;
-    readonly target: Exclude<DataProfileTarget, { kind: "unclassified" }>;
+    readonly target:
+        | { readonly kind: "file" | "dataset"; readonly path: string }
+        | { readonly kind: "group"; readonly name: string; readonly members: DataProfileMembers[] };
     readonly note: FileNote | null;
     readonly members: readonly ScanMember[];
     readonly pattern: string;

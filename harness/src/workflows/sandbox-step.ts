@@ -81,7 +81,7 @@ import type { StepSummary } from "../schemas/step-summary.js";
 import type { SandboxLeases } from "../sandbox/leases.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { HARNESS_PRIVATE_DIR, STEP_SUMMARY_FILE, STEP_WORK_DIR, runStepDir, type ResolveWorkspaceRoot } from "../workspace/paths.js";
-import { isItemPath } from "../state/items.js";
+import { isItemPath } from "../state/file-rows.js";
 import { fileSystemNowMs } from "../lib/fs-helpers.js";
 import { renderTurnBudget } from "../prompts/briefing.js";
 import type { ArtifactRegistry, StepResult, StepResults } from "../execution/artifact-registry.js";

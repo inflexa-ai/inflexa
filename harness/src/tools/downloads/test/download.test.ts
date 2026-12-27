@@ -49,6 +49,8 @@ let calls = 0;
 /** The project files of the host, and the versions of those that changed. */
 const hosted = new Map<string, Buffer>();
 const versions = new Map<string, string>();
+/** The paths below the index root that the host gives no key. */
+const keyless = new Set<string>();
 
 beforeAll(async () => {
     ({ pool, drop } = await withSchema("download_tool"));
@@ -81,6 +83,7 @@ beforeEach(async () => {
 afterEach(async () => {
     hosted.clear();
     versions.clear();
+    keyless.clear();
     await pool.query("DELETE FROM cortex_downloads");
     await rm(folder, { recursive: true, force: true });
 });
@@ -113,7 +116,8 @@ function sha256(body: Buffer | string): string {
 const hostFiles: HostFiles = {
     list: (session, query) => memoryHost(Object.fromEntries(hosted), Object.fromEntries(versions)).host.list(session, query),
     read: () => errAsync({ type: "read_failed", op: "test", cause: new Error("the tool reads no byte") }),
-    fileKeyOf: () => okAsync({ kind: "ok", fileKey: null, previousKeys: [] }),
+    fileKeysOf: (_session, _root, paths) =>
+        okAsync({ kind: "ok", files: paths.map((path) => (keyless.has(path) ? { status: "none" } : { status: "key", fileKey: `key of ${path}` })) }),
 };
 
 const resolveProjectView: ResolveProjectView = () =>

@@ -50,6 +50,8 @@ export type ResolveContext = ResolveOptions & {
     readonly menu: SetMenu;
     /** The values of the columns that the overview names (`readColumns`). */
     readonly columns: ColumnReads;
+    /** The key of each file and each dataset of the listing that has one, by path. */
+    readonly fileKeys: ReadonlyMap<string, string>;
 };
 
 function resolveVaries(overview: SubmittedOverview, targets: readonly ResolvedTarget[], ctx: ResolveContext, errors: string[]): DataProfileVariation[] {
@@ -114,7 +116,7 @@ export function resolveProfile({ entries, overview }: ProfileEntries, ctx: Resol
 
     const items = targets.map((target): DataProfileItem => ({
         id: target.id,
-        target: target.target,
+        target: target.target.kind === "group" ? target.target : { ...target.target, fileKey: ctx.fileKeys.get(target.target.path) ?? null },
         facts: factsOf(detected, menu, target),
         note: target.note,
         within: target.within,

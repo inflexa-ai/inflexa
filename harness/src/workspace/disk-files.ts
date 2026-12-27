@@ -21,9 +21,10 @@ import {
     type ListedPart,
 } from "./confined-open.js";
 import {
+    keyPathsFault,
     queryFault,
     rangesFault,
-    type FileKeys,
+    type FileKeyAnswer,
     type FileKeysOutcome,
     type FileRange,
     type FolderPage,
@@ -42,8 +43,8 @@ import type { ViewSession } from "./project-view.js";
 export type DiskFileKeys = {
     /** The keys that exist, in the order of the paths, `null` for a file with none. It makes no key. */
     readonly findKeys: (session: ViewSession, root: ReadRoot, paths: readonly string[]) => ResultAsync<readonly (string | null)[], FsError>;
-    /** The key of a file, a new one when it has none. `null`: the file cannot have a key yet. */
-    readonly makeKey: (session: ViewSession, root: ReadRoot, path: string) => ResultAsync<string | null, FsError>;
+    /** The keys in the order of the paths, a new one for a file that has none. `null`: the file is not there any more. */
+    readonly makeKeys: (session: ViewSession, root: ReadRoot, paths: readonly string[]) => ResultAsync<readonly (string | null)[], FsError>;
 };
 
 export type DiskFilesDeps = DiskFileKeys & {
@@ -64,7 +65,7 @@ function childOf(folder: string, name: string): string {
 }
 
 /** A file of a disk before its key is known. */
-type DiskFile = Omit<ListedFile, keyof FileKeys>;
+type DiskFile = Omit<ListedFile, "fileKey">;
 type DiskPage = Omit<FolderPage, "files"> & { readonly files: readonly DiskFile[] };
 
 function fileOf(folder: string, { name, size, version, modifiedAt }: Extract<ListedEntry, { type: "file" }>): DiskFile {
@@ -171,16 +172,20 @@ export function createDiskFiles(deps: DiskFilesDeps): HostFiles {
     const directoryOf = (session: ViewSession, root: ReadRoot): ResultAsync<string, FsError> =>
         ResultAsync.fromPromise(deps.directoryOf(session, root), (cause): FsError => ({ type: "read_failed", op: "diskFiles.directoryOf", cause }));
 
-    const keysOf = (session: ViewSession, root: ReadRoot, paths: readonly string[]): ResultAsync<readonly (string | null)[], FsError> =>
+    const keysOf = (
+        session: ViewSession,
+        root: ReadRoot,
+        paths: readonly string[],
+        { make }: { readonly make: boolean },
+    ): ResultAsync<readonly (string | null)[], FsError> =>
         paths.length === 0
             ? okAsync([])
-            : deps.findKeys(session, root, paths).andThen((keys) => {
+            : (make ? deps.makeKeys : deps.findKeys)(session, root, paths).andThen((keys) => {
                   if (keys.length === paths.length) return ok(keys);
                   const cause = new Error(`${keys.length} keys for ${paths.length} files`);
-                  return err<never, FsError>({ type: "read_failed", op: "diskFiles.findKeys", cause });
+                  return err<never, FsError>({ type: "read_failed", op: make ? "diskFiles.makeKeys" : "diskFiles.findKeys", cause });
               });
 
-    /** No previous key: a file that goes to another root of a disk keeps its key or gets a new one. */
     const withKeys = (session: ViewSession, root: ReadRoot, page: DiskPage | Refused): ResultAsync<FolderPage | Refused, FsError> => {
         if (page.kind === "refused") return okAsync(page);
         const { files, ...rest } = page;
@@ -188,7 +193,8 @@ export function createDiskFiles(deps: DiskFilesDeps): HostFiles {
             session,
             root,
             files.map(({ path }) => path),
-        ).map((keys) => ({ ...rest, files: files.map((file, index) => ({ ...file, fileKey: keys[index] ?? null, previousKeys: [] })) }));
+            { make: false },
+        ).map((keys) => ({ ...rest, files: files.map((file, index) => ({ ...file, fileKey: keys[index] ?? null })) }));
     };
 
     return {
@@ -226,18 +232,23 @@ export function createDiskFiles(deps: DiskFilesDeps): HostFiles {
             });
         },
 
-        fileKeyOf: (session, root, path, { make }) =>
-            directoryOf(session, root)
-                .andThen((directory) => openBelow(directory, path, "file", () => Promise.resolve()))
+        fileKeysOf: (session, root, paths, options) => {
+            const fault = keyPathsFault(paths);
+            if (fault !== undefined) return errAsync({ type: "read_failed", op: "diskFiles.fileKeysOf", cause: fault });
+            return directoryOf(session, root)
+                .andThen((directory) => ResultAsync.combine(paths.map((path) => openBelow(directory, path, "file", () => Promise.resolve()))))
                 .andThen((opened): ResultAsync<FileKeysOutcome, FsError> => {
-                    if (opened.kind === "out_of_scope") return okAsync(REFUSED);
-                    const key: ResultAsync<string | null, FsError> =
-                        opened.kind === "not_found"
-                            ? okAsync(null)
-                            : make
-                              ? deps.makeKey(session, root, path)
-                              : keysOf(session, root, [path]).map(([found = null]) => found);
-                    return key.map((fileKey) => ({ kind: "ok", fileKey, previousKeys: [] }));
-                }),
+                    // A path that leaves the root is no file of it, and it costs no other path its key.
+                    const there = paths.filter((_path, index) => opened[index]?.kind === "ok");
+                    return keysOf(session, root, there, options).map((keys) => {
+                        const keyOf = new Map(there.map((path, index) => [path, keys[index] ?? null]));
+                        const files = paths.map((path): FileKeyAnswer => {
+                            const fileKey = keyOf.get(path) ?? null;
+                            return fileKey === null ? { status: "none" } : { status: "key", fileKey };
+                        });
+                        return { kind: "ok", files };
+                    });
+                });
+        },
     };
 }

@@ -290,8 +290,8 @@ export function readAttemptState(
             `SELECT clock_timestamp()::text AS now, p.attempt_digest AS digest, p.attempt_failures AS failures,
                     (EXTRACT(EPOCH FROM clock_timestamp() - p.attempt_at) / 3600)::float8 AS "hoursAgo",
                     CASE WHEN p.attempt_digest = $3 AND p.attempt_failures = 0 THEN EXISTS (
-                        SELECT FROM cortex_items i
-                        WHERE i.owner_id = $1 AND i.owner_kind = 'index_root' AND i.origin = 'listed' AND i.changed_at > p.attempt_at
+                        SELECT FROM cortex_listed_files i
+                        WHERE i.index_root_id = $1 AND i.changed_at > p.attempt_at
                           AND NOT EXISTS (
                               SELECT FROM unnest($2::text[]) AS o(folder) WHERE i.path = o.folder OR starts_with(i.path, o.folder || '/'))
                     ) ELSE false END AS "hasNewerItem"
@@ -352,7 +352,8 @@ export function completeEmptyIndexRootProfile(
             );
             if (rows.length === 0) return { kind: "held" } as const;
             if (!keepsNotes) {
-                await client.query("DELETE FROM cortex_file_notes WHERE owner_id = $1 AND owner_kind = 'index_root'", [indexRootId]);
+                // A word on a file stays: the listing has no file to describe, thus the drive holds none of them.
+                await client.query("DELETE FROM cortex_group_notes WHERE owner_id = $1 AND owner_kind = 'index_root'", [indexRootId]);
             }
             // A `running` row that the update takes is dead.
             return { kind: "completed", deadWorkflowId: row.status === "running" ? row.workflow_id : null } as const;
@@ -446,7 +447,7 @@ export function queryUnreadIndexRoots(q: Querier, indexRootIds: readonly string[
                    ) AS r ON r.index_root_id = asked.index_root_id
                    WHERE r.status IS NULL
                       OR (r.status IN ('pending', 'running') AND r.listed_at IS NULL
-                          AND NOT EXISTS (SELECT FROM cortex_items i WHERE i.owner_id = asked.index_root_id AND i.owner_kind = 'index_root'))
+                          AND NOT EXISTS (SELECT FROM cortex_listed_files i WHERE i.index_root_id = asked.index_root_id))
                       OR (r.status = 'failed' AND (r.listed_at IS NULL OR r.started_at IS NULL OR r.listed_at < r.started_at))`,
             values: [[...indexRootIds]],
         });
@@ -523,7 +524,7 @@ export const INDEX_ROOT_ID_PAGE_MAX = 1000;
  * The ids of the index roots that have a profile row, after `after` (from the first id when `after` is `null`), in the
  * order of the key, at most `limit`, in one range of the key. The limit clamps to 1 to {@link INDEX_ROOT_ID_PAGE_MAX},
  * thus a page shorter than the clamped limit is the last page. An embedder calls it to find the index roots that it
- * removed. Each item, note, and download of an index root references its row, thus the rows are the whole answer.
+ * removed. A listed file and a group note of an index root reference its row.
  */
 export function listIndexRootProfileIds(q: Querier, after: string | null, limit: number): ResultAsync<string[], DbError> {
     return tryQuery("indexRootProfiles.listIds", async () => {
@@ -536,11 +537,35 @@ export function listIndexRootProfileIds(q: Querier, after: string | null, limit:
     });
 }
 
+/**
+ * The delete of the profile rows of the index roots `$1`. Their listed files and group notes go by cascade. The words
+ * that a profile wrote and the download rows have no foreign key, thus the statement deletes them: those of the files
+ * that the index roots list and those written for them, unless another index root lists the file. Each CTE reads the
+ * listing from before the cascade.
+ */
+const DELETE_PROFILES = `WITH listed AS (
+        SELECT DISTINCT file_key FROM cortex_listed_files WHERE index_root_id = ANY($1::text[]) AND file_key IS NOT NULL),
+    words AS (
+        DELETE FROM cortex_file_notes n
+        WHERE n.ctid = ANY(ARRAY(
+                SELECT ctid FROM cortex_file_notes WHERE index_root_id = ANY($1::text[])
+                UNION ALL
+                SELECT w.ctid FROM listed l JOIN cortex_file_notes w ON w.file_key = l.file_key WHERE w.index_root_id IS NOT NULL))
+          AND NOT EXISTS (SELECT FROM cortex_listed_files o WHERE o.file_key = n.file_key AND o.index_root_id <> ALL($1::text[]))),
+    downloads AS (
+        DELETE FROM cortex_downloads d
+        WHERE d.file_key = ANY(ARRAY(
+                SELECT file_key FROM cortex_downloads WHERE index_root_id = ANY($1::text[])
+                UNION ALL
+                SELECT file_key FROM listed))
+          AND NOT EXISTS (SELECT FROM cortex_listed_files o WHERE o.file_key = d.file_key AND o.index_root_id <> ALL($1::text[])))
+    DELETE FROM cortex_index_root_profiles WHERE index_root_id = ANY($1::text[])`;
+
 /** Delete the rows of a set of index roots, in one statement, and give the count. An empty set sends no statement. */
 export function deleteIndexRootProfiles(q: Querier | TransactionQuerier, indexRootIds: readonly string[]): ResultAsync<number, DbError> {
     if (indexRootIds.length === 0) return okAsync(0);
     return tryMutation("indexRootProfiles.delete", async () => {
-        const { rowCount } = await q.query("DELETE FROM cortex_index_root_profiles WHERE index_root_id = ANY($1::text[])", [[...indexRootIds]]);
+        const { rowCount } = await q.query(DELETE_PROFILES, [[...indexRootIds]]);
         return rowCount ?? 0;
     });
 }

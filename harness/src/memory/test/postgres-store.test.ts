@@ -5,7 +5,7 @@ import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { upsertAnalysis } from "../../state/index.js";
-import { upsertStepItems, type ItemOf } from "../../state/items.js";
+import { upsertStepOutputs, type OutputOf } from "../../state/outputs.js";
 import { syntheticUserMessage } from "../ai-sdk-message-storage.js";
 import type { MemoryLink } from "../port.js";
 import {
@@ -31,7 +31,7 @@ const finding = {
     links: [],
 } satisfies NewAnalysisEntryRow;
 
-function outputItem(path: string): ItemOf<"step"> {
+function outputItem(path: string): OutputOf<"step"> {
     const origin = {
         by: "step",
         runId: "r1",
@@ -99,8 +99,8 @@ describe("Postgres analysis entries", () => {
             { relation: "deliverable", target: deliverable },
         ];
         const project = { kind: "analysis", projectId: "p1" } as const;
-        unwrapOrThrow(await upsertStepItems(pool, { ...project, analysisId }, [outputItem(file), outputItem(deliverable)]));
-        unwrapOrThrow(await upsertStepItems(pool, { ...project, analysisId: otherAnalysisId }, [outputItem("results/foreign.tsv")]));
+        unwrapOrThrow(await upsertStepOutputs(pool, { ...project, analysisId }, [outputItem(file), outputItem(deliverable)]));
+        unwrapOrThrow(await upsertStepOutputs(pool, { ...project, analysisId: otherAnalysisId }, [outputItem("results/foreign.tsv")]));
 
         const accepted = unwrapOrThrow(await appendAnalysisEntries(pool, { analysisId, entries: [{ ...finding, links }], validateRunIds: true }));
         expect(accepted).toEqual({ kind: "ok", entryIds: [finding.id], replayed: false });

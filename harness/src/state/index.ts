@@ -18,16 +18,15 @@ export {
     queryStepArtifactPaths,
     queryStepSummaryPaths,
     queryStepTemplateArtifacts,
-    queryUnsyncedStepArtifacts,
     setArtifactIds,
     queryArtifactPage,
     queryArtifactOrigins,
     queryDatasets,
     countArtifactsByRuns,
-} from "./items.js";
+} from "./outputs.js";
+export type { ItemOwner } from "./file-rows.js";
 export type {
     Dataset,
-    ItemOwner,
     StoredFile,
     ArtifactOrigin,
     StepArtifactRef,
@@ -38,7 +37,7 @@ export type {
     ArtifactPageQuery,
     ArtifactPageSort,
     RunArtifactCount,
-} from "./items.js";
+} from "./outputs.js";
 
 export { readThreadMandate, setThreadMandate, type ThreadMandate } from "./thread-mandate.js"; // oss-core-managed-ok: thread-mandate ledger (nullable; OSS leaves null)
 
@@ -130,7 +129,6 @@ export type { AnalysisPurge, AnalysisPurgeDeps, AnalysisPurgeOutcome } from "./p
 export {
     AnalysisStateRowSchema,
     ArtifactRole,
-    ArtifactRowSchema,
     RunStatus,
     StepExecutionStatus,
     SynthesisStatus,
@@ -138,4 +136,4 @@ export {
     StepExecutionRowSchema,
     CortexPlanRowSchema,
 } from "./schema.js";
-export type { AnalysisStateRow, ArtifactOwnerKind, ArtifactRow, CortexRunRow, StepExecutionRow, CortexPlanRow, TerminalRunStatus } from "./schema.js";
+export type { AnalysisStateRow, ArtifactOwnerKind, CortexRunRow, StepExecutionRow, CortexPlanRow, TerminalRunStatus } from "./schema.js";

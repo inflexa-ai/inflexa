@@ -763,20 +763,16 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
         const { analysisId, threadId } = analysisScopeOf(ctx.session.scope);
         // A file with no row counts, thus the request is not complete and the next call tries it again.
         const requestFiles = placed.length + failed;
-        const rows = placed.map(({ file: { sizeBytes, source }, indexRootId, path, version }): DownloadRow => ({
-            indexRootId,
-            path,
-            version,
-            sizeBytes,
-            requestKey: job.requestKey,
-            requestPath,
-            requestFiles,
-            source,
-            reason,
-            analysisId,
-        }));
-        unwrapOrThrow(await writeDownloads(deps.pool, rows));
         const shown = placed.map(({ indexRootId, path }) => toIndexRootFilePath(indexRootId, path));
+        const keys = unwrapOrThrow(await deps.readAccess.fileKeysOf(ctx.session, shown, { make: true }));
+        const rows = placed.flatMap(({ file: { sizeBytes, source }, indexRootId, path, version }, index): DownloadRow[] => {
+            const key = keys[index];
+            if (key?.status !== "key") return [];
+            const { fileKey } = key;
+            return [{ fileKey, indexRootId, path, version, sizeBytes, requestKey: job.requestKey, requestPath, requestFiles, source, reason, analysisId }];
+        });
+        if (rows.length < placed.length) logger.warn("downloaded files have no key, thus no record of their source", { files: placed.length - rows.length });
+        unwrapOrThrow(await writeDownloads(deps.pool, rows));
         const { runId, stepId } = ctx.session.runFrame ?? {};
         emitSession({
             type: "download",

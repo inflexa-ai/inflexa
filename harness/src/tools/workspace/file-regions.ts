@@ -60,16 +60,16 @@ async function targetOf(readAccess: ReadAccess, session: AgentSession, path: str
     return { status: "ok", path: folder ?? file.target.canonical, file, projectId: session.scope.projectId };
 }
 
-/** The keys that the host gives for a file, or `null` for a file with no key. */
+/** The file by the key that the host gives, or `null` for a file with no key. */
 async function regionFileOf(
     readAccess: ReadAccess,
     session: AgentSession,
     { path, file, projectId }: Target,
     options: { readonly make: boolean },
 ): Promise<RegionFile | Refused | null> {
-    const keys = unwrapOrThrow(await readAccess.fileKeyOf(session, file, options));
-    if (keys.kind !== "ok") return { status: keys.kind, path };
-    return keys.fileKey === null ? null : { projectId, fileKey: keys.fileKey, previousKeys: keys.previousKeys };
+    const [key] = unwrapOrThrow(await readAccess.fileKeysOf(session, [file.target.canonical], options));
+    if (key?.status === "out_of_scope") return { status: key.status, path };
+    return key?.status === "key" ? { projectId, fileKey: key.fileKey } : null;
 }
 
 const pathInput = z

@@ -73,14 +73,15 @@ const ANALYSIS_KEYED_TABLES = [
     "cortex_paused_work",
     "cortex_run_pauses",
     "cortex_sandbox_leases",
-    "cortex_items",
+    "cortex_outputs",
     "cortex_file_notes",
+    "cortex_group_notes",
     "cortex_analysis_projects",
     "cortex_workbench_states",
 ] as const;
 
 /** Tables that name their analysis as the owner of a row (`owner_kind`, `owner_id`). */
-const OWNER_KEYED: ReadonlySet<string> = new Set(["cortex_items", "cortex_file_notes"]);
+const OWNER_KEYED: ReadonlySet<string> = new Set(["cortex_group_notes"]);
 
 /** Tables whose `analysis_id` names the maker of a row that something else owns. The purge keeps their rows. */
 const KEPT_TABLES = ["cortex_downloads"] as const;
@@ -107,8 +108,9 @@ const NOTHING_LEFT: Record<string, number> = {
     cortex_authoring_results: 0,
     cortex_paused_work: 0,
     cortex_sandbox_leases: 0,
-    cortex_items: 0,
+    cortex_outputs: 0,
     cortex_file_notes: 0,
+    cortex_group_notes: 0,
     cortex_analysis_projects: 0,
     cortex_workbench_states: 0,
 };
@@ -139,8 +141,9 @@ const FULLY_SEEDED: Record<string, number> = {
     cortex_authoring_results: 1,
     cortex_paused_work: 1,
     cortex_sandbox_leases: 1,
-    cortex_items: 2,
+    cortex_outputs: 2,
     cortex_file_notes: 2,
+    cortex_group_notes: 1,
     cortex_analysis_projects: 1,
     cortex_workbench_states: 2,
 };
@@ -347,21 +350,26 @@ describe("createAnalysisPurge", () => {
             values: [leaseId, childWorkflowId, analysisId, runIds[0]],
         });
 
-        // The items refuse a row of an id that is not safe, thus such an analysis has no item and no note.
+        // The outputs refuse a row of an id that is not safe, thus such an analysis has no output and no note.
         if (isSafeId(analysisId)) {
             await rig.pool.query({
                 text: `INSERT INTO cortex_analysis_projects (analysis_id, project_id) VALUES ($1, 'p')`,
                 values: [analysisId],
             });
             await rig.pool.query({
-                text: `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, hash)
-                       SELECT 'analysis', $1, p, 'analysis', 'file', 1, 'h' FROM unnest(ARRAY['runs/0/output/out.csv', 'notes/a.md']) AS p`,
+                text: `INSERT INTO cortex_outputs (analysis_id, path, origin, shape, size_bytes, hash)
+                       SELECT $1, p, 'analysis', 'file', 1, 'h' FROM unnest(ARRAY['runs/0/output/out.csv', 'notes/a.md']) AS p`,
+                values: [analysisId],
+            });
+            // One note hangs on an output with no key, and one on the key of a file, which the delete of the outputs does not reach.
+            await rig.pool.query({
+                text: `INSERT INTO cortex_file_notes (analysis_id, path, file_key, target, words, kind)
+                       VALUES ($1, 'runs/0/output/out.csv', NULL, 'item', 'w', 'other'), ($1, NULL, $1 || ':key', 'item', 'w', 'other')`,
                 values: [analysisId],
             });
             await rig.pool.query({
-                text: `INSERT INTO cortex_file_notes (owner_kind, owner_id, target, key, words, kind, name, pattern, files)
-                       VALUES ('analysis', $1, 'item', 'runs/0/output/out.csv', 'w', 'other', NULL, NULL, NULL),
-                              ('analysis', $1, 'group', 'group/g', NULL, NULL, 'g', 'g', 1)`,
+                text: `INSERT INTO cortex_group_notes (owner_kind, owner_id, target, key, name, pattern, files)
+                       VALUES ('analysis', $1, 'group', 'group/g', 'g', 'g', 1)`,
                 values: [analysisId],
             });
         }
@@ -912,7 +920,13 @@ describe("createAnalysisPurge", () => {
         const failure = (await purge.purgeAnalysis(analysisId))._unsafeUnwrapErr();
         expect(failure.op).toBe("purgeAnalysis.analysisId");
 
-        expect(await countsByAnalysis(analysisId)).toEqual({ ...FULLY_SEEDED, cortex_items: 0, cortex_file_notes: 0, cortex_analysis_projects: 0 });
+        expect(await countsByAnalysis(analysisId)).toEqual({
+            ...FULLY_SEEDED,
+            cortex_outputs: 0,
+            cortex_file_notes: 0,
+            cortex_group_notes: 0,
+            cortex_analysis_projects: 0,
+        });
         expect(await countMessages(doomed.threadIds)).toBe(SEEDED_MESSAGES);
         expect(await ledger.countStatusRows(doomed.workflowIds)).toBe(5);
         expect(await ledger.countDependentRows(doomed.workflowIds)).toEqual(ledger.dependentRows(5));

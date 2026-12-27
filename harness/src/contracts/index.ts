@@ -82,6 +82,7 @@ export { DATA_PROFILE_RUN_LITERAL } from "./data-profile.js";
 export type {
     DataProfileCompanions,
     DataProfileFacts,
+    DataProfileFileTarget,
     DataProfileHeader,
     DataProfileInputSignature,
     DataProfileItem,

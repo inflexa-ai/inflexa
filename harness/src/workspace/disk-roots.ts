@@ -82,6 +82,6 @@ export async function hostDirectoryOf(deps: DiskRootsDeps, session: ViewSession,
 
 /** `HostFiles` of an embedder that holds each root on a disk. */
 export function createWorkspaceDiskFiles(deps: DiskRootsDeps & DiskFileKeys): HostFiles {
-    const { logger, findKeys, makeKey } = deps;
-    return createDiskFiles({ logger, findKeys, makeKey, directoryOf: (session, root) => hostDirectoryOf(deps, session, root) });
+    const { logger, findKeys, makeKeys } = deps;
+    return createDiskFiles({ logger, findKeys, makeKeys, directoryOf: (session, root) => hostDirectoryOf(deps, session, root) });
 }

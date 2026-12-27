@@ -63,7 +63,7 @@ import { defaultKindRegistry, renderItems } from "../../inbox/kinds.js";
 import { putItem, takeItems, type ItemPayload } from "../../inbox/items.js";
 import { createSignalListener, sendSignal, type SignalListener } from "../../inbox/signals.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
-import { setAnalysisProject } from "../../state/items.js";
+import { setAnalysisProject } from "../../state/outputs.js";
 import { AGENT_INSTANCES_PATCH, createAgentInstances, type AgentInstances } from "../../agents/instances.js";
 import { runAgentHandleOf } from "../../agents/run-agent.js";
 import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";

@@ -1,0 +1,133 @@
+/**
+ * The listed files: the rows of `cortex_listed_files`, the files and the datasets of an index root as the last look saw
+ * them. A row holds no fact of a run, and no other record refers to it by its path. It goes with the profile row of its
+ * index root.
+ */
+
+import type { ResultAsync } from "neverthrow";
+
+import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import type { Querier } from "./db.js";
+import {
+    cleanColumns,
+    eachPage,
+    factsRecord,
+    ITEM_PAGE_ROWS,
+    keyOrNull,
+    PAGE_FIELDS,
+    shapeOf,
+    shapeRecord,
+    sumOf,
+    writablePaths,
+    type ItemFacts,
+    type ItemShape,
+    type ShapeColumns,
+    type Written,
+} from "./file-rows.js";
+
+/**
+ * A file as a listing gave it: the host gives its version, and its key when it knows one. A `null` key says nothing, and
+ * it removes no stored key of the same version.
+ */
+export type ListedFile = ItemFacts & ItemShape & { readonly version: string; readonly modifiedAt: string; readonly fileKey: string | null };
+
+export type StoredListedFile = Pick<ItemFacts, "path" | "sizeBytes"> & ItemShape & { readonly version: string; readonly fileKey: string | null };
+
+/**
+ * A share of the lock of the profile row of the index root `$1`, taken before the first row. A removal of the root
+ * locks that row first, thus it cannot deadlock with a write of many rows. It gives no row when the profile is gone.
+ */
+export const ROOT_SHARE = "SELECT FROM cortex_index_root_profiles WHERE index_root_id = $1 FOR KEY SHARE";
+
+/** {@link ROOT_SHARE} as a condition of a write, which holds also when the profile is gone. */
+export const ROOT_HELD = `(SELECT count(*) FROM (${ROOT_SHARE}) AS root) >= 0`;
+
+/** The next page of the listed files of an index root after the path `after`, in the byte order of the paths. */
+export function readListedPage(q: Querier, indexRootId: string, after: string | null): ResultAsync<StoredListedFile[], DbError> {
+    return tryQuery("listedFiles.readPage", async () => {
+        const { rows } = await q.query<ShapeColumns & { path: string; version: string; size: string; file_key: string | null }>({
+            text: `SELECT path, version, size_bytes AS size, shape, members, any_slice_name, file_key FROM cortex_listed_files
+                   WHERE index_root_id = $1 AND path > $2 ORDER BY path LIMIT $3`,
+            // The check of the table refuses an empty path, and `''` sorts before each other text.
+            values: [indexRootId, after ?? "", ITEM_PAGE_ROWS],
+        });
+        return rows.map((row) => ({ path: row.path, version: row.version, sizeBytes: Number(row.size), fileKey: row.file_key, ...shapeOf(row) }));
+    });
+}
+
+/**
+ * The delete of the marks of the cleanup runs in the statement of the write, because a listed key is not gone. A row
+ * changes for another version, another key, and another time, which replaces the row of a stored output.
+ */
+const UPSERT_LISTED_FILES = `WITH input AS (
+        SELECT * FROM json_to_recordset($2::json)
+            AS r(${PAGE_FIELDS}, shape text, members int, any_slice_name boolean, version text, modified_at timestamptz, file_key text)),
+    unmarked AS (DELETE FROM cortex_gone_files WHERE file_key IN (SELECT file_key FROM input))
+    INSERT INTO cortex_listed_files AS l (index_root_id, path, shape, members, any_slice_name, size_bytes, format, columns, version, modified_at, file_key)
+    SELECT $1, r.path, r.shape, r.members, r.any_slice_name, r.size_bytes, r.format, r.columns, r.version, r.modified_at, r.file_key
+    FROM input r
+    WHERE ${ROOT_HELD}
+    ORDER BY r.path COLLATE "C"
+    ON CONFLICT (index_root_id, path) DO UPDATE SET
+        shape = EXCLUDED.shape, members = EXCLUDED.members, any_slice_name = EXCLUDED.any_slice_name, size_bytes = EXCLUDED.size_bytes,
+        format = EXCLUDED.format, version = EXCLUDED.version, modified_at = EXCLUDED.modified_at,
+        file_key = COALESCE(EXCLUDED.file_key, CASE WHEN l.version = EXCLUDED.version THEN l.file_key END),
+        columns = CASE WHEN l.version IS DISTINCT FROM EXCLUDED.version THEN EXCLUDED.columns ELSE l.columns END,
+        changed_at = CASE WHEN l.version IS DISTINCT FROM EXCLUDED.version THEN clock_timestamp() ELSE l.changed_at END
+    WHERE l.version IS DISTINCT FROM EXCLUDED.version
+       OR l.modified_at IS DISTINCT FROM EXCLUDED.modified_at
+       OR (EXCLUDED.file_key IS NOT NULL AND l.file_key IS DISTINCT FROM EXCLUDED.file_key)`;
+
+/**
+ * Write the files that a listing of an index root gave. Only a new file, and a file with another version, key, or time
+ * change. A file of a new version gets the facts of that version, thus the columns of the old version go, and it keeps
+ * the name of its group. A write of an index root with no profile row fails.
+ */
+export function upsertListedFiles(q: Querier, indexRootId: string, files: readonly ListedFile[]): ResultAsync<Written, DbError> {
+    const { kept, refused } = writablePaths(files);
+    return eachPage(kept, (page) =>
+        tryMutation("listedFiles.upsert", async () => {
+            const rows = page.map((file) => ({
+                ...factsRecord(file),
+                ...shapeRecord(file),
+                version: file.version,
+                modified_at: file.modifiedAt,
+                file_key: keyOrNull(file.fileKey),
+            }));
+            const { rowCount } = await q.query({ text: UPSERT_LISTED_FILES, values: [indexRootId, JSON.stringify(rows)] });
+            return rowCount ?? 0;
+        }),
+    ).map((counts) => ({ written: sumOf(counts), refused }));
+}
+
+/** Delete the listed files of an index root at a list of paths, and give the count. */
+export function deleteListedFiles(q: Querier, indexRootId: string, paths: readonly string[]): ResultAsync<number, DbError> {
+    return eachPage(paths, (page) =>
+        tryMutation("listedFiles.delete", async () => {
+            const { rowCount } = await q.query({
+                text: "DELETE FROM cortex_listed_files WHERE index_root_id = $1 AND path = ANY($2::text[])",
+                values: [indexRootId, page],
+            });
+            return rowCount ?? 0;
+        }),
+    ).map(sumOf);
+}
+
+/** Write the columns that a read of a header gave, only to the file that still has the version of the read. */
+export function writeListedColumns(
+    q: Querier,
+    indexRootId: string,
+    columns: readonly { readonly path: string; readonly version: string; readonly columns: readonly string[] }[],
+): ResultAsync<void, DbError> {
+    return eachPage(columns, (page) =>
+        tryMutation("listedFiles.writeColumns", async () => {
+            const rows = page.map((row) => ({ path: row.path, version: row.version, columns: cleanColumns(row.columns) }));
+            await q.query({
+                text: `UPDATE cortex_listed_files AS l SET columns = r.columns
+                       FROM json_to_recordset($2::json) AS r(path text, version text, columns text[])
+                       WHERE l.index_root_id = $1 AND l.path = r.path AND l.version = r.version AND l.columns IS DISTINCT FROM r.columns`,
+                values: [indexRootId, JSON.stringify(rows)],
+            });
+        }),
+    ).map(() => undefined);
+}

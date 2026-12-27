@@ -1,0 +1,128 @@
+/**
+ * The split of the listing and the outputs. The schema stops at the migration before it, plain SQL writes the rows of
+ * that release, then a host start applies the split.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { Pool } from "pg";
+
+import { newDatabase, type OwnDatabase } from "../../__tests__/setup/own-database.js";
+import { initCortexState } from "../init.js";
+import { forgetMigrationsForReplay, migrateTo } from "./migration-replay.js";
+
+const PREVIOUS = "20261226210000_keep_the_regions_of_a_file";
+
+let database: OwnDatabase;
+let pool: Pool;
+
+async function writeRowsOfTheLastRelease(): Promise<void> {
+    const result = {
+        items: [
+            { id: "a.csv", target: { kind: "file", path: "a.csv" } },
+            { id: "cells.zarr", target: { kind: "dataset", path: "cells.zarr" } },
+            { id: "g", target: { kind: "group", name: "g", members: [] } },
+        ],
+    };
+    await pool.query(
+        `INSERT INTO cortex_index_root_profiles (index_root_id, status, started_at, completed_at, result, attempt_digest, attempt_failures, attempt_at)
+         VALUES ('s1', 'completed', now(), now(), $1, 'd1', 0, now()), ('s2', 'completed', now(), now(), NULL, 'd2', 0, now())`,
+        [JSON.stringify(result)],
+    );
+    await pool.query("INSERT INTO cortex_analysis_projects (analysis_id, project_id) VALUES ('a1', 'p1')");
+    await pool.query(`
+        INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, version, modified_at, file_id, group_key, columns)
+        VALUES ('index_root', 's1', 'a.csv', 'listed', 'file', 10, 'v1', now(), 'k-a', 'group/g', ARRAY['gene']),
+               ('index_root', 's1', 'b.csv', 'listed', 'file', 11, 'v1', now(), NULL, NULL, NULL),
+               ('index_root', 's2', 'c.csv', 'listed', 'file', 12, 'v1', now(), NULL, NULL, NULL),
+               ('index_root', 's2', 'out.csv', 'listed', 'file', 20, 'v7', now(), 'k-out', NULL, NULL)`);
+    await pool.query(`
+        INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, hash, run_id, step_id, step_title, role, artifact_type,
+                                  file_id, stored_version, stored_index_root_id, artifact_id)
+        VALUES ('analysis', 'a1', 'runs/r1/s1/output/keyed.csv', 'step', 'file', 20, 'h1', 'r1', 's1', 'S', 'output', 'output', 'k-out', 'v7', 's2', 'art-1'),
+               ('analysis', 'a1', 'runs/r1/s1/output/plain.csv', 'step', 'file', 21, 'h2', 'r1', 's1', 'S', 'output', 'output', NULL, NULL, NULL, NULL)`);
+    await pool.query(`
+        INSERT INTO cortex_file_notes (owner_kind, owner_id, target, key, words, kind, generation, updated_at)
+        VALUES ('analysis', 'a1', 'item', 'runs/r1/s1/output/keyed.csv', 'of the keyed output', 'other', NULL, '2026-12-02'),
+               ('analysis', 'a1', 'item', 'runs/r1/s1/output/plain.csv', 'of the plain output', 'other', NULL, '2026-12-02'),
+               ('index_root', 's2', 'item', 'out.csv', 'older words of the drive', 'other', 1, '2026-12-01'),
+               ('index_root', 's1', 'item', 'a.csv', 'of a', 'other', 2, '2026-12-01'),
+               ('index_root', 's2', 'item', 'c.csv', 'of c', 'other', 3, '2026-12-01')`);
+    await pool.query(`
+        INSERT INTO cortex_file_notes (owner_kind, owner_id, target, key, name, pattern, files, generation)
+        VALUES ('index_root', 's1', 'group', 'group/g', 'g', '{x}.csv', 2, 4)`);
+    await pool.query(`
+        INSERT INTO cortex_downloads (index_root_id, path, version, size_bytes, request_key, request_path, request_files, source, analysis_id)
+        VALUES ('s1', 'a.csv', 'v1', 10, 'q1', 'a.csv', 1, '{}', 'a1'),
+               ('s1', 'b.csv', 'v1', 11, 'q2', 'b.csv', 1, '{}', 'a1')`);
+}
+
+beforeEach(async () => {
+    database = await newDatabase();
+    pool = database.pool;
+    await migrateTo(pool, PREVIOUS);
+    await writeRowsOfTheLastRelease();
+    await initCortexState(pool);
+});
+
+afterEach(async () => {
+    await database.drop();
+});
+
+const rowsOf = async (text: string): Promise<unknown[]> => (await pool.query<Record<string, unknown>>(text)).rows;
+
+describe("the split of the listing and the outputs", () => {
+    it("changes nothing on a second run, and runs again after the replay helpers reverse it", async () => {
+        await forgetMigrationsForReplay(pool);
+        await initCortexState(pool);
+
+        expect(await rowsOf("SELECT to_regclass('public.cortex_outputs') IS NOT NULL AS outputs, to_regclass('public.cortex_items') AS items")).toEqual([
+            { outputs: true, items: null },
+        ]);
+    });
+
+    it("carries the listed files and the outputs over with their keys, columns, and groups", async () => {
+        expect(await rowsOf("SELECT index_root_id, path, file_key, columns, group_key FROM cortex_listed_files ORDER BY index_root_id, path")).toEqual([
+            { index_root_id: "s1", path: "a.csv", file_key: "k-a", columns: ["gene"], group_key: "group/g" },
+            { index_root_id: "s1", path: "b.csv", file_key: null, columns: null, group_key: null },
+            { index_root_id: "s2", path: "c.csv", file_key: null, columns: null, group_key: null },
+            { index_root_id: "s2", path: "out.csv", file_key: "k-out", columns: null, group_key: null },
+        ]);
+        expect(await rowsOf("SELECT path, file_key, stored_version, artifact_id FROM cortex_outputs ORDER BY path")).toEqual([
+            { path: "runs/r1/s1/output/keyed.csv", file_key: "k-out", stored_version: "v7", artifact_id: "art-1" },
+            { path: "runs/r1/s1/output/plain.csv", file_key: null, stored_version: null, artifact_id: null },
+        ]);
+        expect(await rowsOf("SELECT to_regclass('public.cortex_items') AS items")).toEqual([{ items: null }]);
+    });
+
+    it("puts each note on the key or on the output, and drops the note of a drive on a file with no key", async () => {
+        expect(await rowsOf("SELECT file_key, analysis_id, path, index_root_id, words FROM cortex_file_notes ORDER BY words")).toEqual([
+            { file_key: "k-a", analysis_id: null, path: null, index_root_id: "s1", words: "of a" },
+            { file_key: "k-out", analysis_id: "a1", path: null, index_root_id: null, words: "of the keyed output" },
+            { file_key: null, analysis_id: "a1", path: "runs/r1/s1/output/plain.csv", index_root_id: null, words: "of the plain output" },
+        ]);
+        expect(await rowsOf("SELECT index_root_id, attempt_digest FROM cortex_index_root_profiles ORDER BY index_root_id")).toEqual([
+            { index_root_id: "s1", attempt_digest: "d1" },
+            { index_root_id: "s2", attempt_digest: null },
+        ]);
+        expect(await rowsOf("SELECT owner_id, target, key, name, files FROM cortex_group_notes")).toEqual([
+            { owner_id: "s1", target: "group", key: "group/g", name: "g", files: 2 },
+        ]);
+    });
+
+    it("keeps the download of a file with a key, and drops the one with no key", async () => {
+        expect(await rowsOf("SELECT file_key, index_root_id, path, request_key FROM cortex_downloads")).toEqual([
+            { file_key: "k-a", index_root_id: "s1", path: "a.csv", request_key: "q1" },
+        ]);
+    });
+
+    it("gives each file and dataset target of a stored result `fileKey: null`, and keeps the order of the items", async () => {
+        const { rows } = await pool.query<{ result: { items: { target: unknown }[] } }>(
+            "SELECT result FROM cortex_index_root_profiles WHERE index_root_id = 's1'",
+        );
+        expect(rows[0]?.result.items.map((item) => item.target)).toEqual([
+            { kind: "file", path: "a.csv", fileKey: null },
+            { kind: "dataset", path: "cells.zarr", fileKey: null },
+            { kind: "group", name: "g", members: [] },
+        ]);
+    });
+});

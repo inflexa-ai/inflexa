@@ -19,7 +19,7 @@ import { feedExecFrame } from "../../provenance/exec-frame.js";
 import { createWorkspaceReadLineage, type WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
 import { writeDownloads } from "../../state/downloads.js";
 import type { Querier } from "../../state/db.js";
-import { recordStoredFiles, replaceStepItems } from "../../state/items.js";
+import { recordStoredFiles, replaceStepOutputs } from "../../state/outputs.js";
 import { memoryHost } from "../../workspace/__fixtures__/read-access.js";
 import type { HostFiles } from "../../workspace/host-files.js";
 import type { ProjectView } from "../../workspace/project-view.js";
@@ -232,7 +232,7 @@ describe("a read of an output of an analysis that the disk of the step does not 
             columns: null,
             origin: { ...origin, template: null, linkTarget: null },
         } as const;
-        (await replaceStepItems(pool, owner, { runId: "r1", stepId: "qc" }, [item]))._unsafeUnwrap();
+        (await replaceStepOutputs(pool, owner, { runId: "r1", stepId: "qc" }, [item]))._unsafeUnwrap();
         const place = { analysisId: "B", indexRootId: "s1", folder: "out/B" };
         (await recordStoredFiles(pool, place, [{ path, version: storedVersion, sizeBytes: content.length, fileKey: null }]))._unsafeUnwrap();
     }

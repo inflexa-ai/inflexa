@@ -414,7 +414,7 @@ describe("the items of the session files of the composition", () => {
             );
 
             expect(written.isOk()).toBe(true);
-            const { rows } = await pool.query("SELECT path, origin, thread_id FROM cortex_items WHERE owner_id = $1", [analysisId]);
+            const { rows } = await pool.query("SELECT path, origin, thread_id FROM cortex_outputs WHERE analysis_id = $1", [analysisId]);
             expect(rows).toEqual([{ path: `report-sessions/${threadId}/derived/by_group.csv`, origin: "thread", thread_id: threadId }]);
         } finally {
             registrations.restore();
@@ -451,7 +451,7 @@ describe("the items of the session files of the composition", () => {
 
             expect(written.isOk()).toBe(true);
             expect(synced).toEqual(["notes/summary.md"]);
-            const { rows } = await pool.query("SELECT path, origin, thread_id FROM cortex_items WHERE owner_id = 'analysis-ledger'");
+            const { rows } = await pool.query("SELECT path, origin, thread_id FROM cortex_outputs WHERE analysis_id = 'analysis-ledger'");
             expect(rows).toEqual([{ path: "notes/summary.md", origin: "thread", thread_id: "thread-ledger" }]);
         } finally {
             registrations.restore();

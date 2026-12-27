@@ -20,11 +20,18 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
   read. A file has the path `/project/{indexRootId}/…` in each tool and in each
   sandbox, and it is read-only there.
 - **Key of a file** — An opaque text that the host gives, and that stays when the
-  file gets another path. A path says where a file is, and a key says which file it
-  is. `HostFiles` names it in a listing (`fileKey`), and `fileKeyOf` asks for one
-  file. The previous keys (`previousKeys`) are the keys before each move for which the
-  host made a new one, the newest first. A region of a file belongs to the key. No
-  agent sees a key.
+  file gets another path, also in another index root. A path says where a file is,
+  and a key says which file it is. `HostFiles` names it in a listing (`fileKey`), and
+  `fileKeysOf` asks for the keys of some paths. What the harness knows about a file
+  hangs on the key: the words of an agent, the source of a download, and the regions
+  ([file-key](openspec/specs/file-key/spec.md)). No agent sees a key.
+- **Listed file** — A file or a dataset of an index root as the last look saw it, in
+  `cortex_listed_files`. It says where the file of a key is now. A look replaces it,
+  and no other record refers to it by its path.
+- **Output** — A file or a dataset that a step, a run, or a chat wrote, in
+  `cortex_outputs`: the path at that time, the hash, the step, and the key of its
+  stored copy. A move of the file does not change it. An **item** is a listed file or
+  an output ([project-items](openspec/specs/project-items/spec.md)).
 - **Data profile** — What the files of one index root are. Each index root has one
   profile, and each analysis whose view holds the index root reads it
   ([index-root-data-profile](openspec/specs/index-root-data-profile/spec.md)). The
@@ -130,7 +137,7 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
   has no machine of it. A machine whose lease has no row goes away only when a
   liveness probe finds it dead
   ([sandbox-leases](openspec/specs/sandbox-leases/spec.md)).
-- **Workspace** — The analysis file tree and the items of its files under one
+- **Workspace** — The analysis file tree and the outputs in it under one
   consistent path model that each agent shares (refer to **Workspace path model** below). The
   host root of the tree comes from the `resolveWorkspaceRoot(resourceId)` seam of
   the embedder ([workspace-root-resolution](openspec/specs/workspace-root-resolution/spec.md)):
@@ -340,8 +347,8 @@ fact after the operation. Its `err` goes to the log, and the operation continues
   `register` takes the manifest of the step, and `sync` copies its bytes to
   permanent storage. Each one is session-scoped, and the adapter authenticates for each run off the session. OSS
   realization: `createNoopArtifactRegistry` registers nothing outside and reports
-  zero failures, because the harness itself writes the items of the files
-  (`cortex_items`) around the call. It answers the two questions about the files
+  zero failures, because the harness itself writes the outputs
+  (`cortex_outputs`) around the call. It answers the two questions about the files
   from the disk (`createDiskStepFiles`). Its `sync` does nothing, because the bytes are already
   in the local workspace tree. `sync` is a notice, and each other method is a gate.
 - **`RunCharge`** (`billing/run-charge.ts`) — the run-level billing bracket that
@@ -473,8 +480,8 @@ After the sandbox-agent loop of a step returns, the child workflow body
 (`sandbox-step.ts`) runs a **typed post-step pipeline**. It releases the machine,
 and it asks the registry **one time** for the results of the step. Then it threads
 that manifest, and the typed output of each stage, explicitly through the body:
-`manifest → notes / step summary / hashed results → items → notes of the
-items + step-detail emit`.
+`manifest → notes / step summary / hashed results → outputs → notes of the
+outputs + step-detail emit`.
 
 A stage output is a value that the body holds and passes downstream
 (`PostStepArtifacts`), not shared mutable state. Thus there is no module-global
@@ -518,7 +525,7 @@ column), and a note holds none of them.
 
 The request of a step lists the output files by their names, with equal files on
 one line. The agent describes what a later step or a person will open. A file
-with no note keeps its item with its facts. A note on a group is one row, thus
+with no note keeps its output with its facts. A note on a group is one row, thus
 40 equal plots give one hit.
 
 ### Durable objects

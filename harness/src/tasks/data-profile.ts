@@ -62,10 +62,20 @@ import type { ReadoutTarget } from "../input-scan/readout-budget.js";
 import type { DetectedSets } from "../input-scan/set-types.js";
 import { MAX_SCANNED_FILES, scanListing, type TreeListing } from "../input-scan/scan.js";
 import type { HeaderReadout } from "../input-scan/types.js";
-import { canonicalRootOf, listIndexRoot, syncIndexRootItems, type IndexRootSyncFailure, type ListingSummary } from "./index-root-items.js";
-import { provesGone } from "./listed-items.js";
-import { writeProfileNotes, type NotedProfile } from "./profile-notes.js";
-import { absorbProfile, renderAbsorbDelta, replayReadoutTargets, type AbsorbKind, type AbsorbOutcome } from "./data-profile-absorb.js";
+import { fileKeysOf, keyedFilesOf, listIndexRoot, syncIndexRootItems, type IndexRootSyncFailure, type ListingSummary } from "./index-root-items.js";
+import { canonicalRootOf, provesGone } from "./listed-items.js";
+import { readWordsOnFiles, withKeysOfNotedFiles, writeProfileNotes, type NotedProfile } from "./profile-notes.js";
+import {
+    absorb,
+    followKeys,
+    renderAbsorbDelta,
+    renderLostGroups,
+    replayProfile,
+    replayReadoutTargets,
+    type Absorbed,
+    type AbsorbKind,
+    type EarlierProfile,
+} from "./data-profile-absorb.js";
 import { formatResolutionErrors, resolveProfile, type ProfileResolution } from "./data-profile-resolve.js";
 import { namedColumns, readColumns } from "./profile-columns.js";
 import { notedTargetOf } from "../notes/note-targets.js";
@@ -106,8 +116,10 @@ export function composeProfilerSeed(args: {
     /** The request cap of the loop of the profiler. */
     readonly maxRequests: number;
     readonly menu: SetMenu;
-    readonly absorb: AbsorbOutcome;
+    readonly absorbed: Exclude<Absorbed, { kind: "full" }>;
 }): string {
+    const { absorbed } = args;
+    const lostGroups = absorbed.kind === "partial" ? absorbed.replay.lostGroups : absorbed.lostGroups;
     return [
         `Profile the files of this source: say what the dataset is, so planning can proceed.`,
         ``,
@@ -119,9 +131,10 @@ export function composeProfilerSeed(args: {
         ``,
         renderSetMenu(args.menu, canonicalRootOf(args.indexRootId)),
         ``,
-        args.absorb.kind === "partial"
-            ? renderAbsorbDelta(args.absorb)
+        absorbed.kind === "partial"
+            ? renderAbsorbDelta(absorbed)
             : "Say what these files are, then call `submit_profile`. The harness computes the members, the counts, and the values of what you name.",
+        ...(lostGroups.length === 0 ? [] : ["", renderLostGroups(lostGroups)]),
     ].join("\n");
 }
 
@@ -129,7 +142,8 @@ export function composeProfilerSeed(args: {
 export async function resolveSubmission(submission: ProfileSubmission, scan: ProfileScan, final: boolean): Promise<ProfileResolution> {
     const { notes, ...overview } = submission;
     const columns = await readColumns(scan, namedColumns(overview.varies));
-    return resolveProfile({ entries: notes.map(notedTargetOf), overview }, { detected: scan.detected, menu: scan.menu, columns, final, leftOut: scan.leftOut });
+    const { detected, menu, fileKeys, leftOut } = scan;
+    return resolveProfile({ entries: notes.map(notedTargetOf), overview }, { detected, menu, columns, fileKeys, final, leftOut });
 }
 
 /** What the submissions of one profile resolve against. */
@@ -138,6 +152,7 @@ export type ProfileScan = {
     readonly session: AgentSession;
     readonly detected: DetectedSets;
     readonly menu: SetMenu;
+    readonly fileKeys: ReadonlyMap<string, string>;
     /** The files that the earlier profile left out. The agent sees only the new files, thus these need no note. */
     readonly leftOut: ReadonlySet<string>;
 };
@@ -380,8 +395,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             pool: deps.pool,
             embedding: deps.embedding,
             readAccess: deps.workspaceFs.readAccess,
-            owner: { kind: "index_root", indexRootId },
-            root: canonicalRootOf(indexRootId),
+            indexRootId,
             session: runSession,
             profile,
             keepsOlder,
@@ -467,12 +481,16 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             quarantined: detected.quarantine.count,
             truncated: scan.manifest.truncated,
         });
+        const files = keyedFilesOf(indexRootId, described);
+        const fileKeys = fileKeysOf(files);
         const completeWith = async (
             resolution: ProfileResolution,
             monitoring: { readonly repairRounds: number; readonly absorb: AbsorbKind },
         ): Promise<void> => {
-            const result = buildDataProfileResult(resolution, summary.signature, new Date().toISOString());
-            const succeeded = await writeNotes({ result, memberPaths: resolution.memberPaths }, keepsOlder);
+            const resolved = buildDataProfileResult(resolution, summary.signature, new Date().toISOString());
+            const { result, isWhole } = await withKeysOfNotedFiles({ readAccess: deps.workspaceFs.readAccess, session, result: resolved, files, logger });
+            const landed = await writeNotes({ result, memberPaths: resolution.memberPaths }, keepsOlder);
+            const succeeded = isWhole && landed;
             logProfileMonitoring(logger, { result, ...monitoring });
             await settle({ status: "completed", result, attempt: listing === null ? null : { ...listing, succeeded } });
         };
@@ -482,18 +500,23 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             logger.warn("every scanned file was quarantined", { scanned: detected.fileCount, quarantined: detected.quarantine.count });
             const resolution = resolveProfile(
                 { entries: [], overview: null },
-                { detected, menu: scannedMenu, columns: new Map(), final: true, leftOut: new Set() },
+                { detected, menu: scannedMenu, columns: new Map(), fileKeys, final: true, leftOut: new Set() },
             );
             await completeWith(resolution, { repairRounds: 0, absorb: "none" });
             return;
         }
 
         // The headers come before the replay: a file can change in place, thus the header of a stored item can be old.
-        // A step, because the end of this attempt replaces the stored result: a recovery after that write must not read it as
-        // the earlier profile.
-        const prior = await DBOS.runStep(async () => unwrapOrThrow(await readIndexRootProfiles(deps.pool, [indexRootId]))[0]?.result ?? null, {
-            name: "index-root-profile.prior",
-        });
+        // A step, because the end of this attempt replaces the stored result and the words: a recovery after that write must
+        // not read them as the earlier profile.
+        const earlier = await DBOS.runStep(
+            async (): Promise<EarlierProfile> => ({
+                result: unwrapOrThrow(await readIndexRootProfiles(deps.pool, [indexRootId]))[0]?.result ?? null,
+                words: unwrapOrThrow(await readWordsOnFiles(deps.pool, indexRootId)),
+            }),
+            { name: "index-root-profile.earlier" },
+        );
+        const prior = earlier.result === null ? null : followKeys(earlier.result, fileKeys);
         const targets = replayReadoutTargets(detected, prior);
         // The readouts run in the body, not in a step, and a step records their result. A recovery that replays the
         // step before them comes after a stop during or after them, thus it skips the host decode that can stop the
@@ -513,13 +536,12 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
 
         // When the stored items of the earlier profile cover every kept file, the profile completes with no model.
         const scanned = { fs: deps.workspaceFs, session, detected };
-        const absorb = absorbProfile(prior, detected, menu, await readColumns(scanned, namedColumns(prior?.overview?.varies ?? [])));
-        if (absorb.kind === "stranded") {
-            logger.warn("the earlier profile does not fit the files any more: profiling from scratch", { reason: absorb.reason });
-        }
-        if (absorb.kind === "full") {
-            logger.info("absorbed the earlier profile", { items: absorb.resolution.items.length, keptFiles: absorb.resolution.partition.keptFiles });
-            await completeWith(absorb.resolution, { repairRounds: 0, absorb: absorb.kind });
+        const columns = await readColumns(scanned, namedColumns(prior?.overview?.varies ?? []));
+        const absorbed = absorb(replayProfile({ result: prior, words: earlier.words }, { detected, menu, columns, fileKeys }));
+        if (absorbed.kind === "full") {
+            const { resolution } = absorbed.replay;
+            logger.info("absorbed the earlier profile", { items: resolution.items.length, keptFiles: resolution.partition.keptFiles });
+            await completeWith(resolution, { repairRounds: 0, absorb: absorbed.kind });
             return;
         }
 
@@ -542,7 +564,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
                 allowedWritePrefix: profileWritePrefix,
             });
 
-            const profileScan: ProfileScan = { ...scanned, menu, leftOut: absorb.kind === "partial" ? absorb.rest : new Set() };
+            const profileScan: ProfileScan = { ...scanned, menu, fileKeys, leftOut: absorbed.kind === "partial" ? absorbed.replay.leftOut : new Set() };
             const submitProfileTool = createSubmitProfileTool(profileScan);
 
             const owned = catalogOf(deps.services, ownerOf("profiler", runSession), runSession);
@@ -559,7 +581,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
                 workingDir: toSandboxPath(workspaceRoot, indexRootId, profileWritePrefix),
                 maxRequests: agentDef.maxIterations,
                 menu,
-                absorb,
+                absorbed,
             });
 
             asked.listing = listing;
@@ -604,7 +626,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             // A submission that no call accepted resolves as final: nothing that follows can repair it, so a contested
             // file goes into the rest rather than to whichever group the agent happened to write first.
             const resolution = await resolveSubmission(selected.submission, profileScan, !selected.accepted);
-            await completeWith(resolution, { repairRounds: selected.count - 1, absorb: absorb.kind });
+            await completeWith(resolution, { repairRounds: selected.count - 1, absorb: absorbed.kind });
         } finally {
             try {
                 await lease.release();

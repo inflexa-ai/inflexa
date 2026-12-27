@@ -107,13 +107,12 @@ export function queryDatasetTotalsByAnalyses(pool: Querier, analysisIds: string[
             files: number;
         }>({
             // The sum passes the range of `int`, and `pg` gives a `float8` as a number.
-            text: `SELECT owner_id AS analysis_id, COUNT(*)::int AS datasets, SUM(members)::float8 AS files
-             FROM cortex_items
-             WHERE owner_id = ANY($1::text[])
-               AND owner_kind = 'analysis'
+            text: `SELECT analysis_id, COUNT(*)::int AS datasets, SUM(members)::float8 AS files
+             FROM cortex_outputs
+             WHERE analysis_id = ANY($1::text[])
                AND origin = 'step'
                AND shape IN ('zarr', '10x', 'dicom')
-             GROUP BY owner_id`,
+             GROUP BY analysis_id`,
             values: [analysisIds],
         });
         return result.rows.map((r) => ({

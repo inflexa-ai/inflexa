@@ -18,7 +18,7 @@ export const AnalysisStateRowSchema = z.object({
 });
 export type AnalysisStateRow = z.infer<typeof AnalysisStateRowSchema>;
 
-export const ArtifactRole = z.enum(["input", "step_output", "step_summary"]);
+export const ArtifactRole = z.enum(["step_output", "step_summary"]);
 export type ArtifactRole = z.infer<typeof ArtifactRole>;
 
 /** The owner of an artifact row: the run that wrote it, the thread of the session that wrote it, or the analysis. */
@@ -35,22 +35,6 @@ export const ArtifactTemplateSchema = z.object({
     environmentMatch: z.string().optional(),
 });
 export type ArtifactTemplate = z.infer<typeof ArtifactTemplateSchema>;
-
-export const ArtifactRowSchema = z.object({
-    resourceId: z.string(),
-    path: z.string(),
-    artifactId: z.string().nullable(),
-    fileId: z.string().nullable(),
-    hash: z.string(),
-    size: z.number(),
-    role: ArtifactRole,
-    sourceStep: z.string().nullable(),
-    sourceRun: z.string().nullable(),
-    createdAt: z.string(),
-    fileType: z.string().nullable(),
-    template: ArtifactTemplateSchema.nullable(),
-});
-export type ArtifactRow = z.infer<typeof ArtifactRowSchema>;
 
 // ── Run & Step Execution Schemas ─────────────────────────────────────
 

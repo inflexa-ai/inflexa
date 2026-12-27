@@ -1,4 +1,4 @@
-/** The index-root-data-profile spec: a stored profile replays against a fresh scan with no model. */
+/** The index-root-data-profile spec, "A replay keeps each stored item that still resolves". */
 
 import { describe, expect, it } from "bun:test";
 
@@ -12,7 +12,17 @@ import { presentFind } from "../../lib/present.js";
 import { noteFormOf, type NotedTarget } from "../../notes/note-targets.js";
 import { OverviewSchema, ProfileSubmissionSchema } from "../../schemas/data-profile-schemas.js";
 import { NoteSchema } from "../../schemas/file-notes.js";
-import { absorbDescribed, absorbProfile, renderAbsorbDelta, replayReadoutTargets, type AbsorbOutcome } from "../data-profile-absorb.js";
+import {
+    absorb,
+    followKeys,
+    renderAbsorbDelta,
+    renderLostGroups,
+    replayProfile,
+    replayReadoutTargets,
+    type Absorbed,
+    type ProfileReplay,
+    type WordsOnFile,
+} from "../data-profile-absorb.js";
 import { resolveProfile } from "../data-profile-resolve.js";
 import { buildDataProfileResult, createSubmitProfileTool } from "../data-profile.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
@@ -36,7 +46,16 @@ function treeOf(files: ScannedFile[], header: HeaderReadout = SHEET_HEADER): Tre
     return { detected, menu: buildSetMenu(detected, { headers: new Map([[header.path, header]]) }) };
 }
 
-/** A stored profile of a tree: a group of the reads that shows the samples, a note on one read, a note on the sheet, and the README left out. */
+/** The keys of the described files, by path. */
+const KEYS = new Map([
+    ["reads/s02_L1.fastq", "k-s02"],
+    ["meta/sheet.csv", "k-sheet"],
+]);
+
+/**
+ * A stored profile of a tree: a group of the reads that shows the samples, a note on one read, a note on the sheet, whose
+ * column shows the arms, and the README left out.
+ */
 function profileOf({ detected, menu }: Tree): DataProfileResult {
     const set = presentFind(menu.sets, (candidate) => candidate.pathTemplate.startsWith("reads/"));
     const sample = presentFind(set.slots, (slot) => slot.distinctValues > 1);
@@ -51,34 +70,53 @@ function profileOf({ detected, menu }: Tree): DataProfileResult {
     const overview = {
         summary: "Reads of a few samples.",
         organism: null,
-        varies: [{ name: "sample", seenIn: [{ kind: "name" as const, setId: set.id, slotId: sample.id }] }],
+        varies: [
+            { name: "sample", seenIn: [{ kind: "name" as const, setId: set.id, slotId: sample.id }] },
+            { name: "arm", seenIn: [{ kind: "column" as const, path: "meta/sheet.csv", column: "arm" }] },
+        ],
     };
-    const resolution = resolveProfile({ entries, overview }, { detected, menu, columns: new Map(), final: true, leftOut: new Set() });
+    const resolution = resolveProfile({ entries, overview }, { detected, menu, columns: new Map(), fileKeys: KEYS, final: true, leftOut: new Set() });
     return buildDataProfileResult(resolution, { count: 1, digest: "d" }, "2026-12-22T08:00:00.000Z");
 }
 
 const PRIOR = profileOf(treeOf([...reads(4), SHEET, README]));
 
-function absorb(files: ScannedFile[], prior: DataProfileResult | null = PRIOR): AbsorbOutcome {
-    const { detected, menu } = treeOf(files);
-    return absorbProfile(prior, detected, menu, new Map());
+type Before = { readonly prior?: DataProfileResult | null; readonly words?: readonly WordsOnFile[]; readonly keys?: ReadonlyMap<string, string> };
+
+function absorbTree({ detected, menu }: Tree, { prior = PRIOR, words = [], keys = KEYS }: Before = {}): Absorbed {
+    const result = prior === null ? null : followKeys(prior, keys);
+    return absorb(replayProfile({ result, words }, { detected, menu, columns: new Map(), fileKeys: keys }));
 }
 
-function full(outcome: AbsorbOutcome): Extract<AbsorbOutcome, { kind: "full" }> {
-    if (outcome.kind !== "full") throw new Error(`expected a full absorb, got ${JSON.stringify(outcome)}`);
+const absorbed = (files: ScannedFile[], before?: Before): Absorbed => absorbTree(treeOf(files), before);
+
+function full(outcome: Absorbed): ProfileReplay {
+    if (outcome.kind !== "full") throw new Error(`expected a full replay, got ${JSON.stringify(outcome)}`);
+    return outcome.replay;
+}
+
+function partial(outcome: Absorbed): Extract<Absorbed, { kind: "partial" }> {
+    if (outcome.kind !== "partial") throw new Error(`expected a partial replay, got ${JSON.stringify(outcome)}`);
     return outcome;
 }
 
-describe("Structurally familiar new files are absorbed without a model", () => {
+/** The words of each described item, by its id. */
+const notesOf = ({ resolution }: ProfileReplay): Record<string, string> =>
+    Object.fromEntries(resolution.items.flatMap(({ id, note }) => (note === null ? [] : [[id, note.description]])));
+/** The files that show where the arms vary. */
+const armsIn = ({ resolution }: ProfileReplay): string[] =>
+    (resolution.overview?.varies ?? []).flatMap(({ seenIn }) => seenIn.flatMap((place) => (place.kind === "column" ? [place.path] : [])));
+
+describe("a replay with no model", () => {
     it("template-matching files join their group, and the facts and the values are computed again", () => {
-        const { resolution } = full(absorb([...reads(9), SHEET, README]));
+        const { resolution } = full(absorbed([...reads(9), SHEET, README]));
 
         expect(resolution.items[0]).toMatchObject({ id: "group/reads", facts: { members: 9 } });
         expect(resolution.overview?.varies[0]?.seenIn[0]?.values?.distinct).toBe(9);
     });
 
     it("a new member keeps the notes of its group and the note of each file", () => {
-        const { resolution } = full(absorb([...reads(9), SHEET, README]));
+        const { resolution } = full(absorbed([...reads(9), SHEET, README]));
 
         expect(resolution.items.map((item) => item.note)).toEqual(PRIOR.items.map((item) => item.note));
     });
@@ -93,7 +131,7 @@ describe("Structurally familiar new files are absorbed without a model", () => {
             ),
         };
 
-        const { resolution } = full(absorbProfile(prior, detected, menu, new Map()));
+        const { resolution } = full(absorbTree({ detected, menu }, { prior }));
 
         expect(resolution.items.find((item) => item.target.kind === "unclassified")?.target).toEqual({ kind: "unclassified", paths: ["README.md", heldOut] });
         expect(resolution.items[0]?.facts.members).toBe(3);
@@ -101,7 +139,7 @@ describe("Structurally familiar new files are absorbed without a model", () => {
 
     it("a file that changed in place keeps its note and gives its new header", () => {
         const { detected, menu } = treeOf([...reads(4), SHEET, README], { path: "meta/sheet.csv", fields: { columns: "sample, arm, dose" } });
-        const { resolution } = full(absorbProfile(PRIOR, detected, menu, new Map()));
+        const { resolution } = full(absorbTree({ detected, menu }));
 
         const sheet = resolution.items.find((item) => item.id === "meta/sheet.csv");
         expect(sheet?.note?.description).toBe("The samples.");
@@ -111,8 +149,7 @@ describe("Structurally familiar new files are absorbed without a model", () => {
 
     it("the agent of new files gets its submission accepted without a note on a file that the earlier profile left out", async () => {
         const { detected, menu } = treeOf([...reads(4), SHEET, README, file("extra/notes.txt", "text")]);
-        const outcome = absorbProfile(PRIOR, detected, menu, new Map());
-        if (outcome.kind !== "partial") throw new Error(`expected a partial absorb, got ${outcome.kind}`);
+        const { replay } = partial(absorbTree({ detected, menu }));
         const { ctx } = makeToolContext();
         const fs = createWorkspaceFilesystem(
             diskReads({
@@ -120,21 +157,21 @@ describe("Structurally familiar new files are absorbed without a model", () => {
                 resolveWorkspaceRoot: () => Promise.reject(new Error("no read")),
             }),
         );
-        const scan = { fs, session: ctx.session, detected, menu };
+        const scan = { fs, session: ctx.session, detected, menu, fileKeys: KEYS };
         const notes = [
-            ...outcome.replayed.entries,
+            ...replay.replayed.entries,
             { target: { kind: "file" as const, path: "extra/notes.txt" }, note: { title: "Notes", description: "The notes.", kind: "document" as const } },
         ];
-        const submission = ProfileSubmissionSchema.parse({ notes: notes.map(noteFormOf), ...outcome.replayed.overview });
+        const submission = ProfileSubmissionSchema.parse({ notes: notes.map(noteFormOf), ...replay.replayed.overview });
 
         const submit = async (leftOut: ReadonlySet<string>) => (await createSubmitProfileTool({ ...scan, leftOut }).execute(submission, ctx))._unsafeUnwrap();
 
-        expect(await submit(outcome.rest)).toMatchObject({ status: "accepted" });
+        expect(await submit(replay.leftOut)).toMatchObject({ status: "accepted" });
         expect(await submit(new Set())).toMatchObject({ status: "needs_repair" });
     });
 
     it("an unchanged tree gives the same record, and the same files stay in the rest", () => {
-        const { resolution } = full(absorb([...reads(4), SHEET, README]));
+        const { resolution } = full(absorbed([...reads(4), SHEET, README]));
 
         expect(buildDataProfileResult(resolution, PRIOR.inputSignature, PRIOR.profiledAt)).toEqual(PRIOR);
         expect(resolution.unclaimed).toEqual([]);
@@ -145,16 +182,13 @@ describe("Structurally familiar new files are absorbed without a model", () => {
         const fresh = treeOf([...larger, ...reads(4), SHEET, README]);
         expect(fresh.menu.sets[0]?.pathTemplate).toStartWith("align/");
 
-        const outcome = absorbProfile(PRIOR, fresh.detected, fresh.menu, new Map());
+        const { replay } = partial(absorbTree(fresh));
 
-        expect(outcome.kind).toBe("partial");
-        const place = outcome.kind === "partial" ? outcome.resolution.overview?.varies[0]?.seenIn[0] : undefined;
-        expect(place).toEqual(PRIOR.overview?.varies[0]?.seenIn[0]);
+        expect(replay.resolution.overview?.varies[0]?.seenIn[0]).toEqual(PRIOR.overview?.varies[0]?.seenIn[0]);
     });
 
     it("novel files give the agent the stored notes in fresh ids, and only the new paths", () => {
-        const outcome = absorb([...reads(4), SHEET, README, file("extra/notes.txt", "text")]);
-        if (outcome.kind !== "partial") throw new Error(`expected a partial absorb, got ${outcome.kind}`);
+        const outcome = partial(absorbed([...reads(4), SHEET, README, file("extra/notes.txt", "text")]));
 
         expect(outcome.delta).toEqual(["extra/notes.txt"]);
         const text = renderAbsorbDelta(outcome);
@@ -171,8 +205,7 @@ describe("Structurally familiar new files are absorbed without a model", () => {
             ...PRIOR,
             items: PRIOR.items.map((item) => (item.note === null ? item : { ...item, note: { description: item.note.description, kind: item.note.kind } })),
         };
-        const outcome = absorb([...reads(4), SHEET, README, file("extra/notes.txt", "text")], untitled);
-        if (outcome.kind !== "partial") throw new Error(`expected a partial absorb, got ${outcome.kind}`);
+        const outcome = partial(absorbed([...reads(4), SHEET, README, file("extra/notes.txt", "text")], { prior: untitled }));
 
         const text = renderAbsorbDelta(outcome);
 
@@ -180,32 +213,123 @@ describe("Structurally familiar new files are absorbed without a model", () => {
         expect(text).toContain("Add a title to an earlier note on a file or a dataset that has none.");
     });
 
-    it.each([
-        ["the template of a group", [SHEET, README], "reads/"],
-        ["a file with a note", [...reads(4), README], "meta/sheet.csv"],
-    ])("strands loudly when %s is gone", (_what, files, named) => {
-        const outcome = absorb(files);
-        expect(outcome.kind).toBe("stranded");
-        expect(outcome.kind === "stranded" && outcome.reason).toContain(named);
-    });
-
-    it("only drops the note on a member that is gone, because its group still covers the rest", () => {
-        const { resolution } = full(absorb([...reads(5).filter((read) => !read.path.includes("s02")), SHEET, README]));
-        expect(resolution.items.map((item) => item.id)).toEqual(["group/reads", "meta/sheet.csv", "unclassified"]);
-    });
-
     it("has nothing to replay for a first profile and for a profile of facts only", () => {
-        expect(absorb([SHEET], null)).toEqual({ kind: "none" });
-        expect(absorb([SHEET], { ...PRIOR, overview: null })).toEqual({ kind: "none" });
+        expect(absorbed([SHEET], { prior: null })).toEqual({ kind: "none", lostGroups: [] });
+        expect(absorbed([SHEET], { prior: { ...PRIOR, overview: null } })).toEqual({ kind: "none", lostGroups: [] });
     });
 });
 
-describe("a refresh of the facts", () => {
-    it("keeps each note that still resolves when another one does not", () => {
-        const { detected, menu } = treeOf([...reads(4), README]);
-        const described = absorbDescribed(PRIOR, detected, menu, new Map());
+describe("an item that does not resolve goes alone", () => {
+    it("scenario: One described file goes away", () => {
+        const replay = full(absorbed([...reads(4), README]));
 
-        expect(described?.replayed.entries.map((entry) => entry.note?.description)).toEqual(["Reads of one sample.", "The repeat of sample 2."]);
-        expect(described?.leftOut).toEqual(new Set(["README.md"]));
+        expect(notesOf(replay)).toEqual({ "group/reads": "Reads of one sample.", "reads/s02_L1.fastq": "The repeat of sample 2." });
+        expect(armsIn(replay)).toEqual([]);
+        expect(replay.leftOut).toEqual(new Set(["README.md"]));
+    });
+
+    it("drops the note on a member that is gone, and its group covers the rest", () => {
+        const replay = full(absorbed([...reads(5).filter((read) => !read.path.includes("s02")), SHEET, README]));
+        expect(notesOf(replay)).toEqual({ "group/reads": "Reads of one sample.", "meta/sheet.csv": "The samples." });
+    });
+
+    it("scenario: The folder of a group gets a new name", () => {
+        const moved = reads(4).map(({ path }) => file(path.replace("reads/", "2026/"), "fastq"));
+        const keys = new Map([
+            ["2026/s02_L1.fastq", "k-s02"],
+            ["meta/sheet.csv", "k-sheet"],
+        ]);
+
+        const { replay, delta } = partial(absorbed([...moved, SHEET, README], { keys }));
+
+        // The note on the one read follows its key, thus that read is not new.
+        expect(notesOf(replay)).toEqual({ "2026/s02_L1.fastq": "The repeat of sample 2.", "meta/sheet.csv": "The samples." });
+        expect(delta).toEqual(["2026/s01_L1.fastq", "2026/s03_L1.fastq", "2026/s04_L1.fastq"]);
+        expect(renderLostGroups(replay.lostGroups)).toContain('{"name":"reads","description":"Reads of one sample.","kind":"reads"}');
+    });
+
+    it("gives the words of a lost group as a hint when nothing else resolves", () => {
+        const only = { ...PRIOR, items: PRIOR.items.filter(({ id }) => id === "group/reads") };
+        const outcome = absorbed([file("2026/s01_L1.fastq", "fastq")], { prior: only });
+        expect(outcome).toMatchObject({ kind: "none", lostGroups: [{ name: "reads" }] });
+    });
+});
+
+describe("a described file is found by its key first", () => {
+    const DESIGN = file("meta/design.csv");
+
+    it("scenario: One described file gets a new name", () => {
+        const keys = new Map([...KEYS].map(([path, key]) => [key === "k-sheet" ? DESIGN.path : path, key]));
+
+        const replay = full(absorbed([...reads(4), DESIGN, README], { keys }));
+
+        expect(notesOf(replay)[DESIGN.path]).toBe("The samples.");
+        expect(armsIn(replay)).toEqual([DESIGN.path]);
+    });
+
+    it("scenario: Another file comes to an old path", () => {
+        const keys = new Map([
+            [SHEET.path, "k-new"],
+            [DESIGN.path, "k-sheet"],
+        ]);
+
+        const { replay, delta } = partial(absorbed([...reads(4), SHEET, DESIGN, README], { keys }));
+
+        expect(delta).toEqual([SHEET.path]);
+        expect(notesOf(replay)).toMatchObject({ [DESIGN.path]: "The samples." });
+        expect(armsIn(replay)).toEqual([DESIGN.path]);
+    });
+
+    it("gives no words of a file that is gone to another file at its path", () => {
+        const { replay, delta } = partial(absorbed([...reads(4), SHEET, README], { keys: new Map([[SHEET.path, "k-new"]]) }));
+
+        expect(delta).toEqual([SHEET.path]);
+        expect(Object.keys(notesOf(replay))).toEqual(["group/reads", "reads/s02_L1.fastq"]);
+        expect(armsIn(replay)).toEqual([]);
+    });
+
+    it("two described files that change places change their words", () => {
+        const keys = new Map([
+            ["reads/s02_L1.fastq", "k-sheet"],
+            [SHEET.path, "k-s02"],
+        ]);
+        expect(notesOf(full(absorbed([...reads(4), SHEET, README], { keys })))).toMatchObject({
+            "reads/s02_L1.fastq": "The samples.",
+            [SHEET.path]: "The repeat of sample 2.",
+        });
+    });
+
+    it("follows a path that a group names", () => {
+        const item = PRIOR.items.find(({ id }) => id === "group/reads");
+        if (item === undefined) throw new Error("no group");
+        const tables = { ...item, id: "group/tables", target: { kind: "group" as const, name: "tables", members: [{ kind: "paths" as const, paths: [SHEET.path] }] } };
+        const keys = new Map([...KEYS].map(([path, key]) => [key === "k-sheet" ? DESIGN.path : path, key]));
+
+        const replay = full(absorbed([...reads(4), DESIGN, README], { prior: { ...PRIOR, items: [...PRIOR.items, tables] }, keys }));
+
+        expect(replay.resolution.memberPaths.get("group/tables")).toEqual([DESIGN.path]);
+    });
+
+    it("finds a file by its path when it has no key", () => {
+        expect(notesOf(full(absorbed([...reads(4), SHEET, README], { keys: new Map() })))[SHEET.path]).toBe("The samples.");
+    });
+});
+
+describe("the words on the key of a file", () => {
+    const words = (path: string, description: string): WordsOnFile => ({ path, isDataset: false, note: { title: "T", description, kind: "document" } });
+
+    it("scenario: A described file comes from another drive", () => {
+        const replay = full(absorbed([...reads(4), SHEET, README, file("extra/notes.txt", "text")], { words: [words("extra/notes.txt", "The notes.")] }));
+        expect(notesOf(replay)["extra/notes.txt"]).toBe("The notes.");
+    });
+
+    it("win over the stored note of the same file, and give one note", () => {
+        const { resolution } = full(absorbed([...reads(4), SHEET, README], { words: [words(SHEET.path, "The newer words.")] }));
+        expect(resolution.errors).toEqual([]);
+        expect(resolution.items.filter(({ id }) => id === SHEET.path).map(({ note }) => note?.description)).toEqual(["The newer words."]);
+    });
+
+    it("say nothing about a file that the scan does not keep", () => {
+        expect(notesOf(full(absorbed([...reads(4), SHEET, README], { words: [words("out/A/de.csv", "An output.")] })))["out/A/de.csv"]).toBeUndefined();
     });
 });

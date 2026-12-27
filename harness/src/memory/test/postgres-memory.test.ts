@@ -7,7 +7,7 @@ import { contextRecordsFor } from "../../app/message-assembly.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
 import { insertRun, upsertAnalysis } from "../../state/index.js";
-import { upsertStepItems, type ItemOf } from "../../state/items.js";
+import { upsertStepOutputs, type OutputOf } from "../../state/outputs.js";
 import { reply, scriptedModel, text } from "../../testing.js";
 import { syntheticUserMessage } from "../ai-sdk-message-storage.js";
 import { createAnalysisPurge } from "../../state/purge-analysis.js";
@@ -61,7 +61,7 @@ async function seedRun(analysisId: string, runId: string): Promise<void> {
     )._unsafeUnwrap();
 }
 
-function outputItem(path: string, runId: string): ItemOf<"step"> {
+function outputItem(path: string, runId: string): OutputOf<"step"> {
     const origin = {
         by: "step",
         runId,
@@ -79,7 +79,7 @@ function outputItem(path: string, runId: string): ItemOf<"step"> {
 async function seedFiles(analysisId: string, runId: string, paths: readonly string[]): Promise<void> {
     const owner = { kind: "analysis", analysisId, projectId: "proj-test" } as const;
     (
-        await upsertStepItems(
+        await upsertStepOutputs(
             pool,
             owner,
             paths.map((path) => outputItem(path, runId)),

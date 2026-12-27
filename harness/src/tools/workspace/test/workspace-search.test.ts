@@ -20,15 +20,8 @@ import { makeSession } from "../../../providers/__fixtures__/session.js";
 import type { FileNote } from "../../../contracts/file-notes.js";
 import { setItemGroups, upsertNotes, type NoteWrite } from "../../../state/file-notes.js";
 import type { FileHitType } from "../../../state/file-search.js";
-import {
-    copyOutputColumns,
-    recordStoredFiles,
-    setAnalysisProject,
-    upsertListedItems,
-    upsertStepItems,
-    type ItemOf,
-    type ListedItem,
-} from "../../../state/items.js";
+import { upsertListedItems, type ListedItem } from "../../../state/listed-files.js";
+import { copyOutputColumns, recordStoredFiles, setAnalysisProject, upsertStepOutputs, type OutputOf } from "../../../state/outputs.js";
 import type { OutputFolder, ProjectView, ProjectViewAsk, ReaderSession } from "../../../workspace/project-view.js";
 import { createReadAccess } from "../../../workspace/read-access.js";
 import type { ToolContext } from "../../define-tool.js";
@@ -147,7 +140,7 @@ async function search(
 const DE = "runs/r1/de/output/de.csv";
 const NOTE: FileNote = { description: "Treated against control", kind: "result-table" };
 
-type OutputFile = Partial<Pick<ItemOf<"step">, "sizeBytes" | "format" | "columns">> & {
+type OutputFile = Partial<Pick<OutputOf<"step">, "sizeBytes" | "format" | "columns">> & {
     readonly note?: FileNote | null;
     readonly stepTitle?: string;
     readonly embedding?: number[];
@@ -168,7 +161,7 @@ async function output(analysisId: string, projectId: string, path: string, more:
         template: null,
         linkTarget: null,
     } as const;
-    (await upsertStepItems(pool, owner, [{ path, sizeBytes, format, columns, kind: "file", origin }]))._unsafeUnwrap();
+    (await upsertStepOutputs(pool, owner, [{ path, sizeBytes, format, columns, kind: "file", origin }]))._unsafeUnwrap();
     if (note !== null) (await upsertNotes(pool, owner, [{ note: { target: "item", path, note }, embedding: vector, textDigest: null }]))._unsafeUnwrap();
 }
 

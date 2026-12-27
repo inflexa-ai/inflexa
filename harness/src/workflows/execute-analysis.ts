@@ -748,7 +748,7 @@ function stepSetupOf(input: Pick<ExecuteAnalysisInput, "setup">, agentId: string
  * from. All reads live here, so `composeStepBriefing` stays a pure renderer.
  *
  * Everything read is durable state: written by an already-settled child
- * (`summary.md`, `cortex_items`), by the profiler
+ * (`summary.md`, `cortex_outputs`), by the profiler
  * (`cortex_index_root_profiles`), or by the memory module (the goals and the
  * constraints, through `deps.memory`). The memory is read per dispatch, not once
  * per run, so an edit during a run reaches each later step, and two steps of one

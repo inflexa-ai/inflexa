@@ -14,7 +14,7 @@ import type { AgentSession, ReadScope } from "../auth/types.js";
 import { RESERVED_RESOURCE_ID } from "../auth/scope.js";
 import type { Logger } from "../lib/logger.js";
 import { cleanFreeText } from "../lib/text.js";
-import { isItemPath } from "../state/items.js";
+import { isItemPath } from "../state/file-rows.js";
 import { isSafeId } from "./paths.js";
 
 /** A named group of files at one location that a project attaches. The harness owns the layout inside its root. */

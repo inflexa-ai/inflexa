@@ -14,7 +14,7 @@ import { analysisScopeOf, type AgentSession } from "../auth/types.js";
 import { deliverNotice, type NoticeFailure } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import type { Querier } from "../state/db.js";
-import { upsertSessionItem, type ItemOf } from "../state/items.js";
+import { upsertSessionOutput, type OutputOf } from "../state/outputs.js";
 import { analysisOwnerOf } from "./item-owner.js";
 import { fileFormatOf, delimitedColumnsOf } from "./table-columns.js";
 
@@ -38,7 +38,7 @@ export type SyncSessionFile = (write: SessionFileWrite) => ResultAsync<void, Not
 
 export type SessionItemDeps = { readonly pool: Querier; readonly logger: Logger };
 
-function sessionItem({ path, size, hash, owner, content }: SessionFileWrite): ItemOf<"thread"> {
+function sessionItem({ path, size, hash, owner, content }: SessionFileWrite): OutputOf<"thread"> {
     return {
         path,
         sizeBytes: size,
@@ -57,7 +57,7 @@ export function withSessionItems({ pool, logger }: SessionItemDeps, host: SyncSe
     const log = logger.named("session-files");
     return (write) => {
         const owner = analysisOwnerOf(write.session.scope);
-        return upsertSessionItem(pool, owner, sessionItem(write))
+        return upsertSessionOutput(pool, owner, sessionItem(write))
             .orElse((error) => {
                 log.error("the item of a session file did not land", { analysisId: owner.analysisId, path: write.path, ...log.errorFields(error.cause) });
                 return okAsync(undefined);

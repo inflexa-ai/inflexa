@@ -90,7 +90,7 @@ A look MUST change only the listed files of its index root and the marks of the 
 
 ### Requirement: The facts of a gone file go after 30 days
 
-The cleanup MUST ask the host only about keys that have words or a download row and that no index root lists. The first answer that a key is gone MUST only mark the key with the time. A look that lists the key, and an answer that the key is not gone, MUST delete the mark. When the mark is at least 30 days old and the host says again that the key is gone, the words, the download row, and the mark MUST go. A failure of the host MUST change nothing. A region MUST stay.
+The cleanup MUST ask the host only about keys that have words or a download row and that no index root lists. It MUST ask for one organization, and a mark MUST belong to the organization that asked. The first answer that a key is gone MUST only mark the key with the time. A look that lists the key MUST delete each mark of it, and an answer that the key is not gone MUST delete the mark of the organization that asked. When the mark is at least 30 days old and the host says again that the key is gone, the words, the download row, and the mark MUST go. A failure of the host MUST change nothing. A region MUST stay.
 
 #### Scenario: A host that knows no key
 - **GIVEN** words on ten files that no index root lists, and a host that calls each key gone
@@ -106,6 +106,11 @@ The cleanup MUST ask the host only about keys that have words or a download row 
 - **GIVEN** a key with a mark of 29 days
 - **WHEN** a look lists the key, the file goes again, and the cleanup runs two days later
 - **THEN** the words stay, and the mark has the time of that cleanup
+
+#### Scenario: Two organizations in one database
+- **GIVEN** a gone key of the organization `o1` with a mark of 30 days
+- **WHEN** the cleanup of `o2` runs, and the host calls the key not gone for `o2`, and then the cleanup of `o1` runs
+- **THEN** the words of the key are gone
 
 #### Scenario: A host that does not answer
 - **WHEN** the question about gone keys fails

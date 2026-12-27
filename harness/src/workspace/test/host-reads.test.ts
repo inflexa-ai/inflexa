@@ -18,7 +18,7 @@ import { createStorageFiles, createMergedFiles, startStorage, type Storage } fro
 import { memoryHost, NO_KEYS } from "../__fixtures__/read-access.js";
 import { createDiskFiles } from "../disk-files.js";
 import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../filesystem.js";
-import type { FolderPage, HostFiles, RangeOutcome, ReadRoot } from "../host-files.js";
+import type { FileKeyAnswer, FolderPage, HostFiles, RangeOutcome, ReadRoot } from "../host-files.js";
 import { scanInputTree } from "../../input-scan/scan.js";
 
 const session: AgentSession = makeSession({ scope: { kind: "analysis", analysisId: "A", projectId: "P" } });
@@ -231,6 +231,68 @@ describe("the answers of a host", () => {
     });
 });
 
+describe("the keys of some paths", () => {
+    type Question = { readonly paths: readonly string[]; readonly make: boolean };
+    /** A host that gives `answerOf` for each path, and the questions that it got. */
+    const asking = (answerOf: (path: string) => FileKeyAnswer): { readonly fs: WorkspaceFilesystem; readonly questions: Question[] } => {
+        const questions: Question[] = [];
+        const host: HostFiles = {
+            ...memoryHost({}).host,
+            fileKeysOf: (_session, _root, paths, { make }) => {
+                questions.push({ paths, make });
+                return okAsync({ kind: "ok", files: paths.map(answerOf) });
+            },
+        };
+        return { fs: over(host), questions };
+    };
+    const keyed = (path: string): FileKeyAnswer => ({ status: "key", fileKey: `k:${path}` });
+
+    it("asks in parts of 100, and keeps the order of the paths", async () => {
+        const { fs, questions } = asking(keyed);
+        const paths = Array.from({ length: 250 }, (_, at) => `raw/${at}.csv`);
+        const keys = (await fs.readAccess.fileKeysOf(session, paths, { make: true }))._unsafeUnwrap();
+        expect(keys).toEqual(paths.map(keyed));
+        expect(questions.map((question) => [question.paths.length, question.make])).toEqual([
+            [100, true],
+            [100, true],
+            [50, true],
+        ]);
+    });
+
+    it("asks again for a busy path alone, and at most three times", async () => {
+        const { fs, questions } = asking((path) => (path === "b.csv" ? { status: "busy" } : keyed(path)));
+        const keys = (await fs.readAccess.fileKeysOf(session, ["a.csv", "b.csv", "c.csv"], { make: true }))._unsafeUnwrap();
+        expect(keys).toEqual([keyed("a.csv"), { status: "busy" }, keyed("c.csv")]);
+        expect(questions.map(({ paths }) => paths)).toEqual([["a.csv", "b.csv", "c.csv"], ["b.csv"], ["b.csv"], ["b.csv"]]);
+    });
+
+    it("asks only for the paths that the session can read, one root at a time", async () => {
+        const { fs, questions } = asking(keyed);
+        const paths = ["/project/d1/a.csv", "/project/gone/b.csv", ".sandbox/c.csv", "own.csv"];
+        const keys = (await fs.readAccess.fileKeysOf(session, paths, { make: false }))._unsafeUnwrap();
+        expect(keys).toEqual([keyed("a.csv"), { status: "out_of_scope" }, { status: "out_of_scope" }, keyed("own.csv")]);
+        expect(questions.map((question) => question.paths)).toEqual([["a.csv"], ["own.csv"]]);
+    });
+
+    it("gives out_of_scope for each path of a root that the host refuses", async () => {
+        const detached: HostFiles = { ...memoryHost({}).host, fileKeysOf: () => okAsync({ kind: "refused" }) };
+        const keys = (await over(detached).readAccess.fileKeysOf(session, ["/project/d1/a.csv", "/project/d1/b.csv"], { make: true }))._unsafeUnwrap();
+        expect(keys).toEqual([{ status: "out_of_scope" }, { status: "out_of_scope" }]);
+    });
+
+    it("fails for a text that is no key, and for a wrong count of answers", async () => {
+        const wrong = asking(() => ({ status: "key", fileKey: "k".repeat(201) })).fs;
+        const short = over({ ...memoryHost({}).host, fileKeysOf: () => okAsync({ kind: "ok", files: [] }) });
+        for (const [fs, message] of [
+            [wrong, "no key"],
+            [short, "0 answers for 1 paths"],
+        ] as const) {
+            const failed = (await fs.readAccess.fileKeysOf(session, ["raw/a.csv"], { make: false }))._unsafeUnwrapErr();
+            expect(failed).toMatchObject({ op: "hostFiles.fileKeysOf", cause: { message: expect.stringContaining(message) } });
+        }
+    });
+});
+
 describe("a page of a host that breaks the port", () => {
     const pageOver = (page: Partial<FolderPage>): WorkspaceFilesystem => {
         const { host } = memoryHost({});
@@ -244,7 +306,7 @@ describe("a page of a host that breaks the port", () => {
                     : errAsync({ type: "read_failed", op: "test.pages", cause: new Error("too many pages") }),
         });
     };
-    const fileAt = (path: string) => ({ path, version: "1", size: 5, modifiedAt: "2026-01-01T00:00:00.000Z", fileKey: null, previousKeys: [] });
+    const fileAt = (path: string) => ({ path, version: "1", size: 5, modifiedAt: "2026-01-01T00:00:00.000Z", fileKey: null });
 
     it.each(["other/a.csv", "raw", "raw/", "raw/../.sandbox/a", "raw//a.csv", "/raw/a.csv", "raw/a\0.csv", "rawer/a.csv"])(
         "fails for the entry %j",
@@ -260,29 +322,11 @@ describe("a page of a host that breaks the port", () => {
         expect((await fs.list({ session, path: "raw", limit: 2 }))._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "hostFiles.list" });
     });
 
-    it("fails for a text that is no key", async () => {
-        const { host } = memoryHost({ "raw/a.csv": "x" }, {}, { "raw/a.csv": { fileKey: "k".repeat(201) } });
-        const { readAccess } = over(host);
-        const found = (await readAccess.find(session, "raw/a.csv"))._unsafeUnwrap();
-        if (found.kind !== "file") throw new Error(found.kind);
-        expect((await readAccess.fileKeyOf(session, found.file, { make: false }))._unsafeUnwrapErr()).toMatchObject({ op: "hostFiles.fileKeyOf" });
-    });
-
-    it("fails for more previous keys than a file can have, and a listing keeps the newest ones", async () => {
-        const previousKeys = Array.from({ length: 17 }, (_, at) => `k${at}`);
-        const { host } = memoryHost({ "raw/a.csv": "x" }, {}, { "raw/a.csv": { fileKey: "k", previousKeys } });
-        const { readAccess } = over(host);
-        const found = (await readAccess.find(session, "raw/a.csv"))._unsafeUnwrap();
-        if (found.kind !== "file") throw new Error(found.kind);
-        expect(found.file.previousKeys).toEqual(previousKeys.slice(0, 16));
-        expect((await readAccess.fileKeyOf(session, found.file, { make: false }))._unsafeUnwrapErr()).toMatchObject({ op: "hostFiles.fileKeyOf" });
-    });
-
-    it("drops a previous key of a listing that is no key", async () => {
-        const { host } = memoryHost({ "raw/a.csv": "x" }, {}, { "raw/a.csv": { fileKey: "k", previousKeys: ["", "k1", "k".repeat(201)] } });
-        const found = (await over(host).readAccess.find(session, "raw/a.csv"))._unsafeUnwrap();
-        if (found.kind !== "file") throw new Error(found.kind);
-        expect(found.file.previousKeys).toEqual(["k1"]);
+    it("drops a text of a listing that is no key", async () => {
+        const { host } = memoryHost({ "raw/a.csv": "x", "raw/b.csv": "x" }, {}, { "raw/a.csv": "k".repeat(201), "raw/b.csv": "k1" });
+        const listed = (await over(host).readAccess.list(session, "raw"))._unsafeUnwrap();
+        const entries = listed.kind === "ok" ? listed.entries : [];
+        expect(entries.map((entry) => entry.type === "file" && entry.file.fileKey)).toEqual([null, "k1"]);
     });
 
     it("fails for a cursor that does not move", async () => {

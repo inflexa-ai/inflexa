@@ -12,7 +12,8 @@ import {
     queryRunsInFlightByAnalyses,
 } from "../analyses-metrics.js";
 import type { FolderDatasetKind } from "../../input-scan/datasets.js";
-import { upsertListedItems, upsertStepItems, type ItemOf, type WriteOwner } from "../items.js";
+import { upsertListedFiles } from "../listed-files.js";
+import { upsertStepOutputs, type OutputOf } from "../outputs.js";
 import { presentAt } from "../../lib/present.js";
 
 async function seedAnalysis(pool: Pool, analysisId: string): Promise<void> {
@@ -704,7 +705,7 @@ describe("queryDatasetTotalsByAnalyses", () => {
     let pool: Pool;
     let drop: () => Promise<void>;
 
-    function stepItem(path: string, dataset: FolderDatasetKind | null, members = 0): ItemOf<"step"> {
+    function stepItem(path: string, dataset: FolderDatasetKind | null, members = 0): OutputOf<"step"> {
         const origin = {
             by: "step",
             runId: "r1",
@@ -722,13 +723,13 @@ describe("queryDatasetTotalsByAnalyses", () => {
         return { ...facts, ...shape, kind: "dataset", members };
     }
 
-    async function stepItems(analysisId: string, items: readonly ItemOf<"step">[]): Promise<void> {
-        (await upsertStepItems(pool, { kind: "analysis", analysisId, projectId: "P" }, items))._unsafeUnwrap();
+    async function stepItems(analysisId: string, items: readonly OutputOf<"step">[]): Promise<void> {
+        (await upsertStepOutputs(pool, { kind: "analysis", analysisId, projectId: "P" }, items))._unsafeUnwrap();
     }
 
-    async function listedStore(owner: WriteOwner, path: string): Promise<void> {
+    async function listedStore(indexRootId: string, path: string): Promise<void> {
         (
-            await upsertListedItems(pool, owner, [
+            await upsertListedFiles(pool, indexRootId, [
                 {
                     path,
                     sizeBytes: 1,
@@ -751,8 +752,7 @@ describe("queryDatasetTotalsByAnalyses", () => {
         await stepItems("one-store", [stepItem("cells.zarr", "zarr", 1000), ...["a.csv", "b.csv", "c.csv"].map((path) => stepItem(path, null))]);
         await stepItems("two-kinds", [stepItem("matrix", "10x", 3), stepItem("series", "dicom", 40)]);
         await stepItems("tables", [stepItem("a.csv", null)]);
-        await listedStore({ kind: "analysis", analysisId: "tables", projectId: "P" }, "data/inputs/in.zarr");
-        await listedStore({ kind: "index_root", indexRootId: "d1" }, "drive.zarr");
+        await listedStore("d1", "drive.zarr");
     });
 
     afterAll(async () => {

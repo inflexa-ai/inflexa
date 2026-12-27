@@ -29,7 +29,7 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { searchedText } from "../../__tests__/setup/search-query.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { searchFiles } from "../../state/file-search.js";
-import { queryArtifactOrigins, queryStepSummaryPaths, queryStepTemplateArtifacts } from "../../state/items.js";
+import { queryArtifactOrigins, queryStepSummaryPaths, queryStepTemplateArtifacts } from "../../state/outputs.js";
 
 const RID = "an-1";
 const RUN = "run-1";
@@ -169,10 +169,10 @@ describe("registerStepArtifacts — uncounted rejections", () => {
     });
 });
 
-/** The rows of `cortex_items` of the analysis, in path order. */
+/** The rows of `cortex_outputs` of the analysis, in path order. */
 async function itemsOf(pool: Pool): Promise<Record<string, unknown>[]> {
     const { rows } = await pool.query<Record<string, unknown>>(
-        `SELECT path, role, step_title, artifact_type, size_bytes::int AS size, format, columns, hash, artifact_id FROM cortex_items WHERE owner_id = $1 ORDER BY path`,
+        `SELECT path, role, step_title, artifact_type, size_bytes::int AS size, format, columns, hash, artifact_id FROM cortex_outputs WHERE analysis_id = $1 ORDER BY path`,
         [RID],
     );
     return rows;
@@ -370,7 +370,7 @@ describe("registerStepArtifacts — the items", () => {
             await writeFile(join(dir, store, "zarr.json"), '{"zarr_format":3}');
             expect((await register()).entries.map((entry) => entry.path)).toEqual([store]);
 
-            const { rows } = await pool.query("SELECT path, artifact_type FROM cortex_items");
+            const { rows } = await pool.query("SELECT path, artifact_type FROM cortex_outputs");
             expect(rows).toEqual([{ path: `runs/${RUN}/${STEP}/${store}`, artifact_type: "output" }]);
         } finally {
             await rm(dir, { recursive: true, force: true });

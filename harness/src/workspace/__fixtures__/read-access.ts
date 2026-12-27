@@ -5,12 +5,25 @@ import { okAsync, ResultAsync } from "neverthrow";
 import type { DiskFileKeys } from "../disk-files.js";
 import { createWorkspaceDiskFiles, type DiskRootsDeps } from "../disk-roots.js";
 import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../filesystem.js";
-import type { FileKeys, FolderQuery, HostFiles, ListedFile, RangeOutcome } from "../host-files.js";
+import type { FileKeyAnswer, FolderQuery, HostFiles, ListedFile, RangeOutcome, ReadRoot } from "../host-files.js";
 import { EMPTY_PROJECT_VIEW } from "../project-view.js";
 import { createReadAccess, type ReadAccess, type ReadableFile, type ReadAccessDeps, type ReadTarget } from "../read-access.js";
 
 /** An embedder that knows no key of a file. */
-export const NO_KEYS: DiskFileKeys = { findKeys: (_session, _root, paths) => okAsync(paths.map(() => null)), makeKey: () => okAsync(null) };
+export const NO_KEYS: DiskFileKeys = {
+    findKeys: (_session, _root, paths) => okAsync(paths.map(() => null)),
+    makeKeys: (_session, _root, paths) => okAsync(paths.map(() => null)),
+};
+
+/** An embedder that knows a file by its path, thus a file with a new name is another file. */
+export const PATH_KEYS: DiskFileKeys = {
+    findKeys: (_session, root, paths) => okAsync(paths.map((path) => pathKeyOf(root, path))),
+    makeKeys: (_session, root, paths) => okAsync(paths.map((path) => pathKeyOf(root, path))),
+};
+
+function pathKeyOf(root: ReadRoot, path: string): string {
+    return `${root.kind === "index_root" ? root.indexRootId : root.kind}:${path}`;
+}
 
 /** The dependencies of the reads of an embedder that holds each root on a disk. */
 export function diskReads(deps: DiskRootsDeps & Partial<DiskFileKeys>): ReadAccessDeps {
@@ -32,18 +45,17 @@ export type HostCalls = { readonly lists: string[]; readonly ranges: { readonly 
 export function memoryHost(
     files: Readonly<Record<string, string | Uint8Array>>,
     versions: Readonly<Record<string, string>> = {},
-    keys: Readonly<Record<string, Partial<FileKeys>>> = {},
+    keys: Readonly<Record<string, string>> = {},
 ): { readonly host: HostFiles; readonly calls: HostCalls } {
     const calls: HostCalls = { lists: [], ranges: [] };
     const held = new Map(Object.entries(files).map(([path, content]) => [path, typeof content === "string" ? Buffer.from(content) : content]));
     const paths = [...held.keys()].sort((a, b) => (a < b ? -1 : 1));
-    const keysOf = (path: string): FileKeys => ({ fileKey: null, previousKeys: [], ...keys[path] });
     const listed = (path: string): ListedFile => ({
-        ...keysOf(path),
         path,
         version: versions[path] ?? "1",
         size: held.get(path)?.length ?? 0,
         modifiedAt: "2026-01-01T00:00:00.000Z",
+        fileKey: keys[path] ?? null,
     });
     const entriesOf = ({ path: folder, recursive }: FolderQuery): Map<string, "file" | "folder"> => {
         const prefix = folder === "" ? "" : `${folder}/`;
@@ -80,7 +92,14 @@ export function memoryHost(
                         return { kind: "ok", bytes };
                     }),
                 ),
-            fileKeyOf: (_session, _root, path) => okAsync({ kind: "ok", ...keysOf(path) }),
+            fileKeysOf: (_session, _root, asked) =>
+                okAsync({
+                    kind: "ok",
+                    files: asked.map((path): FileKeyAnswer => {
+                        const fileKey = keys[path];
+                        return fileKey === undefined ? { status: "none" } : { status: "key", fileKey };
+                    }),
+                }),
         },
     };
 }
@@ -94,7 +113,7 @@ export function endlessHost(
     store: string,
     beyond: Readonly<Record<string, string | Uint8Array>> = {},
     versions: Readonly<Record<string, string>> = {},
-    keys: Readonly<Record<string, Partial<FileKeys>>> = {},
+    keys: Readonly<Record<string, string>> = {},
 ): HostFiles {
     const reached = { ...files, [`${store}/zarr.json`]: '{"zarr_format":3}' };
     const { host } = memoryHost({ ...reached, ...beyond }, versions, keys);
@@ -106,7 +125,6 @@ export function endlessHost(
             size: 1,
             modifiedAt: "2026-01-01T00:00:00.000Z",
             fileKey: null,
-            previousKeys: [],
         }));
     return {
         ...host,
@@ -147,7 +165,7 @@ export const refusingReadAccess: ReadAccess = {
     list: () => okAsync({ kind: "out_of_scope" }),
     open: () => okAsync({ kind: "out_of_scope" }),
     firstBytes: (_session, files) => Promise.resolve(files.map(() => ({ kind: "out_of_scope" }) as const)),
-    fileKeyOf: () => okAsync({ kind: "out_of_scope" }),
+    fileKeysOf: (_session, paths) => okAsync(paths.map(() => ({ status: "out_of_scope" }) as const)),
     view: () => okAsync(EMPTY_PROJECT_VIEW),
     reader: () => okAsync({ view: EMPTY_PROJECT_VIEW, decide: (paths) => okAsync(paths.map(() => ({ kind: "out_of_scope" }) as const)) }),
 };

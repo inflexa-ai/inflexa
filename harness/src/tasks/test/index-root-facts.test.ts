@@ -34,7 +34,7 @@ import { createInspectDataProfileTool } from "../../tools/research/inspect-data-
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { ResolveProjectView } from "../../workspace/project-view.js";
 import { createReadAccess } from "../../workspace/read-access.js";
-import { absorbProfile } from "../data-profile-absorb.js";
+import { absorb, replayProfile } from "../data-profile-absorb.js";
 import { resolveProfile } from "../data-profile-resolve.js";
 import { buildDataProfileResult } from "../data-profile.js";
 import { factsProfile, indexRootNeedsProfile, refreshIndexRootFacts, type IndexRootFacts } from "../index-root-facts.js";
@@ -50,12 +50,12 @@ const META = file("meta.csv", "csv");
 
 function scanOf(files: readonly ScannedFile[], headers: readonly HeaderReadout[] = []) {
     const detected = detectSets(files);
-    return { detected, menu: buildSetMenu(detected, { headers: new Map(headers.map((header) => [header.path, header])) }), columns: new Map() };
+    return { detected, menu: buildSetMenu(detected, { headers: new Map(headers.map((header) => [header.path, header])) }), columns: new Map(), fileKeys: new Map() };
 }
 
 function facts(files: readonly ScannedFile[], prior: DataProfileResult | null, headers: readonly HeaderReadout[] = []): DataProfileResult {
     return factsProfile({
-        prior,
+        prior: { result: prior, words: [] },
         scanned: scanOf(files, headers),
         root: ROOT,
         inputSignature: { count: files.length, digest: "d" },
@@ -65,14 +65,14 @@ function facts(files: readonly ScannedFile[], prior: DataProfileResult | null, h
 
 /** The profile that a model gave: it described the reads and the notes, and it left out `rest`. */
 function describedProfile(files: readonly ScannedFile[]): DataProfileResult {
-    const { detected, menu } = scanOf(files);
-    const readsSet = presentFind(menu.sets, (set) => set.pathTemplate.includes("raw"));
+    const scan = scanOf(files);
+    const readsSet = presentFind(scan.menu.sets, (set) => set.pathTemplate.includes("raw"));
     const entries: NotedTarget[] = [
         { target: { kind: "group", name: "reads", members: [{ kind: "set", setId: readsSet.id }] }, note: { description: "The reads.", kind: "reads" } },
         { target: { kind: "file", path: NOTES.path }, note: { description: "The notes.", kind: "document" } },
     ];
     const overview = { summary: "Reads of a study.", organism: null, varies: [] };
-    const resolution = resolveProfile({ entries, overview }, { detected, menu, columns: new Map(), final: true, leftOut: new Set() });
+    const resolution = resolveProfile({ entries, overview }, { ...scan, final: true, leftOut: new Set() });
     expect(resolution.errors).toEqual([]);
     return buildDataProfileResult(resolution, { count: files.length, digest: "d0" }, "2025-01-01T00:00:00.000Z");
 }
@@ -95,8 +95,7 @@ describe("The facts of an index root need no model and no sandbox", () => {
 
     it("needs a profile, and its replay gives every file to the model", () => {
         expect(indexRootNeedsProfile({ status: "completed", result })).toBe(true);
-        const { detected, menu, columns } = scanOf([...reads(4), META]);
-        expect(absorbProfile(result, detected, menu, columns).kind).toBe("none");
+        expect(absorb(replayProfile({ result, words: [] }, scanOf([...reads(4), META]))).kind).toBe("none");
     });
 
     it("bounds the paths of an item with no note, and counts each file", () => {
@@ -129,9 +128,8 @@ describe("the facts of a folder that a model described", () => {
 
         expect(shape(result).filter((item) => !item.described)).toEqual([{ name: "meta.csv", files: 1, described: false }]);
         expect(indexRootNeedsProfile({ status: "completed", result })).toBe(true);
-        const { detected, menu, columns } = scanOf(files);
-        const absorb = absorbProfile(result, detected, menu, columns);
-        expect(absorb.kind === "partial" ? absorb.delta : absorb.kind).toEqual([META.path]);
+        const absorbed = absorb(replayProfile({ result, words: [] }, scanOf(files)));
+        expect(absorbed.kind === "partial" ? absorbed.delta : absorbed.kind).toEqual([META.path]);
     });
 
     it("keeps the note of each other item when a file goes", () => {
@@ -144,8 +142,7 @@ describe("the facts of a folder that a model described", () => {
 
         expect(indexRootNeedsProfile({ status: "completed", result })).toBe(false);
         expect(result.partition.unclassifiedFiles).toBe(1);
-        const { detected, menu, columns } = scanOf(files);
-        expect(absorbProfile(result, detected, menu, columns).kind).toBe("full");
+        expect(absorb(replayProfile({ result, words: [] }, scanOf(files))).kind).toBe("full");
     });
 
     it("gives a leftover past the bound of the facts to the next profile as new", () => {
@@ -154,10 +151,9 @@ describe("the facts of a folder that a model described", () => {
         );
         const files = [...reads(4), NOTES, ...odd];
         const result = facts(files, prior);
-        const { detected, menu, columns } = scanOf(files);
-        const absorb = absorbProfile(result, detected, menu, columns);
+        const absorbed = absorb(replayProfile({ result, words: [] }, scanOf(files)));
 
-        expect(absorb.kind === "partial" ? absorb.delta : absorb.kind).toHaveLength(odd.length);
+        expect(absorbed.kind === "partial" ? absorbed.delta : absorbed.kind).toHaveLength(odd.length);
     });
 });
 

@@ -7,7 +7,7 @@ import type { AnalysisScope } from "../auth/types.js";
 import { describeDbError, type DbError } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import type { Querier } from "../state/db.js";
-import { setAnalysisProject } from "../state/items.js";
+import { setAnalysisProject } from "../state/outputs.js";
 
 export type AnalysisProjectMove = { readonly analysisId: string; readonly projectId: string };
 

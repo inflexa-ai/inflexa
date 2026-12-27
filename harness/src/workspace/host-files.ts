@@ -32,6 +32,12 @@ export const MAX_RANGES = 100;
 /** The most bytes that the ranges of one `read` ask for together. The host can hold them all in memory. */
 export const MAX_READ_BYTES = 64 * 1024 * 1024;
 
+/** The most paths of one `fileKeysOf`. */
+export const MAX_KEY_PATHS = 100;
+
+/** The most keys of one `findGoneKeys`. */
+export const MAX_GONE_KEYS = 1000;
+
 /** A file at one version. The path is below its root. */
 export type FileAtVersion = {
     readonly path: string;
@@ -40,27 +46,15 @@ export type FileAtVersion = {
     readonly size: number;
 };
 
-/**
- * Which file a path holds. A key is an opaque text of 1 to 200 characters that stays when the file gets another path.
- * A `null` key and an empty list say nothing.
- */
-export type FileKeys = {
-    readonly fileKey: string | null;
+export type ListedFile = FileAtVersion & {
+    /** ISO 8601. A writer can set it, for example a copy that keeps the time of its source. */
+    readonly modifiedAt: string;
     /**
-     * The keys of the file before each move for which the host made a new key, the newest first, at most
-     * {@link MAX_PREVIOUS_KEYS}. Empty for none.
+     * Which file the path holds: an opaque text of 1 to 200 characters that stays when the file gets another path, also
+     * in another index root. `null` says nothing.
      */
-    readonly previousKeys: readonly string[];
+    readonly fileKey: string | null;
 };
-
-/** A host gives the newest ones when a file had more keys. */
-export const MAX_PREVIOUS_KEYS = 16;
-
-export type ListedFile = FileAtVersion &
-    FileKeys & {
-        /** ISO 8601. A writer can set it, for example a copy that keeps the time of its source. */
-        readonly modifiedAt: string;
-    };
 
 export type FolderQuery = {
     readonly root: ReadRoot;
@@ -113,7 +107,10 @@ export type RangeOutcome =
     | Refused
     | { readonly kind: "failed"; readonly error: FsError };
 
-export type FileKeysOutcome = ({ readonly kind: "ok" } & FileKeys) | Refused;
+/** `none`: the host has no key of the file, and when it was asked to make one, it has no such file. `busy`: another operation holds the path now. */
+export type FileKeyAnswer = { readonly status: "key"; readonly fileKey: string } | { readonly status: "none" } | { readonly status: "busy" };
+
+export type FileKeysOutcome = { readonly kind: "ok"; readonly files: readonly FileKeyAnswer[] } | Refused;
 
 export type HostFiles = {
     readonly list: (session: ViewSession, query: FolderQuery) => ResultAsync<FolderPage | Refused, FsError>;
@@ -123,16 +120,32 @@ export type HostFiles = {
      */
     readonly read: (session: ViewSession, root: ReadRoot, ranges: readonly FileRange[]) => ResultAsync<readonly RangeOutcome[], FsError>;
     /**
-     * The keys of one file. With `make: true` the host makes a key for a file that has none, and a `null` key says that
-     * the file is not stored yet. With `make: false` it makes none. An outage is an `err`, and never a `null` key.
+     * The keys of at most {@link MAX_KEY_PATHS} files of one root, in the order of the paths. With `make: true` the host
+     * makes a key for a file that has none. With `make: false` it makes none. An outage is an `err`, and never `none`.
      */
-    readonly fileKeyOf: (session: ViewSession, root: ReadRoot, path: string, options: { readonly make: boolean }) => ResultAsync<FileKeysOutcome, FsError>;
+    readonly fileKeysOf: (
+        session: ViewSession,
+        root: ReadRoot,
+        paths: readonly string[],
+        options: { readonly make: boolean },
+    ) => ResultAsync<FileKeysOutcome, FsError>;
 };
+
+/**
+ * Those of at most {@link MAX_GONE_KEYS} keys whose file the host no longer has. A key of another organization is not
+ * gone. A failure is an `err`, and never an empty or a full list. The harness deletes what it knows about a gone file.
+ */
+export type FindGoneKeys = (scope: { readonly organizationId: string }, fileKeys: readonly string[]) => ResultAsync<readonly string[], FsError>;
 
 /** Why a query is outside the bounds of the port, or `undefined`. */
 export function queryFault({ pageSize }: FolderQuery): Error | undefined {
     if (Number.isInteger(pageSize) && pageSize >= 1 && pageSize <= MAX_LIST_PAGE) return undefined;
     return new Error(`a page of ${pageSize} entries is not from 1 to ${MAX_LIST_PAGE}`);
+}
+
+/** Why the paths of one question are outside the bounds of the port, or `undefined`. */
+export function keyPathsFault(paths: readonly string[]): Error | undefined {
+    return paths.length <= MAX_KEY_PATHS ? undefined : new Error(`${paths.length} paths are more than ${MAX_KEY_PATHS}`);
 }
 
 /** Why the ranges of one read are outside the bounds of the port, or `undefined`. */

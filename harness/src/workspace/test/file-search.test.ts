@@ -14,7 +14,8 @@ import { makeSession } from "../../providers/__fixtures__/session.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
 import type { Querier } from "../../state/db.js";
 import { upsertNotes } from "../../state/file-notes.js";
-import { copyOutputColumns, recordStoredFiles, upsertListedItems, upsertStepItems } from "../../state/items.js";
+import { upsertListedItems } from "../../state/listed-files.js";
+import { copyOutputColumns, recordStoredFiles, upsertStepOutputs } from "../../state/outputs.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { createWorkspaceSearchTool } from "../../tools/workspace/workspace-search.js";
 import { diskReads } from "../__fixtures__/read-access.js";
@@ -113,7 +114,7 @@ async function output(analysisId: string, path = DE, columns: readonly string[] 
         template: null,
         linkTarget: null,
     } as const;
-    (await upsertStepItems(pool, owner, [{ path, sizeBytes: 10, format: "csv", columns, kind: "file", origin }]))._unsafeUnwrap();
+    (await upsertStepOutputs(pool, owner, [{ path, sizeBytes: 10, format: "csv", columns, kind: "file", origin }]))._unsafeUnwrap();
     const note = { target: "item", path, note: { description: "Treated against control", kind: "result-table" } } as const;
     (await upsertNotes(pool, owner, [{ note, embedding, textDigest: null }]))._unsafeUnwrap();
 }

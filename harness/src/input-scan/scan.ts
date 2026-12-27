@@ -51,8 +51,8 @@ export type ListedInput = { readonly path: string; readonly file: ReadableFile }
 
 type KnownFile = Pick<ScannedFile, "path" | "size" | "dataset">;
 
-/** A file or a dataset that is known from its item, and that the listing did not name. The version is that of the item. */
-export type UnlistedFile = KnownFile & { readonly version: string };
+/** A file or a dataset that is known from its stored row, and that the listing did not name. The version and the key are those of the row. */
+export type UnlistedFile = KnownFile & { readonly version: string; readonly fileKey: string | null };
 
 /** A tree as the host lists it, with the folders that are one dataset taken out of its files. */
 export type TreeListing = {

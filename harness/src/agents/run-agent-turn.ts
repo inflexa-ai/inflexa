@@ -57,8 +57,8 @@ import type { AgentRole } from "../tools/agents.js";
 import { blockerOf, REPORT_TOOL_ID } from "../tools/sandbox/report-blocker.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { embeddedText, embedNotes } from "../notes/embed-notes.js";
-import { upsertNotes } from "../state/file-notes.js";
-import { pathsOfRuns, upsertSynthesisItem } from "../state/items.js";
+import { upsertStepNotes } from "../state/file-notes.js";
+import { pathsOfRuns, upsertSynthesisOutput } from "../state/outputs.js";
 import { analysisOwnerOf } from "../workspace/item-owner.js";
 import { fileFormatOf } from "../workspace/table-columns.js";
 import { runDir, type ResolveWorkspaceRoot } from "../workspace/paths.js";
@@ -229,7 +229,7 @@ async function keepSynthesis(deps: RunAgentDeps, run: RunAgentRun, synthesis: Ru
     const path = `${runDir(run.runId)}/synthesis.json`;
     const owner = analysisOwnerOf(session.scope);
     unwrapOrThrow(
-        await upsertSynthesisItem(deps.pool, owner, {
+        await upsertSynthesisOutput(deps.pool, owner, {
             path,
             sizeBytes,
             format: fileFormatOf(path),
@@ -241,7 +241,7 @@ async function keepSynthesis(deps: RunAgentDeps, run: RunAgentRun, synthesis: Ru
     const words = formatSynthesisEmbeddingText(synthesis);
     const note = { note: { target: "text", path, words }, text: embeddedText([path, fileFormatOf(path), words]) } as const;
     for await (const page of embedNotes({ embedding: deps.embedding, logger }, session, [note])) {
-        const written = await upsertNotes(deps.pool, owner, page);
+        const written = await upsertStepNotes(deps.pool, owner, page);
         if (written.isErr()) logger.warn("the note of the synthesis did not land", { reason: describeDbError(written.error) });
     }
     return path;

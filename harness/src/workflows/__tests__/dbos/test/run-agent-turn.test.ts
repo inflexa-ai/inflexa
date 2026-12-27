@@ -711,9 +711,9 @@ describe("the outcome of a run agent", () => {
         expect(await runOutcomeColumn(run.runThreadId)).toBe("produced");
         const { rows } = await rig.pool.query<{ origin: string; run_id: string; size: number; project_id: string; words: string }>(
             `SELECT i.origin, i.run_id, i.size_bytes::int AS size, p.project_id, n.words
-             FROM cortex_items i JOIN cortex_analysis_projects p ON p.analysis_id = i.owner_id
-             JOIN cortex_file_notes n ON n.owner_id = i.owner_id AND n.key = i.path
-             WHERE i.owner_id = $1 AND i.path = $2`,
+             FROM cortex_outputs i JOIN cortex_analysis_projects p ON p.analysis_id = i.analysis_id
+             JOIN cortex_file_notes n ON n.analysis_id = i.analysis_id AND n.path = i.path
+             WHERE i.analysis_id = $1 AND i.path = $2`,
             [run.analysisId, `runs/${run.runId}/synthesis.json`],
         );
         const { size } = await stat(join(workspaceRoot, `runs/${run.runId}/synthesis.json`));

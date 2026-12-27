@@ -98,10 +98,12 @@ export type DataProfileMembers =
     | { kind: "slot"; template: string; slotIndex: number; values: string[] }
     | { kind: "paths"; paths: string[] };
 
+/** One file or one dataset, by its key and its path. `fileKey` is `null` for a file with no key, and for a folder that no metadata proves. */
+export type DataProfileFileTarget = { kind: "file" | "dataset"; path: string; fileKey: string | null };
+
 /** What an item is. `unclassified` is the rest: files that no note covers. */
 export type DataProfileTarget =
-    | { kind: "file"; path: string }
-    | { kind: "dataset"; path: string }
+    | DataProfileFileTarget
     | { kind: "group"; name: string; members: DataProfileMembers[] }
     /** At most a fixed count of paths. A file past it counts as new in the next profile. */
     | { kind: "unclassified"; paths: string[] };

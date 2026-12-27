@@ -6,7 +6,7 @@ import { footerBelow, footerThrough, readParquetHeaders } from "../input-scan/pa
 import { READOUT_PREFIX_BYTES } from "../input-scan/readout.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import type { Logger } from "../lib/logger.js";
-import { cleanText } from "../state/items.js";
+import { cleanText } from "../state/file-rows.js";
 import { openBelow, readRange } from "./confined-open.js";
 import type { ReadAccess } from "./read-access.js";
 

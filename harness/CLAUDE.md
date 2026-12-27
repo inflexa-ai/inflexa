@@ -555,9 +555,10 @@ The thread history and the memory module are in
 [`CONTEXT.md`](CONTEXT.md), under `Memory`.
 
 **File discovery**: an agent finds a file with `workspace_search`. Each file or
-dataset has one item, which holds facts of the host only (`state/items.ts`). The
-words of an agent are notes on an item or on a group of files
-(`state/file-notes.ts`), and pgvector holds their embeddings. The search matches the
+dataset of an index root is a listed file (`state/listed-files.ts`), and each file
+that a step, a run, or a chat wrote is an output (`state/outputs.ts`). The two hold
+facts of the host only. The words of an agent hang on the key of a file, on an output
+with no key, or on a group of files (`state/file-notes.ts`), and pgvector holds their embeddings. The search matches the
 words of the query in the path, the columns, and the note, and then the meaning of
 a note (`state/file-search.ts`).
 It gives the paths, the descriptions, and the metadata. An agent must then call `read_file` separately.
@@ -667,15 +668,17 @@ and the profile record, not files.
 
 The harness uses Postgres, with `pg` directly and pgvector. The DBOS system DB
 carries the workflow state, the step cache, and the durable streams. The app tables
-(`cortex_runs`, `cortex_step_executions`, `cortex_items`, `messages`,
-`cortex_memory_entries`, `cortex_tool_outputs`) are thin ledgers.
+(`cortex_runs`, `cortex_step_executions`, `cortex_listed_files`, `cortex_outputs`,
+`messages`, `cortex_memory_entries`, `cortex_tool_outputs`) are thin ledgers.
 `cortex_tool_outputs` holds the kept text of each cut tool result. It is
 conversation data, the same as the rows of `messages`.
 `cortex_file_regions` holds the named shapes that persons draw on a file. A region
 belongs to a project and to the key of its file. The host gives the key
-(`HostFiles.fileKeyOf`), and it stays when the file gets another path.
+(`HostFiles.fileKeysOf`), and it stays when the file gets another path.
+`cleanGoneFiles` asks the host which keys have no file any more, and it deletes what
+the harness knows about such a file after 30 days.
 The rich data (the summaries, the findings) is in files and in the
-notes of the files (`cortex_file_notes`). The connection parameters come from
+notes of the files (`cortex_file_notes`, and `cortex_group_notes` for the groups). The connection parameters come from
 `DB_PG_HOST`, `DB_PG_PORT`, `DB_PG_NAME`, `DB_PG_USER`, `DB_PG_PASSWORD`, and
 `DB_PG_SSLMODE`. `lib/storage.ts:createPool()` has the app pool, and DBOS has a
 separate pool

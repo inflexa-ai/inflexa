@@ -319,7 +319,7 @@ describe("the keys of a disk", () => {
         createDiskFiles({
             directoryOf: (_session, root) => Promise.resolve(join(base, nameOf(root))),
             findKeys: (_session, _root, paths) => okAsync(paths.map((path) => known[path] ?? null)),
-            makeKey: (_session, _root, path) => okAsync(known[path] ?? `new:${path}`),
+            makeKeys: (_session, _root, paths) => okAsync(paths.map((path) => known[path] ?? `new:${path}`)),
             ...keys,
         });
     const query = { root: DRIVE, path: "raw", recursive: false, cursor: null, pageSize: 10 };
@@ -332,42 +332,51 @@ describe("the keys of a disk", () => {
     it("names in a listing the key of each file that has one", async () => {
         const page = (await over().list(SESSION, query))._unsafeUnwrap();
         const files = page.kind === "ok" ? page.files : [];
-        expect(files.map(({ path, fileKey, previousKeys }) => [path, fileKey, previousKeys])).toEqual([
-            ["raw/a.csv", null, []],
-            ["raw/b.csv", "k-b", []],
+        expect(files.map(({ path, fileKey }) => [path, fileKey])).toEqual([
+            ["raw/a.csv", null],
+            ["raw/b.csv", "k-b"],
         ]);
     });
 
     it("makes a key only when it is asked to", async () => {
-        const keyOf = async (path: string, make: boolean) => (await over().fileKeyOf(SESSION, DRIVE, path, { make }))._unsafeUnwrap();
-        expect(await keyOf("raw/a.csv", false)).toEqual({ kind: "ok", fileKey: null, previousKeys: [] });
-        expect(await keyOf("raw/a.csv", true)).toEqual({ kind: "ok", fileKey: "new:raw/a.csv", previousKeys: [] });
-        expect(await keyOf("raw/b.csv", true)).toEqual({ kind: "ok", fileKey: "k-b", previousKeys: [] });
+        const keysOf = async (make: boolean) => (await over().fileKeysOf(SESSION, DRIVE, ["raw/a.csv", "raw/b.csv"], { make }))._unsafeUnwrap();
+        expect(await keysOf(false)).toEqual({ kind: "ok", files: [{ status: "none" }, { status: "key", fileKey: "k-b" }] });
+        expect(await keysOf(true)).toEqual({
+            kind: "ok",
+            files: [
+                { status: "key", fileKey: "new:raw/a.csv" },
+                { status: "key", fileKey: "k-b" },
+            ],
+        });
     });
 
-    it("asks for no key of a path that leaves the root, or that holds no file", async () => {
+    it("makes no key for a path that leaves the root or that holds no file, and the other paths keep theirs", async () => {
         const asked: string[] = [];
         const files = over({
-            makeKey: (_session, _root, path) => {
-                asked.push(path);
-                return okAsync("k");
+            makeKeys: (_session, _root, paths) => {
+                asked.push(...paths);
+                return okAsync(paths.map(() => "k"));
             },
         });
         await writeFile(join(base, "outside.csv"), "x");
         await symlink(join(base, "outside.csv"), join(base, nameOf(DRIVE), "link.csv"));
-        const keyOf = async (path: string) => (await files.fileKeyOf(SESSION, DRIVE, path, { make: true }))._unsafeUnwrap();
-        expect(await keyOf("link.csv")).toEqual({ kind: "refused" });
-        expect(await keyOf("../outside.csv")).toEqual({ kind: "refused" });
-        expect(await keyOf("none.csv")).toEqual({ kind: "ok", fileKey: null, previousKeys: [] });
-        expect(asked).toEqual([]);
+        const paths = ["link.csv", "../outside.csv", "raw/a.csv", "none.csv"];
+        expect((await files.fileKeysOf(SESSION, DRIVE, paths, { make: true }))._unsafeUnwrap()).toEqual({
+            kind: "ok",
+            files: [{ status: "none" }, { status: "none" }, { status: "key", fileKey: "k" }, { status: "none" }],
+        });
+        expect(asked).toEqual(["raw/a.csv"]);
     });
 
-    it("fails when the embedder cannot answer, and for a wrong count of keys", async () => {
-        const down = over({ findKeys: () => errAsync(DOWN), makeKey: () => errAsync(DOWN) });
+    it("fails when the embedder cannot answer, for a wrong count of keys, and for more than 100 paths", async () => {
+        const down = over({ findKeys: () => errAsync(DOWN), makeKeys: () => errAsync(DOWN) });
         expect((await down.list(SESSION, query))._unsafeUnwrapErr()).toEqual(DOWN);
-        for (const make of [true, false]) expect((await down.fileKeyOf(SESSION, DRIVE, "raw/a.csv", { make }))._unsafeUnwrapErr()).toEqual(DOWN);
-        const short = over({ findKeys: () => okAsync(["k"]) });
+        for (const make of [true, false]) expect((await down.fileKeysOf(SESSION, DRIVE, ["raw/a.csv"], { make }))._unsafeUnwrapErr()).toEqual(DOWN);
+        const short = over({ findKeys: () => okAsync(["k"]), makeKeys: () => okAsync([]) });
         expect((await short.list(SESSION, query))._unsafeUnwrapErr()).toMatchObject({ op: "diskFiles.findKeys" });
+        expect((await short.fileKeysOf(SESSION, DRIVE, ["raw/a.csv"], { make: true }))._unsafeUnwrapErr()).toMatchObject({ op: "diskFiles.makeKeys" });
+        const many = Array.from({ length: 101 }, () => "raw/a.csv");
+        expect((await over().fileKeysOf(SESSION, DRIVE, many, { make: false }))._unsafeUnwrapErr()).toMatchObject({ op: "diskFiles.fileKeysOf" });
     });
 });
 

@@ -56,7 +56,7 @@ afterEach(async () => {
 async function items(): Promise<ItemRow[]> {
     const { rows } = await pool.query<ItemRow>(
         `SELECT path, origin, thread_id, run_id, hash, size_bytes::text AS size, format, columns, created_at
-         FROM cortex_items WHERE owner_kind = 'analysis' AND owner_id = $1 ORDER BY path`,
+         FROM cortex_outputs WHERE analysis_id = $1 ORDER BY path`,
         [ANALYSIS],
     );
     return rows;
@@ -149,7 +149,7 @@ describe("each session file is one item", () => {
         const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });
         expect((await scratch.writeDerived({ session, invocationId: "call-1", name: "top.csv", content: "a" })).status).toBe("written");
         // The state after a crash between the landed file and its item.
-        await pool.query("DELETE FROM cortex_items WHERE owner_id = $1", [ANALYSIS]);
+        await pool.query("DELETE FROM cortex_outputs WHERE analysis_id = $1", [ANALYSIS]);
 
         expect((await scratch.writeDerived({ session, invocationId: "call-1", name: "top.csv", content: "a" })).status).toBe("written");
 

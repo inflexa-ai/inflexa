@@ -34,12 +34,14 @@ import {
 import { clearPausesOfWorks } from "../state/paused-work.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import type { ResolveProjectView } from "../workspace/project-view.js";
-import { absorbDescribed, replayReadoutTargets, type DescribedPart } from "./data-profile-absorb.js";
+import { followKeys, replayProfile, replayReadoutTargets, type EarlierProfile, type ProfileReplay, type ReplayScan } from "./data-profile-absorb.js";
 import { resolveProfile } from "./data-profile-resolve.js";
 import { DATA_PROFILE_AGENT_ID } from "./data-profile.js";
-import { canonicalRootOf, syncIndexRootItems, type IndexRootSyncFailure } from "./index-root-items.js";
+import { fileKeysOf, keyedFilesOf, syncIndexRootItems, type IndexRootSyncFailure } from "./index-root-items.js";
+import { canonicalRootOf } from "./listed-items.js";
 import { heldIndexRoot, revokeSessions, runSessionsOf } from "./index-root-profile.js";
-import { namedColumns, readColumns, type ColumnReads } from "./profile-columns.js";
+import { namedColumns, readColumns } from "./profile-columns.js";
+import { readWordsOnFiles } from "./profile-notes.js";
 
 export type IndexRootFactsDeps = {
     readonly logger?: Logger;
@@ -80,10 +82,8 @@ function undescribedItems(result: DataProfileResult | null): number {
     return (result?.items ?? []).filter((item) => item.note === null && item.target.kind !== "unclassified").length;
 }
 
-type Scanned = { readonly detected: DetectedSets; readonly menu: SetMenu; readonly columns: ColumnReads };
-
 /** The kept files of the scan that no stored note covers, and that no earlier profile left out. */
-function freshPaths({ detected }: Scanned, described: DescribedPart | null): Set<string> {
+function freshPaths({ detected }: ReplayScan, described: ProfileReplay | null): Set<string> {
     const fresh = new Set(scanMembers(detected).keys());
     for (const path of described?.leftOut ?? []) fresh.delete(path);
     for (const [id, paths] of described?.resolution.memberPaths ?? []) if (id !== UNCLASSIFIED_ID) for (const path of paths) fresh.delete(path);
@@ -91,7 +91,7 @@ function freshPaths({ detected }: Scanned, described: DescribedPart | null): Set
 }
 
 /** One target with no note for each listed set with a fresh member, and one for each of the first leftovers. */
-function factTargets({ detected, menu }: Scanned, fresh: ReadonlySet<string>, nameOf: (path: string) => string): NotedTarget[] {
+function factTargets({ detected, menu }: ReplayScan, fresh: ReadonlySet<string>, nameOf: (path: string) => string): NotedTarget[] {
     const sets = menu.sets.flatMap((set): NotedTarget[] => {
         const paths = set.members.map((member) => member.path).filter((path) => fresh.has(path));
         if (paths.length === 0) return [];
@@ -115,21 +115,21 @@ function boundedItem(item: DataProfileItem): DataProfileItem {
 
 /** The profile of a scan with no model: the items of `prior` that still match keep their notes, and each other file has its facts. */
 export function factsProfile(args: {
-    readonly prior: DataProfileResult | null;
-    readonly scanned: Scanned;
+    /** Its result has the paths of now. */
+    readonly prior: EarlierProfile;
+    readonly scanned: ReplayScan;
     /** The canonical root of the index root, which each scanned path starts with. */
     readonly root: string;
     readonly inputSignature: DataProfileInputSignature;
     readonly profiledAt: string;
 }): DataProfileResult {
     const { prior, scanned, root, inputSignature, profiledAt } = args;
-    const { detected, menu, columns } = scanned;
-    const described = absorbDescribed(prior, detected, menu, columns);
+    const described = replayProfile(prior, scanned);
     const fresh = freshPaths(scanned, described);
     const nameOf = (path: string): string => (path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path);
     const resolution = resolveProfile(
         { entries: [...(described?.replayed.entries ?? []), ...factTargets(scanned, fresh, nameOf)], overview: described?.replayed.overview ?? null },
-        { detected, menu, columns, final: true, leftOut: described?.leftOut ?? new Set() },
+        { ...scanned, final: true, leftOut: described?.leftOut ?? new Set() },
     );
     // Only a file that an agent left out is in the stored rest. A fresh leftover past the bound of the facts must reach the agent as new.
     const items = resolution.items.map((item) =>
@@ -184,14 +184,19 @@ async function refresh(deps: IndexRootFactsDeps, params: IndexRootFactsParams): 
     }
 
     const root = canonicalRootOf(indexRootId);
-    const read = await ResultAsync.fromPromise(readFacts(deps.workspaceFs, session, root, described, row?.result ?? null), (cause) => cause);
+    const words = await readWordsOnFiles(deps.pool, indexRootId);
+    if (words.isErr()) return storeFailed(words.error);
+    const fileKeys = fileKeysOf(keyedFilesOf(indexRootId, described));
+    const stored = row?.result ?? null;
+    const prior: EarlierProfile = { result: stored === null ? null : followKeys(stored, fileKeys), words: words.value };
+    const read = await ResultAsync.fromPromise(readFacts(deps.workspaceFs, session, root, described, prior.result), (cause) => cause);
     if (read.isErr()) {
         logger.warn("the files did not read for their facts", logger.errorFields(read.error));
         return err({ kind: "scan_failed", cause: read.error });
     }
     const facts = factsProfile({
-        prior: row?.result ?? null,
-        scanned: read.value,
+        prior,
+        scanned: { ...read.value, fileKeys },
         root,
         inputSignature: summary.signature,
         profiledAt: new Date().toISOString(),
@@ -208,7 +213,7 @@ async function readFacts(
     root: string,
     listing: TreeListing,
     prior: DataProfileResult | null,
-): Promise<Scanned> {
+): Promise<Omit<ReplayScan, "fileKeys">> {
     const scan = await scanListing({ session, fs, root }, listing);
     const detected = detectSets(scan.files);
     const menu = buildSetMenu(detected, { truncated: scan.manifest.truncated });

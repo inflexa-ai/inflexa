@@ -28,7 +28,7 @@
  * to an analysis), the sandbox machines and the rows of their leases (the purge can run
  * with no sandbox backend, thus it only marks each lease of the analysis `released`, and
  * the sweep of the sandbox reconciler then removes the machine and after it the row), the
- * download ledger (`cortex_downloads`: a row belongs to its index root, and it names the
+ * download ledger (`cortex_downloads`: a row belongs to the key of a file, and it names the
  * analysis that made it), the regions of files (`cortex_file_regions`: a row belongs to a
  * project and to the key of a file, thus it stays), and workspace files on disk (the embedder
  * owns their disposal).
@@ -90,9 +90,11 @@ const THREAD_KEYED_DELETES: readonly { readonly op: string; readonly sql: string
  * rows either way; the cascade stays a backstop behind it.
  */
 const ANALYSIS_KEYED_STATEMENTS: readonly { readonly op: string; readonly sql: string }[] = [
-    // The notes go first, thus the delete of the items has no note to cascade to.
-    { op: "purgeAnalysis.fileNotes", sql: "DELETE FROM cortex_file_notes WHERE owner_id = $1 AND owner_kind = 'analysis'" },
-    { op: "purgeAnalysis.items", sql: "DELETE FROM cortex_items WHERE owner_id = $1 AND owner_kind = 'analysis'" },
+    // The notes go first, thus the delete of the outputs has no note to cascade to. A note of the analysis on the key of
+    // a file has no output to go with, and a note of a profile names no analysis.
+    { op: "purgeAnalysis.fileNotes", sql: "DELETE FROM cortex_file_notes WHERE analysis_id = $1" },
+    { op: "purgeAnalysis.groupNotes", sql: "DELETE FROM cortex_group_notes WHERE owner_id = $1 AND owner_kind = 'analysis'" },
+    { op: "purgeAnalysis.outputs", sql: "DELETE FROM cortex_outputs WHERE analysis_id = $1" },
     { op: "purgeAnalysis.analysisProject", sql: "DELETE FROM cortex_analysis_projects WHERE analysis_id = $1" },
     { op: "purgeAnalysis.stepExecutions", sql: "DELETE FROM cortex_step_executions WHERE analysis_id = $1" },
     {

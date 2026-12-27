@@ -95,7 +95,7 @@ export type FileRegion = z.infer<typeof FileRegionSchema>;
 export const FileRegionsSchema = z.object({ regions: z.array(FileRegionSchema) });
 export type FileRegions = z.infer<typeof FileRegionsSchema>;
 
-const ZARR_FILES = ["zarr.json", ".zgroup", ".zattrs", ".zarray"];
+export const ZARR_FILES = ["zarr.json", ".zgroup", ".zattrs", ".zarray"];
 
 /**
  * The one file that holds the regions of a dataset of many files, from the names of the files directly in its folder:

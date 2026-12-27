@@ -11,7 +11,7 @@ import { REGION_UNITS } from "../../../prompts/region-units.js";
 import { listFileRegions, makeFileRegion, type RegionFile } from "../../../state/file-regions.js";
 import { memoryHost } from "../../../workspace/__fixtures__/read-access.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
-import type { FileKeys, HostFiles } from "../../../workspace/host-files.js";
+import type { HostFiles } from "../../../workspace/host-files.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../workspace/project-view.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createDrawFileRegionTool, createReadFileRegionsTool, type CanMakeRegion } from "../file-regions.js";
@@ -59,8 +59,8 @@ const TREE = {
 };
 const keyOf = (path: string): string => `key of ${path}`;
 const workspaceOver = (files: HostFiles) => createWorkspaceFilesystem({ files, resolveProjectView: () => Promise.resolve(view) });
-const keyedHost = (keys: Record<string, Partial<FileKeys>>) => memoryHost(TREE, {}, keys).host;
-const { host } = memoryHost(TREE, {}, Object.fromEntries(Object.keys(TREE).map((path) => [path, { fileKey: keyOf(path) }])));
+const keyedHost = (keys: Record<string, string>) => memoryHost(TREE, {}, keys).host;
+const { host } = memoryHost(TREE, {}, Object.fromEntries(Object.keys(TREE).map((path) => [path, keyOf(path)])));
 const workspaceFs = workspaceOver(host);
 
 /** A context in a project of its own, thus no test reads the regions of another one. */
@@ -69,7 +69,7 @@ function contextOf(projectId: string): ReturnType<typeof makeToolContext> {
     const session = { ...makeSession({ scope: { kind: "analysis", analysisId: "A", projectId } }), identity: { user: "ada", org: "o1" } };
     return { ...made, ctx: { ...made.ctx, session } };
 }
-const onDrive = (projectId: string, path: string): RegionFile => ({ projectId, fileKey: keyOf(path), previousKeys: [] });
+const onDrive = (projectId: string, path: string): RegionFile => ({ projectId, fileKey: keyOf(path) });
 const drawn = async (file: RegionFile, name: string, place: RegionPlace) =>
     (await makeFileRegion(pool, file, { author: "grace", byAgent: false, region: { name, versionTag: "v1", place } }))._unsafeUnwrap();
 const read = async (projectId: string, path: string, files = workspaceFs) =>
@@ -103,7 +103,7 @@ describe("read_file_regions", () => {
     it("finds the metadata of a store after many files, and fails past the bound", async () => {
         const chunks = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, at) => [`big.zarr/${at}`, "x"]));
         const store = { ...chunks(12_000), "big.zarr/zarr.json": "{}" };
-        const big = workspaceOver(memoryHost(store, {}, { "big.zarr/zarr.json": { fileKey: keyOf("big") } }).host);
+        const big = workspaceOver(memoryHost(store, {}, { "big.zarr/zarr.json": keyOf("big") }).host);
         await drawn(onDrive("p-big", "big"), "Cluster 3", { kind: "cells", map: "X_umap", corners: image.corners });
         expect(await read("p-big", "/project/src1/big.zarr", big)).toMatchObject({ regions: [{ name: "Cluster 3" }] });
 
@@ -131,7 +131,7 @@ describe("read_file_regions", () => {
 });
 
 describe("the keys of the host at a read", () => {
-    const RENAMED = { "b.tif": { fileKey: keyOf("a.tif") } };
+    const RENAMED = { "b.tif": keyOf("a.tif") };
 
     it("scenario: A renamed file", async () => {
         await drawn(onDrive("p-renamed", "a.tif"), "Tumor", image);
@@ -140,30 +140,24 @@ describe("the keys of the host at a read", () => {
         expect(await read("p-renamed", "/project/src1/a.tif", renamed)).toMatchObject({ status: "ok", regions: [] });
     });
 
-    it("scenario: A move to another drive before the next look", async () => {
-        await drawn(onDrive("p-moved", "a.tif"), "Tumor", image);
-        const moved = workspaceOver(keyedHost({ "b.tif": { fileKey: "k2", previousKeys: ["k1", keyOf("a.tif")] } }));
-        expect(await read("p-moved", "/project/src1/b.tif", moved)).toMatchObject({ regions: [{ name: "Tumor" }] });
-    });
-
     it("scenario: A read makes no key", async () => {
         const asked: unknown[] = [];
         const files: HostFiles = {
             ...host,
-            fileKeyOf: (_session, root, path, options) => {
-                asked.push([root, path, options]);
-                return okAsync({ kind: "ok", fileKey: null, previousKeys: [] });
+            fileKeysOf: (_session, root, paths, options) => {
+                asked.push([root, paths, options]);
+                return okAsync({ kind: "ok", files: [{ status: "none" }] });
             },
         };
         expect(await read("p-no-key", "/project/src1/a.tif", workspaceOver(files))).toMatchObject({ status: "ok", regions: [], units: {} });
-        expect(asked).toEqual([[{ kind: "index_root", indexRootId: "src1" }, "a.tif", { make: false }]]);
+        expect(asked).toEqual([[{ kind: "index_root", indexRootId: "src1" }, ["a.tif"], { make: false }]]);
     });
 
     it("gives no region of a file that the host refuses, and fails when the host is down", async () => {
         await drawn(onDrive("p-refused", "a.tif"), "Tumor", image);
-        const refusing = workspaceOver({ ...host, fileKeyOf: () => okAsync({ kind: "refused" }) });
+        const refusing = workspaceOver({ ...host, fileKeysOf: () => okAsync({ kind: "refused" }) });
         expect(await read("p-refused", "/project/src1/a.tif", refusing)).toEqual({ status: "out_of_scope", path: "/project/src1/a.tif" });
-        const down = workspaceOver({ ...host, fileKeyOf: () => errAsync({ type: "fetch_failed", op: "test.keys", cause: new Error("down") }) });
+        const down = workspaceOver({ ...host, fileKeysOf: () => errAsync({ type: "fetch_failed", op: "test.keys", cause: new Error("down") }) });
         await expect(read("p-refused", "/project/src1/a.tif", down)).rejects.toMatchObject({ value: { op: "test.keys" } });
     });
 });
@@ -238,9 +232,9 @@ describe("draw_file_region", () => {
         const asked: unknown[] = [];
         const files: HostFiles = {
             ...host,
-            fileKeyOf: (_session, _root, _path, options) => {
+            fileKeysOf: (_session, _root, _paths, options) => {
                 asked.push(options);
-                return okAsync({ kind: "ok", fileKey: "made", previousKeys: [] });
+                return okAsync({ kind: "ok", files: [{ status: "key", fileKey: "made" }] });
             },
         };
         const drawAs = (permitted: boolean) => createDrawFileRegionTool({ workspaceFs: workspaceOver(files), pool, canMakeRegion: () => okAsync(permitted) });
@@ -251,7 +245,7 @@ describe("draw_file_region", () => {
         expect((await drawAs(true).execute({ path, name: "x", place: image }, ctx))._unsafeUnwrap().status).toBe("ok");
 
         expect(asked).toEqual([{ make: true }]);
-        const file = { projectId: "p-made", fileKey: "made", previousKeys: [] };
+        const file = { projectId: "p-made", fileKey: "made" };
         expect((await listFileRegions(pool, file))._unsafeUnwrap()).toHaveLength(1);
     });
 

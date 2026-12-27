@@ -1,17 +1,17 @@
 /**
- * The replay of a stored profile against a fresh scan.
+ * The replay of an earlier profile against a fresh scan.
  *
- * A stored item names its members by template, by the values of a slot, or by path, thus it still says what its files are
- * after the tree gained files. A replay that covers each kept file completes a profile with no sandbox and no model. A
- * replay that leaves files gives the agent the stored notes and only the new files.
+ * A stored item names one file by its key and its path, and the members of a group by template, by the values of a slot,
+ * or by path. Thus it still says what its files are after the tree changed. An item that does not resolve goes alone, and
+ * its files that are still there are new files. A replay that covers each kept file completes a profile with no sandbox
+ * and no model. A replay that leaves files gives the agent the stored notes and only the new files.
  *
- * A stored target that no longer resolves strands the replay, and the profile runs in full. To drop it in silence would
- * store a profile that lost a part of its notes and claims to cover the tree. The ids of the groups come from their names,
- * thus a replay gives each group the id that the notes and the variations know.
+ * The ids of the groups come from their names, thus a replay gives each group the id that the notes and the variations
+ * know.
  */
 
-import type { DataProfileItem, DataProfileMembers, DataProfileOverview, DataProfileResult } from "../contracts/data-profile.js";
-import type { GroupMembers, NoteTarget } from "../contracts/file-notes.js";
+import type { DataProfileItem, DataProfileMembers, DataProfileOverview, DataProfileResult, DataProfileVariationPlace } from "../contracts/data-profile.js";
+import type { FileNote, GroupMembers, NoteTarget } from "../contracts/file-notes.js";
 import type { SetMenu } from "../input-scan/menu.js";
 import { readoutTargets, type ReadoutTarget } from "../input-scan/readout-budget.js";
 import type { DetectedSet, DetectedSets } from "../input-scan/set-types.js";
@@ -23,61 +23,124 @@ import type { ColumnReads } from "./profile-columns.js";
 /** The new files that the seed names before the rest is a count. */
 export const MAX_DELTA_PATHS = 30;
 
-export type AbsorbKind = "none" | "full" | "partial" | "stranded";
+/** The words that a profile wrote on the key of a file or a dataset, at the path where the listing has it. */
+export type WordsOnFile = { readonly path: string; readonly isDataset: boolean; readonly note: FileNote };
 
-export type AbsorbOutcome =
-    | { readonly kind: "none" }
-    | { readonly kind: "stranded"; readonly reason: string }
-    | { readonly kind: "full"; readonly resolution: ProfileResolution }
-    /** `delta` holds the kept files that no stored item covers and that the earlier profile did not leave out. */
-    | {
-          readonly kind: "partial";
-          readonly replayed: ProfileEntries;
-          readonly resolution: ProfileResolution;
-          readonly delta: readonly string[];
-          /** The files that the earlier profile left out. They need no note now. */
-          readonly rest: ReadonlySet<string>;
-      };
+/** What the harness knows of a drive before an attempt: the stored result, and the words on the keys that the drive lists. */
+export type EarlierProfile = { readonly result: DataProfileResult | null; readonly words: readonly WordsOnFile[] };
+
+/** A scan of the files that a profile covers. */
+export type ReplayScan = {
+    readonly detected: DetectedSets;
+    readonly menu: SetMenu;
+    readonly columns: ColumnReads;
+    readonly fileKeys: ReadonlyMap<string, string>;
+};
+
+type LostGroup = { readonly name: string; readonly note: FileNote };
+
+export type ProfileReplay = {
+    readonly replayed: ProfileEntries;
+    readonly resolution: ProfileResolution;
+    /** The kept files that the earlier profile left out. They need no note now. */
+    readonly leftOut: ReadonlySet<string>;
+    /** The described groups that match no file now, for example after a new name of their folder. */
+    readonly lostGroups: readonly LostGroup[];
+};
+
+/** What a replay leaves for the agent. `partial`: `delta` holds the files that no stored item covers. */
+export type Absorbed =
+    | { readonly kind: "none"; readonly lostGroups: readonly LostGroup[] }
+    | { readonly kind: "full"; readonly replay: ProfileReplay }
+    | { readonly kind: "partial"; readonly replay: ProfileReplay; readonly delta: readonly string[] };
+
+export type AbsorbKind = Absorbed["kind"];
+
+/**
+ * The stored result with the paths of now. A file with a key is where the listing has the key. Its stored path counts only
+ * when the file there has no other key, because a new file can take the path of one that moved or went.
+ */
+export function followKeys(result: DataProfileResult, fileKeys: ReadonlyMap<string, string>): DataProfileResult {
+    const pathOfKey = new Map([...fileKeys].map(([path, key]) => [key, path]));
+    const now = new Map<string, string>();
+    const taken = new Set<string>();
+    for (const { target } of result.items) {
+        if (target.kind === "group" || target.kind === "unclassified" || target.fileKey === null) continue;
+        const { path, fileKey } = target;
+        const there = fileKeys.get(path);
+        if (there === fileKey) continue;
+        const moved = pathOfKey.get(fileKey);
+        if (moved !== undefined) now.set(path, moved);
+        else if (there !== undefined) taken.add(path);
+    }
+    if (now.size + taken.size === 0) return result;
+
+    const pathNow = (path: string): string => now.get(path) ?? path;
+    const placeNow = (place: DataProfileVariationPlace): DataProfileVariationPlace[] => {
+        if (place.kind === "name") return [place];
+        return taken.has(place.path) ? [] : [{ ...place, path: pathNow(place.path) }];
+    };
+    const membersNow = (members: DataProfileMembers): DataProfileMembers =>
+        members.kind === "paths" ? { kind: "paths", paths: members.paths.filter((path) => !taken.has(path)).map(pathNow) } : members;
+    const itemNow = (item: DataProfileItem): DataProfileItem[] => {
+        const { target } = item;
+        switch (target.kind) {
+            case "file":
+            case "dataset": {
+                if (taken.has(target.path)) return [];
+                const { header } = item.facts;
+                const facts = { ...item.facts, header: header === null ? null : { ...header, path: pathNow(header.path) } };
+                return [{ ...item, target: { ...target, path: pathNow(target.path) }, facts }];
+            }
+            case "group":
+                return [{ ...item, target: { ...target, members: target.members.map(membersNow) } }];
+            case "unclassified":
+                return [item];
+            default: {
+                const unhandled: never = target;
+                throw new Error(`unhandled target: ${JSON.stringify(unhandled)}`);
+            }
+        }
+    };
+    return {
+        ...result,
+        items: result.items.flatMap(itemNow),
+        overview:
+            result.overview === null
+                ? null
+                : { ...result.overview, varies: result.overview.varies.map(({ name, seenIn }) => ({ name, seenIn: seenIn.flatMap(placeNow) })) },
+    };
+}
 
 type ReplayContext = {
-    readonly menu: SetMenu;
     readonly setsByTemplate: ReadonlyMap<string, DetectedSet>;
     readonly kept: ReadonlySet<string>;
 };
 
-function replayContext(detected: DetectedSets, menu: SetMenu): ReplayContext {
-    return { menu, setsByTemplate: new Map(menu.sets.map((set) => [set.pathTemplate, set])), kept: new Set(scanMembers(detected).keys()) };
-}
-
-class Stranded extends Error {}
-
-function replayMembers(ctx: ReplayContext, name: string, members: DataProfileMembers): GroupMembers {
+/** One part of a group in the terms of the fresh scan, or `undefined` when no file of it is there. */
+function replayMembers(ctx: ReplayContext, members: DataProfileMembers): GroupMembers | undefined {
     if (members.kind === "paths") {
         const paths = members.paths.filter((path) => ctx.kept.has(path));
-        if (paths.length === 0) throw new Stranded(`each path of the group "${name}" is gone`);
-        return { kind: "paths", paths };
+        return paths.length === 0 ? undefined : { kind: "paths", paths };
     }
     const set = ctx.setsByTemplate.get(members.template);
-    if (set === undefined) throw new Stranded(`the template "${members.template}" of the group "${name}" is not on the fresh menu`);
+    if (set === undefined) return undefined;
     if (members.kind === "template") return { kind: "set", setId: set.id };
     const slot = set.slots[members.slotIndex];
-    if (slot === undefined) throw new Stranded(`the template "${members.template}" has no slot at position ${members.slotIndex}`);
-    return { kind: "slot", setId: set.id, slotId: slot.id, values: members.values };
+    return slot === undefined ? undefined : { kind: "slot", setId: set.id, slotId: slot.id, values: members.values };
 }
 
-/** The target of a stored item in the terms of the fresh scan, or `undefined` for an item that a replay leaves out. */
-function replayTarget(ctx: ReplayContext, item: DataProfileItem): NoteTarget | undefined {
-    const { target } = item;
+/** The target of a stored item in the terms of the fresh scan, or `undefined` for an item that does not resolve. */
+function replayTarget(ctx: ReplayContext, { target }: DataProfileItem): NoteTarget | undefined {
     switch (target.kind) {
         case "file":
-            if (ctx.kept.has(target.path)) return target;
-            // The group still covers its files when one of them is gone, thus only the note on that file goes.
-            if (item.within !== null) return undefined;
-            throw new Stranded(`the file ${target.path} is gone`);
+            return ctx.kept.has(target.path) ? { kind: "file", path: target.path } : undefined;
         case "dataset":
-            return target;
-        case "group":
-            return { kind: "group", name: target.name, members: target.members.map((members) => replayMembers(ctx, target.name, members)) };
+            return { kind: "dataset", path: target.path };
+        case "group": {
+            const members = target.members.flatMap((part) => replayMembers(ctx, part) ?? []);
+            return members.length === target.members.length ? { kind: "group", name: target.name, members } : undefined;
+        }
         case "unclassified":
             return undefined;
         default: {
@@ -89,19 +152,15 @@ function replayTarget(ctx: ReplayContext, item: DataProfileItem): NoteTarget | u
 
 type SubmittedVariation = SubmittedOverview["varies"][number];
 
-function replayVariation(ctx: ReplayContext, variation: DataProfileOverview["varies"][number]): SubmittedVariation {
-    const seenIn = variation.seenIn.map((place): SubmittedVariation["seenIn"][number] => {
-        if (place.kind === "column") {
-            if (!ctx.kept.has(place.path)) throw new Stranded(`the file ${place.path} that shows "${variation.name}" is gone`);
-            return { kind: "column", path: place.path, column: place.column };
-        }
+/** The places of a variation that the fresh scan still has. */
+function replayVariation(ctx: ReplayContext, { name, seenIn }: DataProfileOverview["varies"][number]): SubmittedVariation[] {
+    const places = seenIn.flatMap((place): SubmittedVariation["seenIn"] => {
+        if (place.kind === "column") return ctx.kept.has(place.path) ? [{ kind: "column", path: place.path, column: place.column }] : [];
         const set = ctx.setsByTemplate.get(place.template);
         const slot = set?.slots[place.slotIndex];
-        if (set === undefined || slot === undefined)
-            throw new Stranded(`the slot of "${place.template}" that shows "${variation.name}" is not on the fresh menu`);
-        return { kind: "name", setId: set.id, slotId: slot.id };
+        return set === undefined || slot === undefined ? [] : [{ kind: "name", setId: set.id, slotId: slot.id }];
     });
-    return { name: variation.name, seenIn };
+    return places.length === 0 ? [] : [{ name, seenIn: places }];
 }
 
 /** The files whose headers a replay reads again: those of the scan, and each file that gave a header to a stored item. */
@@ -115,87 +174,44 @@ export function replayReadoutTargets(detected: DetectedSets, prior: DataProfileR
     return [...targets.values()];
 }
 
-function storedRest(prior: DataProfileResult): readonly string[] {
-    return prior.items.flatMap(({ target }) => (target.kind === "unclassified" ? target.paths : []));
-}
-
-/** Resolve replayed entries, and strand when an item or a variation of them did not come back. */
-function resolveReplay(entries: ProfileEntries, detected: DetectedSets, menu: SetMenu, columns: ColumnReads, leftOut: ReadonlySet<string>): ProfileResolution {
-    const resolution = resolveProfile(entries, { detected, menu, columns, final: true, leftOut });
-    const covered = resolution.items.filter((item) => item.target.kind !== "unclassified").length;
-    if (covered !== entries.entries.length) throw new Stranded(resolution.errors[0] ?? "a stored item holds no file");
-    const places = (varies: readonly { readonly seenIn: readonly unknown[] }[]): number => varies.reduce((sum, { seenIn }) => sum + seenIn.length, 0);
-    if (places(resolution.overview?.varies ?? []) !== places(entries.overview?.varies ?? [])) {
-        throw new Stranded(resolution.errors[0] ?? "a place that shows a variation did not come back");
-    }
-    return resolution;
-}
-
 /**
- * Replay a stored profile against a fresh scan. Only an item with a note replays: the files of an item with no note are
- * new to the agent, except the files of the rest, which the agent left out before.
+ * Replay an earlier profile, whose result has the paths of now ({@link followKeys}). The words on the key of a file come
+ * first, also those from the profile of another drive. Then comes each stored item with a note that still resolves. `null`
+ * for a drive whose data no agent described: the overview needs one.
  */
-export function absorbProfile(prior: DataProfileResult | null, detected: DetectedSets, menu: SetMenu, columns: ColumnReads): AbsorbOutcome {
-    if (prior === null || prior.overview === null) return { kind: "none" };
-    const noted = prior.items.filter((item) => item.note !== null);
-    if (noted.length === 0) return { kind: "none" };
-    const ctx = replayContext(detected, menu);
-    try {
-        const entries = noted.flatMap((item): NotedTarget[] => {
-            const target = replayTarget(ctx, item);
-            return target === undefined ? [] : [{ target, note: item.note }];
-        });
-        const { summary, organism, varies } = prior.overview;
-        const replayed: ProfileEntries = { entries, overview: { summary, organism, varies: varies.map((variation) => replayVariation(ctx, variation)) } };
-        const rest = new Set(storedRest(prior));
-        const resolution = resolveReplay(replayed, detected, menu, columns, rest);
-        const delta = resolution.unclaimed;
-        return delta.length === 0 ? { kind: "full", resolution } : { kind: "partial", replayed, resolution, delta, rest };
-    } catch (err) {
-        if (err instanceof Stranded) return { kind: "stranded", reason: err.message };
-        throw err;
+export function replayProfile({ result, words }: EarlierProfile, { detected, menu, columns, fileKeys }: ReplayScan): ProfileReplay | null {
+    if (result === null || result.overview === null) return null;
+    const { items, overview } = result;
+    const kept = new Set(scanMembers(detected).keys());
+    const ctx: ReplayContext = { setsByTemplate: new Map(menu.sets.map((set) => [set.pathTemplate, set])), kept };
+    const entries: NotedTarget[] = words
+        .filter(({ path }) => kept.has(path))
+        .map(({ path, isDataset, note }) => ({ target: { kind: isDataset ? "dataset" : "file", path }, note }));
+    const worded = new Set(words.map(({ path }) => path));
+    const lostGroups: LostGroup[] = [];
+    for (const item of items) {
+        const { target, note } = item;
+        if (note === null || ((target.kind === "file" || target.kind === "dataset") && worded.has(target.path))) continue;
+        const now = replayTarget(ctx, item);
+        if (now !== undefined) entries.push({ target: now, note });
+        else if (target.kind === "group") lostGroups.push({ name: target.name, note });
     }
+    const { summary, organism, varies } = overview;
+    const replayed: ProfileEntries = { entries, overview: { summary, organism, varies: varies.flatMap((variation) => replayVariation(ctx, variation)) } };
+    const leftOut = new Set(items.flatMap(({ target }) => (target.kind === "unclassified" ? target.paths.filter((path) => kept.has(path)) : [])));
+    return { replayed, resolution: resolveProfile(replayed, { detected, menu, columns, fileKeys, final: true, leftOut }), leftOut, lostGroups };
 }
 
-/** What a fresh scan keeps of a profile that an agent wrote. */
-export type DescribedPart = {
-    readonly replayed: ProfileEntries;
-    readonly resolution: ProfileResolution;
-    /** The kept files that the earlier profile left out. */
-    readonly leftOut: ReadonlySet<string>;
-};
-
-/**
- * Replay each stored item that still resolves, and leave out each one that does not. {@link absorbProfile} strands the
- * whole replay for one such item, because a profile then runs. A refresh of the facts runs no profile, thus one deleted
- * file must not take the note of each other item.
- */
-export function absorbDescribed(prior: DataProfileResult | null, detected: DetectedSets, menu: SetMenu, columns: ColumnReads): DescribedPart | null {
-    if (prior === null || prior.overview === null) return null;
-    const { overview, items } = prior;
-    const ctx = replayContext(detected, menu);
-    const resolves = (replay: () => unknown): boolean => {
-        try {
-            replay();
-            return true;
-        } catch (err) {
-            if (err instanceof Stranded) return false;
-            throw err;
-        }
-    };
-    const entries = items.flatMap((item): NotedTarget[] => {
-        if (item.note === null || !resolves(() => replayTarget(ctx, item))) return [];
-        const target = replayTarget(ctx, item);
-        return target === undefined ? [] : [{ target, note: item.note }];
-    });
-    const varies = overview.varies.filter((variation) => resolves(() => replayVariation(ctx, variation))).map((variation) => replayVariation(ctx, variation));
-    const replayed: ProfileEntries = { entries, overview: { summary: overview.summary, organism: overview.organism, varies } };
-    const leftOut = new Set(storedRest(prior).filter((path) => ctx.kept.has(path)));
-    return { replayed, resolution: resolveProfile(replayed, { detected, menu, columns, final: true, leftOut }), leftOut };
+/** Whether a replay completes the profile, or which files need the agent. */
+export function absorb(replay: ProfileReplay | null): Absorbed {
+    if (replay === null) return { kind: "none", lostGroups: [] };
+    if (replay.replayed.entries.length === 0) return { kind: "none", lostGroups: replay.lostGroups };
+    const delta = replay.resolution.unclaimed;
+    return delta.length === 0 ? { kind: "full", replay } : { kind: "partial", replay, delta };
 }
 
 /** The part of the seed for a partial replay: the stored submission in the terms of the fresh menu, and the new files. */
-export function renderAbsorbDelta({ replayed, delta }: Extract<AbsorbOutcome, { kind: "partial" }>): string {
+export function renderAbsorbDelta({ replay: { replayed }, delta }: Extract<Absorbed, { kind: "partial" }>): string {
     const notes = replayed.entries.map((entry) => JSON.stringify(noteFormOf(entry)));
     return [
         "These files were profiled before. The earlier submission still resolves, and here it is in the ids of the menu above:",
@@ -210,5 +226,14 @@ export function renderAbsorbDelta({ replayed, delta }: Extract<AbsorbOutcome, { 
         "",
         "Look only at the new files. Submit the earlier notes and the overview as they are, with your notes on the new files.",
         "Change an earlier part only when the new files make it wrong. Add a title to an earlier note on a file or a dataset that has none.",
+    ].join("\n");
+}
+
+/** The words of the groups that match no file now, as a hint for the new files. */
+export function renderLostGroups(lostGroups: readonly LostGroup[]): string {
+    return [
+        "The earlier profile also described these groups, and none of them matches the files now. The files of a group can have a new place or a new name.",
+        "Use the words again for new files that they fit:",
+        ...lostGroups.map(({ name, note }) => `- ${JSON.stringify({ name, ...note })}`),
     ].join("\n");
 }

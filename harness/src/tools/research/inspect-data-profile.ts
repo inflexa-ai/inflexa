@@ -21,11 +21,13 @@ import { z } from "zod";
 import { profileStaleReasons } from "../../app/profile-staleness.js";
 import { readSessionProfiles, type ProfiledIndexRoot } from "../../app/session-profiles.js";
 import type {
+    DataProfileFileTarget,
     DataProfileItem,
     DataProfileLifecycleStatus,
     DataProfileOverview,
     DataProfilePartition,
     DataProfileResult,
+    DataProfileTarget,
 } from "../../contracts/data-profile.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { PROJECT_ROOT, toIndexRootFilePath, type ReadAccess } from "../../workspace/read-access.js";
@@ -67,7 +69,12 @@ type ItemsOutput = ProfileEnvelope & {
     /** Each item of the profile, not only of this page. */
     readonly total: number;
     readonly hasMore: boolean;
-    readonly items: readonly DataProfileItem[];
+    readonly items: readonly ShownItem[];
+};
+
+/** An item as an agent reads it: with no key of a file. */
+type ShownItem = Omit<DataProfileItem, "target"> & {
+    readonly target: Exclude<DataProfileTarget, DataProfileFileTarget> | Omit<DataProfileFileTarget, "fileKey">;
 };
 
 /** No profile to serve — an honest state, in the ok channel. */
@@ -130,11 +137,11 @@ export const MAX_OVERVIEW_INDEX_ROOTS = 8;
 export const MAX_LISTED_INDEX_ROOTS = 64;
 
 /** An item with each path in the absolute form. The stored members of a group name templates for a later scan, thus they stay. */
-function rootItem(item: DataProfileItem, rootPath: (path: string) => string): DataProfileItem {
+function rootItem(item: DataProfileItem, rootPath: (path: string) => string): ShownItem {
     const { target, facts } = item;
     return {
         ...item,
-        target: target.kind === "file" || target.kind === "dataset" ? { ...target, path: rootPath(target.path) } : target,
+        target: target.kind === "group" || target.kind === "unclassified" ? target : { kind: target.kind, path: rootPath(target.path) },
         facts: {
             ...facts,
             pattern: facts.pattern.split(" | ").map(rootPath).join(" | "),
