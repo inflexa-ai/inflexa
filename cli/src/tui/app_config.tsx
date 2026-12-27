@@ -427,69 +427,72 @@ export function ConfigApp(props: { settings: ServerSettings; onClose?: () => voi
     }
 
     /**
-     * Key → base URL → (fetched model selection, or free-text on a failed listing) → width. An empty key keeps
-     * the key that the config holds. The client never has that key, thus it cannot list the models with it,
-     * and the user enters the model id.
+     * Base URL → key → (fetched model selection, or free-text on a failed listing) → width. The address comes first,
+     * because a key belongs to one address: an empty key keeps the key that the config holds, and only for the address
+     * that the config holds. The client never has that key, thus it cannot list the models with it, and the user enters
+     * the model id.
      */
     function openApiKeyFlow(): void {
-        const stored = saved().embedding.apiKeySet;
-        promptField(
-            "embedding.apiKey",
-            embDraft().apiKey ?? "",
-            (rawKey) => {
-                // Validated below: an empty key passes only when the config holds one, and `null` keeps it.
-                const apiKey = rawKey.trim() === "" ? null : rawKey.trim();
-                promptField("embedding.baseURL", embDraft().baseURL ?? defaults.apiBaseUrl, (rawUrl) => {
-                    const baseURL = rawUrl.trim() === "" ? defaults.apiBaseUrl : rawUrl.trim();
-                    if (apiKey === null) {
-                        setNotice({ kind: "info", text: "The stored key stays on the server, thus the models cannot be listed — enter the model id." });
-                        promptField("embedding.model", embDraft().model ?? "", (model) => finishApiKey(null, baseURL, model.trim()));
-                        return;
-                    }
-                    setNotice({ kind: "info", text: `Fetching models from ${baseURL}…` });
-                    // Supersede any prior in-flight probe, then bound this one so a hung endpoint aborts.
-                    modelFetchController?.abort();
-                    const controller = new AbortController();
-                    modelFetchController = controller;
-                    const stopTimeout = runAfter(MODEL_FETCH_TIMEOUT_MS, () => controller.abort());
-                    // Every listing failure degrades the same way, so they share one branch: an endpoint
-                    // that is offline, gates /models, times out, or names its models unconventionally is
-                    // still configurable by typing the id. A request to the server that failed is one more.
-                    const listing = fetchEmbeddingModels(baseURL, apiKey, controller.signal, clientOpts).match(
-                        (list) => list.models,
-                        () => null,
-                    );
-                    void listing.then((ids) => {
-                        stopTimeout();
-                        // Unmounted, or a newer probe replaced this one → the flow this continuation targets is
-                        // gone; run NOTHING (no setNotice / dialogPush / promptField onto a dead screen). A live
-                        // timeout leaves both checks false, so it falls through to the failure branch below.
-                        if (disposed || modelFetchController !== controller) return;
-                        modelFetchController = null;
-                        if (ids === null) {
-                            setNotice({ kind: "warn", text: "Could not list models from that endpoint — enter the model id manually." });
-                            promptField("embedding.model", embDraft().model ?? "", (model) => finishApiKey(apiKey, baseURL, model.trim()));
-                            return;
-                        }
-                        setNotice(null);
-                        dialogPush(() => (
-                            <SelectDialog<string>
-                                title="Embedding model"
-                                emptyText="No embedding models matched"
-                                items={ids.map((id) => ({ value: id, title: id }))}
-                                onSelect={(id: string) => {
-                                    dialogClose();
-                                    finishApiKey(apiKey, baseURL, id);
-                                }}
-                                onCancel={() => {}}
-                            />
-                        ));
-                    });
-                });
-            },
-            (value) => (value.trim() === "" && !stored ? "An API key is required for api-key mode." : undefined),
-            stored ? "The config holds a key. Leave this empty to keep it, or enter a new key." : undefined,
+        promptField("embedding.baseURL", embDraft().baseURL ?? defaults.apiBaseUrl, (rawUrl) => {
+            const baseURL = rawUrl.trim() === "" ? defaults.apiBaseUrl : rawUrl.trim();
+            const stored = saved().embedding.apiKeySet && baseURL === (saved().embedding.baseURL ?? defaults.apiBaseUrl);
+            const draftKey = baseURL === (embDraft().baseURL ?? defaults.apiBaseUrl) ? embDraft().apiKey : undefined;
+            promptField(
+                "embedding.apiKey",
+                draftKey ?? "",
+                (rawKey) => chooseApiModel(baseURL, rawKey.trim() === "" ? null : rawKey.trim()),
+                (value) => (value.trim() === "" && !stored ? "An API key is required for this address." : undefined),
+                stored ? "The config holds a key. Leave this empty to keep it, or enter a new key." : undefined,
+            );
+        });
+    }
+
+    /** The model step of {@link openApiKeyFlow}. A `null` key keeps the stored key. */
+    function chooseApiModel(baseURL: string, apiKey: string | null): void {
+        if (apiKey === null) {
+            setNotice({ kind: "info", text: "The stored key stays on the server, thus the models cannot be listed — enter the model id." });
+            promptField("embedding.model", embDraft().model ?? "", (model) => finishApiKey(null, baseURL, model.trim()));
+            return;
+        }
+        setNotice({ kind: "info", text: `Fetching models from ${baseURL}…` });
+        // Supersede any prior in-flight probe, then bound this one so a hung endpoint aborts.
+        modelFetchController?.abort();
+        const controller = new AbortController();
+        modelFetchController = controller;
+        const stopTimeout = runAfter(MODEL_FETCH_TIMEOUT_MS, () => controller.abort());
+        // Every listing failure degrades the same way, so they share one branch: an endpoint
+        // that is offline, gates /models, times out, or names its models unconventionally is
+        // still configurable by typing the id. A request to the server that failed is one more.
+        const listing = fetchEmbeddingModels(baseURL, apiKey, controller.signal, clientOpts).match(
+            (list) => list.models,
+            () => null,
         );
+        void listing.then((ids) => {
+            stopTimeout();
+            // Unmounted, or a newer probe replaced this one → the flow this continuation targets is
+            // gone; run NOTHING (no setNotice / dialogPush / promptField onto a dead screen). A live
+            // timeout leaves both checks false, so it falls through to the failure branch below.
+            if (disposed || modelFetchController !== controller) return;
+            modelFetchController = null;
+            if (ids === null) {
+                setNotice({ kind: "warn", text: "Could not list models from that endpoint — enter the model id manually." });
+                promptField("embedding.model", embDraft().model ?? "", (model) => finishApiKey(apiKey, baseURL, model.trim()));
+                return;
+            }
+            setNotice(null);
+            dialogPush(() => (
+                <SelectDialog<string>
+                    title="Embedding model"
+                    emptyText="No embedding models matched"
+                    items={ids.map((id) => ({ value: id, title: id }))}
+                    onSelect={(id: string) => {
+                        dialogClose();
+                        finishApiKey(apiKey, baseURL, id);
+                    }}
+                    onCancel={() => {}}
+                />
+            ));
+        });
     }
 
     /** The shared tail of each api-key path: width, then apply. An empty model defers to the harness default. A `null` key keeps the stored key. */

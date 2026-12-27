@@ -136,12 +136,12 @@ async function chooseBackend(setup: Setup, downs: number): Promise<void> {
 const API_KEY_CHOICE = 2;
 const CUSTOM_GGUF_CHOICE = 1;
 
-/** Enter the api key, then accept the seeded default base URL — which fires the model probe. */
-async function submitKeyAndDefaultBaseUrl(setup: Setup, key: string): Promise<void> {
+/** Accept the seeded default base URL, then enter the api key — which fires the model probe. */
+async function submitDefaultBaseUrlAndKey(setup: Setup, key: string): Promise<void> {
+    setup.mockInput.pressEnter(); // accept the pre-seeded DEFAULT_API_BASE_URL
+    await settle(setup, "embedding.apiKey");
     await setup.mockInput.typeText(key);
     setup.mockInput.pressEnter();
-    await settle(setup);
-    setup.mockInput.pressEnter(); // accept the pre-seeded DEFAULT_API_BASE_URL
     await settle(setup);
 }
 
@@ -184,9 +184,9 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             await settle(setup);
             await focusEmbeddingSection(setup);
             await chooseBackend(setup, API_KEY_CHOICE);
-            expect(frame(setup)).toContain("embedding.apiKey");
+            expect(frame(setup)).toContain("embedding.baseURL");
 
-            await submitKeyAndDefaultBaseUrl(setup, "sk-test-123");
+            await submitDefaultBaseUrlAndKey(setup, "sk-test-123");
             await settle(setup, "Embedding model");
 
             // The listing resolved into the model picker, embedding-only and sorted; the chat model dropped.
@@ -225,7 +225,7 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             await settle(setup);
             await focusEmbeddingSection(setup);
             await chooseBackend(setup, API_KEY_CHOICE);
-            await submitKeyAndDefaultBaseUrl(setup, "sk-abc");
+            await submitDefaultBaseUrlAndKey(setup, "sk-abc");
             await settle(setup, "Embedding model");
 
             expect(frame(setup)).toContain("Embedding model");
@@ -258,7 +258,7 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             await settle(setup);
             await focusEmbeddingSection(setup);
             await chooseBackend(setup, API_KEY_CHOICE);
-            await submitKeyAndDefaultBaseUrl(setup, "sk-x");
+            await submitDefaultBaseUrlAndKey(setup, "sk-x");
             await settle(setup, "Could not list models");
 
             // Every listing failure degrades identically: a warn notice, then a free-text prompt — NOT the
@@ -345,7 +345,7 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             // First probe: fetch #1 is held pending, so the flow parks on the "Fetching models…" notice with
             // no model picker yet.
             await chooseBackend(setup, API_KEY_CHOICE);
-            await submitKeyAndDefaultBaseUrl(setup, "sk-one");
+            await submitDefaultBaseUrlAndKey(setup, "sk-one");
             await settle(setup, () => calls.length === 1);
             expect(calls.length).toBe(1);
             expect(frame(setup)).toContain("Fetching models");
@@ -354,7 +354,7 @@ describe("ConfigApp embedding backend wiring (rendered, real keyboard bus)", () 
             // Re-enter the flow (embedding row is still focused): probe #2 aborts and supersedes #1, taking
             // over the tracked controller.
             await chooseBackend(setup, API_KEY_CHOICE);
-            await submitKeyAndDefaultBaseUrl(setup, "sk-two");
+            await submitDefaultBaseUrlAndKey(setup, "sk-two");
             await settle(setup, () => calls.length === 2);
             expect(calls.length).toBe(2);
 
@@ -430,9 +430,9 @@ describe("ConfigApp secrets (rendered, real keyboard bus)", () => {
             await settle(setup);
             await focusEmbeddingSection(setup);
             await chooseBackend(setup, API_KEY_CHOICE);
-            expect(frame(setup)).toContain("embedding.apiKey");
+            expect(frame(setup)).toContain("embedding.baseURL");
 
-            await submitKeyAndDefaultBaseUrl(setup, "");
+            await submitDefaultBaseUrlAndKey(setup, "");
             expect(frame(setup)).toContain("embedding.model");
             await setup.mockInput.typeText("text-embedding-3-large");
             setup.mockInput.pressEnter();
@@ -450,6 +450,28 @@ describe("ConfigApp secrets (rendered, real keyboard bus)", () => {
                 baseURL: "https://api.openai.com/v1",
                 model: "text-embedding-3-large",
             });
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("a new address does not keep the stored key: the prompt demands a key", async () => {
+        writeStoredSecrets();
+        const calls = installControllableFetch();
+        const setup = await testRender(await configNode(), { width: 100, height: 44 });
+        try {
+            await settle(setup);
+            await focusEmbeddingSection(setup);
+            await chooseBackend(setup, API_KEY_CHOICE);
+            expect(frame(setup)).toContain("embedding.baseURL");
+            await replaceAndSubmit(setup, "https://api.openai.com/v1".length, "https://second.example/v1");
+            expect(frame(setup)).toContain("embedding.apiKey");
+            expect(frame(setup)).not.toContain("Leave this empty to keep it");
+
+            setup.mockInput.pressEnter();
+            await settle(setup);
+            expect(frame(setup)).toContain("An API key is required for this address.");
+            expect(calls).toEqual([]);
         } finally {
             setup.renderer.destroy();
         }
@@ -568,7 +590,7 @@ describe("ConfigApp save (rendered, real keyboard bus)", () => {
             await settle(setup);
             await focusEmbeddingSection(setup);
             await chooseBackend(setup, API_KEY_CHOICE);
-            await submitKeyAndDefaultBaseUrl(setup, "sk-patch");
+            await submitDefaultBaseUrlAndKey(setup, "sk-patch");
             await settle(setup, "Embedding model");
             setup.mockInput.pressEnter(); // the sole embedding id
             await settle(setup);
