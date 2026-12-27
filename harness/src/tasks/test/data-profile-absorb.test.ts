@@ -21,6 +21,7 @@ import {
     replayReadoutTargets,
     type Absorbed,
     type ProfileReplay,
+    type WaitingItems,
     type WordsOnFile,
 } from "../data-profile-absorb.js";
 import { resolveProfile } from "../data-profile-resolve.js";
@@ -81,11 +82,16 @@ function profileOf({ detected, menu }: Tree): DataProfileResult {
 
 const PRIOR = profileOf(treeOf([...reads(4), SHEET, README]));
 
-type Before = { readonly prior?: DataProfileResult | null; readonly words?: readonly WordsOnFile[]; readonly keys?: ReadonlyMap<string, string> };
+type Before = {
+    readonly prior?: DataProfileResult | null;
+    readonly words?: readonly WordsOnFile[];
+    readonly keys?: ReadonlyMap<string, string>;
+    readonly waiting?: WaitingItems;
+};
 
-function absorbTree({ detected, menu }: Tree, { prior = PRIOR, words = [], keys = KEYS }: Before = {}): Absorbed {
+function absorbTree({ detected, menu }: Tree, { prior = PRIOR, words = [], keys = KEYS, waiting = null }: Before = {}): Absorbed {
     const result = prior === null ? null : followKeys(prior, keys);
-    return absorb(replayProfile({ result, words }, { detected, menu, columns: new Map(), fileKeys: keys }));
+    return absorb(replayProfile({ result, words, waiting }, { detected, menu, columns: new Map(), fileKeys: keys }));
 }
 
 const absorbed = (files: ScannedFile[], before?: Before): Absorbed => absorbTree(treeOf(files), before);
@@ -252,6 +258,39 @@ describe("an item that does not resolve goes alone", () => {
         const only = { ...PRIOR, items: PRIOR.items.filter(({ id }) => id === "group/reads") };
         const outcome = absorbed([file("2026/s01_L1.fastq", "fastq")], { prior: only });
         expect(outcome).toMatchObject({ kind: "none", lostGroups: [{ name: "reads" }] });
+    });
+});
+
+describe("the words of a drive that wait for a rewrite", () => {
+    const TREE = [...reads(4), SHEET, README];
+
+    it("ask the model for a new overview, also when each file has its words, and keep each other note", () => {
+        const outcome = partial(absorbed(TREE, { waiting: new Set() }));
+
+        expect(outcome.delta).toEqual([]);
+        expect(outcome.replay.replayed.overview).toBeNull();
+        expect(notesOf(outcome.replay)).toEqual(notesOf(full(absorbed(TREE))));
+        const seed = renderAbsorbDelta(outcome);
+        expect(seed).not.toContain(PRIOR.overview?.summary ?? "no summary");
+        expect(seed).toContain("Write the summary, the organism, and what varies new");
+        expect(seed).toContain("No file is new.");
+    });
+
+    it("leave out the note of a group that waits: its files are new, and no hint holds the old words", () => {
+        const { replay, delta } = partial(absorbed(TREE, { waiting: new Set(["group/reads"]) }));
+
+        expect(delta).toEqual(["reads/s01_L1.fastq", "reads/s03_L1.fastq", "reads/s04_L1.fastq"]);
+        expect(notesOf(replay)).toEqual({ "reads/s02_L1.fastq": "The repeat of sample 2.", "meta/sheet.csv": "The samples." });
+        expect(replay.lostGroups).toEqual([]);
+    });
+
+    it("leave out each group when any group can wait, also one that matches no file now", () => {
+        const moved = reads(4).map(({ path }) => file(path.replace("reads/", "2026/"), "fastq"));
+        for (const files of [TREE, [...moved, SHEET, README]]) {
+            const { replay } = partial(absorbed(files, { waiting: "all" }));
+            expect(JSON.stringify(replay.replayed.entries)).not.toContain("Reads of one sample.");
+            expect(replay.lostGroups).toEqual([]);
+        }
     });
 });
 

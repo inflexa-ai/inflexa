@@ -26,8 +26,14 @@ export const MAX_DELTA_PATHS = 30;
 /** The words that a profile wrote on the key of a file or a dataset, at the path where the listing has it. */
 export type WordsOnFile = { readonly path: string; readonly isDataset: boolean; readonly note: FileNote };
 
+/**
+ * The items whose words wait for a rewrite, because a file that they can speak about left into a protected drive: the ids
+ * of groups and of folders, or each one. The overview waits with them. `null`: no words wait.
+ */
+export type WaitingItems = ReadonlySet<string> | "all" | null;
+
 /** What the harness knows of a drive before an attempt: the stored result, and the words on the keys that the drive lists. */
-export type EarlierProfile = { readonly result: DataProfileResult | null; readonly words: readonly WordsOnFile[] };
+export type EarlierProfile = { readonly result: DataProfileResult | null; readonly words: readonly WordsOnFile[]; readonly waiting: WaitingItems };
 
 /** A scan of the files that a profile covers. */
 export type ReplayScan = {
@@ -179,8 +185,11 @@ export function replayReadoutTargets(detected: DetectedSets, prior: DataProfileR
  * keeps its place, and the words on the key of a file win over those of its item. Then comes each other file with words on
  * its key, for example from the profile of another drive. `null` for a drive whose data no agent described: the overview
  * needs one.
+ *
+ * Words that wait are not in the replay, also not as a hint. Then the replay has no overview, thus only an agent can
+ * complete the profile.
  */
-export function replayProfile({ result, words }: EarlierProfile, { detected, menu, columns, fileKeys }: ReplayScan): ProfileReplay | null {
+export function replayProfile({ result, words, waiting }: EarlierProfile, { detected, menu, columns, fileKeys }: ReplayScan): ProfileReplay | null {
     if (result === null || result.overview === null) return null;
     const { items, overview } = result;
     const kept = new Set(scanMembers(detected).keys());
@@ -192,6 +201,9 @@ export function replayProfile({ result, words }: EarlierProfile, { detected, men
         const { target } = item;
         const word = target.kind === "file" || target.kind === "dataset" ? worded.get(target.path) : undefined;
         if (word !== undefined) worded.delete(word.path);
+        // A folder with no key has a group note over its files.
+        const isGroup = target.kind === "group" || (target.kind === "dataset" && target.fileKey === null);
+        if (isGroup && waiting !== null && (waiting === "all" || waiting.has(item.id))) continue;
         const note = word?.note ?? item.note;
         if (note === null) continue;
         const now = replayTarget(ctx, item);
@@ -200,7 +212,10 @@ export function replayProfile({ result, words }: EarlierProfile, { detected, men
     }
     for (const { path, isDataset, note } of worded.values()) if (kept.has(path)) entries.push({ target: { kind: isDataset ? "dataset" : "file", path }, note });
     const { summary, organism, varies } = overview;
-    const replayed: ProfileEntries = { entries, overview: { summary, organism, varies: varies.flatMap((variation) => replayVariation(ctx, variation)) } };
+    const replayed: ProfileEntries = {
+        entries,
+        overview: waiting === null ? { summary, organism, varies: varies.flatMap((variation) => replayVariation(ctx, variation)) } : null,
+    };
     const leftOut = new Set(items.flatMap(({ target }) => (target.kind === "unclassified" ? target.paths.filter((path) => kept.has(path)) : [])));
     return { replayed, resolution: resolveProfile(replayed, { detected, menu, columns, fileKeys, final: true, leftOut }), leftOut, lostGroups };
 }
@@ -210,7 +225,7 @@ export function absorb(replay: ProfileReplay | null): Absorbed {
     if (replay === null) return { kind: "none", lostGroups: [] };
     if (replay.replayed.entries.length === 0) return { kind: "none", lostGroups: replay.lostGroups };
     const delta = replay.resolution.unclaimed;
-    return delta.length === 0 ? { kind: "full", replay } : { kind: "partial", replay, delta };
+    return delta.length === 0 && replay.replayed.overview !== null ? { kind: "full", replay } : { kind: "partial", replay, delta };
 }
 
 /** The part of the seed for a partial replay: the stored submission in the terms of the fresh menu, and the new files. */
@@ -221,13 +236,15 @@ export function renderAbsorbDelta({ replay: { replayed }, delta }: Extract<Absor
         "",
         "notes:",
         ...notes,
-        `overview: ${JSON.stringify(replayed.overview)}`,
+        ...(replayed.overview === null ? [] : [`overview: ${JSON.stringify(replayed.overview)}`]),
         "",
-        `${delta.length} files are new, and no note covers them:`,
+        delta.length === 0 ? "No file is new." : `${delta.length} files are new, and no note covers them:`,
         ...delta.slice(0, MAX_DELTA_PATHS).map((path) => `- ${path}`),
         ...(delta.length > MAX_DELTA_PATHS ? [`- and ${delta.length - MAX_DELTA_PATHS} more`] : []),
         "",
-        "Look only at the new files. Submit the earlier notes and the overview as they are, with your notes on the new files.",
+        replayed.overview === null
+            ? "Files left this source, thus it has no summary now. Write the summary, the organism, and what varies new, from the files of the menu. Submit the earlier notes as they are, with your notes on the new files."
+            : "Look only at the new files. Submit the earlier notes and the overview as they are, with your notes on the new files.",
         "Change an earlier part only when the new files make it wrong. Add a title to an earlier note on a file or a dataset that has none.",
     ].join("\n");
 }

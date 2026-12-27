@@ -488,7 +488,13 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             monitoring: { readonly repairRounds: number; readonly absorb: AbsorbKind },
         ): Promise<void> => {
             const resolved = buildDataProfileResult(resolution, summary.signature, new Date().toISOString());
-            const { result, madeKeys, isWhole } = await withKeysOfNotedFiles({ readAccess: deps.workspaceFs.readAccess, session, result: resolved, files, logger });
+            const { result, madeKeys, isWhole } = await withKeysOfNotedFiles({
+                readAccess: deps.workspaceFs.readAccess,
+                session,
+                result: resolved,
+                files,
+                logger,
+            });
             const landed = await writeNotes({ result, memberPaths: resolution.memberPaths, madeKeys }, older);
             const succeeded = isWhole && landed;
             logProfileMonitoring(logger, { result, ...monitoring });
@@ -513,6 +519,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             async (): Promise<EarlierProfile> => ({
                 result: unwrapOrThrow(await readIndexRootProfiles(deps.pool, [indexRootId]))[0]?.result ?? null,
                 words: unwrapOrThrow(await readWordsOnFiles(deps.pool, indexRootId)),
+                waiting: null,
             }),
             { name: "index-root-profile.earlier" },
         );
@@ -537,7 +544,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
         // When the stored items of the earlier profile cover every kept file, the profile completes with no model.
         const scanned = { fs: deps.workspaceFs, session, detected };
         const columns = await readColumns(scanned, namedColumns(prior?.overview?.varies ?? []));
-        const absorbed = absorb(replayProfile({ result: prior, words: earlier.words }, { detected, menu, columns, fileKeys }));
+        const absorbed = absorb(replayProfile({ result: prior, words: earlier.words, waiting: earlier.waiting }, { detected, menu, columns, fileKeys }));
         if (absorbed.kind === "full") {
             const { resolution } = absorbed.replay;
             logger.info("absorbed the earlier profile", { items: resolution.items.length, keptFiles: resolution.partition.keptFiles });

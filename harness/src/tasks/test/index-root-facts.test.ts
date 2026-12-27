@@ -60,7 +60,7 @@ function scanOf(files: readonly ScannedFile[], headers: readonly HeaderReadout[]
 
 function facts(files: readonly ScannedFile[], prior: DataProfileResult | null, headers: readonly HeaderReadout[] = []): DataProfileResult {
     return factsProfile({
-        prior: { result: prior, words: [] },
+        prior: { result: prior, words: [], waiting: null },
         scanned: scanOf(files, headers),
         root: ROOT,
         inputSignature: { count: files.length, digest: "d" },
@@ -100,7 +100,7 @@ describe("The facts of an index root need no model and no sandbox", () => {
 
     it("needs a profile, and its replay gives every file to the model", () => {
         expect(indexRootNeedsProfile({ status: "completed", result })).toBe(true);
-        expect(absorb(replayProfile({ result, words: [] }, scanOf([...reads(4), META]))).kind).toBe("none");
+        expect(absorb(replayProfile({ result, words: [], waiting: null }, scanOf([...reads(4), META]))).kind).toBe("none");
     });
 
     it("bounds the paths of an item with no note, and counts each file", () => {
@@ -133,7 +133,7 @@ describe("the facts of a folder that a model described", () => {
 
         expect(shape(result).filter((item) => !item.described)).toEqual([{ name: "meta.csv", files: 1, described: false }]);
         expect(indexRootNeedsProfile({ status: "completed", result })).toBe(true);
-        const absorbed = absorb(replayProfile({ result, words: [] }, scanOf(files)));
+        const absorbed = absorb(replayProfile({ result, words: [], waiting: null }, scanOf(files)));
         expect(absorbed.kind === "partial" ? absorbed.delta : absorbed.kind).toEqual([META.path]);
     });
 
@@ -147,7 +147,7 @@ describe("the facts of a folder that a model described", () => {
 
         expect(indexRootNeedsProfile({ status: "completed", result })).toBe(false);
         expect(result.partition.unclassifiedFiles).toBe(1);
-        expect(absorb(replayProfile({ result, words: [] }, scanOf(files))).kind).toBe("full");
+        expect(absorb(replayProfile({ result, words: [], waiting: null }, scanOf(files))).kind).toBe("full");
     });
 
     it("gives a leftover past the bound of the facts to the next profile as new", () => {
@@ -156,7 +156,7 @@ describe("the facts of a folder that a model described", () => {
         );
         const files = [...reads(4), NOTES, ...odd];
         const result = facts(files, prior);
-        const absorbed = absorb(replayProfile({ result, words: [] }, scanOf(files)));
+        const absorbed = absorb(replayProfile({ result, words: [], waiting: null }, scanOf(files)));
 
         expect(absorbed.kind === "partial" ? absorbed.delta : absorbed.kind).toHaveLength(odd.length);
     });

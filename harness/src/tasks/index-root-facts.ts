@@ -187,7 +187,7 @@ async function refresh(deps: IndexRootFactsDeps, params: IndexRootFactsParams): 
     if (words.isErr()) return storeFailed(words.error);
     const fileKeys = fileKeysOf(keyedFilesOf(indexRootId, described));
     const stored = row?.result ?? null;
-    const prior: EarlierProfile = { result: stored === null ? null : followKeys(stored, fileKeys), words: words.value };
+    const prior: EarlierProfile = { result: stored === null ? null : followKeys(stored, fileKeys), words: words.value, waiting: null };
     const read = await ResultAsync.fromPromise(readFacts(deps.workspaceFs, session, root, described, prior.result), (cause) => cause);
     if (read.isErr()) {
         logger.warn("the files did not read for their facts", logger.errorFields(read.error));
