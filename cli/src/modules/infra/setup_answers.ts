@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { runtimeIds } from "../../lib/container.ts";
 import { EMBEDDING_API_KEY_VAR, isReservedPostgresPort, reservedPostgresPorts, resolveEmbeddingApiKey } from "../../lib/env.ts";
+import { FORMER_PASSWORD } from "./postgres_types.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
 import { ASCII_DIGITS, ASCII_LOWERCASE, consistsOf, isAsciiDigits } from "../../lib/text.ts";
 import { keysOf } from "../../lib/types.ts";
@@ -123,6 +124,19 @@ export const setupAuthAnswerSchema = z.discriminatedUnion("kind", [
 export type SetupAuthAnswer = z.infer<typeof setupAuthAnswerSchema>;
 
 /**
+ * A Postgres password that a person sets. It is not trimmed: a leading or trailing space is a character of the secret.
+ * The password of earlier releases is refused, because `ownPostgresPassword` reads it as none, and an answer must not
+ * be dropped in silence.
+ */
+export const postgresPasswordSchema = z
+    .string()
+    .min(1, { error: "must not be empty" })
+    .refine(isContainerEnvValue, { error: CONTAINER_ENV_VALUE_ERROR })
+    .refine((password) => password !== FORMER_PASSWORD, {
+        error: "is the password of earlier releases. Set a different one, or leave it out: Inflexa makes one",
+    });
+
+/**
  * Every setup question, in the config-file spelling. ALL fields are optional at parse time:
  * requiredness is CONTEXTUAL — a direct connection needs a `baseURL` only under batch resolution — and is
  * enforced by {@link resolveSetupAnswers}, never by the schema.
@@ -158,12 +172,7 @@ export const setupAnswersSchema = z.strictObject({
     postgres: z
         .strictObject({
             user: trimmedAnswer("must not be empty").refine(isContainerEnvValue, { error: CONTAINER_ENV_VALUE_ERROR }).optional(),
-            /**
-             * The ONE free-text answer that is not trimmed: a password's leading or trailing whitespace is a
-             * character of the secret, and silently stripping it would provision a Postgres the operator's own
-             * credential no longer opens.
-             */
-            password: z.string().min(1, { error: "must not be empty" }).refine(isContainerEnvValue, { error: CONTAINER_ENV_VALUE_ERROR }).optional(),
+            password: postgresPasswordSchema.optional(),
             port: z
                 .number()
                 .int()

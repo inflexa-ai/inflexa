@@ -54,11 +54,11 @@ describe("the address of each local service", () => {
                 `
             await import(${JSON.stringify(srcPath("extensions/index.ts"))});
             const { listModelCandidates } = await import(${JSON.stringify(srcPath("modules/proxy/models.ts"))});
-            const { resolvePostgresConfig } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
+            const { resolvePostgresAddress } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
             const { createPool } = await import(${JSON.stringify(import.meta.resolve("@inflexa-ai/harness"))});
             await listModelCandidates("key");
-            const { port, ...conn } = resolvePostgresConfig();
-            await createPool({ ...conn, port: String(port), sslMode: "disable" }).query("select 1").catch(() => undefined);
+            const { port, ...conn } = resolvePostgresAddress();
+            await createPool({ ...conn, password: "test-password", port: String(port), sslMode: "disable" }).query("select 1").catch(() => undefined);
             process.exit(0);
             `,
                 {

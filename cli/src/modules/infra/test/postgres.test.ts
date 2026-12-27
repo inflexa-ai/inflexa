@@ -1,27 +1,22 @@
 import { describe, expect, test, afterEach, spyOn } from "bun:test";
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
-import {
-    CONTAINER_DATA_PATH,
-    CONTAINER_PG_PORT,
-    DEFAULT_DATABASE,
-    DEFAULT_IMAGE,
-    DEFAULT_PASSWORD,
-    DEFAULT_USER,
-    type PostgresError,
-} from "../postgres_types.ts";
-import { ok } from "neverthrow";
+import { CONTAINER_DATA_PATH, CONTAINER_PG_PORT, DEFAULT_DATABASE, DEFAULT_IMAGE, DEFAULT_USER, type PostgresError } from "../postgres_types.ts";
+import { err, ok } from "neverthrow";
 import * as config from "../../../lib/config.ts";
-import { resolvePostgresConfig } from "../../../lib/config.ts";
+import { resolvePostgresAddress } from "../../../lib/config.ts";
 import * as container from "../../../lib/container.ts";
 import { runtimes, type CaptureResult } from "../../../lib/container.ts";
 import { env } from "../../../lib/env.ts";
 import * as compose from "../compose.ts";
 import { generateComposeFile, POSTGRES_CONTAINER_NAME, PROXY_CONTAINER_NAME } from "../compose.ts";
-import { ensurePostgresReady, provisionPostgres, waitForReady } from "../postgres.ts";
+import { ensurePostgresLogin, ensurePostgresReady, provisionPostgres, scramVerifier, waitForReady, type PostgresLoginOpts } from "../postgres.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { DEFAULT_STACK_VARS } from "../../../test_support/own_stack.ts";
 import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
 import { parsedJson } from "../../../test_support/json.ts";
+import { present } from "../../../lib/present.ts";
 import { z } from "zod";
 import { isAsciiDigits } from "../../../lib/text.ts";
 import { countOccurrences } from "../../../test_support/text_shapes.ts";
@@ -54,10 +49,9 @@ describe("postgres constants", () => {
         expect(DEFAULT_IMAGE).not.toContain(":latest");
     });
 
-    test("default credentials are inflexa/inflexa/inflexa", () => {
+    test("the default database and user are inflexa", () => {
         expect(DEFAULT_DATABASE).toBe("inflexa");
         expect(DEFAULT_USER).toBe("inflexa");
-        expect(DEFAULT_PASSWORD).toBe("inflexa");
     });
 
     test("container PG port is 5432 (the image's internal port)", () => {
@@ -69,20 +63,19 @@ describe("postgres constants", () => {
     });
 });
 
-describe("resolvePostgresConfig", () => {
+describe("resolvePostgresAddress", () => {
     test("returns all defaults when no config file exists (test environment)", () => {
-        const conn = resolvePostgresConfig();
+        const conn = resolvePostgresAddress();
         expect(conn.host).toBe("127.0.0.1");
         // The port default is channel-aware: with nothing persisted it falls to env.postgresPort
         // (8434 in a dev/test process, 8432 in a production build), never a fixed constant.
         expect(conn.port).toBe(env.postgresPort);
         expect(conn.database).toBe(DEFAULT_DATABASE);
         expect(conn.user).toBe(DEFAULT_USER);
-        expect(conn.password).toBe(DEFAULT_PASSWORD);
     });
 
     test("no field is undefined — every field is fully populated", () => {
-        const conn = resolvePostgresConfig();
+        const conn = resolvePostgresAddress();
         for (const value of Object.values(conn)) {
             expect(value).toBeDefined();
             expect(value).not.toBeUndefined();
@@ -90,10 +83,10 @@ describe("resolvePostgresConfig", () => {
     });
 });
 
-// `env` freezes the variable at import, so each case runs `resolvePostgresConfig` in a child process with its own
+// `env` freezes the variable at import, so each case runs `resolvePostgresAddress` in a child process with its own
 // variable and its own config file. The child also reads the log records, to see the warning of a discarded reserved
 // port: the control case with no variable proves that the child can observe the warning.
-describe("resolvePostgresConfig — INFLEXA_POSTGRES_PORT", () => {
+describe("resolvePostgresAddress — INFLEXA_POSTGRES_PORT", () => {
     const resolvedSchema = z.object({ port: z.number(), warned: z.boolean() });
 
     async function resolveInChild(vars: Record<string, string>, persistedPort: number | undefined): Promise<z.infer<typeof resolvedSchema>> {
@@ -102,8 +95,8 @@ describe("resolvePostgresConfig — INFLEXA_POSTGRES_PORT", () => {
             const { addLogStream, flushLogs } = await import(${JSON.stringify(srcPath("lib/log.ts"))});
             const records = [];
             addLogStream({ write(chunk) { records.push(String(chunk)); } });
-            const { resolvePostgresConfig } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
-            const port = resolvePostgresConfig().port;
+            const { resolvePostgresAddress } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
+            const port = resolvePostgresAddress().port;
             await flushLogs();
             console.log(JSON.stringify({ port, warned: records.some((record) => record.includes("Ignoring postgres.port")) }));
         `;
@@ -140,7 +133,7 @@ describe("resolvePostgresConfig — INFLEXA_POSTGRES_PORT", () => {
 
 // Older production builds froze their default 8432 into the shared config.json. The build channel is baked at import,
 // thus a child process resolves the config for each channel, and reads the warning that names the reserved ports.
-describe("resolvePostgresConfig — the former production default", () => {
+describe("resolvePostgresAddress — the former production default", () => {
     const resolvedSchema = z.object({ port: z.number(), warning: z.string().nullable() });
 
     async function resolveFrozenInChild(channel: "production" | "development", persistedPort: number): Promise<z.infer<typeof resolvedSchema>> {
@@ -149,8 +142,8 @@ describe("resolvePostgresConfig — the former production default", () => {
             const { addLogStream, flushLogs } = await import(${JSON.stringify(srcPath("lib/log.ts"))});
             const records = [];
             addLogStream({ write(chunk) { records.push(String(chunk)); } });
-            const { resolvePostgresConfig } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
-            const port = resolvePostgresConfig().port;
+            const { resolvePostgresAddress } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
+            const port = resolvePostgresAddress().port;
             await flushLogs();
             const record = records.find((text) => text.includes("Ignoring postgres.port"));
             console.log(JSON.stringify({ port, warning: record === undefined ? null : JSON.parse(record).msg }));
@@ -213,14 +206,14 @@ describe("PostgresError variants", () => {
 
 describe("compose file generation", () => {
     test("cliproxy mode contains both services", () => {
-        const conn = resolvePostgresConfig();
+        const conn = { ...resolvePostgresAddress(), password: "test-password" };
         const yaml = generateComposeFile(conn, "cliproxy");
         expect(yaml).toContain(`${PROXY_CONTAINER_NAME}:`);
         expect(yaml).toContain(`${POSTGRES_CONTAINER_NAME}:`);
     });
 
     test("direct mode defines no proxy service but keeps Postgres", () => {
-        const conn = resolvePostgresConfig();
+        const conn = { ...resolvePostgresAddress(), password: "test-password" };
         const yaml = generateComposeFile(conn, "direct");
         expect(yaml).not.toContain(`${PROXY_CONTAINER_NAME}:`);
         expect(yaml).toContain(`${POSTGRES_CONTAINER_NAME}:`);
@@ -229,7 +222,7 @@ describe("compose file generation", () => {
     });
 
     test("generated compose file contains the shared network", () => {
-        const conn = resolvePostgresConfig();
+        const conn = { ...resolvePostgresAddress(), password: "test-password" };
         const yaml = generateComposeFile(conn, "cliproxy");
         expect(yaml).toContain("networks:");
         expect(yaml).toContain("driver: bridge");
@@ -256,13 +249,13 @@ describe("compose file generation", () => {
     });
 
     test("generated compose file uses the fixed pgvector image", () => {
-        const conn = resolvePostgresConfig();
+        const conn = { ...resolvePostgresAddress(), password: "test-password" };
         expect(generateComposeFile(conn, "cliproxy")).toContain(`image: ${DEFAULT_IMAGE}`);
         expect(generateComposeFile(conn, "direct")).toContain(`image: ${DEFAULT_IMAGE}`);
     });
 
     test("every service image carries a tag AND a digest — neither floats — in every mode", () => {
-        const conn = resolvePostgresConfig();
+        const conn = { ...resolvePostgresAddress(), password: "test-password" };
         const cliproxy = generateComposeFile(conn, "cliproxy");
         // The proxy image is pinned by tag+digest and present only in cliproxy mode.
         expect(cliproxy).toContain("image: eceasy/cli-proxy-api:v8.1.18@sha256:");
@@ -276,7 +269,7 @@ describe("compose file generation", () => {
     });
 
     test("compose ports and mounts derive from env, not hardcoded literals", () => {
-        const conn = resolvePostgresConfig();
+        const conn = { ...resolvePostgresAddress(), password: "test-password" };
         const yaml = generateComposeFile(conn, "cliproxy");
         // Postgres publishes the resolved (channel-aware) host port over the in-container 5432.
         expect(yaml).toContain(`"127.0.0.1:${conn.port}:${CONTAINER_PG_PORT}"`);
@@ -289,7 +282,7 @@ describe("compose file generation", () => {
     });
 
     test("every service gets restart: unless-stopped (three in cliproxy mode, two in direct)", () => {
-        const conn = resolvePostgresConfig();
+        const conn = { ...resolvePostgresAddress(), password: "test-password" };
         expect(countOccurrences(generateComposeFile(conn, "cliproxy"), "restart: unless-stopped")).toBe(3);
         expect(countOccurrences(generateComposeFile(conn, "direct"), "restart: unless-stopped")).toBe(2);
     });
@@ -347,7 +340,7 @@ describe("waitForReady", () => {
         return { sleeps, polls: () => poll };
     }
 
-    const conn = resolvePostgresConfig();
+    const conn = resolvePostgresAddress();
     const initdbLog: CaptureResult = { code: 0, stdout: "fixing permissions on existing directory\n", stderr: `${INITDB_ERROR}\n` };
 
     test("a restart count that rises by 2 stops the wait at once, with the container log", async () => {
@@ -419,12 +412,12 @@ describe("the configured database on an existing cluster", () => {
     });
 
     /** A cluster that holds `databases`, behind a fake engine that answers `pg_isready` and `psql` like the image does. */
-    function cluster(databases: string[]): { created: string[] } {
+    function cluster(databases: string[], opts: { fixedConfig: boolean } = { fixedConfig: true }): { created: string[] } {
         const present = new Set(databases);
         const created: string[] = [];
         spies.push(spyOn(config, "ensureRuntime").mockImplementation(() => Promise.resolve(ok(runtimes.docker))));
-        const conn = { ...resolvePostgresConfig(), database: 'e2e "stack"' };
-        spies.push(spyOn(config, "resolvePostgresConfig").mockImplementation(() => conn));
+        const conn = { ...resolvePostgresAddress(), database: 'e2e "stack"' };
+        if (opts.fixedConfig) spies.push(spyOn(config, "resolvePostgresAddress").mockImplementation(() => conn));
         spies.push(
             spyOn(container, "capture").mockImplementation((_rt, args) =>
                 Promise.try(() => {
@@ -465,11 +458,143 @@ describe("the configured database on an existing cluster", () => {
         expect(created).toEqual(['e2e "stack"']);
     });
 
+    describe("the password of the installation", () => {
+        const configured = (): string | undefined => config.readConfig().postgres?.password;
+
+        async function bootGate(before: object): Promise<string> {
+            mkdirSync(dirname(env.configPath), { recursive: true });
+            writeFileSync(env.configPath, JSON.stringify(before));
+            chmodSync(env.configPath, 0o644);
+            cluster(["postgres", "inflexa"], { fixedConfig: false });
+            spies.push(spyOn(compose, "composeUp").mockImplementation(() => Promise.resolve(ok(undefined))));
+            spies.push(spyOn(console, "log").mockImplementation(() => undefined));
+            await awaitOk(ensurePostgresReady());
+            return present(configured(), "the password of the config");
+        }
+
+        afterEach(() => {
+            rmSync(env.configPath, { force: true });
+        });
+
+        test("the boot makes a random one when the config holds none, or the one of earlier releases (scenario: A new installation gets its own password)", async () => {
+            const seen = [await bootGate({ telemetry: false }), await bootGate({ telemetry: false, postgres: { user: "me", password: "inflexa" } })];
+            expect(new Set(seen).size).toBe(2);
+            // 32 bytes in base64url.
+            expect(seen.map((password) => Buffer.from(password, "base64url").length)).toEqual([32, 32]);
+            // The rest of the config stays, and only the owner reads the file, whatever its mode was.
+            expect(config.readConfig()).toMatchObject({ telemetry: false, postgres: { user: "me", password: seen[1] } });
+            expect(statSync(env.configPath).mode & 0o777).toBe(0o600);
+            expect(readFileSync(env.composeFilePath, "utf8")).toContain(`POSTGRES_PASSWORD: "${present(seen[1], "the second password")}"`);
+        });
+
+        test("the next boot, and a password that the person set, change nothing (scenario: A password of the person stays)", async () => {
+            const first = await bootGate({ telemetry: false });
+            await awaitOk(ensurePostgresReady());
+            expect(configured()).toBe(first);
+            expect(await bootGate({ telemetry: false, postgres: { password: "of the person" } })).toBe("of the person");
+            expect(configured()).toBe("of the person");
+            expect(statSync(env.configPath).mode & 0o777).toBe(0o600);
+        });
+    });
+
     test("a cluster that holds the configured database gets no second one", async () => {
         const { created } = cluster(["postgres", 'e2e "stack"']);
 
         await awaitOk(provisionPostgres({ start: true, force: false, postgres: true }));
 
         expect(created).toEqual([]);
+    });
+});
+
+describe("ensurePostgresLogin", () => {
+    const conn = { host: "127.0.0.1", port: 6000, database: "inflexa", user: 'the "role"', password: "it's new" };
+    const refused = { code: "28P01", message: "password authentication failed for user" };
+    const spies: Array<{ mockRestore: () => void }> = [];
+    afterEach(() => {
+        for (const spy of spies.splice(0)) spy.mockRestore();
+    });
+
+    /** A database whose role has the password `held`, behind the engine and the published port. */
+    function database(held: string, opts: { alter?: (args: string[], input: string) => CaptureResult } = {}) {
+        const commands: string[][] = [];
+        const state = { held, commands };
+        spies.push(spyOn(config, "ensureRuntime").mockImplementation(() => Promise.resolve(ok(runtimes.docker))));
+        spies.push(spyOn(config, "ensurePostgresConnection").mockImplementation(() => ok(conn)));
+        spies.push(
+            spyOn(container, "capture").mockImplementation((_rt, args, run) => {
+                state.commands.push(args);
+                if (opts.alter !== undefined) return Promise.resolve(opts.alter(args, run?.input ?? ""));
+                // The database reads the salt of the verifier, and takes the login of the one password that gives this verifier.
+                const [start = "", salt = ""] = (run?.input ?? "").split(":");
+                expect(start).toBe('ALTER ROLE "the ""role""" PASSWORD \'SCRAM-SHA-256$4096');
+                const verifier = scramVerifier(conn.password, Buffer.from(salt.split("$")[0] ?? "", "base64"));
+                if (run?.input === `ALTER ROLE "the ""role""" PASSWORD '${verifier}';\n`) state.held = conn.password;
+                return Promise.resolve({ code: 0, stdout: "", stderr: "" });
+            }),
+        );
+        const login: PostgresLoginOpts["login"] = ({ password }) => Promise.resolve(password === state.held ? ok(undefined) : err(refused));
+        return { state, login };
+    }
+
+    test("a database with an earlier password gets the one of the config, and no argument of a process shows it (scenario: An existing database gets the password)", async () => {
+        const { state, login } = database("inflexa");
+        await awaitOk(ensurePostgresLogin({ login }));
+        expect(state.held).toBe("it's new");
+        expect(state.commands).toHaveLength(1);
+        expect(state.commands.flat().filter((arg) => arg.includes("new"))).toEqual([]);
+    });
+
+    test("the verifier is the one that Postgres makes for the example password of RFC 7677", () => {
+        expect(scramVerifier("pencil", Buffer.from("W22ZaJ0SNY7soEsUEjb6gQ==", "base64"))).toBe(
+            "SCRAM-SHA-256$4096:W22ZaJ0SNY7soEsUEjb6gQ==$WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=:wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU=",
+        );
+    });
+
+    test("a database that takes the password stays as it is", async () => {
+        const { state, login } = database("it's new");
+        await awaitOk(ensurePostgresLogin({ login }));
+        expect(state.commands).toEqual([]);
+    });
+
+    test("a Postgres that starts gets time, and no change", async () => {
+        spies.push(spyOn(Promise, "sleep").mockImplementation(() => Promise.resolve()));
+        const { state } = database("it's new");
+        const starting = [
+            { code: "ECONNREFUSED", message: "connect" },
+            { code: undefined, message: "terminated" },
+            { code: "57P03", message: "starts" },
+        ];
+        const login: PostgresLoginOpts["login"] = () => {
+            const reason = starting.shift();
+            return Promise.resolve(reason === undefined ? ok(undefined) : err(reason));
+        };
+        await awaitOk(ensurePostgresLogin({ login }));
+        expect(starting).toEqual([]);
+        expect(state.commands).toEqual([]);
+    });
+
+    test("an error of psql shows no part of the verifier, and psql cuts its excerpt of the statement at the left", async () => {
+        const { login } = database("inflexa", {
+            alter: (args, input) => {
+                const excerpt = `\nLINE 1: ...${input.trimEnd().slice(-40)}\n        ^`;
+                return { code: 3, stdout: "", stderr: `ERROR:  permission denied${args.includes("VERBOSITY=terse") ? "" : excerpt}` };
+            },
+        });
+        const { message } = (await ensurePostgresLogin({ login }))._unsafeUnwrapErr();
+        expect(message).toEndWith("ERROR:  permission denied");
+    });
+
+    test("a change that fails, and a login that Postgres still refuses, stop the boot with the address and no password", async () => {
+        const failing = database("inflexa", { alter: () => ({ code: 3, stdout: "", stderr: "ERROR: permission denied" }) });
+        const first = (await ensurePostgresLogin(failing))._unsafeUnwrapErr();
+        expect(first).toMatchObject({ type: "login_failed" });
+        expect(first.message).toContain("127.0.0.1:6000");
+        expect(first.message).toContain("permission denied");
+
+        for (const spy of spies.splice(0)) spy.mockRestore();
+        database("inflexa");
+        const second = (await ensurePostgresLogin({ login: () => Promise.resolve(err(refused)) }))._unsafeUnwrapErr();
+        expect(second).toMatchObject({ type: "login_failed" });
+        expect(second.message).not.toContain("it's new");
     });
 });

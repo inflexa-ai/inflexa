@@ -1,12 +1,9 @@
-import { dirname } from "node:path";
-
-import { randomUUIDv7 } from "bun";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { env } from "../../lib/env.ts";
 import { isPrintableAscii } from "../../lib/text.ts";
-import { errnoCode, mkdirResult, readFileResult, renameResult, rmResult, statResult, writeFileResult, type FsError } from "../../lib/fs.ts";
+import { errnoCode, readFileResult, rmResult, statResult, writeFileAtomicResult, type FsError } from "../../lib/fs.ts";
 
 /** The bundle that the server serves, and the CLI version that selected it. */
 export type RecordedBundle = {
@@ -29,18 +26,6 @@ const recordSchema = z.object({
     confirmedAt: z.string().nullable(),
     bundle: z.object({ version: z.string(), cliVersion: z.string() }).nullable(),
 });
-
-/** Write `data` to `path` through a temporary file and a rename, thus a reader never sees a part of it. */
-function writeAtomic(path: string, data: string, op: string, mode: number): Result<void, FsError> {
-    // A name for each write: a dev server, a production server, and `inflexa auth logout` can write one file at the same time.
-    const tmpPath = `${path}.${randomUUIDv7()}.tmp`;
-    return mkdirResult(dirname(path), op).andThen(() =>
-        writeFileResult(tmpPath, data, op, { mode })
-            .andThen(() => renameResult(tmpPath, path, op))
-            // A failed write or rename must not leave a copy of the key behind under a name that no later write reuses.
-            .orElse((e) => rmResult(tmpPath, op).andThen(() => err(e))),
-    );
-}
 
 /** The file of `path`, or `null` when it does not exist. */
 function readIfExists(path: string, op: string): Result<string | null, FsError> {
@@ -67,7 +52,7 @@ export function isLicenseKeyText(key: string): boolean {
 
 /** Keep the license key with the mode of the auth file, `0600`: the key is a credential. */
 export function saveLicenseKey(key: string): Result<void, FsError> {
-    return writeAtomic(env.licenseKeyPath, `${key}\n`, "write the license key", 0o600);
+    return writeFileAtomicResult(env.licenseKeyPath, `${key}\n`, "write the license key", 0o600);
 }
 
 /** Delete the license key. True when a key file was there. */
@@ -89,7 +74,7 @@ export function installId(): Result<string, FsError> {
         // Version 4, not the v7 of the repository: the first 48 bits of a v7 are the time at which it was made, and the
         // install ID must hold no data, only random bits.
         const made = crypto.randomUUID();
-        return writeAtomic(env.installIdPath, `${made}\n`, "write the install ID", 0o644).map(() => made);
+        return writeFileAtomicResult(env.installIdPath, `${made}\n`, "write the install ID", 0o644).map(() => made);
     });
 }
 
@@ -101,5 +86,5 @@ export function readLicenseRecord(): Result<LicenseRecord, FsError> {
 }
 
 export function writeLicenseRecord(record: LicenseRecord): Result<void, FsError> {
-    return writeAtomic(env.licenseRecordPath, JSON.stringify(record, null, 4) + "\n", "write the license record", 0o644);
+    return writeFileAtomicResult(env.licenseRecordPath, JSON.stringify(record, null, 4) + "\n", "write the license record", 0o644);
 }

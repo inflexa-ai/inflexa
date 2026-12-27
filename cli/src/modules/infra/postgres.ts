@@ -1,9 +1,32 @@
+import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
+
+import { createPool } from "@inflexa-ai/harness";
 import { type Result, ok, err } from "neverthrow";
+import { z } from "zod";
 import type { PostgresSettings } from "../../api/machine.ts";
-import { ensureRuntime, readConfig, resolveConnectionMode, resolvePostgresConfig, type Config } from "../../lib/config.ts";
-import { capture, type ContainerRuntime, type CaptureResult } from "../../lib/container.ts";
+import {
+    ensurePostgresConnection,
+    ensureRuntime,
+    ownPostgresPassword,
+    passwordNotSaved,
+    readConfig,
+    resolveConnectionMode,
+    resolvePostgresAddress,
+    type Config,
+} from "../../lib/config.ts";
+import { capture, ENGINE_QUERY_TIMEOUT_MS, type ContainerRuntime, type CaptureResult } from "../../lib/container.ts";
+import { env } from "../../lib/env.ts";
+import { getLogger } from "../../lib/log.ts";
+import { messageOf } from "../../lib/cause.ts";
 import { isAsciiDigits, mentionsAny } from "../../lib/text.ts";
-import { DEFAULT_IMAGE, type PostgresConnection, type PostgresError, type ProvisionOutcome, type SetupOptions } from "./postgres_types.ts";
+import {
+    DEFAULT_IMAGE,
+    type PostgresAddress,
+    type PostgresConnection,
+    type PostgresError,
+    type ProvisionOutcome,
+    type SetupOptions,
+} from "./postgres_types.ts";
 import { POSTGRES_CONTAINER_NAME, composeUp, writeComposeFile } from "./compose.ts";
 
 // `inflexa setup` provisions a Postgres + pgvector container alongside the existing
@@ -77,7 +100,7 @@ async function logTailBlock(rt: ContainerRuntime): Promise<string> {
  * Both failures carry the tail of the container log, because the cause (for example `initdb` failing to
  * `chmod` its data directory) is only there — without it a restart loop reads as a slow start.
  */
-export async function waitForReady(rt: ContainerRuntime, conn: PostgresConnection): Promise<Result<void, PostgresError>> {
+export async function waitForReady(rt: ContainerRuntime, conn: PostgresAddress): Promise<Result<void, PostgresError>> {
     const deadline = Date.now() + READY_POLL_TIMEOUT_MS;
     let lastStderr = "";
     let baselineRestarts: number | null = null;
@@ -125,7 +148,7 @@ const MAINTENANCE_DATABASE = "postgres";
  * The `pg_isready` poll can pass in the first phase of a first start, before the entrypoint makes `POSTGRES_DB`. Thus
  * a lost connection is retried, and "already exists" from a `CREATE DATABASE` that came second is a success.
  */
-export async function ensureDatabase(rt: ContainerRuntime, conn: PostgresConnection): Promise<Result<void, PostgresError>> {
+export async function ensureDatabase(rt: ContainerRuntime, conn: PostgresAddress): Promise<Result<void, PostgresError>> {
     const literal = conn.database.replaceAll("'", "''");
     const identifier = conn.database.replaceAll('"', '""');
     const psql = (sql: string): Promise<CaptureResult> =>
@@ -162,7 +185,7 @@ export async function ensureDatabase(rt: ContainerRuntime, conn: PostgresConnect
  * administrator command`. The retry absorbs this — once the real server is
  * up, the next attempt succeeds.
  */
-export async function ensureVectorExtension(rt: ContainerRuntime, conn: PostgresConnection): Promise<Result<void, PostgresError>> {
+export async function ensureVectorExtension(rt: ContainerRuntime, conn: PostgresAddress): Promise<Result<void, PostgresError>> {
     const deadline = Date.now() + VECTOR_RETRY_TIMEOUT_MS;
     let lastResult: CaptureResult | null = null;
 
@@ -215,7 +238,7 @@ export async function ensureVectorExtension(rt: ContainerRuntime, conn: Postgres
  * configured database, and pgvector self-install. Returns `skipped_disabled` when `--no-postgres`.
  */
 export async function provisionPostgres(options: SetupOptions): Promise<Result<ProvisionOutcome, PostgresError>> {
-    const conn = resolvePostgresConfig();
+    const conn = resolvePostgresAddress();
 
     if (!options.postgres) return ok({ kind: "skipped_disabled", conn });
 
@@ -248,14 +271,16 @@ export async function provisionPostgres(options: SetupOptions): Promise<Result<P
  * no prior `inflexa setup` reaches a working Postgres without an explicit setup
  * step.
  */
-export async function ensurePostgresReady(): Promise<Result<PostgresConnection, PostgresError>> {
-    const conn = resolvePostgresConfig();
-
+export async function ensurePostgresReady(): Promise<Result<void, PostgresError>> {
     const rtResult = await ensureRuntime();
     if (rtResult.isErr()) {
         return err({ type: "runtime_not_ready", message: rtResult.error.message });
     }
     const rt = rtResult.value;
+
+    const connection = ensurePostgresConnection();
+    if (connection.isErr()) return err({ type: "password_not_saved", message: passwordNotSaved(connection.error) });
+    const conn = connection.value;
 
     // Compose up starts what is not running, and recreates a container whose configuration changed. Regenerate the compose file
     // from current config first: the file the engine executes and the mount-source guard composeUp runs
@@ -283,11 +308,112 @@ export async function ensurePostgresReady(): Promise<Result<PostgresConnection, 
 
     const vectorResult = await ensureVectorExtension(rt, conn);
     if (vectorResult.isErr()) return err(vectorResult.error);
-    return ok(conn);
+    return ok(undefined);
 }
 
-/** The resolved Postgres connection of `config`, with no password: the body says only if the config holds one. */
+// --- the login --------------------------------------------------------------
+
+/** How long {@link ensurePostgresLogin} waits for a Postgres that takes no connection yet, and how often it tries. */
+const LOGIN_RETRY_TIMEOUT_MS = 30_000;
+const LOGIN_RETRY_INTERVAL_MS = 500;
+
+/** The iterations of a SCRAM verifier, the default of Postgres (`scram_iterations`). */
+const SCRAM_ITERATIONS = 4096;
+
+/** The SQLSTATE of a Postgres that refuses the password of a login. */
+const INVALID_PASSWORD = "28P01";
+
+/** What {@link ensurePostgresLogin} does at the database. Tests replace each one, because no cli test runs a container. */
+export type PostgresLoginOpts = {
+    /** One login through the published port. The err value is the SQLSTATE of Postgres or the code of the socket, and the message. */
+    readonly login: (conn: PostgresConnection) => Promise<Result<void, { code: string | undefined; message: string }>>;
+};
+
+/**
+ * True for a SQLSTATE, the answer of a Postgres that runs. A code of the socket starts with `E`, and a lost connection
+ * has none. `57P03` says that Postgres starts now.
+ */
+function isAnswer(code: string | undefined): boolean {
+    return code !== undefined && !code.startsWith("E") && code !== "57P03";
+}
+
+/** The production {@link PostgresLoginOpts}. */
+export const DEFAULT_POSTGRES_LOGIN_OPTS: PostgresLoginOpts = { login };
+
+async function login(conn: PostgresConnection): Promise<Result<void, { code: string | undefined; message: string }>> {
+    const pool = createPool({ ...conn, port: String(conn.port), sslMode: "disable", poolMax: "1" });
+    try {
+        await pool.query("SELECT 1");
+        return ok(undefined);
+    } catch (cause) {
+        const { code } = z
+            .object({ code: z.string().optional().catch(undefined) })
+            .catch({ code: undefined })
+            .parse(cause);
+        return err({ code, message: messageOf(cause) });
+    } finally {
+        await pool.end().catch(() => undefined);
+    }
+}
+
+/**
+ * The SCRAM-SHA-256 verifier of `password` (RFC 5803), in the form that `ALTER ROLE` stores as it is. Thus no statement,
+ * no log, and no error of Postgres holds the password.
+ */
+export function scramVerifier(password: string, salt: Buffer = randomBytes(16)): string {
+    const salted = pbkdf2Sync(password.normalize("NFKC"), salt, SCRAM_ITERATIONS, 32, "sha256");
+    const keyOf = (name: string): Buffer => createHmac("sha256", salted).update(name).digest();
+    const stored = createHash("sha256").update(keyOf("Client Key")).digest("base64");
+    return `SCRAM-SHA-256$${SCRAM_ITERATIONS}:${salt.toString("base64")}$${stored}:${keyOf("Server Key").toString("base64")}`;
+}
+
+/**
+ * The connection of this installation, after a login that proves its password. When Postgres refuses the password, the
+ * role gets it first. The caller holds the runtime lock, because a server that uses the database would lose its login,
+ * and the config is read here, because an earlier start can have written another password before this one took the lock.
+ *
+ * The config holds the password before this step, and `psql` in the container needs none. Thus a boot that stops at any
+ * point leaves nothing to undo, and the next boot does the same check again. The change also applies a password that the
+ * person set in the config of an existing database, which `POSTGRES_PASSWORD` does not do.
+ */
+export async function ensurePostgresLogin(opts: PostgresLoginOpts = DEFAULT_POSTGRES_LOGIN_OPTS): Promise<Result<PostgresConnection, PostgresError>> {
+    const connection = ensurePostgresConnection();
+    if (connection.isErr()) return err({ type: "password_not_saved", message: passwordNotSaved(connection.error) });
+    const conn = connection.value;
+    const attempt = async (): ReturnType<PostgresLoginOpts["login"]> => {
+        const deadline = Date.now() + LOGIN_RETRY_TIMEOUT_MS;
+        for (;;) {
+            const result = await opts.login(conn);
+            if (result.isOk() || isAnswer(result.error.code) || Date.now() >= deadline) return result;
+            await Promise.sleep(LOGIN_RETRY_INTERVAL_MS);
+        }
+    };
+    const failed = (reason: string): Result<never, PostgresError> =>
+        err({
+            type: "login_failed",
+            message: `Could not sign in to Postgres at ${conn.host}:${conn.port} as \`${conn.user}\` with the password of ${env.configPath}.\n  ${reason}`,
+        });
+
+    const first = await attempt();
+    if (first.isOk()) return ok(conn);
+    if (first.error.code !== INVALID_PASSWORD) return failed(first.error.message);
+
+    const rt = await ensureRuntime();
+    if (rt.isErr()) return err({ type: "runtime_not_ready", message: rt.error.message });
+    const role = conn.user.replaceAll('"', '""');
+    // The default verbosity of `psql` adds an excerpt of the statement to an error, and the excerpt can hold the verifier.
+    const variables = ["-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=terse"];
+    const changed = await capture(
+        rt.value,
+        ["exec", "-i", POSTGRES_CONTAINER_NAME, "psql", "-X", "-q", ...variables, "-U", conn.user, "-d", MAINTENANCE_DATABASE],
+        { input: `ALTER ROLE "${role}" PASSWORD '${scramVerifier(conn.password)}';\n`, timeoutMs: ENGINE_QUERY_TIMEOUT_MS },
+    );
+    if (changed.code !== 0) return failed(changed.stderr.trim());
+    getLogger("postgres").info("Postgres has the password of the config now.");
+    return (await attempt()).map(() => conn).orElse((e) => failed(e.message));
+}
+
+/** The resolved Postgres address of `config`: the body says only if the config holds a password. */
 export function postgresSettings(config: Config = readConfig()): PostgresSettings {
-    const { password: _password, ...postgres } = resolvePostgresConfig();
-    return { ...postgres, passwordSet: config.postgres?.password !== undefined };
+    return { ...resolvePostgresAddress(), passwordSet: ownPostgresPassword(config.postgres?.password) !== undefined };
 }

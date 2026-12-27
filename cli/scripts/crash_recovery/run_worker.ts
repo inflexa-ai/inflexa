@@ -183,7 +183,8 @@ if (parsedArgs.mode === "launch") {
 
 const bootOverrides: Partial<BootSeams> = {
     resolveSandboxEngine: () => Promise.resolve(ok(fakeEngine)),
-    ensurePostgres: () =>
+    ensurePostgres: () => Promise.resolve(ok(undefined)),
+    ensurePostgresLogin: () =>
         Promise.resolve(
             ok({
                 host: parsedArgs.pgHost,

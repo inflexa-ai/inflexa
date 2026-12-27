@@ -13,6 +13,9 @@ import {
     type Stats,
 } from "node:fs";
 import { access, lstat, mkdir, open, opendir, readlink, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+
+import { randomUUIDv7 } from "bun";
 import { type Result, ResultAsync, ok, err } from "neverthrow";
 import PQueue from "p-queue";
 
@@ -150,6 +153,21 @@ export function rmResult(path: string, op: string): Result<void, FsError> {
     } catch (cause) {
         return err({ type: "io_failed", op, cause });
     }
+}
+
+/**
+ * Write `data` to `path` through a temporary file and a rename: a reader never sees a part of it, and `mode` holds from
+ * the first byte, whatever the mode of the old file was.
+ */
+export function writeFileAtomicResult(path: string, data: string, op: string, mode: number): Result<void, FsError> {
+    // A name for each write: a dev server, a production server, and `inflexa auth logout` can write one file at the same time.
+    const temporary = `${path}.${randomUUIDv7()}.tmp`;
+    return mkdirResult(dirname(path), op).andThen(() =>
+        writeFileResult(temporary, data, op, { mode })
+            .andThen(() => renameResult(temporary, path, op))
+            // A failed write or rename must not leave a copy of a secret behind under a name that no later write reuses.
+            .orElse((e) => rmResult(temporary, op).andThen(() => err(e))),
+    );
 }
 
 /** Remove a file or a link, never a folder, wrapping `unlinkSync` throws into `Result`. An absent path is a success. */

@@ -10,6 +10,8 @@ export type PipeRead = { readonly maxBytes: number; readonly keepBytes?: number 
 export type BoundedRunOpts = {
     /** The environment of the child. Absent: the environment of this process. */
     readonly env?: Readonly<Record<string, string | undefined>>;
+    /** The text that the child reads on its stdin. Absent: an empty stdin. */
+    readonly input?: string;
     readonly stdout: "inherit" | PipeRead;
     readonly stderr: "inherit" | PipeRead;
     /** The limit of the run, the reads included. Absent: the run waits for the exit of the child and the end of each read. */
@@ -58,7 +60,7 @@ const END_GRACE_MS = 100;
 export type SpawnFailed = { readonly type: "spawn_failed"; readonly cause: unknown };
 
 /**
- * Run `cmd` with no input, and end it at its limit or at a read past its bound. A run with a limit, except with
+ * Run `cmd`, and end it at its limit or at a read past its bound. A run with a limit, except with
  * `keepChildren`, leads its own process group, and its end sends SIGKILL to the group: a child can ignore SIGTERM, and a
  * descendant, for example the compose provider of `podman compose` or a child of `brew`, can hold a pipe open. A run with no
  * limit keeps the group of the caller, thus a child that asks on the terminal still reaches it, and its end reaches the
@@ -74,7 +76,7 @@ export async function runBounded(cmd: readonly string[], opts: BoundedRunOpts): 
         () =>
             Bun.spawn([...cmd], {
                 env: opts.env === undefined ? undefined : { ...opts.env },
-                stdin: "ignore",
+                stdin: opts.input === undefined ? "ignore" : new TextEncoder().encode(opts.input),
                 stdout: opts.stdout === "inherit" ? "inherit" : "pipe",
                 stderr: opts.stderr === "inherit" ? "inherit" : "pipe",
                 detached: grouped,

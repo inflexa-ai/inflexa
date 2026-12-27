@@ -57,14 +57,14 @@ describe("proxyConfig", () => {
             const { mkdirSync, readFileSync, writeFileSync } = await import("node:fs");
             const { dirname } = await import("node:path");
             const { env } = await import(${JSON.stringify(srcPath("lib/env.ts"))});
-            const { resolvePostgresConfig } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
+            const { resolvePostgresAddress } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
             const { managementKeyPath, proxyConfig, writeProxyConfig } = await import(${JSON.stringify(srcPath("modules/infra/proxy_config.ts"))});
             const { writeComposeFile } = await import(${JSON.stringify(srcPath("modules/infra/compose.ts"))});
             mkdirSync(dirname(env.cliproxyConfigPath), { recursive: true });
             writeFileSync(env.cliproxyConfigPath, ${JSON.stringify(formerConfig)});
             writeFileSync(managementKeyPath(), "held-key");
             const written = await writeProxyConfig();
-            const composed = writeComposeFile(resolvePostgresConfig(), "cliproxy");
+            const composed = writeComposeFile({ ...resolvePostgresAddress(), password: "test-password" }, "cliproxy");
             console.log(JSON.stringify({
                 outcome: written.isOk() ? written.value : written.error,
                 composeError: composed.isErr() ? composed.error : null,

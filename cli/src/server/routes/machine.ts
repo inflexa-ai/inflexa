@@ -21,7 +21,7 @@ import {
     type SettingsPatch,
 } from "../../api/machine.ts";
 import type { SetupStepId } from "../../api/setup.ts";
-import { AGENT_EFFORTS, readConfig, readConfigForWrite, resolvePostgresConfig, writeConfig, type Config, type ConfigError } from "../../lib/config.ts";
+import { AGENT_EFFORTS, readConfig, readConfigForWrite, writeConfig, type Config, type ConfigError } from "../../lib/config.ts";
 import { runtimeIds } from "../../lib/container.ts";
 import { getLiveItem } from "../../db/primary_query.ts";
 import { env, isReservedPostgresPort, reservedPostgresPorts } from "../../lib/env.ts";
@@ -75,7 +75,7 @@ import {
 } from "../../modules/harness/model_listing.ts";
 import { postgresSettings } from "../../modules/infra/postgres.ts";
 import { explicitPostgresFields, listSetupModels } from "../../modules/infra/setup.ts";
-import { CONTAINER_ENV_VALUE_ERROR, isContainerEnvValue } from "../../modules/infra/setup_answers.ts";
+import { CONTAINER_ENV_VALUE_ERROR, isContainerEnvValue, postgresPasswordSchema } from "../../modules/infra/setup_answers.ts";
 import type { ModelAccess } from "../../modules/proxy/models.ts";
 import { apiError, holdConnection, internalError, readBody, type ServerEnv } from "../http.ts";
 import type { ServerBoot } from "../boot.ts";
@@ -141,7 +141,7 @@ const patchSettingsBody = z
                 ),
             database: z.string().trim().min(1).refine(isContainerEnvValue, CONTAINER_ENV_VALUE_ERROR),
             user: z.string().trim().min(1).refine(isContainerEnvValue, CONTAINER_ENV_VALUE_ERROR),
-            password: z.string().min(1).refine(isContainerEnvValue, CONTAINER_ENV_VALUE_ERROR).optional(),
+            password: postgresPasswordSchema.optional(),
         }),
         embedding: z.discriminatedUnion("mode", [
             z.object({ mode: z.literal("off") }),
@@ -348,18 +348,6 @@ export function machineRoutes(
             const booting = bootConflict(c, boot, setup, "The engine, the Postgres, and the embedding settings");
             if (booting !== null) return booting;
         }
-        const embedding = body.value.embedding;
-        if (embedding?.mode === "api-key" && embedding.apiKey === undefined) {
-            const stored = readConfig().embedding;
-            const sameAddress = (embedding.baseURL ?? DEFAULT_API_BASE_URL) === (stored.baseURL ?? DEFAULT_API_BASE_URL);
-            const message =
-                stored.apiKey === undefined
-                    ? "The config holds no api key, thus an `api-key` backend must send one."
-                    : sameAddress
-                      ? null
-                      : "The stored api key belongs to a different address, thus a new address must send its key.";
-            if (message !== null) return apiError(c, "validation_error", message, { formErrors: [], fieldErrors: { embedding: [message] } });
-        }
         return saveSettings(body.value).match(
             () => {
                 // A change can finish the setup or fix a failed boot. The attempt does nothing in `starting` and in
@@ -367,7 +355,10 @@ export function machineRoutes(
                 void boot.start();
                 return c.json(serverSettings());
             },
-            (e) => internalError(c, e, "save the settings"),
+            (e) =>
+                e.type === "embedding_key_missing"
+                    ? apiError(c, "validation_error", e.message, { formErrors: [], fieldErrors: { embedding: [e.message] } })
+                    : internalError(c, e, "save the settings"),
         );
     });
 
@@ -607,13 +598,26 @@ function serverSettings(): ServerSettings {
  * Write the keys of `patch` over the config. A Postgres field that equals its channel default is not
  * frozen into the file, because `config.json` is shared by both build channels, and an all-defaults
  * connection drops the `postgres` key (refer to `explicitPostgresFields`). A secret that the patch does not
- * send keeps its stored value, because no client has it. The route refuses a new embedding address with no key first.
+ * send keeps its stored value, because no client has it. A stored embedding key goes with its address only, thus a new
+ * address with no key saves nothing.
  */
-function saveSettings(patch: SettingsPatch): Result<void, ConfigError> {
+function saveSettings(patch: SettingsPatch): Result<void, ConfigError | { type: "embedding_key_missing"; message: string }> {
     const read = readConfigForWrite();
     if (read.isErr()) return err(read.error);
     const config = read.value;
-    const embedding = patch.embedding?.mode === "api-key" ? { ...patch.embedding, apiKey: patch.embedding.apiKey ?? config.embedding.apiKey } : patch.embedding;
+    const stored = config.embedding;
+    if (patch.embedding?.mode === "api-key" && patch.embedding.apiKey === undefined) {
+        if (stored.apiKey === undefined) {
+            return err({ type: "embedding_key_missing", message: "The config holds no api key, thus an `api-key` backend must send one." });
+        }
+        if ((patch.embedding.baseURL ?? DEFAULT_API_BASE_URL) !== (stored.baseURL ?? DEFAULT_API_BASE_URL)) {
+            return err({
+                type: "embedding_key_missing",
+                message: "The stored api key belongs to a different address, thus a new address must send its key.",
+            });
+        }
+    }
+    const embedding = patch.embedding?.mode === "api-key" ? { ...patch.embedding, apiKey: patch.embedding.apiKey ?? stored.apiKey } : patch.embedding;
     // A key that the patch omits keeps its stored value, thus it stays absent from the patch layer: an `undefined`
     // value would overwrite the stored one. `runtime: null` is the one explicit clear.
     const next: Config = { ...config };
@@ -621,7 +625,7 @@ function saveSettings(patch: SettingsPatch): Result<void, ConfigError> {
     if (patch.runtime !== undefined) next.runtime = patch.runtime ?? undefined;
     if (embedding !== undefined) next.embedding = embedding;
     if (patch.postgres !== undefined) {
-        const explicit = explicitPostgresFields({ ...patch.postgres, password: patch.postgres.password ?? resolvePostgresConfig().password });
+        const explicit = explicitPostgresFields({ ...patch.postgres, password: patch.postgres.password ?? config.postgres?.password });
         next.postgres = Object.keys(explicit).length === 0 ? undefined : explicit;
     }
     return writeConfig(next);

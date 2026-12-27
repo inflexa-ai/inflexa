@@ -594,7 +594,7 @@ export function engineRefusal(testRun: boolean, name: string, composeProject: st
  * channel-aware defaults remove — and a pin cannot be healed from the channel whose default it does not equal
  * (that channel reads it back as a real choice). Older builds froze 8432 there; as a choice it would keep that
  * installation on the port it moves away from. So a port equal to a reserved value is treated as "no choice" on
- * BOTH sides of the boundary: `explicitPostgresFields` (setup.ts) never persists it, and `resolvePostgresConfig`
+ * BOTH sides of the boundary: `explicitPostgresFields` (setup.ts) never persists it, and `resolvePostgresAddress`
  * (config.ts) never honors it — falling back to THIS channel's sibling default, which self-heals a pin an older
  * build froze, on the first resolve, from either channel. Any OTHER value is a genuine user choice that
  * deliberately applies to both channels per the per-field override contract.

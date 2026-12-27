@@ -1,7 +1,7 @@
 // Postgres substrate for the embedded harness. The CLI provisions a
 // `pgvector/pgvector` container alongside the existing CLIProxyAPI proxy
 // (Docker or Podman, see lib/container.ts), and the future harness-wiring change
-// reads the resolved {@link PostgresConnection} to build a `PoolConfig` at the
+// reads the {@link PostgresConnection} to build a `PoolConfig` at the
 // composition root.
 //
 // The provisioning lifecycle lives in setup.ts (with its owning module, rather
@@ -19,12 +19,14 @@ export const DEFAULT_IMAGE = "pgvector/pgvector:0.8.5-pg18@sha256:12a379b47ad652
 
 // The default host-published Postgres port is channel-aware and lives in lib/env.ts (`env.postgresPort`,
 // from `stackPorts`): production 28432, dev 8434. It is NOT a constant here, so config.json never freezes a
-// non-channel-aware default — resolvePostgresConfig (lib/config.ts) fills it from env.
+// non-channel-aware default — resolvePostgresAddress (lib/config.ts) fills it from env.
 
-/** Default database, user, and password — local-only, user-overridable via config. */
+/** Default database and user — local-only, user-overridable via config. */
 export const DEFAULT_DATABASE = "inflexa";
 export const DEFAULT_USER = "inflexa";
-export const DEFAULT_PASSWORD = "inflexa";
+
+/** The password that every installation had in earlier releases. It counts as no password: `ensurePostgresConnection` replaces it. */
+export const FORMER_PASSWORD = "inflexa";
 
 /** In-container Postgres port — the image listens here; we publish the channel-aware `env.postgresPort` over it. */
 export const CONTAINER_PG_PORT = 5432;
@@ -37,19 +39,16 @@ export const CONTAINER_PG_PORT = 5432;
  */
 export const CONTAINER_DATA_PATH = "/var/lib/postgresql";
 
-/**
- * Fully-resolved Postgres connection — every field populated, no `undefined`.
- * Produced by {@link resolvePostgresConfig} (lib/config.ts) from the optional
- * `config.json` `postgres` key + per-field defaults. The future harness-wiring
- * change hands this to `createPool` as a `PoolConfig`.
- */
-export type PostgresConnection = {
+/** Where Postgres is and who connects, from the `postgres` key of `config.json` and the defaults (`resolvePostgresAddress`). */
+export type PostgresAddress = {
     host: string;
     port: number;
     database: string;
     user: string;
-    password: string;
 };
+
+/** A {@link PostgresAddress} with the password of this installation. Only `ensurePostgresConnection` makes one, thus no code can use a default password. */
+export type PostgresConnection = PostgresAddress & { password: string };
 
 /**
  * Expected, user-actionable provisioning failures. Discriminated by `type` per
@@ -68,13 +67,13 @@ export type PostgresError =
     | { type: "container_crash_loop"; message: string }
     | { type: "database_create_failed"; message: string }
     | { type: "vector_install_failed"; message: string }
-    | { type: "compose_not_available"; message: string };
+    | { type: "compose_not_available"; message: string }
+    | { type: "password_not_saved"; message: string }
+    | { type: "login_failed"; message: string };
 
 /** Ordinal result of a provisioning run — what the orchestrator did (or skipped). */
 export type ProvisionOutcome =
-    | { kind: "provisioned"; conn: PostgresConnection }
-    | { kind: "skipped_disabled"; conn: PostgresConnection }
-    | { kind: "skipped_no_start"; conn: PostgresConnection };
+    { kind: "provisioned"; conn: PostgresAddress } | { kind: "skipped_disabled"; conn: PostgresAddress } | { kind: "skipped_no_start"; conn: PostgresAddress };
 
 /** Options threaded from the `inflexa setup` command flags. */
 export type SetupOptions = {

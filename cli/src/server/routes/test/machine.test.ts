@@ -900,7 +900,7 @@ describe("the settings", () => {
             "/settings",
             json("PATCH", {
                 telemetry: true,
-                postgres: { host: "localhost", port: 9999, database: "inflexa", user: "me", password: "inflexa" },
+                postgres: { host: "localhost", port: 9999, database: "inflexa", user: "me" },
                 embedding: { mode: "api-key", apiKey: "sk-1" },
             }),
         );
@@ -975,6 +975,12 @@ describe("the settings", () => {
         const config = persistedConfig();
         expect(config["postgres"]).toEqual({ host: "db.example", port: 9999, password: "pg-secret-1" });
         expect(config["embedding"]).toEqual({ mode: "api-key", apiKey: "sk-secret-1", model: "text-embedding-3-large" });
+    });
+
+    test("PATCH refuses the Postgres password of earlier releases with 400, and saves nothing", async () => {
+        const postgres = { host: "127.0.0.1", port: env.postgresPort, database: "inflexa", user: "inflexa", password: "inflexa" };
+        expect((await routesWith().request("/settings", json("PATCH", { postgres }))).status).toBe(400);
+        expect(persistedConfig()["postgres"]).toBeUndefined();
     });
 
     describe("a stored embedding key and the address of its endpoint", () => {
@@ -1085,7 +1091,7 @@ describe("the settings", () => {
 
     test("PATCH refuses a password, a user, or a database with a NUL or a lone surrogate with 400 `validation_error`, and writes no config", async () => {
         const before = readFileSync(env.configPath, "utf8");
-        const valid = { host: "localhost", port: env.postgresPort, database: "inflexa", user: "inflexa", password: "inflexa" };
+        const valid = { host: "localhost", port: env.postgresPort, database: "inflexa", user: "inflexa" };
         for (const field of ["password", "user", "database"] as const) {
             for (const value of ["a\u0000b", "\ud800"]) {
                 const response = await routesWith().request("/settings", json("PATCH", { postgres: { ...valid, [field]: value } }));
@@ -1101,7 +1107,7 @@ describe("the settings", () => {
     test("PATCH refuses a reserved Postgres port with 400", async () => {
         const response = await routesWith().request(
             "/settings",
-            json("PATCH", { postgres: { host: "localhost", port: 8432, database: "inflexa", user: "inflexa", password: "inflexa" } }),
+            json("PATCH", { postgres: { host: "localhost", port: 8432, database: "inflexa", user: "inflexa" } }),
         );
         expect(response.status).toBe(400);
         expect(await jsonBody(response)).toMatchObject({ error: "validation_error" });
@@ -1112,7 +1118,7 @@ describe("the settings", () => {
         for (const port of [28432, 8432]) {
             const response = await routesWith().request(
                 "/settings",
-                json("PATCH", { postgres: { host: "localhost", port, database: "inflexa", user: "inflexa", password: "inflexa" } }),
+                json("PATCH", { postgres: { host: "localhost", port, database: "inflexa", user: "inflexa" } }),
             );
             expect(response.status, String(port)).toBe(400);
             const body = await errorBody(response);
@@ -1212,7 +1218,7 @@ describe("a settings change starts a boot attempt", () => {
 });
 
 /** A Postgres connection that a settings change can save: no reserved port, no default port. */
-const POSTGRES = { host: "localhost", port: 9999, database: "inflexa", user: "me", password: "inflexa" };
+const POSTGRES = { host: "localhost", port: 9999, database: "inflexa", user: "me" };
 
 // A setup step that runs uses the engine and the Postgres settings: a change of either one under it would split the step.
 describe("a settings change during a setup step", () => {
