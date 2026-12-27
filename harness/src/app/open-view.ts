@@ -151,9 +151,12 @@ function withLiveViews(value: unknown, replace: (liveView: unknown) => LiveView 
         return kept === undefined ? rest : { ...rest, liveView: kept };
     };
     if (LiveCardSchema.safeParse(members).success) {
-        // A stored part holds the members of its card in `data`.
         const data = parseUnknownRecord(members.data);
-        return ofCard(data === undefined ? members : { ...members, data: ofCard(data) });
+        if (data === undefined) return ofCard(members);
+        // A stored part holds the members of its card in `data`, thus a view beside it goes, whatever `replace` answers.
+        const { liveView: beside, ...part } = members;
+        if (beside !== undefined) replace(beside);
+        return { ...part, data: ofCard(data) };
     }
     return Object.fromEntries(Object.entries(members).map(([key, member]) => [key, withLiveViews(member, replace)]));
 }

@@ -619,6 +619,15 @@ describe("the live view of a card", () => {
         expect(await withoutUnreadableViews(readerOf([]), { type, id: data.id, data })).toEqual({ type, id: data.id, data: picture });
     });
 
+    it("is only in the data of a stored card: a view beside the data goes, also a readable one", async () => {
+        const { type, ...data } = cardOf(OWN);
+        const { liveView, ...picture } = data;
+        const stored = { type, id: data.id };
+
+        expect(await withoutUnreadableViews(readerOf([]), { ...stored, data, liveView })).toEqual({ ...stored, data });
+        expect(await withoutUnreadableViews(readerOf([]), { ...stored, data: picture, liveView })).toEqual({ ...stored, data: picture });
+    });
+
     it("is gone after a failed decision, and when nobody can read its form", async () => {
         const later = { ...cardOf(OWN), liveView: { version: 2, view: { secret: "Patient 17" } } };
 

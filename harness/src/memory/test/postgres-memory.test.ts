@@ -1367,6 +1367,7 @@ describe("readView findings", () => {
             ["challenger", "active"],
             ["only-refuted-refuter", "contested"],
             ["hypothesis-challenger", "active"],
+            ["duplicate-challenger", "active"],
         ]);
     });
 

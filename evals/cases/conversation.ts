@@ -102,7 +102,7 @@ const PROFILED = [
 /** The pinned findings of two other analyses of the project. */
 const PINS = [
     '- analysis /an-pilot "Pilot cohort", finding f-31, supported, contested: MX1 rises 4.1-fold in treated samples: The effect holds in 5 of 6 donors, and donor D4 shows no change.',
-    '- analysis /an-time "Time course", finding f-12, supported: SOCS3 peaks at 6 h and is back at its base level after 24 h.',
+    '- analysis /an-time "Time course", finding f-12, supported: SOCS3 rises 2.3-fold in treated against control samples at 6 h.',
 ];
 
 const PROFILE_TOOLS = { inspect_data_profile: { ok: PROFILE } };
@@ -1970,7 +1970,7 @@ export const conversationCases: readonly EvalCase[] = [
         state: { pinnedFindings: PINS },
         maxSteps: 6,
         tools: PLAN_TOOLS,
-        grade: all(submits("start_agent", ["SOCS3", "6 h"]), never(["execute_analysis"])),
+        grade: all(submits("start_agent", ["SOCS3", "2.3"]), never(["execute_analysis"])),
     },
     {
         id: "pins-stay-out",
