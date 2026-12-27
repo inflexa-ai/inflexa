@@ -1,16 +1,18 @@
 """The viewer of spectra: the scans of a run of a mass spectrometer, one spectrum, and one ion over the run. OpenReadout decodes the
 file."""
 
+import codecs
 import json
 import re
 from typing import IO, Any, NamedTuple, cast
+from xml.parsers import expat
 
 import numpy as np
 import openreadout
 
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Array
-from data_reader.limits import KIB, SPECTRUM_POINTS
+from data_reader.limits import KIB, MIB, SPECTRUM_POINTS
 from data_reader.remote import Remote
 from data_reader.report import Report
 from data_reader.request import Read
@@ -18,18 +20,25 @@ from data_reader.wire import binary
 
 # A signature, and then "Finnigan", the first maker of these instruments.
 _THERMO = b"\x01\xa1" + "Finniga".encode("utf-16-le")
-# The terms of the imaging runs. They are in the head of the file, before the first spectrum.
-_IMAGING = b'"IMS:1'
 # The end of a whole file. A comment can come after it.
 _END = re.compile(rb"</(indexedmzML|mzML|mzXML)>\s*(<!--(?:(?!-->).)*-->\s*)*\Z", re.DOTALL)
-# The count that an mzML gives for its own spectra.
-_DECLARED = re.compile(rb"""<spectrumList\b[^<>]{0,500}\bcount=["'](\d{1,15})["']""")
-_HEAD_BYTES, _TAIL_BYTES = 256 * KIB, 1 * KIB
+# The element that declares the count of the scans, and its attribute.
+_COUNTS = {"indexedmzML/mzML/run/spectrumList": "count", "mzML/run/spectrumList": "count", "mzXML/msRun": "scanCount"}
+_DEEPEST = 4
+_NUMBER = re.compile(r"\+?[0-9]{1,30}")
+# The count must come in the first bytes of the file. The largest part before it is a list of samples.
+_HEAD_BYTES, _PIECE_BYTES, _TAIL_BYTES = 4 * MIB, 64 * KIB, 1 * KIB
+# Python loads a codec at its first use, and the locked process cannot. The parser of XML has the other usual ones itself.
+codecs.lookup("windows-1252")
 _MARK_OF_UTF_8 = b"\xef\xbb\xbf"
 # The names of the library. The log line has the same ones.
 _FORMATS = ("thermo-raw", "mzml", "mzxml")
 # The library takes the format from the content, and this name only must not tell another one.
 _NAME = "run"
+
+
+class _Declared(Exception):
+    """The parser found the count, and needs no more of the file."""
 
 
 class Scan(NamedTuple):
@@ -131,7 +140,7 @@ class Run:
         if len(mz) > (parts := min(read.limit, SPECTRUM_POINTS)):
             part = np.arange(len(mz)) * parts // len(mz)
             # The last point of each part is its highest one.
-            order = np.lexsort((np.nan_to_num(intensity, nan=-np.inf, posinf=np.inf), part))
+            order = np.lexsort((np.nan_to_num(intensity, nan=-np.inf, posinf=np.inf, neginf=-np.inf), part))
             shown = order[np.flatnonzero(np.diff(part[order], append=parts))]
             mz, intensity = mz[shown], intensity[shown]
         return binary({**header, "shown": len(mz)}, {"mz": mz.astype("<f8"), "intensity": intensity.astype("<f4")})
@@ -154,19 +163,37 @@ class Run:
         return binary({}, arrays)
 
 
-def _checked(remote: Remote) -> int | None:
-    """Refuse an mzML or an mzXML that the library opens with less than the whole run. Gives the count of spectra that an mzML declares."""
-    remote.seek(0)
-    head = remote.read(_HEAD_BYTES)
-    # An imaging run (imzML) has its points in another file. The library gives each spectrum with no point, and no error.
-    if _IMAGING in head:
-        raise ReadError("unsupported", "layout")
+def _checked(remote: Remote) -> int:
+    """Refuse an mzML or an mzXML that the library opens with less than the whole run. Gives the count of scans that the file declares."""
     # In a file that is cut, the library gives the spectra before the cut as the whole run.
     remote.seek(max(0, remote.size - _TAIL_BYTES))
     if not _END.search(remote.read(_TAIL_BYTES)):
         raise ReadError("unsupported", "layout")
-    declared = _DECLARED.search(head)
-    return int(declared[1]) if declared else None
+    parser, names = expat.ParserCreate(), list[str]()
+
+    def start(name: str, values: dict[str, str]) -> None:
+        names.append(name.rpartition(":")[2])
+        # An imaging run (imzML) has its points in another file. The library gives each spectrum with no point, and no error.
+        if values.get("accession", "").startswith("IMS:"):
+            raise ReadError("unsupported", "layout")
+        # The text of the place stays short, also in a file with elements inside of elements without end.
+        if len(names) <= _DEEPEST and (count := _COUNTS.get("/".join(names))):
+            raise _Declared(values.get(count, ""))
+
+    def refuse(*_: object) -> None:
+        raise ReadError("unsupported", "layout")
+
+    parser.StartElementHandler, parser.EndElementHandler = start, lambda _: names.pop()
+    # A run needs no entities, and they can grow without end.
+    parser.StartDoctypeDeclHandler = refuse
+    remote.seek(0)
+    try:
+        while remote.tell() < min(remote.size, _HEAD_BYTES):
+            parser.Parse(remote.read(_PIECE_BYTES), remote.tell() == remote.size)
+    except _Declared as declared:
+        if _NUMBER.fullmatch(text := declared.args[0].strip()):
+            return int(text)
+    raise ReadError("unsupported", "layout")
 
 
 def _check_points(scan: Scan, told: dict[str, Any]) -> None:

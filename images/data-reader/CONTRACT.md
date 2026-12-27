@@ -177,7 +177,7 @@ The files with spectra are mzML, mzXML, and Thermo `.raw`. The reader finds them
 - A spectrum with more points than `limit`, or than 400,000, comes in this many parts with an equal count of points, and each part gives its highest point. `shown` is then smaller than `points`. Ask for a smaller range to see each point.
 - An `ion` is the sum of the intensity in the range. For a scan with a profile and peaks, it is the sum of the peaks. For a scan with only a profile, it is the sum of its points, which grows with their count.
 - In an mzML and an mzXML, the list of the scans takes the whole file, and an ion takes it two times. Thus the list can give `too-large` for a file above 512 MiB, and an ion for a file above 256 MiB. The facts and a spectrum still open when the file has an index.
-- An imaging run (imzML), a file that is cut, a file in gzip, a file whose index leaves scans out, a spectrum of an optical detector, and a spectrum that lost its points give `unsupported`.
+- An imaging run (imzML), a file that is cut, a file in gzip, a file whose index leaves scans out, a file that does not declare its count of scans in its first 4 MiB (`count` of `spectrumList`, `scanCount` of `msRun`), a spectrum of an optical detector, and a spectrum that lost its points give `unsupported`.
 
 **A selection.** When a person asks about a spectrum or a part of it, the app records:
 

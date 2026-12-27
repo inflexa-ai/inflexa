@@ -201,16 +201,16 @@ class Slide:
             for record, name, _ in self._records("NONHIER", layer):
                 if name != wanted or not len(items := self._items(1, record, _ITEM_NUMBERS)):
                     continue
-                place = self._place(*items[0, 2:].tolist())
-                self._remote.plan([place])
-                data = self._bytes(place)
                 size = self._columns // self._side * (self._rows // self._side) * _PHOTO.itemsize
                 if size > DIRECTORY_BYTES:
                     raise ReadError("too-large", "address_space", needed=size)
+                place = self._place(*items[0, 2:].tolist())
+                self._remote.plan([place])
+                data = self._bytes(place)
                 unpacked = zlib.decompressobj()
                 if is_packed:
                     data = unpacked.decompress(data, size + 1)
-                if len(data) != size or (is_packed and not unpacked.eof):
+                if len(data) != size or (is_packed and (not unpacked.eof or unpacked.unused_data)):
                     raise ReadError("unsupported", "layout")
                 return np.frombuffer(data, _PHOTO)
         # The settings name a table that is not there. Its pictures do not lie side by side.

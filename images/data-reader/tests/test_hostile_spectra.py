@@ -133,11 +133,69 @@ def test_an_index_of_an_mzxml_that_names_more_scans(run: RunFile) -> None:
     assert run.read("spectrum", scan=len(RUN), mz=None).refusal == (404, "not_found")
 
 
-@pytest.mark.parametrize("quote", [b'"', b"'"])
-def test_an_index_that_leaves_a_scan_out(run: RunFile, quote: bytes) -> None:
-    whole = GOOD["mzml"].replace(b'<spectrumList count="8">', b"<spectrumList count=" + quote + b"8" + quote + b">")
-    start = whole.index(b'<offset idRef="scan=103"')
-    run.path.write_bytes(whole[:start] + whole[whole.index(b"</offset>", start) + len(b"</offset>") :])
+def without_a_scan(name: str) -> bytes:
+    """The index does not name the third scan, and the file still declares all 8."""
+    start = GOOD[name].index({"mzml": b'<offset idRef="scan=103"', "mzxml": b'<offset id="103"'}[name])
+    return GOOD[name][:start] + GOOD[name][GOOD[name].index(b"</offset>", start) + len(b"</offset>") :]
+
+
+# The start tag of the list, and what comes before the run. Each one is XML, and the count is 8 or not clear.
+DECLARED = {
+    "as each program writes it": (b'<spectrumList count="8">', b""),
+    "single quotes": (b"<spectrumList count='8'>", b""),
+    "spaces": (b'<spectrumList count\t=\n"8" >', b""),
+    "zeros in front": (b'<spectrumList count="0000000000000000000000008">', b""),
+    "another count after it": (b'<spectrumList count="8" data-count="7">', b""),
+    "a count of another space of names": (b'<spectrumList count="8" xmlns:x="x" x:count="7">', b""),
+    "a count in a text": (b'<spectrumList count="8" a=" count=\'7\'">', b""),
+    "an end mark in a text": (b'<spectrumList a=">" count="8">', b""),
+    "a long text in front": (b'<spectrumList a="' + bytes(b"a" * 1_000) + b'" count="8">', b""),
+    "no count": (b"<spectrumList>", b""),
+    "two counts": (b'<spectrumList count="8" count="7">', b""),
+    "no number": (b'<spectrumList count="7_">', b""),
+    "a comment with another list": (b'<spectrumList count="8">', b'<!-- <run><spectrumList count="7"> -->'),
+    "another list outside of the run": (b'<spectrumList count="8">', b'<x><spectrumList count="7"/></x>'),
+    "a long comment in front": (b'<spectrumList count="8">', b"<!--" + b"a" * 300_000 + b"-->"),
+}
+
+
+def moved(data: bytes, by: int) -> bytes:
+    """The places of an index after more bytes in front of the run."""
+    return re.sub(rb"(<offset [^>]*>|<indexListOffset>)(\d+)", lambda found: found[1] + str(int(found[2]) + by).encode(), data)
+
+
+@pytest.mark.parametrize("form", DECLARED)
+def test_an_index_that_leaves_a_scan_out(run: RunFile, form: str) -> None:
+    tag, before = DECLARED[form]
+
+    def changed(data: bytes) -> bytes:
+        more = len(before) + len(tag) - len(b'<spectrumList count="8">')
+        return moved(data, more).replace(b'<run id="a run">', before + b'<run id="a run">').replace(b'<spectrumList count="8">', tag)
+
+    run.path.write_bytes(changed(GOOD["mzml"]))
+    whole = run.read("facts")
+    assert whole.refusal == UNSUPPORTED if form in ("no count", "two counts", "no number") else whole.json["scans"] == 8
+    run.path.write_bytes(changed(without_a_scan("mzml")))
+    assert run.read("facts").refusal == UNSUPPORTED
+
+
+def test_an_index_of_an_mzxml_that_leaves_a_scan_out(run: RunFile) -> None:
+    run.path.write_bytes(without_a_scan("mzxml"))
+    assert run.read("facts").refusal == UNSUPPORTED
+    run.path.write_bytes(GOOD["mzxml"].replace(b' scanCount="8"', b""))
+    assert run.read("facts").refusal == UNSUPPORTED
+
+
+def test_a_head_with_no_end(run: RunFile) -> None:
+    """The reader does not go through the whole file for the start of the list."""
+    run.path.write_bytes(mzml(RUN, has_index=False, head=f"<x a='{'a' * (40 << 20)}'/>"))
+    before = run.reader.next_line()
+    assert run.read("facts").refusal in REFUSALS
+    assert run.reader.line(before)["storage_bytes"] < 10 << 20
+
+
+def test_a_file_with_its_own_entities(run: RunFile) -> None:
+    run.path.write_bytes(GOOD["no index"].replace(b"<indexedmzML", b'<!DOCTYPE x [<!ENTITY e "8">]><indexedmzML', 1))
     assert run.read("facts").refusal == UNSUPPORTED
 
 

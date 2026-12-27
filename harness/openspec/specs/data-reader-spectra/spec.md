@@ -106,7 +106,7 @@ The reader SHALL refuse with `unsupported` a spectrum that it cannot decode, who
 - **THEN** each read is 422 `unsupported`, and the spectra before the cut do not show as the whole run
 
 #### Scenario: An index that leaves a scan out
-- **WHEN** the index of an mzML has fewer spectra than the file declares
+- **WHEN** the index of an mzML or an mzXML has fewer scans than the file declares, or the file declares no clear count in its first 4 MiB
 - **THEN** the answer to the facts is 422 `unsupported`
 
 #### Scenario: A spectrum that lost its points

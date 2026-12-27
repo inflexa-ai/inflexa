@@ -112,6 +112,21 @@ def test_a_point_with_no_number_does_not_hide_a_peak(run: RunFile) -> None:
     run.path.write_bytes(mzml([scan((1, 2), (2, 6), (3, float("nan")), (4, 1)), scan((1, float("inf")), (2, 3e38))]))
     assert run.read("spectrum", scan=0, mz=None, limit=1).arrays["intensity"].tolist() == [6]
     assert run.read("spectrum", scan=1, mz=None, limit=1).arrays["mz"].tolist() == [1]
+    least = float(np.finfo("f4").min)
+    run.path.write_bytes(mzml([scan((1, least), (2, float("-inf")))]))
+    assert run.read("spectrum", scan=0, mz=None, limit=1).arrays["mz"].tolist() == [1]
+
+
+@pytest.mark.parametrize("encoding", ["UTF-8", "ISO-8859-1", "windows-1252", "US-ASCII"])
+@pytest.mark.parametrize("name", FORMATS)
+def test_a_text_in_another_encoding(run: RunFile, name: str, encoding: str) -> None:
+    """The process that decodes cannot load a codec after its lock."""
+    start = f'<?xml version="1.0" encoding="{encoding}"?>'.encode()
+    # Without its index, a file can have a head of another length.
+    whole = re.sub(rb"<index(List| ).*(?=</(indexedmzML|mzXML)>)", b"", FORMATS[name](RUN), flags=re.DOTALL)
+    whole = re.sub(rb"<\?xml[^>]*\?>", start, whole)
+    run.path.write_bytes(whole)
+    assert run.read("facts").json == {"viewer": "spectra", "scans": 3}
 
 
 def test_a_spectrum_that_is_larger_than_an_answer(run: RunFile) -> None:

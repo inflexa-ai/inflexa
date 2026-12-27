@@ -164,6 +164,26 @@ def test_a_table_of_places_with_no_item(slide: SlideFile, table: str) -> None:
     assert slide.facts().refusal == (422, "unsupported")
 
 
+def test_bytes_after_a_packed_table_of_places(slide: SlideFile) -> None:
+    packed = replace(GOOD, table="packed").files()
+    index = bytearray(packed["Index.dat"])
+    [size] = struct.unpack_from("<I", index, len(index) - 8)
+    struct.pack_into("<I", index, len(index) - 8, size + 4)
+    slide.put({**packed, "Index.dat": bytes(index), "Data0000.dat": packed["Data0000.dat"] + b"more"})
+    assert slide.facts().refusal == (422, "unsupported")
+
+
+def test_a_grid_with_too_many_photos_for_its_table(slide: SlideFile) -> None:
+    """The settings tell the size of the table, thus the reader does not fetch it."""
+    files = replace(GOOD, settings={"IMAGENUMBER_X": str(1 << 13), "IMAGENUMBER_Y": str(1 << 13)}).files()
+    index = bytearray(files["Index.dat"])
+    struct.pack_into("<2I", index, len(index) - 12, len(files["Data0000.dat"]), 5 << 20)
+    slide.put({**files, "Index.dat": bytes(index), "Data0000.dat": files["Data0000.dat"] + bytes(5 << 20)})
+    before = slide.reader.next_line()
+    assert slide.facts().refusal == (422, "too-large")
+    assert slide.reader.line(before)["storage_bytes"] < 2 << 20
+
+
 @pytest.mark.parametrize("change", [{"NONHIER_1_COUNT": "0"}, {"NONHIER_1_VAL_0": "another"}])
 @pytest.mark.parametrize("table", ["plain", "packed"])
 def test_a_table_of_places_with_no_record(slide: SlideFile, table: str, change: dict[str, str]) -> None:
