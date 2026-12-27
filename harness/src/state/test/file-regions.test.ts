@@ -34,10 +34,7 @@ afterEach(async () => {
     await drop();
 });
 
-const FILE: RegionFile = { projectId: "p1", fileKey: "k1", previousKeys: [] };
-
-/** The same file after a move for which the host made a new key. */
-const MOVED: RegionFile = { projectId: "p1", fileKey: "k2", previousKeys: ["k1"] };
+const FILE: RegionFile = { projectId: "p1", fileKey: "k1" };
 
 const IMAGE: RegionPlace = {
     kind: "image",
@@ -168,7 +165,7 @@ describe("the regions belong to a project and to the key of a file", () => {
     it("scenario: a renamed file", async () => {
         const made = await make();
         // The path is no part of the file of a region, thus the host gives the same file after a rename.
-        expect(await read({ projectId: "p1", fileKey: "k1", previousKeys: [] })).toEqual([made]);
+        expect(await read({ projectId: "p1", fileKey: "k1" })).toEqual([made]);
         const { rows } = await pool.query<{ column_name: string }>(
             "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'cortex_file_regions' AND column_name IN ('path', 'owner_id', 'owner_kind')",
         );
@@ -178,35 +175,6 @@ describe("the regions belong to a project and to the key of a file", () => {
     it("scenario: a new file at an old path", async () => {
         await make();
         expect(await read({ ...FILE, fileKey: "k9" })).toEqual([]);
-    });
-
-    it("scenario: a move to another drive before the next look", async () => {
-        const before = await make({ region: drawn({ name: "before" }) });
-        expect(await read(MOVED)).toEqual([before]);
-        const after = await make({ region: drawn({ name: "after" }) }, MOVED);
-        expect(await read(MOVED)).toEqual([before, after]);
-        const { rows } = await pool.query<{ name: string; file_key: string }>("SELECT name, file_key FROM cortex_file_regions ORDER BY created_at");
-        expect(rows).toEqual([
-            { name: "before", file_key: "k1" },
-            { name: "after", file_key: "k2" },
-        ]);
-    });
-
-    it("gives each region one time when the previous key is the key", async () => {
-        const made = await make();
-        expect(await read({ ...FILE, previousKeys: ["k1"] })).toEqual([made]);
-    });
-
-    it("gives the regions on three keys of one file as one list, the oldest first", async () => {
-        const second = { projectId: "p1", fileKey: "k2", previousKeys: ["k1"] };
-        const third = { projectId: "p1", fileKey: "k3", previousKeys: ["k2", "k1"] };
-        await make({ region: drawn({ name: "on k1" }) });
-        await make({ region: drawn({ name: "on k2" }) }, second);
-        await make({ region: drawn({ name: "on k3" }) }, third);
-
-        expect(await namesOf(third)).toEqual(["on k1", "on k2", "on k3"]);
-        // The key of a file that came back is also in the previous keys.
-        expect(await namesOf({ ...third, previousKeys: ["k2", "k3", "k1", "k2"] })).toEqual(["on k1", "on k2", "on k3"]);
     });
 
     it("gives the oldest first", async () => {
@@ -334,7 +302,7 @@ describe("the key of a region", () => {
     it("has the collation of the key of an item", async () => {
         const { rows } = await pool.query<{ collation_name: string | null }>(
             `SELECT collation_name FROM information_schema.columns
-             WHERE table_schema = current_schema() AND (table_name, column_name) IN (('cortex_file_regions', 'file_key'), ('cortex_items', 'file_id'))`,
+             WHERE table_schema = current_schema() AND (table_name, column_name) IN (('cortex_file_regions', 'file_key'), ('cortex_listed_files', 'file_key'))`,
         );
         expect(rows).toEqual([{ collation_name: null }, { collation_name: null }]);
     });
@@ -350,14 +318,6 @@ describe("a file has at most 200 regions in a project", () => {
         await make({}, { ...FILE, fileKey: "k9" });
     });
 
-    it("counts the key and the previous key together", async () => {
-        await fill(MAX_FILE_REGIONS - 1);
-        await make({}, MOVED);
-        expect(await refusalOf({}, MOVED)).toEqual({ type: "region_limit_reached" });
-        expect(await countRows()).toBe(MAX_FILE_REGIONS);
-    });
-
-    /** A pool whose transaction stops before its `COMMIT` until the test releases it. */
     function heldAtCommit(): { readonly held: Connectable; readonly reached: Promise<number>; readonly release: () => void } {
         const reached = Promise.withResolvers<number>();
         const released = Promise.withResolvers<undefined>();
@@ -415,25 +375,9 @@ describe("a file has at most 200 regions in a project", () => {
     it("scenario: two persons draw the last one", async () => {
         await lastOneOfTwo(FILE, FILE);
     });
-
-    it("scenario: two persons draw the last one, and only one of them knows the previous key", async () => {
-        // The first one writes under the previous key, which each of the two counts.
-        await lastOneOfTwo(FILE, MOVED);
-    });
-
-    it("scenario: two persons draw the last one, and the key of the first one is an older previous key of the other", async () => {
-        await lastOneOfTwo(FILE, { projectId: "p1", fileKey: "k3", previousKeys: ["k2", "k1"] });
-    });
 });
 
 describe("a caller that runs again gives the id of the region", () => {
-    it("gives the region of the first call after the file got a new key", async () => {
-        const id = randomUUID();
-        const first = await make({ id });
-        expect(await make({ id }, MOVED)).toEqual(first);
-        expect(await countRows()).toBe(1);
-    });
-
     it("gives the region of the first call, and writes nothing", async () => {
         const id = randomUUID();
         const first = await make({ id });

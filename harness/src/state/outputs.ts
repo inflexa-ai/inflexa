@@ -8,6 +8,11 @@
  * Each write skips each path that breaks the rule of the table ({@link isItemPath}), thus one file with an unusual name
  * costs only its own row. Each accessor takes the querier of the caller and opens no transaction, except
  * {@link replaceStepOutputs}, which takes a pool.
+ *
+ * Order of the row locks of {@link recordStoredFiles}: the outputs, the profile row of the drive, its listed rows, the
+ * marks of the cleanup, then the words. Postgres runs a data-changing CTE that nothing reads after the rest of the
+ * statement, the last one first: `listed` locks the profile row before a word, thus a removal of the drive cannot
+ * deadlock with the record. Keep `listed` last.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -22,7 +27,6 @@ import {
     cleanText,
     eachPage,
     factsRecord,
-    isFileKey,
     isItemPath,
     keyOrNull,
     ownerIdOf,
@@ -223,31 +227,14 @@ export function deleteSessionOutputs(q: Querier, analysisId: string, paths: read
 }
 
 /**
- * One page of {@link recordStoredFiles}: `$1` the analysis, `$2` the index root, `$3` the entries, `$4` the folder of the
- * analysis in the index root. An entry is a stored file, or a folder with `entry`, which stands for a dataset. One
- * statement, thus the key of an output, its words, and its listed row change together.
- *
- * - `matched`: a file matches an output of its size, and a folder matches a dataset. A Zarr
- *   store takes the key of its metadata only, because a call without it does not name the entry file.
- * - `words` are the notes that hang on an output that has a key now. The newest one of a key moves to the key, and the
- *   note that the key had goes. `moved` reads `replaced` first, thus the delete runs before the update takes the key.
- * - `targets` are the rows of the listing. A dataset that is listed keeps its facts, and gets only the key.
+ * The move of the words that hang on the outputs of `$1` in `source` (`path`, `file_key`) to the keys. The newest note
+ * of a key moves, and the note that the key had goes. `moved` reads `replaced` first, thus the delete runs before the
+ * update takes the key.
  */
-const RECORD_STORED_PAGE = `WITH input AS (
-        SELECT * FROM json_to_recordset($3::json) AS r(path text, version text, size_bytes bigint, file_key text, entry boolean, metadata boolean)),
-    matched AS (
-        SELECT o.path, r.version, COALESCE(r.file_key, o.file_key) AS file_key, o.shape, o.members, o.any_slice_name, o.size_bytes, o.format, o.columns
-        FROM input r JOIN cortex_outputs o ON o.analysis_id = $1 AND o.path = r.path
-        WHERE CASE WHEN r.entry THEN o.shape <> 'file' AND (o.shape <> 'zarr' OR r.metadata) ELSE o.shape = 'file' AND o.size_bytes = r.size_bytes END),
-    written AS (
-        UPDATE cortex_outputs AS o SET file_key = m.file_key, stored_version = CASE WHEN o.shape = 'file' THEN m.version END
-        FROM matched m
-        WHERE o.analysis_id = $1 AND o.path = m.path
-          AND (o.file_key IS DISTINCT FROM m.file_key OR (o.shape = 'file' AND o.stored_version IS DISTINCT FROM m.version))
-        RETURNING 1),
-    words AS (
+function moveWordsSql(source: string): string {
+    return `words AS (
         SELECT n.path, m.file_key, row_number() OVER (PARTITION BY m.file_key ORDER BY n.updated_at DESC, n.path) AS rank
-        FROM matched m JOIN cortex_file_notes n ON n.analysis_id = $1 AND n.path = m.path
+        FROM ${source} m JOIN cortex_file_notes n ON n.analysis_id = $1 AND n.path = m.path
         WHERE m.file_key IS NOT NULL),
     replaced AS (
         DELETE FROM cortex_file_notes AS n USING words w WHERE w.rank = 1 AND n.file_key = w.file_key RETURNING 1),
@@ -255,7 +242,44 @@ const RECORD_STORED_PAGE = `WITH input AS (
         DELETE FROM cortex_file_notes AS n USING words w WHERE w.rank > 1 AND n.analysis_id = $1 AND n.path = w.path),
     moved AS (
         UPDATE cortex_file_notes AS n SET file_key = w.file_key, path = NULL FROM words w
-        WHERE w.rank = 1 AND n.analysis_id = $1 AND n.path = w.path AND (SELECT count(*) FROM replaced) >= 0),
+        WHERE w.rank = 1 AND n.analysis_id = $1 AND n.path = w.path AND (SELECT count(*) FROM replaced) >= 0)`;
+}
+
+/**
+ * The second statement of a page: `$1` the analysis, `$2` its paths. A write of words holds the row of an output while
+ * it puts them on the output. The first statement waits for that row, but it reads the notes with the snapshot from
+ * before the wait. This statement has a new one.
+ */
+const MOVE_LATE_WORDS = `WITH keyed AS (SELECT path, file_key FROM cortex_outputs WHERE analysis_id = $1 AND path = ANY($2::text[])),
+    ${moveWordsSql("keyed")}
+    SELECT 1`;
+
+/**
+ * One page of {@link recordStoredFiles}: `$1` the analysis, `$2` the index root, `$3` the entries, `$4` the folder of the
+ * analysis in the index root. An entry is a stored file, or a folder with `entry`, which stands for a dataset. One
+ * statement, thus the key of an output, its words, and its listed row change together.
+ *
+ * - `matched`: a file matches an output of its size. A folder matches a dataset only when the call proves its entry
+ *   file: a Zarr store by the metadata of its root, and a series by each of its files. A part of a series can have
+ *   another first name than the whole, and a call with a part changes no key.
+ * - The words of an output that has a key now move to the key: see {@link moveWordsSql}.
+ * - `targets` are the rows of the listing. A dataset that is listed keeps its facts, and gets only the key.
+ */
+const RECORD_STORED_PAGE = `WITH input AS (
+        SELECT * FROM json_to_recordset($3::json) AS r(path text, version text, size_bytes bigint, file_key text, entry boolean, metadata boolean, files int)),
+    matched AS (
+        SELECT o.path, r.version, COALESCE(r.file_key, o.file_key) AS file_key, o.shape, o.members, o.any_slice_name, o.size_bytes, o.format, o.columns
+        FROM input r JOIN cortex_outputs o ON o.analysis_id = $1 AND o.path = r.path
+        WHERE CASE WHEN NOT r.entry THEN o.shape = 'file' AND o.size_bytes = r.size_bytes
+                   WHEN o.shape = 'zarr' THEN r.metadata OR r.files >= o.members
+                   ELSE o.shape <> 'file' AND r.files >= o.members END),
+    written AS (
+        UPDATE cortex_outputs AS o SET file_key = m.file_key, stored_version = CASE WHEN o.shape = 'file' THEN m.version END
+        FROM matched m
+        WHERE o.analysis_id = $1 AND o.path = m.path
+          AND (o.file_key IS DISTINCT FROM m.file_key OR (o.shape = 'file' AND o.stored_version IS DISTINCT FROM m.version))
+        RETURNING 1),
+    ${moveWordsSql("matched")},
     root AS (SELECT FROM cortex_index_root_profiles WHERE index_root_id = $2 FOR KEY SHARE),
     targets AS (
         SELECT CASE WHEN $4 = '' THEN path ELSE $4 || '/' || path END AS path, file_key, version, shape, members, any_slice_name, size_bytes, format, columns
@@ -283,6 +307,8 @@ type StoredEntry = {
     readonly file_key: string | null;
     readonly entry: boolean;
     readonly metadata: boolean;
+    /** The count of the files of the call directly in the folder, 0 for a file. */
+    readonly files: number;
 };
 
 /** The last segment of a path and the folder that holds it, `""` for the top. */
@@ -310,14 +336,17 @@ function entriesOfFolders(files: readonly StoredFile[]): StoredEntry[] {
         const file = names.get(name);
         const fileKey = file === undefined ? null : keyOrNull(file.fileKey);
         if (file === undefined || fileKey === null) return [];
-        return [{ path, version: file.version, size_bytes: null, file_key: fileKey, entry: true, metadata: ZARR_FILES.includes(name) }];
+        // `.zattrs` is the entry file of an array store only, which `.zarray` shows: a group store has `.zgroup`.
+        const metadata = name === "zarr.json" || name === ".zgroup" || (ZARR_FILES.includes(name) && names.has(".zarray"));
+        return [{ path, version: file.version, size_bytes: null, file_key: fileKey, entry: true, metadata, files: sorted.length }];
     });
 }
 
 /**
  * Record the version and the key of each stored copy of an analysis file, and give the count of changed outputs. Each
  * copy is in the same index root, and `folder` is the folder of the analysis in it, `""` for the top. The size of an
- * output must match the size of its copy. A dataset gets the key of its entry file. A `null` key removes no key.
+ * output must match the size of its copy. A dataset gets the key of its entry file, when the call proves which file that
+ * is (see `RECORD_STORED_PAGE`). A `null` key removes no key.
  *
  * The words of an output go to its key. Each file is also listed at its place in the index root, with the columns of its
  * output, until the next look replaces the row. An index root with no profile row gets no listed file.
@@ -336,6 +365,7 @@ export function recordStoredFiles(
             file_key: keyOrNull(file.fileKey),
             entry: false,
             metadata: false,
+            files: 0,
         })),
         ...entriesOfFolders(kept),
     ];
@@ -345,23 +375,11 @@ export function recordStoredFiles(
                 text: RECORD_STORED_PAGE,
                 values: [place.analysisId, place.indexRootId, JSON.stringify(page), place.folder],
             });
+            const paths = page.filter((entry) => entry.file_key !== null).map((entry) => entry.path);
+            if (paths.length > 0) await q.query({ text: MOVE_LATE_WORDS, values: [place.analysisId, paths] });
             return presentFirst(rows, "the count of a record of stored files").changed;
         }),
     ).map(sumOf);
-}
-
-/** The outputs of the analyses that have one of the keys. The order of the entries is not defined. */
-export function findOutputsByKey(q: Querier, keys: readonly string[]): ResultAsync<{ analysisId: string; path: string; fileKey: string }[], DbError> {
-    // A text that is no key names no output, and a NUL or a lone surrogate fails the statement.
-    return eachPage([...new Set(keys.filter(isFileKey))], (page) =>
-        tryQuery("outputs.findOutputsByKey", async () => {
-            const { rows } = await q.query<{ analysis_id: string; path: string; file_key: string }>({
-                text: "SELECT analysis_id, path, file_key FROM cortex_outputs WHERE file_key = ANY($1::text[])",
-                values: [page],
-            });
-            return rows.map((row) => ({ analysisId: row.analysis_id, path: row.path, fileKey: row.file_key }));
-        }),
-    ).map((pages) => pages.flat());
 }
 
 /** The names that are an analysis with a record. */

@@ -29,7 +29,7 @@
  * with no sandbox backend, thus it only marks each lease of the analysis `released`, and
  * the sweep of the sandbox reconciler then removes the machine and after it the row), the
  * download ledger (`cortex_downloads`: a row belongs to the key of a file, and it names the
- * analysis that made it), the regions of files (`cortex_file_regions`: a row belongs to a
+ * analysis that made it), the words that the profile of a drive wrote, the regions of files (`cortex_file_regions`: a row belongs to a
  * project and to the key of a file, thus it stays), and workspace files on disk (the embedder
  * owns their disposal).
  */
@@ -91,7 +91,15 @@ const THREAD_KEYED_DELETES: readonly { readonly op: string; readonly sql: string
  */
 const ANALYSIS_KEYED_STATEMENTS: readonly { readonly op: string; readonly sql: string }[] = [
     // The notes go first, thus the delete of the outputs has no note to cascade to. A note of the analysis on the key of
-    // a file has no output to go with, and a note of a profile names no analysis.
+    // a file has no output to go with, and a note of a profile names no analysis. A profile of a drive can replace a
+    // word on a key at the same time, thus those rows are locked in the order of the keys, as each writer locks them.
+    {
+        op: "purgeAnalysis.fileNotesOnKeys",
+        sql: `WITH held AS (
+                  SELECT file_key FROM cortex_file_notes WHERE analysis_id = $1 AND file_key IS NOT NULL
+                  ORDER BY file_key COLLATE "C" FOR UPDATE)
+              DELETE FROM cortex_file_notes n USING held h WHERE n.file_key = h.file_key`,
+    },
     { op: "purgeAnalysis.fileNotes", sql: "DELETE FROM cortex_file_notes WHERE analysis_id = $1" },
     { op: "purgeAnalysis.groupNotes", sql: "DELETE FROM cortex_group_notes WHERE owner_id = $1 AND owner_kind = 'analysis'" },
     { op: "purgeAnalysis.outputs", sql: "DELETE FROM cortex_outputs WHERE analysis_id = $1" },

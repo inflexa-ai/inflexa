@@ -208,11 +208,15 @@ async function createTheTables(db: Database): Promise<void> {
             reason TEXT CONSTRAINT cortex_downloads_reason_check CHECK (reason <> '')
         )`,
     );
+    // One database can hold many organizations, and a mark belongs to the one that asked. The key leads with the file
+    // key, because a look deletes each mark of the keys that it lists.
     await execute(
         db,
         `CREATE TABLE cortex_gone_files (
-            file_key TEXT PRIMARY KEY CHECK (${isFileKeySql("file_key")}),
-            gone_since TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+            organization_id TEXT NOT NULL CHECK (organization_id <> ''),
+            file_key TEXT NOT NULL CHECK (${isFileKeySql("file_key")}),
+            gone_since TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (file_key, organization_id)
         )`,
     );
 }

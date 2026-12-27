@@ -10,6 +10,9 @@
  * waits for a row lock sees the new row beside its old snapshot of `dbos.workflow_status`, thus a writer locks the row in
  * one statement and tests the workflow in the next one.
  *
+ * Order of the row locks: the profile rows, by id; then what hangs on them. A removal and an empty completion take the
+ * words by `file_key COLLATE "C"`, then the download rows in the same order.
+ *
  * The times are `TIMESTAMPTZ` from the database clock, and each accessor gives them as ISO 8601 text.
  */
 
@@ -21,6 +24,7 @@ import { presentFirst } from "../lib/present.js";
 import { storedJson } from "../lib/stored-json.js";
 import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "./db.js";
+import { deleteOlderProfileNotes } from "./file-notes.js";
 
 export type IndexRootProfileLifecycleStatus = "pending" | "running" | "completed" | "failed";
 
@@ -326,7 +330,8 @@ export function lockIndexRootProfiles(client: TransactionQuerier, indexRootIds: 
 /**
  * Complete the profile of an index root with no file to describe in the transaction of the caller. The last attempt goes.
  * The caller sets `keepsNotes` when its listing does not prove that the other files are gone, so the result and notes
- * stay. The items follow the listing. The first statement holds the lock of the row until the commit: it waits for a
+ * stay, else the older notes go, as at the end of a replace
+ * ({@link deleteOlderProfileNotes}). The listed files follow the listing. The first statement holds the lock of the row until the commit: it waits for a
  * page of a replace that holds the share lock of the row, so a delete takes a new snapshot after that page commits. The
  * write takes a generation for the row, thus a replace of an earlier attempt that ends later writes nothing. A replace
  * that a later claim starts waits for the commit, then takes a newer generation and keeps its notes, because nothing
@@ -340,23 +345,24 @@ export function completeEmptyIndexRootProfile(
 ): ResultAsync<IndexRootProfileEmptyCompletion, DbError> {
     return lockOrInsertRow(client, indexRootId).andThen((row) =>
         tryMutation("indexRootProfiles.completeEmpty", async () => {
-            const { rows } = await client.query(
+            const { rows } = await client.query<{ generation: string }>(
                 `UPDATE cortex_index_root_profiles AS p SET
                      status = 'completed', error = NULL, started_at = t.at, completed_at = t.at,
                      result = CASE WHEN $2::boolean THEN p.result ELSE NULL END, workflow_id = NULL, requested = false, ${NO_ATTEMPT},
                      notes_generation = GREATEST(p.notes_generation, nextval('cortex_notes_generation'))
                  FROM (SELECT clock_timestamp() AS at) AS t
                  WHERE p.index_root_id = $1 AND ${NOT_HELD}
-                 RETURNING 1`,
+                 RETURNING p.notes_generation::text AS generation`,
                 [indexRootId, keepsNotes],
             );
-            if (rows.length === 0) return { kind: "held" } as const;
-            if (!keepsNotes) {
-                // A word on a file stays: the listing has no file to describe, thus the drive holds none of them.
-                await client.query("DELETE FROM cortex_group_notes WHERE owner_id = $1 AND owner_kind = 'index_root'", [indexRootId]);
-            }
             // A `running` row that the update takes is dead.
-            return { kind: "completed", deadWorkflowId: row.status === "running" ? row.workflow_id : null } as const;
+            const deadWorkflowId = row.status === "running" ? row.workflow_id : null;
+            return rows[0] === undefined ? undefined : { deadWorkflowId, generation: rows[0].generation };
+        }).andThen((completed): ResultAsync<IndexRootProfileEmptyCompletion, DbError> => {
+            if (completed === undefined) return okAsync({ kind: "held" });
+            const done = { kind: "completed", deadWorkflowId: completed.deadWorkflowId } as const;
+            if (keepsNotes) return okAsync(done);
+            return deleteOlderProfileNotes(client, indexRootId, completed.generation).map(() => done);
         }),
     );
 }
@@ -540,25 +546,30 @@ export function listIndexRootProfileIds(q: Querier, after: string | null, limit:
 /**
  * The delete of the profile rows of the index roots `$1`. Their listed files and group notes go by cascade. The words
  * that a profile wrote and the download rows have no foreign key, thus the statement deletes them: those of the files
- * that the index roots list and those written for them, unless another index root lists the file. Each CTE reads the
- * listing from before the cascade.
+ * that the index roots list and those written for them, unless another index root lists the file. The words of a step
+ * stay. Each CTE reads the listing from before the cascade.
  */
 const DELETE_PROFILES = `WITH listed AS (
         SELECT DISTINCT file_key FROM cortex_listed_files WHERE index_root_id = ANY($1::text[]) AND file_key IS NOT NULL),
-    words AS (
-        DELETE FROM cortex_file_notes n
-        WHERE n.ctid = ANY(ARRAY(
-                SELECT ctid FROM cortex_file_notes WHERE index_root_id = ANY($1::text[])
+    held_words AS (
+        SELECT n.file_key FROM cortex_file_notes n
+        WHERE n.file_key = ANY(ARRAY(
+                SELECT file_key FROM cortex_file_notes WHERE index_root_id = ANY($1::text[])
                 UNION ALL
-                SELECT w.ctid FROM listed l JOIN cortex_file_notes w ON w.file_key = l.file_key WHERE w.index_root_id IS NOT NULL))
-          AND NOT EXISTS (SELECT FROM cortex_listed_files o WHERE o.file_key = n.file_key AND o.index_root_id <> ALL($1::text[]))),
-    downloads AS (
-        DELETE FROM cortex_downloads d
+                SELECT file_key FROM listed))
+          AND n.index_root_id IS NOT NULL
+          AND NOT EXISTS (SELECT FROM cortex_listed_files o WHERE o.file_key = n.file_key AND o.index_root_id <> ALL($1::text[]))
+        ORDER BY n.file_key COLLATE "C" FOR UPDATE),
+    words AS (DELETE FROM cortex_file_notes n USING held_words h WHERE n.file_key = h.file_key),
+    held_downloads AS (
+        SELECT d.file_key FROM cortex_downloads d
         WHERE d.file_key = ANY(ARRAY(
                 SELECT file_key FROM cortex_downloads WHERE index_root_id = ANY($1::text[])
                 UNION ALL
                 SELECT file_key FROM listed))
-          AND NOT EXISTS (SELECT FROM cortex_listed_files o WHERE o.file_key = d.file_key AND o.index_root_id <> ALL($1::text[])))
+          AND NOT EXISTS (SELECT FROM cortex_listed_files o WHERE o.file_key = d.file_key AND o.index_root_id <> ALL($1::text[]))
+        ORDER BY d.file_key COLLATE "C" FOR UPDATE),
+    downloads AS (DELETE FROM cortex_downloads d USING held_downloads h WHERE d.file_key = h.file_key)
     DELETE FROM cortex_index_root_profiles WHERE index_root_id = ANY($1::text[])`;
 
 /** Delete the rows of a set of index roots, in one statement, and give the count. An empty set sends no statement. */

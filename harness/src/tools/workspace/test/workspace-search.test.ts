@@ -18,10 +18,10 @@ import { presentFirst } from "../../../lib/present.js";
 import type { EmbeddingProvider } from "../../../providers/types.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import type { FileNote } from "../../../contracts/file-notes.js";
-import { setItemGroups, upsertNotes, type NoteWrite } from "../../../state/file-notes.js";
+import { replaceProfileNotes, setOutputGroups, upsertStepNotes, type NoteWrite, type ProfileNote } from "../../../state/file-notes.js";
 import type { FileHitType } from "../../../state/file-search.js";
-import { upsertListedItems, type ListedItem } from "../../../state/listed-files.js";
-import { copyOutputColumns, recordStoredFiles, setAnalysisProject, upsertStepOutputs, type OutputOf } from "../../../state/outputs.js";
+import { upsertListedFiles, type ListedFile } from "../../../state/listed-files.js";
+import { recordStoredFiles, setAnalysisProject, upsertStepOutputs, type OutputOf } from "../../../state/outputs.js";
 import type { OutputFolder, ProjectView, ProjectViewAsk, ReaderSession } from "../../../workspace/project-view.js";
 import { createReadAccess } from "../../../workspace/read-access.js";
 import type { ToolContext } from "../../define-tool.js";
@@ -162,29 +162,29 @@ async function output(analysisId: string, projectId: string, path: string, more:
         linkTarget: null,
     } as const;
     (await upsertStepOutputs(pool, owner, [{ path, sizeBytes, format, columns, kind: "file", origin }]))._unsafeUnwrap();
-    if (note !== null) (await upsertNotes(pool, owner, [{ note: { target: "item", path, note }, embedding: vector, textDigest: null }]))._unsafeUnwrap();
+    if (note !== null) (await upsertStepNotes(pool, owner, [{ note: { target: "item", path, note }, embedding: vector, textDigest: null }]))._unsafeUnwrap();
 }
 
 /** Files of an index root, as a sync writes them. */
 async function driveFiles(
     indexRootId: string,
-    files: readonly (Pick<ListedItem, "path"> & Partial<Pick<ListedItem, "sizeBytes" | "format" | "columns">>)[],
+    files: readonly (Pick<ListedFile, "path"> & Partial<Pick<ListedFile, "sizeBytes" | "format" | "columns">>)[],
 ): Promise<void> {
-    const items = files.map((file): ListedItem => ({
+    const items = files.map((file): ListedFile => ({
         kind: "file",
         sizeBytes: 10,
         format: null,
         columns: null,
         version: "v1",
         modifiedAt: "2026-12-01T00:00:00.000Z",
-        fileKey: null,
+        fileKey: `${indexRootId}:${file.path}`,
         ...file,
     }));
-    (await upsertListedItems(pool, { kind: "index_root", indexRootId }, items))._unsafeUnwrap();
+    (await upsertListedFiles(pool, indexRootId, items))._unsafeUnwrap();
 }
 
-async function driveNotes(indexRootId: string, notes: readonly NoteWrite[]): Promise<void> {
-    (await upsertNotes(pool, { kind: "index_root", indexRootId }, notes))._unsafeUnwrap();
+async function driveNotes(indexRootId: string, notes: readonly NoteWrite<ProfileNote>[]): Promise<void> {
+    (await replaceProfileNotes(pool, indexRootId, [notes], { keepsOlder: true }))._unsafeUnwrap();
 }
 
 describe("workspace_search over the view of the session", () => {
@@ -370,11 +370,11 @@ describe("workspace_search over the view of the session", () => {
         const step = { runId: "r1", stepId: "de", stepTitle: "DE" };
         const group = { target: "group", key: "runs/r1/de/group/umap", name: "UMAPs", pattern: "umap_<n>.png", files: 40, header: null } as const;
         (
-            await upsertNotes(pool, owner, [
-                { note: { ...group, note: { description: "One gene each", kind: "figure" } }, step, embedding: [1, 0, 0], textDigest: null },
+            await upsertStepNotes(pool, owner, [
+                { note: { ...group, note: { description: "One gene each", kind: "figure" }, step }, embedding: [1, 0, 0], textDigest: null },
             ])
         )._unsafeUnwrap();
-        (await setItemGroups(pool, owner, [{ path, key: "runs/r1/de/group/umap" }], { kind: "step", runId: "r1", stepId: "de" }))._unsafeUnwrap();
+        (await setOutputGroups(pool, "A", step, [{ path, key: "runs/r1/de/group/umap" }]))._unsafeUnwrap();
 
         const [plot, ofGroup] = await search({}, { query: "umap_1" });
 
@@ -384,7 +384,7 @@ describe("workspace_search over the view of the session", () => {
     });
 
     it("names a dataset with the count of its files", async () => {
-        const store: ListedItem = {
+        const store: ListedFile = {
             kind: "dataset",
             dataset: "zarr",
             members: 501,
@@ -396,7 +396,7 @@ describe("workspace_search over the view of the session", () => {
             modifiedAt: "2026-12-01T00:00:00.000Z",
             fileKey: null,
         };
-        (await upsertListedItems(pool, { kind: "index_root", indexRootId: "src1" }, [store]))._unsafeUnwrap();
+        (await upsertListedFiles(pool, "src1", [store]))._unsafeUnwrap();
 
         const hits = await search({ indexRoots: ["src1"] }, { query: "cells" });
 
@@ -469,7 +469,7 @@ describe("workspace_search over the view of the session", () => {
 
     it("The agent knows which index roots it searched by name only", async () => {
         await driveFiles("src1", [{ path: "raw/dose.csv", columns: ["gene", "padj"] }]);
-        const note = { target: "item", path: "raw/dose.csv", note: { title: "Dose", description: "Treated samples", kind: "result-table" } } as const;
+        const note = { target: "item", fileKey: "src1:raw/dose.csv", note: { title: "Dose", description: "Treated samples", kind: "result-table" } } as const;
         await driveNotes("src1", [{ note, embedding: [1, 0, 0], textDigest: null }]);
         const viewOf = { indexRoots: ["src1", "src2"], protectedRoots: ["src1"] };
         const search = async (query: string) => (await toolFor(viewOf).execute({ query, limit: 8 }, contextOf()))._unsafeUnwrap();
@@ -495,14 +495,11 @@ describe("workspace_search over the view of the session", () => {
 describe("workspace_search over an output and its copy in a drive", () => {
     const PLACE: OutputFolder = { indexRootId: "src1", folder: "out/A" };
 
-    /** An output of `A` with a note, and its copy in the drive with the columns that a sync gives it. */
+    /** An output of `A` with a note, and its copy in the drive, which lists it by its key with its columns. */
     async function storedOutput(analysisId: string, folder: string): Promise<void> {
         await output(analysisId, "P", DE, { columns: ["gene", "padj"] });
-        const path = folder === "" ? DE : `${folder}/${DE}`;
-        const indexRootId = "src1";
-        (await recordStoredFiles(pool, { analysisId, indexRootId, folder }, [{ path: DE, sizeBytes: 10, version: "v1", fileKey: null }]))._unsafeUnwrap();
-        await driveFiles(indexRootId, [{ path }]);
-        (await copyOutputColumns(pool, indexRootId, [{ analysisId, folder }]))._unsafeUnwrap();
+        const place = { analysisId, indexRootId: "src1", folder };
+        (await recordStoredFiles(pool, place, [{ path: DE, sizeBytes: 10, version: "v1", fileKey: `${analysisId}:${DE}` }]))._unsafeUnwrap();
     }
 
     it("gives one hit in the project of the analysis, and the file of the drive with no word of the note in another project", async () => {
@@ -583,9 +580,7 @@ describe("the hits of an agent over a project with each kind of file", () => {
     async function storedOutput(analysisId: string, file: OutputFile): Promise<void> {
         const place = { analysisId, indexRootId: "src1", folder: `out/${analysisId}` };
         await output(analysisId, "P", DE, { ...TABLE, ...file });
-        (await recordStoredFiles(pool, place, [{ path: DE, sizeBytes: 10, version: "v1", fileKey: null }]))._unsafeUnwrap();
-        await driveFiles("src1", [{ path: `${place.folder}/${DE}` }]);
-        (await copyOutputColumns(pool, "src1", [place]))._unsafeUnwrap();
+        (await recordStoredFiles(pool, place, [{ path: DE, sizeBytes: 10, version: "v1", fileKey: `${analysisId}:${DE}` }]))._unsafeUnwrap();
     }
 
     beforeEach(async () => {

@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { upsertStepNotes } from "../file-notes.js";
 import { deleteIndexRootProfiles, ensureIndexRootRow } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
 import { upsertListedFiles, type ListedFile } from "../listed-files.js";
 import { recordStoredFiles, upsertStepOutputs, type OutputOf, type StoredFile } from "../outputs.js";
+import { begin, blockedBehind } from "./__fixtures__/locks.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -155,7 +157,7 @@ describe("the key of a listed file", () => {
             (await upsertListedFiles(pool, "src1", [file]))._unsafeUnwrap();
         };
         await write(listed("a.csv", "k1", "v1"));
-        await write(listed("a.csv", null, "v1"));
+        await write({ ...listed("a.csv", null, "v1"), modifiedAt: "2026-12-02T00:00:00.000Z" });
         expect(await listing()).toEqual([{ path: "a.csv", shape: "file", file_key: "k1", version: "v1", columns: null }]);
 
         await write(listed("a.csv", null, "v2"));
@@ -163,7 +165,7 @@ describe("the key of a listed file", () => {
     });
 
     it("deletes the mark of each key that a look writes, and no other mark", async () => {
-        await pool.query("INSERT INTO cortex_gone_files (file_key) VALUES ('k1'), ('k2')");
+        await pool.query("INSERT INTO cortex_gone_files (organization_id, file_key) VALUES ('o1', 'k1'), ('o2', 'k1'), ('o1', 'k2')");
         (await upsertListedFiles(pool, "src1", [listed("a.csv", "k1")]))._unsafeUnwrap();
 
         expect(await rowsOf("SELECT file_key FROM cortex_gone_files")).toEqual([{ file_key: "k2" }]);
@@ -192,5 +194,66 @@ describe("the removal of a drive", () => {
         expect(await rowsOf("SELECT words FROM cortex_file_notes ORDER BY words")).toEqual([{ words: "both" }, { words: "of a step" }]);
         expect(await rowsOf("SELECT file_key FROM cortex_downloads")).toEqual([{ file_key: "k-both" }]);
         expect(await rowsOf("SELECT path FROM cortex_listed_files")).toEqual([{ path: "b.csv" }]);
+    });
+});
+
+describe("recordStoredFiles beside another writer", () => {
+    it("leaves one note on the key when a write of words holds the output", async () => {
+        await seed(output(CSV));
+        const writer = await begin(pool);
+        (
+            await upsertStepNotes(writer.client, OWNER, [
+                { note: { target: "item", path: CSV, note: { description: "late words", kind: "other" } }, embedding: null, textDigest: null },
+            ])
+        )._unsafeUnwrap();
+
+        const recorded = record(stored(CSV, "k1"));
+        try {
+            await blockedBehind(pool, writer.pid, 1);
+        } finally {
+            await writer.client.query("COMMIT");
+            writer.client.release();
+        }
+        await recorded;
+
+        expect(await notes()).toEqual([{ file_key: "k1", path: null, words: "late words" }]);
+    });
+
+    it("does not deadlock with a removal of its drive", async () => {
+        await seed(output(CSV));
+        await words(CSV, "of the step");
+        await pool.query(
+            "INSERT INTO cortex_file_notes (file_key, index_root_id, generation, target, words, kind) VALUES ('k1', 'src1', 1, 'item', 'old', 'other')",
+        );
+        const remover = await begin(pool);
+        await remover.client.query("SELECT FROM cortex_index_root_profiles WHERE index_root_id = 'src1' FOR UPDATE");
+
+        const recorded = record(stored(CSV, "k1"));
+        try {
+            await blockedBehind(pool, remover.pid, 1);
+            (await deleteIndexRootProfiles(remover.client, ["src1"]))._unsafeUnwrap();
+            await remover.client.query("COMMIT");
+        } finally {
+            remover.client.release();
+        }
+        await recorded;
+
+        expect(await notes()).toEqual([{ file_key: "k1", path: null, words: "of the step" }]);
+    });
+
+    it("keeps the key of the entry file of a series when a later call holds a part of it", async () => {
+        const series = "runs/r1/de/output/series";
+        await seed({ ...output(series), kind: "dataset", dataset: "dicom", members: 3, anySliceName: false, columns: null });
+        await record(stored(`${series}/1.dcm`, "k-1"), stored(`${series}/2.dcm`, "k-2"), stored(`${series}/3.dcm`, "k-3"));
+        await record(stored(`${series}/2.dcm`, "k-2"), stored(`${series}/3.dcm`, "k-3"));
+
+        expect(await outputs()).toEqual([{ path: series, file_key: "k-1", stored_version: null }]);
+    });
+
+    it("takes no key for a store from a call that does not hold its metadata", async () => {
+        await seed(output(STORE, "zarr"));
+        await record(stored(`${STORE}/.zattrs`, "k-attrs", 2), stored(`${STORE}/X`, "k-x", 9));
+
+        expect(await outputs()).toEqual([{ path: STORE, file_key: null, stored_version: null }]);
     });
 });

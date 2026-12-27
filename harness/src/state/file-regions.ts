@@ -2,6 +2,9 @@
  * The regions of a file: the rows of `cortex_file_regions`. A region hangs on a project and on the key that the host
  * gives for its file, thus a rename of the file changes no row. No row has a foreign key, thus a region stays when an
  * index root goes.
+ *
+ * Order of the locks: a new region takes the advisory lock of its project and key, then writes its row. An update locks
+ * the one row. No statement holds two rows, and no cleanup or removal deletes a region.
  */
 
 import { randomUUID } from "node:crypto";
@@ -21,8 +24,8 @@ import {
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 
-/** A file in a project. `previousKeys` are the keys of the file before the moves for which the host made a new key. */
-export type RegionFile = { readonly projectId: string; readonly fileKey: string; readonly previousKeys: readonly string[] };
+/** A file in a project, by the key that the host gives for it. */
+export type RegionFile = { readonly projectId: string; readonly fileKey: string };
 
 export type NewRegionWrite = {
     /** A UUID. A caller that can run again gives it, thus the second run writes no second region. */
@@ -74,19 +77,14 @@ function admit<T>(schema: z.ZodType<T>, value: unknown, op: string, constraint: 
     return parsed.success ? ok(parsed.data) : err({ type: "constraint_violation", op, constraint, cause: parsed.error });
 }
 
-/** The keys under which the file can have regions. */
-function keysOf({ fileKey, previousKeys }: RegionFile): string[] {
-    return [...new Set([fileKey, ...previousKeys])];
-}
-
 /** The regions of one file, the oldest first. The id breaks a tie of the time. */
 export function listFileRegions(q: Querier, file: RegionFile): ResultAsync<FileRegion[], DbError> {
     return tryQuery("fileRegions.list", async () => {
         const { rows } = await q.query<RegionRow>({
             text: `SELECT ${COLUMNS} FROM cortex_file_regions
-                   WHERE file_key = ANY($1::text[]) AND project_id = $2
+                   WHERE file_key = $1 AND project_id = $2
                    ORDER BY created_at, id`,
-            values: [keysOf(file), file.projectId],
+            values: [file.fileKey, file.projectId],
         });
         return rows.map(toRegion);
     });
@@ -94,16 +92,16 @@ export function listFileRegions(q: Querier, file: RegionFile): ResultAsync<FileR
 
 /**
  * One statement: give the row that holds the id, else write the region when the file has less than the limit. No row
- * in the answer is the limit. The caller holds the locks of the keys, thus the count sees each earlier region.
+ * in the answer is the limit. The caller holds the lock of the key, thus the count sees each earlier region.
  */
 const MAKE_REGION = `WITH held AS (
-        SELECT ${COLUMNS}, (project_id = $2 AND file_key = ANY($3::text[])) AS same_file
+        SELECT ${COLUMNS}, (project_id = $2 AND file_key = $3) AS same_file
         FROM cortex_file_regions WHERE id = $1
     ), added AS (
         INSERT INTO cortex_file_regions (id, project_id, file_key, name, version_tag, place, author, by_agent)
-        SELECT $1::uuid, $2, $4, $5, $6, $7::jsonb, $8, $9::boolean
+        SELECT $1::uuid, $2, $3, $4, $5, $6::jsonb, $7, $8::boolean
         WHERE NOT EXISTS (SELECT FROM held)
-          AND (SELECT count(*) FROM cortex_file_regions WHERE file_key = ANY($3::text[]) AND project_id = $2) < $10::int
+          AND (SELECT count(*) FROM cortex_file_regions WHERE file_key = $3 AND project_id = $2) < $9::int
         RETURNING ${COLUMNS}, true AS same_file
     )
     SELECT * FROM held UNION ALL SELECT * FROM added`;
@@ -116,7 +114,6 @@ function insertRegion(client: TransactionQuerier, file: RegionFile, write: NewRe
             values: [
                 write.id ?? randomUUID(),
                 file.projectId,
-                keysOf(file),
                 file.fileKey,
                 region.name,
                 region.versionTag,
@@ -141,19 +138,14 @@ function insertRegion(client: TransactionQuerier, file: RegionFile, write: NewRe
 }
 
 /**
- * Make each write that shares a key wait for the earlier one, until the commit. It is a statement before the count,
- * because a statement does not see a row that commits while it waits. The locks are taken in one order, thus two writes
- * cannot each hold the lock that the other wants.
- *
- * A writer that does not know a previous key of a file does not count its regions. Thus a file can get more than the
- * limit from a drawing between a move and the look that follows it.
+ * Make each write of one key wait for the earlier one, until the commit. It is a statement before the count, because a
+ * statement does not see a row that commits while it waits.
  */
-function lockKeys(client: TransactionQuerier, file: RegionFile): ResultAsync<void, DbError> {
+function lockKey(client: TransactionQuerier, file: RegionFile): ResultAsync<void, DbError> {
     return tryQuery("fileRegions.lock", async () => {
         await client.query({
-            text: `SELECT pg_advisory_xact_lock($1, k.key)
-                   FROM (SELECT DISTINCT hashtext(f.name) AS key FROM unnest($2::text[]) AS f(name) ORDER BY key) AS k`,
-            values: [REGION_LOCK_SPACE, keysOf(file).map((key) => JSON.stringify([file.projectId, key]))],
+            text: "SELECT pg_advisory_xact_lock($1, hashtext($2))",
+            values: [REGION_LOCK_SPACE, JSON.stringify([file.projectId, file.fileKey])],
         });
     });
 }
@@ -163,7 +155,7 @@ export function makeFileRegion(pool: Connectable, file: RegionFile, write: NewRe
     const region = admit(DrawnRegionSchema, write.region, "fileRegions.make", "DrawnRegionSchema");
     if (region.isErr()) return errAsync(region.error);
     return withTransaction<FileRegion, MakeRegionError>(pool, "fileRegions.make", (client) =>
-        lockKeys(client, file).andThen(() => insertRegion(client, file, { ...write, region: region.value })),
+        lockKey(client, file).andThen(() => insertRegion(client, file, { ...write, region: region.value })),
     );
 }
 

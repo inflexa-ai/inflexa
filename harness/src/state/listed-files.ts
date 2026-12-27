@@ -2,6 +2,9 @@
  * The listed files: the rows of `cortex_listed_files`, the files and the datasets of an index root as the last look saw
  * them. A row holds no fact of a run, and no other record refers to it by its path. It goes with the profile row of its
  * index root.
+ *
+ * Order of the row locks of a write: the profile row of the index root (a key share), its listed rows by path, then the
+ * marks of the cleanup.
  */
 
 import type { ResultAsync } from "neverthrow";
@@ -58,14 +61,25 @@ export function readListedPage(q: Querier, indexRootId: string, after: string | 
 /**
  * The delete of the marks of the cleanup runs in the statement of the write, because a listed key is not gone. A row
  * changes for another version, another key, and another time, which replaces the row of a stored output.
+ *
+ * `carried`: a look writes the row of a moved file before it deletes the old one, thus a written row with no columns
+ * takes those of a listed row with its key and version, else those of the output whose stored copy it is. A row with no
+ * key asks for none.
  */
 const UPSERT_LISTED_FILES = `WITH input AS (
         SELECT * FROM json_to_recordset($2::json)
             AS r(${PAGE_FIELDS}, shape text, members int, any_slice_name boolean, version text, modified_at timestamptz, file_key text)),
-    unmarked AS (DELETE FROM cortex_gone_files WHERE file_key IN (SELECT file_key FROM input))
+    unmarked AS (DELETE FROM cortex_gone_files WHERE file_key IN (SELECT file_key FROM input)),
+    carried AS (
+        SELECT r.path, COALESCE(
+                   (SELECT f.columns FROM cortex_listed_files f
+                    WHERE f.file_key = r.file_key AND f.version = r.version AND f.columns IS NOT NULL LIMIT 1),
+                   (SELECT o.columns FROM cortex_outputs o
+                    WHERE o.file_key = r.file_key AND o.stored_version = r.version AND o.columns IS NOT NULL LIMIT 1)) AS columns
+        FROM input r WHERE r.file_key IS NOT NULL AND r.columns IS NULL)
     INSERT INTO cortex_listed_files AS l (index_root_id, path, shape, members, any_slice_name, size_bytes, format, columns, version, modified_at, file_key)
-    SELECT $1, r.path, r.shape, r.members, r.any_slice_name, r.size_bytes, r.format, r.columns, r.version, r.modified_at, r.file_key
-    FROM input r
+    SELECT $1, r.path, r.shape, r.members, r.any_slice_name, r.size_bytes, r.format, COALESCE(r.columns, c.columns), r.version, r.modified_at, r.file_key
+    FROM input r LEFT JOIN carried c ON c.path = r.path
     WHERE ${ROOT_HELD}
     ORDER BY r.path COLLATE "C"
     ON CONFLICT (index_root_id, path) DO UPDATE SET
@@ -81,7 +95,7 @@ const UPSERT_LISTED_FILES = `WITH input AS (
 /**
  * Write the files that a listing of an index root gave. Only a new file, and a file with another version, key, or time
  * change. A file of a new version gets the facts of that version, thus the columns of the old version go, and it keeps
- * the name of its group. A write of an index root with no profile row fails.
+ * the name of its group. A new row, or a row of a new version, gets the columns that its key has at that version. A write of an index root with no profile row fails.
  */
 export function upsertListedFiles(q: Querier, indexRootId: string, files: readonly ListedFile[]): ResultAsync<Written, DbError> {
     const { kept, refused } = writablePaths(files);
