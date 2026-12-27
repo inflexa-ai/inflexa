@@ -73,3 +73,24 @@ After each complete pass of a source, the server MUST bring the places of its ke
 - **GIVEN** a renamed file with a region, and a server that stopped after the pass
 - **WHEN** the server starts and a pass ends
 - **THEN** the key is at the new path
+
+### Requirement: The server says which files are gone
+
+At its start, the server MUST ask the harness to clean up what it knows about files that are gone. A key is gone only when no live key row has it and no staged entry of any source has it as its identity. A failed read, and a staged entry that a record names and the server cannot see, MUST be an error, and never the answer that a file is gone. A failure MUST NOT stop the start.
+
+#### Scenario: A file with no key row
+
+- **GIVEN** a linked file with no region, thus with no key row
+- **WHEN** the harness asks about its key
+- **THEN** the key is not gone
+
+#### Scenario: A disk that is not connected
+
+- **GIVEN** a source on a disk that is not connected, whose staged entries stay
+- **WHEN** the harness asks about the keys of its files
+- **THEN** no key is gone
+
+#### Scenario: The staged entries cannot be read
+
+- **WHEN** the harness asks, and the server cannot see a staged entry that a record names
+- **THEN** the answer is an error, and the harness deletes nothing

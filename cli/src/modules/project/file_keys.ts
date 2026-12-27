@@ -66,13 +66,13 @@ async function lookAll(root: string, paths: readonly string[]): Promise<(Seen | 
 }
 
 /** Look at staged entries. Only the server writes them, thus a plain look is safe, and a pass can have many of them. */
-async function lookAtStaged(stagedDir: string, paths: readonly string[]): Promise<(Seen | null)[]> {
+export async function lookAtStaged(entries: readonly string[]): Promise<(Seen | null)[]> {
     const look = async (path: string): Promise<Seen | null> => {
-        const facts = await lstat(join(stagedDir, path), { bigint: true }).catch(() => null);
+        const facts = await lstat(path, { bigint: true }).catch(() => null);
         return facts?.isFile() === true ? seenOf(facts) : null;
     };
     const queue = new PQueue({ concurrency: LOOK_WIDTH });
-    return Promise.all(paths.map((path) => queue.add(() => look(path))));
+    return Promise.all(entries.map((path) => queue.add(() => look(path))));
 }
 
 /** The identities of the files beside the files below `root`. It reads each folder one time. */
@@ -200,7 +200,7 @@ async function rowOfOpenFile(known: Known, place: KeyPlace, seen: Seen | null, s
     const row = await rowOf(known, place.path, seen, () => (place.alone ? NO_IDENTITIES : identitiesBeside(place.root)(place.below)));
     if (row === undefined || seen === null || stagedDir === null || row.identity === null || row.identity === seen.identity) return row;
     // The person can also move the file to another folder. The staged entry then still holds it, and it has a second name.
-    const [staged] = await lookAtStaged(stagedDir, [place.path]);
+    const [staged] = await lookAtStaged([join(stagedDir, place.path)]);
     return staged?.identity === row.identity && staged.names > 1n ? undefined : row;
 }
 
@@ -239,7 +239,7 @@ export async function settleKeysOfSource(sourceId: string, stagedDir: string, si
     for (let after: string | null = null; byIdentity.size > 0;) {
         const page = listStagedSince(sourceId, since, after);
         if (page.isErr()) return err(page.error);
-        const looks = await lookAtStaged(stagedDir, page.value);
+        const looks = await lookAtStaged(page.value.map((path) => join(stagedDir, path)));
         for (const [at, path] of page.value.entries()) {
             const identity = looks[at]?.identity ?? null;
             const row = identity === null ? undefined : byIdentity.get(identity);
@@ -249,10 +249,7 @@ export async function settleKeysOfSource(sourceId: string, stagedDir: string, si
         after = page.value.at(-1) ?? null;
     }
 
-    const here = await lookAtStaged(
-        stagedDir,
-        rows.value.map((row) => row.path),
-    );
+    const here = await lookAtStaged(rows.value.map((row) => join(stagedDir, row.path)));
     const placed: FileKeyFact[] = [];
     const stay: FileKeyFact[] = [];
     for (const [at, row] of rows.value.entries()) {

@@ -19,9 +19,13 @@ import {
     writeStagedFiles,
 } from "../primary_mutation.ts";
 import {
+    LIST_LIVE_FILE_KEYS_SQL,
+    LIST_STAGED_PLACES_SQL,
     LIST_STAGED_SINCE_SQL,
     listFileKeys,
     listFileKeysSql,
+    listLiveFileKeys,
+    listStagedPlaces,
     listStagedSince,
     STAGED_CONTENT_SQL,
     STAGED_FILE_PAGE,
@@ -629,6 +633,57 @@ describe("listStagedSince", () => {
     });
 });
 
+describe("listLiveFileKeys", () => {
+    test("gives each asked key that a live row of any owner has, one time, and no gone or unknown key", () => {
+        const { owner } = sourceOf("live");
+        const run = analysisOf("a1");
+        add(owner, "of-source", "a");
+        add(run, "of-analysis", "a");
+        add(owner, "of-both", "b");
+        add(run, "of-both", "b");
+        add(owner, "gone", "c");
+        add(owner, "gone-in-one", "d");
+        add(run, "gone-in-one", "d");
+        add(owner, "not-asked", "e");
+        conn.query("UPDATE file_keys SET gone_at = 5 WHERE key = 'gone' OR (key = 'gone-in-one' AND source_id IS NOT NULL)").run();
+
+        const live = listLiveFileKeys(["of-source", "of-analysis", "of-both", "of-both", "gone", "gone-in-one", "unknown"])._unsafeUnwrap();
+
+        expect(live.sort()).toEqual(["gone-in-one", "of-analysis", "of-both", "of-source"]);
+    });
+
+    test("gives an empty list for an empty list", () => {
+        const { owner } = sourceOf("empty");
+        add(owner, "k", "a");
+
+        expect(listLiveFileKeys([])._unsafeUnwrap()).toEqual([]);
+    });
+});
+
+describe("listStagedPlaces", () => {
+    test("gives each record of each source one time, in pages in the order of the source and the path", () => {
+        const first = sourceOf("a").owner;
+        const second = sourceOf("b").owner;
+        const paths = (count: number): string[] => Array.from({ length: count }, (_, i) => `f/${String(i).padStart(5, "0")}`);
+        // The paths of the second source sort below the path of the cursor, thus a bound on the path alone would skip them.
+        record(second, Object.fromEntries(paths(STAGED_FILE_PAGE).map((path) => [path, "a"])));
+        record(first, Object.fromEntries(paths(STAGED_FILE_PAGE + 2).map((path) => [path, "a"])));
+
+        const pages = [listStagedPlaces(null)._unsafeUnwrap()];
+        for (let page = pages[0]; page?.length === STAGED_FILE_PAGE; pages.push(page)) page = listStagedPlaces(page.at(-1) ?? null)._unsafeUnwrap();
+
+        expect(pages.map((page) => page.length)).toEqual([STAGED_FILE_PAGE, STAGED_FILE_PAGE, 2]);
+        expect(pages.flat()).toEqual([
+            ...paths(STAGED_FILE_PAGE + 2).map((path) => ({ sourceId: first.id, path })),
+            ...paths(STAGED_FILE_PAGE).map((path) => ({ sourceId: second.id, path })),
+        ]);
+    });
+
+    test("gives an empty page for an empty table", () => {
+        expect(listStagedPlaces(null)._unsafeUnwrap()).toEqual([]);
+    });
+});
+
 describe("the plans", () => {
     function planOf(sql: string, ...params: (string | number)[]): string[] {
         return conn
@@ -644,6 +699,16 @@ describe("the plans", () => {
 
     test("a page of the staged paths is one range of the key of the records, with no sort", () => {
         expect(planOf(LIST_STAGED_SINCE_SQL, "s", "", 0, STAGED_FILE_PAGE)).toEqual(["SEARCH staged_files USING PRIMARY KEY (source_id=? AND path>?)"]);
+    });
+
+    test("a page of the places of all sources is one range of the key of the records, with no sort", () => {
+        expect(planOf(LIST_STAGED_PLACES_SQL, "s", "a", STAGED_FILE_PAGE)).toEqual(["SEARCH staged_files USING PRIMARY KEY ((source_id,path)>(?,?))"]);
+    });
+
+    test("the live keys of a list are one read of the rows of the keys", () => {
+        const reads = planOf(LIST_LIVE_FILE_KEYS_SQL, "[]").filter((line) => line.includes("file_keys"));
+
+        expect(reads).toEqual(["SCAN file_keys"]);
     });
 
     test("the records at a set of paths are lookups of the key", () => {

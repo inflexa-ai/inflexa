@@ -1569,6 +1569,25 @@ export function listStagedSince(sourceId: string, since: number, after: string |
     });
 }
 
+/** The page of the records of all sources after a source and a path. Exported for the plan test. */
+export const LIST_STAGED_PLACES_SQL = `SELECT source_id, path FROM staged_files
+ WHERE (source_id, path) > (?1, ?2) ORDER BY source_id, path LIMIT ?3`;
+
+/**
+ * The next page of the records of all sources, at most {@link STAGED_FILE_PAGE}, after the record `after` (from the first
+ * record when `after` is `null`), in one range of the primary key. A page shorter than the limit is the last page.
+ */
+export function listStagedPlaces(after: { readonly sourceId: string; readonly path: string } | null): Result<{ sourceId: string; path: string }[], DbError> {
+    return tryQuery("listStagedPlaces", (conn) => {
+        // The statement selects each column of the row type by name, so the row shape below holds. The `CHECK` of the table
+        // refuses an empty path, thus `('', '')` is below each record.
+        return conn
+            .query<{ source_id: string; path: string }, [string, string, number]>(LIST_STAGED_PLACES_SQL)
+            .all(after?.sourceId ?? "", after?.path ?? "", STAGED_FILE_PAGE)
+            .map((r) => ({ sourceId: r.source_id, path: r.path }));
+    });
+}
+
 /** The mtime in the version tag `size:mtime:ctime` of a record, as the text that `file_keys.mtime_ns` holds. */
 const RECORD_MTIME_SQL = "substr(version_tag, instr(version_tag, ':') + 1, instr(substr(version_tag, instr(version_tag, ':') + 1), ':') - 1)";
 
@@ -1645,6 +1664,25 @@ export function listFileKeys(owner: FileKeyOwner): Result<FileKeyRow[], DbError>
             .query<FileKeyDbRow, [string]>(listFileKeysSql(fileKeyOwnerColumn(owner)))
             .all(owner.id)
             .map((row) => fileKeyFromRow(row, owner));
+    });
+}
+
+/** The keys of the JSON array `?1` that a live row of any owner has. No index leads with `key`, thus it reads the table one time. Exported for the plan test. */
+export const LIST_LIVE_FILE_KEYS_SQL = "SELECT DISTINCT key FROM file_keys WHERE gone_at IS NULL AND key IN (SELECT value FROM json_each(?1))";
+
+/**
+ * Of `keys`, the ones that a row of any owner has with no `gone_at`, each one time, in one statement. A key that is not in
+ * the answer is gone or has no row. An empty list sends no query.
+ */
+export function listLiveFileKeys(keys: readonly string[]): Result<string[], DbError> {
+    return tryQuery("listLiveFileKeys", (conn) => {
+        const param = jsonIdsParam(keys);
+        if (param === null) return [];
+        // The statement selects `key` by name, so the row shape below holds.
+        return conn
+            .query<{ key: string }, [string]>(LIST_LIVE_FILE_KEYS_SQL)
+            .all(param)
+            .map((r) => r.key);
     });
 }
 
