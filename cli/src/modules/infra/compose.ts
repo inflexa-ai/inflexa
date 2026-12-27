@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
@@ -21,7 +21,7 @@ import { writeProxyConfig } from "./proxy_config.ts";
 import { writeSearxngSettings } from "./searxng_config.ts";
 import { messageOf } from "../../lib/cause.ts";
 import { getLogger } from "../../lib/log.ts";
-import { errnoCode } from "../../lib/fs.ts";
+import { errnoCode, writeFileAtomicResult } from "../../lib/fs.ts";
 
 // Docker Compose orchestration for the inflexa infrastructure stack. Generates
 // a compose file that places both the CLIProxyAPI proxy and the Postgres
@@ -238,7 +238,7 @@ ${proxyService}  ${POSTGRES_CONTAINER_NAME}:
     container_name: ${POSTGRES_CONTAINER_NAME}
     restart: unless-stopped
     ports:
-      # Loopback-only: bind to this host alone so the DB (well-known constant creds) is never reachable from the LAN.
+      # Loopback-only: bind to this host alone so the DB is never reachable from the LAN.
       - "${LOOPBACK_HOST}:${conn.port}:${CONTAINER_PG_PORT}"
     environment:
       POSTGRES_DB: "${escapeYaml(conn.database)}"
@@ -331,18 +331,11 @@ export function composeFileConflict(): string | null {
 export function writeComposeFile(conn: PostgresConnection, mode: ConnectionMode): Result<void, PostgresError> {
     const conflict = composeFileConflict();
     if (conflict !== null) return err({ type: "data_root_conflict", message: conflict });
-    return Result.fromThrowable(
-        () => {
-            mkdirSync(dirname(env.composeFilePath), { recursive: true });
-            // The file holds the Postgres password. The mode option applies only at the creation, thus a rewrite sets it again.
-            writeFileSync(env.composeFilePath, generateComposeFile(conn, mode), { mode: 0o600 });
-            chmodSync(env.composeFilePath, 0o600);
-        },
-        (cause): PostgresError => ({
-            type: "compose_file_write_failed",
-            message: `Failed to write compose file: ${messageOf(cause)}`,
-        }),
-    )();
+    // The file holds the Postgres password.
+    return writeFileAtomicResult(env.composeFilePath, generateComposeFile(conn, mode), "write the compose file", 0o600).mapErr((e): PostgresError => ({
+        type: "compose_file_write_failed",
+        message: `Failed to write compose file: ${messageOf(e.cause)}`,
+    }));
 }
 
 function composeArgs(subcommand: string[]): string[] {

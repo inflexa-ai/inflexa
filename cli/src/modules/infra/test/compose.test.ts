@@ -27,7 +27,7 @@ import { up } from "../lifecycle.ts";
 import { ensurePostgresReady } from "../postgres.ts";
 import { DEFAULT_IMAGE } from "../postgres_types.ts";
 import * as config from "../../../lib/config.ts";
-import { resolveConnectionMode, resolvePostgresConfig } from "../../../lib/config.ts";
+import { resolveConnectionMode, resolvePostgresAddress } from "../../../lib/config.ts";
 import * as container from "../../../lib/container.ts";
 import { runtimes, type EnginePullOutcome, type EnginePullProgress } from "../../../lib/container.ts";
 import { env } from "../../../lib/env.ts";
@@ -171,7 +171,7 @@ const quotedPosixHost: ComposeHost = {
 
 describe("host paths in the compose file", () => {
     test("a Windows path has every backslash doubled, and reads back as the exact path", () => {
-        const yaml = generateComposeFile(resolvePostgresConfig(), "cliproxy", windowsHost);
+        const yaml = generateComposeFile({ ...resolvePostgresAddress(), password: "test-password" }, "cliproxy", windowsHost);
         expect(yaml).toContain(String.raw`- "C:\\Users\\dana\\AppData\\Local\\inflexa\\cliproxy\\config.yaml:/CLIProxyAPI/config.yaml"`);
         expect(yaml).toContain(String.raw`- "C:\\Users\\dana\\AppData\\Local\\inflexa\\cliproxy\\auth:/root/.cli-proxy-api"`);
         expect(yaml).toContain(String.raw`- "C:\\Users\\dana\\AppData\\Local\\inflexa\\searxng\\settings.yml:/etc/searxng/settings.yml:ro"`);
@@ -181,7 +181,7 @@ describe("host paths in the compose file", () => {
     });
 
     test("a quotation mark in a path is escaped, and reads back as the exact path", () => {
-        const yaml = generateComposeFile(resolvePostgresConfig(), "cliproxy", quotedPosixHost);
+        const yaml = generateComposeFile({ ...resolvePostgresAddress(), password: "test-password" }, "cliproxy", quotedPosixHost);
         expect(yaml).toContain(String.raw`- "/home/da\"na/.local/share/inflexa/postgres:/var/lib/postgresql"`);
         expect(yaml).toContain(String.raw`- "/home/da\"na/.local/share/inflexa/searxng/settings.yml:/etc/searxng/settings.yml:ro"`);
         expect(bindMountHosts(yaml)).toEqual([
@@ -193,7 +193,7 @@ describe("host paths in the compose file", () => {
     });
 
     test("a path with no backslash and no quotation mark is written as it is", () => {
-        const yaml = generateComposeFile(resolvePostgresConfig(), "cliproxy");
+        const yaml = generateComposeFile({ ...resolvePostgresAddress(), password: "test-password" }, "cliproxy");
         expect(yaml).toContain(`      - "${env.cliproxyConfigPath}:/CLIProxyAPI/config.yaml"\n`);
         expect(yaml).toContain(`      - "${env.cliproxyAuthDir}:/root/.cli-proxy-api"\n`);
         expect(yaml).toContain(`      - "${env.postgresDataDir}:/var/lib/postgresql"\n`);
@@ -203,7 +203,7 @@ describe("host paths in the compose file", () => {
 
 describe("the escape of a value in the compose file", () => {
     function withPassword(password: string): string {
-        return generateComposeFile({ ...resolvePostgresConfig(), password }, "direct", quotedPosixHost);
+        return generateComposeFile({ ...resolvePostgresAddress(), password }, "direct", quotedPosixHost);
     }
 
     function ch(code: number): string {
@@ -257,7 +257,11 @@ describe("the escape of a value in the compose file", () => {
             postgresDataDir: "/home/da$na/.local/share/inflexa/postgres",
             searxngSettingsPath: "/home/da$na/.local/share/inflexa/searxng/settings.yml",
         };
-        const yaml = generateComposeFile({ ...resolvePostgresConfig(), database: "in$db", user: "us$er" }, "cliproxy", dollarHost);
+        const yaml = generateComposeFile(
+            { ...{ ...resolvePostgresAddress(), password: "test-password" }, database: "in$db", user: "us$er" },
+            "cliproxy",
+            dollarHost,
+        );
         expect([postgresScalar(yaml, "POSTGRES_DB"), postgresScalar(yaml, "POSTGRES_USER")]).toEqual(["in$$db", "us$$er"]);
         expect(yaml).toContain('      - "/home/da$$na/.local/share/inflexa/postgres:/var/lib/postgresql"\n');
         expect(bindMountHosts(yaml)).toEqual([
@@ -273,7 +277,7 @@ describe("the SearXNG service", () => {
     const modes: ConnectionMode[] = ["cliproxy", "direct"];
     for (const mode of modes) {
         test(`${mode}: defined with the pinned image, the loopback-only port, and the read-only settings mount`, () => {
-            const yaml = generateComposeFile(resolvePostgresConfig(), mode);
+            const yaml = generateComposeFile({ ...resolvePostgresAddress(), password: "test-password" }, mode);
             expect(yaml).toContain(`  ${SEARXNG_CONTAINER_NAME}:`);
             expect(yaml).toContain(`container_name: ${SEARXNG_CONTAINER_NAME}`);
             // The pin literal itself, then its dated-tag + digest FORM: never a floating tag.
@@ -307,7 +311,7 @@ describe("Postgres data location", () => {
 
     for (const mode of modes) {
         test(`${mode}: a Windows host mounts the named volume and declares it with an explicit name`, () => {
-            const yaml = generateComposeFile(resolvePostgresConfig(), mode, windowsHost);
+            const yaml = generateComposeFile({ ...resolvePostgresAddress(), password: "test-password" }, mode, windowsHost);
             expect(yaml).toContain(`      - "${POSTGRES_VOLUME_NAME}:/var/lib/postgresql"\n`);
             expect(yaml).toContain(`\nvolumes:\n  ${POSTGRES_VOLUME_NAME}:\n    name: ${POSTGRES_VOLUME_NAME}\n`);
             // The data directory is mounted nowhere — neither raw nor escaped.
@@ -317,7 +321,7 @@ describe("Postgres data location", () => {
 
         for (const platform of ["darwin", "linux"] as const) {
             test(`${mode}: a ${platform} host has no top-level volumes block`, () => {
-                const yaml = generateComposeFile(resolvePostgresConfig(), mode, { ...quotedPosixHost, platform });
+                const yaml = generateComposeFile({ ...resolvePostgresAddress(), password: "test-password" }, mode, { ...quotedPosixHost, platform });
                 // Service-level `volumes:` keys are indented, so a line-start match sees only the top level.
                 expect(yaml.startsWith("volumes:") || yaml.includes("\nvolumes:")).toBe(false);
             });
@@ -329,7 +333,7 @@ describe("mount manifest coverage", () => {
     const modes: ConnectionMode[] = ["cliproxy", "direct"];
     for (const mode of modes) {
         test(`every bind-mount source in the ${mode} compose file appears in the manifest`, () => {
-            const conn = resolvePostgresConfig();
+            const conn = { ...resolvePostgresAddress(), password: "test-password" };
             const hosts = bindMountHosts(generateComposeFile(conn, mode));
             // Guard the extractor itself: a regression that stopped matching volume lines would make this
             // test vacuously pass, so assert it actually found mounts for this mode.
@@ -354,13 +358,13 @@ describe("mount manifest coverage", () => {
 
     // A named volume is not a mount source, so on a Windows host the manifest lists no Postgres data dir.
     test("a Windows host: every bind mount of the cliproxy file is in the manifest, and nothing else is", () => {
-        const hosts = bindMountHosts(generateComposeFile(resolvePostgresConfig(), "cliproxy", windowsHost));
+        const hosts = bindMountHosts(generateComposeFile({ ...resolvePostgresAddress(), password: "test-password" }, "cliproxy", windowsHost));
         expect(hosts.length).toBe(3);
         expect(mountManifest("cliproxy", windowsHost).map((source) => source.path)).toEqual(hosts);
     });
 
     test("a Windows host in direct mode mounts only the settings file, and the manifest covers exactly it", () => {
-        const hosts = bindMountHosts(generateComposeFile(resolvePostgresConfig(), "direct", windowsHost));
+        const hosts = bindMountHosts(generateComposeFile({ ...resolvePostgresAddress(), password: "test-password" }, "direct", windowsHost));
         expect(hosts).toEqual([windowsHost.searxngSettingsPath]);
         const manifest = mountManifest("direct", windowsHost);
         expect(manifest.map((source) => source.path)).toEqual(hosts);
@@ -466,7 +470,7 @@ describe("compose regeneration on mode drift", () => {
     // file cannot drift. These assert the regenerate (not write-if-missing) semantics directly: a
     // stale-mode file present on disk is rewritten for the mode the entry point resolves now.
     test("a cliproxy file on disk is regenerated for direct mode before the guard would run", () => {
-        const conn = resolvePostgresConfig();
+        const conn = { ...resolvePostgresAddress(), password: "test-password" };
         writeComposeFile(conn, "cliproxy")._unsafeUnwrap();
         expect(readFileSync(composeFilePath, "utf8")).toContain(`${PROXY_CONTAINER_NAME}:`);
 
@@ -479,7 +483,7 @@ describe("compose regeneration on mode drift", () => {
     });
 
     test("a direct file on disk is regenerated for cliproxy mode before the guard would run", () => {
-        const conn = resolvePostgresConfig();
+        const conn = { ...resolvePostgresAddress(), password: "test-password" };
         writeComposeFile(conn, "direct")._unsafeUnwrap();
         expect(readFileSync(composeFilePath, "utf8")).not.toContain(`${PROXY_CONTAINER_NAME}:`);
 
@@ -490,7 +494,7 @@ describe("compose regeneration on mode drift", () => {
     });
 
     test("the compose file that the write makes for the Postgres password `pa$word` holds `pa$$word` (scenario: A password with a dollar sign)", () => {
-        writeComposeFile({ ...resolvePostgresConfig(), password: "pa$word" }, "direct")._unsafeUnwrap();
+        writeComposeFile({ ...resolvePostgresAddress(), password: "pa$word" }, "direct")._unsafeUnwrap();
         expect(readFileSync(composeFilePath, "utf8")).toContain('\n      POSTGRES_PASSWORD: "pa$$word"\n');
     });
 
@@ -500,7 +504,7 @@ describe("compose regeneration on mode drift", () => {
         expect(existsSync(composeFilePath)).toBe(false);
         const umask = process.umask(0o022);
         try {
-            writeComposeFile(resolvePostgresConfig(), "direct")._unsafeUnwrap();
+            writeComposeFile({ ...resolvePostgresAddress(), password: "test-password" }, "direct")._unsafeUnwrap();
         } finally {
             process.umask(umask);
         }
@@ -510,7 +514,7 @@ describe("compose regeneration on mode drift", () => {
     test.skipIf(process.platform === "win32")(
         "a rewrite of a compose file with a wider mode gives it mode 0600 again, because it holds the Postgres password",
         () => {
-            const conn = resolvePostgresConfig();
+            const conn = { ...resolvePostgresAddress(), password: "test-password" };
             for (const wider of [0o644, 0o640]) {
                 writeComposeFile(conn, "direct")._unsafeUnwrap();
                 chmodSync(composeFilePath, wider);
@@ -526,17 +530,20 @@ describe("compose regeneration on mode drift", () => {
     test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
         "a compose file that cannot be written is compose_file_write_failed with the cause, and stays as it was",
         () => {
-            const conn = resolvePostgresConfig();
+            const conn = { ...resolvePostgresAddress(), password: "test-password" };
             writeComposeFile(conn, "direct")._unsafeUnwrap();
             const before = readFileSync(composeFilePath, "utf8");
-            chmodSync(composeFilePath, 0o400);
-
+            const folder = dirname(composeFilePath);
+            const folderMode = statSync(folder).mode & 0o777;
+            chmodSync(folder, 0o500);
             const failure = writeComposeFile(conn, "cliproxy")._unsafeUnwrapErr();
+            chmodSync(folder, folderMode);
+
             expect(failure.type).toBe("compose_file_write_failed");
             expect(failure.message).toStartWith("Failed to write compose file: ");
             expect(failure.message).toContain("EACCES");
             expect(readFileSync(composeFilePath, "utf8")).toBe(before);
-            expect(statSync(composeFilePath).mode & 0o777).toBe(0o400);
+            expect(readdirSync(folder).filter((name) => name.endsWith(".tmp"))).toEqual([]);
         },
     );
 });
@@ -572,7 +579,7 @@ describe("entry-point compose regeneration wiring", () => {
     function seedStaleComposeFile(): { currentMode: ConnectionMode; staleMode: ConnectionMode } {
         const currentMode = resolveConnectionMode();
         const staleMode: ConnectionMode = currentMode === "cliproxy" ? "direct" : "cliproxy";
-        writeComposeFile(resolvePostgresConfig(), staleMode)._unsafeUnwrap();
+        writeComposeFile({ ...resolvePostgresAddress(), password: "test-password" }, staleMode)._unsafeUnwrap();
         expect(hasProxyService(readFileSync(composeFilePath, "utf8"))).toBe(staleMode === "cliproxy");
         return { currentMode, staleMode };
     }
@@ -1074,7 +1081,7 @@ describe("the stack of a build with variables", () => {
         const script = `
             await import(${JSON.stringify(srcPath("extensions/index.ts"))});
             const compose = await import(${JSON.stringify(srcPath("modules/infra/compose.ts"))});
-            const { resolvePostgresConfig } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
+            const { resolvePostgresAddress } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
             const { env } = await import(${JSON.stringify(srcPath("lib/env.ts"))});
             const windowsHost = {
                 platform: "win32",
@@ -1083,7 +1090,7 @@ describe("the stack of a build with variables", () => {
                 postgresDataDir: "C:\\\\inflexa\\\\postgres",
                 searxngSettingsPath: "C:\\\\inflexa\\\\searxng\\\\settings.yml",
             };
-            const conn = resolvePostgresConfig();
+            const conn = { ...resolvePostgresAddress(), password: "test-password" };
             console.log(JSON.stringify({
                 linux: compose.generateComposeFile(conn, "cliproxy", { ...windowsHost, platform: "linux" }),
                 linuxDirect: compose.generateComposeFile(conn, "direct", { ...windowsHost, platform: "linux" }),
@@ -1171,8 +1178,8 @@ describe("the stack of a build with variables", () => {
             const script = `
                 await import(${JSON.stringify(srcPath("extensions/index.ts"))});
                 const compose = await import(${JSON.stringify(srcPath("modules/infra/compose.ts"))});
-                const { resolvePostgresConfig } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
-                const yaml = compose.generateComposeFile(resolvePostgresConfig(), "cliproxy");
+                const { resolvePostgresAddress } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
+                const yaml = compose.generateComposeFile({ ...resolvePostgresAddress(), password: "test-password" }, "cliproxy");
                 const file = Bun.YAML.parse(yaml);
                 console.log(JSON.stringify({ yaml, parsed: { name: file.name, networkKeys: Object.keys(file.networks), serviceNetworks: Object.values(file.services).map((service) => service.networks) } }));
             `;
@@ -1654,11 +1661,13 @@ describe("composeFileConflict and postgresRootConflict", () => {
         expect(compose.composeFileConflict()).toBeNull();
         // The Windows file declares its named volume with an indented `name:` line under the top-level one.
         for (const host of [windowsHost, quotedPosixHost]) {
-            const yaml = generateComposeFile(resolvePostgresConfig(), "cliproxy", host);
+            const yaml = generateComposeFile({ ...resolvePostgresAddress(), password: "test-password" }, "cliproxy", host);
             writeCompose(yaml);
             expect(compose.composeFileConflict(), host.platform).toBeNull();
         }
-        expect(generateComposeFile(resolvePostgresConfig(), "cliproxy", windowsHost)).toContain(`\n    name: ${POSTGRES_VOLUME_NAME}\n`);
+        expect(generateComposeFile({ ...resolvePostgresAddress(), password: "test-password" }, "cliproxy", windowsHost)).toContain(
+            `\n    name: ${POSTGRES_VOLUME_NAME}\n`,
+        );
     });
 
     test("a file saved with CRLF line ends gives no false conflict, and a CRLF owner is named without the carriage return", () => {

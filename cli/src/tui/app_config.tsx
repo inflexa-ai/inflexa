@@ -304,7 +304,7 @@ export function ConfigApp(props: { settings: ServerSettings; onClose?: () => voi
             const n = Number(trimmed);
             if (!Number.isInteger(n) || n <= 0 || n > 65535) return `"${trimmed}" is not a valid port number (1-65535).`;
             // A reserved default port (each channel's default, or a former default) is ignored by
-            // resolvePostgresConfig at read time — accepting one here would silently discard it. Reject it up
+            // resolvePostgresAddress at read time — accepting one here would silently discard it. Reject it up
             // front and say why.
             if (isReservedPostgresPort(n))
                 return `${n} is a reserved default port (${reservedPostgresPorts.join(", ")}) that cannot be pinned in config.json — each channel resolves its own default automatically.`;
@@ -795,7 +795,7 @@ export function ConfigApp(props: { settings: ServerSettings; onClose?: () => voi
                                 </text>
                                 <Show when={field === "password"}>
                                     <box paddingLeft={4}>
-                                        <text fg={theme().fgMuted}>never shown — not set means the default password</text>
+                                        <text fg={theme().fgMuted}>never shown — Inflexa makes one when none is set</text>
                                     </box>
                                 </Show>
                                 <box paddingLeft={4}>

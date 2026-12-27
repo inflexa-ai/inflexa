@@ -838,7 +838,7 @@ test.skipIf(env.dataReaderImage === undefined)(
             await reader.stop();
             const afterStop = await exists();
 
-            writeComposeFile(config.resolvePostgresConfig(), "direct")._unsafeUnwrap();
+            writeComposeFile({ ...config.resolvePostgresAddress(), password: "test-password" }, "direct")._unsafeUnwrap();
             await capture(runtimes.docker, ["run", "--detach", "--name", container.READER_CONTAINER_NAME, "--entrypoint", "sleep", env.dataReaderImage, "60"]);
             const left = await exists();
             await down({ deleteData: false });

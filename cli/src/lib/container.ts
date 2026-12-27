@@ -137,9 +137,14 @@ export const CAPTURE_TIMEOUT_CODE = 124;
  * Run a container command and capture its stdout/stderr/exit code. With `timeoutMs`, a command that has not ended
  * at the deadline is killed and gives {@link CAPTURE_TIMEOUT_CODE}, thus each caller reads it as a failed command.
  * A pull or a compose run takes as long as its bytes, thus only a query or a bounded step, for example the restart of
- * one container, sets a deadline. The result then comes at the deadline, also when a child of the client holds the pipes.
+ * one container, sets a deadline. `input` is the stdin of the command: a secret goes there, because each user of the
+ * machine can read the arguments of a process. The result then comes at the deadline, also when a child of the client holds the pipes.
  */
-export async function capture(rt: ContainerRuntime, args: string[], opts: { readonly timeoutMs?: number } = {}): Promise<CaptureResult> {
+export async function capture(
+    rt: ContainerRuntime,
+    args: string[],
+    opts: { readonly timeoutMs?: number; readonly input?: string } = {},
+): Promise<CaptureResult> {
     return captureCommand([rt.bin, ...args], opts);
 }
 
@@ -147,10 +152,13 @@ export async function capture(rt: ContainerRuntime, args: string[], opts: { read
  * {@link capture} for a command that is not the binary of a runtime, for example the `open` of macOS. With
  * `keepChildren`, the deadline ends only the command, because the command starts a process that must outlive it.
  */
-async function captureCommand(cmd: readonly string[], opts: { readonly timeoutMs?: number; readonly keepChildren?: boolean }): Promise<CaptureResult> {
+async function captureCommand(
+    cmd: readonly string[],
+    opts: { readonly timeoutMs?: number; readonly keepChildren?: boolean; readonly input?: string },
+): Promise<CaptureResult> {
     assertOwnStack();
     const whole = { maxBytes: Infinity };
-    const run = await runBounded(cmd, { stdout: whole, stderr: whole, timeoutMs: opts.timeoutMs, keepChildren: opts.keepChildren });
+    const run = await runBounded(cmd, { stdout: whole, stderr: whole, timeoutMs: opts.timeoutMs, keepChildren: opts.keepChildren, input: opts.input });
     // TODO(slop): neverthrow
     if (run.isErr()) throw run.error.cause;
     const ran = run.value;

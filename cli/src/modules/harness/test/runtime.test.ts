@@ -154,7 +154,8 @@ function recordingSeams(calls: string[]): BootSeams {
     return {
         // Default to a docker pin on a VM engine: no socket, and the image user.
         resolveSandboxEngine: recorded(calls, "resolveSandboxEngine", () => ok({ runtime: runtimes.docker, socketPath: undefined, detected: VM_DOCKER })),
-        ensurePostgres: recorded(calls, "postgres", () => ok({ host: "localhost", port: 5, database: "d", user: "u", password: "p" })),
+        ensurePostgresLogin: () => Promise.resolve(ok({ host: "localhost", port: 5, database: "d", user: "u", password: "p" })),
+        ensurePostgres: recorded(calls, "postgres", () => ok(undefined)),
         // Real construction (pure, connects lazily) so the offline boot runs unchanged;
         // the engine-wiring tests below swap this for a capturing variant.
         createSandbox: createSandboxClient,

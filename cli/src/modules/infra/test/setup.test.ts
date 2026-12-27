@@ -5358,7 +5358,7 @@ describe("setup() — batch orchestration", () => {
         expect(Object.keys(recordOrEmpty(harness.resourceLimits))).toEqual(["budget"]);
     });
 
-    test("answered Postgres fields persist through the persist-only-explicit filter; unanswered batch persists nothing", async () => {
+    test("answered Postgres fields persist through the persist-only-explicit filter; each run with no password persists a new one", async () => {
         // The compose layer is a seam here: this test is about which ANSWERS land in config.json, and
         // `--no-start`/`--no-force` already keep every engine command out of the run.
         spies.push(spyOn(compose, "composeAvailable").mockImplementation(() => Promise.resolve(true)));
@@ -5368,10 +5368,15 @@ describe("setup() — batch orchestration", () => {
         // Only the field that DIFFERS from its default is written — the accepted defaults stay unfrozen.
         expect(readConfig().postgres).toEqual({ password: "s3cret" });
 
-        rmSync(env.configPath, { force: true });
-        await runSetup(batch({}, { postgres: true }));
-        // Unanswered batch resolves the current configuration silently and writes no `postgres` block.
-        expect(readConfig().postgres).toBeUndefined();
+        const made: (string | undefined)[] = [];
+        for (const flags of [{}, { postgresUser: "me" }]) {
+            rmSync(env.configPath, { force: true });
+            await runSetup(batch(flags, { postgres: true }));
+            expect(readConfig().postgres?.user).toBe(flags.postgresUser);
+            made.push(readConfig().postgres?.password);
+        }
+        expect(made.map((password) => password?.length)).toEqual([43, 43]);
+        expect(new Set(made).size).toBe(2);
     });
 
     // The precedence rule's INTERACTIVE half: "a supplied answer SHALL skip its prompt even in an
@@ -5403,7 +5408,7 @@ describe("setup() — batch orchestration", () => {
             return messages.some((message) => message.includes(fragment));
         }
 
-        test("`--postgres-password` skips ONLY the password prompt — user and port are still asked", async () => {
+        test("no run asks for the password — user and port are still asked, and `--postgres-password` lands", async () => {
             spies.push(spyOn(compose, "composeAvailable").mockImplementation(() => Promise.resolve(true)));
             spies.push(spyOn(compose, "writeComposeFile").mockImplementation(() => ok(undefined)));
 
@@ -6021,7 +6026,9 @@ describe("setup() — batch orchestration", () => {
             // The checkpoint step itself still asks — a continue starts AT the step that failed.
             expect(present(embedStep.mock.calls.at(-1))[0]).toBe(true);
             // A silenced step resolves what the failed run persisted, and writes nothing new.
-            expect(readConfig().postgres).toEqual({ user: "fleet" });
+            const { password, ...rest } = readConfig().postgres ?? {};
+            expect(rest).toEqual({ user: "fleet" });
+            expect(password).toBeDefined();
             // The completed run cleared the record.
             expect(existsSync(env.setupStatePath)).toBe(false);
         });

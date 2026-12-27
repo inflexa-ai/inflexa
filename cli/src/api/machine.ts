@@ -117,7 +117,7 @@ export type PostgresSettings = {
     port: number;
     database: string;
     user: string;
-    /** Whether the config holds a password. When it holds none, the connection uses the default password. */
+    /** Whether the config holds a password. When it holds none, the next boot makes one. */
     passwordSet: boolean;
 };
 

@@ -13,12 +13,16 @@ import { z } from "zod";
 import type { BootPullProgress, BootStepId } from "../../api/server.ts";
 import type { EngineConflict, PostgresJobReason, PostgresStepId } from "../../api/setup.ts";
 import {
+    ensurePostgresConnection,
     modelConnectionSchema,
+    newPostgresPassword,
+    ownPostgresPassword,
+    passwordNotSaved,
     postgresHostOf,
     readConfig,
     readConfigForWrite,
     resolveConnectionMode,
-    resolvePostgresConfig,
+    resolvePostgresAddress,
     selectedRuntime,
     writeConfig,
     type BrowserMode,
@@ -115,7 +119,7 @@ import {
     type ModelCandidate,
 } from "../proxy/models.ts";
 import type { EmbeddingSetupAnswers } from "../embedding/setup.ts";
-import { DEFAULT_DATABASE, DEFAULT_PASSWORD, DEFAULT_USER, type PostgresConnection } from "./postgres_types.ts";
+import { DEFAULT_DATABASE, DEFAULT_USER, type PostgresAddress, type PostgresConnection } from "./postgres_types.ts";
 import {
     writeComposeFile,
     composeUp,
@@ -1103,18 +1107,19 @@ export async function setup(options: SetupOptions): Promise<void> {
         // --- postgres config ---
         // Postgres is provisioned in BOTH modes; only the compose file's service set differs (the mode
         // drops or keeps the proxy service — see generateComposeFile).
-        let pgConn: PostgresConnection;
+        let pgConn: PostgresAddress;
         if (options.postgres) {
             const resolvedPostgres = await promptPostgresConfig(answers.postgres, asks("postgres"));
             if (resolvedPostgres.isErr()) {
                 log.error(
-                    `The answered Postgres configuration could not be saved: ${resolvedPostgres.error.type}.\n` +
+                    `The Postgres settings could not be saved: ${messageOf(resolvedPostgres.error.cause)}\n` +
                         "  The next run would resolve different values than this one provisioned, so nothing was started.",
                 );
                 process.exitCode = 1;
                 return;
             }
-            pgConn = resolvedPostgres.value;
+            const connection = resolvedPostgres.value;
+            pgConn = connection;
 
             const s = clackSpinner();
             // The spinner text of each step, and the line that ends it.
@@ -1126,7 +1131,7 @@ export async function setup(options: SetupOptions): Promise<void> {
             };
             // An object, not a `let`: the step callback sets it, and the compiler keeps no narrowing of a `let` that a closure sets.
             const shown: { step: PostgresStackStep | null } = { step: null };
-            const stack = await provisionPostgresStack(rt, mode, pgConn, {
+            const stack = await provisionPostgresStack(rt, mode, connection, {
                 force: options.force,
                 start: options.start,
                 onStep: (id) => {
@@ -1144,7 +1149,7 @@ export async function setup(options: SetupOptions): Promise<void> {
             }
             if (shown.step !== null) s.stop(stepText[shown.step].stop);
         } else {
-            pgConn = resolvePostgresConfig();
+            pgConn = resolvePostgresAddress();
         }
 
         currentStep = "model";
@@ -1605,7 +1610,7 @@ function notServed(model: string, answer: string, fallback: string): ProxyError 
 
 /**
  * The persist-only-explicit filter: keep ONLY the prompted fields that differ from their default (host
- * {@link LOOPBACK_HOST}, database/user/password constants, port = any {@link isReservedPostgresPort reserved
+ * {@link LOOPBACK_HOST}, database/user constants, port = any {@link isReservedPostgresPort reserved
  * default}), building the block FRESH from `conn` — never spread over the previous config block.
  *
  * WHY rebuild-fresh: `config.json` is shared by BOTH build channels, so persisting a value the user merely
@@ -1629,13 +1634,14 @@ function notServed(model: string, answer: string, fallback: string): ProxyError 
  * no-op on their own channel (it resolves to that default anyway), and never a value we'd let the other
  * channel adopt, since that is the collision case.
  */
-export function explicitPostgresFields(conn: PostgresConnection): Partial<PostgresConnection> {
+export function explicitPostgresFields(conn: PostgresAddress & { password?: string | undefined }): Partial<PostgresConnection> {
     const explicit: Partial<PostgresConnection> = {};
     if (postgresHostOf(conn.host) !== LOOPBACK_HOST) explicit.host = conn.host;
     if (!isReservedPostgresPort(conn.port) && !(env.postgresPortFromEnv && conn.port === env.postgresPort)) explicit.port = conn.port;
     if (conn.database !== DEFAULT_DATABASE) explicit.database = conn.database;
     if (conn.user !== DEFAULT_USER) explicit.user = conn.user;
-    if (conn.password !== DEFAULT_PASSWORD) explicit.password = conn.password;
+    const password = ownPostgresPassword(conn.password);
+    if (password !== undefined) explicit.password = password;
     return explicit;
 }
 
@@ -1646,30 +1652,18 @@ function answeredFields(block: Readonly<Record<string, unknown>> | undefined): [
 
 /**
  * Resolve the Postgres connection for this run: every field is either ANSWERED (skipping its prompt,
- * exactly as a typed value would), prompted via @clack/prompts, or left at the current resolution.
+ * exactly as a typed value would), prompted via @clack/prompts, or left at the current resolution. The password has no
+ * prompt: an answer sets it, and otherwise {@link ensurePostgresConnection} keeps the one of this installation or makes it.
  *
- * A run that can neither prompt nor read a single answer returns the current resolution UNTOUCHED and
- * persists nothing — batch's documented default, and today's non-TTY behavior. As soon as one field is
- * answered the persist path runs, because an answer IS an explicit choice; the persist-only-explicit
- * contract then decides what survives, so an answer equal to its default still writes nothing and the
- * run converges to the same config as an unanswered one.
+ * Persists ONLY explicit choices and the password (see {@link explicitPostgresFields}): a value equal to its
+ * channel-aware default writes nothing, so each channel keeps resolving its own defaults. The returned connection is the
+ * full resolution used to generate THIS run's compose file, independent of what was persisted.
  *
- * Persists ONLY explicit choices (see {@link explicitPostgresFields}): a value equal to its
- * channel-aware default writes nothing, and an all-defaults run removes the `postgres` block entirely so
- * each channel keeps resolving its own defaults. The returned connection is the full resolution used to
- * generate THIS run's compose file, independent of what was persisted.
- *
- * A failed WRITE is fatal once any field was ANSWERED, and a warning otherwise. The asymmetry is the same
- * one the answered direct model draws: an answer that did not land leaves the client holding
- * something other than what was declared, with nothing in a scripted run to read the warning — while an
- * unanswered run's values are the prompted or already-resolved defaults, which this run's compose file
- * uses either way, so aborting would cost a working provision to report nothing new.
+ * A failed write is fatal, because a database must not get a password that no file holds.
  */
 async function promptPostgresConfig(answered: SetupAnswers["postgres"], canPrompt: boolean): Promise<Result<PostgresConnection, ConfigError>> {
-    const existing = resolvePostgresConfig();
-    const anyAnswered = answeredFields(answered).length > 0;
-
-    if (!canPrompt && !anyAnswered) return ok(existing);
+    if (!canPrompt && answeredFields(answered).length === 0) return ensurePostgresConnection();
+    const existing = resolvePostgresAddress();
 
     if (canPrompt) log.message("Configure Postgres (press Enter to accept defaults)");
 
@@ -1677,7 +1671,6 @@ async function promptPostgresConfig(answered: SetupAnswers["postgres"], canPromp
         canPrompt ? promptText(label, { defaultValue: current, placeholder: current, validate: validateInput }).catch(() => current) : current;
 
     const user = answered?.user ?? (await ask("Username", existing.user));
-    const password = answered?.password ?? (await ask("Password", existing.password));
     const portStr =
         answered?.port !== undefined
             ? String(answered.port)
@@ -1705,29 +1698,19 @@ async function promptPostgresConfig(answered: SetupAnswers["postgres"], canPromp
     // Host and database have no prompt — the wizard never asked for them, and adding two questions to
     // the interactive flow is not this change's business — but they ARE answerable, so an answer must
     // land here. Falling back to the current resolution keeps the no-answer path byte-identical.
-    const conn: PostgresConnection = {
+    const address: PostgresAddress = {
         host: postgresHostOf(answered?.host ?? existing.host),
         port,
         database: answered?.database ?? existing.database,
         user,
-        password,
     };
 
-    const read = readConfigForWrite();
-    if (read.isErr()) return err(read.error);
-    const config = read.value;
-    // Rebuild the persisted block fresh from the prompt, keeping only explicit choices. An empty result
-    // (all defaults) writes `postgres: undefined`, which JSON.stringify drops — healing a frozen default on
-    // whichever channel runs setup, since a reserved port is never carried forward.
-    const explicit = explicitPostgresFields(conn);
-    const postgres = Object.keys(explicit).length === 0 ? undefined : explicit;
-    const persisted = writeConfig({ ...config, postgres });
-    if (persisted.isErr()) {
-        if (anyAnswered) return err(persisted.error);
-        log.warn(`Failed to save postgres config: ${persisted.error.type}`);
-    }
-
-    return ok(conn);
+    // Rebuild the persisted block fresh from the prompt, keeping only explicit choices: a reserved port is never carried
+    // forward, which heals a frozen default on whichever channel runs setup.
+    return readConfigForWrite().andThen((config) => {
+        const password = answered?.password ?? ownPostgresPassword(config.postgres?.password) ?? newPostgresPassword();
+        return writeConfig({ ...config, postgres: explicitPostgresFields({ ...address, password }) }).map(() => ({ ...address, password }));
+    });
 }
 
 /**
@@ -1886,7 +1869,7 @@ function checkProviderAnswer(answered: string | undefined, mode: ConnectionMode)
  */
 type EmbeddingMode = ReturnType<typeof readConfig>["embedding"]["mode"];
 
-function printNextSteps(options: SetupOptions, conn: PostgresConnection, mode: ConnectionMode, embeddingMode: EmbeddingMode): void {
+function printNextSteps(options: SetupOptions, conn: PostgresAddress, mode: ConnectionMode, embeddingMode: EmbeddingMode): void {
     const lines: string[] = [];
     if (mode === "cliproxy") {
         lines.push(`Proxy: ${env.cliproxyBaseUrl}`);
@@ -4504,8 +4487,10 @@ export async function startStoppedProxy(rt: ContainerRuntime, refusal: () => str
     if (conflict !== null) return err(conflict);
     const refused = refusal();
     if (refused !== null) return err(refused);
+    const connection = ensurePostgresConnection();
+    if (connection.isErr()) return err(passwordNotSaved(connection.error));
     return (
-        await writeComposeFile(resolvePostgresConfig(), "cliproxy").asyncAndThen(
+        await writeComposeFile(connection.value, "cliproxy").asyncAndThen(
             () => new ResultAsync(composeUp(rt, "cliproxy", { timeoutMs: PROXY_START_TIMEOUT_MS })),
         )
     ).mapErr((e) => e.message);
@@ -4606,8 +4591,9 @@ export async function ensureProxyReady(
     // compose file for the resolved mode (authoritative regeneration point): a mode switch since the
     // last launch rewrites it coherently — proxy service dropped for direct, present for cliproxy.
     opts.onStep("images");
-    const conn = resolvePostgresConfig();
-    const composeWriteErr = writeComposeFile(conn, mode).match(
+    const connection = ensurePostgresConnection();
+    if (connection.isErr()) return err(new ProxyError(passwordNotSaved(connection.error)));
+    const composeWriteErr = writeComposeFile(connection.value, mode).match(
         () => null,
         (e) => e,
     );

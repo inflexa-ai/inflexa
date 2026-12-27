@@ -1,4 +1,5 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, closeSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { Result, ok, err } from "neverthrow";
 import { z } from "zod";
@@ -13,7 +14,7 @@ import { unknownRecordSchema } from "./json_record.ts";
 import { isLoopbackHost } from "./model_endpoint.ts";
 import { trimTrailing } from "./text.ts";
 import { isMember } from "./types.ts";
-import { DEFAULT_DATABASE, DEFAULT_PASSWORD, DEFAULT_USER, type PostgresConnection } from "../modules/infra/postgres_types.ts";
+import { DEFAULT_DATABASE, DEFAULT_USER, FORMER_PASSWORD, type PostgresAddress, type PostgresConnection } from "../modules/infra/postgres_types.ts";
 
 /** The attachments that a change adds to a built-in agent, or removes from it. */
 const attachmentsChangeSchema = z.object({
@@ -136,7 +137,7 @@ const configSchema = z.object({
     // per-field to the defaults in modules/infra/postgres_types.ts. Always provisions a local
     // container alongside the proxy (no external mode). The catch salvages a corrupt
     // `postgres` value to safe defaults; no `.default()` at this level — when the key is
-    // absent entirely, readConfig yields postgres: undefined and resolvePostgresConfig
+    // absent entirely, readConfig yields postgres: undefined and resolvePostgresAddress
     // fills in the per-field defaults.
     postgres: z
         .object({
@@ -539,8 +540,8 @@ export function readConfigForWrite(): Result<Config, ConfigError> {
  * property `inflexa setup --yes` idempotency rests on. Creates the parent directory if needed.
  *
  * The write is atomic: a temporary file in the same folder, an fsync, then a rename over the file. A crash or a
- * full disk in the middle leaves the old file or the new one, never a part that the next start refuses. The
- * temporary file keeps the mode of the old file, because the config holds the Postgres password.
+ * full disk in the middle leaves the old file or the new one, never a part that the next start refuses. Only the
+ * owner can read it, whatever the mode of the old file was, because the config holds passwords and keys.
  */
 export function writeConfig(config: Config): Result<void, ConfigError> {
     // `config` can hold the defaults that `readConfig` gave for a file that does not read. A write would then
@@ -552,8 +553,9 @@ export function writeConfig(config: Config): Result<void, ConfigError> {
     const written = Result.fromThrowable(
         () => {
             mkdirSync(dirname(path), { recursive: true });
-            const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
-            const fd = openSync(temporary, "w", mode);
+            // The mode applies only at the creation, and an earlier write that failed can leave the file with another one.
+            const fd = openSync(temporary, "w", 0o600);
+            fchmodSync(fd, 0o600);
             try {
                 writeSync(fd, JSON.stringify(canonicalKeyOrder(config, configSchema), null, 4) + "\n");
                 fsyncSync(fd);
@@ -709,7 +711,7 @@ export function resolveConnectionMode(): "cliproxy" | "direct" {
     return parsed.data.connection?.mode ?? "cliproxy";
 }
 
-// resolvePostgresConfig runs on nearly every boot path and is called repeatedly within one; latch so the
+// resolvePostgresAddress runs on nearly every boot path and is called repeatedly within one; latch so the
 // discarded-reserved-port warning is emitted at most once per process rather than on each resolve.
 let warnedDiscardedReservedPort = false;
 
@@ -747,12 +749,11 @@ export function postgresHostOf(host: string | undefined): string {
 }
 
 /**
- * Resolve the postgres config from {@link readConfig}, filling every unset field
- * per-field with the defaults from modules/infra/postgres_types.ts. The result is a
- * fully-populated {@link PostgresConnection} — no `undefined` fields — the
- * harness-wiring change will hand to `createPool` as a `PoolConfig`. Missing or
- * corrupt config yields all-defaults (db/user/password inflexa, host {@link LOOPBACK_HOST}, port
- * the channel-aware `env.postgresPort`), so a fresh install never blocks boot. A
+ * Resolve the Postgres address from {@link readConfig}, filling every unset field
+ * per-field with the defaults from modules/infra/postgres_types.ts. Missing or
+ * corrupt config yields all-defaults (db/user inflexa, host {@link LOOPBACK_HOST}, port
+ * the channel-aware `env.postgresPort`). The password is not a part of it: see
+ * {@link ensurePostgresConnection}. A
  * config.json `postgres.port` still wins — the per-field override contract is unchanged;
  * only the DEFAULT it falls back to is now channel-aware, so each build channel resolves
  * its own sibling port when nothing is persisted.
@@ -764,7 +765,7 @@ export function postgresHostOf(host: string | undefined): string {
  * pin on the first resolve, from EITHER channel (a dev developer no longer needs the prod binary to heal).
  * See {@link isReservedPostgresPort}.
  */
-export function resolvePostgresConfig(): PostgresConnection {
+export function resolvePostgresAddress(): PostgresAddress {
     const pg = readConfig().postgres;
     const port = postgresPortOf(pg?.port, env.postgresPort, env.postgresPortFromEnv);
     // The discard above is deliberate freeze-bug healing but otherwise silent — a user who set a reserved
@@ -778,6 +779,43 @@ export function resolvePostgresConfig(): PostgresConnection {
         port,
         database: pg?.database ?? DEFAULT_DATABASE,
         user: pg?.user ?? DEFAULT_USER,
-        password: pg?.password ?? DEFAULT_PASSWORD,
     };
+}
+
+/** `postgres.password` of the config when it is one of this installation, or `undefined` for none, and for the one of earlier releases. */
+export function ownPostgresPassword(password: string | undefined): string | undefined {
+    return password === "" || password === FORMER_PASSWORD ? undefined : password;
+}
+
+/** A password that no other installation has. */
+export function newPostgresPassword(): string {
+    return randomBytes(32).toString("base64url");
+}
+
+/** The message for a password that did not reach the config: the boot stops, because a database must not get a password that no file holds. */
+export function passwordNotSaved(error: ConfigError): string {
+    return `Could not save the Postgres password in ${env.configPath}: ${messageOf(error.cause)}\n  Make the file writable, or set \`postgres.password\` in it.`;
+}
+
+/**
+ * The Postgres connection of this installation. When the config holds no password, a random one goes into it first, thus
+ * the file holds each password before a container or a database gets it. The config is readable by its owner only.
+ */
+export function ensurePostgresConnection(): Result<PostgresConnection, ConfigError> {
+    return readConfigForWrite().andThen((config) => {
+        const own = ownPostgresPassword(config.postgres?.password);
+        if (own !== undefined) {
+            Result.fromThrowable(
+                () => chmodSync(env.configPath, 0o600),
+                (cause) => cause,
+            )().match(
+                () => undefined,
+                // A config of a different owner, for example one that a system tool makes: that owner decides its mode.
+                (cause) => getLogger("config").warn({ err: cause }, "The config holds the Postgres password, and its mode did not change."),
+            );
+            return ok({ ...resolvePostgresAddress(), password: own });
+        }
+        const password = newPostgresPassword();
+        return writeConfig({ ...config, postgres: { ...config.postgres, password } }).map(() => ({ ...resolvePostgresAddress(), password }));
+    });
 }

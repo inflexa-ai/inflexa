@@ -81,7 +81,7 @@ connection:
     ttlMs: 300000
 postgres:
   user: inflexa
-  password: inflexa
+  password: s3cret
   port: 5555
   database: inflexa
   host: localhost
@@ -103,7 +103,7 @@ runtime: docker
                 model: "claude-sonnet-5",
                 auth: { kind: "command", command: "my-token-helper", scheme: "bearer", format: "raw", ttlMs: 300000 },
             },
-            postgres: { user: "inflexa", password: "inflexa", port: 5555, database: "inflexa", host: "localhost" },
+            postgres: { user: "inflexa", password: "s3cret", port: 5555, database: "inflexa", host: "localhost" },
             resources: { sharePct: 50 },
             embedding: { mode: "api-key", baseURL: "https://api.openai.com/v1", model: "text-embedding-3-small" },
             sandbox: true,

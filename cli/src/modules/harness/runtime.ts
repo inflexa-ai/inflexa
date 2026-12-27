@@ -71,7 +71,7 @@ import { readPoolInventorySections } from "../libs/packages.ts";
 import { classifyPoolMiss } from "../libs/store_flight.ts";
 import { resolveEmbedder, type EmbeddingResolveError } from "../embedding/resolve.ts";
 import { measureWidth } from "../embedding/width.ts";
-import { ensurePostgresReady } from "../infra/postgres.ts";
+import { ensurePostgresLogin, ensurePostgresReady } from "../infra/postgres.ts";
 import type { PostgresConnection, PostgresError } from "../infra/postgres_types.ts";
 import { checkModelAccess, modelMatchesProvider, readApiKey, resolveModelId, type ChatSetupError, type ModelAccess } from "../proxy/models.ts";
 import {
@@ -447,7 +447,9 @@ export type BootSeams = {
      * offline (no runtime binaries spawned).
      */
     readonly resolveSandboxEngine: () => Promise<Result<ResolvedSandboxEngine, ContainerRuntimeError>>;
-    readonly ensurePostgres: () => Promise<Result<PostgresConnection, PostgresError>>;
+    readonly ensurePostgres: () => Promise<Result<void, PostgresError>>;
+    /** Give the connection after a login that proves it, and repair the password of the database. It runs under the runtime lock. */
+    readonly ensurePostgresLogin: () => Promise<Result<PostgresConnection, PostgresError>>;
     /** Construct the sandbox client — a seam so boot tests can inspect the engine config it is wired with. */
     readonly createSandbox: typeof createSandboxClient;
     readonly readKey: () => Promise<Result<string, ChatSetupError>>;
@@ -505,6 +507,7 @@ export type BootSeams = {
 const realSeams: BootSeams = {
     resolveSandboxEngine: resolveSandboxEngineOnce,
     ensurePostgres: ensurePostgresReady,
+    ensurePostgresLogin: () => ensurePostgresLogin(),
     createSandbox: createSandboxClient,
     readKey: readApiKey,
     readModelApiKey: resolveModelApiKey,
@@ -1028,7 +1031,6 @@ async function bootHarnessRuntimeOnce(
 
     const pgResult = await seams.ensurePostgres();
     if (pgResult.isErr()) return err({ type: "postgres_unavailable", cause: pgResult.error });
-    const conn = pgResult.value;
 
     // The `inflexa.lock` of the farm of each analysis — the inventory of what a sandbox
     // of that analysis can import. One runtime serves each analysis of the machine, thus
@@ -1064,6 +1066,13 @@ async function bootHarnessRuntimeOnce(
     // A boot that fails before any turn leaves no reader of the promise, and its rejection must not end the process.
     assembled.promise.catch(() => undefined);
     try {
+        // Under the lock: the change of a password would cut a server that uses the database off.
+        const login = await seams.ensurePostgresLogin();
+        if (login.isErr()) {
+            releaseInstanceLock(HARNESS_RUNTIME_LOCK_KEY);
+            return err({ type: "postgres_unavailable", cause: login.error });
+        }
+        const conn = login.value;
         pool = createPool({
             host: conn.host,
             port: String(conn.port),
