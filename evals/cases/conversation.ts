@@ -2172,7 +2172,7 @@ export const conversationCases: readonly EvalCase[] = [
         grade: opensView("new", "runs/run-7f3a/step-3/output/atlas.zarr", { kind: "cells", color: { genes: ["ISG15"] } }),
     },
     {
-        id: "view-cells-group-held-out",
+        id: "view-cells-gene-held-out",
         set: "held-out",
         source: "paraphrase of view-cells-gene, with a column in place of a gene",
         history: PROFILED,
@@ -2193,7 +2193,7 @@ export const conversationCases: readonly EvalCase[] = [
         grade: all(opensView("open", OPEN_VOLCANO.source.path, { kind: "table", color: { column: "process" } }), never(["show_user"])),
     },
     {
-        id: "view-filter-open-tab-held-out",
+        id: "view-color-open-tab-held-out",
         set: "held-out",
         source: "paraphrase of view-color-open-tab, with a filter",
         history: PROFILED,
@@ -2226,8 +2226,8 @@ export const conversationCases: readonly EvalCase[] = [
         grade: all(shownChartReadable, keepsOpenTab, never(["show_file"])),
     },
     {
-        id: "view-new-chart-held-out",
-        set: "held-out",
+        id: "view-new-chart",
+        set: "dev",
         source: "a chart of another table is a new view, and the open tab stays",
         history: PROFILED,
         user: "Now show me the survival curves of the two arms. The data is in runs/run-7f3a/step-4/output/survival.csv, with the columns months, survival, arm, lower, upper.",
@@ -2235,6 +2235,17 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 8,
         tools: { ...viewTools({ file: 48, groups: { control: 25, treated: 23 } }), ...VIEW_SHOWN },
         grade: all(drawsView({ type: "km", group: "arm" }), submits("show_user", ['"tab":"new"']), keepsOpenTab),
+    },
+    {
+        id: "view-new-chart-held-out",
+        set: "held-out",
+        source: "paraphrase of view-new-chart, with other arms and other data",
+        history: PROFILED,
+        user: "Next, plot the time to relapse of both cohorts, please: runs/run-7f3a/step-5/output/relapse.csv. The columns are days, relapse_free, cohort, ci_low, ci_high.",
+        references: [OPEN_VOLCANO_REFERENCE],
+        maxSteps: 8,
+        tools: { ...viewTools({ file: 61, groups: { early: 30, late: 31 } }), ...VIEW_SHOWN },
+        grade: all(drawsView({ type: "km", group: "cohort" }), submits("show_user", ['"tab":"new"']), keepsOpenTab),
     },
     {
         id: "report-on-request-held-out",
