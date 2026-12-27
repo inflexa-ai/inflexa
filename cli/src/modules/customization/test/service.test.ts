@@ -1215,6 +1215,13 @@ describe("MCP servers of other harnesses and of the registry", () => {
             ]);
         });
 
+        test("the search shows a direction character of the command as its code", async () => {
+            const hidden = entry("@lab/notes", [{ type: "positional", value: "a\u202Eb\u200B" }]);
+            search(hidden);
+            const page = await awaitOk(service.searchRegistry("notes", undefined));
+            expect(page.servers[0]?.installs[0]?.label).toBe(String.raw`npx -y $'a\u202Eb\u200B' @lab/notes@1.0.0`);
+        });
+
         test("the search shows a flag that the install refuses, and the refusal writes nothing", async () => {
             const flagged = entry("@lab/notes", [
                 { type: "named", name: "--registry", value: "http://127.0.0.1:1" },

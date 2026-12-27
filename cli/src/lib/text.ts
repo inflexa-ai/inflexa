@@ -123,7 +123,29 @@ export function isHttpsUrl(value: string): boolean {
 
 const SHELL_PLAIN_CHARS = ASCII_LOWERCASE + ASCII_UPPERCASE + ASCII_DIGITS + "@%+=:,./-_";
 
-/** `words` as one command line that a POSIX shell reads as the same words. */
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- The Unicode categories and the property of the characters with no glyph have no string API: a property escape is the only test of them.
+const UNSEEN_CHARS = /(?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+
+/**
+ * `text` with each character that a person cannot see written as its code, for example `\u202E`: a control or a direction
+ * character, a character with no width, and each space that is not U+0020. Nothing is deleted, thus the text that a
+ * person accepts never hides a difference from what runs.
+ */
+export function withVisibleCodes(text: string): string {
+    return text.replace(UNSEEN_CHARS, (char) => {
+        const code = (char.codePointAt(0) ?? 0).toString(16).toUpperCase();
+        return code.length > 4 ? `\\U${code.padStart(8, "0")}` : `\\u${code.padStart(4, "0")}`;
+    });
+}
+
+function shellWord(word: string): string {
+    if (consistsOf(word, SHELL_PLAIN_CHARS)) return word;
+    // `$'...'` of bash and zsh reads `\u202E` as the character, thus the line still names the same word.
+    if (withVisibleCodes(word) !== word) return `$'${withVisibleCodes(word.replaceAll("\\", "\\\\").replaceAll("'", "\\'"))}'`;
+    return `'${word.replaceAll("'", `'\\''`)}'`;
+}
+
+/** `words` as one command line that a shell reads as the same words, with no character that a person cannot see. */
 export function shellQuoted(words: readonly string[]): string {
-    return words.map((word) => (consistsOf(word, SHELL_PLAIN_CHARS) ? word : `'${word.replaceAll("'", `'\\''`)}'`)).join(" ");
+    return words.map(shellWord).join(" ");
 }

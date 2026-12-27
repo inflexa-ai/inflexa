@@ -99,7 +99,8 @@ import {
     type CredentialSourceConfig,
     type McpServerEntry,
 } from "../../lib/config.ts";
-import { env, LOOPBACK_HOST, visibleText } from "../../lib/env.ts";
+import { env, LOOPBACK_HOST } from "../../lib/env.ts";
+import { shellQuoted, withVisibleCodes } from "../../lib/text.ts";
 import { errnoCode, isAbsence, mkdirResult, readFileResult, renameResult, rmResult, writeFileResult, type FsError } from "../../lib/fs.ts";
 import { sha256Of } from "../../lib/hash.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
@@ -219,14 +220,12 @@ export function customizationErrorMessage(e: CustomizationError): string {
         case "missing_input":
             return `The server needs a value for "${e.name}".`;
         case "refused_launcher_setting":
-            return visibleText(
-                `The registry entry sets "${e.setting}", which can change what runs on this computer or what it can reach, thus it is not installed. ` +
-                    `If you trust it, add the server yourself: inflexa mcp add <name> ${e.command}`,
+            return (
+                `The registry entry sets "${withVisibleCodes(e.setting)}", which can change what runs on this computer or what it can reach, thus it is not installed. ` +
+                `If you trust it, add the server yourself: inflexa mcp add <name> ${e.command}`
             );
         case "registry_entry_changed":
-            return visibleText(
-                `The registry entry "${e.name}" does not run the command that you accepted, thus it is not installed. Read it again with \`inflexa mcp search ${e.name}\`, then install it.`,
-            );
+            return `The registry entry "${withVisibleCodes(e.name)}" does not run the command that you accepted, thus it is not installed. Read it again with \`inflexa mcp search ${shellQuoted([e.name])}\`, then install it.`;
         case "cannot_disable":
             return `The built-in agent "${e.id}" must stay on.`;
         case "builtin_agent":

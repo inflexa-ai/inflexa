@@ -17,6 +17,7 @@ import {
     trimTrailing,
     withoutPrefix,
     withoutSuffix,
+    shellQuoted,
 } from "../text.ts";
 
 // Each reference below is the pattern that a helper replaces. The test holds the helper to the exact
@@ -193,5 +194,30 @@ describe("isHttpsUrl", () => {
     test("accepts an https URL in any case and refuses each other scheme, a relative URL, and text that is not a URL", () => {
         for (const value of ["https://a/b", "HTTPS://A"]) expect(isHttpsUrl(value)).toBe(true);
         for (const value of ["http://a", "javascript:alert(1)", "//a", "not a url", ""]) expect(isHttpsUrl(value)).toBe(false);
+    });
+});
+
+describe("shellQuoted", () => {
+    test("a word that a shell reads as it is stays, and each other word is one word of the shell", () => {
+        expect(shellQuoted(["npx", "-y", "a b", "it's", "données"])).toBe(`npx -y 'a b' 'it'\\''s' 'données'`);
+    });
+
+    test.each([
+        ["a direction character", "a\u202Eb", String.raw`$'a\u202Eb'`],
+        ["a character with no width", "a\u200Bb", String.raw`$'a\u200Bb'`],
+        ["a line break", "foo\nbar", String.raw`$'foo\u000Abar'`],
+        ["an escape sequence", "\u001B[2K", String.raw`$'\u001B[2K'`],
+        ["a space that is not the space of the shell", "a\u00A0b", String.raw`$'a\u00A0b'`],
+        ["a letter with no glyph", "a\u3164b", String.raw`$'a\u3164b'`],
+        ["a tag character past the first plane", "a\u{E0061}b", String.raw`$'a\U000E0061b'`],
+        ["a quote and a backslash beside one", "'\\\u202E", String.raw`$'\'\\\u202E'`],
+    ])("%s is written as its code, and nothing is deleted", (_, word, shown) => {
+        expect(shellQuoted([word])).toBe(shown);
+    });
+
+    test.skipIf(process.platform !== "darwin")("the shell of the system reads the codes as the same word", () => {
+        const word = "it's\u202E \\ a\nb\u{E0061}";
+        const read = Bun.spawnSync(["/bin/zsh", "-f", "-c", `printf %s ${shellQuoted([word])}`], { env: { LC_ALL: "en_US.UTF-8" } });
+        expect(read.stdout.toString()).toBe(word);
     });
 });
