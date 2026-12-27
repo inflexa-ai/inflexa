@@ -63,6 +63,8 @@ function stubMemory(
         readonly cardSeen?: readonly string[];
         readonly delta?: MemoryContextRecord | null;
         readonly onReadTurn?: (input: MemoryReadTurnInput) => void;
+        /** The preferences of `user-1`, by organization. */
+        readonly preferences?: Readonly<Record<string, readonly string[]>>;
     } = {},
 ): MemoryPort {
     const unreachable = (): never => {
@@ -73,7 +75,25 @@ function stubMemory(
     const cardSeen = opts.cardSeen ?? [];
     return {
         write: unreachable,
-        recall: unreachable,
+        recall: ({ scope }) => {
+            if (scope.kind !== "user") return unreachable();
+            const texts = scope.userId === "user-1" ? (opts.preferences?.[scope.orgId] ?? []) : [];
+            const hits = texts.map((text, i) => ({
+                preference: {
+                    id: `p-${i}`,
+                    seq: i + 1,
+                    orgId: scope.orgId,
+                    userId: scope.userId,
+                    text,
+                    active: true,
+                    at: "2026-12-27T00:00:00.000Z",
+                    source: "stated" as const,
+                    author: { kind: "person" as const, id: scope.userId },
+                },
+                score: 1,
+            }));
+            return okAsync({ kind: "user" as const, hits });
+        },
         readView: unreachable,
         readTurn: (input) => {
             opts.onReadTurn?.(input);
@@ -170,7 +190,7 @@ describe("assembleMessages", () => {
         expect(userMessage.content).toContain(fortyMer);
     });
 
-    test("a report thread gets the roster and no memory record", async () => {
+    test("a report thread of a person with no preference gets no memory record", async () => {
         const { contextRecords } = await assembleMessages({
             threadId: "thread-report",
             threadType: "report",
@@ -183,6 +203,77 @@ describe("assembleMessages", () => {
         });
 
         expect(contextRecords.map(contentText)).toEqual([ROSTER]);
+    });
+
+    test("a report thread gets the preferences of the person one time, and nothing else of the memory", async () => {
+        const memory = stubMemory({ preferences: { "org-1": ["Use Vancouver citations.", "Write for clinicians."] } });
+        const turn = (window: ModelMessage[]) =>
+            assembleMessages({
+                threadId: "thread-report",
+                threadType: "report",
+                analysisId: "analysis-1",
+                userId: "user-1",
+                orgId: "org-1",
+                userInput: "draft the summary",
+                rosterContext: ROSTER,
+                history: stubHistory(window),
+                memory,
+            });
+
+        const first = await turn([]);
+        const second = await turn([first.userMessage, ...first.contextRecords]);
+
+        expect(first.contextRecords.map(contentText)).toEqual([
+            ROSTER,
+            "[Preferences from earlier chats]\nYour preferences:\n- Use Vancouver citations.\n- Write for clinicians.",
+        ]);
+        expect(second.contextRecords).toEqual([]);
+    });
+
+    test("a report thread in another organization loses the preferences of the first one", async () => {
+        const memory = stubMemory({ preferences: { "org-1": ["Use Vancouver citations."], "org-2": ["Write in British English."] } });
+        const turn = (orgId: string | undefined, window: ModelMessage[]) =>
+            assembleMessages({
+                threadId: "thread-report",
+                threadType: "report",
+                analysisId: "analysis-1",
+                userId: "user-1",
+                orgId,
+                userInput: "draft the summary",
+                history: stubHistory(window),
+                memory,
+            });
+
+        const first = await turn("org-1", []);
+        const window = [first.userMessage, ...first.contextRecords];
+        const other = await turn("org-2", window);
+        const none = await turn(undefined, window);
+
+        expect(contentText(presentLast(first.contextRecords))).toContain("Vancouver");
+        expect(other.history.map(contentText).join()).not.toContain("Vancouver");
+        expect(contentText(presentLast(other.contextRecords))).toContain("British English");
+        expect(none.history.map(contentText).join()).not.toContain("Vancouver");
+        expect(none.contextRecords).toEqual([]);
+    });
+
+    test("a report thread drops a preference that a memory gives for another person or organization", async () => {
+        const memory = stubMemory({ preferences: { "org-1": ["Write for clinicians."] } });
+        const cardFor = async (owner: { readonly orgId: string; readonly userId: string }) => {
+            const leaky: MemoryPort = { ...memory, recall: (input) => memory.recall({ ...input, scope: { kind: "user", ...owner } }) };
+            const { contextRecords } = await assembleMessages({
+                threadId: "thread-report",
+                threadType: "report",
+                analysisId: "analysis-1",
+                userId: "user-1",
+                orgId: "org-2",
+                userInput: "draft the summary",
+                history: stubHistory([]),
+                memory: leaky,
+            });
+            return contextRecords;
+        };
+
+        expect(await cardFor({ orgId: "org-1", userId: "user-1" })).toEqual([]);
     });
 
     test("a report thread loads a view that keeps the seed", async () => {

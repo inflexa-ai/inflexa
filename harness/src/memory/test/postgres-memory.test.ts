@@ -3,6 +3,7 @@ import { okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { contextRecordsFor } from "../../app/message-assembly.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
 import { insertRun, upsertAnalysis } from "../../state/index.js";
@@ -1103,6 +1104,23 @@ describe("createPostgresMemory", () => {
             (await createPostgresMemory({ pool }).write({ scope, draft: { kind: "preferences", items }, author }))._unsafeUnwrap();
 
             expect((await page(3)).texts).toEqual(["forget the old one"]);
+        });
+
+        it("A preference of a chat reaches a report of the same person in the same organization, and no other report", async () => {
+            const [old] = await prefer(["Use APA citations."]);
+            await prefer(["Use Vancouver citations."], [old ?? ""]);
+            const cardOf = async (person: { readonly userId: string; readonly orgId?: string }): Promise<string[]> => {
+                const records = await contextRecordsFor(
+                    { threadId: "report-1", threadType: "report", analysisId: ANALYSIS_A, userInput: "", memory: createPostgresMemory({ pool }), ...person },
+                    [],
+                );
+                return records.map(({ content }) => (typeof content === "string" ? content : JSON.stringify(content)));
+            };
+
+            expect(await cardOf({ orgId: ORG_A, userId: USER_1 })).toEqual(["[Preferences from earlier chats]\nYour preferences:\n- Use Vancouver citations."]);
+            expect(await cardOf({ orgId: ORG_B, userId: USER_1 })).toEqual([]);
+            expect(await cardOf({ orgId: ORG_A, userId: USER_2 })).toEqual([]);
+            expect(await cardOf({ userId: USER_1 })).toEqual([]);
         });
 
         it("A recall ranks only the newest 1,000", async () => {

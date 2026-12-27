@@ -101,6 +101,8 @@ export type TurnState = {
     readonly projectMap?: string;
     readonly runningRuns?: readonly RunningRun[];
     readonly memoryCard?: string;
+    /** What the person asked for in earlier chats. A report thread gets them as its card. */
+    readonly preferences?: readonly string[];
 };
 
 export type EvalCase = {
