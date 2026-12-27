@@ -150,7 +150,7 @@ function profiledSource(indexRootId: string, fileCount: number, overrides: Parti
         error: null,
         hasResult: true,
         withheld: null,
-        withheldItems: new Set(),
+        withheldItems: new Map(),
         result: sourceProfileResult(indexRootId, fileCount),
         fileCount,
         ...overrides,

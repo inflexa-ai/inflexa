@@ -126,7 +126,7 @@ The notes SHALL be written only by the post-step pipeline, the run agent, and th
 
 The words, the title, the kind, and the names of the columns of a file with a key MUST reach a reader only when an open index root of the view lists the key and no protected index root of the view lists it. The drive where the words were written MUST NOT matter. Words that a step, a run, or a chat of an analysis wrote MUST also need a view that names that analysis. Words that a profile wrote, and the names of the columns, MUST NOT need one. For an output with no key, the rule MUST be that of its analysis: a view with `outputsProtected` for the analysis, or whose output place is not an open index root of the view, protects it.
 
-A protected file MUST match by its name and its path only. Its hit MUST give no title, no words, no kind, no run, no step, and no thread. A group of outputs obeys the rule when one of its files does. A dimension of an analysis obeys the rule when one file of the analysis does.
+A protected file MUST match by its name and its path only. Its hit MUST give no title, no words, no kind, no run, no step, and no thread. The type of the hit stays, because the path gives it too. A group of outputs obeys the rule when one of its files does. A dimension of an analysis obeys the rule when one file of the analysis does.
 
 #### Scenario: Another project with the same drive
 
@@ -208,7 +208,7 @@ A protected file MUST match by its name and its path only. Its hit MUST give no 
 
 ### Requirement: A group and a dimension of a drive obey the rule by the files of the drive
 
-A group note of an open index root MUST be no hit, and its words MUST reach no other hit, when a protected index root of the view lists the key of one of its files. A look MUST keep the group of a file that gets a new path in its index root. A listed file with a protected key, with no group, and with no words of a profile on its key can be a member of any group, thus it MUST shut each group of its index root. A dimension note of an open index root MUST be no hit when a protected index root of the view lists the key of any file of the index root.
+A group note of an open index root MUST be no hit, and its words MUST reach no other hit, when a protected index root of the view lists the key of one of its files. A look MUST keep the group of a file that gets a new path in its index root. A listed file with a protected key, with no group, and with no words of a profile of its own index root on its key can be a member of any group, thus it MUST shut each group of its index root. A dimension note of an open index root MUST be no hit when a protected index root of the view lists the key of any file of the index root.
 
 #### Scenario: One file of a group is in a protected drive too
 

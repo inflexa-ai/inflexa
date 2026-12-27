@@ -476,9 +476,9 @@ export type BoundedIndexRootProfile = {
     /** The result of a row within the bound of the read, else `null`. */
     readonly result: DataProfileResult | null;
     /** Why the overview of the result, or the reason of the failure, is not here. `null` when the row gives each word that it holds. */
-    readonly withheld: WithheldReason | null;
-    /** The ids of the items of the result whose words are not here, for the same reason. */
-    readonly withheldItems: ReadonlySet<string>;
+    readonly withheld: Extract<WithheldReason, "protected_files"> | null;
+    /** The items of the result whose words are not here, by id, each with its reason. */
+    readonly withheldItems: ReadonlyMap<string, WithheldReason>;
     /** The count of the files of the result, or `null` when the row holds no result. */
     readonly fileCount: number | null;
 };
@@ -488,7 +488,7 @@ type BoundedRow = Omit<ProfileRow, "workflow_id" | "requested"> & {
     kept_files: number | null;
 };
 
-const NOTHING_SHUT: ShutParts = { overview: false, items: new Set() };
+const NOTHING_SHUT: ShutParts = { overview: false, items: new Map() };
 
 const WITHHELD_ERROR = "The last profile of this drive failed. This drive holds protected files, thus the reason is not shown.";
 
@@ -511,13 +511,13 @@ function withoutShutWords(result: DataProfileResult, shut: ShutParts): Pick<Boun
         result.items.flatMap(({ id, target }, index) => (target.kind === "group" && shut.items.has(id) ? [[id, `protected/${index + 1}`] as const] : [])),
     );
     const idNow = (id: string): string => newIds.get(id) ?? id;
-    const withheldItems = new Set<string>();
+    const withheldItems = new Map<string, WithheldReason>();
     const items = result.items.map((item): DataProfileItem => {
         const { id, target, facts } = item;
         const within = item.within === null ? null : idNow(item.within);
-        const isShut = target.kind === "unclassified" ? shut.overview : shut.items.has(id);
-        if (!isShut) return { ...item, within };
-        withheldItems.add(idNow(id));
+        const reason = target.kind === "unclassified" ? (shut.overview ? "protected_files" : undefined) : shut.items.get(id);
+        if (reason === undefined) return { ...item, within };
+        withheldItems.set(idNow(id), reason);
         const named = target.kind === "group" ? { ...target, name: facts.pattern } : target;
         return { ...item, id: idNow(id), target: named, facts: { ...facts, header: null }, note: null, within };
     });

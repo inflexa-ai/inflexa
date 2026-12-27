@@ -10,7 +10,9 @@
  *   goes to the key. One on a file with no key goes, and the last attempt of that index root is cleared, thus the next
  *   profile writes it again from the stored result. The newest note of a key stays.
  * - A download row takes the key of the listed file at its place, and a row with no key goes.
- * - The target of each file and dataset item of a stored result gets `fileKey: null`.
+ * - The target of each file and dataset item of a stored result gets the key of the listed file at its path, else `null`.
+ * - A `file_id` that no file can have as a key, and an empty version of a listed row, are older than each check of them.
+ *   The first becomes `null`. The second becomes `unknown`, thus the row keeps its file until the next look.
  * - `cortex_analysis_projects.notes_generation` goes.
  *
  * A second run finds no `cortex_items`, and it changes nothing.
@@ -44,6 +46,11 @@ function isFileKeySql(column: string): string {
     return `char_length(${column}) BETWEEN 1 AND 200`;
 }
 
+/** The key of a row of `cortex_items`, whose check of `file_id` is `NOT VALID`. */
+function keyOfSql(column: string): string {
+    return `CASE WHEN ${isFileKeySql(column)} THEN ${column} END`;
+}
+
 async function execute(db: Database, statement: string): Promise<void> {
     await sql.raw(statement).execute(db);
 }
@@ -69,7 +76,7 @@ async function createTheTables(db: Database): Promise<void> {
             index_root_id TEXT NOT NULL CHECK (${isSafeIdSql("index_root_id")} AND index_root_id <> 'project'),
             path TEXT COLLATE "C" NOT NULL CONSTRAINT cortex_listed_files_path_check CHECK (${isPathSql("path")}),
             file_key TEXT CONSTRAINT cortex_listed_files_file_key_check CHECK (${isFileKeySql("file_key")}),
-            version TEXT NOT NULL,
+            version TEXT NOT NULL CONSTRAINT cortex_listed_files_version_check CHECK (version <> ''),
             size_bytes BIGINT NOT NULL CHECK (size_bytes >= 0),
             format TEXT,
             columns TEXT[],
@@ -227,7 +234,7 @@ async function copyTheFiles(db: Database): Promise<void> {
     await execute(
         db,
         `INSERT INTO cortex_listed_files (index_root_id, path, file_key, version, size_bytes, format, columns, shape, members, any_slice_name, modified_at, changed_at, group_key)
-         SELECT owner_id, path, file_id, version, size_bytes, format, columns, shape, members, any_slice_name, modified_at, changed_at, group_key
+         SELECT owner_id, path, file_id, COALESCE(NULLIF(version, ''), 'unknown'), size_bytes, format, columns, shape, members, any_slice_name, modified_at, changed_at, group_key
          FROM cortex_items WHERE origin = 'listed' AND owner_kind = 'index_root'`,
     );
     await execute(
@@ -235,7 +242,7 @@ async function copyTheFiles(db: Database): Promise<void> {
         `INSERT INTO cortex_outputs (analysis_id, path, origin, shape, members, any_slice_name, size_bytes, format, columns, hash, run_id, step_id, step_title,
                                      thread_id, first_thread_id, role, artifact_type, template, link_target, artifact_id, group_key, created_at, file_key, stored_version)
          SELECT owner_id, path, origin, shape, members, any_slice_name, size_bytes, format, columns, hash, run_id, step_id, step_title,
-                thread_id, first_thread_id, role, artifact_type, template, link_target, artifact_id, group_key, created_at, file_id, stored_version
+                thread_id, first_thread_id, role, artifact_type, template, link_target, artifact_id, group_key, created_at, ${keyOfSql("file_id")}, stored_version
          FROM cortex_items WHERE origin <> 'listed'`,
     );
 }
@@ -258,7 +265,7 @@ async function copyTheNotes(db: Database): Promise<void> {
         `INSERT INTO cortex_file_notes (file_key, ${NOTE_WRITER_COLUMNS})
          SELECT DISTINCT ON (i.file_id) i.file_id, ${NOTE_WRITER}
          FROM ${OLD_FILE_NOTES}
-         WHERE i.file_id IS NOT NULL
+         WHERE ${keyOfSql("i.file_id")} IS NOT NULL
          ORDER BY i.file_id, n.updated_at DESC, n.owner_kind, n.owner_id, n.key`,
     );
     await execute(
@@ -266,7 +273,7 @@ async function copyTheNotes(db: Database): Promise<void> {
         `INSERT INTO cortex_file_notes (path, ${NOTE_WRITER_COLUMNS})
          SELECT n.key, ${NOTE_WRITER}
          FROM ${OLD_FILE_NOTES}
-         WHERE i.file_id IS NULL AND n.owner_kind = 'analysis'`,
+         WHERE ${keyOfSql("i.file_id")} IS NULL AND n.owner_kind = 'analysis'`,
     );
     await execute(
         db,
@@ -295,11 +302,20 @@ async function copyTheDownloads(db: Database): Promise<void> {
     );
 }
 
+/**
+ * A stored path starts with `/project/{indexRootId}/`, and a listed one is below it. Runs after {@link addTheKeys} and
+ * `ANALYZE`: each item is one probe of the primary key of the listed files.
+ */
 async function giveEachStoredTargetAKey(db: Database): Promise<void> {
     await sql`UPDATE cortex_index_root_profiles AS p
               SET result = jsonb_set(p.result, '{items}', (
                   SELECT COALESCE(jsonb_agg(
-                             CASE WHEN e.item #>> '{target,kind}' IN ('file', 'dataset') THEN jsonb_set(e.item, '{target,fileKey}', 'null') ELSE e.item END
+                             CASE WHEN e.item #>> '{target,kind}' IN ('file', 'dataset') THEN jsonb_set(e.item, '{target,fileKey}', COALESCE(
+                                 (SELECT to_jsonb(l.file_key) FROM cortex_listed_files l
+                                  WHERE l.index_root_id = p.index_root_id
+                                    AND l.path = substr(e.item #>> '{target,path}', length('/project/' || p.index_root_id || '/') + 1)
+                                    AND starts_with(e.item #>> '{target,path}', '/project/' || p.index_root_id || '/')), 'null'))
+                             ELSE e.item END
                              ORDER BY e.position), '[]')
                   FROM jsonb_array_elements(p.result -> 'items') WITH ORDINALITY AS e(item, position)))
               WHERE jsonb_typeof(p.result -> 'items') = 'array'`.execute(db);
@@ -351,10 +367,10 @@ export const splitTheListingAndTheOutputs: Migration = {
         await copyTheFiles(db);
         await copyTheNotes(db);
         await copyTheDownloads(db);
-        await giveEachStoredTargetAKey(db);
         await execute(db, "DROP TABLE cortex_notes_before_the_split, cortex_downloads_before_the_split, cortex_items");
         await execute(db, "ALTER TABLE cortex_analysis_projects DROP COLUMN notes_generation");
         await addTheKeys(db);
         await execute(db, "ANALYZE cortex_listed_files, cortex_outputs, cortex_file_notes, cortex_group_notes, cortex_downloads");
+        await giveEachStoredTargetAKey(db);
     },
 };

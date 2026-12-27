@@ -71,14 +71,14 @@ function placeOf(folders: string, known: ReadonlySet<string>): OutputPlace | und
     return analysisId === undefined ? undefined : { analysisId, folder: segments.slice(0, at + 1).join("/") };
 }
 
-export type KeyedFile = Pick<ListingItem, "fileKey" | "entryPath">;
+export type KeyedFile = Pick<ListingItem, "fileKey" | "entryPath" | "version">;
 
-/** Each file and each dataset of a listing by canonical path, with its key. No path is known for the key of an unlisted dataset. */
+/** Each file and each dataset of a listing by canonical path, with its key and its version. No path is known for the key of an unlisted dataset. */
 export function keyedFilesOf(indexRootId: string, listing: TreeListing): ReadonlyMap<string, KeyedFile> {
     const root = canonicalRootOf(indexRootId);
     return new Map<string, KeyedFile>([
         ...[...itemsOf(root, listing)].map(([path, item]) => [`${root}/${path}`, item] as const),
-        ...listing.unlisted.map(({ path, dataset, fileKey }) => [path, { fileKey, entryPath: dataset === undefined ? path : null }] as const),
+        ...listing.unlisted.map(({ path, dataset, fileKey, version }) => [path, { fileKey, version, entryPath: dataset === undefined ? path : null }] as const),
     ]);
 }
 

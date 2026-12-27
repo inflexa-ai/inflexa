@@ -59,7 +59,7 @@ type Answer = Record<string, [boolean, string[]]>;
 
 async function ask(asked: readonly AskedProfile[], viewRoots: readonly ViewRoot[] = VIEW, q: Querier = pool): Promise<Answer> {
     const answer = (await queryShutParts(q, viewRoots, asked))._unsafeUnwrap();
-    return Object.fromEntries([...answer].map(([id, parts]) => [id, [parts.overview, [...parts.items].sort()]]));
+    return Object.fromEntries([...answer].map(([id, parts]) => [id, [parts.overview, [...parts.items.keys()].sort()]]));
 }
 
 const openProfile = (...items: AskedItem[]): AskedProfile[] => [{ indexRootId: "open", items }];
@@ -104,7 +104,29 @@ describe("queryShutParts", () => {
         await list("shut", { "copy.csv": "k-both", "plain.csv": null });
 
         expect(await ask(openProfile(file("plain", "plain.csv"), file("keyed", "keyed.csv"), file("own", "own.csv"), file("unlisted", "never.csv")))).toEqual({
-            open: [true, ["keyed"]],
+            open: [true, ["keyed", "unlisted"]],
+        });
+    });
+
+    it("shuts a file with no key at all that its index root does not list, also with no protected index root", async () => {
+        await list("open", { "plain.csv": null, "set.zarr/0": null });
+        await list("second", { "elsewhere.csv": null });
+        const asked = openProfile(file("plain", "plain.csv"), file("folder", "set.zarr"), file("prefix", "set"), file("elsewhere", "elsewhere.csv"));
+
+        expect(await ask(asked, [{ indexRootId: "open", protected: false }])).toEqual({ open: [false, ["elsewhere", "prefix"]] });
+    });
+
+    it("says why each item is shut", async () => {
+        await list("open", { "g/a.csv": "k-both" }, "g");
+        await list("open", { "both.csv": "k-both", "dir/in.csv": "k-both", "plain.csv": null });
+        await list("shut", { "copy.csv": "k-both" });
+        const items = [file("both", "both.csv", "k-both"), file("folder", "dir"), file("nowhere", "x.csv", "k-nowhere"), file("gone", "never.csv"), group("g")];
+
+        const answer = (await queryShutParts(pool, VIEW, [...openProfile(...items), { indexRootId: "shut", items: [file("f", "a.csv")] }]))._unsafeUnwrap();
+
+        expect(Object.fromEntries([...answer].map(([id, parts]) => [id, Object.fromEntries(parts.items)]))).toEqual({
+            open: { both: "protected_files", folder: "protected_files", nowhere: "not_listed", gone: "not_listed", g: "protected_files" },
+            shut: { f: "protected_files" },
         });
     });
 
@@ -175,6 +197,20 @@ describe("queryShutParts", () => {
         (await replaceProfileNotes(pool, "open", [[words]]))._unsafeUnwrap();
 
         expect(await ask(openProfile(group("g1")))).toEqual({ open: [true, []] });
+    });
+
+    it("shuts each group for a protected file that only a profile of a different index root described", async () => {
+        await list("open", { "g1/a.csv": "k-1" }, "g1");
+        await list("open", { "alone.csv": "k-both" });
+        await list("shut", { "copy.csv": "k-both" });
+        const words: NoteWrite<ProfileNote> = {
+            note: { target: "item", fileKey: "k-both", note: { description: "a table", kind: "result-table" } },
+            embedding: null,
+            textDigest: null,
+        };
+        (await replaceProfileNotes(pool, "shut", [[words]]))._unsafeUnwrap();
+
+        expect(await ask(openProfile(group("g1")))).toEqual({ open: [true, ["g1"]] });
     });
 
     it("reads the rights of the view of the read, thus the parts show again when the index root is open again", async () => {

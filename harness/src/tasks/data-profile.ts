@@ -488,8 +488,8 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             monitoring: { readonly repairRounds: number; readonly absorb: AbsorbKind },
         ): Promise<void> => {
             const resolved = buildDataProfileResult(resolution, summary.signature, new Date().toISOString());
-            const { result, isWhole } = await withKeysOfNotedFiles({ readAccess: deps.workspaceFs.readAccess, session, result: resolved, files, logger });
-            const landed = await writeNotes({ result, memberPaths: resolution.memberPaths }, older);
+            const { result, madeKeys, isWhole } = await withKeysOfNotedFiles({ readAccess: deps.workspaceFs.readAccess, session, result: resolved, files, logger });
+            const landed = await writeNotes({ result, memberPaths: resolution.memberPaths, madeKeys }, older);
             const succeeded = isWhole && landed;
             logProfileMonitoring(logger, { result, ...monitoring });
             await settle({ status: "completed", result, attempt: listing === null ? null : { ...listing, succeeded } });

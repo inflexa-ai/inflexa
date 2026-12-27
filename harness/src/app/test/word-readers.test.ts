@@ -16,10 +16,10 @@ import type { Pool } from "pg";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { silentLogger } from "../../__tests__/setup/logger.js";
 import { fileItem, groupItem, overview, profileResult } from "../../contracts/__fixtures__/data-profile.js";
-import { WITHHELD_SENTENCES, type DataProfileItem } from "../../contracts/data-profile.js";
+import { WITHHELD_SUMMARY, type DataProfileItem } from "../../contracts/data-profile.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { queryFileNotes, replaceProfileNotes, setListedGroups, upsertStepNotes } from "../../state/file-notes.js";
-import { upsertListedFiles, writeListedColumns } from "../../state/listed-files.js";
+import { deleteListedFiles, upsertListedFiles, writeListedColumns } from "../../state/listed-files.js";
 import { recordStoredFiles, upsertStepOutputs } from "../../state/outputs.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { createInspectDataProfileTool } from "../../tools/research/inspect-data-profile.js";
@@ -214,7 +214,7 @@ describe("each reader of words asks the one rule", () => {
     });
 
     it("the answer says why the summary is not there, and only then", async () => {
-        const sentence = WITHHELD_SENTENCES.protected_files;
+        const sentence = WITHHELD_SUMMARY;
         for (const protectedRoots of [["d1"], ["both"]]) {
             const view = viewWith(protectedRoots);
             expect(await inspect(view, "overview")).toContain('"withheld":"protected_files"');
@@ -240,6 +240,25 @@ describe("each reader of words asks the one rule", () => {
             }
             expect(await rowOf(viewWith([]), fullResults)).toEqual([{ status: "failed", error: "secret reason", withheld: null }]);
         }
+    });
+});
+
+describe("a described file that no drive of the view lists any more", () => {
+    it("shows its name only, with its own reason, and no drive is called protected", async () => {
+        const view = viewWith([]);
+        for (const [indexRootId, path] of [
+            ["d1", "raw/one.csv"],
+            ["both", "mount/one.csv"],
+        ] as const)
+            (await deleteListedFiles(pool, indexRootId, [path]))._unsafeUnwrap();
+
+        const items = await inspect(view, "items");
+        expect(items).toContain("raw/one.csv");
+        expect(items).not.toContain("secret words of one");
+        expect(items).toContain('"withheld":"not_listed"');
+        expect(items).not.toContain("protected_files");
+        expect(await inspect(view, "overview")).not.toContain("withheld");
+        expect(await orientation(view)).toContain("not in the drive any more");
     });
 });
 

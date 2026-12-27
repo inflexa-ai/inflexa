@@ -25,8 +25,13 @@ import type { WordsOnFile } from "./data-profile-absorb.js";
 import type { KeyedFile } from "./index-root-items.js";
 import { belowRoot, canonicalRootOf } from "./listed-items.js";
 
+/** A key that the host made for a listed file. `path` is canonical, and `version` is that of the listing. */
+export type MadeKey = { readonly path: string; readonly version: string; readonly fileKey: string };
+
 /** A completed profile, with the files of each of its items by the id of the item. `"empty"`: it covers no file. */
-export type NotedProfile = { readonly result: DataProfileResult; readonly memberPaths: ReadonlyMap<string, readonly string[]> } | "empty";
+export type NotedProfile =
+    | { readonly result: DataProfileResult; readonly memberPaths: ReadonlyMap<string, readonly string[]>; readonly madeKeys: readonly MadeKey[] }
+    | "empty";
 
 type Columns = ReadonlyMap<string, ReadColumns>;
 
@@ -124,16 +129,6 @@ function tablesOf({ result, memberPaths }: Exclude<NotedProfile, "empty">, below
     });
 }
 
-/** The key of each file and dataset of a profile that has one, by its path below the index root. */
-function keysOf(profile: NotedProfile, below: Below): { readonly path: string; readonly fileKey: string }[] {
-    if (profile === "empty") return [];
-    return profile.result.items.flatMap(({ target }) => {
-        if ((target.kind !== "file" && target.kind !== "dataset") || target.fileKey === null) return [];
-        const path = below(target.path);
-        return path === undefined ? [] : [{ path, fileKey: target.fileKey }];
-    });
-}
-
 /** The notes of a profile, and the group of each file. */
 export function profileNotes(
     profile: NotedProfile,
@@ -167,7 +162,8 @@ export function readWordsOnFiles(q: Querier, indexRootId: string): ResultAsync<W
 }
 
 /**
- * The result with a key for each described file and dataset that had none, because their words hang on it. A folder that no
+ * The result with a key for each described file and dataset that had none, because their words hang on it. `madeKeys` holds
+ * these keys, for the listed rows. A folder that no
  * metadata proves has no key, and its words are a group note. `isWhole` is false when a later attempt can give a key
  * that this one did not: a file that the host does not have is no such case.
  */
@@ -178,15 +174,15 @@ export async function withKeysOfNotedFiles(args: {
     /** The files of the listing by path. */
     readonly files: ReadonlyMap<string, KeyedFile>;
     readonly logger: Logger;
-}): Promise<{ readonly result: DataProfileResult; readonly isWhole: boolean }> {
+}): Promise<{ readonly result: DataProfileResult; readonly madeKeys: readonly MadeKey[]; readonly isWhole: boolean }> {
     const { readAccess, session, result, files, logger } = args;
     const noted = result.items.flatMap(({ target, note }) => {
         if (note === null || target.kind === "group" || target.kind === "unclassified" || target.fileKey !== null) return [];
         const file = files.get(target.path);
-        return file === undefined ? [] : [{ path: target.path, entryPath: file.entryPath }];
+        return file === undefined ? [] : [{ path: target.path, entryPath: file.entryPath, version: file.version }];
     });
-    const asked = noted.flatMap(({ path, entryPath }) => (entryPath === null ? [] : [{ path, entryPath }]));
-    if (noted.length === 0) return { result, isWhole: true };
+    const asked = noted.flatMap(({ path, entryPath, version }) => (entryPath === null ? [] : [{ path, entryPath, version }]));
+    if (noted.length === 0) return { result, madeKeys: [], isWhole: true };
     const answered = await readAccess.fileKeysOf(
         session,
         asked.map(({ entryPath }) => entryPath),
@@ -197,15 +193,16 @@ export async function withKeysOfNotedFiles(args: {
             files: noted.map(({ path }) => path),
             ...logger.errorFields(answered.error.cause),
         });
-        return { result, isWhole: false };
+        return { result, madeKeys: [], isWhole: false };
     }
-    const keys = new Map<string, string>();
+    const madeKeys: MadeKey[] = [];
     const absent = new Set<string>();
-    for (const [index, { path }] of asked.entries()) {
+    for (const [index, { path, version }] of asked.entries()) {
         const answer = answered.value[index];
-        if (answer?.status === "key") keys.set(path, answer.fileKey);
+        if (answer?.status === "key") madeKeys.push({ path, version, fileKey: answer.fileKey });
         else if (answer?.status === "none") absent.add(path);
     }
+    const keys = new Map(madeKeys.map(({ path, fileKey }) => [path, fileKey] as const));
     const missing = noted.map(({ path }) => path).filter((path) => !keys.has(path));
     if (missing.length > 0) logger.warn("described files have no key, thus their words are in the stored profile only", { files: missing });
     const items = result.items.map((item) => {
@@ -213,7 +210,7 @@ export async function withKeysOfNotedFiles(args: {
         if (target.kind === "group" || target.kind === "unclassified") return item;
         return { ...item, target: { ...target, fileKey: keys.get(target.path) ?? target.fileKey } };
     });
-    return { result: { ...result, items }, isWhole: missing.every((path) => absent.has(path)) };
+    return { result: { ...result, items }, madeKeys, isWhole: missing.every((path) => absent.has(path)) };
 }
 
 /**
@@ -250,8 +247,12 @@ export async function writeProfileNotes(args: {
     const { notes, groups } = profileNotes(profile, below, columns);
 
     const ignore = (): void => undefined;
-    // The host made some of these keys for this profile, and a search finds the words of a file by the key of its listed row.
-    (await writeListedKeys(pool, indexRootId, keysOf(profile, below))).match(ignore, failed("keys"));
+    // A search finds the words of a file by the key of its listed row.
+    const madeKeys = (profile === "empty" ? [] : profile.madeKeys).flatMap((made) => {
+        const path = below(made.path);
+        return path === undefined ? [] : [{ ...made, path }];
+    });
+    (await writeListedKeys(pool, indexRootId, madeKeys)).match(ignore, failed("keys"));
     (await writeListedColumns(pool, indexRootId, [...columns.values()])).match(ignore, failed("columns"));
     // With no digests, each note would go to the embedding provider again. The next attempt writes the notes.
     const digests = notes.length === 0 ? ok(new Map<string, string>()) : await queryEmbeddedDigests(pool, indexRootId);

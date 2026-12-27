@@ -50,7 +50,7 @@ const keyedItem = (path: string, note: FileNote) => {
 };
 
 function profileOf(result: Exclude<NotedProfile, "empty">["result"], members: Readonly<Record<string, readonly string[]>> = {}): NotedProfile {
-    return { result, memberPaths: new Map(Object.entries(members)) };
+    return { result, memberPaths: new Map(Object.entries(members)), madeKeys: [] };
 }
 
 function dimensionsOf(...varies: { name: string; seenIn: DataProfileVariationPlace[] }[]) {
@@ -130,11 +130,11 @@ describe("the notes of a profile", () => {
 
 describe("the keys of the described files", () => {
     const SHEET = `${ROOT}/meta/sheet.csv`;
-    const file = (path: string, fileKey: string | null = null): [string, KeyedFile] => [path, { fileKey, entryPath: path }];
+    const file = (path: string, fileKey: string | null = null): [string, KeyedFile] => [path, { fileKey, entryPath: path, version: `version of ${path}` }];
     /** The keys that a profile has after the host answered each question with `answerOf`. */
     async function keysAfter(answerOf: (path: string) => FileKeyOutcome, items: DataProfileItem[], files: ReadonlyMap<string, KeyedFile>) {
         const asked: string[] = [];
-        const { result, isWhole } = await withKeysOfNotedFiles({
+        const { result, madeKeys, isWhole } = await withKeysOfNotedFiles({
             readAccess: {
                 ...refusingReadAccess,
                 fileKeysOf: (_session, paths) => {
@@ -148,7 +148,7 @@ describe("the keys of the described files", () => {
             logger: silentLogger,
         });
         const keys = result.items.map(({ target }) => (target.kind === "file" || target.kind === "dataset" ? target.fileKey : undefined));
-        return { keys, isWhole, asked };
+        return { keys, madeKeys, isWhole, asked };
     }
     const made = (path: string): FileKeyOutcome => ({ status: "key", fileKey: `made for ${path}` });
 
@@ -157,13 +157,17 @@ describe("the keys of the described files", () => {
         const items = [fileItem(SHEET, SHEET_NOTE), keyedItem(`${ROOT}/known.csv`, SHEET_NOTE), fileItem(`${ROOT}/undescribed.csv`, null), store];
         const files = new Map([
             ...[SHEET, `${ROOT}/known.csv`, `${ROOT}/undescribed.csv`].map((path) => file(path)),
-            [`${ROOT}/cells.zarr`, { fileKey: null, entryPath: `${ROOT}/cells.zarr/zarr.json` }] as const,
+            [`${ROOT}/cells.zarr`, { fileKey: null, entryPath: `${ROOT}/cells.zarr/zarr.json`, version: "version of the store" }] as const,
         ]);
 
-        const { keys, isWhole, asked } = await keysAfter(made, items, files);
+        const { keys, madeKeys, isWhole, asked } = await keysAfter(made, items, files);
 
         expect(asked).toEqual([SHEET, `${ROOT}/cells.zarr/zarr.json`]);
         expect(keys).toEqual([`made for ${SHEET}`, `key of ${ROOT}/known.csv`, null, `made for ${ROOT}/cells.zarr/zarr.json`]);
+        expect(madeKeys).toEqual([
+            { path: SHEET, version: `version of ${SHEET}`, fileKey: `made for ${SHEET}` },
+            { path: `${ROOT}/cells.zarr`, version: "version of the store", fileKey: `made for ${ROOT}/cells.zarr/zarr.json` },
+        ]);
         expect(isWhole).toBe(true);
     });
 
@@ -178,7 +182,7 @@ describe("the keys of the described files", () => {
 
     it("ask nothing for a folder that no metadata proves", async () => {
         const folder = { ...fileItem(`${ROOT}/slides`, SHEET_NOTE), target: { kind: "dataset" as const, path: `${ROOT}/slides`, fileKey: null } };
-        expect(await keysAfter(made, [folder], new Map())).toEqual({ keys: [null], isWhole: true, asked: [] });
+        expect(await keysAfter(made, [folder], new Map())).toEqual({ keys: [null], madeKeys: [], isWhole: true, asked: [] });
     });
 });
 

@@ -11,12 +11,13 @@
  */
 
 import {
-    WITHHELD_SENTENCES,
+    WITHHELD_SUMMARY,
     type DataProfileFacts,
     type DataProfileItem,
     type DataProfileOrganism,
     type DataProfileResult,
     type DataProfileVariation,
+    type WithheldReason,
 } from "../contracts/data-profile.js";
 import { collapseWhitespace } from "../lib/text.js";
 import { PROJECT_ROOT, toIndexRootFilePath } from "../workspace/read-access.js";
@@ -87,12 +88,17 @@ function columnsOf({ header }: DataProfileFacts): string | undefined {
     return typeof columns === "string" && columns !== "" ? columns : undefined;
 }
 
-function itemLines(item: DataProfileItem, isWithheld: boolean, rootPath: (path: string) => string, limits: Limits): string[] {
+const WITHHELD_ITEMS: Readonly<Record<WithheldReason, string>> = {
+    protected_files: "protected, its name only",
+    not_listed: "not in the drive any more, its name only",
+};
+
+function itemLines(item: DataProfileItem, withheld: WithheldReason | undefined, rootPath: (path: string) => string, limits: Limits): string[] {
     const { facts, note, target } = item;
     const pattern = target.kind === "unclassified" ? "Unclassified" : facts.pattern.split(" | ").map(rootPath).join(" | ");
     const formats = facts.formats.map(({ format, count }) => (facts.formats.length === 1 ? format : `${format} ${count}`)).slice(0, 3);
     const traits = [facts.members > 1 ? `${facts.members} files` : undefined, ...formats, note?.kind].filter((trait) => trait !== undefined);
-    const said = isWithheld ? "protected, its name only" : note === null ? "no description yet" : clip(note.description, limits.description);
+    const said = withheld !== undefined ? WITHHELD_ITEMS[withheld] : note === null ? "no description yet" : clip(note.description, limits.description);
     const name = target.kind === "group" ? `${clip(target.name, 60)}: ` : "";
     const lines = [`- ${name}${pattern} (${traits.join(", ")})${said === "" ? "" : ` — ${said}`}`];
 
@@ -131,10 +137,10 @@ function render({ result, withheld, withheldItems }: ReadResult, rootPath: (path
     return [
         accountingLine(result),
         ...(overview === null
-            ? [withheld === null ? "No agent described these files yet." : WITHHELD_SENTENCES[withheld]]
+            ? [withheld === null ? "No agent described these files yet." : WITHHELD_SUMMARY]
             : [`Summary: ${clip(overview.summary, limits.summary)}`, organismLine(overview.organism)]),
         ...(items.length === 0 ? [] : [`Items (${items.length}):`]),
-        ...items.slice(0, shown).flatMap((item) => itemLines(item, withheldItems.has(item.id), rootPath, limits)),
+        ...items.slice(0, shown).flatMap((item) => itemLines(item, withheldItems.get(item.id), rootPath, limits)),
         ...(dropped > 0 ? [`…and ${dropped} more ${dropped === 1 ? "item" : "items"}`] : []),
         ...(overview === null || overview.varies.length === 0
             ? []

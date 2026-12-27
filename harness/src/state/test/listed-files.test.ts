@@ -101,22 +101,46 @@ async function keyRows(indexRootId: string): Promise<KeyRow[]> {
 describe("the group of a moved file", () => {
     const groupsOf = async (indexRootId: string): Promise<[string, string | null][]> => (await listedRows(indexRootId)).map((row) => [row.path, row.group_key]);
 
-    it("comes from a listed row of its key in the same index root, and only to a new path", async () => {
+    it("comes from a listed row of its key in the same index root, not from its old row", async () => {
         await look("src1", keyedFile("a.csv", "ka", "va"), keyedFile("b.csv", "kb", "vb"), keyedFile("none.csv", null, "v"));
         await pool.query("UPDATE cortex_listed_files SET group_key = CASE path WHEN 'a.csv' THEN 'ga' WHEN 'b.csv' THEN 'gb' ELSE 'gn' END");
 
-        // `b.csv` takes the key of `a.csv`, and it keeps the group of its own row.
-        await look("src1", keyedFile("moved.csv", "ka", "another version"), keyedFile("b.csv", "ka", "va"), keyedFile("plain.csv", null, "v"));
+        // `b.csv` takes the key of `a.csv`, thus it is another file. A new version, or a first key, is the same file.
+        await look(
+            "src1",
+            keyedFile("moved.csv", "ka", "another version"),
+            keyedFile("a.csv", "ka", "v2"),
+            keyedFile("b.csv", "ka", "va"),
+            keyedFile("none.csv", "kn", "v"),
+            keyedFile("plain.csv", null, "v"),
+        );
         await look("src2", keyedFile("copy.csv", "ka", "va"));
 
         expect(await groupsOf("src1")).toEqual([
             ["a.csv", "ga"],
-            ["b.csv", "gb"],
+            ["b.csv", "ga"],
             ["moved.csv", "ga"],
             ["none.csv", "gn"],
             ["plain.csv", null],
         ]);
         expect(await groupsOf("src2")).toEqual([["copy.csv", null]]);
+    });
+
+    it("is that of the new key when a row gets another key at the same version, also when two files change places", async () => {
+        await look("src1", keyedFile("a.csv", "ka", "v", ["a"]), keyedFile("b.csv", "kb", "v", ["b"]), keyedFile("c.csv", "kc", "v", ["c"]));
+        await pool.query("UPDATE cortex_listed_files SET group_key = 'g' || left(path, 1)");
+        const before = await keyRows("src1");
+
+        await look("src1", keyedFile("a.csv", "kb", "v"), keyedFile("b.csv", "ka", "v"), keyedFile("c.csv", "k-new", "v"));
+
+        expect(await groupsOf("src1")).toEqual([
+            ["a.csv", "gb"],
+            ["b.csv", "ga"],
+            ["c.csv", null],
+        ]);
+        const after = await keyRows("src1");
+        expect(after.map((row) => row.columns)).toEqual([["b"], ["a"], null]);
+        expect(after.filter((row, at) => row.changed_at.getTime() === before[at]?.changed_at.getTime())).toEqual([]);
     });
 });
 
@@ -180,6 +204,20 @@ describe("the listing", () => {
         ]);
         expect(after[0]?.changed_at).not.toEqual(before[0]?.changed_at);
         expect(after[1]?.changed_at).toEqual(before[1]?.changed_at);
+    });
+
+    it("refuses a file with an empty version, and writes the rest of its page", async () => {
+        expect((await upsertListedFiles(pool, root, [listed("a.csv", ""), listed("b.csv")]))._unsafeUnwrap()).toEqual({ written: 1, refused: 1 });
+        await expect(pool.query("UPDATE cortex_listed_files SET version = ''")).rejects.toMatchObject({ constraint: "cortex_listed_files_version_check" });
+    });
+
+    it("writes the last columns that one call gives for a path", async () => {
+        (await upsertListedFiles(pool, root, [listed("col.csv")]))._unsafeUnwrap();
+
+        const columns = ["first", "last"].map((name) => ({ path: "col.csv", version: "v1", columns: [name] }));
+        (await writeListedColumns(pool, root, columns))._unsafeUnwrap();
+
+        expect((await listedRows(root)).map((row) => row.columns)).toEqual([["last"]]);
     });
 
     it("reads the listed items in pages of 1000 in the byte order of the paths", async () => {
@@ -360,29 +398,38 @@ describe("the key of a file", () => {
 });
 
 describe("writeListedKeys", () => {
-    it("sets a key only on a listed file that has none, keeps the time of the change, and deletes the marks of the keys", async () => {
-        await look("src1", listed("a.csv"), listed("b.csv", "v1", { fileKey: "kb" }));
+    it("sets a key only on a listed file that has none and has the read version, and deletes the marks of the written keys only", async () => {
+        await look("src1", listed("a.csv"), listed("b.csv", "v1", { fileKey: "kb" }), listed("c.csv", "v2"));
         await pool.query(
-            "INSERT INTO cortex_gone_files (organization_id, file_key) SELECT o, k FROM unnest('{o1,o2}'::text[]) AS o, unnest('{ka,kn,other}'::text[]) AS k",
+            "INSERT INTO cortex_gone_files (organization_id, file_key) SELECT o, k FROM unnest('{o1,o2}'::text[]) AS o, unnest('{ka,kc,kn,other}'::text[]) AS k",
         );
         const before = await keyRows("src1");
 
         const keys = [
-            { path: "a.csv", fileKey: "ka" },
-            { path: "b.csv", fileKey: "new" },
-            { path: "none.csv", fileKey: "kn" },
+            { path: "a.csv", version: "v1", fileKey: "ka" },
+            { path: "b.csv", version: "v1", fileKey: "new" },
+            { path: "c.csv", version: "v1", fileKey: "kc" },
+            { path: "none.csv", version: "v1", fileKey: "kn" },
         ];
         (await writeListedKeys(pool, "src1", keys))._unsafeUnwrap();
         (await writeListedKeys(pool, "absent", keys))._unsafeUnwrap();
 
-        expect(await keyRows("src1")).toEqual([{ ...presentAt(before, 0, "a.csv"), file_key: "ka" }, presentAt(before, 1, "b.csv")]);
-        expect((await pool.query("SELECT DISTINCT file_key FROM cortex_gone_files")).rows).toEqual([{ file_key: "other" }]);
+        expect(await keyRows("src1")).toEqual([
+            { ...presentAt(before, 0, "a.csv"), file_key: "ka" },
+            presentAt(before, 1, "b.csv"),
+            presentAt(before, 2, "c.csv"),
+        ]);
+        expect((await pool.query("SELECT DISTINCT file_key FROM cortex_gone_files ORDER BY file_key")).rows).toEqual([
+            { file_key: "kc" },
+            { file_key: "kn" },
+            { file_key: "other" },
+        ]);
     });
 
     it("takes no key that no file can have as a key", async () => {
         await look("src1", listed("a.csv"));
 
-        (await writeListedKeys(pool, "src1", [{ path: "a.csv", fileKey: "a\u0000b" }]))._unsafeUnwrap();
+        (await writeListedKeys(pool, "src1", [{ path: "a.csv", version: "v1", fileKey: "a\u0000b" }]))._unsafeUnwrap();
 
         expect((await keyRows("src1")).map((row) => row.file_key)).toEqual([null]);
     });

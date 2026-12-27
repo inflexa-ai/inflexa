@@ -140,11 +140,11 @@ export const MAX_OVERVIEW_INDEX_ROOTS = 8;
 export const MAX_LISTED_INDEX_ROOTS = 64;
 
 /** An item with each path in the absolute form. The stored members of a group name templates for a later scan, thus they stay. */
-function rootItem(item: DataProfileItem, isWithheld: boolean, rootPath: (path: string) => string): ShownItem {
+function rootItem(item: DataProfileItem, withheld: WithheldReason | undefined, rootPath: (path: string) => string): ShownItem {
     const { target, facts } = item;
     return {
         ...item,
-        withheld: isWithheld ? "protected_files" : undefined,
+        withheld,
         target: target.kind === "group" || target.kind === "unclassified" ? target : { kind: target.kind, path: rootPath(target.path) },
         facts: {
             ...facts,
@@ -278,7 +278,7 @@ function serveIndexRoot(indexRoot: ProfiledIndexRoot, input: InspectInput): Prof
     const start = (page - 1) * pageSize;
     const items = result.items
         .slice(start, start + pageSize)
-        .map((item) => rootItem(item, indexRoot.withheldItems.has(item.id), rootPathOf(indexRoot.indexRootId)));
+        .map((item) => rootItem(item, indexRoot.withheldItems.get(item.id), rootPathOf(indexRoot.indexRootId)));
     return {
         ...freshnessOf(indexRoot),
         profiledAt: result.profiledAt,
@@ -340,7 +340,7 @@ export function createInspectDataProfileTool(pool: Querier, readAccess: Pick<Rea
             "and each group, file, and dataset with its path, its columns, what it holds, and what can mislead a reader. " +
             "When the index roots of the project hold profiles, each index root has its own profile: the overview gives one entry for each index root, " +
             "with its `indexRootId` and its name, and `indexRootId` selects the profile of one index root, for its items. " +
-            '`withheld: "protected_files"` on an overview or an item says that a protected drive holds a file of it: it shows names and counts only. Tell the person so when the answer needs what is not there. ' +
+            '`withheld: "protected_files"` on an overview or an item says that a protected drive holds a file of it: it shows names and counts only. `not_listed` on an item says that the file is not in the drives of the project any more. Tell the person so when the answer needs what is not there. ' +
             "No data-profile file exists in the workspace, thus this tool is the only way to read it: do not derive these facts again from the raw files. " +
             "Call it when what you hold does not answer a question about the data; a step briefing already carries a projection of it. " +
             "The `state` of the result says whether a profile is ready, and its message says what to do when it is not",

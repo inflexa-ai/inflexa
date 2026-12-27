@@ -26,6 +26,8 @@
 - [ ] 4.2 The keys of the noted files before the notes, and the words by key
 - [ ] 4.3 The download tool and the region tools on the key
 
+- [ ] 4.4 A file that leaves into a protected drive: `cortex_left_files`, the rights, the wait of the words, and the rewrite with a model
+
 ## 5. The end
 
 - [ ] 5.1 The tests of design "Not proven" for the harness: a move to another drive in each order, two files that change places, a new file at an old path

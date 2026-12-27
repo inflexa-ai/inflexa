@@ -6,6 +6,7 @@
 
 import { okAsync, type ResultAsync } from "neverthrow";
 
+import type { WithheldReason } from "../contracts/data-profile.js";
 import { tryQuery, type DbError } from "../lib/db-result.js";
 import { presentGet } from "../lib/present.js";
 import type { Querier } from "./db.js";
@@ -47,14 +48,14 @@ export function keySetSql(key: string, from: string): string {
 
 /**
  * Whether the listed file `alias`, whose key a protected index root of the view lists, can be a member of any group of its
- * index root: it has no group, and no profile described it on its own. Then each group of that index root is shut. A listed
- * file with no key is no such case: the host gives a file one key that stays through each move, thus it was never in a
- * protected drive.
+ * index root: it has no group, and no profile of its own index root described it alone. Then each group of that index root
+ * is shut. A listed file with no key is no such case: the host gives a file one key that stays through each move, thus it
+ * was never in a protected drive.
  */
 export function anyGroupSql(alias: string): string {
     // A key has at most one note. A scalar subquery is one probe of that key for each row, where `NOT EXISTS` can become a
     // hash of all notes.
-    return `${alias}.group_key IS NULL AND (SELECT n.index_root_id FROM cortex_file_notes n WHERE n.file_key = ${alias}.file_key AND n.target = 'item') IS NULL`;
+    return `${alias}.group_key IS NULL AND (SELECT n.index_root_id FROM cortex_file_notes n WHERE n.file_key = ${alias}.file_key AND n.target = 'item') IS DISTINCT FROM ${alias}.index_root_id`;
 }
 
 export type ViewRoot = { readonly indexRootId: string; readonly protected: boolean };
@@ -66,8 +67,8 @@ export type AskedItem =
 
 export type AskedProfile = { readonly indexRootId: string; readonly items: readonly AskedItem[] };
 
-/** The parts of a stored profile that the view does not read. `items` holds ids. */
-export type ShutParts = { readonly overview: boolean; readonly items: ReadonlySet<string> };
+/** The parts of a stored profile that the view does not read. The keys of `items` are ids. */
+export type ShutParts = { readonly overview: boolean; readonly items: ReadonlyMap<string, WithheldReason> };
 
 /**
  * The shut parts of the asked index roots that the view has open, as one statement: a row for each shut item, and a row
@@ -75,21 +76,28 @@ export type ShutParts = { readonly overview: boolean; readonly items: ReadonlySe
  * with a protected one `$4` the asked index roots.
  *
  * A file takes the key that it has, else the key of the listed file at its path, and {@link rightsSql} decides it by the
- * index roots that list the key. A file with no key at all is open, but a folder is shut when a listed file below it has a
- * key of a protected index root, which only the probe of the range of its paths finds.
+ * index roots that list the key. A file with no key at all is open only when its index root lists its path or a file below
+ * it, and a folder is shut when a listed file below it has a key of a protected index root.
  */
 function shutPartsSql(hasProtected: boolean): string {
     const isShut = (key: string): string => `(SELECT keys FROM shut) ? ${key}`;
     const openBelow = `NOT EXISTS (
         SELECT FROM cortex_listed_files b
         WHERE b.index_root_id = f.index_root_id AND b.path >= f.path || '/' AND b.path < f.path || '0' AND ${isShut("b.file_key")})`;
+    // A scalar subquery is one probe of the primary key for each row, where `EXISTS` can become a hash of the whole table.
+    const probe = (condition: string): string =>
+        `(SELECT true FROM cortex_listed_files p WHERE p.index_root_id = f.index_root_id AND ${condition} LIMIT 1) IS NOT NULL`;
+    const listed = `(${probe("p.path = f.path")} OR ${probe("p.path >= f.path || '/' AND p.path < f.path || '0'")})`;
     const ofItem: ListingSql = {
         key: "f.key",
         openListed: "k.listed_in && $2::text[]",
         protectedListed: "k.listed_in && $3::text[]",
-        openWithNoKey: hasProtected ? openBelow : "true",
+        openWithNoKey: hasProtected ? `${listed} AND ${openBelow}` : listed,
     };
-    const files = `SELECT f.index_root_id, f.id
+    const reason = hasProtected
+        ? `CASE WHEN CASE WHEN f.key IS NULL THEN NOT ${openBelow} ELSE k.listed_in && $3::text[] END THEN 'protected_files' ELSE 'not_listed' END`
+        : "'not_listed'";
+    const files = `SELECT f.index_root_id, f.id, ${reason} AS reason
         FROM (SELECT i.index_root_id, i.id, i.path,
                      COALESCE(i.file_key, (SELECT l.file_key FROM cortex_listed_files l WHERE l.index_root_id = i.index_root_id AND l.path = i.path)) AS key
               FROM items i WHERE i.kind = 'file' OFFSET 0) AS f
@@ -110,9 +118,9 @@ function shutPartsSql(hasProtected: boolean): string {
             ${keySetSql("g.index_root_id || chr(10) || g.group_key", "hit AS g")}),
         all_shut AS MATERIALIZED (
             ${keySetSql("a.index_root_id", "hit AS a WHERE a.any_group")})
-        SELECT DISTINCT index_root_id, NULL::text AS id FROM hit
+        SELECT DISTINCT index_root_id, NULL::text AS id, NULL::text AS reason FROM hit
         UNION ALL
-        SELECT i.index_root_id, i.id FROM items i
+        SELECT i.index_root_id, i.id, 'protected_files' FROM items i
         WHERE i.kind = 'group'
           AND ((SELECT keys FROM all_shut) ? i.index_root_id OR (SELECT keys FROM grouped) ? (i.index_root_id || chr(10) || i.id))
         UNION ALL
@@ -125,7 +133,8 @@ function shutPartsSql(hasProtected: boolean): string {
  * protected. Else:
  *
  * - a file or a dataset is shut unless an open index root of the view lists its key and no protected one does, and one
- *   with no key is open, but not a folder with a listed file below it that a protected index root lists too;
+ *   with no key is open when its own index root lists its path or a file below it, but not a folder with a listed file
+ *   below it that a protected index root lists too;
  * - a group, whose id is its group key, is shut when one of its listed files has a key that a protected index root lists, and
  *   each group of an index root with such a file that {@link anyGroupSql} names;
  * - the overview is shut when any listed file of the index root has one.
@@ -139,16 +148,16 @@ export function queryShutParts(
 ): ResultAsync<ReadonlyMap<string, ShutParts>, DbError> {
     const protectedIds = new Set(viewRoots.filter((viewRoot) => viewRoot.protected).map(({ indexRootId }) => indexRootId));
     const openIds = new Set(viewRoots.map(({ indexRootId }) => indexRootId).filter((id) => !protectedIds.has(id)));
-    const answer = new Map<string, { overview: boolean; readonly items: Set<string> }>();
+    const answer = new Map<string, { overview: boolean; readonly items: Map<string, WithheldReason> }>();
     const askedOpen = new Set<string>();
     const rows: Record<string, unknown>[] = [];
     for (const { indexRootId, items } of asked) {
         const isOpen = openIds.has(indexRootId);
-        const parts = answer.get(indexRootId) ?? { overview: !isOpen, items: new Set<string>() };
+        const parts = answer.get(indexRootId) ?? { overview: !isOpen, items: new Map<string, WithheldReason>() };
         answer.set(indexRootId, parts);
         if (isOpen) askedOpen.add(indexRootId);
         for (const item of items) {
-            if (!isOpen) parts.items.add(item.id);
+            if (!isOpen) parts.items.set(item.id, "protected_files");
             else if (item.kind === "group") rows.push({ index_root_id: indexRootId, id: item.id, kind: item.kind });
             else rows.push({ index_root_id: indexRootId, id: item.id, kind: item.kind, path: item.path, file_key: item.fileKey });
         }
@@ -156,14 +165,14 @@ export function queryShutParts(
     if (askedOpen.size === 0) return okAsync(answer);
     const hasProtected = protectedIds.size > 0;
     return tryQuery("wordRights.queryShutParts", async () => {
-        const { rows: shut } = await q.query<{ index_root_id: string; id: string | null }>({
+        const { rows: shut } = await q.query<{ index_root_id: string; id: string | null; reason: WithheldReason }>({
             text: shutPartsSql(hasProtected),
             values: [JSON.stringify(rows), [...openIds], [...protectedIds], ...(hasProtected ? [[...askedOpen]] : [])],
         });
-        for (const { index_root_id, id } of shut) {
+        for (const { index_root_id, id, reason } of shut) {
             const parts = presentGet(answer, index_root_id, "the asked index root of a shut part");
             if (id === null) parts.overview = true;
-            else parts.items.add(id);
+            else parts.items.set(id, reason);
         }
         return answer;
     });

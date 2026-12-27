@@ -12,6 +12,8 @@
 
 `cortex_downloads` — key `file_key`. It keeps `index_root_id`, `path`, and `request_path`, which say where the host placed the file at that time.
 
+`cortex_left_files` — see "A file that leaves a drive".
+
 `cortex_gone_files` — key `(organization_id, file_key)`, `gone_since`. The mark of the cleanup. One database can hold many organizations, and the host calls a key of another organization not gone, thus an answer changes only the marks of the organization that asked.
 
 ## Decisions
@@ -46,6 +48,24 @@ A group note and a dimension note of a drive obey the listed files of the drive 
 The overview of a drive that shares one file with a protected drive is absent, because no part of it says which files it speaks about. The answer gives the reason (`withheld: "protected_files"`), and the agent reads the same reason as a sentence. A protected hit gives no run and no step.
 
 **Known limit, accepted for this release (2026-12-27).** The harness knows a file by its key. The cloud host keys a file by its drive and its path, thus one object through two drives over one bucket is two files with two keys. The words of the open drive then show. One drive has at most one mount in a project, thus a mount below another mount of the same drive does not exist. Only the host can tell that two drives reach one object.
+
+### A file that leaves a drive
+
+The words about a drive (the summary, what varies) and the words of a group can speak about a file that is not in the drive any more. When such a file is in a protected drive now, these words must not show (decision of 2026-12-27). Nothing in a summary says which files it speaks about, thus the listing must remember which files left.
+
+`cortex_left_files` — a file that left a drive since the words of the drive were written. Key `(index_root_id, file_key)`, foreign key to the profile row with `ON DELETE CASCADE`. Columns: `group_key` and `any_group` (what the listed row said when the file left, see `anyGroupSql`), and `rewrite_id` (the workflow that writes the words again). An index on `file_key`. A look writes the row in the statement that deletes the listed row, or that gives the listed row another key, only when the drive has a stored result, and when no other row of the drive lists the key. A file in the folder of a known analysis gets no row, because no profile describes it. A listed row with the key deletes the row. The cleanup asks about these keys too, and it deletes the rows of a gone file.
+
+**The read.** A left file counts as a file of its drive for the rule of the group, of the variations, of the overview, and of the error. Thus a protected drive of the view that lists the key shuts them, from the look that sees the file go. A later refresh keeps them shut, because the row stays.
+
+**The rewrite.** The words of a drive wait for a rewrite when an index root that is protected lists the key of a left file, and the drive itself is open. The scope of a profile holds one index root only, thus the profile row holds `protected` as the last look of that index root got it from the host. It decides the start of the rewrite only. The rights always come from the view of the reader.
+
+- An attempt over the files of the last success does not rest while words wait. The row says it (`wordsWait`), thus `indexRootNeedsProfile` is true, and the host triggers at its next moment.
+- The attempt marks each waiting left file with its workflow id, and it takes the groups of these files. The replay leaves out these groups, the summary, the organism, and what varies, also as a hint. Thus it never completes with no model. The agent gets the other stored notes, the files of these groups as new files, and the request for a new summary.
+- One attempt takes all the files that wait at its start, thus many moved files give one profile. A file that leaves later stays for the next one.
+- The end of a success deletes the marked rows, and the older group and dimension notes that they shut, also with a cut listing, in the transaction that stores the result. A failure keeps the rows, and the words stay shut.
+
+Rejected: to delete the words in the look. A drive can become open again before the profile runs, and a failed profile then leaves a drive with no words.
+Rejected: a rewrite for each file that leaves to any drive. A move between two open drives must start no sandbox.
 
 ### One file gives one hit
 

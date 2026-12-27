@@ -188,13 +188,14 @@ export type DataProfileResult = {
     profiledAt: string;
 };
 
-/** Why a reader does not get the words about the files of a drive: a protected drive of its project holds one of them. */
-export type WithheldReason = "protected_files";
+/**
+ * Why a reader does not get words about files: a protected drive of its project holds one of them, or no drive of its
+ * project that it reads lists the file any more. The second reason is for one file or dataset only.
+ */
+export type WithheldReason = "protected_files" | "not_listed";
 
 /** What an agent reads in the place of the summary of a drive. */
-export const WITHHELD_SENTENCES: Readonly<Record<WithheldReason, string>> = {
-    protected_files: "This drive holds protected files, thus its summary and what varies in it are not shown.",
-};
+export const WITHHELD_SUMMARY = "This drive holds protected files, thus its summary and what varies in it are not shown.";
 
 /** The profile's lifecycle, as the ledger records it. */
 export type DataProfileLifecycleStatus = "pending" | "running" | "completed" | "failed";

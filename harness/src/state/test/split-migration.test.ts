@@ -18,8 +18,8 @@ let pool: Pool;
 async function writeRowsOfTheLastRelease(): Promise<void> {
     const result = {
         items: [
-            { id: "a.csv", target: { kind: "file", path: "a.csv" } },
-            { id: "cells.zarr", target: { kind: "dataset", path: "cells.zarr" } },
+            { id: "/project/s1/a.csv", target: { kind: "file", path: "/project/s1/a.csv" } },
+            { id: "/project/s1/cells.zarr", target: { kind: "dataset", path: "/project/s1/cells.zarr" } },
             { id: "g", target: { kind: "group", name: "g", members: [] } },
         ],
     };
@@ -115,14 +115,51 @@ describe("the split of the listing and the outputs", () => {
         ]);
     });
 
-    it("gives each file and dataset target of a stored result `fileKey: null`, and keeps the order of the items", async () => {
+    it("gives each file and dataset target of a stored result the key of the listed file at its path, and keeps the order of the items", async () => {
         const { rows } = await pool.query<{ result: { items: { target: unknown }[] } }>(
             "SELECT result FROM cortex_index_root_profiles WHERE index_root_id = 's1'",
         );
         expect(rows[0]?.result.items.map((item) => item.target)).toEqual([
-            { kind: "file", path: "a.csv", fileKey: null },
-            { kind: "dataset", path: "cells.zarr", fileKey: null },
+            { kind: "file", path: "/project/s1/a.csv", fileKey: "k-a" },
+            { kind: "dataset", path: "/project/s1/cells.zarr", fileKey: null },
             { kind: "group", name: "g", members: [] },
         ]);
+    });
+
+    it("copies a row that is older than a check of the new tables, and does not stop", async () => {
+        const older = await newDatabase();
+        try {
+            // Before this migration the schema refuses no `file_id`, and it never refused an empty `version` of a listed row.
+            await migrateTo(older.pool, "20261226200000_keep_the_target_of_a_link");
+            await older.pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('s1', 'pending')");
+            await older.pool.query(`
+                INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, version, modified_at)
+                VALUES ('index_root', 's1', 'a.csv', 'listed', 'file', 10, '', now())`);
+            await older.pool.query(
+                `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, hash, thread_id, file_id)
+                 VALUES ('analysis', 'a1', 'empty.csv', 'thread', 'file', 1, 'h', 't1', ''),
+                        ('analysis', 'a1', 'long.csv', 'thread', 'file', 1, 'h', 't1', $1)`,
+                ["k".repeat(201)],
+            );
+            await older.pool.query(`
+                INSERT INTO cortex_file_notes (owner_kind, owner_id, target, key, words, kind)
+                VALUES ('analysis', 'a1', 'item', 'empty.csv', 'of the empty key', 'other'),
+                       ('analysis', 'a1', 'item', 'long.csv', 'of the long key', 'other')`);
+
+            await initCortexState(older.pool);
+
+            const rowsOfOlder = async (text: string): Promise<unknown[]> => (await older.pool.query<Record<string, unknown>>(text)).rows;
+            expect(await rowsOfOlder("SELECT path, version FROM cortex_listed_files")).toEqual([{ path: "a.csv", version: "unknown" }]);
+            expect(await rowsOfOlder("SELECT path, file_key FROM cortex_outputs ORDER BY path")).toEqual([
+                { path: "empty.csv", file_key: null },
+                { path: "long.csv", file_key: null },
+            ]);
+            expect(await rowsOfOlder("SELECT file_key, path, words FROM cortex_file_notes ORDER BY path")).toEqual([
+                { file_key: null, path: "empty.csv", words: "of the empty key" },
+                { file_key: null, path: "long.csv", words: "of the long key" },
+            ]);
+        } finally {
+            await older.drop();
+        }
     });
 });

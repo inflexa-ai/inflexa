@@ -83,7 +83,8 @@ export function readListedPage(q: Querier, indexRootId: string, after: string | 
  * which reads the columns of the whole page one time for each row.
  *
  * In the same way a new row takes the group of a listed row of its key in its own index root, thus a member that moved
- * stays one until the next profile. A row that is there already keeps its group. The `OFFSET 0` keeps the index root out
+ * stays one until the next profile. A row whose key changes to another key is another file: it takes what a new row of
+ * that key takes. Each other row keeps its group. The `OFFSET 0` keeps the index root out
  * of the choice of the index: with no statistics, the primary key would read each row of the index root for each file.
  */
 const UPSERT_LISTED_FILES = `WITH input AS (
@@ -108,8 +109,9 @@ const UPSERT_LISTED_FILES = `WITH input AS (
         shape = EXCLUDED.shape, members = EXCLUDED.members, any_slice_name = EXCLUDED.any_slice_name, size_bytes = EXCLUDED.size_bytes,
         format = EXCLUDED.format, version = EXCLUDED.version, modified_at = EXCLUDED.modified_at,
         file_key = COALESCE(EXCLUDED.file_key, CASE WHEN l.version = EXCLUDED.version THEN l.file_key END),
-        columns = CASE WHEN l.version IS DISTINCT FROM EXCLUDED.version THEN EXCLUDED.columns ELSE l.columns END,
-        changed_at = CASE WHEN l.version IS DISTINCT FROM EXCLUDED.version THEN clock_timestamp() ELSE l.changed_at END
+        columns = CASE WHEN l.version IS DISTINCT FROM EXCLUDED.version OR l.file_key <> EXCLUDED.file_key THEN EXCLUDED.columns ELSE l.columns END,
+        changed_at = CASE WHEN l.version IS DISTINCT FROM EXCLUDED.version OR l.file_key <> EXCLUDED.file_key THEN clock_timestamp() ELSE l.changed_at END,
+        group_key = CASE WHEN l.file_key <> EXCLUDED.file_key THEN EXCLUDED.group_key ELSE l.group_key END
     WHERE l.version IS DISTINCT FROM EXCLUDED.version
        OR l.modified_at IS DISTINCT FROM EXCLUDED.modified_at
        OR (EXCLUDED.file_key IS NOT NULL AND l.file_key IS DISTINCT FROM EXCLUDED.file_key)
@@ -120,10 +122,13 @@ const UPSERT_LISTED_FILES = `WITH input AS (
 /**
  * Write the files that a listing of an index root gave. Only a new file, and a file with another version, key, or time
  * change. A file of a new version gets the facts of that version, thus the columns of the old version go, and it keeps
- * the name of its group. A new row, or a row of a new version, gets the columns that its key has at that version. A write of an index root with no profile row fails.
+ * the name of its group, unless its key changes too. A new row, a row of a new version, or a row of another key gets the
+ * columns that its key has at that version. A file with an empty version is refused. A write of an index root with no
+ * profile row fails.
  */
 export function upsertListedFiles(q: Querier, indexRootId: string, files: readonly ListedFile[]): ResultAsync<Written, DbError> {
-    const { kept, refused } = writablePaths(files);
+    const versioned = files.filter((file) => file.version !== "");
+    const { kept, refused } = writablePaths(versioned);
     return eachPage(kept, (page) =>
         tryMutation("listedFiles.upsert", async () => {
             const rows = page.map((file) => ({
@@ -136,7 +141,7 @@ export function upsertListedFiles(q: Querier, indexRootId: string, files: readon
             const { rows: counts } = await q.query<{ written: number }>({ text: UPSERT_LISTED_FILES, values: [indexRootId, JSON.stringify(rows)] });
             return counts[0]?.written ?? 0;
         }),
-    ).map((counts) => ({ written: sumOf(counts), refused }));
+    ).map((counts) => ({ written: sumOf(counts), refused: refused + files.length - versioned.length }));
 }
 
 /** Delete the listed files of an index root at a list of paths, and give the count. */
@@ -152,35 +157,46 @@ export function deleteListedFiles(q: Querier, indexRootId: string, paths: readon
     ).map(sumOf);
 }
 
-const WRITE_LISTED_KEYS = `WITH input AS (SELECT * FROM json_to_recordset($2::json) AS r(path text, file_key text)),
+const WRITE_LISTED_KEYS = `WITH input AS (SELECT * FROM json_to_recordset($2::json) AS r(path text, version text, file_key text)),
     held AS (
-        SELECT l.path, r.file_key FROM cortex_listed_files l JOIN input r ON r.path = l.path
+        SELECT l.path, r.file_key FROM cortex_listed_files l JOIN input r ON r.path = l.path AND r.version = l.version
         WHERE l.index_root_id = $1 AND l.file_key IS NULL AND ${ROOT_HELD}
         ORDER BY l.path FOR NO KEY UPDATE OF l),
     written AS (
         UPDATE cortex_listed_files AS l SET file_key = h.file_key FROM held h
-        WHERE l.index_root_id = $1 AND l.path = h.path RETURNING 1),
-    ${unmarkSql("SELECT file_key FROM input", "written")}
+        WHERE l.index_root_id = $1 AND l.path = h.path RETURNING l.file_key),
+    ${unmarkSql("SELECT file_key FROM written", "written")}
     SELECT count(*)::int AS written FROM written`;
 
+/** One statement can change a row only once, thus the last entry of a path wins. */
+function lastOfEachPath<T extends { readonly path: string }>(rows: readonly T[]): T[] {
+    return [...new Map(rows.map((row) => [row.path, row] as const)).values()];
+}
+
 /**
- * Write the key that the host gave a listed file, only on a row that has none. The time of the last change stays. The
- * marks of the cleanup of the keys go, because a listed key is not gone.
+ * Write the key that the host gave a listed file, only on a row that has none and still has the version of the listing
+ * that the caller read. The time of the last change stays. The marks of the cleanup of the written keys go, because a
+ * listed key is not gone.
  */
 export function writeListedKeys(
     q: Querier,
     indexRootId: string,
-    keys: readonly { readonly path: string; readonly fileKey: string }[],
+    keys: readonly { readonly path: string; readonly version: string; readonly fileKey: string }[],
 ): ResultAsync<void, DbError> {
-    // One statement can change a row only once.
-    const lastOfPath = [...new Map(keys.filter(({ fileKey }) => isFileKey(fileKey)).map((key) => [key.path, key] as const)).values()];
-    return eachPage(lastOfPath, (page) =>
+    return eachPage(lastOfEachPath(keys.filter(({ fileKey }) => isFileKey(fileKey))), (page) =>
         tryMutation("listedFiles.writeKeys", async () => {
-            const rows = page.map(({ path, fileKey }) => ({ path, file_key: fileKey }));
+            const rows = page.map(({ path, version, fileKey }) => ({ path, version, file_key: fileKey }));
             await q.query({ text: WRITE_LISTED_KEYS, values: [indexRootId, JSON.stringify(rows)] });
         }),
     ).map(() => undefined);
 }
+
+const WRITE_LISTED_COLUMNS = `WITH input AS (SELECT * FROM json_to_recordset($2::json) AS r(path text, version text, columns text[])),
+    held AS (
+        SELECT l.path, r.columns FROM cortex_listed_files l JOIN input r ON r.path = l.path AND r.version = l.version
+        WHERE l.index_root_id = $1 AND l.columns IS DISTINCT FROM r.columns AND ${ROOT_HELD}
+        ORDER BY l.path FOR NO KEY UPDATE OF l)
+    UPDATE cortex_listed_files AS l SET columns = h.columns FROM held h WHERE l.index_root_id = $1 AND l.path = h.path`;
 
 /** Write the columns that a read of a header gave, only to the file that still has the version of the read. */
 export function writeListedColumns(
@@ -188,15 +204,10 @@ export function writeListedColumns(
     indexRootId: string,
     columns: readonly { readonly path: string; readonly version: string; readonly columns: readonly string[] }[],
 ): ResultAsync<void, DbError> {
-    return eachPage(columns, (page) =>
+    return eachPage(lastOfEachPath(columns), (page) =>
         tryMutation("listedFiles.writeColumns", async () => {
             const rows = page.map((row) => ({ path: row.path, version: row.version, columns: cleanColumns(row.columns) }));
-            await q.query({
-                text: `UPDATE cortex_listed_files AS l SET columns = r.columns
-                       FROM json_to_recordset($2::json) AS r(path text, version text, columns text[])
-                       WHERE l.index_root_id = $1 AND l.path = r.path AND l.version = r.version AND l.columns IS DISTINCT FROM r.columns`,
-                values: [indexRootId, JSON.stringify(rows)],
-            });
+            await q.query({ text: WRITE_LISTED_COLUMNS, values: [indexRootId, JSON.stringify(rows)] });
         }),
     ).map(() => undefined);
 }
