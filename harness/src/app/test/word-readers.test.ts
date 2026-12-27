@@ -16,7 +16,7 @@ import type { Pool } from "pg";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { silentLogger } from "../../__tests__/setup/logger.js";
 import { fileItem, groupItem, overview, profileResult } from "../../contracts/__fixtures__/data-profile.js";
-import type { DataProfileItem } from "../../contracts/data-profile.js";
+import { WITHHELD_SENTENCES, type DataProfileItem } from "../../contracts/data-profile.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { queryFileNotes, replaceProfileNotes, setListedGroups, upsertStepNotes } from "../../state/file-notes.js";
 import { upsertListedFiles, writeListedColumns } from "../../state/listed-files.js";
@@ -27,7 +27,7 @@ import { diskReads } from "../../workspace/__fixtures__/read-access.js";
 import { searchReadableFiles } from "../../workspace/file-search.js";
 import type { ProjectView } from "../../workspace/project-view.js";
 import { createReadAccess } from "../../workspace/read-access.js";
-import { completeProfileOfSource } from "../__fixtures__/session-profiles.js";
+import { completeProfileOfSource, endSourceProfile, startSourceProfile } from "../__fixtures__/session-profiles.js";
 import { buildIndexRootProfilesOrientation } from "../data-profile-orientation.js";
 import { readSessionProfiles } from "../session-profiles.js";
 
@@ -71,6 +71,11 @@ async function inspect(view: ProjectView, scope: "overview" | "items"): Promise<
     return JSON.stringify((await tool.execute({ scope, indexRootId: "d1" }, { ...ctx, session: SESSION }))._unsafeUnwrap());
 }
 
+async function orientation(view: ProjectView): Promise<string> {
+    const profiles = (await readSessionProfiles({ pool, viewOf: () => okAsync(view) }, SESSION, { fullResults: 4 }))._unsafeUnwrap();
+    return buildIndexRootProfilesOrientation(profiles) ?? "";
+}
+
 /** What each reader gives of the drive `d1` and of the outputs of `A`. */
 const READERS: Readonly<Record<string, (view: ProjectView) => Promise<string>>> = {
     "a search by words": (view) => search(view, { text: "csv" }),
@@ -82,10 +87,7 @@ const READERS: Readonly<Record<string, (view: ProjectView) => Promise<string>>> 
     },
     "inspect_data_profile, the overview": (view) => inspect(view, "overview"),
     "inspect_data_profile, the items": (view) => inspect(view, "items"),
-    "the orientation of the planner, of a step, and of the run agent": async (view) => {
-        const profiles = (await readSessionProfiles({ pool, viewOf: () => okAsync(view) }, SESSION, { fullResults: 4 }))._unsafeUnwrap();
-        return buildIndexRootProfilesOrientation(profiles) ?? "";
-    },
+    "the orientation of the planner, of a step, and of the run agent": orientation,
 };
 
 beforeAll(async () => {
@@ -182,7 +184,7 @@ describe("each reader of words asks the one rule", () => {
         expect(await search(view, { text: "csv" })).toContain("raw/one.csv");
         const items = await inspect(view, "items");
         for (const name of ["raw/one.csv", "t/{}.csv"]) expect(items).toContain(name);
-        expect(items).toContain('"protected":true');
+        expect(items).toContain('"withheld":"protected_files"');
     });
 
     it("a file that a protected drive lists too: its own words and the overview are shut, and the words of the other files stay", async () => {
@@ -209,6 +211,35 @@ describe("each reader of words asks the one rule", () => {
         }
         expect(await inspect(view, "items")).toContain("secret words of a group");
         expect(await search(view, { text: "csv" })).toContain("secret words of a group");
+    });
+
+    it("the answer says why the summary is not there, and only then", async () => {
+        const sentence = WITHHELD_SENTENCES.protected_files;
+        for (const protectedRoots of [["d1"], ["both"]]) {
+            const view = viewWith(protectedRoots);
+            expect(await inspect(view, "overview")).toContain('"withheld":"protected_files"');
+            expect(await orientation(view)).toContain(sentence);
+        }
+        expect(await inspect(viewWith([]), "overview")).not.toContain("withheld");
+        expect(await orientation(viewWith([]))).not.toContain(sentence);
+    });
+
+    it("the reason of a failed profile obeys the rule, with and without a stored result", async () => {
+        const rowOf = async (view: ProjectView, fullResults: number) => {
+            const rows = (await readSessionProfiles({ pool, viewOf: () => okAsync(view) }, SESSION, { fullResults, indexRootId: "d1" }))._unsafeUnwrap();
+            return rows.map(({ status, error, withheld }) => ({ status, error, withheld }));
+        };
+        await startSourceProfile(pool, "d1", "wf-failed");
+        await endSourceProfile(pool, "d1", "wf-failed", { status: "failed", reason: "secret reason", failedListing: null });
+
+        for (const fullResults of [0, 1]) {
+            for (const protectedRoots of [["d1"], ["both"]]) {
+                const rows = await rowOf(viewWith(protectedRoots), fullResults);
+                expect(rows.map(({ status, withheld }) => ({ status, withheld }))).toEqual([{ status: "failed", withheld: "protected_files" }]);
+                expect(JSON.stringify(rows)).not.toContain("secret");
+            }
+            expect(await rowOf(viewWith([]), fullResults)).toEqual([{ status: "failed", error: "secret reason", withheld: null }]);
+        }
     });
 });
 
@@ -241,6 +272,7 @@ describe("no reader of words is outside the list", () => {
             "state/index-root-profiles.ts",
             "state/outputs.ts",
             "state/purge-analysis.ts",
+            "state/word-rights.ts",
         ]);
         expect(filesWith("rightsSql(", "queryShutParts(")).toEqual([
             "state/file-notes.ts",

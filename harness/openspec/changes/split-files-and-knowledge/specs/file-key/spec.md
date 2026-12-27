@@ -37,6 +37,13 @@ Each listed file MUST have a key or null. Null MUST say nothing: the harness MUS
 
 `fileKeysOf` MUST take at most 100 paths of one root, and it MUST give one answer for each path, in their order: `key` with the key, `none`, or `busy`. With `make: false` it MUST NOT make a key. With `make: true` the host MUST make a key for a file that has none, `none` MUST say that the host has no such file, and `busy` MUST say that another operation holds the path. The harness MUST ask in parts of 100 for more paths, and it MUST ask again for a busy path at most three times. It MUST ask only for paths that the session can read. A text that can be no key MUST fail the answer. The realization for a disk MUST take both questions from its host, with no default.
 
+A key that the host makes for a file of a profile MUST go onto the listed file at once, thus a search finds the words of the file before the next look.
+
+#### Scenario: A profile makes the key of a file
+- **GIVEN** a listed file with no key
+- **WHEN** the profile describes it, and the host makes its key
+- **THEN** a search for a word of the description gives the file, with no look after the profile
+
 #### Scenario: A read makes no key
 - **WHEN** an agent reads the regions of a file that never had a key
 - **THEN** the host is asked with `make: false`, and the list is empty

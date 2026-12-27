@@ -712,6 +712,7 @@ export type {
     DataProfileValues,
     DataProfileVariation,
     DataProfileVariationPlace,
+    WithheldReason,
 } from "./contracts/data-profile.js";
 // The grouped reads that summarize a page of analyses: one statement for the whole list.
 export {

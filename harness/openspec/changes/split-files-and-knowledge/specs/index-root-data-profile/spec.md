@@ -93,3 +93,32 @@ A profile SHALL ask the host to make the keys of the files that its notes name, 
 - **GIVEN** a profile with notes on two files, and a host that always gives `busy` for the second one
 - **WHEN** the profile ends
 - **THEN** it is completed, the first file has its words, the log names the second one, and the next attempt after the wait tries again
+
+### Requirement: A stored profile gives no words about a protected file
+
+Each reader of the stored profiles SHALL ask the rule of the project-file-index spec with the index roots of its view: the planner, the step seed, the run agent, `inspect_data_profile`, and a host. A shut item SHALL keep its path or its pattern and its counts, and it SHALL have no note and no columns. A shut group SHALL have its pattern in place of its name, because an agent gave the name. The overview SHALL be absent when a protected index root of the view lists any file of the index root.
+
+The answer SHALL say why: `withheld` with the value `protected_files`, for the overview and for each shut item. An agent SHALL read one sentence with that reason in the place of the summary. With `withheld`, the reason of a failed profile SHALL be a fixed text, because it can hold words about the files. A row that gives no result and no failure SHALL have no `withheld`.
+
+#### Scenario: The profile of a protected drive
+
+- **GIVEN** a completed profile of the protected index root `src1`
+- **WHEN** the planner starts, and an agent calls `inspect_data_profile` for the overview and for the items
+- **THEN** each one gets the paths and the counts, no note, no column, and no summary, and the reason `protected_files`
+
+#### Scenario: An open drive with one file of a protected drive
+
+- **GIVEN** the open index root `src1` with a described file, a group, and a summary, and a protected index root that lists the key of the described file
+- **WHEN** an agent reads the profile of `src1`
+- **THEN** the file has no note, the group keeps its note, and the summary is absent with the reason `protected_files`
+
+#### Scenario: A failed profile
+
+- **GIVEN** a failed profile of an index root with a protected file, whose reason names a file
+- **WHEN** a host or an agent reads its state
+- **THEN** it gets the state `failed` with a fixed text
+
+#### Scenario: No protected drive
+
+- **WHEN** a reader reads the profile of an open index root that shares no file with a protected one
+- **THEN** the answer has no `withheld`, and each word is there

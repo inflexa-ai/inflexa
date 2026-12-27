@@ -24,8 +24,8 @@ export type ProjectIndexRoot = {
     /** The host root of the index root, the same in each project that attaches it. The harness mounts parts of it, never the root. */
     readonly root: { readonly hostPath: string };
     /**
-     * The host permits no extract of the content of these files. A search then finds a file by its name and its path only.
-     * Nothing else reads the value: the profile still writes the notes.
+     * The host permits no extract of the content of these files, thus each reader gets the name and the path of a file only
+     * (`state/word-rights.ts`). No writer reads the value: the profile still writes the notes.
      */
     readonly protected: boolean;
 };

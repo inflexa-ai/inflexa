@@ -126,7 +126,7 @@ The notes SHALL be written only by the post-step pipeline, the run agent, and th
 
 The words, the title, the kind, and the names of the columns of a file with a key MUST reach a reader only when an open index root of the view lists the key and no protected index root of the view lists it. The drive where the words were written MUST NOT matter. Words that a step, a run, or a chat of an analysis wrote MUST also need a view that names that analysis. Words that a profile wrote, and the names of the columns, MUST NOT need one. For an output with no key, the rule MUST be that of its analysis: a view with `outputsProtected` for the analysis, or whose output place is not an open index root of the view, protects it.
 
-A protected file MUST match by its name and its path only. A group of outputs obeys the rule when one of its files does. A dimension of an analysis obeys the rule when one file of the analysis does.
+A protected file MUST match by its name and its path only. Its hit MUST give no title, no words, no kind, no run, no step, and no thread. A group of outputs obeys the rule when one of its files does. A dimension of an analysis obeys the rule when one file of the analysis does.
 
 #### Scenario: Another project with the same drive
 
@@ -199,3 +199,49 @@ A protected file MUST match by its name and its path only. A group of outputs ob
 - **GIVEN** a group of outputs with a note, one of which moved to a protected index root of the view
 - **WHEN** a person searches for a word of the note of the group
 - **THEN** the group is no hit
+
+#### Scenario: A hit of a protected file tells no origin
+
+- **GIVEN** a stored output of a step with a title, whose key a protected index root of the view lists
+- **WHEN** a person searches for its name
+- **THEN** the hit gives the name and the path, and no run, no step, no title of the step, and no thread
+
+### Requirement: A group and a dimension of a drive obey the rule by the files of the drive
+
+A group note of an open index root MUST be no hit, and its words MUST reach no other hit, when a protected index root of the view lists the key of one of its files. A look MUST keep the group of a file that gets a new path in its index root. A listed file with a protected key, with no group, and with no words of a profile on its key can be a member of any group, thus it MUST shut each group of its index root. A dimension note of an open index root MUST be no hit when a protected index root of the view lists the key of any file of the index root.
+
+#### Scenario: One file of a group is in a protected drive too
+
+- **GIVEN** the groups `g1` and `g2` of an open index root, and a protected index root of the view that lists the key of a file of `g1`
+- **WHEN** a person searches for a word of each note
+- **THEN** `g2` is a hit, and `g1` and each dimension of the index root are none
+
+#### Scenario: A file of a group with a new path
+
+- **GIVEN** a file of the group `g1` that gets a new path in its open index root, and that a protected index root of the view lists too
+- **WHEN** a look runs, and a person searches before the next profile
+- **THEN** `g1` is no hit
+
+#### Scenario: A protected file whose group is not known
+
+- **GIVEN** a listed file of an open index root with no group and no words, whose key a protected index root of the view lists
+- **WHEN** a person searches for a word of a group of the open index root
+- **THEN** no group of that index root is a hit
+
+#### Scenario: A protected file that the profile described alone
+
+- **GIVEN** a listed file of an open index root with no group and with words of a profile, whose key a protected index root of the view lists
+- **WHEN** a person searches for a word of a group of the open index root
+- **THEN** the group is a hit
+
+### Requirement: One rule decides each read of words
+
+One function MUST decide which words a reader gets, for the search, the notes of a list of paths, and the stored profiles. The read MUST decide, and not the write: the words of a drive that becomes protected MUST stay in the database, and they MUST show again when the drive is open again. A test MUST name each place that reads words, and it MUST fail for a place that does not ask the rule.
+
+Known limit: the rule knows a file by its key. A host that gives one object two keys, for example through two drives over one bucket, gives two files. Then the words of the open drive show, and the harness cannot see that a protected drive holds the same object.
+
+#### Scenario: A drive becomes protected, and then open again
+
+- **GIVEN** an open drive with a profile and with notes
+- **WHEN** the host marks the drive as protected, and later as open
+- **THEN** each reader gives names only while it is protected, and the same words as before after that

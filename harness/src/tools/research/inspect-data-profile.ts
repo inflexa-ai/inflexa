@@ -28,6 +28,7 @@ import type {
     DataProfilePartition,
     DataProfileResult,
     DataProfileTarget,
+    WithheldReason,
 } from "../../contracts/data-profile.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { PROJECT_ROOT, toIndexRootFilePath, type ReadAccess } from "../../workspace/read-access.js";
@@ -55,9 +56,9 @@ type ProfileEnvelope = {
 
 type OverviewOutput = ProfileEnvelope & {
     readonly scope: "overview";
-    /** `null`: no agent described the files yet, and the items hold the facts of the host. With `protected`, the project does not read it. */
+    /** `null`: no agent described the files yet, and the items hold the facts of the host. With `withheld`, the reader does not get it. */
     readonly overview: DataProfileOverview | null;
-    readonly protected?: true;
+    readonly withheld?: WithheldReason;
     /** The items that `scope: "items"` pages through. An item can be a group of many files. */
     readonly itemCount: number;
     readonly partition: DataProfilePartition;
@@ -73,9 +74,9 @@ type ItemsOutput = ProfileEnvelope & {
     readonly items: readonly ShownItem[];
 };
 
-/** An item as an agent reads it: with no key of a file. `protected`: a protected index root of the project holds a file of it, thus it has no note and no columns. */
+/** An item as an agent reads it: with no key of a file. `withheld`: why it has no note and no columns. */
 type ShownItem = Omit<DataProfileItem, "target"> & {
-    readonly protected?: true;
+    readonly withheld?: WithheldReason;
     readonly target: Exclude<DataProfileTarget, DataProfileFileTarget> | Omit<DataProfileFileTarget, "fileKey">;
 };
 
@@ -139,11 +140,11 @@ export const MAX_OVERVIEW_INDEX_ROOTS = 8;
 export const MAX_LISTED_INDEX_ROOTS = 64;
 
 /** An item with each path in the absolute form. The stored members of a group name templates for a later scan, thus they stay. */
-function rootItem(item: DataProfileItem, isShut: boolean, rootPath: (path: string) => string): ShownItem {
+function rootItem(item: DataProfileItem, isWithheld: boolean, rootPath: (path: string) => string): ShownItem {
     const { target, facts } = item;
     return {
         ...item,
-        protected: isShut ? true : undefined,
+        withheld: isWithheld ? "protected_files" : undefined,
         target: target.kind === "group" || target.kind === "unclassified" ? target : { kind: target.kind, path: rootPath(target.path) },
         facts: {
             ...facts,
@@ -252,7 +253,7 @@ function overviewFields(indexRoot: ProfiledIndexRoot, result: DataProfileResult)
         ...freshnessOf(indexRoot),
         profiledAt: result.profiledAt,
         overview: result.overview === null ? null : rootOverview(result.overview, rootPathOf(indexRoot.indexRootId)),
-        protected: indexRoot.shut.overview ? true : undefined,
+        withheld: indexRoot.withheld ?? undefined,
         itemCount: result.items.length,
         partition: result.partition,
     };
@@ -277,7 +278,7 @@ function serveIndexRoot(indexRoot: ProfiledIndexRoot, input: InspectInput): Prof
     const start = (page - 1) * pageSize;
     const items = result.items
         .slice(start, start + pageSize)
-        .map((item) => rootItem(item, indexRoot.shut.items.has(item.id), rootPathOf(indexRoot.indexRootId)));
+        .map((item) => rootItem(item, indexRoot.withheldItems.has(item.id), rootPathOf(indexRoot.indexRootId)));
     return {
         ...freshnessOf(indexRoot),
         profiledAt: result.profiledAt,
@@ -339,7 +340,7 @@ export function createInspectDataProfileTool(pool: Querier, readAccess: Pick<Rea
             "and each group, file, and dataset with its path, its columns, what it holds, and what can mislead a reader. " +
             "When the index roots of the project hold profiles, each index root has its own profile: the overview gives one entry for each index root, " +
             "with its `indexRootId` and its name, and `indexRootId` selects the profile of one index root, for its items. " +
-            "A file of a protected drive has `protected` and shows its name only, and so does each group and overview that speaks about it. " +
+            '`withheld: "protected_files"` on an overview or an item says that a protected drive holds a file of it: it shows names and counts only. Tell the person so when the answer needs what is not there. ' +
             "No data-profile file exists in the workspace, thus this tool is the only way to read it: do not derive these facts again from the raw files. " +
             "Call it when what you hold does not answer a question about the data; a step briefing already carries a projection of it. " +
             "The `state` of the result says whether a profile is ready, and its message says what to do when it is not",

@@ -18,7 +18,7 @@
 
 import { okAsync, type ResultAsync } from "neverthrow";
 
-import type { DataProfileItem, DataProfileResult } from "../contracts/data-profile.js";
+import type { DataProfileItem, DataProfileResult, WithheldReason } from "../contracts/data-profile.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import { presentFirst } from "../lib/present.js";
 import { storedJson } from "../lib/stored-json.js";
@@ -465,6 +465,7 @@ export function queryUnreadIndexRoots(q: Querier, indexRootIds: readonly string[
 export type BoundedIndexRootProfile = {
     readonly indexRootId: string;
     readonly status: IndexRootProfileLifecycleStatus;
+    /** With `withheld`, a fixed text: the reason of a failure can hold words about the files. */
     readonly error: string | null;
     /** ISO 8601. */
     readonly startedAt: string | null;
@@ -472,10 +473,12 @@ export type BoundedIndexRootProfile = {
     readonly completedAt: string | null;
     /** Whether the row holds a result, within the bound of the read or past it. */
     readonly hasResult: boolean;
-    /** The result of a row within the bound of the read, else `null`. It holds no words that `shut` names. */
+    /** The result of a row within the bound of the read, else `null`. */
     readonly result: DataProfileResult | null;
-    /** The parts of the result whose words the view does not read, because a protected index root of the view holds a file of them. */
-    readonly shut: ShutParts;
+    /** Why the overview of the result, or the reason of the failure, is not here. `null` when the row gives each word that it holds. */
+    readonly withheld: WithheldReason | null;
+    /** The ids of the items of the result whose words are not here, for the same reason. */
+    readonly withheldItems: ReadonlySet<string>;
     /** The count of the files of the result, or `null` when the row holds no result. */
     readonly fileCount: number | null;
 };
@@ -487,8 +490,7 @@ type BoundedRow = Omit<ProfileRow, "workflow_id" | "requested"> & {
 
 const NOTHING_SHUT: ShutParts = { overview: false, items: new Set() };
 
-/** The error of a failed profile can hold words of the agent about the files. */
-const PROTECTED_ERROR = "The last profile of this protected drive failed.";
+const WITHHELD_ERROR = "The last profile of this drive failed. This drive holds protected files, thus the reason is not shown.";
 
 /** The items of a result, as the rule of the words asks for them. A stored path starts with `/project/{indexRootId}/`. */
 function askedItems(indexRootId: string, { items }: DataProfileResult): AskedItem[] {
@@ -504,20 +506,22 @@ function askedItems(indexRootId: string, { items }: DataProfileResult): AskedIte
  * A result with the paths and the counts of each item, and with no words and no columns of the parts that are shut. An
  * agent gave the name of a group, and the id comes from the name, thus a shut group takes its pattern and a new id.
  */
-function withoutShutWords(result: DataProfileResult, shut: ShutParts): { readonly result: DataProfileResult; readonly shut: ShutParts } {
+function withoutShutWords(result: DataProfileResult, shut: ShutParts): Pick<BoundedIndexRootProfile, "result" | "withheldItems"> {
     const newIds = new Map(
         result.items.flatMap(({ id, target }, index) => (target.kind === "group" && shut.items.has(id) ? [[id, `protected/${index + 1}`] as const] : [])),
     );
     const idNow = (id: string): string => newIds.get(id) ?? id;
+    const withheldItems = new Set<string>();
     const items = result.items.map((item): DataProfileItem => {
         const { id, target, facts } = item;
         const within = item.within === null ? null : idNow(item.within);
         const isShut = target.kind === "unclassified" ? shut.overview : shut.items.has(id);
         if (!isShut) return { ...item, within };
+        withheldItems.add(idNow(id));
         const named = target.kind === "group" ? { ...target, name: facts.pattern } : target;
         return { ...item, id: idNow(id), target: named, facts: { ...facts, header: null }, note: null, within };
     });
-    return { result: { ...result, items, overview: shut.overview ? null : result.overview }, shut: { ...shut, items: new Set([...shut.items].map(idNow)) } };
+    return { result: { ...result, items, overview: shut.overview ? null : result.overview }, withheldItems };
 }
 
 /**
@@ -536,24 +540,26 @@ export function readBoundedIndexRootProfiles(
     viewRoots: readonly ViewRoot[],
 ): ResultAsync<BoundedIndexRootProfile[], DbError> {
     if (indexRootIds.length === 0) return okAsync([]);
-    const protectedIds = new Set(viewRoots.flatMap((viewRoot) => (viewRoot.protected ? [viewRoot.indexRootId] : [])));
     return readBoundedRows(pool, indexRootIds, fullResults).andThen((rows) => {
-        const asked = rows.flatMap(({ index_root_id, result }) =>
-            result === null ? [] : [{ indexRootId: index_root_id, items: askedItems(index_root_id, result) }],
+        const asked = rows.flatMap(({ index_root_id, result, error }) =>
+            result === null && error === null ? [] : [{ indexRootId: index_root_id, items: result === null ? [] : askedItems(index_root_id, result) }],
         );
         const shutParts = asked.length === 0 ? okAsync<ReadonlyMap<string, ShutParts>, DbError>(new Map()) : queryShutParts(pool, viewRoots, asked);
         return shutParts.map((parts) =>
             rows.map((row): BoundedIndexRootProfile => {
-                const read = row.result === null ? null : withoutShutWords(row.result, parts.get(row.index_root_id) ?? NOTHING_SHUT);
+                const shut = parts.get(row.index_root_id) ?? NOTHING_SHUT;
+                const { result, withheldItems } =
+                    row.result === null ? { result: null, withheldItems: NOTHING_SHUT.items } : withoutShutWords(row.result, shut);
                 return {
                     indexRootId: row.index_root_id,
                     status: row.status,
-                    error: row.error !== null && protectedIds.has(row.index_root_id) ? PROTECTED_ERROR : row.error,
+                    error: row.error !== null && shut.overview ? WITHHELD_ERROR : row.error,
                     startedAt: row.started_at?.toISOString() ?? null,
                     completedAt: row.completed_at?.toISOString() ?? null,
                     hasResult: row.has_result,
-                    result: read?.result ?? null,
-                    shut: read?.shut ?? NOTHING_SHUT,
+                    result,
+                    withheld: shut.overview ? "protected_files" : null,
+                    withheldItems,
                     fileCount: row.kept_files,
                 };
             }),

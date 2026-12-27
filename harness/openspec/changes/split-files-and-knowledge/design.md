@@ -35,11 +35,17 @@ A reader sees the words, the title, the kind, and the columns of a file by one r
 
 - In both cases, words that a step, a run, or a chat wrote (`analysis_id`) show only when the view names that analysis. Words that a profile wrote show to each reader of the file. The names of the columns are facts of the file, thus they need no analysis.
 
-This rule is in ONE place: one exported SQL fragment that the search and `queryFileNotes` share. The condition on the writer is one line of it (card C100: the user can remove it, and then no data changes).
+This rule is in ONE place, `state/word-rights.ts`. The search and `queryFileNotes` share its SQL fragment, and `queryShutParts` applies the fragment to the parts of a stored profile. `app/test/word-readers.test.ts` lists each reader of words, and it fails for one that does not ask. The read decides, not the write, thus a drive that is open again shows its words again. The condition on the writer is one line of it (card C100: the user can remove it, and then no data changes).
 
 A protected index root wins over an open one. A listing is a copy, thus during a move from an open to a protected drive both can list the key, and the words must not show then. The drive where the words were written plays no part.
 
 A group note of an analysis obeys its outputs: it is open when the analysis is open in the view and no output of the group is protected. A dimension note is the same over all outputs of the analysis.
+
+A group note and a dimension note of a drive obey the listed files of the drive in the same way. The listed row says the group of its file, and a look keeps it when the file gets a new path. A protected file with no group and no words of a profile can be a member that no profile placed yet, thus it shuts each group of its drive. The other form, a match of the path with the pattern of the group, computes a membership from a text for display. A listed file with no key shuts nothing: a key stays through each move, thus a file with no key was in one drive only.
+
+The overview of a drive that shares one file with a protected drive is absent, because no part of it says which files it speaks about. The answer gives the reason (`withheld: "protected_files"`), and the agent reads the same reason as a sentence. A protected hit gives no run and no step.
+
+**Known limit, accepted for this release (2026-12-27).** The harness knows a file by its key. The cloud host keys a file by its drive and its path, thus one object through two drives over one bucket is two files with two keys. The words of the open drive then show. One drive has at most one mount in a project, thus a mount below another mount of the same drive does not exist. Only the host can tell that two drives reach one object.
 
 ### One file gives one hit
 
