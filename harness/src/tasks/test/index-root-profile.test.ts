@@ -23,6 +23,7 @@ import { until } from "../../__tests__/setup/host-process.js";
 import { COMMIT_UNANSWERED } from "../../__tests__/setup/run-launcher.js";
 import { silentLogger } from "../../__tests__/setup/logger.js";
 import { makeFakeSandboxClient } from "../../agents/sandbox/__fixtures__/deps.js";
+import { buildIndexRootProfilesOrientation } from "../../app/data-profile-orientation.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { AgentSession, RunSession } from "../../auth/types.js";
 import { CredentialRefused } from "../../catalog/sign-in.js";
@@ -1875,6 +1876,23 @@ describe("the words about one file hang on its key", () => {
         expect([...made]).toEqual(["meta/samples.csv"]);
         expect(await wordsOn(indexRootId, "samples")).toEqual({ "meta/samples.csv": "The samples." });
     }, 30_000);
+
+    for (const keys of ["a key for each file", "no key"] as const) {
+        it(`The planner gets the words of the profile, from a host that gives ${keys}`, async () => {
+            const indexRootId = rig.nextWorkflowId("src-plan-");
+            held.add(indexRootId);
+            const files = { ...READS_OF("raw"), "meta/samples.csv": SHEET };
+            const keyOf = keys === "no key" ? {} : Object.fromEntries(Object.keys(files).map((path) => [path, `${indexRootId}-${path}`]));
+            const workspaceFs = drive(files, keyOf);
+            caseOf(indexRootId, [submission(indexRootId, (await setOf(indexRootId, "raw/", workspaceFs)).id), reply([text("done")])]);
+            expect((await profileOver(indexRootId, workspaceFs)).status).toBe("completed");
+
+            const rows = (await readBoundedIndexRootProfiles(pool, [indexRootId], 4, [{ indexRootId, protected: false }]))._unsafeUnwrap();
+            const read = buildIndexRootProfilesOrientation(rows.map((row) => ({ ...row, name: "Skin" })));
+
+            for (const words of ["Raw reads of the samples.", "Raw reads of one sample.", "The samples."]) expect(read).toContain(words);
+        }, 30_000);
+    }
 
     it("keeps the words of a described file that moves into an analysis folder", async () => {
         const { indexRootId, sheetKey } = await describedDrive();
