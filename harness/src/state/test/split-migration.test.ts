@@ -94,6 +94,18 @@ describe("the split of the listing and the outputs", () => {
         expect(await rowsOf("SELECT to_regclass('public.cortex_items') AS items")).toEqual([{ items: null }]);
     });
 
+    it("gives an empty table of the left files with its checks, and each profile a `protected` of false", async () => {
+        expect(await rowsOf("SELECT * FROM cortex_left_files")).toEqual([]);
+        expect(await rowsOf("SELECT index_root_id, protected FROM cortex_index_root_profiles ORDER BY index_root_id")).toEqual([
+            { index_root_id: "s1", protected: false },
+            { index_root_id: "s2", protected: false },
+        ]);
+        const insert = (indexRootId: string, fileKey: string): Promise<unknown> =>
+            pool.query("INSERT INTO cortex_left_files (index_root_id, file_key, any_group) VALUES ($1, $2, false)", [indexRootId, fileKey]);
+        await expect(insert("s1", "")).rejects.toMatchObject({ constraint: "cortex_left_files_file_key_check" });
+        await expect(insert("no-root", "k")).rejects.toMatchObject({ constraint: "cortex_left_files_index_root_fkey" });
+    });
+
     it("puts each note on the key or on the output, and drops the note of a drive on a file with no key", async () => {
         expect(await rowsOf("SELECT file_key, analysis_id, path, index_root_id, words FROM cortex_file_notes ORDER BY words")).toEqual([
             { file_key: "k-a", analysis_id: null, path: null, index_root_id: "s1", words: "of a" },

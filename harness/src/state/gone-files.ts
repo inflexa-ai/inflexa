@@ -11,9 +11,10 @@
  * Order of the row locks. {@link recordGoneAnswer} takes one advisory lock, thus one cleanup runs at a time. Then it
  * takes all marks of the asked keys, of each organization, by `file_key COLLATE "C"` and organization, the order of each
  * writer of marks, then the words and the download rows, each by key, in one
- * statement of the shape that a removal of a drive has, thus both take the two tables in one order. A look
- * and `recordStoredFiles` take their marks before a word that the cleanup can delete, thus the mark is the row that
- * orders a cleanup and a look of one key.
+ * statement of the shape that a removal of a drive has, thus both take the two tables in one order. The same statement
+ * takes the left files of these keys last, by key and index root. A look
+ * and `recordStoredFiles` take their marks before a word that the cleanup can delete, and a look before a left file,
+ * thus the mark is the row that orders a cleanup and a look of one key.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -34,11 +35,12 @@ function unlisted(key: string): string {
 }
 
 /** The first keys of a table after `$1` that no index root lists. */
-function unlistedKeysOf(table: "cortex_file_notes" | "cortex_downloads"): string {
+function unlistedKeysOf(table: "cortex_file_notes" | "cortex_downloads" | "cortex_left_files"): string {
     return `(SELECT t.file_key FROM ${table} t WHERE t.file_key > $1 AND ${unlisted("t.file_key")} ORDER BY t.file_key LIMIT ${ITEM_PAGE_ROWS})`;
 }
 
-const UNLISTED_KEYS = `SELECT k.file_key FROM (${unlistedKeysOf("cortex_file_notes")} UNION ${unlistedKeysOf("cortex_downloads")}) AS k
+const UNLISTED_KEYS = `SELECT k.file_key
+    FROM (${unlistedKeysOf("cortex_file_notes")} UNION ${unlistedKeysOf("cortex_downloads")} UNION ${unlistedKeysOf("cortex_left_files")}) AS k
     ORDER BY k.file_key LIMIT ${ITEM_PAGE_ROWS}`;
 
 /**
@@ -52,7 +54,7 @@ const UNMARK_LISTED = `WITH marked AS (
     DELETE FROM cortex_gone_files WHERE file_key = ANY(ARRAY(SELECT file_key FROM marked))`;
 
 /**
- * The next page of the keys after `after` that have words or a download row and that no index root lists, in order. A
+ * The next page of the keys after `after` that have words, a download row, or a left file and that no index root lists, in order. A
  * page shorter than {@link ITEM_PAGE_ROWS} is not always the last one, thus read until a page is empty.
  *
  * The first page, `after` `null`, starts a cleanup: it deletes the marks of the listed keys before it reads. The delete
@@ -83,6 +85,10 @@ const DELETE_GONE = `WITH due AS (SELECT k.file_key FROM unnest($1::text[]) AS k
         SELECT d.file_key FROM cortex_downloads d WHERE d.file_key = ANY(ARRAY(SELECT file_key FROM due))
         ORDER BY d.file_key COLLATE "C" FOR UPDATE),
     downloads AS (DELETE FROM cortex_downloads d USING held_downloads h WHERE d.file_key = h.file_key),
+    held_left AS (
+        SELECT l.index_root_id, l.file_key FROM cortex_left_files l WHERE l.file_key = ANY(ARRAY(SELECT file_key FROM due))
+        ORDER BY l.file_key COLLATE "C", l.index_root_id FOR UPDATE),
+    gone_left AS (DELETE FROM cortex_left_files l USING held_left h WHERE l.index_root_id = h.index_root_id AND l.file_key = h.file_key),
     marks AS (DELETE FROM cortex_gone_files WHERE file_key = ANY(ARRAY(SELECT file_key FROM due)))
     SELECT count(*)::int AS deleted FROM due`;
 
@@ -90,7 +96,7 @@ const DELETE_GONE = `WITH due AS (SELECT k.file_key FROM unnest($1::text[]) AS k
  * Record the answer of the host of one organization about the keys `asked`, in one transaction. A key of `gone` that was
  * not asked counts for nothing. The marks of the organization on the other asked keys go. A gone key with no mark of
  * the organization gets one, with the time of the database. A gone key whose mark is at least 30 days old loses its
- * words, its download row, and each mark.
+ * words, its download row, its left files, and each mark.
  */
 export function recordGoneAnswer(
     pool: Connectable,

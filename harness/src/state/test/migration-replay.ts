@@ -127,14 +127,16 @@ async function reverseTheRename(db: Parameters<Migration["up"]>[0]): Promise<voi
 }
 
 /**
- * Drop the tables of the split, and give the schema a stand-in with no column for each table that it replaced, and the
- * column that it dropped. {@link restoreTheOldLedgers} drops the stand-ins, and the next start runs the split again.
+ * Drop the tables and the column that the split added, and give the schema a stand-in with no column for each table that
+ * it replaced, and the column that it dropped. {@link restoreTheOldLedgers} drops the stand-ins, and the next start runs
+ * the split again.
  */
 async function reverseTheSplit(db: Parameters<Migration["up"]>[0]): Promise<void> {
     await sql`DO $$
         BEGIN
             IF to_regclass(format('%I.cortex_outputs', current_schema())) IS NOT NULL THEN
-                DROP TABLE cortex_file_notes, cortex_group_notes, cortex_listed_files, cortex_outputs, cortex_downloads, cortex_gone_files;
+                DROP TABLE cortex_file_notes, cortex_group_notes, cortex_listed_files, cortex_outputs, cortex_downloads, cortex_gone_files, cortex_left_files;
+                ALTER TABLE cortex_index_root_profiles DROP COLUMN protected;
                 CREATE TABLE cortex_items ();
                 CREATE TABLE cortex_file_notes ();
                 CREATE TABLE cortex_downloads ();

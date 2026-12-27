@@ -24,7 +24,8 @@ import { presentFirst } from "../lib/present.js";
 import { storedJson } from "../lib/stored-json.js";
 import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "./db.js";
-import { deleteOlderProfileNotes, outsideFoldersSql } from "./file-notes.js";
+import { deleteOlderProfileNotes } from "./file-notes.js";
+import { outsideFoldersSql } from "./file-rows.js";
 import { queryShutParts, type AskedItem, type ShutParts, type ViewRoot } from "./word-rights.js";
 
 export type IndexRootProfileLifecycleStatus = "pending" | "running" | "completed" | "failed";

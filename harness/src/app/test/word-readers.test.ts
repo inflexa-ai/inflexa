@@ -250,7 +250,7 @@ describe("a described file that no drive of the view lists any more", () => {
             ["d1", "raw/one.csv"],
             ["both", "mount/one.csv"],
         ] as const)
-            (await deleteListedFiles(pool, indexRootId, [path]))._unsafeUnwrap();
+            (await deleteListedFiles(pool, indexRootId, [path], []))._unsafeUnwrap();
 
         const items = await inspect(view, "items");
         expect(items).toContain("raw/one.csv");

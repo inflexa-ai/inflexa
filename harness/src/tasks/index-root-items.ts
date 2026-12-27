@@ -185,12 +185,13 @@ export function syncIndexRootItems(deps: IndexRootItemsDeps, session: AgentSessi
                     });
                 if (unreadCandidates.length > 0)
                     logger.warn("the metadata of folders that can be datasets was not read", { unreadCandidates: unreadCandidates.length });
-                return new ResultAsync(writeListing({ pool: deps.pool, logger }, indexRootId, listing.all))
+                const outputFolders = listing.places.map(({ folder }) => folder);
+                return new ResultAsync(writeListing({ pool: deps.pool, logger }, indexRootId, listing.all, outputFolders))
                     .andThen(() => (truncated ? ok(undefined) : recordIndexRootListing(deps.pool, indexRootId, listedAfter)))
                     .map((): SyncedIndexRoot => ({
                         described: listing.described,
                         summary: summaryOf(canonicalRootOf(indexRootId), listing),
-                        outputFolders: listing.places.map(({ folder }) => folder),
+                        outputFolders,
                     }))
                     .mapErr((cause): IndexRootSyncFailure => ({ kind: "store_failed", cause }));
             }),

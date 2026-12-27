@@ -282,7 +282,7 @@ function ofNewDataset(column: string): string {
  * - The words of an output that has a key now move to the key: see {@link moveWordsSql}.
  * - `targets` are the rows of the listing. A dataset that is listed keeps its facts, and gets only the key. A listed row
  *   of a file whose output is a dataset now takes the shape and the facts of the output.
- * - Only a key that gets a listed row loses its marks: a path too long below the folder gets none.
+ * - Only a key that gets a listed row loses its marks and its left file: a path too long below the folder gets none.
  */
 const RECORD_STORED_PAGE = `WITH input AS (
         SELECT * FROM json_to_recordset($3::json) AS r(path text, version text, size_bytes bigint, file_key text, entry boolean, metadata boolean, files int)),
@@ -324,7 +324,10 @@ const RECORD_STORED_PAGE = `WITH input AS (
                 ELSE l.changed_at END
         RETURNING file_key),
     ${unmarkSql("SELECT file_key FROM listed", "listed")},
-    ${moveWordsSql("matched", "unmarked")}
+    relisted AS (
+        DELETE FROM cortex_left_files
+        WHERE index_root_id = $2 AND file_key = ANY(ARRAY(SELECT file_key FROM listed)) AND (SELECT count(*) FROM unmarked) >= 0 RETURNING 1),
+    ${moveWordsSql("matched", "relisted")}
     SELECT count(*)::int AS changed FROM written`;
 
 /** An entry of {@link RECORD_STORED_PAGE}: a stored file, or the folder of a dataset with its entry file. */

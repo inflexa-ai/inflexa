@@ -162,7 +162,7 @@ describe("queryShutParts", () => {
         await list("shut", { "copy.csv": "k-both" });
 
         await list("open", { "moved/a.csv": "k-both" });
-        (await deleteListedFiles(pool, "open", ["g1/a.csv"]))._unsafeUnwrap();
+        (await deleteListedFiles(pool, "open", ["g1/a.csv"], []))._unsafeUnwrap();
 
         expect(await ask(openProfile(group("g1"), group("g2")))).toEqual({ open: [true, ["g1"]] });
     });
@@ -180,7 +180,7 @@ describe("queryShutParts", () => {
 
         expect(await ask(asked)).toEqual({ open: [true, ["g1", "g2"]], second: [false, []] });
 
-        (await deleteListedFiles(pool, "shut", ["copy.csv"]))._unsafeUnwrap();
+        (await deleteListedFiles(pool, "shut", ["copy.csv"], []))._unsafeUnwrap();
 
         expect(await ask(asked)).toEqual({ open: [false, []], second: [false, []] });
     });

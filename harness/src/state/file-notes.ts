@@ -26,7 +26,19 @@ import { presentFirst } from "../lib/present.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import type { Querier } from "./db.js";
-import { cleanColumns, cleanText, eachPage, isFileKey, isItemPath, ITEM_PAGE_ROWS, pagesOf, sumOf, type AnalysisOwner, type Written } from "./file-rows.js";
+import {
+    cleanColumns,
+    cleanText,
+    eachPage,
+    isFileKey,
+    isItemPath,
+    ITEM_PAGE_ROWS,
+    outsideFoldersSql,
+    pagesOf,
+    sumOf,
+    type AnalysisOwner,
+    type Written,
+} from "./file-rows.js";
 import { ROOT_SHARE } from "./listed-files.js";
 import { RECORD_OF_ANALYSIS } from "./outputs.js";
 import { rightsSql, type ListingSql } from "./word-rights.js";
@@ -278,17 +290,6 @@ const REPLACE_PROFILE_GROUPS = `INSERT INTO cortex_group_notes AS n (owner_id, o
     WHERE ${generationHeld("$3::bigint")}
     ORDER BY r.key COLLATE "C"
     ON CONFLICT (owner_id, owner_kind, target, key) DO UPDATE SET ${setsOf("n", GROUP_FIELDS)}`;
-
-/**
- * Whether `path` is in no folder of `folders`, a `text[]`. A path is in a folder when it is the folder, for a dataset,
- * or is below it. The test looks up each leading part of the path in the array, and PostgreSQL hashes the array of a
- * custom plan, thus the cost for one path does not grow with the count of the folders.
- */
-export function outsideFoldersSql(path: string, folders: string): string {
-    return `NOT EXISTS (
-        SELECT FROM string_to_array(${path}, '/') AS of_path(parts), generate_series(1, cardinality(of_path.parts)) AS upto(depth)
-        WHERE array_to_string(of_path.parts[1:upto.depth], '/') = ANY(${folders}::text[]))`;
-}
 
 /**
  * The end of a replace of the drive `$1` with the generation `$2`: delete the older group and dimension notes of the

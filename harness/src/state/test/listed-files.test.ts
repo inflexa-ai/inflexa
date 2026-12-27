@@ -194,7 +194,7 @@ describe("the listing", () => {
 
         const second = [listed("a.csv", "v2"), listed("b.csv", "v1"), listed("d.csv", "v1")];
         expect((await upsertListedFiles(pool, root, second))._unsafeUnwrap()).toEqual({ written: 2, refused: 0 });
-        expect((await deleteListedFiles(pool, root, ["c.csv", "none.csv"]))._unsafeUnwrap()).toBe(1);
+        expect((await deleteListedFiles(pool, root, ["c.csv", "none.csv"], []))._unsafeUnwrap()).toBe(1);
 
         const after = await listedRows(root);
         expect(after.map((row) => [row.path, row.version, row.columns, row.group_key])).toEqual([
@@ -262,7 +262,7 @@ describe("the listing", () => {
         try {
             await client.query("BEGIN");
             (await upsertListedFiles(client, drive, [listed("new.csv")]))._unsafeUnwrap();
-            expect((await deleteListedFiles(client, drive, ["kept.csv"]))._unsafeUnwrap()).toBe(1);
+            expect((await deleteListedFiles(client, drive, ["kept.csv"], []))._unsafeUnwrap()).toBe(1);
             expect((await readListedPage(client, drive, null))._unsafeUnwrap()).toEqual([
                 { path: "new.csv", version: "v1", sizeBytes: 10, kind: "file", fileKey: null },
             ]);

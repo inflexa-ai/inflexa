@@ -381,7 +381,7 @@ describe("the ledger of the index root profiles", () => {
             await items(["a.csv"]);
             await succeed();
 
-            (await deleteListedFiles(pool, "s1", ["a.csv"]))._unsafeUnwrap();
+            (await deleteListedFiles(pool, "s1", ["a.csv"], []))._unsafeUnwrap();
             expect(await newer()).toBe(false);
             await items(["a.csv"]);
 

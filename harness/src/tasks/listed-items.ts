@@ -134,12 +134,14 @@ export function movedIn(indexRootId: string, { files, datasets }: Pick<TreeListi
  * ({@link provesGone}) deletes only the old row of a file that it names at another path.
  *
  * The new row of a moved file comes before the delete of the old one, thus no reader finds the file listed nowhere, and
- * the new row takes the columns of the old one.
+ * the new row takes the columns of the old one. `outputFolders` are the folders of the known analyses, below the root: no
+ * words of the index root speak about a file there.
  */
 export async function writeListing(
     { pool, logger }: { readonly pool: Querier; readonly logger: Logger },
     indexRootId: string,
     listing: TreeListing,
+    outputFolders: readonly string[],
 ): Promise<Result<void, DbError>> {
     const listed = itemsOf(canonicalRootOf(indexRootId), listing);
     const moved = movedIn(indexRootId, listing);
@@ -159,9 +161,9 @@ export async function writeListing(
         }
         after = page.value.length < ITEM_PAGE_ROWS ? null : (page.value.at(-1)?.path ?? null);
     } while (after !== null);
-    const upserted = await upsertListedFiles(pool, indexRootId, [...changed.values()]);
+    const upserted = await upsertListedFiles(pool, indexRootId, [...changed.values()], outputFolders);
     if (upserted.isErr()) return err(upserted.error);
-    const deleted = await deleteListedFiles(pool, indexRootId, gone);
+    const deleted = await deleteListedFiles(pool, indexRootId, gone, outputFolders);
     if (deleted.isErr()) return err(deleted.error);
     const { written, refused } = upserted.value;
     logger.info("the listed files follow the listing", { listed: listed.size, written, deleted: deleted.value });

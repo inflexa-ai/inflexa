@@ -17,7 +17,8 @@
  * thread. A group note of an analysis is open when the analysis is open in the view and no output of the group is
  * protected, and a dimension note when no output of the analysis is. A group note of an index root is open when the index
  * root is open and no protected index root of the reach lists the key of a file of the group, nor of a file of the index
- * root that `anyGroupSql` names, and a dimension note when none lists the key of a file of the index root.
+ * root that `anyGroupSql` names, and a dimension note when none lists the key of a file of the index root. A file that
+ * left the index root counts here as a file of it (`shutFilesSql`).
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -31,7 +32,7 @@ import { HARNESS_PRIVATE_DIR } from "../lib/private-dir.js";
 import type { Querier } from "./db.js";
 import type { DatasetKind, ItemOwner } from "./file-rows.js";
 import { findWord, sentenceAround, type SearchWord } from "./search-words.js";
-import { anyGroupSql, keySetSql as keySet, rightsSql, type ListingSql } from "./word-rights.js";
+import { keySetSql as keySet, rightsSql, shutFilesSql, type ListingSql } from "./word-rights.js";
 
 export const FILE_HIT_TYPES = ["output", "output-group", "summary", "synthesis", "project-file", "project-file-group", "dimension"] as const;
 export type FileHitType = (typeof FILE_HIT_TYPES)[number];
@@ -282,8 +283,7 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
     // With no protected index root in the reach, no file of an open one is protected, and the statement reads none.
     if (shutRootIds.length > 0) {
         withs.push(`shielded_files AS (
-            SELECT f.index_root_id AS owner_id, f.group_key, ${anyGroupSql("f")} AS any_group FROM cortex_listed_files f
-            WHERE f.index_root_id = ANY(${openRoots}) AND ${isShut("f.file_key")})`);
+            SELECT f.index_root_id AS owner_id, f.group_key, f.any_group FROM (${shutFilesSql(openRoots, isShut)}) AS f)`);
         withs.push(shieldOf("shielded_roots", "shielded_files", "index_root", "shielded_files WHERE any_group"));
     }
     const openGroup = (alias: string): string => {

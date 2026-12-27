@@ -1,7 +1,8 @@
 /**
  * The rights on words: the one rule of each read of the words about files, groups, and dimensions. A file that a
- * protected index root of the view lists shows its name only, also where an open index root lists its key too. The read
- * decides, not the write: the stored words stay, and they show again when the index root is open again.
+ * protected index root of the view lists shows its name only, also where an open index root lists its key too. The words
+ * that speak for an open index root are shut too while such a file left it since they were written. The read decides, not
+ * the write: the stored words stay, and they show again when the index root is open again.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -58,6 +59,18 @@ export function anyGroupSql(alias: string): string {
     return `${alias}.group_key IS NULL AND (SELECT n.index_root_id FROM cortex_file_notes n WHERE n.file_key = ${alias}.file_key AND n.target = 'item') IS DISTINCT FROM ${alias}.index_root_id`;
 }
 
+/**
+ * The files of the index roots `roots`, listed or left, whose key `isShut` holds: the files for which the overview, the
+ * dimensions, and the groups of their index root must not speak. A left file says what its listed row said when it left.
+ */
+export function shutFilesSql(roots: string, isShut: (key: string) => string): string {
+    return `SELECT h.index_root_id, h.group_key, ${anyGroupSql("h")} AS any_group FROM cortex_listed_files h
+            WHERE h.index_root_id = ANY(${roots}) AND ${isShut("h.file_key")}
+            UNION ALL
+            SELECT g.index_root_id, g.group_key, g.any_group FROM cortex_left_files g
+            WHERE g.index_root_id = ANY(${roots}) AND ${isShut("g.file_key")}`;
+}
+
 export type ViewRoot = { readonly indexRootId: string; readonly protected: boolean };
 
 export type AskedItem =
@@ -77,13 +90,16 @@ export type ShutParts = { readonly overview: boolean; readonly items: ReadonlyMa
  *
  * A file takes the key that it has, else the key of the listed file at its path, and {@link rightsSql} decides it by the
  * index roots that list the key. A file with no key at all is open only when its index root lists its path or a file below
- * it, and a folder is shut when a listed file below it has a key of a protected index root.
+ * it. A folder is shut when a listed file below it has a key of a protected index root, and when such a file, listed or
+ * left, has the group `dataset/{path}` of the folder.
  */
 function shutPartsSql(hasProtected: boolean): string {
     const isShut = (key: string): string => `(SELECT keys FROM shut) ? ${key}`;
-    const openBelow = `NOT EXISTS (
+    // A folder that an agent called a dataset has no key, and its files have its group.
+    const openBelow = `(NOT EXISTS (
         SELECT FROM cortex_listed_files b
-        WHERE b.index_root_id = f.index_root_id AND b.path >= f.path || '/' AND b.path < f.path || '0' AND ${isShut("b.file_key")})`;
+        WHERE b.index_root_id = f.index_root_id AND b.path >= f.path || '/' AND b.path < f.path || '0' AND ${isShut("b.file_key")})
+        AND NOT (SELECT keys FROM grouped) ? (f.index_root_id || chr(10) || 'dataset/' || f.path))`;
     // A scalar subquery is one probe of the primary key for each row, where `EXISTS` can become a hash of the whole table.
     const probe = (condition: string): string =>
         `(SELECT true FROM cortex_listed_files p WHERE p.index_root_id = f.index_root_id AND ${condition} LIMIT 1) IS NOT NULL`;
@@ -106,14 +122,13 @@ function shutPartsSql(hasProtected: boolean): string {
     const items = `items AS MATERIALIZED (
         SELECT * FROM json_to_recordset($1::json) AS r(index_root_id text, id text, kind text, path text, file_key text))`;
     if (!hasProtected) return `WITH ${items} ${files}`;
-    // `hit` holds the listed files of the asked index roots whose key a protected one lists. A group and an overview speak
-    // for these files.
+    // `hit` holds the files of the asked index roots, listed or left, whose key a protected one lists. A group and an
+    // overview speak for these files.
     return `WITH ${items},
         shut AS MATERIALIZED (
             ${keySetSql("s.file_key", "cortex_listed_files s WHERE s.index_root_id = ANY($3::text[])")}),
         hit AS MATERIALIZED (
-            SELECT h.index_root_id, h.group_key, ${anyGroupSql("h")} AS any_group FROM cortex_listed_files h
-            WHERE h.index_root_id = ANY($4::text[]) AND ${isShut("h.file_key")}),
+            ${shutFilesSql("$4::text[]", isShut)}),
         grouped AS MATERIALIZED (
             ${keySetSql("g.index_root_id || chr(10) || g.group_key", "hit AS g")}),
         all_shut AS MATERIALIZED (
@@ -135,9 +150,9 @@ function shutPartsSql(hasProtected: boolean): string {
  * - a file or a dataset is shut unless an open index root of the view lists its key and no protected one does, and one
  *   with no key is open when its own index root lists its path or a file below it, but not a folder with a listed file
  *   below it that a protected index root lists too;
- * - a group, whose id is its group key, is shut when one of its listed files has a key that a protected index root lists, and
- *   each group of an index root with such a file that {@link anyGroupSql} names;
- * - the overview is shut when any listed file of the index root has one.
+ * - a group, whose id is its group key, is shut when one of its files, listed or left, has a key that a protected index
+ *   root lists, and each group of an index root with such a file that {@link anyGroupSql} names;
+ * - the overview is shut when any file of the index root, listed or left, has one.
  *
  * It sends one statement, and none when the view has no asked index root open.
  */

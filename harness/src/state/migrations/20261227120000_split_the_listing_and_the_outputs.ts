@@ -14,14 +14,15 @@
  * - A `file_id` that no file can have as a key, and an empty version of a listed row, are older than each check of them.
  *   The first becomes `null`. The second becomes `unknown`, thus the row keeps its file until the next look.
  * - `cortex_analysis_projects.notes_generation` goes.
+ * - `cortex_left_files` starts empty: the files that left an index root since its words were written. A profile row gets
+ *   `protected`, which is false until the next look.
  *
  * A second run finds no `cortex_items`, and it changes nothing.
  *
- * The migrator holds `ACCESS EXCLUSIVE` on `cortex_items`, `cortex_file_notes`, `cortex_downloads`, and
- * `cortex_analysis_projects` until its commit, thus each read and each write of them waits. It takes `ROW EXCLUSIVE` on
- * `cortex_index_root_profiles`, and then the foreign keys `cortex_listed_files_index_root_fkey` and
- * `cortex_group_notes_index_root_fkey` take `SHARE ROW EXCLUSIVE` on it: from then to the commit each write of a profile
- * waits, and each read goes on. The copies and the index builds grow with the count of the rows: about 2.5 s for
+ * The migrator holds `ACCESS EXCLUSIVE` on `cortex_items`, `cortex_file_notes`, `cortex_downloads`,
+ * `cortex_analysis_projects`, and `cortex_index_root_profiles` until its commit, thus each read and each write of them
+ * waits. The new column of the profiles has a constant default, thus it rewrites no row. It comes before the first write
+ * of a profile, thus no lock on that table is raised later. The copies and the index builds grow with the count of the rows: about 2.5 s for
  * 100,000 listed files, 100,000 outputs, 50,000 notes with vectors of 1536 numbers, and 10,000 download rows.
  */
 
@@ -70,6 +71,7 @@ const SHAPE_COLUMNS = `shape TEXT NOT NULL CHECK (shape IN ('file', 'zarr', '10x
     any_slice_name BOOLEAN NOT NULL DEFAULT false CHECK (shape = 'dicom' OR NOT any_slice_name)`;
 
 async function createTheTables(db: Database): Promise<void> {
+    await execute(db, "ALTER TABLE cortex_index_root_profiles ADD COLUMN protected BOOLEAN NOT NULL DEFAULT false");
     await execute(
         db,
         `CREATE TABLE cortex_listed_files (
@@ -228,6 +230,21 @@ async function createTheTables(db: Database): Promise<void> {
             PRIMARY KEY (file_key, organization_id)
         )`,
     );
+    // It starts empty, thus its keys are here and not in `addTheKeys`.
+    await execute(
+        db,
+        `CREATE TABLE cortex_left_files (
+            index_root_id TEXT NOT NULL CHECK (${isSafeIdSql("index_root_id")} AND index_root_id <> 'project'),
+            file_key TEXT NOT NULL CONSTRAINT cortex_left_files_file_key_check CHECK (${isFileKeySql("file_key")}),
+            group_key TEXT,
+            any_group BOOLEAN NOT NULL,
+            rewrite_id TEXT CONSTRAINT cortex_left_files_rewrite_id_check CHECK (rewrite_id <> ''),
+            CONSTRAINT cortex_left_files_pkey PRIMARY KEY (index_root_id, file_key),
+            CONSTRAINT cortex_left_files_index_root_fkey FOREIGN KEY (index_root_id)
+                REFERENCES cortex_index_root_profiles (index_root_id) ON DELETE CASCADE
+        )`,
+    );
+    await execute(db, "CREATE INDEX idx_cortex_left_files_key ON cortex_left_files (file_key)");
 }
 
 async function copyTheFiles(db: Database): Promise<void> {

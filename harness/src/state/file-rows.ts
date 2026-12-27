@@ -135,3 +135,14 @@ export function shapeOf(row: ShapeColumns): ItemShape {
     if (row.shape === "dicom") return { kind: "dataset", dataset: row.shape, members: row.members, anySliceName: row.any_slice_name };
     return { kind: "dataset", dataset: row.shape, members: row.members };
 }
+
+/**
+ * Whether `path` is in no folder of `folders`, a `text[]`. A path is in a folder when it is the folder, for a dataset,
+ * or is below it. The test looks up each leading part of the path in the array, and PostgreSQL hashes the array of a
+ * custom plan, thus the cost for one path does not grow with the count of the folders.
+ */
+export function outsideFoldersSql(path: string, folders: string): string {
+    return `NOT EXISTS (
+        SELECT FROM string_to_array(${path}, '/') AS of_path(parts), generate_series(1, cardinality(of_path.parts)) AS upto(depth)
+        WHERE array_to_string(of_path.parts[1:upto.depth], '/') = ANY(${folders}::text[]))`;
+}
