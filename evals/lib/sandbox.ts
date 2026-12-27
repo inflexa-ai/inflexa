@@ -738,6 +738,8 @@ export async function openSandboxTrial(
             files: createWorkspaceDiskFiles({
                 resolveWorkspaceRoot: () => Promise.resolve(root),
                 resolveProjectView: () => Promise.resolve(evalProjectView(sourceRoot)),
+                findKeys: (_session, _root, paths) => okAsync(paths.map(() => null)),
+                makeKey: () => okAsync(null),
             }),
             resolveProjectView: () => Promise.resolve(evalProjectView(sourceRoot)),
         }),

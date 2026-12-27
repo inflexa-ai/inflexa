@@ -209,6 +209,7 @@ export function conversationAgent(): Promise<AgentDefinition> {
         pool: unconnectedPool(),
         embedding: unusedEmbedding,
         workspaceFs: makeFakeWorkspaceFs(),
+        canMakeRegion: refuse,
         resolveProjectView: () => Promise.resolve(evalProjectView()),
         model: "eval",
         executeAnalysisWorkflow: (): Promise<ExecuteAnalysisResult> => refuse(),
