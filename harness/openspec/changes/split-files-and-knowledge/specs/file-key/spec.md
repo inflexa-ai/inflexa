@@ -26,7 +26,7 @@
 
 ### Requirement: A listing names the key of each file
 
-Each listed file MUST have a key or null. Null MUST say nothing: the harness MUST NOT remove a stored key at the same path and version because of it. A text that can be no key MUST count as null in a listing. The host MUST give a file the same key after a move to another path, and after a move to another index root.
+Each listed file MUST have a key or null. Null MUST say nothing: the harness MUST NOT remove a stored key at the same path and version because of it. A text that can be no key MUST count as null in a listing. The host MUST give a file the same key after a move that the host does, to another path or to another index root. A file that moved outside of the host can get another key, and a host that does no move between index roots, for example over the disk of a person, MUST NOT need to find such a file. Then it is a new file, with no words.
 
 #### Scenario: A file with no key
 - **GIVEN** a listed file with the key `k1`

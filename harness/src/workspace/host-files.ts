@@ -50,8 +50,8 @@ export type ListedFile = FileAtVersion & {
     /** ISO 8601. A writer can set it, for example a copy that keeps the time of its source. */
     readonly modifiedAt: string;
     /**
-     * Which file the path holds: an opaque text of 1 to 200 characters that stays when the file gets another path, also
-     * in another index root. `null` says nothing.
+     * Which file the path holds: an opaque text of 1 to 200 characters that stays when the host moves the file to another
+     * path, also in another index root. `null` says nothing.
      */
     readonly fileKey: string | null;
 };

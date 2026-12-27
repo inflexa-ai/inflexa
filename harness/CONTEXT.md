@@ -20,7 +20,7 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
   read. A file has the path `/project/{indexRootId}/…` in each tool and in each
   sandbox, and it is read-only there.
 - **Key of a file** — An opaque text that the host gives, and that stays when the
-  file gets another path, also in another index root. A path says where a file is,
+  host moves the file to another path, also in another index root. A path says where a file is,
   and a key says which file it is. `HostFiles` names it in a listing (`fileKey`), and
   `fileKeysOf` asks for the keys of some paths. What the harness knows about a file
   hangs on the key: the words of an agent, the source of a download, and the regions
