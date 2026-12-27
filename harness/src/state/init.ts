@@ -34,6 +34,27 @@ const MIGRATION_LOCK_TIMEOUT_MS = 5_000;
  */
 export async function initCortexState(pool: Querier & Pick<Pool, "connect" | "options">, injected?: Logger, opts: CortexStateOpts = {}): Promise<void> {
     const logger = (injected ?? createNoopLogger()).named("cortex-state");
+    await applyMigrations(pool, cortexMigrations(logger, opts), logger);
+}
+
+/**
+ * These migrations come from different branches. Kysely refuses a new migration that sorts before an applied one, thus a
+ * database that ran only a later one of them could never start the next release.
+ */
+const OF_ONE_RELEASE = [
+    "20261227120000_split_the_listing_and_the_outputs",
+    "20261227200000_keep_the_line_about_an_analysis",
+    "20261228090000_keep_a_user_grant_in_one_organization",
+];
+
+export async function applyMigrations(
+    pool: Querier & Pick<Pool, "connect" | "options">,
+    migrations: Readonly<Record<string, Migration>>,
+    logger: Logger,
+): Promise<void> {
+    // Before the first statement, because the migrator makes its tables outside of the transaction of the migrations.
+    const missing = OF_ONE_RELEASE.find((name) => !(name in migrations));
+    if (missing !== undefined) throw new Error(`the release has no migration ${missing}, and it must have each of ${OF_ONE_RELEASE.join(", ")}`);
     const { rows } = await pool.query<{ schema: string }>("SELECT current_schema() AS schema");
     const db = new Kysely<unknown>({
         // `destroy` ends the pool of the dialect, and this pool belongs to the caller.
@@ -42,7 +63,7 @@ export async function initCortexState(pool: Querier & Pick<Pool, "connect" | "op
     try {
         const migrator = new Migrator({
             db,
-            provider: { getMigrations: () => Promise.resolve(withLockTimeout(cortexMigrations(logger, opts))) },
+            provider: { getMigrations: () => Promise.resolve(withLockTimeout(migrations)) },
             migrationTableName: "cortex_migration",
             migrationLockTableName: "cortex_migration_lock",
             // Without a schema, the migrator finds its tables in any schema, thus a
@@ -95,7 +116,7 @@ async function connectForMigrations(pool: Pick<Pool, "connect">): Promise<Postgr
 }
 
 /** The migrator runs the migrations in one transaction, thus the setting lasts until the commit. */
-function withLockTimeout(migrations: Record<string, Migration>): Record<string, Migration> {
+function withLockTimeout(migrations: Readonly<Record<string, Migration>>): Record<string, Migration> {
     const wrapped: Record<string, Migration> = {};
     for (const [name, migration] of Object.entries(migrations)) {
         wrapped[name] = {

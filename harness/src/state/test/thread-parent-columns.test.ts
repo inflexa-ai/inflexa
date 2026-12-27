@@ -140,7 +140,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
         });
 
         await initCortexState(pool);
-        const { rows } = await pool.query<{ name: string }>("SELECT name FROM cortex_migration");
+        const { rows } = await pool.query<{ name: string }>("SELECT name FROM cortex_migration ORDER BY name");
         expect(rows.map((row) => row.name)).toEqual([
             "20260927120000_baseline",
             "20260927180000_thread_title_set_by_user",

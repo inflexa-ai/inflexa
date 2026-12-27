@@ -3,16 +3,6 @@ import type { Migration } from "kysely/migration";
 
 export const keepAUserGrantInOneOrganization: Migration = {
     async up(db) {
-        // Kysely refuses a new migration that sorts before one it already applied.
-        const { rows } = await sql<{ has_about_line: boolean }>`
-            SELECT EXISTS (SELECT FROM information_schema.columns
-                           WHERE table_schema = current_schema() AND table_name = 'cortex_runs' AND column_name = 'about_line') AS has_about_line`.execute(db);
-        if (rows[0]?.has_about_line !== true) {
-            throw new Error(
-                "Cannot apply the approvals migration because 20261227200000_keep_the_line_about_an_analysis is missing. Deploy a release that includes both migrations.",
-            );
-        }
-
         await sql`ALTER TABLE cortex_asks ADD COLUMN IF NOT EXISTS org_id TEXT`.execute(db);
 
         // Only the local host identifies the organization of its old grants. A replay must keep grants that already name an organization.
