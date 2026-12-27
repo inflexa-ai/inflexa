@@ -1,177 +1,197 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, copyFile, link, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmodSync } from "node:fs";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import { randomUUIDv7 } from "bun";
+
 import { db } from "../../../db/primary.ts";
-import { createProject, deleteStagedFiles, insertAnchor, writeStagedFiles } from "../../../db/primary_mutation.ts";
-import { listLiveItemPaths } from "../../../db/primary_query.ts";
+import { addItems } from "../../../db/primary_mutation.ts";
+import { listFileKeys } from "../../../db/primary_query.ts";
 import { present } from "../../../lib/present.ts";
-import { asStr256 } from "../../../lib/types.ts";
-import { buildAnalysis } from "../../../test_support/builders.ts";
-import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
-import type { FileKeyOwner } from "../../../types/file_key.ts";
-import { findFileKeys, makeFileKeys, settleKeysOfSource, stagedDirIn } from "../file_keys.ts";
+import { freshDb } from "../../../test_support/db.ts";
+import { keyedSource, type KeyedSource } from "../../../test_support/keyed_source.ts";
+import { realTempDir } from "../../../test_support/temp_dir.ts";
+import { SOURCE_RECORDS } from "../../staging/pass.ts";
+import { findFileKeys, makeFileKeys } from "../file_keys.ts";
 import { goneFileKeys } from "../gone_files.ts";
 
 let home: string;
 let mine: string;
-let sourcesDir: string;
-let staged: string;
-let sourceId: string;
-let owner: FileKeyOwner;
+let source: KeyedSource;
 
-beforeEach(async () => {
+beforeEach(() => {
     freshDb();
-    home = await realpath(await mkdtemp(join(tmpdir(), "gone-files-")));
+    home = realTempDir("gone-files-");
     mine = join(home, "mine");
-    sourcesDir = join(home, "sources");
-    await mkdir(mine);
-    insertAnchor({ id: "n1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-    const projectId = createProject({ name: asStr256("P1"), description: null, tags: [] })._unsafeUnwrap().id;
-    insertTestAnalysis(buildAnalysis({ id: "a1", name: asStr256("A1"), slug: "a1", anchorId: "n1", projectId }));
-    attachTestSource("a1", mine, true);
-    sourceId = present(listLiveItemPaths(projectId, [mine])._unsafeUnwrap().get(mine), "the item").sourceId;
-    owner = { kind: "index_root", id: sourceId };
-    staged = stagedDirIn(sourcesDir, sourceId);
-    await mkdir(staged, { recursive: true });
+    source = keyedSource(home, mine);
 });
 
 afterEach(async () => {
-    await chmod(staged, 0o700).catch(() => undefined);
     await rm(home, { recursive: true, force: true });
 });
 
-/** A file of the person with its staged entry and its record. */
-async function stage(path: string, how: "link" | "copy" = "link"): Promise<void> {
+async function write(path: string): Promise<void> {
     await mkdir(dirname(join(mine, path)), { recursive: true });
     await writeFile(join(mine, path), path);
-    await enter(path, how);
 }
 
-async function enter(path: string, how: "link" | "copy" = "link"): Promise<void> {
-    await mkdir(dirname(join(staged, path)), { recursive: true });
-    await (how === "link" ? link : copyFile)(join(mine, path), join(staged, path));
-    writeStagedFiles(sourceId, [{ path, versionTag: `${path.length}:1766000000000000001:7`, sizeBytes: path.length, sha256: "a".repeat(64) }])._unsafeUnwrap();
-}
-
-async function leave(path: string): Promise<void> {
-    await rm(join(staged, path));
-    deleteStagedFiles(sourceId, [path])._unsafeUnwrap();
+async function move(from: string, to: string): Promise<void> {
+    await mkdir(dirname(join(mine, to)), { recursive: true });
+    await rename(join(mine, from), join(mine, to));
 }
 
 /** The key that a listing gives, which makes no row. */
 async function listedKey(path: string): Promise<string> {
-    const [key] = (await findFileKeys(owner, staged, [path]))._unsafeUnwrap();
-    return present(key, "the key of a linked file");
-}
-
-async function madeKey(path: string): Promise<string> {
-    const [key] = (await makeFileKeys(owner, staged, [path]))._unsafeUnwrap();
+    const [key] = (await findFileKeys(source.owner, [source.inSource(path)]))._unsafeUnwrap();
     return present(key, "the key of a staged file");
 }
 
-const goneOf = async (keys: readonly string[]): Promise<readonly string[]> => (await goneFileKeys(sourcesDir, keys))._unsafeUnwrap();
+async function madeKey(path: string): Promise<string> {
+    const [key] = (await makeFileKeys(source.owner, [source.inSource(path)]))._unsafeUnwrap();
+    return present(key, "the key of a staged file");
+}
 
-describe("the keys whose file is gone", () => {
+const goneOf = (keys: readonly string[]): readonly string[] => goneFileKeys(keys)._unsafeUnwrap();
+const refusalOf = (keys: readonly string[]): unknown => goneFileKeys(keys)._unsafeUnwrapErr();
+
+describe.each(["link", "copy"] as const)("the keys whose file is gone, each staged entry a %s", (how) => {
     test("a living file with a key and no row is not gone, and a deleted one is", async () => {
-        await stage("a.csv");
-        await stage("sub/b.csv");
+        await write("a.csv");
+        await write("sub/b.csv");
+        await source.pass(how);
         const [a, b] = [await listedKey("a.csv"), await listedKey("sub/b.csv")];
-        expect(await goneOf([a, b])).toEqual([]);
-        await leave("a.csv");
-        expect(await goneOf([a, b, "never-seen"])).toEqual([a, "never-seen"]);
+        expect(goneOf([a, b])).toEqual([]);
+        await rm(join(mine, "a.csv"));
+        await source.pass(how);
+        expect(goneOf([a, b, "never-seen"])).toEqual([a, "never-seen"]);
     });
 
     test("a file of another source is not gone", async () => {
-        await stage("a.csv");
-        const projectId = createProject({ name: asStr256("P2"), description: null, tags: [] })._unsafeUnwrap().id;
-        insertTestAnalysis(buildAnalysis({ id: "b1", name: asStr256("B1"), slug: "b1", anchorId: "n1", projectId }));
-        attachTestSource("b1", mine, true);
-        const other = present(listLiveItemPaths(projectId, [mine])._unsafeUnwrap().get(mine), "the item").sourceId;
+        await write("a.csv");
+        await source.pass(how);
         const key = await listedKey("a.csv");
-        const entry = join(stagedDirIn(sourcesDir, other), "x", "a.csv");
-        await mkdir(dirname(entry), { recursive: true });
-        await link(join(mine, "a.csv"), entry);
-        writeStagedFiles(other, [{ path: "x/a.csv", versionTag: "5:1766000000000000001:7", sizeBytes: 5, sha256: "a".repeat(64) }])._unsafeUnwrap();
-        await leave("a.csv");
-        expect(await goneOf([key])).toEqual([]);
+        const other = keyedSource(join(home, "other"), join(home, "other", "mine"));
+        await rename(join(mine, "a.csv"), join(home, "other", "mine", "x.csv"));
+        await other.pass(how);
+        await source.pass(how);
+        expect(goneOf([key])).toEqual([]);
     });
 
     test("a moved file is not gone, before the pass and after it, with a row and with none", async () => {
-        for (const path of ["with.csv", "none.csv"]) await stage(path);
+        for (const path of ["with.csv", "none.csv"]) await write(path);
+        await source.pass(how);
         const keys = [await madeKey("with.csv"), await listedKey("none.csv")];
-        const since = Date.now();
-        for (const path of ["with.csv", "none.csv"]) {
-            await mkdir(join(mine, "new"), { recursive: true });
-            await rename(join(mine, path), join(mine, "new", path));
-        }
-        expect(await goneOf(keys)).toEqual([]);
-        for (const path of ["with.csv", "none.csv"]) {
-            await leave(path);
-            await enter(`new/${path}`);
-        }
-        (await settleKeysOfSource(sourceId, staged, since))._unsafeUnwrap();
-        expect(await goneOf(keys)).toEqual([]);
+        for (const path of ["with.csv", "none.csv"]) await move(path, `new/${path}`);
+        expect(goneOf(keys)).toEqual([]);
+        await source.pass(how);
+        expect(goneOf(keys)).toEqual([]);
     });
 
     test("a file that is back is not gone, although a pass marked its row and a save gave it another identity than its key", async () => {
-        await stage("a.csv");
+        // A pass takes an empty folder for a disk that is not connected.
+        await write("other.csv");
+        await write("a.csv");
+        await source.pass(how);
         const key = await madeKey("a.csv");
-        const again = async (): Promise<void> => {
-            await rm(join(staged, "a.csv"));
-            await enter("a.csv");
-        };
-        await writeFile(join(mine, "tmp"), "a save");
-        await rename(join(mine, "tmp"), join(mine, "a.csv"));
-        await again();
-        (await settleKeysOfSource(sourceId, staged, 0))._unsafeUnwrap();
-        await leave("a.csv");
-        (await settleKeysOfSource(sourceId, staged, 0))._unsafeUnwrap();
-        expect(await goneOf([key])).toEqual([key]);
-        await enter("a.csv");
-        expect(await goneOf([key])).toEqual([]);
+        await writeFile(join(home, "tmp"), "a save");
+        await rename(join(home, "tmp"), join(mine, "a.csv"));
+        await source.pass(how);
+        await rename(join(mine, "a.csv"), join(home, "away"));
+        await source.pass(how);
+        expect(goneOf([key])).toEqual([key]);
+        await rename(join(home, "away"), join(mine, "back.csv"));
+        await source.pass(how, {
+            // The row is not live before the keys settle.
+            beforeSettle: () => {
+                expect(listFileKeys(source.owner)._unsafeUnwrap()[0]?.goneAt).not.toBeNull();
+                expect(goneOf([key])).toEqual([]);
+                return Promise.resolve();
+            },
+        });
+        expect(goneOf([key])).toEqual([]);
     });
 
-    test("a copy keeps its key while its row lives, and the key of a deleted copy is gone after the pass", async () => {
-        await stage("a.csv", "copy");
-        const key = await madeKey("a.csv");
-        expect(await goneOf([key])).toEqual([]);
-        await leave("a.csv");
-        (await settleKeysOfSource(sourceId, staged, 0))._unsafeUnwrap();
-        expect(await goneOf([key])).toEqual([key]);
-    });
-
-    test("files of a folder that is not mounted, whose entries stay, are not gone", async () => {
-        await stage("a.csv");
-        const key = await listedKey("a.csv");
+    test("files of a folder that is not mounted are not gone, before a pass and after it", async () => {
+        await write("a.csv");
+        await write("b.csv");
+        await source.pass(how);
+        const keys = [await listedKey("a.csv"), await madeKey("b.csv")];
         await rename(mine, join(home, "unmounted"));
-        expect(await goneOf([key])).toEqual([]);
+        expect(goneOf(keys)).toEqual([]);
+        await source.pass(how);
+        expect(goneOf(keys)).toEqual([]);
     });
 });
 
 describe("an answer that is not sure is an error, and no key is gone", () => {
-    test("the staged entries are not there, although the records name them", async () => {
-        await stage("a.csv");
+    test("a pass removed the record of a moved file and stopped before it wrote the new one", async () => {
+        await write("a.csv");
+        await source.pass();
         const key = await listedKey("a.csv");
-        await rename(sourcesDir, join(home, "elsewhere"));
-        expect((await goneFileKeys(sourcesDir, [key, "never-seen"]))._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "goneFiles.look" });
+        await move("a.csv", "b.csv");
+        expect(await source.pass("link", { records: { ...SOURCE_RECORDS, write: (_id, files) => SOURCE_RECORDS.write("no such source", files) } })).toBe(false);
+        expect(refusalOf([key])).toMatchObject({ type: "read_failed", op: "goneFiles.read" });
+        await source.pass();
+        expect(goneOf([key, "never-seen"])).toEqual(["never-seen"]);
     });
 
-    test("the folder of the entries cannot be read", async () => {
-        await stage("a.csv");
-        const key = await listedKey("a.csv");
-        await chmod(staged, 0o000);
-        expect((await goneFileKeys(sourcesDir, [key]))._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "goneFiles.look" });
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a pass could not read a moved file, or its folder", async () => {
+        await write("a.csv");
+        await write("x/b.csv");
+        await source.pass();
+        const keys = [await listedKey("a.csv"), await madeKey("x/b.csv")];
+        await move("a.csv", "c.csv");
+        await rename(join(mine, "x"), join(mine, "y"));
+        for (const [path, mode] of [
+            ["c.csv", 0o644],
+            ["y", 0o755],
+        ] as const) {
+            for (const both of ["c.csv", "y"]) chmodSync(join(mine, both), both === path ? 0o000 : both === "y" ? 0o755 : 0o644);
+            await source.pass();
+            expect(refusalOf([...keys, "never-seen"])).toMatchObject({ type: "read_failed", op: "goneFiles.read" });
+            chmodSync(join(mine, path), mode);
+        }
+        await source.pass();
+        expect(goneOf([...keys, "never-seen"])).toEqual(["never-seen"]);
+        expect(await listedKey("y/b.csv")).toBe(present(keys[1], "the key"));
     });
 
-    test.each([
-        ["file_keys", "listKeyRows"],
-        ["staged_files", "listStagedPlaces"],
-    ])("the read of %s fails", async (table, op) => {
-        await stage("a.csv");
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+        "a file moved to another folder of the source, which the pass could not read",
+        async () => {
+            const other = join(home, "other");
+            await mkdir(other);
+            addItems(source.projectId, [{ id: randomUUIDv7(), path: other, isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
+            await write("a.csv");
+            await write("stays.csv");
+            await source.pass();
+            const key = await listedKey("a.csv");
+            await rename(join(mine, "a.csv"), join(other, "a.csv"));
+            chmodSync(other, 0o000);
+            await source.pass();
+            expect(refusalOf([key])).toMatchObject({ type: "read_failed", op: "goneFiles.read" });
+            chmodSync(other, 0o755);
+            await source.pass();
+            expect(goneOf([key])).toEqual([]);
+        },
+    );
+
+    test("no pass read the identity of a staged file yet, and the next pass reads it", async () => {
+        await write("a.csv");
+        await source.pass();
+        const key = await listedKey("a.csv");
+        db()._unsafeUnwrap().run("UPDATE staged_files SET identity = NULL");
+        expect(refusalOf([key])).toMatchObject({ type: "read_failed", op: "goneFiles.read" });
+        await source.pass();
+        expect(goneOf([key])).toEqual([]);
+    });
+
+    test.each(["file_keys", "staged_files"])("the read of %s fails", async (table) => {
+        await write("a.csv");
+        await source.pass();
         const key = await listedKey("a.csv");
         db()._unsafeUnwrap().run(`ALTER TABLE ${table} RENAME TO hidden_rows`);
-        expect((await goneFileKeys(sourcesDir, [key]))._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "goneFiles.read", cause: { op } });
+        expect(refusalOf([key])).toMatchObject({ type: "read_failed", op: "goneFiles.read", cause: { op: "findGoneKeys" } });
     });
 });

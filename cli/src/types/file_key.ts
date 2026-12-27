@@ -16,9 +16,10 @@ export type FileKeyRow = {
     readonly owner: FileKeyOwner;
 };
 
-/** A row that the caller keeps after a pass: where it is, and its identity. */
+/** What a write says of one key: where its file is, its identity, and whether the file is there. */
 export type FileKeyFact = {
     readonly key: string;
     readonly path: string;
     readonly identity: string | null;
+    readonly isLive: boolean;
 };

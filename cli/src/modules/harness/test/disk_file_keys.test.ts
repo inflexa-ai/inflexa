@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,12 +7,13 @@ import { makeLocalAuth } from "@inflexa-ai/harness";
 import type { DiskFilesDeps } from "@inflexa-ai/harness/workspace/disk-files.js";
 
 import { db } from "../../../db/primary.ts";
-import { createProject, insertAnchor } from "../../../db/primary_mutation.ts";
+import { createProject, insertAnchor, writeStagedFiles } from "../../../db/primary_mutation.ts";
 import { getProjectSource, listFileKeys } from "../../../db/primary_query.ts";
 import { present } from "../../../lib/present.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { buildAnalysis } from "../../../test_support/builders.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { lastingIdentityOf } from "../../staging/staging.ts";
 import { diskFileKeys } from "../disk_file_keys.ts";
 
 type DirectoryOf = DiskFilesDeps["directoryOf"];
@@ -43,7 +44,8 @@ describe("the keys that the harness asks for", () => {
     test("each root has the keys of its owner, and a find makes none", async () => {
         const keys = diskFileKeys(directoryOf);
         writeFileSync(join(home, "original.png"), "x");
-        linkSync(join(home, "original.png"), join(home, "index_root", "a.png"));
+        const identity = lastingIdentityOf(statSync(join(home, "original.png"), { bigint: true }));
+        writeStagedFiles(sourceId, [{ path: "a.png", versionTag: "1:1:1", sizeBytes: 1, sha256: "a".repeat(64), identity }])._unsafeUnwrap();
         for (const folder of ["own", "sibling"]) writeFileSync(join(home, folder, "a.png"), folder);
         const roots = [
             { root: { kind: "own" }, owner: { kind: "analysis", id: "a1" } },

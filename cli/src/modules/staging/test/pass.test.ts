@@ -645,7 +645,9 @@ describe("the merge of the walk and the records", () => {
         const record = recordOf(sourceId, "trial/big.bam");
         if (record === undefined) throw new Error("no record");
         // A record of 600 GB with the version tag of the file stands for a staged file of that size.
-        writeStagedFiles(sourceId, [{ path: record.path, versionTag: record.versionTag, sizeBytes: 600 * 1000 ** 3, sha256: sha256("x") }])._unsafeUnwrap();
+        writeStagedFiles(sourceId, [
+            { path: record.path, versionTag: record.versionTag, sizeBytes: 600 * 1000 ** 3, sha256: sha256("x"), identity: null },
+        ])._unsafeUnwrap();
 
         await pass(sourceId, optsWith(), "chat_open");
 

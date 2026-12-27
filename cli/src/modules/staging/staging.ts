@@ -82,6 +82,16 @@ export function fileIdentityOf(stats: Pick<BigIntStats, "dev" | "ino">): string 
     return `${stats.dev}:${stats.ino}`;
 }
 
+/**
+ * The inode and the birth time of a file: they stay through a rename, an edit in place, a hard link, and a new connection
+ * of its drive, and a copy gets others. Without the device, because an external drive gets a new one when it connects
+ * again. `null` when the file system gives no birth time, or no inode of its own: an empty file on exFAT and FAT32 has a
+ * negative one, which changes.
+ */
+export function lastingIdentityOf({ ino, birthtimeNs }: Pick<BigIntStats, "ino" | "birthtimeNs">): string | null {
+    return birthtimeNs > 0n && ino > 0n ? `${ino.toString(36)}-${birthtimeNs.toString(36)}` : null;
+}
+
 /** What the `lstat` of one entry of a folder showed. */
 type Entry =
     | { readonly kind: "file"; readonly rel: string; readonly size: number }

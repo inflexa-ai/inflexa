@@ -346,7 +346,7 @@ describe("POST {A}/artifacts/resolve", () => {
             new Set(),
         )._unsafeUnwrap();
         const sourceId = outcome.sourceId ?? "";
-        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", items: [] })._unsafeUnwrap();
+        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", recordsWhole: true, items: [] })._unsafeUnwrap();
         // The item `trial-data` stages its tree under its entry.
         const staged = join(env.sourcesDir, sourceId, "files", "trial-data");
         mkdirSync(staged, { recursive: true });
@@ -417,7 +417,7 @@ describe("POST {A}/artifacts/resolve", () => {
         const stored = realpathSync(data);
         const outcome = addItems("p1", [{ id: "0193a2b4-0000-7000-8000-000000000002", path: stored, isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
         const sourceId = outcome.sourceId ?? "";
-        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", items: [] })._unsafeUnwrap();
+        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", recordsWhole: true, items: [] })._unsafeUnwrap();
         // The item `trial-data` stages its tree under its entry.
         const staged = join(env.sourcesDir, sourceId, "files", "trial-data");
         mkdirSync(staged, { recursive: true });

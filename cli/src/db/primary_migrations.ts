@@ -772,8 +772,21 @@ export const migrations: Migration[] = [
         // A person makes the rows by hand, thus an owner has few of them.
         //
         // The unique indexes of the key lead with the owner, thus they also serve the reads of an owner and the two
-        // cascades. A path is unique only between the rows that are not gone. Each index holds only the rows of its kind of
-        // owner: a comparison of the owner column with a value implies `IS NOT NULL`, thus each query still uses it.
+        // cascades. A path is unique only between the rows that are not gone. An identity is unique between all rows of an
+        // owner, because a gone row whose file comes back takes that file again. Each index holds only the rows of its kind
+        // of owner: a comparison of the owner column with a value implies `IS NOT NULL`, thus each query still uses it.
+        //
+        // `staged_files.identity` is the identity of the file that the pass staged: for a copy, the one of the original.
+        // NULL: no pass read it yet. '': the file system gives none. Else it is the identity. The `ADD COLUMN` appends it
+        // after the foreign key, and rewrites no row.
+        //
+        // `idx_staged_files_identity` serves the reads by identity, of one source and of all sources: the table is
+        // `WITHOUT ROWID`, thus each entry also holds the source and the path. It holds the NULL entries too, which the
+        // gone keys ask for. A write of a page of records pays for it.
+        //
+        // `source_states.records_whole = 1` says that the last change of the records of the staged files ended with a pass
+        // that saw each file. A pass can stop with a moved file in no record, thus the pending mark sets 0 before the first
+        // change. A state from before the column takes 1: its records have no identity, thus the gone keys are unsure.
         //
         // `deleted_projects` holds each deleted project whose regions can still be in Postgres. It has no foreign key,
         // because the project is gone. It has no index on `created_at`: it holds only the deletes that wait for Postgres.
@@ -794,6 +807,11 @@ export const migrations: Migration[] = [
             CREATE UNIQUE INDEX uq_file_keys_analysis_key ON file_keys(analysis_id, key) WHERE analysis_id IS NOT NULL;
             CREATE UNIQUE INDEX uq_file_keys_source_path ON file_keys(source_id, path) WHERE source_id IS NOT NULL AND gone_at IS NULL;
             CREATE UNIQUE INDEX uq_file_keys_analysis_path ON file_keys(analysis_id, path) WHERE analysis_id IS NOT NULL AND gone_at IS NULL;
+            CREATE UNIQUE INDEX uq_file_keys_source_identity ON file_keys(source_id, identity) WHERE source_id IS NOT NULL AND identity IS NOT NULL;
+            CREATE UNIQUE INDEX uq_file_keys_analysis_identity ON file_keys(analysis_id, identity) WHERE analysis_id IS NOT NULL AND identity IS NOT NULL;
+            ALTER TABLE staged_files ADD COLUMN identity TEXT;
+            CREATE INDEX idx_staged_files_identity ON staged_files(identity);
+            ALTER TABLE source_states ADD COLUMN records_whole INTEGER NOT NULL DEFAULT 1 CHECK (records_whole IN (0, 1));
             CREATE TRIGGER trg_file_keys_key BEFORE UPDATE OF key ON file_keys
                 BEGIN SELECT RAISE(ABORT, 'file_keys.key never changes'); END;
             CREATE TABLE deleted_projects (

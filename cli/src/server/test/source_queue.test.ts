@@ -868,7 +868,6 @@ describe("a download that arrives", () => {
 });
 
 describe("the keys of the files with a region", () => {
-    const stagedDir = (id: string): string => join(sourcesDir, id, "files");
     const pathOfKey = (id: string): string[] =>
         listFileKeys({ kind: "index_root", id })
             ._unsafeUnwrap()
@@ -879,7 +878,7 @@ describe("the keys of the files with a region", () => {
     async function drawn(work: SourceWork): Promise<{ id: string; dir: string }> {
         const { id, dir } = folderSource();
         (await work.pass(id, "remove"))._unsafeUnwrap();
-        (await makeFileKeys({ kind: "index_root", id }, stagedDir(id), ["trial/counts.csv"]))._unsafeUnwrap();
+        (await makeFileKeys({ kind: "index_root", id }, ["trial/counts.csv"]))._unsafeUnwrap();
         return { id, dir };
     }
 
@@ -1103,7 +1102,7 @@ describe("the start sweep", () => {
 
     test("keeps a source row with no root folder, and its records", async () => {
         const { id } = folderSource();
-        writeStagedFiles(id, [{ path: "a.csv", versionTag: "1:1:1", sizeBytes: 1, sha256: sha256("a") }])._unsafeUnwrap();
+        writeStagedFiles(id, [{ path: "a.csv", versionTag: "1:1:1", sizeBytes: 1, sha256: sha256("a"), identity: null }])._unsafeUnwrap();
 
         await started();
 

@@ -52,6 +52,7 @@ describe("inflexa source add (e2e)", () => {
         expect(copyAllowed).toEqual([probe.copyWarning !== null]);
         const itemId = listItemsOfSource(sourceId, "", 10)._unsafeUnwrap()[0]?.id ?? "";
         writeSourceState(sourceId, {
+            recordsWhole: true,
             stagedBytes: 0,
             reportJson: "{}",
             items: [{ itemId, state: "staged", rule: null, reason: null, stagedFiles: 0, stagedBytes: 0, skippedFiles: 1, refusedFiles: 0, uncopiedFiles: 1 }],

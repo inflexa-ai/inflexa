@@ -31,7 +31,7 @@ function sourceOf(name: string): { projectId: string; sourceId: string } {
 }
 
 function staged(path: string, overrides: Partial<StagedFile> = {}): StagedFile {
-    return { path, versionTag: "1:1:1", sizeBytes: 1, sha256: "a".repeat(64), ...overrides };
+    return { path, versionTag: "1:1:1", sizeBytes: 1, sha256: "a".repeat(64), identity: "i-1", ...overrides };
 }
 
 function recordsOf(sourceId: string): StagedFileRecord[] {
@@ -40,6 +40,14 @@ function recordsOf(sourceId: string): StagedFileRecord[] {
 
 function pathsOf(sourceId: string): string[] {
     return recordsOf(sourceId).map((r) => r.path);
+}
+
+/** The identity column of each record, in the order of the paths: the reads do not show NULL and '' apart. */
+function identitiesOf(sourceId: string): (string | null)[] {
+    return conn
+        .query<{ identity: string | null }, [string]>("SELECT identity FROM staged_files WHERE source_id = ? ORDER BY path")
+        .all(sourceId)
+        .map((row) => row.identity);
 }
 
 function utf8Order(a: string, b: string): number {
@@ -93,6 +101,18 @@ describe("listStagedFiles", () => {
         expect(planOf(LIST_STAGED_FILES_SQL, "s", "", STAGED_FILE_PAGE)).toEqual(["SEARCH staged_files USING PRIMARY KEY (source_id=? AND path>?)"]);
     });
 
+    test("says of each record whether a pass read its identity", () => {
+        const { sourceId } = sourceOf("read");
+        writeStagedFiles(sourceId, [staged("a"), staged("b", { identity: null })])._unsafeUnwrap();
+        conn.query("INSERT INTO staged_files (path, version_tag, size_bytes, source_id) VALUES ('c', '1:1:1', 1, ?)").run(sourceId);
+
+        expect(recordsOf(sourceId).map((r) => [r.path, r.identityRead])).toEqual([
+            ["a", true],
+            ["b", true],
+            ["c", false],
+        ]);
+    });
+
     test("gives no record of a source with none", () => {
         expect(listStagedFiles("s-none", null)._unsafeUnwrap()).toEqual([]);
     });
@@ -128,6 +148,16 @@ describe("writeStagedFiles", () => {
             ["b", 1, "1:1:1", "a".repeat(64)],
             ["c", 5, "1:1:1", "a".repeat(64)],
         ]);
+    });
+
+    test("writes the identity, '' for a file with none, and replaces it with the record", () => {
+        const { sourceId } = sourceOf("identity");
+
+        writeStagedFiles(sourceId, [staged("a", { identity: "i-a" }), staged("b", { identity: null })])._unsafeUnwrap();
+        expect(identitiesOf(sourceId)).toEqual(["i-a", ""]);
+        writeStagedFiles(sourceId, [staged("a", { identity: null }), staged("b", { identity: "i-b" })])._unsafeUnwrap();
+
+        expect(identitiesOf(sourceId)).toEqual(["", "i-b"]);
     });
 
     test.each<[string, Partial<StagedFile>]>([
@@ -173,6 +203,7 @@ describe("clearStagedFileHashes and deleteStagedFiles", () => {
             ["b", false, false],
         ]);
         expect(recordsOf(other)[0]?.sha256).toBe("a".repeat(64));
+        expect(identitiesOf(sourceId)).toEqual(["i-1", "i-1"]);
     });
 
     test("delete removes the records of the named paths of one source", () => {

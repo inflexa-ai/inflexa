@@ -405,6 +405,16 @@ describe("the schema of the sources and their items", () => {
         expect(sqliteError(() => conn.run("UPDATE source_states SET blocked = 1"))).toBeNull();
     });
 
+    test("a state has whole records by default, and the flag is 0 or 1", () => {
+        const s1 = sourceRow(newProjectId("P1"));
+        conn.run(`INSERT INTO source_states (source_id) VALUES ('${s1}')`);
+
+        expect(conn.query("SELECT records_whole FROM source_states").all()).toEqual([{ records_whole: 1 }]);
+        expect(sqliteError(() => conn.run("UPDATE source_states SET records_whole = 2"))?.code).toBe("SQLITE_CONSTRAINT_CHECK");
+        expect(sqliteError(() => conn.run("UPDATE source_states SET records_whole = NULL"))?.code).toBe("SQLITE_CONSTRAINT_NOTNULL");
+        expect(sqliteError(() => conn.run("UPDATE source_states SET records_whole = 0"))).toBeNull();
+    });
+
     test("no table of the sources has a column of a channel", () => {
         for (const table of ["sources", "source_items", "source_item_states", "source_states", "source_reports"]) {
             const columns = conn.query<{ name: string }, []>(`SELECT name FROM pragma_table_info('${table}')`).all();
@@ -1081,7 +1091,7 @@ describe("removeItem, the tombstones, and deleteTombstones", () => {
         const sourceId = added.sourceId ?? "";
         const [live, gone] = added.items;
         removeItem(p1, gone?.id ?? "", 100)._unsafeUnwrap();
-        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", items: [outcome(live?.id ?? "")] })._unsafeUnwrap();
+        writeSourceState(sourceId, { stagedBytes: 1, recordsWhole: true, reportJson: "{}", items: [outcome(live?.id ?? "")] })._unsafeUnwrap();
 
         expect(deleteTombstones([gone?.id ?? ""])._unsafeUnwrap()).toBe(0);
         markProfilePending(sourceId)._unsafeUnwrap();
@@ -1095,7 +1105,7 @@ describe("removeItem, the tombstones, and deleteTombstones", () => {
         const added = add(p1, "/a/x");
         const item = added.items[0]?.id ?? "";
         const sourceId = added.sourceId ?? "";
-        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", items: [outcome(item)] })._unsafeUnwrap();
+        writeSourceState(sourceId, { stagedBytes: 1, recordsWhole: true, reportJson: "{}", items: [outcome(item)] })._unsafeUnwrap();
         markProfilePending(sourceId)._unsafeUnwrap();
         removeItem(p1, item, 100)._unsafeUnwrap();
 
@@ -1439,6 +1449,7 @@ describe("the live items with uncopied files at a list of paths", () => {
     function stateWith(sourceId: string, itemId: string, uncopiedFiles: number): void {
         writeSourceState(sourceId, {
             stagedBytes: 0,
+            recordsWhole: true,
             reportJson: "{}",
             items: [outcome(itemId, { uncopiedFiles, skippedFiles: uncopiedFiles })],
         })._unsafeUnwrap();
@@ -1570,6 +1581,7 @@ describe("the item list", () => {
         const [a, b, c, d] = added.items;
         writeSourceState(added.sourceId ?? "", {
             stagedBytes: 0,
+            recordsWhole: true,
             reportJson: "{}",
             items: [
                 outcome(a?.id ?? "", { state: "refused", rule: "dot_segment", stagedFiles: 0, stagedBytes: 0 }),
@@ -1596,6 +1608,7 @@ describe("the item list", () => {
         const write = (uncopiedA: number): void => {
             writeSourceState(sourceId, {
                 stagedBytes: 0,
+                recordsWhole: true,
                 reportJson: "{}",
                 items: [outcome(a?.id ?? "", { uncopiedFiles: uncopiedA, skippedFiles: 4 }), outcome(b?.id ?? "")],
             })._unsafeUnwrap();
@@ -1745,6 +1758,7 @@ describe("the source of a project", () => {
         const sourceId = added.sourceId ?? "";
         writeSourceState(sourceId, {
             stagedBytes: 42,
+            recordsWhole: true,
             reportJson: JSON.stringify({ counts: { files: 3, staged: 2 }, paths: { dot: [".env"] } }),
             items: [],
         })._unsafeUnwrap();
@@ -1752,7 +1766,7 @@ describe("the source of a project", () => {
 
         const detail = getProjectSource(p1)._unsafeUnwrap();
 
-        expect(detail?.state).toEqual({ stagedBytes: 42, profilePending: true });
+        expect(detail?.state).toEqual({ stagedBytes: 42, profilePending: true, recordsWhole: false });
         expect(parsedJson(detail?.countsJson ?? "null", z.object({ files: z.number(), staged: z.number() }))).toEqual({ files: 3, staged: 2 });
         expect(detail?.countsJson).not.toContain(".env");
     });
@@ -1828,7 +1842,7 @@ describe("the source of a project", () => {
         const p1 = newProjectId("P1");
         const added = add(p1, "/a/x");
         const sourceId = added.sourceId ?? "";
-        writeSourceState(sourceId, { stagedBytes: 7, reportJson: "{}", items: [] })._unsafeUnwrap();
+        writeSourceState(sourceId, { stagedBytes: 7, recordsWhole: true, reportJson: "{}", items: [] })._unsafeUnwrap();
         clearProfilePending(sourceId)._unsafeUnwrap();
         const view: ViewSource = { id: sourceId, kind: "local", name: "Local files", projectId: p1 };
         expect(listViewSources(p1)._unsafeUnwrap()).toEqual([view]);
@@ -1841,7 +1855,7 @@ describe("the source of a project", () => {
             { staged_bytes: 7, profile_pending: 0, blocked: 1 },
         ]);
 
-        expect(writeSourceState(sourceId, { stagedBytes: 9, reportJson: "{}", items: [] })._unsafeUnwrap()).toBe(1);
+        expect(writeSourceState(sourceId, { stagedBytes: 9, recordsWhole: true, reportJson: "{}", items: [] })._unsafeUnwrap()).toBe(1);
 
         expect(listViewSources(p1)._unsafeUnwrap()).toEqual([view]);
         expect(getViewSource(sourceId)._unsafeUnwrap()).toEqual(view);
@@ -1855,18 +1869,22 @@ describe("the source of a project", () => {
         const added = add(p1, "/a/x");
         const sourceId = added.sourceId ?? "";
         const view: ViewSource = { id: sourceId, kind: "local", name: "Local files", projectId: p1 };
-        writeSourceState(sourceId, { stagedBytes: 7, reportJson: "{}", items: [] })._unsafeUnwrap();
+        writeSourceState(sourceId, { stagedBytes: 7, recordsWhole: true, reportJson: "{}", items: [] })._unsafeUnwrap();
         expect(getSourceState(sourceId)._unsafeUnwrap()?.blocked).toBe(false);
         expect(markSourceBlocked(sourceId)._unsafeUnwrap()).toBe(1);
         expect(getSourceState(sourceId)._unsafeUnwrap()?.blocked).toBe(true);
 
-        expect(writeSourceState(sourceId, { stagedBytes: 8, reportJson: '{"n":1}', items: [], blocked: true })._unsafeUnwrap()).toBe(1);
+        expect(writeSourceState(sourceId, { stagedBytes: 8, recordsWhole: true, reportJson: '{"n":1}', items: [], blocked: true })._unsafeUnwrap()).toBe(1);
 
-        expect(getSourceState(sourceId)._unsafeUnwrap()).toEqual({ state: { stagedBytes: 8, profilePending: false }, reportJson: '{"n":1}', blocked: true });
+        expect(getSourceState(sourceId)._unsafeUnwrap()).toEqual({
+            state: { stagedBytes: 8, profilePending: false, recordsWhole: true },
+            reportJson: '{"n":1}',
+            blocked: true,
+        });
         expect(listViewSources(p1)._unsafeUnwrap()).toEqual([]);
         expect(getViewSource(sourceId)._unsafeUnwrap()).toBeNull();
 
-        expect(writeSourceState(sourceId, { stagedBytes: 9, reportJson: "{}", items: [], blocked: false })._unsafeUnwrap()).toBe(1);
+        expect(writeSourceState(sourceId, { stagedBytes: 9, recordsWhole: true, reportJson: "{}", items: [], blocked: false })._unsafeUnwrap()).toBe(1);
 
         expect(getSourceState(sourceId)._unsafeUnwrap()?.blocked).toBe(false);
         expect(listViewSources(p1)._unsafeUnwrap()).toEqual([view]);
@@ -1878,7 +1896,7 @@ describe("the source of a project", () => {
         const added = add(p1, "/a/x");
         const sourceId = added.sourceId ?? "";
 
-        expect(writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", items: [], blocked: true })._unsafeUnwrap()).toBe(1);
+        expect(writeSourceState(sourceId, { stagedBytes: 1, recordsWhole: true, reportJson: "{}", items: [], blocked: true })._unsafeUnwrap()).toBe(1);
 
         expect(getSourceState(sourceId)._unsafeUnwrap()?.blocked).toBe(true);
         expect(conn.query("SELECT blocked FROM source_states").all()).toEqual([{ blocked: 1 }]);
@@ -2004,15 +2022,52 @@ describe("the state of a source", () => {
         const sourceId = added.sourceId ?? "";
 
         expect(markProfilePending(sourceId)._unsafeUnwrap()).toBe(1);
-        expect(getSourceState(sourceId)._unsafeUnwrap()).toEqual({ state: { stagedBytes: 0, profilePending: true }, reportJson: null, blocked: false });
-        expect(writeSourceState(sourceId, { stagedBytes: 90, reportJson: '{"counts":{}}', items: [] })._unsafeUnwrap()).toBe(1);
         expect(getSourceState(sourceId)._unsafeUnwrap()).toEqual({
-            state: { stagedBytes: 90, profilePending: true },
+            state: { stagedBytes: 0, profilePending: true, recordsWhole: false },
+            reportJson: null,
+            blocked: false,
+        });
+        expect(writeSourceState(sourceId, { stagedBytes: 90, recordsWhole: true, reportJson: '{"counts":{}}', items: [] })._unsafeUnwrap()).toBe(1);
+        expect(getSourceState(sourceId)._unsafeUnwrap()).toEqual({
+            state: { stagedBytes: 90, profilePending: true, recordsWhole: true },
             reportJson: '{"counts":{}}',
             blocked: false,
         });
         expect(clearProfilePending(sourceId)._unsafeUnwrap()).toBe(1);
         expect(getSourceState(sourceId)._unsafeUnwrap()?.state.profilePending).toBe(false);
+    });
+
+    test("the mark says that the records are not whole, in a new row and in a row with whole records", () => {
+        const added = add(newProjectId("P1"), "/a/x");
+        const sourceId = added.sourceId ?? "";
+        const whole = (): boolean | undefined => getSourceState(sourceId)._unsafeUnwrap()?.state.recordsWhole;
+
+        markProfilePending(sourceId)._unsafeUnwrap();
+        expect(whole()).toBe(false);
+        writeSourceState(sourceId, { stagedBytes: 1, recordsWhole: true, reportJson: "{}", items: [] })._unsafeUnwrap();
+        expect(whole()).toBe(true);
+        markProfilePending(sourceId)._unsafeUnwrap();
+        expect(whole()).toBe(false);
+    });
+
+    test("a state write stores whether the records are whole, in a new row and in a row that exists", () => {
+        const p1 = newProjectId("P1");
+        const added = add(p1, "/a/x");
+        const sourceId = added.sourceId ?? "";
+        const write = (recordsWhole: boolean): void => {
+            writeSourceState(sourceId, { stagedBytes: 1, recordsWhole, reportJson: "{}", items: [] })._unsafeUnwrap();
+        };
+        const whole = (): (boolean | undefined)[] => [
+            getSourceState(sourceId)._unsafeUnwrap()?.state.recordsWhole,
+            getProjectSource(p1)._unsafeUnwrap()?.state?.recordsWhole,
+        ];
+
+        write(false);
+        expect(whole()).toEqual([false, false]);
+        write(true);
+        expect(whole()).toEqual([true, true]);
+        write(false);
+        expect(whole()).toEqual([false, false]);
     });
 
     test("a source with no pass has no state, and a clear of it changes nothing", () => {
@@ -2024,7 +2079,7 @@ describe("the state of a source", () => {
 
     test("a write for a gone source gives 0 changes, and no row exists", () => {
         expect(markProfilePending("s9")._unsafeUnwrap()).toBe(0);
-        expect(writeSourceState("s9", { stagedBytes: 1, reportJson: "{}", items: [outcome("i9")] })._unsafeUnwrap()).toBe(0);
+        expect(writeSourceState("s9", { stagedBytes: 1, recordsWhole: true, reportJson: "{}", items: [outcome("i9")] })._unsafeUnwrap()).toBe(0);
 
         for (const table of ["source_states", "source_reports", "source_item_states"]) expect(count(`SELECT COUNT(*) AS n FROM ${table}`)).toBe(0);
     });
@@ -2036,6 +2091,7 @@ describe("the state of a source", () => {
         const paths = Array.from({ length: 100 }, (_, i) => `skipped/${i}`);
         writeSourceState(withReport.sourceId ?? "", {
             stagedBytes: 1,
+            recordsWhole: true,
             reportJson: JSON.stringify({ counts: { files: 1 }, paths: { dot: paths } }),
             items: [],
         })._unsafeUnwrap();
@@ -2059,6 +2115,7 @@ describe("the state of a source", () => {
 
         const changes = writeSourceState(added.sourceId ?? "", {
             stagedBytes: 90,
+            recordsWhole: true,
             reportJson: "{}",
             items: [
                 outcome(i1?.id ?? ""),
@@ -2094,6 +2151,7 @@ describe("the state of a source", () => {
 
         const error = writeSourceState(added.sourceId ?? "", {
             stagedBytes: 7,
+            recordsWhole: true,
             reportJson: "{}",
             items: [outcome(added.items[0]?.id ?? "", { state: "refused", rule: null })],
         })._unsafeUnwrapErr();
@@ -2110,11 +2168,11 @@ describe("the state of a source", () => {
             for (let i = 0; i < 2000; i += 1) ids.push(itemRow(s1, { path: `/b/f${String(i).padStart(4, "0")}`, entry: `f${String(i).padStart(4, "0")}` }));
         })();
         const items = ids.map((id) => outcome(id));
-        writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", items })._unsafeUnwrap();
+        writeSourceState(s1, { stagedBytes: 1, recordsWhole: true, reportJson: "{}", items })._unsafeUnwrap();
         const before = conn.query<{ total: number }, []>("SELECT total_changes() AS total").get()?.total ?? 0;
         const query = spyOn(conn, "query");
         try {
-            writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", items })._unsafeUnwrap();
+            writeSourceState(s1, { stagedBytes: 1, recordsWhole: true, reportJson: "{}", items })._unsafeUnwrap();
             const upserts = query.mock.calls.filter((call) => call[0].includes("INTO source_item_states"));
             expect(upserts).toHaveLength(2);
         } finally {
@@ -2144,7 +2202,7 @@ describe("the state of a source", () => {
         }
         const query = spyOn(conn, "query");
         try {
-            expect(writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", items: outcomes() })._unsafeUnwrap()).toBe(1);
+            expect(writeSourceState(s1, { stagedBytes: 1, recordsWhole: true, reportJson: "{}", items: outcomes() })._unsafeUnwrap()).toBe(1);
             expect(query.mock.calls.filter((call) => call[0].includes("INTO source_item_states"))).toHaveLength(3);
         } finally {
             query.mockRestore();
@@ -2167,7 +2225,7 @@ describe("the state of a source", () => {
             throw new Error("the spool read failed");
         }
 
-        const error = writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", items: broken() })._unsafeUnwrapErr();
+        const error = writeSourceState(s1, { stagedBytes: 1, recordsWhole: true, reportJson: "{}", items: broken() })._unsafeUnwrapErr();
 
         expect(error).toMatchObject({ type: "mutation_failed", op: "writeSourceState" });
         expect(count("SELECT COUNT(*) AS n FROM source_item_states")).toBe(0);
@@ -2182,10 +2240,15 @@ describe("the state of a source", () => {
         conn.transaction(() => {
             for (let i = 0; i < 500; i += 1) ids.push(itemRow(s1, { path: `/b/f${String(i).padStart(4, "0")}`, entry: `f${String(i).padStart(4, "0")}` }));
         })();
-        writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", items: ids.map((id) => outcome(id)) })._unsafeUnwrap();
+        writeSourceState(s1, { stagedBytes: 1, recordsWhole: true, reportJson: "{}", items: ids.map((id) => outcome(id)) })._unsafeUnwrap();
         const before = conn.query<{ total: number }, []>("SELECT total_changes() AS total").get()?.total ?? 0;
 
-        writeSourceState(s1, { stagedBytes: 1, reportJson: "{}", items: ids.map((id, i) => outcome(id, { stagedFiles: i < 100 ? 4 : 3 })) })._unsafeUnwrap();
+        writeSourceState(s1, {
+            stagedBytes: 1,
+            recordsWhole: true,
+            reportJson: "{}",
+            items: ids.map((id, i) => outcome(id, { stagedFiles: i < 100 ? 4 : 3 })),
+        })._unsafeUnwrap();
 
         expect((conn.query<{ total: number }, []>("SELECT total_changes() AS total").get()?.total ?? 0) - before).toBe(102);
     });
@@ -2208,7 +2271,12 @@ describe("the delete of a project", () => {
     test("an empty project goes with its source, its items, its states, and its report, and gives the source id", () => {
         const p1 = newProjectId("P1");
         const added = add(p1, "/a/x", "/a/y");
-        writeSourceState(added.sourceId ?? "", { stagedBytes: 1, reportJson: "{}", items: [outcome(added.items[0]?.id ?? "")] })._unsafeUnwrap();
+        writeSourceState(added.sourceId ?? "", {
+            stagedBytes: 1,
+            recordsWhole: true,
+            reportJson: "{}",
+            items: [outcome(added.items[0]?.id ?? "")],
+        })._unsafeUnwrap();
         removeItem(p1, added.items[1]?.id ?? "", 5)._unsafeUnwrap();
 
         const deleted = deleteProject(p1)._unsafeUnwrap();

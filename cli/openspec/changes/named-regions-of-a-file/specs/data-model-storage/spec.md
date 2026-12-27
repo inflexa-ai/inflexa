@@ -2,7 +2,7 @@
 
 ### Requirement: The keys of the files
 
-Migration 20 MUST add the table `file_keys`, with one row for each file that got a region. A row MUST have the key, the path in its owner, the identity of the file or `NULL`, and the time at which a pass did not find it, or `NULL`. Its owner is a source or an analysis, exactly one of them, with `ON DELETE CASCADE`. A key MUST be unique in its owner, and two live rows of an owner MUST NOT have one path.
+Migration 20 MUST add the table `file_keys`, with one row for each file that got a region. A row MUST have the key, the path in its owner, the identity of the file or `NULL`, and the time at which a pass did not find it, or `NULL`. Its owner is a source or an analysis, exactly one of them, with `ON DELETE CASCADE`. A key MUST be unique in its owner, two live rows of an owner MUST NOT have one path, and two rows of an owner MUST NOT have one identity. The migration MUST also add `staged_files.identity` (`NULL` until a pass reads it, and empty when the file system gives none) and `source_states.records_whole`.
 
 #### Scenario: A deleted project
 
@@ -43,7 +43,7 @@ The migrations MUST leave exactly these explicitly-declared indexes:
 - `idx_llm_usage_scope` on `llm_usage(scope_kind, scope_id)`
 - `idx_ps_flight_subs_flight` on `package_store_flight_subscriptions(flight_id)`, and the two unique partial indexes `uq_ps_flight_subs_analysis` on `(flight_id, analysis_id)` where `analysis_id IS NOT NULL` and `uq_ps_flight_subs_host` on `(flight_id)` where `analysis_id IS NULL`
 - `uq_evidence_pins_evidence`, the unique index on `evidence_pins(analysis_id, kind, evidence_id)`, which keeps one pin for each evidence of an analysis and serves the FK lookup
-- the unique partial indexes of `file_keys` that keep one row for each key and for each live path of an owner: `uq_file_keys_source_key`, `uq_file_keys_source_path`, `uq_file_keys_analysis_key`, and `uq_file_keys_analysis_path`, each over the rows of its kind of owner, which also serve the FK lookups
+- the unique partial indexes of `file_keys` that keep one row for each key, for each live path, and for each identity of an owner: `uq_file_keys_source_key`, `uq_file_keys_source_path`, `uq_file_keys_source_identity`, `uq_file_keys_analysis_key`, `uq_file_keys_analysis_path`, and `uq_file_keys_analysis_identity`, each over the rows of its kind of owner, which also serve the FK lookups
 - `uq_picker_pins_path`, the unique index on `picker_pins(path)`
 - `idx_recent_files_scope` on `recent_files(analysis_id, updated_at)`, which serves the newest-first read of one scope and the FK lookup
 - the two unique partial indexes that keep one row for each path of a scope: `uq_recent_files_analysis` on `recent_files(path, analysis_id)` where `analysis_id IS NOT NULL`, and `uq_recent_files_machine` on `recent_files(path)` where `analysis_id IS NULL`

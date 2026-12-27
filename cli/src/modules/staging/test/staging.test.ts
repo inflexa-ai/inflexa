@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 
-import { DEFAULT_WALK_OPTS, fileIdentityOf, isIgnoredWalkDir, METADATA_WIDTH, walkFiles, type WalkOpts } from "../staging.ts";
+import { DEFAULT_WALK_OPTS, fileIdentityOf, isIgnoredWalkDir, lastingIdentityOf, METADATA_WIDTH, walkFiles, type WalkOpts } from "../staging.ts";
 
 // The walk of a folder of the person, which `list_launch_dir` reads: the files under a folder, relative to it, with their
 // sizes, in the depth-first `readdir` order, with the noise folders and each link left out, and each entry that cannot be
@@ -232,5 +232,20 @@ describe("fileIdentityOf", () => {
         const child = { dev: 1888613853n, ino: 22236523161601600n };
         expect(Number(parent.ino)).toBe(Number(child.ino));
         expect(fileIdentityOf(parent)).not.toBe(fileIdentityOf(child));
+    });
+});
+
+describe("lastingIdentityOf", () => {
+    test("a new file with the inode of a deleted one has another identity", () => {
+        expect(lastingIdentityOf({ ino: 9n, birthtimeNs: 1_798_407_694_970_000_000n })).not.toBe(
+            lastingIdentityOf({ ino: 9n, birthtimeNs: 1_798_407_694_920_000_000n }),
+        );
+    });
+
+    test("a file system with no birth time gives none, and an empty file of exFAT, whose inode is negative, has none", () => {
+        expect([lastingIdentityOf({ ino: 9n, birthtimeNs: 0n }), lastingIdentityOf({ ino: -11n, birthtimeNs: 1_798_407_694_960_000_000n })]).toEqual([
+            null,
+            null,
+        ]);
     });
 });

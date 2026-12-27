@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, linkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -10,13 +10,14 @@ import { Hono } from "hono";
 import { errAsync, okAsync } from "neverthrow";
 import { z } from "zod";
 
-import { createProject, insertAnchor } from "../../../db/primary_mutation.ts";
+import { createProject, insertAnchor, writeStagedFiles } from "../../../db/primary_mutation.ts";
 import { listFileKeys, listLiveItemPaths } from "../../../db/primary_query.ts";
 import { present } from "../../../lib/present.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { buildAnalysis } from "../../../test_support/builders.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { findFileKeys, stagedDirIn } from "../../../modules/project/file_keys.ts";
+import { lastingIdentityOf } from "../../../modules/staging/staging.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { fakeTransactionalPool } from "../../../test_support/fake_pool.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
@@ -103,10 +104,12 @@ function file(...parts: string[]): string {
     return path;
 }
 
-/** The entry that a pass makes of a file. */
+/** The entry and the record that a pass makes of a file. */
 function stage(path: string, entry: string): void {
     mkdirSync(dirname(join(staged, entry)), { recursive: true });
     linkSync(path, join(staged, entry));
+    const identity = lastingIdentityOf(statSync(path, { bigint: true }));
+    writeStagedFiles(sourceId, [{ path: entry, versionTag: "1:1:1", sizeBytes: 1, sha256: "a".repeat(64), identity }])._unsafeUnwrap();
 }
 
 function call(method: string, project: string, rest: string, body?: unknown): Promise<Response> | Response {
@@ -143,7 +146,7 @@ describe("the path of a person names the file of a region", () => {
         const entry = "slides/de & co/größe #1.ome.tiff";
         stage(path, entry);
         await added(path);
-        const [key] = (await findFileKeys({ kind: "index_root", id: sourceId }, staged, [entry]))._unsafeUnwrap();
+        const [key] = (await findFileKeys({ kind: "index_root", id: sourceId }, [entry]))._unsafeUnwrap();
         expect(stored.map((row) => row.file)).toEqual([{ projectId: p1, fileKey: present(key, "the key of the entry") }]);
     });
 
@@ -157,7 +160,7 @@ describe("the path of a person names the file of a region", () => {
                 ._unsafeUnwrap()
                 .map((row) => row.path),
         ).toEqual(["runs/r1/plot.png"]);
-        const [key] = (await findFileKeys({ kind: "analysis", id: "b1" }, workspace, ["runs/r1/plot.png"]))._unsafeUnwrap();
+        const [key] = (await findFileKeys({ kind: "analysis", id: "b1", directory: workspace }, ["runs/r1/plot.png"]))._unsafeUnwrap();
         expect(stored.map((row) => row.file)).toEqual([{ projectId: p2, fileKey: present(key, "the key of the output") }]);
     });
 

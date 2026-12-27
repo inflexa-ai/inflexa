@@ -5,11 +5,7 @@ import { tryMutation, withTransaction } from "./util.ts";
 import {
     evidencePinFromRow,
     type EvidencePinRow,
-    FILE_KEY_COLS,
-    type FileKeyDbRow,
-    fileKeyFromRow,
     fileKeyOwnerColumn,
-    listFileKeysSql,
     folderAndAboveJson,
     ITEM_OVER_PATH_SQL,
     PROJECT_COLS,
@@ -23,7 +19,7 @@ import type { Anchor, AnchorId } from "../types/anchor.ts";
 import type { Project, ProjectId } from "../types/project.ts";
 import type { PickerPin } from "../types/picker.ts";
 import type { EvidencePin, EvidencePinKind } from "../types/evidence_pin.ts";
-import type { FileKeyFact, FileKeyOwner, FileKeyRow } from "../types/file_key.ts";
+import type { FileKeyFact, FileKeyOwner } from "../types/file_key.ts";
 import type { Analysis } from "../types/analysis.ts";
 import type { ItemOutcome, ItemRef, SourceItem } from "../types/source.ts";
 import { asStr256, type Str256 } from "../lib/types.ts";
@@ -822,13 +818,18 @@ export type StagedFile = {
     readonly sizeBytes: number;
     /** 64 lowercase hex digits. */
     readonly sha256: string;
+    /** The identity of the file of the person, or `null` when the file system gives none. */
+    readonly identity: string | null;
 };
 
 // `WHERE true` ends the `SELECT`, else SQLite reads `ON` as a join constraint of it.
-const WRITE_STAGED_FILES_SQL = `INSERT INTO staged_files (path, version_tag, size_bytes, sha256, staged_at, source_id)
- SELECT value ->> 'path', value ->> 'versionTag', value ->> 'sizeBytes', value ->> 'sha256', ?2, ?1 FROM json_each(?3) WHERE true
+// NULL is a record that no pass read, thus a stage writes '' for a file with no identity.
+const WRITE_STAGED_FILES_SQL = `INSERT INTO staged_files (path, version_tag, size_bytes, sha256, staged_at, identity, source_id)
+ SELECT value ->> 'path', value ->> 'versionTag', value ->> 'sizeBytes', value ->> 'sha256', ?2, coalesce(value ->> 'identity', ''), ?1
+ FROM json_each(?3) WHERE true
  ON CONFLICT (source_id, path) DO UPDATE SET
-     version_tag = excluded.version_tag, size_bytes = excluded.size_bytes, sha256 = excluded.sha256, staged_at = excluded.staged_at`;
+     version_tag = excluded.version_tag, size_bytes = excluded.size_bytes, sha256 = excluded.sha256, staged_at = excluded.staged_at,
+     identity = excluded.identity`;
 
 /**
  * Writes the records of staged files of a source in one statement, thus each record or none. A path that has a record
@@ -866,120 +867,43 @@ export function deleteStagedFiles(sourceId: string, paths: readonly string[]): R
     });
 }
 
-/** What a person gives a new key: the file as a look saw it. */
-export type NewFileKey = {
-    readonly key: string;
-    readonly path: string;
-    readonly identity: string | null;
-    /**
-     * The live row at the path that the caller found to belong to another file, or `null` when it found none. `movedTo` is
-     * the path in the same owner where the file of that row is now, or `null` when the caller does not know it.
-     */
-    readonly over: { readonly key: string; readonly movedTo: string | null } | null;
-};
-
 /**
- * Adds the key of a file, in one transaction. A row of this key that exists wins: it is given back, and nothing is
- * written. A live row at the path whose key is not `over.key` also wins: it was added while the caller looked, thus the
- * caller did not compare its file. Else the row `over` leaves the path. It stays live at `over.movedTo` when no live row
- * has that path, because the key of a file that lives must not count as gone. Otherwise it gets `gone_at`. An owner with
- * no row fails on the foreign key.
+ * Takes the rows of the keys of a write out of the indexes of the live paths and of the identities. A row keeps the
+ * `gone_at` that it has. Exported for the plan test.
  */
-export function addFileKey(owner: FileKeyOwner, input: NewFileKey): Result<FileKeyRow, DbError> {
-    return withTransaction("addFileKey", () =>
-        tryMutation("addFileKey", (conn) => {
-            const column = fileKeyOwnerColumn(owner);
-            // The statement selects `FILE_KEY_COLS`, the columns of the row type.
-            const existing = conn
-                .query<FileKeyDbRow, [string, string]>(`SELECT ${FILE_KEY_COLS} FROM file_keys WHERE ${column} = ?1 AND key = ?2`)
-                .get(owner.id, input.key);
-            if (existing !== null) return fileKeyFromRow(existing, owner);
-            // The statement selects `FILE_KEY_COLS`, the columns of the row type.
-            const liveAt = conn.query<FileKeyDbRow, [string, string]>(
-                `SELECT ${FILE_KEY_COLS} FROM file_keys WHERE ${column} = ?1 AND path = ?2 AND gone_at IS NULL`,
-            );
-            const live = liveAt.get(owner.id, input.path);
-            if (live !== null && live.key !== input.over?.key) return fileKeyFromRow(live, owner);
-            const now = Date.now();
-            if (live !== null) {
-                // The row itself is live at `input.path`, thus a `movedTo` equal to that path also counts as taken.
-                const movedTo = input.over?.movedTo ?? null;
-                const stays = movedTo !== null && liveAt.get(owner.id, movedTo) === null;
-                conn.query(`UPDATE file_keys SET updated_at = ?1, path = ?2, gone_at = ?3 WHERE ${column} = ?4 AND key = ?5`).run(
-                    now,
-                    stays ? movedTo : live.path,
-                    stays ? null : now,
-                    owner.id,
-                    live.key,
-                );
-            }
-            const { key, path, identity } = input;
-            conn.query(`INSERT INTO file_keys (created_at, updated_at, key, path, identity, ${column}) VALUES (?1, ?1, ?2, ?3, ?4, ?5)`).run(
-                now,
-                key,
-                path,
-                identity,
-                owner.id,
-            );
-            return { createdAt: now, updatedAt: now, key, path, identity, goneAt: null, owner };
-        }),
-    );
+export function liftFileKeysSql(column: "source_id" | "analysis_id"): string {
+    return `UPDATE file_keys SET identity = NULL, gone_at = coalesce(gone_at, ?2)
+ WHERE ${column} = ?1 AND key IN (SELECT value ->> 'key' FROM json_each(?3))`;
 }
 
-/** Takes the changed live rows of a source out of the index of the live paths. Exported for the plan test. */
-export const LIFT_FILE_KEYS_SQL = `UPDATE file_keys SET gone_at = ?2
- WHERE source_id = ?1 AND gone_at IS NULL AND key IN (SELECT value ->> 'key' FROM json_each(?3))`;
+/** Writes each row of a write. It reads the `gone_at` that {@link liftFileKeysSql} left. Exported for the plan test. */
+export function writeFileKeysSql(column: "source_id" | "analysis_id"): string {
+    return `INSERT INTO file_keys (created_at, updated_at, key, path, identity, gone_at, ${column})
+ SELECT ?2, ?2, value ->> 'key', value ->> 'path', value ->> 'identity', iif(value ->> 'isLive', NULL, ?2), ?1
+ FROM json_each(?3) WHERE true
+ ON CONFLICT (${column}, key) WHERE ${column} IS NOT NULL DO UPDATE SET
+     updated_at = excluded.updated_at, path = excluded.path, identity = excluded.identity,
+     gone_at = iif(excluded.gone_at IS NULL, NULL, gone_at)`;
+}
 
 /**
- * Writes each changed row of a source. Exported for the plan test. `MATERIALIZED` makes the changed rows the outer loop,
- * and each one finds its row in the index of the keys. A join with `json_each` itself reads the whole array one time for
- * each row of the source.
- */
-export const PLACE_FILE_KEYS_SQL = `WITH c AS MATERIALIZED (
-     SELECT value ->> 'key' AS key, value ->> 'path' AS path, value ->> 'identity' AS identity, value ->> 'gone_at' AS gone_at
-     FROM json_each(?3))
- UPDATE file_keys SET updated_at = ?2, path = c.path, identity = c.identity, gone_at = c.gone_at
- FROM c
- WHERE file_keys.source_id = ?1 AND file_keys.key = c.key`;
-
-/**
- * Brings the file keys of a source up to date after a pass, in one transaction, and returns the count of the changed
- * rows. Nothing is deleted. The count of the statements does not grow with the rows.
+ * Writes the rows of the keys of an owner in one transaction, thus each row or none. A key with a row gets the path and
+ * the identity, and a new key gets a row. A live row has no `gone_at`, and a row that is not live keeps the one that it
+ * has, or gets the time of the write. A row that the list does not name stays as it is.
  *
- * A row with a fact gets the path and the identity of the fact. A fact of a key with no row counts for nothing, and of
- * two facts with one key or one path, the first counts. Each other live row gets `gone_at`, and a gone row keeps the
- * one that it has.
+ * The rows can exchange paths and identities: a unique index is tested at each row, thus the rows of the list leave the
+ * indexes first. A violation that stays is a `constraint_violation`. The caller gives each key one time. The count of the
+ * statements does not grow with the rows, and an empty list sends none.
  */
-export function settleFileKeys(sourceId: string, facts: readonly FileKeyFact[]): Result<number, DbError> {
-    return withTransaction("settleFileKeys", () =>
-        tryMutation("settleFileKeys", (conn) => {
-            // The statement selects `FILE_KEY_COLS`, the columns of the row type.
-            const rows = conn.query<FileKeyDbRow, [string]>(listFileKeysSql("source_id")).all(sourceId);
-            if (rows.length === 0) return 0;
-
-            const keys = new Set(rows.map((row) => row.key));
-            const placed = new Map<string, FileKeyFact>();
-            const taken = new Set<string>();
-            for (const fact of facts) {
-                if (!keys.has(fact.key) || placed.has(fact.key) || taken.has(fact.path)) continue;
-                placed.set(fact.key, fact);
-                taken.add(fact.path);
-            }
-
+export function writeFileKeys(owner: FileKeyOwner, rows: readonly FileKeyFact[]): Result<void, DbError> {
+    if (rows.length === 0) return ok(undefined);
+    return withTransaction("writeFileKeys", () =>
+        tryMutation("writeFileKeys", (conn) => {
+            const column = fileKeyOwnerColumn(owner);
             const now = Date.now();
-            const changed = rows.flatMap((row) => {
-                const fact = placed.get(row.key);
-                const to = fact === undefined ? { ...row, gone_at: row.gone_at ?? now } : { ...row, path: fact.path, identity: fact.identity, gone_at: null };
-                return to.path === row.path && to.identity === row.identity && to.gone_at === row.gone_at ? [] : [to];
-            });
-            if (changed.length === 0) return 0;
-
-            const json = JSON.stringify(changed);
-            // The unique index of the paths is tested at each row of an UPDATE, thus an exchange of two paths needs the
-            // changed rows out of the index first. It holds the live rows only.
-            conn.query(LIFT_FILE_KEYS_SQL).run(sourceId, now, json);
-            conn.query(PLACE_FILE_KEYS_SQL).run(sourceId, now, json);
-            return changed.length;
+            const json = JSON.stringify(rows);
+            conn.query(liftFileKeysSql(column)).run(owner.id, now, json);
+            conn.query(writeFileKeysSql(column)).run(owner.id, now, json);
         }),
     );
 }
@@ -1230,16 +1154,17 @@ export function relocateAnchors(relocations: readonly AnchorRelocation[], fromPr
 }
 
 /**
- * Marks the profile of a source pending: one upsert that makes the state row when the source has none. The pass calls it
- * once, before its first change of a record or a staged file, and before the delete of a tombstone, thus a stop after a
- * change keeps the mark. Returns rows changed: `0` when the source row is gone, and then the pass stops.
+ * Marks the profile of a source pending, and its records as not whole: one upsert that makes the state row when the
+ * source has none. A caller calls it before its first change of a record or a staged file, and before the delete of a
+ * tombstone, thus a stop after a change keeps the two marks. Only {@link writeSourceState} says that the records are
+ * whole again. Returns rows changed: `0` when the source row is gone, and then the caller stops.
  */
 export function markProfilePending(sourceId: string): Result<number, DbError> {
     return tryMutation("markProfilePending", (conn) => {
         return conn
             .query(
-                `INSERT INTO source_states (profile_pending, source_id) SELECT 1, id FROM sources WHERE id = ?1
-                 ON CONFLICT (source_id) DO UPDATE SET profile_pending = 1`,
+                `INSERT INTO source_states (profile_pending, records_whole, source_id) SELECT 1, 0, id FROM sources WHERE id = ?1
+                 ON CONFLICT (source_id) DO UPDATE SET profile_pending = 1, records_whole = 0`,
             )
             .run(sourceId).changes;
     });
@@ -1260,10 +1185,16 @@ export function markSourceBlocked(sourceId: string): Result<number, DbError> {
 export type ItemPassOutcome = ItemOutcome & { itemId: string };
 
 /**
- * What the last write of a pass records for its source: the staged bytes, the report as JSON text (the pass owns its shape), and the outcome of each item.
+ * What the last write of a pass records for its source: the staged bytes, whether the pass saw each file (`recordsWhole`), the report as JSON text (the pass owns its shape), and the outcome of each item.
  * The write reads `items` once, and holds at most {@link ITEM_STATE_CHUNK} of them, thus a caller can stream the outcomes from a file.
  */
-export type SourceStateWrite = { stagedBytes: number; reportJson: string; items: Iterable<ItemPassOutcome>; blocked?: boolean };
+export type SourceStateWrite = {
+    stagedBytes: number;
+    recordsWhole: boolean;
+    reportJson: string;
+    items: Iterable<ItemPassOutcome>;
+    blocked?: boolean;
+};
 
 /** The count of items that one statement of {@link writeSourceState} writes. */
 export const ITEM_STATE_CHUNK = 1000;
@@ -1288,7 +1219,7 @@ const UPSERT_ITEM_STATES_SQL = `INSERT INTO source_item_states (state, rule, rea
         excluded.skipped_files, excluded.refused_files, excluded.uncopied_files)`;
 
 /**
- * The last write of a pass, in one transaction: an upsert of the state row with the staged bytes, an upsert of the report
+ * The last write of a pass, in one transaction: an upsert of the state row with the staged bytes and the two flags, an upsert of the report
  * row, and one upsert of the item states for each chunk of {@link ITEM_STATE_CHUNK} items, read from the iterable one chunk at a time. If the iterable throws, the transaction rolls back and the call gives `mutation_failed`. It leaves the pending mark as it
  * is: the mark comes before the first change, and only {@link clearProfilePending} clears it. The statements bind named values.
  * Returns the rows changed by the state upsert: `0` when the source row is gone, and then no statement writes a row.
@@ -1298,10 +1229,17 @@ export function writeSourceState(sourceId: string, state: SourceStateWrite): Res
         tryMutation("writeSourceState", (conn) => {
             const changes = conn
                 .query(
-                    `INSERT INTO source_states (staged_bytes, blocked, source_id) SELECT $stagedBytes, $blocked, id FROM sources WHERE id = $sourceId
-                     ON CONFLICT (source_id) DO UPDATE SET staged_bytes = excluded.staged_bytes, blocked = excluded.blocked`,
+                    `INSERT INTO source_states (staged_bytes, blocked, records_whole, source_id)
+                     SELECT $stagedBytes, $blocked, $recordsWhole, id FROM sources WHERE id = $sourceId
+                     ON CONFLICT (source_id) DO UPDATE SET staged_bytes = excluded.staged_bytes, blocked = excluded.blocked,
+                         records_whole = excluded.records_whole`,
                 )
-                .run({ $stagedBytes: state.stagedBytes, $blocked: state.blocked === true ? 1 : 0, $sourceId: sourceId }).changes;
+                .run({
+                    $stagedBytes: state.stagedBytes,
+                    $blocked: state.blocked === true ? 1 : 0,
+                    $recordsWhole: state.recordsWhole ? 1 : 0,
+                    $sourceId: sourceId,
+                }).changes;
             if (changes === 0) return 0;
             conn.query(
                 `INSERT INTO source_reports (report, source_id) SELECT $report, source_id FROM source_states WHERE source_id = $sourceId

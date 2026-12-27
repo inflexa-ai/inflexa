@@ -132,9 +132,12 @@ describe("runMigrations", () => {
             "idx_source_items_tombstones",
             "idx_source_items_walk",
             "idx_source_states_pending",
+            "idx_staged_files_identity",
             "uq_evidence_pins_evidence",
+            "uq_file_keys_analysis_identity",
             "uq_file_keys_analysis_key",
             "uq_file_keys_analysis_path",
+            "uq_file_keys_source_identity",
             "uq_file_keys_source_key",
             "uq_file_keys_source_path",
             "uq_picker_pins_path",
@@ -525,7 +528,7 @@ describe("migration 14 — the shape of the tables", () => {
         return db.query<{ sql: string }, [string]>("SELECT sql FROM sqlite_master WHERE name = ?").get(table)?.sql.includes("WITHOUT ROWID") ?? false;
     }
 
-    test("each table holds its columns in the house order, and analyses is not rebuilt, and migrations 15, 16, and 18 append their columns", () => {
+    test("each table holds its columns in the house order, and analyses is not rebuilt, and migrations 15, 16, 18, and 20 append their columns", () => {
         const db = migratedMemoryDb();
         expect(columnsOf(db, "projects")).toEqual([
             "id",
@@ -578,7 +581,7 @@ describe("migration 14 — the shape of the tables", () => {
             "item_id",
             "uncopied_files",
         ]);
-        expect(columnsOf(db, "source_states")).toEqual(["staged_bytes", "profile_pending", "blocked", "source_id"]);
+        expect(columnsOf(db, "source_states")).toEqual(["staged_bytes", "profile_pending", "blocked", "source_id", "records_whole"]);
         expect(columnsOf(db, "source_reports")).toEqual(["report", "source_id"]);
         expect(columnsOf(db, "legacy_input_moves")).toEqual(["analysis_id"]);
     });
@@ -629,6 +632,7 @@ describe("migration 14 — the shape of the tables", () => {
         for (const owner of ["source", "analysis"]) {
             expect(sqlOf(`uq_file_keys_${owner}_key`)).toEndWith(`WHERE ${owner}_id IS NOT NULL`);
             expect(sqlOf(`uq_file_keys_${owner}_path`)).toEndWith(`WHERE ${owner}_id IS NOT NULL AND gone_at IS NULL`);
+            expect(sqlOf(`uq_file_keys_${owner}_identity`)).toEndWith(`WHERE ${owner}_id IS NOT NULL AND identity IS NOT NULL`);
         }
     });
 

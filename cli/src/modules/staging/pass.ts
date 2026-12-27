@@ -47,7 +47,7 @@ import { foldEntry, isHiddenBelow } from "../../lib/source_entry.ts";
 import { ITEM_STATES, SOURCE_RULES, type SourceRule } from "../../types/source.ts";
 import { COPY_ON_LINK_ERRORS, copyFromDescriptor, hashDescriptor, type LinkCall } from "./link.ts";
 import { breaksPathRule, checkSourcePath, type ProtectedFolders } from "./rules.ts";
-import { fileIdentityOf, isIgnoredWalkDir } from "./staging.ts";
+import { fileIdentityOf, isIgnoredWalkDir, lastingIdentityOf } from "./staging.ts";
 
 /** The records of the staged files, in the database of the server. */
 export type SourceRecords = {
@@ -103,8 +103,9 @@ export type PassProgress = { done: number; total: number | null };
  * - `gone` — the source row is gone. The pass wrote nothing.
  * - `passed` — the pass wrote the state, the report, and the state of each item. `pending`: the profile of the source waits.
  *   `retagged`: a file with equal bytes has a new version, thus the items of the source need a refresh and its profile does not.
+ *   `lostSight`: the pass could not read a file or a folder that the pass before it did not name as unreadable.
  */
-export type PassOutcome = { kind: "gone" } | { kind: "passed"; report: PassReport; pending: boolean; retagged: boolean };
+export type PassOutcome = { kind: "gone" } | { kind: "passed"; report: PassReport; pending: boolean; retagged: boolean; lostSight: boolean };
 
 /** A failure of a store or of the sources dir. The pass stopped, and a later pass continues from the records. */
 export type PassError = { type: "store_failed"; cause: DbError | HarnessDbError } | { type: "io_failed"; op: string; cause: unknown };
@@ -118,6 +119,9 @@ const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
 
 /** The reasons of a file that the walk left out by a rule of the walk. The other reasons are files that the pass could not stage. */
 const SKIP_REASONS: ReadonlySet<PassReason> = new Set(["dot", "link", "noise", "quarantined", "protected", "special", "name", "case_clash", "uncopied"]);
+
+/** The reasons of a file of the person that is there and has no true record. */
+const UNSEEN_REASONS = ["unreadable", "unstable", "copy_failed"] as const satisfies readonly PassReason[];
 
 /** Platforms where `openBelow` has no `O_NOFOLLOW` and would follow an internal junction or symlink without an `lstat` check first. */
 const NO_O_NOFOLLOW = CONFINEMENT_RULE === "win32" || CONFINEMENT_RULE === "realpath";
@@ -188,6 +192,11 @@ function isUnderEntry(recordPath: string, entry: string): boolean {
 // Excludes device and inode because both change when an external disk reconnects.
 function versionTag(facts: BigIntStats): string {
     return `${facts.size}:${facts.mtimeNs}:${facts.ctimeNs}`;
+}
+
+/** The record of a staged file. `facts` are of the file of the person, also when the staged entry is a copy of it. */
+function recordOf(path: string, facts: BigIntStats, sha256: string): StagedFile {
+    return { path, versionTag: versionTag(facts), sizeBytes: Number(facts.size), sha256, identity: lastingIdentityOf(facts) };
 }
 
 /** {@link sameFile} across a link or a rename, which can change the change time of the inode. */
@@ -589,6 +598,8 @@ type PassRun = {
     retagged: boolean;
     blocked: boolean;
     sawUnreachable: boolean;
+    /** The pass could not read the folder of an item. */
+    sawUnreadable: boolean;
     stagedBytes: number;
 };
 
@@ -741,7 +752,7 @@ async function stageInPlace(handle: FileHandle, realPath: string, run: PassRun, 
     const hashed = await hashDescriptor(handle, Number(before.size));
     if (hashed.isErr()) return { kind: "copy_failed", cause: hashed.error.cause };
     if (hashed.value.size !== Number(before.size) || !(await unchangedSince(handle, realPath, before))) return { kind: "unstable" };
-    const file = { path: entry.rel, versionTag: versionTag(before), sizeBytes: Number(before.size), sha256: hashed.value.sha256 };
+    const file = recordOf(entry.rel, before, hashed.value.sha256);
     return { kind: "in_place", file, sameHash: hashed.value.sha256 === entry.oldHash };
 }
 
@@ -783,7 +794,7 @@ async function prepareNew(handle: FileHandle, realPath: string, run: StageRun, e
     if (process.platform !== "win32") await chmod(temp, 0o444);
     const made = await lstat(temp, { bigint: true }).catch(() => null);
     if (made === null) return { kind: "unstable" };
-    const file = { path: entry.rel, versionTag: versionTag(before), sizeBytes: Number(before.size), sha256: copied.value.sha256 };
+    const file = recordOf(entry.rel, before, copied.value.sha256);
     return { kind: "prepared", prepared: { kind: "copy", entry, temp, before: made, file } };
 }
 
@@ -821,11 +832,7 @@ function hashPublishedLink(p: Extract<PreparedFile, { kind: "link" }>): Promise<
         const hashed = await hashDescriptor(handle, Number(baseline.size));
         if (hashed.isErr()) return { kind: "copy_failed", cause: hashed.error.cause };
         if (hashed.value.size !== Number(baseline.size) || !(await unchangedSince(handle, realPath, baseline))) return { kind: "unstable" };
-        return {
-            kind: "staged",
-            copied: false,
-            file: { path: p.entry.rel, versionTag: versionTag(baseline), sizeBytes: Number(baseline.size), sha256: hashed.value.sha256 },
-        };
+        return { kind: "staged", copied: false, file: recordOf(p.entry.rel, baseline, hashed.value.sha256) };
     });
 }
 
@@ -1066,6 +1073,20 @@ function lastFileCount(reportJson: string | null): number | null {
     return reportJson === null ? null : (JSON.parseWith(reportJson, fileCountSchema)?.counts.files ?? null);
 }
 
+const unseenPathsSchema = z.object({
+    paths: z.object({ unreadable: z.array(z.string()), unstable: z.array(z.string()), copy_failed: z.array(z.string()) }).partial(),
+});
+
+/** Whether `report` names a file that is there and has no true record, and that the last report does not name. */
+function losesSight(report: ReportBuilder, lastReportJson: string | null): boolean {
+    const last = lastReportJson === null ? null : JSON.parseWith(lastReportJson, unseenPathsSchema);
+    return UNSEEN_REASONS.some((reason) => {
+        const known = new Set(last?.paths[reason] ?? []);
+        // A report names at most `REPORT_PATHS` files, thus more of them are never all known.
+        return (report.counts[reason] ?? 0) > REPORT_PATHS || (report.paths[reason] ?? []).some((path) => !known.has(path));
+    });
+}
+
 /** An outcome with no file, in the state `state`. */
 function emptyOutcome(itemId: string): ItemPassOutcome {
     return { itemId, state: "staged", rule: null, reason: null, stagedFiles: 0, stagedBytes: 0, skippedFiles: 0, refusedFiles: 0, uncopiedFiles: 0 };
@@ -1104,6 +1125,7 @@ async function* walkItems(run: PassRun, folders: ProtectedFolders, stop: { error
                         break;
                     case "unreachable":
                         run.sawUnreachable = true;
+                        run.sawUnreadable ||= reach.reason === "unreadable";
                         Object.assign(outcome, { state: "unreachable", reason: reach.reason });
                         yield { kind: "keep", rel: item.entry, owner: item.entry };
                         break;
@@ -1120,6 +1142,7 @@ async function* walkItems(run: PassRun, folders: ProtectedFolders, stop: { error
                         const listing = await listFolder(ctx, "");
                         if (listing.kind === "unreadable") {
                             run.sawUnreachable = true;
+                            run.sawUnreadable = true;
                             Object.assign(outcome, { state: "unreachable", reason: "unreadable" });
                             yield { kind: "keep", rel: item.entry, owner: item.entry };
                         } else if (listing.kind === "listed") {
@@ -1220,6 +1243,7 @@ export async function runPass(
         retagged: false,
         blocked: false,
         sawUnreachable: false,
+        sawUnreadable: false,
         stagedBytes: 0,
     };
 
@@ -1265,12 +1289,20 @@ export async function runPass(
             reportJson: JSON.stringify(passReport),
             items: streamOutcomes(run.outcomeSpool, report.items.values()),
             blocked: (prior.value?.blocked ?? false) && run.sawUnreachable,
+            // A file that the pass could not read can be a renamed one, whose older record went.
+            recordsWhole: !run.sawUnreadable && UNSEEN_REASONS.every((reason) => (report.counts[reason] ?? 0) === 0),
         });
         if (written.isErr()) return storeFailed(written.error);
         if (written.value === 0) return ok({ kind: "gone" });
         if (run.stagedBytes > SIZE_ALERT_BYTES)
             getLogger("sources").warn({ sourceId, stagedBytes: run.stagedBytes }, "the staged bytes of a source pass 500 GB");
-        return ok({ kind: "passed", report: passReport, pending: run.marked || (prior.value?.state.profilePending ?? false), retagged: run.retagged });
+        return ok({
+            kind: "passed",
+            report: passReport,
+            pending: run.marked || (prior.value?.state.profilePending ?? false),
+            retagged: run.retagged,
+            lostSight: losesSight(report, prior.value?.reportJson ?? null),
+        });
     } finally {
         await rm(run.outcomeSpool, { force: true });
         await rm(run.tombstoneSpool, { force: true });
@@ -1485,7 +1517,8 @@ async function mergeWalk(
         if (record !== null) cursor.advance();
         run.report.counts.files += 1;
         progress.done += 1;
-        const stagedFacts = record !== null && record.versionTag === event.tag && record.sha256 !== null ? await stagedFile(run.filesDir, event.rel) : null;
+        const isSame = record !== null && record.versionTag === event.tag && record.sha256 !== null && record.identityRead;
+        const stagedFacts = isSame ? await stagedFile(run.filesDir, event.rel) : null;
         if (record !== null && stagedFacts !== null) {
             run.report.counts.unchanged += 1;
             run.stagedBytes += record.sizeBytes;
@@ -1707,6 +1740,6 @@ function tagPublishedLink(p: Extract<PreparedFile, { kind: "link" }>, file: Arri
         if (file === undefined || facts.dev !== p.before.dev || facts.ino !== p.before.ino || Number(facts.size) !== file.sizeBytes) {
             return { kind: "unstable" };
         }
-        return { kind: "staged", copied: false, file: { path: p.entry.rel, versionTag: versionTag(facts), sizeBytes: file.sizeBytes, sha256: file.sha256 } };
+        return { kind: "staged", copied: false, file: recordOf(p.entry.rel, facts, file.sha256) };
     });
 }
