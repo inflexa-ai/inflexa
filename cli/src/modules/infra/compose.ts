@@ -14,7 +14,7 @@ import {
     resolveImageTotalBytes,
     type ContainerRuntime,
 } from "../../lib/container.ts";
-import { env, isStackName, printable } from "../../lib/env.ts";
+import { env, isStackName, LOOPBACK_HOST, printable } from "../../lib/env.ts";
 import { CONTAINER_DATA_PATH, CONTAINER_PG_PORT, DEFAULT_IMAGE, type PostgresConnection, type PostgresError } from "./postgres_types.ts";
 import { formatInfraStateError, type InfraStateError } from "./mount_source.ts";
 import { writeProxyConfig } from "./proxy_config.ts";
@@ -219,7 +219,7 @@ volumes:
     restart: unless-stopped
     ports:
       # Loopback-only: the proxy holds provider credentials, so publish it where only this host can reach it, never the LAN.
-      - "127.0.0.1:${env.cliproxyPort}:${env.cliproxyContainerPort}"
+      - "${LOOPBACK_HOST}:${env.cliproxyPort}:${env.cliproxyContainerPort}"
     volumes:
       - "${escapeYaml(host.cliproxyConfigPath)}:${PROXY_CONFIG_PATH}"
       - "${escapeYaml(host.cliproxyAuthDir)}:${PROXY_AUTH_DIR}"
@@ -239,7 +239,7 @@ ${proxyService}  ${POSTGRES_CONTAINER_NAME}:
     restart: unless-stopped
     ports:
       # Loopback-only: bind to this host alone so the DB (well-known constant creds) is never reachable from the LAN.
-      - "127.0.0.1:${conn.port}:${CONTAINER_PG_PORT}"
+      - "${LOOPBACK_HOST}:${conn.port}:${CONTAINER_PG_PORT}"
     environment:
       POSTGRES_DB: "${escapeYaml(conn.database)}"
       POSTGRES_USER: "${escapeYaml(conn.user)}"
@@ -256,7 +256,7 @@ ${proxyService}  ${POSTGRES_CONTAINER_NAME}:
     ports:
       # Loopback-only: the engine answers anyone who reaches the port, and the only listener that must
       # reach it is the harness on this host — never the LAN.
-      - "127.0.0.1:${env.searxngPort}:8080"
+      - "${LOOPBACK_HOST}:${env.searxngPort}:8080"
     volumes:
       # Read-only: the CLI owns and provisions the settings; the engine must never write them back.
       - "${escapeYaml(host.searxngSettingsPath)}:${SEARXNG_SETTINGS_PATH}:ro"

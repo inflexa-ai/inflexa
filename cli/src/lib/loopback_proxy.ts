@@ -1,3 +1,5 @@
+import { LOOPBACK_HOST } from "./env.ts";
+
 /**
  * Make this process's proxy-bypass env cover loopback before any request to a program of
  * this machine. With `HTTP_PROXY`/`HTTPS_PROXY` set (corporate proxies) and no loopback
@@ -30,7 +32,7 @@ export function ensureLoopbackProxyBypass(): void {
             if (trimmed.length > 0) union.add(trimmed);
         }
     }
-    for (const host of ["127.0.0.1", "localhost"]) union.add(host);
+    for (const host of [LOOPBACK_HOST, "localhost"]) union.add(host);
     const merged = [...union].join(",");
     process.env.NO_PROXY = merged;
     process.env.no_proxy = merged;

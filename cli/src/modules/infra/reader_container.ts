@@ -14,7 +14,7 @@ import {
     stream,
     type ContainerRuntime,
 } from "../../lib/container.ts";
-import { env } from "../../lib/env.ts";
+import { env, LOOPBACK_HOST } from "../../lib/env.ts";
 import { getLogger } from "../../lib/log.ts";
 import { present } from "../../lib/present.ts";
 import { sleepUntilAbort } from "../../lib/timer.ts";
@@ -48,7 +48,7 @@ export type ReaderNetwork = { readonly kind: "bridge" } | { readonly kind: "host
 
 /** The name of this machine inside the container. The reader compares it as text, thus each address of a file uses the same one. */
 export function storageHost(network: ReaderNetwork): string {
-    return network.kind === "bridge" ? "host.docker.internal" : "127.0.0.1";
+    return network.kind === "bridge" ? "host.docker.internal" : LOOPBACK_HOST;
 }
 
 /** The arguments that start the reader with no right on the machine: no mount, no capability, a read-only root, and a port on loopback only. */
@@ -75,8 +75,8 @@ export function readerRunArgs(image: string, network: ReaderNetwork, storagePort
         "--pids-limit",
         String(READER_PIDS_LIMIT),
         ...(network.kind === "bridge"
-            ? ["--publish", `127.0.0.1::${READER_PORT}`]
-            : ["--network", "host", "--env", "HOST=127.0.0.1", "--env", `PORT=${network.port}`]),
+            ? ["--publish", `${LOOPBACK_HOST}::${READER_PORT}`]
+            : ["--network", "host", "--env", `HOST=${LOOPBACK_HOST}`, "--env", `PORT=${network.port}`]),
         "--env",
         `GRANT_KEYS_URL=http://${storageHost(network)}:${storagePort}/keys`,
         image,
@@ -98,7 +98,7 @@ export type RunningReader = {
 function freePort(): Result<number, unknown> {
     return Result.fromThrowable(
         () => {
-            const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+            const server = Bun.serve({ hostname: LOOPBACK_HOST, port: 0, fetch: () => new Response() });
             // Bun types the port as optional for a listener on a Unix socket. A closed listener gives port 0.
             const port = present(server.port, "the port of a TCP listener");
             void server.stop(true);
@@ -127,7 +127,7 @@ async function readerNetwork(rt: ContainerRuntime): Promise<Result<ReaderNetwork
 async function publishedPort(rt: ContainerRuntime): Promise<string | null> {
     const { code, stdout } = await capture(rt, ["port", READER_CONTAINER_NAME, String(READER_PORT)], { timeoutMs: ENGINE_QUERY_TIMEOUT_MS });
     const address = stdout.trim().split("\n")[0] ?? "";
-    return code === 0 && address.startsWith("127.0.0.1:") ? address : null;
+    return code === 0 && address.startsWith(`${LOOPBACK_HOST}:`) ? address : null;
 }
 
 /**
@@ -227,7 +227,7 @@ async function start(
 }
 
 async function reach(rt: ContainerRuntime, network: ReaderNetwork, storagePort: number, signal: AbortSignal): Promise<Result<RunningReader, ReaderFault>> {
-    const address = network.kind === "host" ? `127.0.0.1:${network.port}` : await publishedPort(rt);
+    const address = network.kind === "host" ? `${LOOPBACK_HOST}:${network.port}` : await publishedPort(rt);
     if (address === null) return startFailed(`${rt.label} published no loopback port for the data reader.`);
     const baseUrl = `http://${address}`;
     return (await waitUntilReady(rt, baseUrl, signal)).map(() => ({ baseUrl, storageOrigin: `http://${storageHost(network)}:${storagePort}` }));

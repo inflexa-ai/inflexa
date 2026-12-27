@@ -14,6 +14,7 @@ import type { BootPullProgress, BootStepId } from "../../api/server.ts";
 import type { EngineConflict, PostgresJobReason, PostgresStepId } from "../../api/setup.ts";
 import {
     modelConnectionSchema,
+    postgresHostOf,
     readConfig,
     readConfigForWrite,
     resolveConnectionMode,
@@ -55,6 +56,7 @@ import {
     visibleText,
     type DataRoot,
     type ProviderEnvSnapshot,
+    LOOPBACK_HOST,
 } from "../../lib/env.ts";
 import { formatIecBytes } from "../../lib/bytes.ts";
 import { createCredentialSource, credentialErrorMessage, type Credential, type CredentialScheme } from "../../lib/credential.ts";
@@ -113,7 +115,7 @@ import {
     type ModelCandidate,
 } from "../proxy/models.ts";
 import type { EmbeddingSetupAnswers } from "../embedding/setup.ts";
-import { DEFAULT_DATABASE, DEFAULT_HOST, DEFAULT_PASSWORD, DEFAULT_USER, type PostgresConnection } from "./postgres_types.ts";
+import { DEFAULT_DATABASE, DEFAULT_PASSWORD, DEFAULT_USER, type PostgresConnection } from "./postgres_types.ts";
 import {
     writeComposeFile,
     composeUp,
@@ -1603,7 +1605,7 @@ function notServed(model: string, answer: string, fallback: string): ProxyError 
 
 /**
  * The persist-only-explicit filter: keep ONLY the prompted fields that differ from their default (host
- * {@link DEFAULT_HOST}, database/user/password constants, port = any {@link isReservedPostgresPort reserved
+ * {@link LOOPBACK_HOST}, database/user/password constants, port = any {@link isReservedPostgresPort reserved
  * default}), building the block FRESH from `conn` — never spread over the previous config block.
  *
  * WHY rebuild-fresh: `config.json` is shared by BOTH build channels, so persisting a value the user merely
@@ -1629,7 +1631,7 @@ function notServed(model: string, answer: string, fallback: string): ProxyError 
  */
 export function explicitPostgresFields(conn: PostgresConnection): Partial<PostgresConnection> {
     const explicit: Partial<PostgresConnection> = {};
-    if (conn.host !== DEFAULT_HOST) explicit.host = conn.host;
+    if (postgresHostOf(conn.host) !== LOOPBACK_HOST) explicit.host = conn.host;
     if (!isReservedPostgresPort(conn.port) && !(env.postgresPortFromEnv && conn.port === env.postgresPort)) explicit.port = conn.port;
     if (conn.database !== DEFAULT_DATABASE) explicit.database = conn.database;
     if (conn.user !== DEFAULT_USER) explicit.user = conn.user;
@@ -1704,7 +1706,7 @@ async function promptPostgresConfig(answered: SetupAnswers["postgres"], canPromp
     // the interactive flow is not this change's business — but they ARE answerable, so an answer must
     // land here. Falling back to the current resolution keeps the no-answer path byte-identical.
     const conn: PostgresConnection = {
-        host: answered?.host ?? existing.host,
+        host: postgresHostOf(answered?.host ?? existing.host),
         port,
         database: answered?.database ?? existing.database,
         user,
@@ -3406,7 +3408,7 @@ function isPortInUse(output: string): boolean {
 function holdsPort(output: string, port: number): boolean {
     if (!isPortInUse(output)) return false;
     if (output.includes(`bind port ${port} (`)) return true;
-    const published = `127.0.0.1:${port}`;
+    const published = `${LOOPBACK_HOST}:${port}`;
     for (let at = output.indexOf(published); at !== -1; at = output.indexOf(published, at + 1)) {
         const next = output.charAt(at + published.length);
         if (next < "0" || next > "9") return true;
@@ -3591,7 +3593,7 @@ export async function loginProvider(rt: ContainerRuntime, provider: OAuthAccount
     const port = OAUTH_ACCOUNTS[provider].callbackPort;
     // Loopback-only: publish the OAuth callback port where only this host can reach it, never the LAN. A remote/SSH
     // login still works — the SSH local-forward targets 127.0.0.1 on this host, which is the loopback bind.
-    const publish = ["-p", `127.0.0.1:${port}:${port}`];
+    const publish = ["-p", `${LOOPBACK_HOST}:${port}:${port}`];
     // The login container runs the same pinned image as the compose proxy service (PROXY_IMAGE).
     // A name, thus a stop can reach the container through the engine and not only the engine client.
     const name = `inflexa-login-${provider}-${randomUUIDv7()}`;

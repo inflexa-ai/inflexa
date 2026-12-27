@@ -72,7 +72,7 @@ describe("postgres constants", () => {
 describe("resolvePostgresConfig", () => {
     test("returns all defaults when no config file exists (test environment)", () => {
         const conn = resolvePostgresConfig();
-        expect(conn.host).toBe("localhost");
+        expect(conn.host).toBe("127.0.0.1");
         // The port default is channel-aware: with nothing persisted it falls to env.postgresPort
         // (8434 in a dev/test process, 8432 in a production build), never a fixed constant.
         expect(conn.port).toBe(env.postgresPort);

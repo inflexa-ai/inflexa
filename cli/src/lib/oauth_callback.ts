@@ -4,6 +4,7 @@ import { err, ok, ResultAsync, type Result } from "neverthrow";
 
 import { readPrefix } from "./bytes.ts";
 import { describeCause } from "./cause.ts";
+import { LOOPBACK_HOST } from "./env.ts";
 
 // An OAuth sign-in redirects the browser to a callback on a loopback port of the machine that waits for it. When
 // the person runs inflexa through SSH, the browser runs on a different computer, and the redirect fails there.
@@ -39,7 +40,7 @@ export function pastedCallbackUrl(pasted: string, callback: URL): Result<URL, st
     if (!url.searchParams.has("code") && !url.searchParams.has("error")) {
         return err("the URL holds no `code`. Paste the URL from the address bar after the sign-in, not the sign-in link.");
     }
-    url.hostname = "127.0.0.1";
+    url.hostname = LOOPBACK_HOST;
     return ok(url);
 }
 

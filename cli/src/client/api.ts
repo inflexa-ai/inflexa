@@ -7,7 +7,7 @@ import { apiErrorSchema, type ApiError } from "../api/common.ts";
 import { INSTALL_CHANNELS, type ServerDiscovery } from "../api/server.ts";
 import type { JsonParseError } from "../extensions/json.ext.ts";
 import { readPrefix } from "../lib/bytes.ts";
-import { env, terminalText, visibleRow, visibleText } from "../lib/env.ts";
+import { env, LOOPBACK_HOST, terminalText, visibleRow, visibleText } from "../lib/env.ts";
 import { errnoCode, readFileResult, type FsError } from "../lib/fs.ts";
 import { foreignHost, isPidAlive } from "../lib/lock.ts";
 import { ensureLoopbackProxyBypass } from "../lib/loopback_proxy.ts";
@@ -61,9 +61,9 @@ export const DEFAULT_CLIENT_OPTS: ClientOpts = {
     fetch: (url, init) => fetch(url, init),
 };
 
-/** The base URL of a server on `port`. The server binds `127.0.0.1` only. */
+/** The base URL of a server on `port`. */
 export function serverBaseUrl(port: number): string {
-    return `http://127.0.0.1:${port}`;
+    return `http://${LOOPBACK_HOST}:${port}`;
 }
 
 const discoverySchema = z.object({
