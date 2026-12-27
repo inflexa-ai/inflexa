@@ -130,12 +130,15 @@ The tables of a workbook are its sheets, also the hidden ones. A chart and a she
 
 ### The images
 
-The files with an image are OME-TIFF, plain TIFF, BigTIFF, TIFF of ImageJ, the slide of an Aperio SVS or a Hamamatsu NDPI file, Zeiss CZI, Nikon ND2, and Leica LIF. The reader finds them by their content.
+The files with an image are OME-TIFF, plain TIFF, BigTIFF, TIFF of ImageJ, the slide of an Aperio SVS or a Hamamatsu NDPI file, Zeiss CZI, Nikon ND2, Leica LIF, and the slide of a 3DHISTECH scanner (MRXS). The reader finds them by their content, except for MRXS.
 
 - Each scene of a CZI, each position of an ND2, and each image of a LIF is one entry of `images`. The facts have each one, also when it cannot open. A read of such an image then gives `too-large` or `unsupported`, and the other images open. When no image can open, the facts give this error.
 - An ND2 and a LIF store whole planes. A plane with more than 128 MiB of pixels gives `too-large`. The channels of an ND2 are in one plane, thus they count together.
 - A place of a CZI where the microscope stored no block is 0. A block that is smaller than the file says is filled up with 0, as Zeiss gives the rule.
 - The colors of a LIF are the channels `Red`, `Green`, and `Blue`.
+- An MRXS slide is an `.mrxs` file and a folder with the same name. The grant has all these files. Without a file that a read needs, the answer is `unsupported`.
+- The photos of an MRXS slide overlap. The stored picture that comes later in the grid is on top. A place with no photo has the background color of the file. In a smaller level, a pixel is the nearest stored one, thus it can be half a pixel away from its place.
+- A fluorescence slide of MRXS has one channel of 8 bits for each filter. More than three filters, or pictures in JPEG XR, give `unsupported`.
 - An NDPI above 4 GiB, a CZI with its blocks in more than one file, an ND2 with lossy compression or in the old form of JPEG 2000, the raw photon times of a LIF, and channels of different types in one image give `unsupported`. More than one channel of floats in an image of a LIF gives it too.
 
 - `levels` has the levels of the file. When the smallest one is larger than one tile, the reader adds levels with half of the size, rounded up, until one tile holds the last one. A pixel of an added level is the mean of the pixels that it covers. A read of the last level can thus go through a whole plane, which can take seconds.
@@ -200,9 +203,9 @@ A host signs the grant after it checked the right of the person. It is a JWT, si
 ```
 
 - `exp` is at most 300 seconds after `iat`. The reader refuses a longer grant. The signed download ends at `exp` or later.
-- `files` has 1 to 200 entries: one for a file, and all members for a dataset. `path` is relative to the artifact, with no `..`, no backslash, and no control character. The first entry is the file that the person opened, or the entry point of the dataset.
+- `files` has 1 to 200 entries: one for a file, and all members for a dataset. `path` is relative to the artifact, with no `..`, no backslash, and no control character. The first entry is the file that the person opened, or the entry point of the dataset. The reader uses only this file, except for an MRXS slide: there it is the `.mrxs` file, and the other entries are the files of its folder, for example `scan/slide.mrxs` and then `scan/slide/Slidedat.ini`. The letters of a name can be small or large, but two files with one name give `unsupported`.
 - `url` and `headers` are a signed download of one exact version. The host is responsible for the address. An `http` address must be in a private network of IPv4 (10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16). It can also be on the machine of the reader (loopback or 0.0.0.0/8), but only at the origin of `GRANT_KEYS_URL`: `http`, the same port, and the host in exactly the same text. `localhost` and `127.0.0.1` are two hosts. `https` never goes to this machine. Each other storage needs `https`, with a certificate that proves its name. The reader connects to no link-local address. The reader sends exactly these headers and `Range`.
-- The grant names no format. The reader finds it from the content. Only a file of R needs its name: `path` ends with `.rds`, `.rda`, or `.RData`, in small or large letters. When the name is of R and the content is not, or the other way around, the answer is `unsupported`.
+- The grant names no format. The reader finds it from the content. Only two kinds of files need their name. For a file of R, `path` ends with `.rds`, `.rda`, or `.RData`, in small or large letters. When the name is of R and the content is not, or the other way around, the answer is `unsupported`. For an MRXS slide, `path` ends with `.mrxs`, because this file itself is only a small JPEG picture.
 - The reader knows the key set from the setting `GRANT_KEYS_URL`. For a `kid` that it does not know, it fetches the set again, at most one time in 10 seconds. A new key can thus sign at once. It also fetches a set again that is older than 300 seconds. A key that the host removed thus opens nothing after this time.
 
 A range must give 206 with a `Content-Range` that is exactly the asked range of `size` bytes. A 404 or a 412, or another full size, is `file_changed`. Each other answer is `storage_failed`.

@@ -14,7 +14,7 @@ from aiohttp import web
 from yarl import URL
 
 from data_reader import grant, storage
-from data_reader.decoder import check_lock, is_named_r, memory_of, read_file
+from data_reader.decoder import check_lock, is_named_r, is_named_slide, memory_of, read_file
 from data_reader.errors import REASONS, Code, ReadError
 from data_reader.limits import (
     ANSWER_BYTES,
@@ -42,7 +42,7 @@ STATUS: dict[Code, int] = {
 }
 
 _CELL_FORMATS = ("h5ad", "h5mu", "loom", "10x", "h5seurat", "rds", "rdata")
-_IMAGE_FORMATS = ("ome-tiff", "tiff", "imagej", "svs", "ndpi", "czi", "nd2", "lif")
+_IMAGE_FORMATS = ("ome-tiff", "tiff", "imagej", "svs", "ndpi", "czi", "nd2", "lif", "mrxs")
 _FORMATS = (*_CELL_FORMATS, *_IMAGE_FORMATS, "xlsx", "xlsb", "xls", "ods")
 _LAYOUTS = ("by_cell", "by_feature", "dense", "none", "tiles", "strips", "planes", "made")
 _DECODER_ERRORS = ("bad_request", "not_found", "too-large", "unsupported")
@@ -126,7 +126,7 @@ class Reader:
         granted = await grant.check(token, self._keys)
         try:
             async with asyncio.timeout(granted.ends - GRANT_MARGIN_SECONDS - time.time()) as deadline:
-                body = await self._body(granted.files[0], read, line)
+                body = await self._body(granted.files, read, line)
                 return await _send(request, body, "json" if read.kind in ("facts", "features", "rows") else "octet-stream", deadline, line)
         except TimeoutError:
             raise ReadError("grant_expired", "token") from None
@@ -136,13 +136,17 @@ class Reader:
                 raise ReadError("grant_expired", "token") from None
             raise
 
-    async def _body(self, file: grant.GrantFile, read: Read, line: Line) -> bytes:
+    async def _body(self, files: list[grant.GrantFile], read: Read, line: Line) -> bytes:
+        file = files[0]
+        # The decoder gets only the files that it needs.
+        if not is_named_slide(file.path):
+            files = files[:1]
         named_r = is_named_r(file.path)
         # Each read of a file of R goes through all of it.
         if named_r and file.size > READ_BYTES:
             raise ReadError("too-large", "source_bytes", needed=file.size)
         async with self._room.place(memory_of(named_r)):
-            return await _decode(storage.Source(self._http, file), named_r, read, line)
+            return await _decode(storage.Source(self._http, files), files, read, line)
 
 
 async def _send(request: web.Request, body: bytes, kind: str, deadline: asyncio.Timeout, line: Line) -> web.StreamResponse:
@@ -176,11 +180,11 @@ async def _send(request: web.Request, body: bytes, kind: str, deadline: asyncio.
     return answer
 
 
-async def _decode(source: storage.Source, named_r: bool, read: Read, line: Line) -> bytes:
+async def _decode(source: storage.Source, files: list[grant.GrantFile], read: Read, line: Line) -> bytes:
     started = time.monotonic()
     try:
         async with asyncio.timeout(READ_SECONDS):
-            told, body = await _run(read_file, (named_r, source.size, read), source)
+            told, body = await _run(read_file, ([(file.path, file.size) for file in files], read), source)
     except TimeoutError:
         raise ReadError("storage_failed", "storage") if source.waiting else ReadError("too-large", "time") from None
     finally:

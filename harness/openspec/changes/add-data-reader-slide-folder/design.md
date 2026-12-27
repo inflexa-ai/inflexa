@@ -36,11 +36,30 @@ A photo of a small level lies between two pixels. OpenSlide mixes the two. The r
 
 ### 4. A lost picture is an error
 
-A level must have a picture for each photo that the full image has. Without this check, a broken index would show the background color, which looks like empty glass. A photo that the scanner marks as not taken has the background color.
+A smaller level must have the picture for each stored picture of the full image. The check comes with the read of the level, thus the other levels still open. Without this check, a broken index would show the background color, which looks like empty glass. A photo that the scanner marks as not taken has the background color.
+
+The head of a data file does not help against two files that changed places. In a real slide it has the name of the slide in another form, cut at 32 bytes. OpenReadout gives only a warning for it.
 
 ### Measured on 2026-12-27, against OpenReadout with the slide on a disk
 
 The slide is `CMU-1-Saved-1_16` of the OpenSlide test data (CC0). The sizes of the six levels are equal. In the full image, 99.9 % of the pixels differ by 2 of 255 or less, which is the difference between two JPEG decoders. In the small levels the mean difference is 0.4 to 5, from the nearest pixel. A picture of a level shows no line and no gap.
+
+The library also reads the invented slides of the tests from a disk, and each pixel of the full image is the known one: with the plain table, with the packed one, with no table, and with PNG and BMP pictures.
+
+### The result, measured through the service on 2026-12-27
+
+The storage was simulated with 20 ms for each request and 625 Mbit/s. Each value is one run on a laptop. No real cloud ran. "View" is up to 4 x 3 tiles, and the value is the slowest level.
+
+| Slide | Facts | Smallest level | View | Memory |
+| --- | --- | --- | --- | --- |
+| `CMU-1-Saved-1_16`, 7,436 x 15,494, 2,228 photos | 0.1 s | 0.1 s | 0.2 s | 63 MiB |
+| Invented, 81,760 x 226,528, 205,568 pictures in the full image | 0.2 s | 0.3 s | 0.4 s | 73 MiB |
+
+A read takes the index each time, 4.4 MB for the invented slide. The pictures of a view come in one round of requests.
+
+### Licenses
+
+OpenReadout 0.4.0 is MIT or Apache-2.0, and its notes about the format have the same license. Pillow is MIT-CMU. Both are in the image already. No code of OpenSlide (LGPL-2.1) is used, only the facts of its public page about the format.
 
 ## Risks / Trade-offs
 

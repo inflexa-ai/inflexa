@@ -14,9 +14,10 @@ from data_reader.errors import ReadError
 from data_reader.hdf5 import Array
 from data_reader.limits import ANSWER_BYTES, BAND_BYTES, GIB, PLANE_BYTES, STORAGE_WAITS, STRIP_BYTES, TILE, WHOLE_PLANE_BYTES
 from data_reader.microscopes import CZI, LIF, ND2, OneSegment, frames_of, vendor_of
-from data_reader.remote import Remote
+from data_reader.remote import Range, Remote
 from data_reader.report import Report
 from data_reader.request import Read
+from data_reader.slide import MRXS, Slide
 from data_reader.tiff import (
     COLORS,
     COMPRESSION,
@@ -95,17 +96,19 @@ def is_image(first: bytes) -> bool:
 
 
 class Images:
-    def __init__(self, remote: Remote, report: Report) -> None:
+    def __init__(self, remote: Remote, report: Report, files: Sequence[tuple[str, Range]] = ()) -> None:
+        """`files` has the files of a slide in a folder. Each other image is one file."""
         self._report = report
         remote.waits = STORAGE_WAITS
         remote.seek(0)
-        self._vendor = vendor_of(remote.read(16))
+        self._vendor = MRXS if files else vendor_of(remote.read(16))
         remote.seek(0)
         self._tiff = None if self._vendor else Pages(remote)
         self._frames = frames_of(remote) if self._vendor == ND2 else None
         # The library needs only `read`, `seek`, and `tell`.
         source = cast(IO[bytes], self._tiff or (OneSegment(remote) if self._vendor == CZI else remote))
-        self._file = openreadout.open(source, name="image.tif")
+        # A slide has the calls of the library that this class uses for it.
+        self._file = cast(Any, Slide(remote, files) if files else openreadout.open(source, name="image.tif"))
         # What the library reads for one row of an image of a LIF, from its first pixel to its last one.
         self._row_bytes: dict[int, int] = {}
         # Each page of an image and of its levels. A file can put pages with different colors into one image.
@@ -181,9 +184,10 @@ class Images:
             layout = "tiles" if "tile_width" in self._file.levels(at)[0] else "strips"
         else:
             is_gray = samples == 1
-            layout = "tiles" if self._vendor == CZI else "planes"
+            layout = "tiles" if self._vendor in (CZI, MRXS) else "planes"
             refusal = self._refusal(at, told, dtype.itemsize, stored[-1] if len(levels) > len(stored) else None)
-        is_color = not is_gray and samples in (3, 4) and dtype == np.uint8 and told["size_c"] == 1
+        names = told.get("sample_names")
+        is_color = not names and not is_gray and samples in (3, 4) and dtype == np.uint8 and told["size_c"] == 1
         return Image(
             at,
             name,
@@ -195,7 +199,7 @@ class Images:
             f"{dtype.kind}{dtype.itemsize}" if dtype in (np.uint8, np.uint16) else "f4",
             samples,
             samples * dtype.itemsize,
-            None if is_color else _channel_names(told["channels"], samples, not is_gray),
+            None if is_color else names or _channel_names(told["channels"], samples, not is_gray),
             layout,
             refusal,
         )
@@ -239,6 +243,8 @@ class Images:
         if "flim" in extra or extra.get("absent_channels"):
             return ReadError("unsupported", "decode")
         samples, channels = told["samples_per_pixel"], told["size_c"]
+        if self._vendor == MRXS:
+            return _too_large(told["size_x"], smallest, samples)
         # The library turns only three samples into red, green, and blue.
         if samples not in (1, 3):
             return ReadError("unsupported", "colors")

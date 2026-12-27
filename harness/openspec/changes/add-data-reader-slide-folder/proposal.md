@@ -25,5 +25,5 @@ None.
 
 - Code only in `images/data-reader/`. No new dependency: Pillow is in the image, and it decodes the stored pictures.
 - No new setting. The bounds of a read do not change.
-- `CONTRACT.md` names the format, and says that a grant for a slide has all files of the slide.
+- `CONTRACT.md` names the format, and says that a grant for a slide has all files of the slide. The reader needs the settings and the index for each read, and a data file only for the pictures of the asked tiles.
 - A host must give a grant with the `.mrxs` file first and then each file of its folder. This is a change in the hosts.

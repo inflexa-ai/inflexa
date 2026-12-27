@@ -102,7 +102,9 @@ class Host:
             name = parse_qs(address.query)["path"][0]
             if not (self.folder / name).resolve().is_relative_to(self.folder.resolve()) or not (self.folder / name).is_file():
                 return send(handler, 404, b"{}")
-            return send(handler, 200, json.dumps({"grant": self.grant(name)}).encode())
+            slide = Path(name).with_suffix("") if name.casefold().endswith(".mrxs") else None
+            members = [str(slide / one.name) for one in (self.folder / slide).iterdir()] if slide and (self.folder / slide).is_dir() else []
+            return send(handler, 200, json.dumps({"grant": self.grant(name, *members)}).encode())
         self.requests.append((handler.path, dict(handler.headers)))
         time.sleep(self.delay)
         if self.fault and self.fault(handler):
