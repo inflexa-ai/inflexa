@@ -763,7 +763,13 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                     : workflowApproval({
                           gateway: deps.askGateway,
                           workflowId: childWorkflowId,
-                          scope: { analysisId: input.analysisId, userId: input.runSession.identity.user, runId: input.runId, stepId: input.stepId },
+                          scopeNow: () => ({
+                              analysisId: input.analysisId,
+                              orgId: input.runSession.identity.org,
+                              userId: input.runSession.identity.user,
+                              runId: input.runId,
+                              stepId: input.stepId,
+                          }),
                           stepPrefix: "sandbox-step",
                           emitPart: safeEmit,
                           waitSeconds: "until-answered",

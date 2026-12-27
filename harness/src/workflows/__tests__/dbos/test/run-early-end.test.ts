@@ -296,7 +296,17 @@ it(
         const runId = randomUUID();
         const turnId = `turn-${runId}`;
         const now = new Date().toISOString();
-        const ask = { id: `ask-${runId}`, analysisId: ANALYSIS_ID, userId: "owner", threadId: null, runId, stepId: "step-a", title: "t", command: "c" };
+        const ask = {
+            id: `ask-${runId}`,
+            analysisId: ANALYSIS_ID,
+            orgId: "org-1",
+            userId: "owner",
+            threadId: null,
+            runId,
+            stepId: "step-a",
+            title: "t",
+            command: "c",
+        };
         (
             await insertPendingAsk(rig.pool, { ...ask, detail: null, grantKey: null, grantScope: null, workflowId: `${runId}-0`, createdAt: now })
         )._unsafeUnwrap();

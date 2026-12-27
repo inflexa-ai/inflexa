@@ -1098,7 +1098,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                 : workflowApproval({
                       gateway: deps.askGateway,
                       workflowId: input.turnId,
-                      scope: { analysisId: input.analysisId, userId: input.userId, threadId: input.threadId },
+                      scopeNow: () => ({ analysisId: input.analysisId, orgId: session.identity.org, userId: input.userId, threadId: input.threadId }),
                       stepPrefix: "chat-turn",
                       emitPart: async (part) => {
                           await writer.emit({ type: "data-ask", data: part });

@@ -39,7 +39,8 @@ export type WorkflowApprovalOpts = {
     readonly gateway: AskGateway;
     /** The workflow that waits. The id of each ask comes from it and the id of the call, thus a replay raises the same ask. */
     readonly workflowId: string;
-    readonly scope: Omit<AskScope, "workflowId">;
+    /** Read at each ask: a resume can give the work the credential of another organization or its first one. */
+    readonly scopeNow: () => Omit<AskScope, "workflowId">;
     /** The prefix of the names of the steps, for example `chat-turn`. */
     readonly stepPrefix: string;
     readonly emitPart: (part: AskPart) => Promise<void>;
@@ -57,9 +58,9 @@ export type WorkflowApprovalOpts = {
 /** The approver of a loop that runs in the body of a workflow. */
 export function workflowApproval(opts: WorkflowApprovalOpts): NonNullable<LoopOptions["approve"]> {
     const { gateway, emitPart, signal } = opts;
-    const scope: AskScope = { ...opts.scope, workflowId: opts.workflowId };
     return async (request, call): Promise<ApprovalDecision> => {
         const id = stepUuid(`${opts.workflowId}:ask:${call.toolCallId}`);
+        const scope: AskScope = { ...opts.scopeNow(), workflowId: opts.workflowId };
         const raised = await DBOS.runStep(() => gateway.raise(id, request, scope), { name: `${opts.stepPrefix}.ask` });
         if (raised === "granted") {
             await emitPart(askPartOf(id, request, "resolved", "always"));

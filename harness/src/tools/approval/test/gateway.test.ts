@@ -36,8 +36,8 @@ const REQUEST: AskRequest = { title: "Run a command", command: "rm -rf /tmp/scra
 const USER_A = "user-A";
 const USER_B = "user-B";
 
-function scope(analysisId = "analysis-A", userId = USER_A): AskScope {
-    return { analysisId, userId };
+function scope(analysisId = "analysis-A", userId = USER_A, orgId = "org-1"): AskScope {
+    return { analysisId, orgId, userId };
 }
 
 /** Raise an ask under a new id. */
@@ -45,9 +45,10 @@ async function raise(
     request: AskRequest,
     analysisId = "analysis-A",
     userId = USER_A,
+    orgId = "org-1",
 ): Promise<{ readonly id: string; readonly raised: "granted" | "pending" }> {
     const id = uuidv7();
-    return { id, raised: await gateway.raise(id, request, scope(analysisId, userId)) };
+    return { id, raised: await gateway.raise(id, request, scope(analysisId, userId, orgId)) };
 }
 
 /** A pool that answers every other member as the pool does, and answers `query` with `replacement`. */
@@ -217,6 +218,27 @@ describe("createAskGateway — standing grants", () => {
         expect((await raise(other, "analysis-Z", USER_B)).raised).toBe("pending");
     });
 
+    it("keeps a grant with the user scope inside the organization of the ask", async () => {
+        const download: AskRequest = { title: "Download", command: "https://ftp.example.org/a.fa", grantKey: "download:ftp.example.org", grantScope: "user" };
+        const { id } = await raise(download, "analysis-of-org-1", USER_A, "org-1");
+        await gateway.answer(id, { kind: "always" });
+
+        expect((await raise(download, "analysis-Y", USER_A, "org-1")).raised).toBe("granted");
+        const inOther = await raise(download, "analysis-Z", USER_A, "org-2");
+        expect(inOther.raised).toBe("pending");
+        await gateway.answer(inOther.id, { kind: "always" });
+        expect((await raise(download, "analysis-Z2", USER_A, "org-2")).raised).toBe("granted");
+    });
+
+    it("records no grant with the user scope for an ask that names no organization, and still approves the ask", async () => {
+        const download: AskRequest = { title: "Download", command: "https://ftp.example.org/a.fa", grantKey: "download:ftp.example.org", grantScope: "user" };
+        const { id } = await raise(download, "analysis-A", USER_A, "");
+
+        expect(await gateway.answer(id, { kind: "always" })).toBe("applied");
+        expect((await raise(download, "analysis-B", USER_A, "")).raised).toBe("pending");
+        expect((await raise(download, "analysis-B", USER_A, "org-1")).raised).toBe("pending");
+    });
+
     it("records the workflow that waits for the ask", async () => {
         const id = uuidv7();
         await gateway.raise(id, GRANTED, { ...scope(), workflowId: "wf-1" });
@@ -306,6 +328,7 @@ describe("createAskGateway — sweep", () => {
             id: uuidv7(),
             analysisId: "analysis-A",
             userId: USER_A,
+            orgId: "org-1",
             threadId: null,
             runId: null,
             stepId: null,
@@ -389,6 +412,7 @@ describe("createAskGateway — pendingByAnalyses", () => {
             id,
             analysisId,
             userId,
+            orgId: "org-1",
             threadId: null,
             runId: null,
             stepId: null,

@@ -40,6 +40,8 @@ export type AskGatewayDeps = {
 /** Who an ask goes to and where it belongs. */
 export type AskScope = {
     readonly analysisId: string;
+    /** The organization of the session. Empty for a session with no credential: a grant with the `user` scope then neither applies nor lands. */
+    readonly orgId: string;
     /** The opaque identity of the person the ask goes to. The harness never reads it. */
     readonly userId: string;
     readonly threadId?: string;
@@ -54,7 +56,7 @@ export type AskScope = {
 export type AskGateway = {
     /**
      * Raise an ask under a known id, for a workflow that waits for the answer itself. A standing grant of the user,
-     * in the analysis or in each analysis, settles it at once as `resolved`. Else the row waits as `pending`. A second
+     * in the analysis or in each analysis in the organization, settles it at once as `resolved`. Else the row waits as `pending`. A second
      * raise of the same id changes nothing.
      */
     raise(id: string, request: AskRequest, scope: AskScope): Promise<"granted" | "pending">;
@@ -98,6 +100,7 @@ export function createAskGateway(deps: AskGatewayDeps): AskGateway {
             id,
             analysisId: scope.analysisId,
             userId: scope.userId,
+            orgId: scope.orgId,
             threadId: scope.threadId ?? null,
             runId: scope.runId ?? null,
             stepId: scope.stepId ?? null,
@@ -109,7 +112,7 @@ export function createAskGateway(deps: AskGatewayDeps): AskGateway {
             workflowId: scope.workflowId ?? null,
             createdAt: now,
         };
-        if (unwrapOrThrow(await selectGrant(pool, scope.analysisId, scope.userId, request.grantKey ?? request.command))) {
+        if (unwrapOrThrow(await selectGrant(pool, scope.analysisId, scope.userId, scope.orgId, request.grantKey ?? request.command))) {
             unwrapOrThrow(await insertGrantedAsk(pool, row, now));
             return "granted";
         }

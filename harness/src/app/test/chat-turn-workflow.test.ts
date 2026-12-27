@@ -3175,7 +3175,7 @@ describe("the approval of a chat turn workflow", () => {
         guardedRuns = 0;
         const gateway = createAskGateway({ pool: rig.pool });
         const earlier = `ask-${rig.nextWorkflowId()}`;
-        await gateway.raise(earlier, { title: "Run the script", command: "Rscript go.R" }, { analysisId: ANALYSIS, userId: "user-1" });
+        await gateway.raise(earlier, { title: "Run the script", command: "Rscript go.R" }, { analysisId: ANALYSIS, orgId: "org-1", userId: "user-1" });
         expect(await gateway.answer(earlier, { kind: "always" })).toBe("applied");
         provider = scriptedModel([callTools(toolCall("g1", "guarded", {})), reply([text("It ran.")])]).provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
@@ -3192,6 +3192,26 @@ describe("the approval of a chat turn workflow", () => {
             // The grant lasts for the analysis, thus the later cases of this file must not meet it.
             await rig.pool.query("DELETE FROM cortex_ask_grants WHERE analysis_id = $1", [ANALYSIS]);
         }
+    });
+
+    it("raises the ask in the organization of the credential that the thread has at that moment", async () => {
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        provider = scriptedModel([callTools(toolCall("g1", "guarded", {}))], {
+            resolveRequestHeaders: () => {
+                turnCredentials.put(threadId, { auth: makeLocalAuth(), identity: { user: "user-1", org: "org-7" } });
+                return okAsync({});
+            },
+        }).provider;
+
+        const turnId = await startTurn(threadId);
+        await waitUntilAsync(async () => (await askOf(threadId))?.status === "pending");
+        const ask = await askOf(threadId);
+        if (ask === undefined) throw new Error("the turn raised no ask");
+        const { rows } = await rig.pool.query<{ org_id: string }>("SELECT org_id FROM cortex_asks WHERE id = $1", [ask.id]);
+        await turns.answer(ask.id, { kind: "reject" });
+        await DBOS.retrieveWorkflow(turnId).getResult();
+
+        expect(rows).toEqual([{ org_id: "org-7" }]);
     });
 
     it("expires an ask that nobody answers, and denies the call", async () => {

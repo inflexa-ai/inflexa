@@ -11,6 +11,7 @@
  * on a state table, thus a test can hold such a lock, or try the replay again after a lock timeout.
  */
 
+import { newDatabase, type OwnDatabase } from "../../__tests__/setup/own-database.js";
 import { Kysely, PostgresDialect, sql } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import type { Pool } from "pg";
@@ -202,4 +203,11 @@ export async function forgetMigrationsFrom(pool: Pool, name: string): Promise<vo
     if (name <= RENAME_OF_THE_SOURCES) await renameIndexRootsBack(pool);
     // The migrator refuses a history in which a recorded migration sorts after an unrecorded one, thus each later record goes too.
     await pool.query("DELETE FROM cortex_migration WHERE name >= $1", [name]);
+}
+
+/** An own database with each migration up to `last`. */
+export async function databaseAt(last: string): Promise<OwnDatabase> {
+    const database = await newDatabase();
+    await migrateTo(database.pool, last);
+    return database;
 }
