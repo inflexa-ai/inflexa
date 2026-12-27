@@ -306,3 +306,73 @@ describe("recordStoredFiles beside another writer", () => {
         expect(await outputs()).toEqual([{ path: STORE, file_key: null, stored_version: null }]);
     });
 });
+
+describe("recordStoredFiles of a listed row and of a call", () => {
+    it("lets a write of words on the key finish first, and then puts the moved words on it", async () => {
+        await seed(output(CSV));
+        await words(CSV, "of the step");
+        const writer = await begin(pool);
+        await writer.client.query(
+            "INSERT INTO cortex_file_notes (file_key, index_root_id, generation, target, words, kind) VALUES ('k1', 'src1', 1, 'item', 'of a profile', 'other')",
+        );
+
+        const recorded = record(stored(CSV, "k1"));
+        try {
+            await blockedBehind(pool, writer.pid, 1);
+        } finally {
+            await writer.client.query("COMMIT");
+            writer.client.release();
+        }
+        await recorded;
+
+        expect(await notes()).toEqual([{ file_key: "k1", path: null, words: "of the step" }]);
+    });
+
+    it("takes the old key from a listed file that gets another version and no key", async () => {
+        await seed(output(CSV));
+        (await upsertListedFiles(pool, "src1", [listed(`out/a1/${CSV}`, "k-old", "v1")]))._unsafeUnwrap();
+
+        await record(stored(CSV, null));
+
+        expect(await rowsOf("SELECT file_key, version FROM cortex_listed_files")).toEqual([{ file_key: null, version: "v3" }]);
+    });
+
+    it("keeps the key of a listed dataset when the entry is a file", async () => {
+        await seed(output(CSV));
+        (await upsertListedFiles(pool, "src1", [{ ...listed(`out/a1/${CSV}`, "k-set", "v1"), kind: "dataset", dataset: "zarr", members: 2 }]))._unsafeUnwrap();
+
+        await record(stored(CSV, "k1"));
+
+        expect(await rowsOf("SELECT shape, file_key, version FROM cortex_listed_files")).toEqual([{ shape: "zarr", file_key: "k-set", version: "v1" }]);
+    });
+
+    it("gives no entry for a folder at the path of a file of the call", async () => {
+        await seed(output(CSV));
+
+        await record(stored(CSV, "k1"), stored(`${CSV}/x`, "k2"));
+
+        expect(await outputs()).toEqual([{ path: CSV, file_key: "k1", stored_version: "v3" }]);
+    });
+});
+
+describe("the order of the locks of a removal of a drive", () => {
+    it("locks the profile row before the words", async () => {
+        (await upsertListedFiles(pool, "src1", [listed("a.csv", "k1")]))._unsafeUnwrap();
+        await pool.query(
+            "INSERT INTO cortex_file_notes (file_key, index_root_id, generation, target, words, kind) VALUES ('k1', 'src1', 1, 'item', 'w', 'other')",
+        );
+        const look = await begin(pool);
+        await look.client.query("SELECT FROM cortex_index_root_profiles WHERE index_root_id = 'src1' FOR KEY SHARE");
+
+        const removed = deleteIndexRootProfiles(pool, ["src1"]);
+        try {
+            await blockedBehind(pool, look.pid, 1);
+            await look.client.query("SELECT FROM cortex_file_notes WHERE file_key = 'k1' FOR UPDATE");
+        } finally {
+            await look.client.query("COMMIT");
+            look.client.release();
+        }
+
+        expect((await removed)._unsafeUnwrap()).toBe(1);
+    });
+});

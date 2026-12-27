@@ -251,7 +251,7 @@ async function copyTheFiles(db: Database): Promise<void> {
     await execute(
         db,
         `INSERT INTO cortex_listed_files (index_root_id, path, file_key, version, size_bytes, format, columns, shape, members, any_slice_name, modified_at, changed_at, group_key)
-         SELECT owner_id, path, file_id, COALESCE(NULLIF(version, ''), 'unknown'), size_bytes, format, columns, shape, members, any_slice_name, modified_at, changed_at, group_key
+         SELECT owner_id, path, ${keyOfSql("file_id")}, COALESCE(NULLIF(version, ''), 'unknown'), size_bytes, format, columns, shape, members, any_slice_name, modified_at, changed_at, group_key
          FROM cortex_items WHERE origin = 'listed' AND owner_kind = 'index_root'`,
     );
     await execute(
@@ -295,7 +295,7 @@ async function copyTheNotes(db: Database): Promise<void> {
     await execute(
         db,
         `UPDATE cortex_index_root_profiles SET attempt_digest = NULL, attempt_failures = NULL, attempt_at = NULL, attempt_error = NULL
-         WHERE index_root_id IN (SELECT n.owner_id FROM ${OLD_FILE_NOTES} WHERE i.file_id IS NULL AND n.owner_kind = 'index_root')`,
+         WHERE index_root_id IN (SELECT n.owner_id FROM ${OLD_FILE_NOTES} WHERE ${keyOfSql("i.file_id")} IS NULL AND n.owner_kind = 'index_root')`,
     );
     const columns = `owner_id, owner_kind, target, key, words, kind, watch_out, name, pattern, files, header_path, header_columns, seen_in,
         run_id, step_id, step_title, embedding, text_digest, generation, updated_at`;
@@ -314,7 +314,7 @@ async function copyTheDownloads(db: Database): Promise<void> {
                 d.analysis_id, d.downloaded_at, d.reason
          FROM cortex_downloads_before_the_split d
          JOIN cortex_items i ON i.owner_id = d.index_root_id AND i.owner_kind = 'index_root' AND i.path = d.path AND i.origin = 'listed'
-         WHERE i.file_id IS NOT NULL
+         WHERE ${keyOfSql("i.file_id")} IS NOT NULL
          ORDER BY i.file_id, d.downloaded_at DESC, d.index_root_id, d.path`,
     );
 }

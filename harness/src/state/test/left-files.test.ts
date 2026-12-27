@@ -11,6 +11,7 @@ import { searchedText } from "../../__tests__/setup/search-query.js";
 import { presentFirst } from "../../lib/present.js";
 import { searchFiles } from "../file-search.js";
 import { readUnlistedKeys, recordGoneAnswer } from "../gone-files.js";
+import { deleteIndexRootProfiles } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
 import { deleteListedFiles, upsertListedFiles, writeListedKeys, type ListedFile } from "../listed-files.js";
 import { queryShutParts, type AskedItem, type ViewRoot } from "../word-rights.js";
@@ -304,5 +305,95 @@ describe("the record of a file that left", () => {
         expect((await recordGoneAnswer(pool, "org", answer))._unsafeUnwrap()).toEqual({ marked: 0, deleted: 1 });
 
         expect(await leftRows()).toEqual([left("b.csv", "g")]);
+    });
+});
+
+describe("a write of left files that meets another transaction", () => {
+    async function aStatementWaits(): Promise<void> {
+        for (let waited = false; !waited;) {
+            const { rows } = await pool.query<{ waited: boolean }>(
+                `SELECT pg_sleep(0.02) IS NOT NULL AND EXISTS (
+                     SELECT FROM pg_stat_activity
+                     WHERE wait_event_type = 'Lock' AND datname = current_database() AND pid <> pg_backend_pid()
+                       AND query LIKE '%cortex_%') AS waited`,
+            );
+            waited = rows[0]?.waited ?? false;
+        }
+    }
+
+    /** Run `held` in an open transaction, start `other`, run `during` when `other` waits for a lock, then commit. */
+    async function behind(held: string, other: () => Promise<unknown>, during: () => Promise<unknown> = () => Promise.resolve()): Promise<void> {
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+            await client.query(held);
+            const waiting = other();
+            try {
+                await aStatementWaits();
+                await during();
+            } finally {
+                await client.query("COMMIT");
+                await waiting;
+            }
+        } finally {
+            client.release();
+        }
+    }
+
+    const lockedLeft = (indexRootId: string, fileKey: string): string =>
+        `SELECT FROM cortex_left_files WHERE index_root_id = '${indexRootId}' AND file_key = '${fileKey}' FOR UPDATE`;
+
+    async function insertLeft(indexRootId: string, fileKey: string, group: string | null = null, anyGroup = false): Promise<void> {
+        await pool.query("INSERT INTO cortex_left_files (index_root_id, file_key, group_key, any_group) VALUES ($1, $2, $3, $4)", [
+            indexRootId,
+            fileKey,
+            group,
+            anyGroup,
+        ]);
+    }
+
+    it("locks the left files that it updates after those that it deletes", async () => {
+        await list("src", { "a.csv": "moving" });
+        await insertLeft("src", "moving");
+        await insertLeft("src", "back");
+
+        await behind(
+            lockedLeft("src", "back"),
+            () => list("src", { "a.csv": "new", "b.csv": "back" }),
+            () => pool.query(`${lockedLeft("src", "moving")} NOWAIT`),
+        );
+    });
+
+    it("records the key that another write gave a row while it waited for the row", async () => {
+        await list("src", { "a.csv": "first" });
+
+        await behind("UPDATE cortex_listed_files SET file_key = 'second' WHERE path = 'a.csv'", () => list("src", { "a.csv": "third" }));
+
+        expect(await leftRows()).toEqual([left("second", null, true)]);
+    });
+
+    it("keeps what a left file said when its key leaves again", async () => {
+        await list("src", { "a.csv": "other-group", "b.csv": "any", "c.csv": "same" }, "group/reads");
+        await insertLeft("src", "other-group", "group/tables");
+        await insertLeft("src", "any", "group/reads", true);
+        await insertLeft("src", "same", "group/reads");
+
+        await unlist("src", ["a.csv", "b.csv", "c.csv"]);
+
+        expect(await leftRows()).toEqual([left("any", "group/reads", true), left("other-group", "group/tables", true), left("same", "group/reads")]);
+    });
+
+    it("locks the left files of removed index roots by key, not root by root", async () => {
+        await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('r1', 'pending'), ('r2', 'pending')");
+        await insertLeft("r1", "z");
+        await insertLeft("r2", "a");
+
+        await behind(
+            lockedLeft("r2", "a"),
+            async () => (await deleteIndexRootProfiles(pool, ["r1", "r2"]))._unsafeUnwrap(),
+            () => pool.query(`${lockedLeft("r1", "z")} NOWAIT`),
+        );
+
+        expect(await leftRows()).toEqual([]);
     });
 });

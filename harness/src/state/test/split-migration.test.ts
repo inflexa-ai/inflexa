@@ -143,10 +143,26 @@ describe("the split of the listing and the outputs", () => {
         try {
             // Before this migration the schema refuses no `file_id`, and it never refused an empty `version` of a listed row.
             await migrateTo(older.pool, "20261226200000_keep_the_target_of_a_link");
-            await older.pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('s1', 'pending')");
             await older.pool.query(`
-                INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, version, modified_at)
-                VALUES ('index_root', 's1', 'a.csv', 'listed', 'file', 10, '', now())`);
+                INSERT INTO cortex_index_root_profiles (index_root_id, status, attempt_digest, attempt_failures, attempt_at)
+                VALUES ('s1', 'pending', 'd1', 0, now())`);
+            // The kind check of this schema refuses each `file_id` of a listed row, thus the test drops it to write one.
+            await older.pool.query("ALTER TABLE cortex_items DROP CONSTRAINT cortex_items_kind_check");
+            await older.pool.query(
+                `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, version, modified_at, file_id)
+                 VALUES ('index_root', 's1', 'a.csv', 'listed', 'file', 10, '', now(), NULL),
+                        ('index_root', 's1', 'e.csv', 'listed', 'file', 10, 'v1', now(), ''),
+                        ('index_root', 's1', 'l.csv', 'listed', 'file', 10, 'v1', now(), $1)`,
+                ["k".repeat(201)],
+            );
+            await older.pool.query(`
+                INSERT INTO cortex_file_notes (owner_kind, owner_id, target, key, words, kind, generation)
+                VALUES ('index_root', 's1', 'item', 'e.csv', 'of the empty key of the drive', 'other', 1),
+                       ('index_root', 's1', 'item', 'l.csv', 'of the long key of the drive', 'other', 1)`);
+            await older.pool.query(`
+                INSERT INTO cortex_downloads (index_root_id, path, version, size_bytes, request_key, request_path, request_files, source, analysis_id)
+                VALUES ('s1', 'e.csv', 'v1', 10, 'q1', 'e.csv', 1, '{}', 'a1'),
+                       ('s1', 'l.csv', 'v1', 10, 'q2', 'l.csv', 1, '{}', 'a1')`);
             await older.pool.query(
                 `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, hash, thread_id, file_id)
                  VALUES ('analysis', 'a1', 'empty.csv', 'thread', 'file', 1, 'h', 't1', ''),
@@ -161,7 +177,13 @@ describe("the split of the listing and the outputs", () => {
             await initCortexState(older.pool);
 
             const rowsOfOlder = async (text: string): Promise<unknown[]> => (await older.pool.query<Record<string, unknown>>(text)).rows;
-            expect(await rowsOfOlder("SELECT path, version FROM cortex_listed_files")).toEqual([{ path: "a.csv", version: "unknown" }]);
+            expect(await rowsOfOlder("SELECT path, version, file_key FROM cortex_listed_files ORDER BY path")).toEqual([
+                { path: "a.csv", version: "unknown", file_key: null },
+                { path: "e.csv", version: "v1", file_key: null },
+                { path: "l.csv", version: "v1", file_key: null },
+            ]);
+            expect(await rowsOfOlder("SELECT attempt_digest FROM cortex_index_root_profiles")).toEqual([{ attempt_digest: null }]);
+            expect(await rowsOfOlder("SELECT file_key FROM cortex_downloads")).toEqual([]);
             expect(await rowsOfOlder("SELECT path, file_key FROM cortex_outputs ORDER BY path")).toEqual([
                 { path: "empty.csv", file_key: null },
                 { path: "long.csv", file_key: null },

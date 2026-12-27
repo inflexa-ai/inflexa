@@ -11,8 +11,9 @@
  * one statement and tests the workflow in the next one.
  *
  * Order of the row locks: the profile rows, by id; then what hangs on them. A removal and an empty completion take the
- * words by `file_key COLLATE "C"`, then the download rows in the same order. A claim of the words that wait and an end
- * take the left files by `file_key COLLATE "C"`.
+ * words by `file_key COLLATE "C"`, then the download rows in the same order. A removal then takes the left files by
+ * `file_key COLLATE "C"`, then by index root, before the cascade, which would take them root by root. A claim of the
+ * words that wait and an end take the left files by `file_key COLLATE "C"`.
  *
  * The times are `TIMESTAMPTZ` from the database clock, and each accessor gives them as ISO 8601 text.
  */
@@ -718,9 +719,12 @@ export function listIndexRootProfileIds(q: Querier, after: string | null, limit:
  * The delete of the profile rows of the index roots `$1`. Their listed files and group notes go by cascade. The words
  * that a profile wrote and the download rows have no foreign key, thus the statement deletes them: those of the files
  * that the index roots list and those written for them, unless another index root lists the file. The words of a step
- * stay. Each CTE reads the listing from before the cascade.
+ * stay. It locks and deletes the left files in the order of the cleanup. Each CTE reads the listing from before the
+ * cascade.
  */
-const DELETE_PROFILES = `WITH listed AS (
+const DELETE_PROFILES = `WITH held_roots AS (
+        SELECT index_root_id FROM cortex_index_root_profiles WHERE index_root_id = ANY($1::text[]) ORDER BY index_root_id FOR UPDATE),
+    listed AS (
         SELECT DISTINCT file_key FROM cortex_listed_files WHERE index_root_id = ANY($1::text[]) AND file_key IS NOT NULL),
     held_words AS (
         SELECT n.file_key FROM cortex_file_notes n
@@ -729,19 +733,25 @@ const DELETE_PROFILES = `WITH listed AS (
                 UNION ALL
                 SELECT file_key FROM listed))
           AND n.index_root_id IS NOT NULL
+          AND (SELECT count(*) FROM held_roots) >= 0
           AND NOT EXISTS (SELECT FROM cortex_listed_files o WHERE o.file_key = n.file_key AND o.index_root_id <> ALL($1::text[]))
         ORDER BY n.file_key COLLATE "C" FOR UPDATE),
-    words AS (DELETE FROM cortex_file_notes n USING held_words h WHERE n.file_key = h.file_key),
+    words AS (DELETE FROM cortex_file_notes n USING held_words h WHERE n.file_key = h.file_key RETURNING 1),
     held_downloads AS (
         SELECT d.file_key FROM cortex_downloads d
         WHERE d.file_key = ANY(ARRAY(
                 SELECT file_key FROM cortex_downloads WHERE index_root_id = ANY($1::text[])
                 UNION ALL
                 SELECT file_key FROM listed))
+          AND (SELECT count(*) FROM words) >= 0
           AND NOT EXISTS (SELECT FROM cortex_listed_files o WHERE o.file_key = d.file_key AND o.index_root_id <> ALL($1::text[]))
         ORDER BY d.file_key COLLATE "C" FOR UPDATE),
-    downloads AS (DELETE FROM cortex_downloads d USING held_downloads h WHERE d.file_key = h.file_key)
-    DELETE FROM cortex_index_root_profiles WHERE index_root_id = ANY($1::text[])`;
+    downloads AS (DELETE FROM cortex_downloads d USING held_downloads h WHERE d.file_key = h.file_key RETURNING 1),
+    held_left AS (
+        SELECT FROM cortex_left_files WHERE index_root_id = ANY($1::text[]) AND (SELECT count(*) FROM downloads) >= 0
+        ORDER BY file_key COLLATE "C", index_root_id FOR UPDATE),
+    gone_left AS (DELETE FROM cortex_left_files WHERE index_root_id = ANY($1::text[]) AND (SELECT count(*) FROM held_left) >= 0 RETURNING 1)
+    DELETE FROM cortex_index_root_profiles WHERE index_root_id = ANY($1::text[]) AND (SELECT count(*) FROM gone_left) >= 0`;
 
 /** Delete the rows of a set of index roots, in one statement, and give the count. An empty set sends no statement. */
 export function deleteIndexRootProfiles(q: Querier | TransactionQuerier, indexRootIds: readonly string[]): ResultAsync<number, DbError> {

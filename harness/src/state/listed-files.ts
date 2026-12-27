@@ -9,7 +9,8 @@
  * only moved in its index root has no row at the end of the look.
  *
  * Order of the row locks of a write: the profile row of the index root (a key share), its listed rows by path, the marks
- * of the cleanup by key and organization, then its left files by key.
+ * of the cleanup by key and organization, then the left files that it deletes by key, then those that it inserts or
+ * updates by key.
  */
 
 import type { ResultAsync } from "neverthrow";
@@ -84,17 +85,18 @@ function relistedSql(keys: string, after: string): string {
  * The left files of the listed rows of `gone` (`index_root_id`, `path`, `file_key`, `group_key`), which the statement
  * deletes or gives another key, as the common table expression `departed`. A key gets a row when the index root `$1`
  * holds a result, the path is outside the folders `folders` of the known analyses, and no listed row of the index root
- * outside `gone` has the key. Two names of one key in two groups shut each group. A row that leaves again waits for the
- * next rewrite.
+ * outside `gone` has the key. Two names of one key in two groups shut each group. A left file that is still there keeps
+ * its group, and it shuts each group when it or the new one does, or when their groups differ. It waits for the next
+ * rewrite. The insert reads a count of `after`, thus it locks no left file before the locks of `after`.
  *
  * The `OFFSET 0` keeps the index root out of the choice of the index.
  */
-function departedSql(gone: string, folders: string): string {
+function departedSql(gone: string, folders: string, after: string): string {
     return `departed AS (
-        INSERT INTO cortex_left_files (index_root_id, file_key, group_key, any_group)
+        INSERT INTO cortex_left_files AS f (index_root_id, file_key, group_key, any_group)
         SELECT $1, g.file_key, min(g.group_key), bool_or(${anyGroupSql("g")}) OR count(DISTINCT g.group_key) > 1
         FROM ${gone} AS g
-        WHERE g.file_key IS NOT NULL
+        WHERE g.file_key IS NOT NULL AND (SELECT count(*) FROM ${after}) >= 0
           AND (SELECT p.result IS NOT NULL FROM cortex_index_root_profiles p WHERE p.index_root_id = $1)
           AND ${outsideFoldersSql("g.path", folders)}
           AND NOT EXISTS (
@@ -102,7 +104,8 @@ function departedSql(gone: string, folders: string): string {
               WHERE o.index_root_id = $1 AND o.path <> ALL(ARRAY(SELECT path FROM ${gone})))
         GROUP BY g.file_key
         ORDER BY g.file_key COLLATE "C"
-        ON CONFLICT (index_root_id, file_key) DO UPDATE SET group_key = EXCLUDED.group_key, any_group = EXCLUDED.any_group, rewrite_id = NULL
+        ON CONFLICT (index_root_id, file_key) DO UPDATE SET
+            any_group = f.any_group OR EXCLUDED.any_group OR f.group_key IS DISTINCT FROM EXCLUDED.group_key, rewrite_id = NULL
         RETURNING 1)`;
 }
 
@@ -133,16 +136,19 @@ export function readListedPage(q: Querier, indexRootId: string, after: string | 
  * that key takes. Each other row keeps its group. The `OFFSET 0` keeps the index root out
  * of the choice of the index: with no statistics, the primary key would read each row of the index root for each file.
  *
- * `replaced` holds the rows whose key goes, as they were before the write. A key of the input is listed, thus it is no
+ * `replaced` holds the rows whose key goes, as they were before the write. It locks each row of the page in the order of
+ * the paths, thus it also reads a key that another write committed while it waited. `written` reads its count, thus the
+ * locks come before the write, which would hide its rows from a locking read. A key of the input is listed, thus it is no
  * left file.
  */
 const UPSERT_LISTED_FILES = `WITH input AS (
         SELECT * FROM json_to_recordset($2::json)
             AS r(${PAGE_FIELDS}, shape text, members int, any_slice_name boolean, version text, modified_at timestamptz, file_key text)),
     replaced AS MATERIALIZED (
-        SELECT b.index_root_id, b.path, b.file_key, b.group_key FROM input r
+        SELECT b.index_root_id, b.path, b.file_key, b.group_key
+        FROM (SELECT path, file_key, version FROM input WHERE ${ROOT_HELD} ORDER BY path COLLATE "C") AS r
         CROSS JOIN LATERAL (SELECT index_root_id, path, file_key, group_key, version FROM cortex_listed_files
-                            WHERE index_root_id = $1 AND path = r.path OFFSET 0) AS b
+                            WHERE index_root_id = $1 AND path = r.path FOR NO KEY UPDATE) AS b
         WHERE b.file_key <> r.file_key OR (r.file_key IS NULL AND b.version <> r.version AND b.file_key IS NOT NULL)),
     written AS (
     INSERT INTO cortex_listed_files AS l (index_root_id, path, shape, members, any_slice_name, size_bytes, format, columns, version, modified_at, file_key, group_key)
@@ -157,7 +163,7 @@ const UPSERT_LISTED_FILES = `WITH input AS (
                (SELECT g.group_key FROM (SELECT index_root_id, group_key FROM cortex_listed_files WHERE file_key = r.file_key OFFSET 0) AS g
                 WHERE g.index_root_id = $1 AND g.group_key IS NOT NULL LIMIT 1) END
     FROM input r
-    WHERE ${ROOT_HELD}
+    WHERE ${ROOT_HELD} AND (SELECT count(*) FROM replaced) >= 0
     ORDER BY r.path COLLATE "C"
     ON CONFLICT (index_root_id, path) DO UPDATE SET
         shape = EXCLUDED.shape, members = EXCLUDED.members, any_slice_name = EXCLUDED.any_slice_name, size_bytes = EXCLUDED.size_bytes,
@@ -175,7 +181,7 @@ const UPSERT_LISTED_FILES = `WITH input AS (
     keyed_again AS (
         SELECT * FROM replaced
         WHERE file_key <> ALL(ARRAY(SELECT file_key FROM input WHERE file_key IS NOT NULL))),
-    ${departedSql("keyed_again", "$3")}
+    ${departedSql("keyed_again", "$3", "relisted")}
     SELECT count(*)::int AS written FROM written`;
 
 /**
@@ -220,7 +226,7 @@ const DELETE_LISTED_FILES = `WITH held AS (
     gone AS (
         DELETE FROM cortex_listed_files WHERE index_root_id = $1 AND path = ANY(ARRAY(SELECT path FROM held))
         RETURNING index_root_id, path, file_key, group_key),
-    ${departedSql("gone", "$3")}
+    ${departedSql("gone", "$3", "gone")}
     SELECT count(*)::int AS deleted FROM gone`;
 
 /**

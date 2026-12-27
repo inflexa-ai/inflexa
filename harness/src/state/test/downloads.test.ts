@@ -9,6 +9,7 @@ import { findDownloads, readDownloadSources, writeDownloads, type DownloadRow } 
 import { ensureIndexRootRow } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
 import { upsertListedFiles } from "../listed-files.js";
+import { begin, blockedBehind } from "./__fixtures__/locks.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -140,5 +141,49 @@ describe("readDownloadSources", () => {
         await list("s1", ["dl/a", "k-new"]);
 
         expect(await sourcesAt(["s1", "dl/a"])).toEqual([]);
+    });
+});
+
+describe("the order of the locks of a write", () => {
+    it("locks a row that it replaces before it deletes a row with a later key", async () => {
+        await write(request(["a"], { requestKey: "url:y" }));
+        await write(request(["b"]));
+        const writer = await begin(pool);
+        const take = (key: string) => writer.client.query("SELECT FROM cortex_downloads WHERE file_key = $1 FOR UPDATE", [key]);
+        await take("k-a");
+
+        const written = writeDownloads(pool, request(["a"]));
+        try {
+            await blockedBehind(pool, writer.pid, 1);
+            await take("k-b");
+        } finally {
+            await writer.client.query("COMMIT");
+            writer.client.release();
+        }
+
+        expect((await written).isOk()).toBe(true);
+    });
+
+    it("gives the pages of its insert in the order of the keys", async () => {
+        const names = Array.from({ length: 1001 }, (_, i) => String(1000 - i).padStart(4, "0"));
+        const writer = await begin(pool);
+        const insert = (key: string) =>
+            writer.client.query(
+                `INSERT INTO cortex_downloads (file_key, index_root_id, path, version, size_bytes, request_key, request_path, request_files, source, analysis_id)
+                 VALUES ($1, 's2', $1, 'v', 1, $1, $1, 1, '{}', 'a1')`,
+                [key],
+            );
+        await insert("k-0000");
+
+        const written = writeDownloads(pool, request(names));
+        try {
+            await blockedBehind(pool, writer.pid, 1);
+            await insert("k-1000");
+        } finally {
+            await writer.client.query("COMMIT");
+            writer.client.release();
+        }
+
+        expect((await written).isOk()).toBe(true);
     });
 });

@@ -7,7 +7,8 @@
  * the caller compares it with the version now, from a listing, a stat, or an item.
  *
  * Order of the row locks. A write takes the advisory lock of each index root of its rows, then the profile row of each
- * one, then the download rows of its requests by `file_key COLLATE "C"`, then the rows that it writes in the same order.
+ * one, then in one statement each row that it deletes or replaces, by `file_key COLLATE "C"`, before its first change.
+ * Its inserts follow the same order.
  * A removal of a drive locks the profile row first, and the cleanup locks the download rows in the order of the keys.
  */
 
@@ -100,24 +101,45 @@ function holdRoots(client: TransactionQuerier, indexRootIds: readonly string[]):
  */
 export function writeDownloads(pool: Connectable, rows: readonly DownloadRow[]): ResultAsync<void, DbError> {
     const accepted = rows.filter((row) => isItemPath(row.path) && isFileKey(row.fileKey));
-    const latest = [...new Map(accepted.map((row) => [row.fileKey, row] as const)).values()];
+    // The byte order of UTF-8 is the order of the collation `C`; the order of `<` on strings is not.
+    const latest = [...new Map(accepted.map((row) => [row.fileKey, row] as const)).values()].sort((a, b) =>
+        Buffer.compare(Buffer.from(a.fileKey), Buffer.from(b.fileKey)),
+    );
     const requests = [...new Map(rows.map((row) => [JSON.stringify([row.indexRootId, row.requestKey, row.requestPath]), row] as const)).values()];
     const indexRootIds = [...new Set(rows.map((row) => row.indexRootId))];
     if (rows.length === 0) return okAsync(undefined);
 
     return withTransaction(pool, "downloads.write", (client) => {
+        // One statement over the whole batch: a lock for each page would not follow the order of the keys.
+        const hold = (): ResultAsync<void, DbError> =>
+            tryMutation("downloads.hold", async () => {
+                await client.query({
+                    text: `SELECT FROM cortex_downloads
+                           WHERE file_key = ANY(ARRAY(
+                                   SELECT d.file_key FROM unnest($1::text[], $2::text[], $3::text[]) AS r(index_root_id, request_key, request_path)
+                                   JOIN cortex_downloads d
+                                     ON md5(d.request_key) = md5(r.request_key) AND d.request_key = r.request_key
+                                    AND d.index_root_id = r.index_root_id AND d.request_path = r.request_path
+                                   UNION ALL
+                                   SELECT unnest($4::text[])))
+                           ORDER BY file_key COLLATE "C" FOR UPDATE`,
+                    values: [
+                        requests.map((row) => row.indexRootId),
+                        requests.map((row) => row.requestKey),
+                        requests.map((row) => row.requestPath),
+                        latest.map((row) => row.fileKey),
+                    ],
+                });
+            });
         // Each delete runs before the first insert: a delete after a page would remove rows of the same batch.
         const replace = (): ResultAsync<unknown, DbError> =>
             eachPage(requests, (page) =>
                 tryMutation("downloads.replace", async () => {
                     await client.query({
-                        text: `WITH chosen AS (
-                                   SELECT d.file_key FROM cortex_downloads d
-                                   JOIN unnest($1::text[], $2::text[], $3::text[]) AS r(index_root_id, request_key, request_path)
-                                     ON md5(d.request_key) = md5(r.request_key) AND d.request_key = r.request_key
-                                    AND d.index_root_id = r.index_root_id AND d.request_path = r.request_path
-                                   ORDER BY d.file_key COLLATE "C" FOR UPDATE OF d)
-                               DELETE FROM cortex_downloads d USING chosen c WHERE d.file_key = c.file_key`,
+                        text: `DELETE FROM cortex_downloads d
+                               USING unnest($1::text[], $2::text[], $3::text[]) AS r(index_root_id, request_key, request_path)
+                               WHERE md5(d.request_key) = md5(r.request_key) AND d.request_key = r.request_key
+                                 AND d.index_root_id = r.index_root_id AND d.request_path = r.request_path`,
                         values: [page.map((row) => row.indexRootId), page.map((row) => row.requestKey), page.map((row) => row.requestPath)],
                     });
                 }),
@@ -153,6 +175,7 @@ export function writeDownloads(pool: Connectable, rows: readonly DownloadRow[]):
                 });
             });
         return holdRoots(client, indexRootIds)
+            .andThen(hold)
             .andThen(replace)
             .andThen(() => eachPage(latest, insert))
             .map(() => undefined);

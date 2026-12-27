@@ -4,9 +4,9 @@
  * row (`listed-files.ts`, `recordStoredFiles`). A region stays.
  *
  * A look that is not committed shows no row to a cleanup, and it deletes no mark that is not there yet, thus a cleanup
- * can mark a key that the look lists. Each cleanup starts with the delete of the marks of the listed keys
- * ({@link readUnlistedKeys}). One case stays: a key that leaves the listing again before the next cleanup keeps such a
- * mark, thus its words can go up to one interval of the cleanup before 30 days.
+ * can mark a key that the look lists. Each cleanup starts with the delete of the marks of the listed keys, and of the
+ * marks of the keys with nothing to delete ({@link readUnlistedKeys}). One case stays: a key that leaves the listing
+ * again before the next cleanup keeps such a mark, thus its words can go up to one interval of the cleanup before 30 days.
  *
  * Order of the row locks. {@link recordGoneAnswer} takes one advisory lock, thus one cleanup runs at a time. Then it
  * takes all marks of the asked keys, of each organization, by `file_key COLLATE "C"` and organization, the order of each
@@ -34,9 +34,18 @@ function unlisted(key: string): string {
     return `NOT EXISTS (SELECT FROM cortex_listed_files l WHERE l.file_key = ${key})`;
 }
 
+/**
+ * A join that gives `name.hit` when `table` has a row of the key. The `LIMIT` keeps it one probe of the key for each
+ * outer row: as an `EXISTS`, the planner can hash or scan the whole table.
+ */
+function probe(table: string, key: string, name: string): string {
+    return `LEFT JOIN LATERAL (SELECT true AS hit FROM ${table} p WHERE p.file_key = ${key} LIMIT 1) AS ${name} ON true`;
+}
+
 /** The first keys of a table after `$1` that no index root lists. */
 function unlistedKeysOf(table: "cortex_file_notes" | "cortex_downloads" | "cortex_left_files"): string {
-    return `(SELECT t.file_key FROM ${table} t WHERE t.file_key > $1 AND ${unlisted("t.file_key")} ORDER BY t.file_key LIMIT ${ITEM_PAGE_ROWS})`;
+    return `(SELECT t.file_key FROM ${table} t ${probe("cortex_listed_files", "t.file_key", "listed")}
+        WHERE t.file_key > $1 AND listed.hit IS NULL ORDER BY t.file_key LIMIT ${ITEM_PAGE_ROWS})`;
 }
 
 const UNLISTED_KEYS = `SELECT k.file_key
@@ -44,12 +53,16 @@ const UNLISTED_KEYS = `SELECT k.file_key
     ORDER BY k.file_key LIMIT ${ITEM_PAGE_ROWS}`;
 
 /**
- * The delete of each mark of a key that an index root lists, of each organization. The `LIMIT` of the lateral read keeps
- * it one probe of the key for each mark: as an `EXISTS`, the planner can hash all listed files.
+ * The delete of each mark, of each organization, whose key an index root lists, or whose key has no words, no download
+ * row, and no left file, thus nothing that a cleanup can delete.
  */
-const UNMARK_LISTED = `WITH marked AS (
+const UNMARK_DONE = `WITH marked AS (
         SELECT g.file_key FROM cortex_gone_files g
-        CROSS JOIN LATERAL (SELECT FROM cortex_listed_files l WHERE l.file_key = g.file_key LIMIT 1) AS listed
+        ${probe("cortex_listed_files", "g.file_key", "listed")}
+        ${probe("cortex_file_notes", "g.file_key", "noted")}
+        ${probe("cortex_downloads", "g.file_key", "downloaded")}
+        ${probe("cortex_left_files", "g.file_key", "departed")}
+        WHERE listed.hit OR (noted.hit IS NULL AND downloaded.hit IS NULL AND departed.hit IS NULL)
         ORDER BY g.file_key COLLATE "C", g.organization_id FOR UPDATE OF g)
     DELETE FROM cortex_gone_files WHERE file_key = ANY(ARRAY(SELECT file_key FROM marked))`;
 
@@ -61,7 +74,7 @@ const UNMARK_LISTED = `WITH marked AS (
  * is here, because a cleanup with no key to ask about records no answer.
  */
 export function readUnlistedKeys(q: Querier, after: string | null): ResultAsync<string[], DbError> {
-    const unmarked = after === null ? tryMutation("goneFiles.unmarkListed", () => q.query({ text: UNMARK_LISTED })).map(() => undefined) : okAsync(undefined);
+    const unmarked = after === null ? tryMutation("goneFiles.unmarkDone", () => q.query({ text: UNMARK_DONE })).map(() => undefined) : okAsync(undefined);
     return unmarked.andThen(() =>
         tryQuery("goneFiles.readUnlisted", async () => {
             // The check of each table refuses an empty key, and `''` sorts before each other text.
@@ -80,13 +93,14 @@ const DELETE_GONE = `WITH due AS (SELECT k.file_key FROM unnest($1::text[]) AS k
     held_words AS (
         SELECT n.file_key FROM cortex_file_notes n WHERE n.file_key = ANY(ARRAY(SELECT file_key FROM due))
         ORDER BY n.file_key COLLATE "C" FOR UPDATE),
-    words AS (DELETE FROM cortex_file_notes n USING held_words h WHERE n.file_key = h.file_key),
+    words AS (DELETE FROM cortex_file_notes n USING held_words h WHERE n.file_key = h.file_key RETURNING 1),
     held_downloads AS (
-        SELECT d.file_key FROM cortex_downloads d WHERE d.file_key = ANY(ARRAY(SELECT file_key FROM due))
+        SELECT d.file_key FROM cortex_downloads d WHERE d.file_key = ANY(ARRAY(SELECT file_key FROM due)) AND (SELECT count(*) FROM words) >= 0
         ORDER BY d.file_key COLLATE "C" FOR UPDATE),
-    downloads AS (DELETE FROM cortex_downloads d USING held_downloads h WHERE d.file_key = h.file_key),
+    downloads AS (DELETE FROM cortex_downloads d USING held_downloads h WHERE d.file_key = h.file_key RETURNING 1),
     held_left AS (
         SELECT l.index_root_id, l.file_key FROM cortex_left_files l WHERE l.file_key = ANY(ARRAY(SELECT file_key FROM due))
+          AND (SELECT count(*) FROM downloads) >= 0
         ORDER BY l.file_key COLLATE "C", l.index_root_id FOR UPDATE),
     gone_left AS (DELETE FROM cortex_left_files l USING held_left h WHERE l.index_root_id = h.index_root_id AND l.file_key = h.file_key),
     marks AS (DELETE FROM cortex_gone_files WHERE file_key = ANY(ARRAY(SELECT file_key FROM due)))

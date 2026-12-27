@@ -70,7 +70,39 @@ describe("readUnlistedKeys", () => {
     });
 });
 
+describe("the start of a cleanup", () => {
+    it("deletes the mark of a key that has no words, no download row, and no left file", async () => {
+        await know("k1");
+        await pool.query("INSERT INTO cortex_left_files (index_root_id, file_key, any_group) VALUES ('src1', 'k-left', false)");
+        await pool.query("INSERT INTO cortex_gone_files (organization_id, file_key) VALUES ('o1', 'k1'), ('o1', 'k-left'), ('o1', 'k-none')");
+
+        (await readUnlistedKeys(pool, null))._unsafeUnwrap();
+
+        expect(await keysIn("cortex_gone_files")).toEqual(["k1", "k-left"]);
+    });
+});
+
 describe("recordGoneAnswer", () => {
+    it("locks the words before the download rows", async () => {
+        await know("k1");
+        await answer("o1", ["k1"], ["k1"]);
+        await age(30);
+        const writer = await begin(pool);
+        const take = (table: string) => writer.client.query(`SELECT FROM ${table} WHERE file_key = 'k1' FOR UPDATE`);
+        await take("cortex_file_notes");
+
+        const cleaned = recordGoneAnswer(pool, "o1", { asked: ["k1"], gone: ["k1"] });
+        try {
+            await blockedBehind(pool, writer.pid, 1);
+            await take("cortex_downloads");
+        } finally {
+            await writer.client.query("COMMIT");
+            writer.client.release();
+        }
+
+        expect((await cleaned)._unsafeUnwrap()).toEqual({ marked: 0, deleted: 1 });
+    });
+
     it("only marks at the first answer, and also 29 days later", async () => {
         await know("k1", "k2");
 

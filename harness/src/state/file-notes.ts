@@ -301,18 +301,23 @@ const REPLACE_PROFILE_GROUPS = `INSERT INTO cortex_group_notes AS n (owner_id, o
  * The folders are tested only for the keys with older words: a scalar subquery of each such word reads the listed files
  * by the key alone. Thus no plan reads the files of the drive for each word, also with no statistics.
  */
-const DELETE_OLDER = `WITH groups AS (
-        DELETE FROM cortex_group_notes
-        WHERE owner_id = $1 AND owner_kind = 'index_root' AND (generation IS NULL OR generation < $2::bigint) AND ${generationHeld("$2::bigint")}
-        RETURNING 1),
-    chosen AS (
+const DELETE_OLDER = `WITH chosen AS (
         SELECT w.file_key FROM cortex_file_notes w
         WHERE ${generationHeld("$2::bigint")}
           AND w.file_key = ANY(ARRAY(SELECT file_key FROM cortex_listed_files WHERE index_root_id = $1 AND file_key IS NOT NULL))
           AND w.index_root_id IS NOT NULL AND w.generation < $2::bigint
           AND (SELECT bool_or(l.index_root_id = $1 AND ${outsideFoldersSql("l.path", "$3")}) FROM cortex_listed_files l WHERE l.file_key = w.file_key)
         ORDER BY w.file_key COLLATE "C" FOR UPDATE),
-    words AS (DELETE FROM cortex_file_notes n USING chosen c WHERE n.file_key = c.file_key RETURNING 1)
+    words AS (DELETE FROM cortex_file_notes n USING chosen c WHERE n.file_key = c.file_key RETURNING 1),
+    held_groups AS (
+        SELECT owner_id, owner_kind, target, key FROM cortex_group_notes
+        WHERE owner_id = $1 AND owner_kind = 'index_root' AND (generation IS NULL OR generation < $2::bigint) AND ${generationHeld("$2::bigint")}
+          AND (SELECT count(*) FROM words) >= 0
+        ORDER BY key COLLATE "C", target FOR UPDATE),
+    groups AS (
+        DELETE FROM cortex_group_notes n USING held_groups h
+        WHERE n.owner_id = h.owner_id AND n.owner_kind = h.owner_kind AND n.target = h.target AND n.key = h.key
+        RETURNING 1)
     SELECT ((SELECT count(*) FROM groups) + (SELECT count(*) FROM words))::int AS deleted`;
 
 /** The delete of {@link DELETE_OLDER}, also for the completion of a drive with no file to describe. */

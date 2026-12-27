@@ -12,6 +12,7 @@ import {
     queryEmbeddedDigests,
     queryFileNotes,
     readProfileWords,
+    deleteOlderProfileNotes,
     replaceProfileNotes,
     setListedGroups,
     setOutputGroups,
@@ -23,6 +24,7 @@ import {
 } from "../file-notes.js";
 import { upsertListedFiles, type ListedFile } from "../listed-files.js";
 import { recordStoredFiles } from "../outputs.js";
+import { begin, blockedBehind } from "./__fixtures__/locks.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -305,5 +307,26 @@ describe("queryFileNotes", () => {
         (await upsertStepNotes(pool, { analysisId: "a2", projectId: "p1" }, [stepNote(PATH, "of a2")]))._unsafeUnwrap();
 
         expect(await read({ outputsProtected: true })).toEqual([]);
+    });
+});
+
+describe("the order of the locks of the end of a replace", () => {
+    it("locks the words before the group notes", async () => {
+        await list("src1", listed("a.csv", "k1"));
+        const generation = await replace("src1", [fileNote("k1", "old"), groupNote("g")], true);
+        const writer = await begin(pool);
+        await writer.client.query("SELECT FROM cortex_file_notes WHERE file_key = 'k1' FOR UPDATE");
+
+        const newer = String(BigInt(generation) + 1n);
+        const deleted = deleteOlderProfileNotes(pool, "src1", newer, []);
+        try {
+            await blockedBehind(pool, writer.pid, 1);
+            await writer.client.query("SELECT FROM cortex_group_notes FOR UPDATE");
+        } finally {
+            await writer.client.query("COMMIT");
+            writer.client.release();
+        }
+
+        expect((await deleted)._unsafeUnwrap()).toBe(2);
     });
 });

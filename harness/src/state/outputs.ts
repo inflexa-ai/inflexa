@@ -229,9 +229,9 @@ export function deleteSessionOutputs(q: Querier, analysisId: string, paths: read
 
 /**
  * The move of the words that hang on the outputs of `$1` in `source` (`path`, `file_key`) to the keys. The newest note
- * of a key moves, and the note that the key had goes. The rows on keys are locked first, by key, and then the rows on
- * outputs, by path: the order of each writer of words. Each step reads the one before it, thus the delete runs before
- * the update takes the key. `after` names a part of the statement whose row locks come before the first word.
+ * of a key moves, and it replaces the note that the key has, also one that a write commits while this statement runs.
+ * The rows on keys are locked first, by key, and then the rows on outputs, by path: the order of each writer of words.
+ * Each step reads the one before it. `after` names a part of the statement whose row locks come before the first word.
  */
 function moveWordsSql(source: string, after?: string): string {
     return `words AS (
@@ -242,18 +242,24 @@ function moveWordsSql(source: string, after?: string): string {
         SELECT k.file_key FROM cortex_file_notes k
         WHERE k.file_key = ANY(ARRAY(SELECT file_key FROM words WHERE rank = 1))
         ORDER BY k.file_key COLLATE "C" FOR UPDATE),
-    replaced AS (DELETE FROM cortex_file_notes AS n USING held_keys h WHERE n.file_key = h.file_key RETURNING 1),
     held_paths AS (
         SELECT u.path FROM cortex_file_notes u
-        WHERE u.analysis_id = $1 AND u.path = ANY(ARRAY(SELECT path FROM words)) AND (SELECT count(*) FROM replaced) >= 0
+        WHERE u.analysis_id = $1 AND u.path = ANY(ARRAY(SELECT path FROM words)) AND (SELECT count(*) FROM held_keys) >= 0
         ORDER BY u.path COLLATE "C" FOR UPDATE),
-    beaten AS (
+    taken AS (
         DELETE FROM cortex_file_notes AS n USING words w
-        WHERE w.rank > 1 AND n.analysis_id = $1 AND n.path = w.path AND (SELECT count(*) FROM held_paths) >= 0),
+        WHERE n.analysis_id = $1 AND n.path = w.path AND (SELECT count(*) FROM held_paths) >= 0
+        RETURNING w.file_key AS to_key, w.rank, ${MOVED_FIELDS.map((field) => `n.${field}`).join(", ")}),
     moved AS (
-        UPDATE cortex_file_notes AS n SET file_key = w.file_key, path = NULL FROM words w
-        WHERE w.rank = 1 AND n.analysis_id = $1 AND n.path = w.path AND (SELECT count(*) FROM held_paths) >= 0)`;
+        INSERT INTO cortex_file_notes (file_key, ${MOVED_FIELDS.join(", ")})
+        SELECT to_key, ${MOVED_FIELDS.join(", ")} FROM taken WHERE rank = 1
+        ORDER BY to_key COLLATE "C"
+        ON CONFLICT (file_key) DO UPDATE SET
+            index_root_id = NULL, generation = NULL, ${MOVED_FIELDS.map((field) => `${field} = EXCLUDED.${field}`).join(", ")})`;
 }
+
+/** The columns that a note keeps when it moves from an output to a key. */
+const MOVED_FIELDS = ["analysis_id", "target", "title", "words", "kind", "watch_out", "embedding", "text_digest", "updated_at"] as const;
 
 /**
  * The second statement of a page: `$1` the analysis, `$2` its paths. A write of words holds the row of an output while
@@ -280,8 +286,9 @@ function ofNewDataset(column: string): string {
  *   file: a Zarr store by the metadata of its root, and a series by each of its files. A part of a series can have
  *   another first name than the whole, and a call with a part changes no key.
  * - The words of an output that has a key now move to the key: see {@link moveWordsSql}.
- * - `targets` are the rows of the listing. A dataset that is listed keeps its facts, and gets only the key. A listed row
- *   of a file whose output is a dataset now takes the shape and the facts of the output.
+ * - `targets` are the rows of the listing. A dataset that is listed keeps its facts, and gets only the key of a dataset
+ *   entry, not that of a file. A listed file of another version and no key loses its key. A listed row of a file whose
+ *   output is a dataset now takes the shape and the facts of the output.
  * - Only a key that gets a listed row loses its marks and its left file: a path too long below the folder gets none.
  */
 const RECORD_STORED_PAGE = `WITH input AS (
@@ -311,7 +318,8 @@ const RECORD_STORED_PAGE = `WITH input AS (
         FROM targets t WHERE octet_length(t.path) <= 1024
         ORDER BY t.path COLLATE "C"
         ON CONFLICT (index_root_id, path) DO UPDATE SET
-            file_key = COALESCE(EXCLUDED.file_key, l.file_key),
+            file_key = CASE WHEN l.shape = 'file' THEN COALESCE(EXCLUDED.file_key, CASE WHEN l.version = EXCLUDED.version THEN l.file_key END)
+                WHEN EXCLUDED.shape = 'file' THEN l.file_key ELSE COALESCE(EXCLUDED.file_key, l.file_key) END,
             shape = ${ofNewDataset("shape")},
             members = ${ofNewDataset("members")},
             any_slice_name = ${ofNewDataset("any_slice_name")},
@@ -324,9 +332,11 @@ const RECORD_STORED_PAGE = `WITH input AS (
                 ELSE l.changed_at END
         RETURNING file_key),
     ${unmarkSql("SELECT file_key FROM listed", "listed")},
-    relisted AS (
-        DELETE FROM cortex_left_files
-        WHERE index_root_id = $2 AND file_key = ANY(ARRAY(SELECT file_key FROM listed)) AND (SELECT count(*) FROM unmarked) >= 0 RETURNING 1),
+    held_left AS (
+        SELECT file_key FROM cortex_left_files
+        WHERE index_root_id = $2 AND file_key = ANY(ARRAY(SELECT file_key FROM listed)) AND (SELECT count(*) FROM unmarked) >= 0
+        ORDER BY file_key COLLATE "C" FOR UPDATE),
+    relisted AS (DELETE FROM cortex_left_files WHERE index_root_id = $2 AND file_key = ANY(ARRAY(SELECT file_key FROM held_left)) RETURNING 1),
     ${moveWordsSql("matched", "relisted")}
     SELECT count(*)::int AS changed FROM written`;
 
