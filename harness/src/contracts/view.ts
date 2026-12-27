@@ -506,6 +506,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({
         kind: z.literal("table"),
         source,
+        sheet: orNull(z.string().min(1)).describe("The name of the sheet of a workbook. Null is its first sheet."),
         form,
         chart: orNull(ViewChartSchema).describe("Null lets the app pick the chart from the columns."),
         axes: z.strictObject({ x: axis, y: axis }).prefault({}),

@@ -262,6 +262,14 @@ describe("a view", () => {
         expect(refusalOf({ kind: "file", source, textSize: "huge" })).toStartWith("textSize: Invalid option");
     });
 
+    it("scenario: The second sheet of a workbook", () => {
+        const workbook = { kind: "table", source: { path: "/project/s1/results.xlsx" } };
+
+        expect(ViewSchema.parse({ ...workbook, sheet: "Treated" })).toMatchObject({ sheet: "Treated" });
+        expect(ViewSchema.parse(workbook)).toMatchObject({ sheet: null });
+        expect(refusalOf({ ...workbook, sheet: "" })).toContain("sheet");
+    });
+
     it("scenario: Two hidden tracks", () => {
         const genome = (hiddenTracks: string[]): object => ({ kind: "genome", source, hiddenTracks });
 
