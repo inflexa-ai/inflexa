@@ -450,3 +450,21 @@ When a view holds a shape on an image, a volume, or a map of cells, the record f
 #### Scenario: A view with no shape
 - **WHEN** a message comes with a view of a volume with no region
 - **THEN** the record says no unit
+
+### Requirement: The view of a table names its sheet
+
+The view of a table MUST be able to name one sheet of a workbook by its name. Null MUST be the first sheet, and it MUST be the default.
+
+#### Scenario: The second sheet of a workbook
+
+- **WHEN** a reader parses a view of a workbook with the sheet `Treated`
+- **THEN** the view has this sheet, and a view that names none has null
+
+### Requirement: The view of cells names the points that show their name
+
+The view of cells MUST hold the points of the map that show their name: the place of each row in the file from 0, and its name. The list MUST have the form and the limit of the labelled points of a table, 50 points, and it MUST be empty by default.
+
+#### Scenario: Cells with a name on the map
+
+- **WHEN** a view of cells names two rows as its labelled points
+- **THEN** the parse keeps them, a view with no such list has an empty one, and a list of 51 points is refused
