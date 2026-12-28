@@ -84,6 +84,8 @@ const FAILED: ServerState = {
 type MachineWorld = {
     file: ServerDiscovery | null;
     activity: ServerActivity;
+    /** The body of each other route, by its path. */
+    bodies: Map<string, unknown>;
     stops: number[];
     /** The path of each request that a listener got. */
     requests: string[];
@@ -108,6 +110,7 @@ function machine(): { opts: EnsureServerOpts; world: MachineWorld } {
     const world: MachineWorld = {
         file: null,
         activity: IDLE,
+        bodies: new Map<string, unknown>(),
         stops: [],
         requests: [],
         listening: new Map<number, { state: ServerState; status?: number; hangs?: true }>(),
@@ -150,6 +153,8 @@ function machine(): { opts: EnsureServerOpts; world: MachineWorld } {
                 world.file = null;
                 return Promise.resolve(Response.json({ mode: "drain", activeTurns: 0 }, { status: 202 }));
             }
+            const own = world.bodies.get(pathname);
+            if (own !== undefined) return Promise.resolve(Response.json(own));
             const body = listener.status === undefined ? listener.state : { error: "unauthorized", message: "wrong token" };
             return Promise.resolve(Response.json(body, { status: listener.status ?? 200 }));
         },
@@ -270,6 +275,60 @@ describe("ensureServer: version skew", () => {
         expect((await ensureServer(opts))._unsafeUnwrap().state.version).toBe("0.0.1");
         expect([world.stops, world.starts]).toEqual([[], 0]);
         expect(world.notices.join("\n")).toContain("It has active work (1 chat turn), thus it keeps running.");
+    });
+
+    describe("an older server with a run that waits", () => {
+        const [R1, R2, A1] = ["50c2717f-31d3-459d-b486-8c2ae29286ba", "9ce987c5-6ec2-4ad3-8cd9-e8c26c972bdf", "01a2b8db-8aff-7486-b8a3-9be9223fe496"];
+        const runs = (count: number): ServerActivity => ({ stopping: null, turns: 0, durable: { state: "counted", runs: count } });
+        const step = (stepId: string, status: string) => ({ stepId, status });
+        const waitOf = (stepId: string, state = "paused") => ({ workflowId: `${R1}-1`, waiter: { kind: "step", stepId }, state, attempt: 0 });
+        const work = (workId: string, waiting: unknown = [waitOf("T1S2")]) => ({ workId, kind: "run", analysisId: A1, waiting });
+        const list = (...pausedWork: unknown[]) => ({ pausedWork, total: pausedWork.length, page: 0, perPage: 100, hasMore: false });
+        const run = { status: "running", planTitle: "Three\u001B[2K steps", steps: [step("T1S1", "completed"), step("T1S2", "running")] };
+
+        /** The lines of the client beside an older server that gives `paused` as its list, and `bodies` as its runs. */
+        async function noticesOf(activity: ServerActivity, paused: unknown, bodies: Record<string, unknown>): Promise<string> {
+            const { opts, world } = machine();
+            runServer(world, { ...DISCOVERY, version: "0.0.1" }, { ...STARTING, version: "0.0.1" });
+            world.activity = activity;
+            world.bodies.set("/api/v1/paused-work", paused);
+            for (const [id, body] of Object.entries(bodies)) world.bodies.set(`/api/v1/analyses/${A1}/run/${id}`, body);
+            expect((await ensureServer(opts))._unsafeUnwrap().state.version).toBe("0.0.1");
+            expect([world.stops, world.starts]).toEqual([[], 0]);
+            return world.notices.join("\n");
+        }
+
+        test("only a paused run: the line names it and gives the resume and the stop", async () => {
+            const line = await noticesOf(runs(1), list(work(R1)), { [R1]: run });
+            expect(line).toContain(`Only a paused run holds it: "Three[2K steps" (run ${R1}).`);
+            expect(line).toContain("Resume the run in the Inflexa window that is still open");
+            expect(line).toContain("run `inflexa server stop`");
+            expect(line).toContain("a retry keeps each complete step");
+            expect(line).not.toContain("when the work ends");
+        });
+
+        test("only paused runs: the line names each one, and a paused synthesis is a paused run", async () => {
+            const synthesis = { workflowId: R2, waiter: { kind: "synthesis" }, state: "paused", attempt: 0 };
+            const bodies = { [R1]: run, [R2]: { status: "running", planTitle: null, steps: [step("T1S1", "completed"), step("synthesis", "running")] } };
+            const line = await noticesOf(runs(2), list(work(R1), work(R2, [synthesis])), bodies);
+            expect(line).toContain(`Only paused runs hold it: "Three[2K steps" (run ${R1}), run ${R2}.`);
+        });
+
+        test.each<[string, ServerActivity, unknown, Record<string, unknown>]>([
+            ["a run that works beside a paused one", runs(2), list(work(R1)), { [R1]: run }],
+            ["a paused run with another step that works", runs(1), list(work(R1)), { [R1]: { ...run, steps: [...run.steps, step("T1S3", "running")] } }],
+            ["a run that tries again on its own", runs(1), list(work(R1, [waitOf("T1S2", "retrying")])), { [R1]: run }],
+            ["a run with no wait", runs(1), list(work(R1, [])), { [R1]: { ...run, steps: [] } }],
+            ["a wait of a kind that no run has", runs(1), list(work(R1, [{ ...waitOf("T1S2"), waiter: { kind: "turn", stepId: "T1S2" } }])), { [R1]: run }],
+            ["a run that ended after the list", runs(1), list(work(R1)), { [R1]: { ...run, status: "completed", steps: [] } }],
+            ["one paused run that comes two times beside a run that works", runs(2), list(work(R1), work(R1)), { [R1]: run }],
+            ["a chat turn beside a paused run", { ...runs(1), turns: 1 }, list(work(R1)), { [R1]: run }],
+            ["a list of another form", runs(1), { items: [] }, {}],
+            ["a run of another form", runs(1), list(work(R1)), { [R1]: { status: "running" } }],
+            ["an id that is no id", runs(1), list(work("..")), {}],
+        ])("%s keeps the line about active work", async (_kind, activity, paused, bodies) => {
+            expect(await noticesOf(activity, paused, bodies)).toContain("Run `inflexa server stop` when the work ends.");
+        });
     });
 
     test("an older production server on the former port 8431 with active work stays, and the client uses it on 8431 through its discovery file (scenario: A server of the former version keeps its port until it stops)", async () => {
