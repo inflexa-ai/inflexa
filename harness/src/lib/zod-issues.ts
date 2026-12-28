@@ -25,8 +25,9 @@
  *    string that broke a maximum length, because the Zod message gives the
  *    bound and never the length that arrived.
  *  - `repairToolInput` — an **issue-guided** repair: only a path where the
- *    schema wanted an `object` or `array` and found a string is even considered,
- *    so a tool that legitimately declares a `z.string()` field is never touched.
+ *    schema wanted an `object`, an `array`, or a `number` and found a string is
+ *    even considered, so a tool that legitimately declares a `z.string()` field
+ *    is never touched.
  *    It makes validation *reachable*; it never substitutes for it. The caller
  *    re-runs the full schema over the repaired value, and the tool's own
  *    semantic checks still run unchanged.
@@ -71,8 +72,8 @@ const TRAILING_CALL_TAGS = /<\/parameter>\s*(?:<\/invoke>\s*)?$/;
  * Fires for a `too_big` issue on a string, which yields the length that arrived
  * and the count to remove.
  *
- * Fires otherwise only for an `invalid_type` issue wanting an `object` or an
- * `array` whose path resolves to a string, and only when that string
+ * Fires otherwise only for an `invalid_type` issue wanting an `object`, an
+ * `array`, or a `number` whose path resolves to a string, and only when that string
  * demonstrably *is* the expected value:
  *
  *  1. it parses in full as JSON of the expected type → double encoding, and
@@ -113,10 +114,11 @@ export function hintForZodIssue(issue: z.core.$ZodIssue, input: unknown): string
  * repairs applied, or `undefined` when nothing was repaired.
  *
  * The repair is guided entirely by `error`: a path is considered only when the
- * schema reported an `invalid_type` there wanting an `object` or `array` and the
- * value sitting at that path is a string. The parsed result is accepted only if
- * its own type matches what the schema expected, so a string field that happens
- * to hold JSON-looking text is never rewritten.
+ * schema reported an `invalid_type` there wanting an `object`, an `array`, or a
+ * `number` and the value sitting at that path is a string. The parsed result is
+ * accepted only if its own type matches what the schema expected, so a string
+ * field that happens to hold JSON-looking text is never rewritten. A number is
+ * repaired only when the string is one JSON number and nothing else.
  *
  * The input object graph is never mutated: the repaired copy shares every
  * untouched branch and clones only along the paths it patches. Repaired content
@@ -134,7 +136,7 @@ export function repairToolInput(input: unknown, error: z.ZodError): unknown {
             const value = resolvePath(repaired, issue.path);
             if (typeof value !== "string" || value.length > MAX_REPAIRABLE_STRING_LENGTH) continue;
 
-            const parsed = parseAs(value, expected) ?? parseAs(stripWrappers(value).text, expected);
+            const parsed = parseAs(value, expected) ?? (expected === "number" ? undefined : parseAs(stripWrappers(value).text, expected));
             if (parsed === undefined) continue;
 
             repaired = setAtPath(repaired, issue.path, parsed.value);
@@ -184,11 +186,14 @@ function hintForOverLongString(issue: z.core.$ZodIssue, input: unknown): string 
     return `This argument arrived with ${value.length} characters. Remove at least ${excess} characters, and send it again.`;
 }
 
-/** The `object`/`array` expectation of an `invalid_type` issue, if it has one. */
-function repairableExpectation(issue: z.core.$ZodIssue): "object" | "array" | undefined {
+type RepairableType = "object" | "array" | "number";
+
+/** The type that an `invalid_type` issue wants, when a string can hold a value of it. */
+function repairableExpectation(issue: z.core.$ZodIssue): RepairableType | undefined {
     if (issue.code !== "invalid_type") return undefined;
     if (issue.expected === "object") return "object";
     if (issue.expected === "array") return "array";
+    if (issue.expected === "number") return "number";
     return undefined;
 }
 
@@ -198,8 +203,10 @@ function repairableExpectation(issue: z.core.$ZodIssue): "object" | "array" | un
  * `undefined` stays distinguishable from "did not parse" — a `null` never
  * matches either expectation, but the cell keeps the caller's checks honest.
  */
-function parseAs(raw: string, expected: "object" | "array"): { readonly value: unknown } | undefined {
+function parseAs(raw: string, expected: RepairableType): { readonly value: unknown } | undefined {
     try {
+        // JSON permits white space around a value, and an exact number has none.
+        if (expected === "number") return raw === raw.trim() ? { value: parseJsonAs(raw, z.number()) } : undefined;
         if (expected === "array") return { value: parseJsonAs(raw, z.array(z.json())) };
         return { value: parseJsonAs(raw, UnknownRecordSchema) };
     } catch {
