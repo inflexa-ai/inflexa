@@ -76,11 +76,11 @@ export function createShowUserTool({
         id: "show_user",
         description:
             "Display content you composed or looked up that exists in no artifact — a chart that you drew with `draw_chart` and looked at, a code snippet you are " +
-            "proposing, a markdown synthesis, an SVG diagram, a table you built, or a 3-D protein structure from AlphaFold DB " +
+            "proposing, an SVG diagram, a table you built, or a 3-D protein structure from AlphaFold DB " +
             "(kind=structure, by the URL `alphafold_prediction` returned). The content is inlined on the wire. " +
             "Pick this tool by what you are referencing, not by how the output looks: " +
             "Not for an existing file: reference it with `show_file` (images, CSVs, PDFs, notebooks) instead of pasting its bytes. " +
-            "Your own prose about the results is content you compose, so it belongs here. " +
+            "Your prose goes into the reply, not into a card. " +
             "Not for a stored plan: use `show_plan`. " +
             "Markdown image syntax that points at a workspace file (`![](runs/.../volcano.png)`) renders as a broken image, " +
             "because the chat UI cannot resolve workspace-relative paths. " +

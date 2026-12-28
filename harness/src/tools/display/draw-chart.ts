@@ -104,7 +104,7 @@ export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawChartInpu
             "`missingColumns` names each column of an `encode` that the data does not have: such a chart draws other data than you mean. " +
             "The colors of the app can differ from the picture. " +
             "For a heatmap of a matrix, the intersections of sets, a survival curve, a distribution in each group (violin), a forest plot, an enrichment or marker dot plot, a volcano, MA, Manhattan, QQ, PCA, ROC, or GSEA plot, and flows between stages (sankey), and for a scatter, embedding, bar, line, histogram, or box plot of a file, give `view`: it draws the canonical form, with its risk table, trees, guide lines, or legend. " +
-            "The `facts` of a view give the rows after its filters, the count of each group, and the names that the picture writes: take each number from there, not from the picture. `leftOut` names what the view sets and the picture does not show. " +
+            "The `facts` of a view give the rows after its filters, the count of each group, and the names that the picture writes: take each number from there, not from the picture. `leftOut` names what the view sets and the picture does not show. It is for you: correct the chart, and tell the person only what changes how they read it. " +
             "For each other chart, author `spec`. " +
             "For a chart file in a document, use `render_chart` in a script.",
         inputSchema: drawChartInput,

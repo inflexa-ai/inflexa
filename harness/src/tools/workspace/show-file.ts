@@ -42,7 +42,7 @@ const ShowFileInputSchema = z.object({
         .min(1)
         .max(MAX_FILES)
         .describe(
-            `The files to show together, 1 to ${MAX_FILES} per call; multiple render as ONE gallery card. Pass all the figures that one prose section discusses in a single call. Figures for different sections go in separate calls.`,
+            `The files to show together, 1 to ${MAX_FILES} per call; multiple render as ONE gallery card. Pass the one file that answers, or the files that the person asked for.`,
         ),
     view: shortViewInput
         .optional()
@@ -74,7 +74,7 @@ export function createShowFileTool({ readAccess }: Pick<WorkspaceFilesystem, "re
             "`shown: false` with `invalid_path` means a path has a `..` segment, names a place that you cannot read, or names a whole drive or analysis. " +
             "With `view`, one file opens beside the chat as you describe it, for example a map of cells colored by a gene. For a chart of a table, use `draw_chart` and `show_user`. " +
             '`not_in_the_open_tab` means that the open tab does not show this file as this kind: use `tab: "new"`. ' +
-            "Up to 10 files per call, rendered as one gallery: pass all the figures that one prose section discusses in one call. " +
+            "Show the one file that answers, or the files that the person asked for, up to 10 in one gallery. " +
             "Markdown image syntax that points at a workspace file does not render, so this tool is the only way to show one.",
         inputSchema: ShowFileInputSchema,
         view: "none",

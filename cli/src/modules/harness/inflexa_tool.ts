@@ -579,7 +579,7 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
         description:
             "Run the local `inflexa` command-line tool — the host's control surface for the environment an analysis runs in. " +
             'Pass `argv` as the list of words after `inflexa` (e.g. ["--help"], or ["--version"]). ' +
-            "You run these commands yourself: tell the user what you will do or what you did, not a command to type. " +
+            "You run these commands yourself: tell the user the result, not a command to type. " +
             "When the environment is missing something the work needs, look here before telling the user it cannot be had: " +
             "provisioning you can drive through this tool is a real option, not something out of reach. " +
             "The commands below are the entire surface available to you, listed without their arguments and options — " +
