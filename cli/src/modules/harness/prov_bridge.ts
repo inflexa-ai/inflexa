@@ -68,29 +68,25 @@ import { messageOf } from "../../lib/cause.ts";
 // across events. Files, command-scoped inputs, and command activities all originate here; step
 // lifecycle stays at the scheduler.
 
-/** Which provider answered the replies of a piece of work: a run by its run id, and a chat by its thread id. */
+/** Which provider answered the replies of a piece of work: a run by its run id, and a chat turn by its turn id. */
 export type ReplyProvider = {
-    /** Note the start of a run or of a chat turn, with the time of its FIRST start. */
-    readonly workStarted: (id: string, startedAtMs: number) => void;
-    /** The provider slug for work that started in this process, else `null`. */
+    /** The provider slug, or `null` for work that a recovery resumed and for work with no id. */
     readonly ofWork: (id: string | undefined) => string | null;
 };
 
 /**
  * One connection answers each reply of a process, because a change of the connection starts a new process. No reply
- * records its provider. Thus only work that started in this process has a known provider: work that goes on after a
- * restart can hold replies of the earlier connection. The time of the first start tells the two apart, because a
- * recovery gives it again. A pause or an approval waits in its process, thus it changes nothing.
+ * records its provider. Thus resumed work has no known provider: it can hold replies of the connection of an earlier
+ * process. `resumed` gives the ids of the workflows that were live before the launch of DBOS, which are the ones that a
+ * recovery can resume, or `null` when nobody could read them. A pause or an approval waits in its process, thus it
+ * changes nothing.
  */
-export function createReplyProvider(slug: string, now: () => number = Date.now): ReplyProvider {
-    const processStartedAtMs = now();
-    const known = new Set<string>();
+export function createReplyProvider(slug: string, resumed: () => ReadonlySet<string> | null): ReplyProvider {
     return {
-        workStarted: (id, startedAtMs) => {
-            if (startedAtMs >= processStartedAtMs) known.add(id);
-            else known.delete(id);
+        ofWork: (id) => {
+            const ids = resumed();
+            return id === undefined || ids === null || ids.has(id) ? null : slug;
         },
-        ofWork: (id) => (id !== undefined && known.has(id) ? slug : null),
     };
 }
 
@@ -478,7 +474,6 @@ export function createRunProvenanceEmitter(replies: ReplyProvider): (event: RunP
     return (event: RunProvenanceEvent): void => {
         switch (event.type) {
             case "run_started":
-                replies.workStarted(event.runId, event.atMs);
                 Bus.emit("inflexa", {
                     type: "prov.run_started",
                     analysisId: event.analysisId,
@@ -533,12 +528,11 @@ type ReportBlockAct = Extract<SessionProvenanceEvent, { blockId: string }>;
  * object. Thus a widened seam shape fails to compile here, and it never reaches a subscriber
  * unannounced.
  *
- * The session of the act names its run or its thread. Only an act with no model can come without a session.
+ * The session of the act names its run or its turn. Only an act with no model can come without a session.
  */
 export function createSessionEmit(replies: ReplyProvider): (event: SessionProvenanceEvent, session?: ActSession) => void {
     return (event, session): void => {
-        const thread = session?.scope.kind === "analysis" ? session.scope.threadId : undefined;
-        const provider = replies.ofWork(session?.runFrame?.runId ?? thread);
+        const provider = replies.ofWork(session?.runFrame?.runId ?? session?.turnId);
         const actor = systemActor();
         const analysisId = event.analysisId;
 

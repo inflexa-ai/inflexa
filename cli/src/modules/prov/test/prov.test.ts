@@ -1284,11 +1284,8 @@ describe("provenance recorder handles execution events (bus → flush → signed
         });
 
         const by = { model: "m" } as const;
-        /** One process of the program: its connection, and the time of its start. */
-        const processOf = (slug: string, startedAtMs: number) => {
-            const replies = createReplyProvider(slug, () => startedAtMs);
-            return { replies, ...createProvenanceSeam(replies) };
-        };
+        /** One process of the program: its connection, and the work that was live before its start. */
+        const processOf = (slug: string, resumed: readonly string[]) => createProvenanceSeam(createReplyProvider(slug, () => new Set(resumed)));
         const endProcess = async (): Promise<void> => {
             await flushProvenanceAsync();
             resetProvenanceRecorderForTests();
@@ -1310,7 +1307,7 @@ describe("provenance recorder handles execution events (bus → flush → signed
         const step = { type: "step_completed", analysisId: "a1", runId: "r1", status: "completed", models: [by] } as const;
 
         test("a run that no restart touched names its model, also after a long wait for a person", async () => {
-            const only = processOf("anthropic", 0);
+            const only = processOf("anthropic", []);
             only.emitRunEvent(started);
             only.emitRunEvent({ ...step, stepId: "s1", atMs: 20 });
             only.emitRunEvent({ ...step, stepId: "s2", atMs: 7 * 24 * 3_600_000 });
@@ -1322,12 +1319,12 @@ describe("provenance recorder handles execution events (bus → flush → signed
         });
 
         test("a run that goes on over another provider names no model after the change, and keeps the names from before it", async () => {
-            const first = processOf("anthropic", 0);
+            const first = processOf("anthropic", []);
             first.emitRunEvent(started);
             first.emitRunEvent({ ...step, stepId: "s1", atMs: 20 });
             await endProcess();
 
-            const second = processOf("openai", 1_000);
+            const second = processOf("openai", ["r1"]);
             second.emitRunEvent(started);
             second.emitRunEvent({ ...step, stepId: "s1", atMs: 20 });
             second.emitRunEvent({ ...step, stepId: "s2", atMs: 2_000 });
@@ -1343,12 +1340,12 @@ describe("provenance recorder handles execution events (bus → flush → signed
         });
 
         test("a resumed step that ends again at another time records its new end", async () => {
-            const first = processOf("anthropic", 0);
+            const first = processOf("anthropic", []);
             first.emitRunEvent(started);
             first.emitRunEvent({ ...step, stepId: "s1", status: "canceled", atMs: 20 });
             await endProcess();
 
-            const second = processOf("openai", 1_000);
+            const second = processOf("openai", ["r1"]);
             second.emitRunEvent(started);
             second.emitRunEvent({ ...step, stepId: "s1", atMs: 2_000 });
 
@@ -1359,44 +1356,58 @@ describe("provenance recorder handles execution events (bus → flush → signed
         });
 
         test("a chat turn that goes on over another provider names no model, and the next turn names the new one", async () => {
-            const session = buildChatSession("a1", "p1", "t1");
-            const write = (invocationId: string) =>
-                ({
-                    type: "write-file",
-                    analysisId: "a1",
-                    by,
-                    threadId: "t1",
-                    path: `${invocationId}.md`,
-                    hash: `hash-${invocationId}`,
-                    size: 1,
-                    tool: "write_file",
-                    invocationId,
-                }) as const;
-            const first = processOf("anthropic", 0);
-            first.replies.workStarted("t1", 10);
-            first.emitSessionEvent(write("before"), session);
+            const session = (turnId: string) => ({ ...buildChatSession("a1", "p1", "t1"), turnId });
+            const write = (invocationId: string, path = `${invocationId}.md`) =>
+                ({ type: "write-file", analysisId: "a1", by, threadId: "t1", path, hash: `hash-${path}`, size: 1, tool: "write_file", invocationId }) as const;
+            const first = processOf("anthropic", []);
+            first.emitSessionEvent(write("before"), session("turn-1"));
             await endProcess();
 
-            const second = processOf("openai", 1_000);
-            second.replies.workStarted("t1", 10);
-            second.emitSessionEvent(write("before"), session);
-            second.emitSessionEvent(write("after"), session);
-            second.replies.workStarted("t1", 5_000);
-            second.emitSessionEvent(write("next"), session);
+            const second = processOf("openai", ["turn-1"]);
+            second.emitSessionEvent(write("before"), session("turn-1"));
+            second.emitSessionEvent(write("after"), session("turn-1"));
+            second.emitSessionEvent(write("next"), session("turn-2"));
+            // Background work of the resumed turn ends after the next turn of the thread started.
+            second.emitSessionEvent(write("late"), session("turn-1"));
 
-            const { provn, modelsOf } = await statementsOf();
+            const { provn, modelsOf, isUnrecorded } = await statementsOf();
             /** The activity of a call, by its invocation id. */
             const callOf = (invocationId: string): string => {
                 const line = present(provn.split("\n").find((text) => text.includes(`invocationId="${invocationId}"`)));
                 return line.slice(line.indexOf("(") + 1, line.indexOf(","));
             };
             expect(modelsOf(callOf("before"))).toEqual(["anthropic/m"]);
-            expect(modelsOf(callOf("after"))).toEqual([]);
+            expect(isUnrecorded(callOf("before"))).toBe(false);
             expect(modelsOf(callOf("next"))).toEqual(["openai/m"]);
-            // Only the act of the resumed turn after the change has no recorded model.
-            const unrecorded = provn.split("\n").filter((line) => line.includes("modelRecorded"));
-            expect(unrecorded).toHaveLength(1);
-            expect(unrecorded[0]).toContain(callOf("after"));
+            for (const id of ["after", "late"]) {
+                expect(modelsOf(callOf(id))).toEqual([]);
+                expect(isUnrecorded(callOf(id))).toBe(true);
+            }
+        });
+
+        test("each file of one call of a resumed turn is recorded, and an act with no id of its work names no model", async () => {
+            const session = { ...buildChatSession("a1", "p1", "t1"), turnId: "turn-1" };
+            const write = (path: string) =>
+                ({
+                    type: "write-file",
+                    analysisId: "a1",
+                    by,
+                    threadId: "t1",
+                    path,
+                    hash: `hash-${path}`,
+                    size: 1,
+                    tool: "run_template",
+                    invocationId: "c1",
+                }) as const;
+            const resumed = processOf("openai", ["turn-1"]);
+            resumed.emitSessionEvent(write("volcano.py"), session);
+            resumed.emitSessionEvent(write("helpers.py"), session);
+            const unread = createProvenanceSeam(createReplyProvider("openai", () => null));
+            unread.emitSessionEvent({ ...write("other.py"), invocationId: "c2" }, { ...session, turnId: "turn-9" });
+
+            const { provn, modelsOf } = await statementsOf();
+            for (const path of ["volcano.py", "helpers.py", "other.py"]) expect(provn).toContain(`inflexa:path="${path}"`);
+            expect(modelsOf("inflexa:call-")).toEqual([]);
         });
     });
 

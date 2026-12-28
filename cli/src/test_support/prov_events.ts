@@ -15,12 +15,12 @@ import type {
     ProvStepRef,
     ProvUsedInputRef,
 } from "../types/prov.ts";
-import type { ReplyProvider } from "../modules/harness/prov_bridge.ts";
+import { createReplyProvider, type ReplyProvider } from "../modules/harness/prov_bridge.ts";
 import { cliProvDigest, provModel, provSubject } from "../modules/prov/document.ts";
 
-/** The replies of a process that started all of its work. */
+/** The replies of a process whose recovery resumed no work. */
 export function repliesOf(slug: string): ReplyProvider {
-    return { workStarted: () => undefined, ofWork: () => slug };
+    return createReplyProvider(slug, () => new Set());
 }
 
 // Statement production goes through `applyProvEvent` (the kernel's sole supported producer); these
