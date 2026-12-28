@@ -35,22 +35,31 @@ const REGION = { versionTag: '"1f-2a-3b"', name: "Tumor", place: { kind: "image"
 
 type Stored = { file: RegionFile; region: FileRegion };
 let stored: Stored[];
+/** The store refuses each write as too large. */
+let tooLarge: boolean;
 
 /** The functions of the harness over an array. The database of the harness has its own tests. */
 const store: Omit<FileRegionRouteOpts, "sourcesDir"> = {
     list: (_q, file) => okAsync(stored.filter((row) => Bun.deepEquals(row.file, file)).map((row) => row.region)),
     make: (_q, file, { author, byAgent, region }) => {
+        if (tooLarge) return errAsync({ type: "region_size_limit_reached" });
         if (stored.filter((row) => Bun.deepEquals(row.file, file)).length >= MAX_FILE_REGIONS) return errAsync({ type: "region_limit_reached" });
         const at = "2026-12-26T10:00:00.000Z";
         const made: FileRegion = { ...region, id: randomUUIDv7(), author, byAgent, createdAt: at, updatedAt: at };
         stored.push({ file, region: made });
         return okAsync(made);
     },
-    update: (_q, { projectId, regionId, name, place }) => {
+    update: (_q, { projectId, regionId, name, place, versionTag }) => {
         const row = stored.find((r) => r.file.projectId === projectId && r.region.id === regionId);
         if (row === undefined) return okAsync(null);
+        if (tooLarge) return errAsync({ type: "region_size_limit_reached" });
         if (place !== undefined && place.kind !== row.region.place.kind) return errAsync({ type: "region_kind_fixed" });
-        row.region = { ...row.region, name: name ?? row.region.name, place: place ?? row.region.place };
+        row.region = {
+            ...row.region,
+            name: name ?? row.region.name,
+            place: place ?? row.region.place,
+            versionTag: versionTag === undefined ? row.region.versionTag : versionTag,
+        };
         return okAsync(row.region);
     },
     remove: (_q, { projectId, regionId }) => {
@@ -75,6 +84,7 @@ let p2: string;
 beforeEach(async () => {
     freshDb();
     stored = [];
+    tooLarge = false;
     home = realpathSync(mkdtempSync(join(tmpdir(), "regions-")));
     folder = join(home, "slides");
     mkdirSync(folder);
@@ -247,6 +257,25 @@ describe("the routes", () => {
         await added(file(folder, "b.png"));
     });
 
+    test("scenario: A region of a table", async () => {
+        const path = file(folder, "de.csv");
+        const genes = { kind: "table", sheet: null, nameColumn: "gene", rule: { kind: "values", column: "gene", values: ["TP53", "MYC"] } };
+        const region = await added(path, p1, { place: genes });
+        expect(region).toMatchObject({ place: genes });
+        expect(await regionsOf(path)).toEqual([region]);
+    });
+
+    test("scenario: Too many names in the regions of a table", async () => {
+        const path = file(folder, "de.csv");
+        const region = await added(path);
+        tooLarge = true;
+        const refused = [await add(path), await call("PATCH", p1, `/${region.id}`, { place: REGION.place, versionTag: null })];
+        for (const response of refused) {
+            expect([response.status, await errorBody(response)]).toMatchObject([409, { error: "conflict", details: { reason: "region_size_limit_reached" } }]);
+        }
+        expect(await regionsOf(path)).toEqual([region]);
+    });
+
     test("a rename gives the region with its new name, and 404 for one that is gone", async () => {
         const path = file(folder, "a.png");
         const region = await added(path);
@@ -257,18 +286,20 @@ describe("the routes", () => {
         expect(await regionsOf(path)).toEqual([{ ...region, name: "Margin" }]);
     });
 
-    test("a change of the place keeps the name, the version, and the kind", async () => {
+    test("scenario: A new place on a new version of the file", async () => {
         const path = file(folder, "a.png");
         const region = await added(path);
         const place = { ...REGION.place, corners: [...CORNERS, [1, 9]] };
-        const moved = await call("PATCH", p1, `/${region.id}`, { place });
-        expect([moved.status, await jsonBody(moved)]).toEqual([200, { ...region, place }]);
-        const both = await call("PATCH", p1, `/${region.id}`, { name: "Margin", place: REGION.place });
+        const moved = await call("PATCH", p1, `/${region.id}`, { place, versionTag: '"2"' });
+        expect([moved.status, await jsonBody(moved)]).toEqual([200, { ...region, place, versionTag: '"2"' }]);
+        const { versionTag } = REGION;
+        const both = await call("PATCH", p1, `/${region.id}`, { name: "Margin", place: REGION.place, versionTag });
         expect([both.status, await jsonBody(both)]).toEqual([200, { ...region, name: "Margin" }]);
-        for (const body of [{}, { place: { ...REGION.place, corners: CORNERS.slice(0, 2) } }, { versionTag: null }]) {
+        const broken = { ...REGION.place, corners: CORNERS.slice(0, 2) };
+        for (const body of [{}, { place: broken, versionTag }, { place }, { versionTag }]) {
             expect([body, await refusal(await call("PATCH", p1, `/${region.id}`, body))]).toEqual([body, [400, "validation_error"]]);
         }
-        const cells = await call("PATCH", p1, `/${region.id}`, { place: { kind: "cells", map: "umap", corners: CORNERS } });
+        const cells = await call("PATCH", p1, `/${region.id}`, { place: { kind: "cells", map: "umap", corners: CORNERS }, versionTag: null });
         expect([cells.status, await errorBody(cells)]).toMatchObject([
             400,
             { error: "validation_error", details: { fieldErrors: { place: ["The kind cannot change."] } } },

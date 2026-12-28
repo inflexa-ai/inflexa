@@ -2,7 +2,7 @@ import { deleteFileRegion, listFileRegions, makeFileRegion, updateFileRegion } f
 import { MAX_FILE_REGIONS, NewFileRegionSchema, UpdateFileRegionSchema, type FileRegion } from "@inflexa-ai/harness/contracts/file-regions.js";
 import type { Connectable } from "@inflexa-ai/harness/lib/db-result.js";
 import { isPrivate } from "@inflexa-ai/harness/workspace/paths.js";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { err, ok, type Result } from "neverthrow";
 
 import type { DbError } from "../../db/errors.ts";
@@ -84,10 +84,12 @@ export function fileRegionRoutes<R extends PoolRuntime & { readonly pool: Connec
         const made = await opts.make(c.get("runtime").pool, file, { author: null, byAgent: false, region });
         return made.match(
             (added) => c.json(withNoPerson(added), 201),
-            (e) =>
-                e.type === "region_limit_reached"
-                    ? apiError(c, "conflict", `The file already has ${MAX_FILE_REGIONS} regions. Delete one first.`, { reason: e.type })
-                    : internalError(c, e, "add the region"),
+            (e) => {
+                if (e.type === "region_limit_reached") {
+                    return apiError(c, "conflict", `The file already has ${MAX_FILE_REGIONS} regions. Delete one first.`, { reason: e.type });
+                }
+                return e.type === "region_size_limit_reached" ? tooManyNames(c, e.type) : internalError(c, e, "add the region");
+            },
         );
     });
 
@@ -99,10 +101,12 @@ export function fileRegionRoutes<R extends PoolRuntime & { readonly pool: Connec
         const regionId = c.req.param("regionId");
         return (await opts.update(c.get("runtime").pool, { ...body.value, projectId: project.value, regionId })).match(
             (region) => (region === null ? apiError(c, "not_found", "Region not found.") : c.json(withNoPerson(region))),
-            (e) =>
-                e.type === "region_kind_fixed"
-                    ? apiError(c, "validation_error", "The kind of `place` cannot change.", { fieldErrors: { place: ["The kind cannot change."] } })
-                    : internalError(c, e, "change the region"),
+            (e) => {
+                if (e.type === "region_kind_fixed") {
+                    return apiError(c, "validation_error", "The kind of `place` cannot change.", { fieldErrors: { place: ["The kind cannot change."] } });
+                }
+                return e.type === "region_size_limit_reached" ? tooManyNames(c, e.type) : internalError(c, e, "change the region");
+            },
         );
     });
 
@@ -116,6 +120,10 @@ export function fileRegionRoutes<R extends PoolRuntime & { readonly pool: Connec
     });
 
     return routes;
+}
+
+function tooManyNames(c: Context, reason: "region_size_limit_reached"): Response {
+    return apiError(c, "conflict", "The regions of this table hold too many names together. Delete one first, or pick fewer rows.", { reason });
 }
 
 /** The local app has one person, and no account to show. A region that an agent drew carries the local identity. */
