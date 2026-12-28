@@ -315,7 +315,7 @@ describe("composeStepSeed", () => {
         expect(seed.prompt).toContain("UPSTREAM_FINDING");
         expect(seed.prompt).toContain("analyst");
         expect(seed.prompt).toContain(`- Work directory: \`/${ANALYSIS_ID}/runs/${RUN_ID}/T1S1/work\``);
-        expect(seed.prompt).toContain(`- Full summary: \`/${ANALYSIS_ID}/runs/${RUN_ID}/T1S1/summary.md\``);
+        expect(seed.prompt).toContain(`- The text above is the whole summary, from \`/${ANALYSIS_ID}/runs/${RUN_ID}/T1S1/summary.md\``);
         expect(seed.prompt).toContain(`/${ANALYSIS_ID}/runs/${RUN_ID}/T1S1/work/de.csv`);
         // And its own task + working directory.
         expect(seed.prompt).toContain("QUESTION_T1S2");
@@ -341,7 +341,7 @@ describe("composeStepSeed", () => {
 
         expect(seed.prompt).toContain("REUSED_FINDING");
         expect(seed.prompt).toContain(`- Work directory: \`/${ANALYSIS_ID}/runs/${sourceRun}/T1S1/work\``);
-        expect(seed.prompt).toContain(`- Full summary: \`/${ANALYSIS_ID}/runs/${sourceRun}/T1S1/summary.md\``);
+        expect(seed.prompt).toContain(`- The text above is the whole summary, from \`/${ANALYSIS_ID}/runs/${sourceRun}/T1S1/summary.md\``);
         expect(seed.prompt).toContain(`/${ANALYSIS_ID}/runs/${sourceRun}/T1S1/work/de.csv`);
         // The step itself runs in the new run.
         expect(seed.prompt).toContain(`/${ANALYSIS_ID}/runs/${RUN_ID}/T1S2/work`);
@@ -399,7 +399,7 @@ describe("composeStepSeed", () => {
         const seed = await composeStepSeed({ input: input([planStep("T1S1"), planStep("T1S2", ["T1S1"])]), stepId: "T1S2", runId: RUN_ID, deps: deps(root) });
 
         expect(seed.prompt).toContain("LEGACY_FINDING");
-        expect(seed.prompt).toContain(`- Full summary: \`/${ANALYSIS_ID}/runs/${RUN_ID}/T1S1/output/summary.md\``);
+        expect(seed.prompt).toContain(`- The text above is the whole summary, from \`/${ANALYSIS_ID}/runs/${RUN_ID}/T1S1/output/summary.md\``);
         expect(seed.prompt).toContain(`- Work directory: \`/${ANALYSIS_ID}/runs/${RUN_ID}/T1S1\``);
     });
 
@@ -474,7 +474,7 @@ describe("composeStepSeed", () => {
         });
 
         expect(prompt).toContain("STORED_FINDING");
-        expect(prompt).toContain(`- Full summary: \`/${ANALYSIS_ID}/runs/run-0/T1S1/summary.md\``);
+        expect(prompt).toContain(`- The text above is the whole summary, from \`/${ANALYSIS_ID}/runs/run-0/T1S1/summary.md\``);
     });
 
     it("names a completed dependency with no summary in any place, with its files, and logs an error", async () => {

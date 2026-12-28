@@ -418,6 +418,14 @@ describe("renderUpstream", () => {
         expect(rendered).toContain("/an-1/runs/run-1/T1S1/work/de.csv");
     });
 
+    it("sends the reader to the summary file only when the file holds more than the block", () => {
+        const path = "/an-1/runs/run-1/T1S1/summary.md";
+        const of = (chars: number) => renderUpstream([handoff({ summary: { markdown: `${"M".repeat(chars)}\n`, path } })]);
+        expect(of(UPSTREAM_SUMMARY_MAX_CHARS)).toContain(`- The text above is the whole summary, from \`${path}\``);
+        expect(of(UPSTREAM_SUMMARY_MAX_CHARS)).not.toContain("Full summary");
+        expect(of(UPSTREAM_SUMMARY_MAX_CHARS + 1)).toContain(`- Full summary: \`${path}\``);
+    });
+
     it("renders nothing for a step with no completed dependencies", () => {
         expect(renderUpstream([])).toBe("");
     });

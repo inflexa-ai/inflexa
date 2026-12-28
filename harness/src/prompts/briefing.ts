@@ -592,7 +592,12 @@ function renderHandoff(handoff: UpstreamHandoff): string {
     if (handoff.summary === null) {
         lines.push("This step completed, but its summary is missing. Read its files for its results.");
     } else {
-        lines.push(clamp(handoff.summary.markdown.trim(), UPSTREAM_SUMMARY_MAX_CHARS), `- Full summary: \`${handoff.summary.path}\``);
+        const whole = handoff.summary.markdown.trim();
+        const shown = clamp(whole, UPSTREAM_SUMMARY_MAX_CHARS);
+        lines.push(
+            shown,
+            shown === whole ? `- The text above is the whole summary, from \`${handoff.summary.path}\`` : `- Full summary: \`${handoff.summary.path}\``,
+        );
     }
     lines.push(`- Work directory: \`${handoff.workDir}\``);
 
