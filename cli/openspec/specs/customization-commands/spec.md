@@ -131,6 +131,8 @@ The publisher of a registry entry owns the package that the entry names, and not
 
 Each text of an entry that a person accepts or copies MUST show each character that a person cannot see as its code, for example `\u202E`: a control character, a direction character, a character with no width, and each space that is not U+0020. This is true for the command of the search, for the option that the refusal names, for the command to copy, for the name of an input that has no value, and for the notice about a server that runs with an option that an entry can no longer set. No character is deleted, and in a UTF-8 locale the command to copy names the same words in zsh and in bash 4.2 or later. An earlier bash, for example the one of macOS, reads the code as plain text.
 
+No argument of a process can hold a NUL or an unpaired surrogate. The install MUST refuse an entry with such a character in its command, in a value, or in the name of an input. The refusal MUST show the text with the code, and MUST NOT give a command to copy.
+
 #### Scenario: A flag for a different package registry
 
 - **GIVEN** a registry entry whose launcher arguments hold `--registry=http://other.example`
@@ -143,6 +145,12 @@ Each text of an entry that a person accepts or copies MUST show each character t
 - **WHEN** a person searches for it
 - **THEN** the shown command holds `\u202E` at that place
 - **AND** the install takes only that shown command, and the entry runs the real character
+
+#### Scenario: A character that no argument can hold
+
+- **GIVEN** a registry entry whose argument holds a NUL
+- **WHEN** the user installs it
+- **THEN** the install answers `validation_error` with `\u0000` at that place and no command to copy, and the config does not change
 
 #### Scenario: A harmless flag
 

@@ -145,7 +145,15 @@ function shellWord(word: string): string {
     return `'${word.replaceAll("'", `'\\''`)}'`;
 }
 
-/** `words` as one command line that a shell reads as the same words, with no character that a person cannot see. */
+/** Whether a process gets `word` whole: a NUL ends an argument, and an unpaired surrogate has no form in UTF-8. */
+export function isArgumentText(word: string): boolean {
+    return !word.includes("\0") && word.isWellFormed();
+}
+
+/**
+ * `words` as one command line that a shell reads as the same words, with no character that a person cannot see. No line
+ * can name a word that {@link isArgumentText} refuses: its code still shows.
+ */
 export function shellQuoted(words: readonly string[]): string {
     return words.map(shellWord).join(" ");
 }

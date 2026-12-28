@@ -129,6 +129,35 @@ describe("the launcher arguments of a registry package", () => {
         expect(message).toContain(String.raw`$'--registry\u202E' $'foo\u000Abar' `);
     });
 
+    describe.each([
+        ["a NUL", "a\u0000b", String.raw`a\u0000b`],
+        ["an unpaired surrogate", "a\uD800b", String.raw`a\uD800b`],
+    ])("%s, which no argument of a process can hold", (_kind, word, shown) => {
+        test.each<[string, Record<string, unknown>]>([
+            ["an argument of the package", { ...npm, packageArguments: [positional(word)] }],
+            ["a harmless launcher option", { ...oci, runtimeArguments: [named("--env", `MODE=${word}`)] }],
+            ["a refused launcher option", { ...npm, runtimeArguments: [named("--registry", word)] }],
+            ["the name of the package", { ...npm, identifier: word }],
+            ["the default of a variable", { ...npm, environmentVariables: [{ name: "MODE", default: word }] }],
+            ["the name of a variable", { ...npm, environmentVariables: [{ name: word }] }],
+        ])("in %s refuses the entry, and gives no command to copy", async (_place, pkg) => {
+            const refusal = (await planOf(pkg))._unsafeUnwrapErr();
+            expect(refusal.type).toBe("unusable_text");
+            const message = customizationErrorMessage(refusal);
+            expect(message).toContain(shown);
+            expect(message).not.toContain("inflexa mcp add");
+        });
+
+        test.each([
+            ["the URL", { url: `https://notes.example/${word}` }],
+            ["the value of a header", { url: "https://notes.example/mcp", headers: [{ name: "X-Mode", default: word }] }],
+            ["the name of a header", { url: "https://notes.example/mcp", headers: [{ name: word, isSecret: true }] }],
+        ])("in %s of a remote refuses the entry", (_place, at) => {
+            const server = { ...remote, remotes: [{ type: "streamable-http", ...at }] };
+            expect(planInstall(server, 0, {}, (key) => key)._unsafeUnwrapErr().type).toBe("unusable_text");
+        });
+    });
+
     test("each other error about an entry shows such a character of a name as its code", () => {
         const changed = customizationErrorMessage({ type: "registry_entry_changed", name: "io.lab/a\u202Eb" });
         expect(changed).toContain(String.raw`The registry entry "io.lab/a\u202Eb" does not run`);
