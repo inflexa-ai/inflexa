@@ -66,7 +66,7 @@ const inputSchema = z
             .optional()
             .describe(
                 "REQUIRED when type='goal' (and used when refuting a claim on the user's explicit instruction): " +
-                    "a verbatim excerpt from the user's message in this chat that stated or accepted it. Verified against actual user messages.",
+                    "a verbatim excerpt from the user's message in this chat that shows it. Verified against actual user messages.",
             ),
         links: z
             .array(LinkSchema)
@@ -114,8 +114,10 @@ export function createRememberTool(deps: RememberToolDeps): Tool<Input, Remember
             "Record a durable item in memory without telling the user. Memory is append-only: never overwrite or delete earlier facts — " +
             "link a new entry with `supersedes`, `refines`, `drops`, `answers`, `supports`, or `refutes`.\n\n" +
             '- `scope: "analysis"` (default): shared across all threads of this analysis. Types:\n' +
-            "  - `goal`: the adopted research goal. MUST include `quote` (a verbatim excerpt from the user's message that stated or accepted it); " +
-            "never adopt a goal unilaterally during open-ended exploration.\n" +
+            "  - `goal`: what the person wants to find out in this analysis. You decide when a question became the goal: it needs more than one answer, " +
+            "and the work serves it. A lookup, or a question about one file, is no goal. Write it as a short scientific question, because it gives the analysis its name. " +
+            "MUST include `quote`: the exact words of the person that show it. Do not ask for a goal, and do not wait for one. " +
+            "When the work moves on, link the new goal with `refines` or `supersedes`.\n" +
             "  - `constraint`: a binding rule (user-stated or derived).\n" +
             "  - `decision`: a methodological or analytical choice.\n" +
             "  - `hypothesis`: an active testable hypothesis.\n" +
@@ -192,7 +194,7 @@ export function createRememberTool(deps: RememberToolDeps): Tool<Input, Remember
                 if (found.isErr()) throw toThrowable(found.error);
                 if (found.value === null) {
                     return err({
-                        error: "No genuine user message in this thread contains that quote. Quote the user's exact words that stated or accepted the goal/decision, and do not adopt a goal on your own.",
+                        error: "No genuine user message in this thread contains that quote. Quote the user's exact words that show the goal or the decision.",
                         retryable: true,
                     });
                 }

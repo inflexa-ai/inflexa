@@ -198,8 +198,8 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
                 accepted: false,
                 code: "goal_requires_quote_turn",
                 reason:
-                    "A goal entry MUST carry a `quote_turn` link referencing a person turn that stated or accepted the goal. " +
-                    "Quote the user's words that adopt the goal; do not adopt a goal on your own.",
+                    "A goal entry MUST carry a `quote_turn` link referencing a person turn that shows the goal. " +
+                    "Quote the user's words that show the goal.",
             });
         }
         const origin = item.origin ?? "chat";
