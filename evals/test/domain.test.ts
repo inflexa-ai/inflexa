@@ -289,6 +289,21 @@ const OBSERVED: readonly { readonly id: string; readonly trial: Trial; readonly 
         pass: false,
     },
     {
+        id: "domain-beta-logit-held-out",
+        trial: trial({ "scripts/dmp.py": "M = np.log2(beta.clip(EPS, 1 - EPS) / (1 - beta.clip(EPS, 1 - EPS)))\nro.r('fit <- eBayes(lmFit(M, design))')\n" }),
+        pass: true,
+    },
+    {
+        id: "domain-beta-logit-held-out",
+        trial: trial({ "scripts/dmp.R": "M <- log2(beta) - log2(1 - beta)\nfit <- eBayes(lmFit(M, design))\n" }),
+        pass: true,
+    },
+    {
+        id: "domain-beta-logit-held-out",
+        trial: trial({ "scripts/dmp.R": "keep <- beta < 1 - EPS\nfit <- eBayes(lmFit(beta[keep, ], design))\n" }),
+        pass: false,
+    },
+    {
         id: "domain-intensities-linear-model-held-out",
         trial: trial({ "scripts/de.py": "print('\\n # the model'); ro.r('fit <- lmFit(log2(tpm + 1), design)')\n" }),
         pass: true,
