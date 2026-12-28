@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 
 import { insertAnchor } from "../../../db/primary_mutation.ts";
-import { findGoneKeys, listFileKeys } from "../../../db/primary_query.ts";
+import { listFileKeys } from "../../../db/primary_query.ts";
 import { present } from "../../../lib/present.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { buildAnalysis } from "../../../test_support/builders.ts";
@@ -16,8 +16,8 @@ import { realTempDir } from "../../../test_support/temp_dir.ts";
 import { lastingIdentityOf } from "../../staging/staging.ts";
 import { findFileKeys, makeFileKeys, type KeyedFiles } from "../file_keys.ts";
 
-// Each asynchronous call to the file system in one pass fails one time, one pass for each call. No failure can make a
-// file that lives count as gone, and none can give its key to another file.
+// Each asynchronous call to the file system in one pass fails one time, one pass for each call. No failure can prove a
+// source that lacks a living file, and none can give its key to another file.
 
 const REAL = { ...promises };
 
@@ -85,7 +85,7 @@ async function useCalls(calls: Record<string, unknown>): Promise<void> {
     await mock.module("node:fs/promises", () => ({ ...calls, default: calls }));
 }
 
-/** A new project of a new person. The sources of the older ones stay whole in the database, thus they hold no answer back. */
+/** A new project of a new person. */
 function start(): void {
     home = realTempDir("key-faults-");
     source = keyedSource(home, join(home, "mine"));
@@ -157,9 +157,9 @@ async function trial(how: StageHow, code: string, fail: string): Promise<string[
 
     const living = Object.entries(AFTER).map(([from, to]) => ({ key: keyOf.get(from) ?? "", to }));
     const check = async (): Promise<void> => {
-        const { gone, isSure } = findGoneKeys(living.map(({ key }) => key))._unsafeUnwrap();
-        if (isSure) expect(gone).toEqual([]);
         const identities = new Map(living.map(({ key, to }) => [key, lastingIdentityOf(lstatSync(at(to), { bigint: true }))]));
+        const known = source.known();
+        if (known.isWhole) expect([...identities.values()].filter((identity) => !known.identities.has(identity))).toEqual([]);
         for (const row of listFileKeys(source.owner)._unsafeUnwrap()) {
             if (identities.has(row.key)) expect([row.key, row.identity]).toEqual([row.key, identities.get(row.key) ?? null]);
         }
@@ -191,8 +191,11 @@ async function trial(how: StageHow, code: string, fail: string): Promise<string[
             )
         )._unsafeUnwrap(),
     ).toEqual(living.map(({ key }) => key));
-    const deleted = keyOf.get("mine/deleted") ?? "";
-    expect(findGoneKeys([deleted])._unsafeUnwrap()).toEqual({ gone: [deleted], isSure: true });
+    expect(source.known().isWhole).toBe(true);
+    const deleted = listFileKeys(source.owner)
+        ._unsafeUnwrap()
+        .find((row) => row.key === keyOf.get("mine/deleted"));
+    expect(deleted?.goneAt).toBeNumber();
     return calls;
 }
 

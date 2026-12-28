@@ -14,7 +14,6 @@ import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { keyedSource, type KeyedPassOpts, type KeyedSource, type StageHow } from "../../../test_support/keyed_source.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 import { findFileKeys, keyOfOpenFile, makeFileKeys, makeKeyOfOpenFile, settleKeysOfSource } from "../file_keys.ts";
-import { goneFileKeys } from "../gone_files.ts";
 
 const { getSourceState: realState, listFileKeys } = query;
 
@@ -625,7 +624,6 @@ describe.each(["link", "copy"] as const)("a call between the records of a pass a
             },
         });
         expect([await opened("a.tiff"), await opened("b.tiff"), newer === older]).toEqual([newer, older, false]);
-        expect(goneFileKeys([newer, older])._unsafeUnwrap()).toEqual([]);
         await pass(how);
         expect([await read("a.tiff"), await read("b.tiff")]).toEqual([newer, older]);
     });
@@ -645,7 +643,6 @@ describe.each(["link", "copy"] as const)("a call between the records of a pass a
             },
         });
         expect([await opened("b.tiff"), await opened("sub/c.tiff"), newer === older]).toEqual([newer, older, false]);
-        expect(goneFileKeys([newer, older])._unsafeUnwrap()).toEqual([]);
         await pass(how);
         expect([await read("b.tiff"), await read("sub/c.tiff")]).toEqual([newer, older]);
     });

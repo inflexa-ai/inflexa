@@ -41,7 +41,7 @@ export function watchedRecords(): WatchedRecords {
     return records;
 }
 
-/** The proof of a state write of a test that asks for no gone key: the write proves nothing. */
+/** The proof of a state write of a test that needs no proof: the write proves nothing. */
 export const NO_PROOF = { provenItems: 0, changesBefore: 0, unprovenPlaces: null } as const;
 
 /** Each record of a source, in the byte order of the paths. */

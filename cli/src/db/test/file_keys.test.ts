@@ -12,28 +12,15 @@ import {
     createProject,
     deleteAnalysis,
     deleteProject,
-    deleteStagedFiles,
     FILE_KEY_CHUNK,
     insertAnchor,
     liftFileKeysSql,
-    markProfilePending,
     writeFileKeys,
     writeFileKeysSql,
-    writeSourceState,
     clearStagedFiles,
     writeStagedFiles,
 } from "../primary_mutation.ts";
-import {
-    FIND_GONE_KEYS_SQL,
-    findGoneKeys,
-    getSourceState,
-    LIST_STAGED_IDENTITIES_SQL,
-    listFileKeys,
-    listFileKeysSql,
-    listStagedIdentities,
-    MAX_GONE_KEYS,
-    STAGED_IDENTITY_CHUNK,
-} from "../primary_query.ts";
+import { LIST_STAGED_IDENTITIES_SQL, listFileKeys, listFileKeysSql, listStagedIdentities, STAGED_IDENTITY_CHUNK } from "../primary_query.ts";
 
 let conn: Database;
 
@@ -67,12 +54,6 @@ function record(owner: FileKeyOwner, identities: Record<string, string | null>):
 /** A record that no pass read: a write cannot make one. */
 function recordUnread(owner: FileKeyOwner, path: string): void {
     conn.query("INSERT INTO staged_files (path, version_tag, size_bytes, source_id) VALUES (?, '1:1:1', 1, ?)").run(path, owner.id);
-}
-
-/** The last write of a pass of a source with no item: it proves `provenItems` of its items. */
-function passEnds(owner: FileKeyOwner, provenItems = 0): void {
-    const changesBefore = getSourceState(owner.id)._unsafeUnwrap()?.recordChanges ?? 0;
-    writeSourceState(owner.id, { stagedBytes: 1, provenItems, changesBefore, unprovenPlaces: [], reportJson: "{}", items: [] })._unsafeUnwrap();
 }
 
 const fact = (key: string, path: string, identity: string | null = `id-${key}`, isLive = true): FileKeyFact => ({ key, path, identity, isLive });
@@ -389,18 +370,14 @@ describe("listStagedIdentities", () => {
         expect(listStagedIdentities(owner.id, { paths: [], identities: [""] })._unsafeUnwrap()).toEqual([]);
     });
 
-    test("a cleared record names no file: its identity finds nothing, and no key is surely gone", () => {
+    test("a cleared record names no file: its identity finds nothing", () => {
         const { owner } = sourceOf("cleared");
-        write(owner, gone("lost", "x"));
         record(owner, { a: "id-older" });
-        passEnds(owner);
-        expect(findGoneKeys(["lost"])._unsafeUnwrap()).toEqual({ gone: ["lost"], isSure: true });
 
         clearStagedFiles(owner.id, ["a"])._unsafeUnwrap();
 
         expect(listStagedIdentities(owner.id, { paths: ["a"], identities: [] })._unsafeUnwrap()).toEqual([{ path: "a", identity: null, identityRead: false }]);
         expect(listStagedIdentities(owner.id, { paths: [], identities: ["id-older"] })._unsafeUnwrap()).toEqual([]);
-        expect(findGoneKeys(["lost"])._unsafeUnwrap()).toEqual({ gone: ["lost"], isSure: false });
     });
 
     test("sends no query for two empty lists", () => {
@@ -427,103 +404,6 @@ describe("listStagedIdentities with lists of more than one chunk", () => {
         const expected = paths.map((path) => ({ path, identity: `id-${path}`, identityRead: true }));
         expect(found).toEqual(expected);
         expect(byIdentity).toEqual(expected);
-    });
-});
-
-describe("findGoneKeys", () => {
-    test("gives the keys with no live row and no record of their file, each one time, in the order of the list", () => {
-        const { owner } = sourceOf("gone");
-        const other = sourceOf("other").owner;
-        const run = analysisOf("a1");
-        write(owner, fact("live", "l"), gone("returned", "r"), gone("lost", "x"), gone("of-both", "o"), gone("no-identity", "n", null));
-        write(run, fact("of-both", "o"), gone("lost-of-run", "y"));
-        record(owner, { a: "id-returned", b: "linked" });
-        record(other, { c: "of-the-other-source" });
-        passEnds(owner);
-        passEnds(other);
-
-        const found = findGoneKeys([
-            "unknown",
-            "live",
-            "returned",
-            "lost",
-            "linked",
-            "of-both",
-            "unknown",
-            "of-the-other-source",
-            "no-identity",
-            "lost-of-run",
-            "id-returned",
-        ])._unsafeUnwrap();
-
-        // A record keeps the key that is its identity, also with no row, and the key of a row with its identity.
-        expect(found).toEqual({ gone: ["unknown", "lost", "no-identity", "lost-of-run"], isSure: true });
-    });
-
-    test("keeps a key that is the identity of a record, also when the row of the key has another identity", () => {
-        const { owner } = sourceOf("saved");
-        write(owner, gone("old-file", "a", "new-file"));
-        record(owner, { elsewhere: "old-file" });
-        passEnds(owner);
-
-        expect(findGoneKeys(["old-file"])._unsafeUnwrap()).toEqual({ gone: [], isSure: true });
-    });
-
-    test("is not sure when a record of any source has no identity yet", () => {
-        const { owner } = sourceOf("p");
-        const other = sourceOf("other").owner;
-        record(owner, { none: null });
-        passEnds(owner);
-        passEnds(other);
-        expect(findGoneKeys(["k"])._unsafeUnwrap()).toEqual({ gone: ["k"], isSure: true });
-
-        recordUnread(other, "unread");
-
-        expect(findGoneKeys(["k"])._unsafeUnwrap()).toEqual({ gone: ["k"], isSure: false });
-        expect(findGoneKeys([])._unsafeUnwrap()).toEqual({ gone: [], isSure: false });
-    });
-
-    test("is not sure while the records of one source are not whole", () => {
-        const { owner } = sourceOf("p");
-        const other = sourceOf("other").owner;
-        passEnds(owner);
-        passEnds(other);
-        expect(findGoneKeys(["k"])._unsafeUnwrap()).toEqual({ gone: ["k"], isSure: true });
-
-        markProfilePending(other.id)._unsafeUnwrap();
-
-        expect(findGoneKeys(["k"])._unsafeUnwrap()).toEqual({ gone: ["k"], isSure: false });
-        expect(findGoneKeys([])._unsafeUnwrap()).toEqual({ gone: [], isSure: false });
-
-        passEnds(other);
-
-        expect(findGoneKeys(["k"])._unsafeUnwrap()).toEqual({ gone: ["k"], isSure: true });
-
-        passEnds(owner, 1);
-
-        expect(findGoneKeys(["k"])._unsafeUnwrap()).toEqual({ gone: ["k"], isSure: false });
-    });
-
-    test("follows the records: a key is gone after the delete of the record of its file", () => {
-        const { owner } = sourceOf("delete");
-        record(owner, { a: "file" });
-        passEnds(owner);
-        expect(findGoneKeys(["file"])._unsafeUnwrap()).toEqual({ gone: [], isSure: true });
-
-        deleteStagedFiles(owner.id, ["a"])._unsafeUnwrap();
-
-        expect(findGoneKeys(["file"])._unsafeUnwrap()).toEqual({ gone: ["file"], isSure: true });
-    });
-
-    test("reads one time for a list of 1,000 keys", () => {
-        const keys = Array.from({ length: MAX_GONE_KEYS }, (_, i) => `k${i}`);
-        passEnds(sourceOf("limit").owner);
-        const queries = spyOn(conn, "query");
-
-        expect(findGoneKeys(keys)._unsafeUnwrap()).toEqual({ gone: keys, isSure: true });
-
-        expect(queries.mock.calls.map(([sql]) => sql)).toEqual([FIND_GONE_KEYS_SQL]);
-        queries.mockRestore();
     });
 });
 
@@ -569,20 +449,6 @@ describe("the plans", () => {
         ]);
     });
 
-    test("the gone keys read file_keys one time, each record by the index of the identities, and each state by its key", () => {
-        const tables = ["staged_files", "file_keys", " sources ", "SCAN s ", "SEARCH st "];
-        const reads = planOf(FIND_GONE_KEYS_SQL, "[]").filter((line) => tables.some((table) => line.includes(table)));
-
-        expect(reads).toEqual([
-            "SCAN file_keys",
-            "SEARCH staged_files USING COVERING INDEX idx_staged_files_identity (identity=?)",
-            "SEARCH staged_files USING COVERING INDEX idx_staged_files_identity (identity=?)",
-            "SCAN sources USING COVERING INDEX sqlite_autoindex_sources_1",
-            "SCAN s USING COVERING INDEX sqlite_autoindex_sources_1",
-            "SEARCH st USING PRIMARY KEY (source_id=?) LEFT-JOIN",
-        ]);
-    });
-
     test.each(["source_id", "analysis_id"] as const)("each row of a write is one lookup of the index of the keys of %s", (column) => {
         const index = column === "source_id" ? "uq_file_keys_source_key" : "uq_file_keys_analysis_key";
 
@@ -623,7 +489,6 @@ describe("the migration of file_keys", () => {
         ]);
         // The row from before the column has no hash, thus the schema refuses an identity for it.
         expect(() => upgraded.run("UPDATE staged_files SET identity = ''")).toThrow("CHECK constraint failed: identity IS NULL OR sha256 IS NOT NULL");
-        expect(findGoneKeys(["k"])._unsafeUnwrap()).toEqual({ gone: ["k"], isSure: false });
         expect(upgraded.query("SELECT * FROM file_keys").all()).toEqual([]);
         expect(upgraded.query("PRAGMA foreign_key_check").all()).toEqual([]);
         expect(upgraded.query("SELECT name FROM pragma_table_info('file_keys') ORDER BY cid").all()).toEqual(

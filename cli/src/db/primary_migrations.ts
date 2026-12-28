@@ -782,8 +782,8 @@ export const migrations: Migration[] = [
         // row. SQLite reads each row one time to test the `CHECK`.
         //
         // `idx_staged_files_identity` serves the reads by identity, of one source and of all sources: the table is
-        // `WITHOUT ROWID`, thus each entry also holds the source and the path. It holds the NULL entries too, which the
-        // gone keys ask for. A write of a page of records pays for it.
+        // `WITHOUT ROWID`, thus each entry also holds the source and the path. It holds the NULL entries too, thus
+        // a read finds the records with no identity. A write of a page of records pays for it.
         //
         // `source_states.records_whole = 1` says that a pass proved a true record for each file of the source, and that no
         // other writer changed the records or the live items since the start of that pass. While it is 1, a cleanup can

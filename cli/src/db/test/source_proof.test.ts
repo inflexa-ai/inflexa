@@ -21,7 +21,6 @@ import {
     setDownloadDir,
     setStandingItem,
 } from "../primary_mutation.ts";
-import { findGoneKeys } from "../primary_query.ts";
 
 let conn: Database;
 
@@ -48,7 +47,8 @@ function makeWhole(sourceId: string): void {
     conn.query("UPDATE source_states SET records_whole = 1 WHERE source_id = ?").run(sourceId);
 }
 
-const isSure = (): boolean => findGoneKeys(["k"])._unsafeUnwrap().isSure;
+const areWhole = (): boolean =>
+    conn.query("SELECT 1 FROM sources s LEFT JOIN source_states st ON st.source_id = s.id WHERE st.records_whole IS NOT 1").get() === null;
 
 const stateOf = (sourceId: string): { records_whole: number; record_changes: number } | null =>
     conn.query<{ records_whole: number; record_changes: number }, [string]>("SELECT * FROM source_states WHERE source_id = ?").get(sourceId);
@@ -146,11 +146,11 @@ describe("a change of the live items of a source", () => {
         const source = before(newProject("P"));
         makeWhole(source.sourceId);
         const changes = stateOf(source.sourceId)?.record_changes ?? 0;
-        expect(isSure()).toBe(true);
+        expect(areWhole()).toBe(true);
 
         change(source);
 
-        expect(isSure()).toBe(false);
+        expect(areWhole()).toBe(false);
         expect(stateOf(source.sourceId)?.records_whole).toBe(0);
         expect(stateOf(source.sourceId)?.record_changes).toBeGreaterThan(changes);
         expect(stateCount()).toBe(1);
@@ -174,7 +174,7 @@ describe("a change of the live items of a source", () => {
         expect(deleteTombstones([removed?.id ?? ""])._unsafeUnwrap()).toBe(1);
 
         expect(stateOf(sourceId)).toEqual(before);
-        expect(isSure()).toBe(true);
+        expect(areWhole()).toBe(true);
     });
 
     test("is also a delete of a live row", () => {
@@ -183,34 +183,7 @@ describe("a change of the live items of a source", () => {
 
         conn.query("DELETE FROM source_items WHERE source_id = ?").run(sourceId);
 
-        expect(isSure()).toBe(false);
-    });
-});
-
-describe("the sure answer of the gone keys", () => {
-    test("comes when each source has whole records", () => {
-        makeWhole(add(newProject("P"), "/data/a").sourceId);
-        makeWhole(add(newProject("Q"), "/data/b").sourceId);
-
-        expect(findGoneKeys(["k"])._unsafeUnwrap()).toEqual({ gone: ["k"], isSure: true });
-    });
-
-    test("does not come while one source has no state row", () => {
-        makeWhole(add(newProject("P"), "/data/a").sourceId);
-        add(newProject("Q"), "/data/b");
-
-        expect(findGoneKeys(["k"])._unsafeUnwrap()).toEqual({ gone: ["k"], isSure: false });
-    });
-
-    test("does not come from a database with no source", () => {
-        expect(findGoneKeys(["k"])._unsafeUnwrap()).toEqual({ gone: ["k"], isSure: false });
-        expect(findGoneKeys([])._unsafeUnwrap()).toEqual({ gone: [], isSure: false });
-    });
-
-    test("is an error for more keys than the limit", () => {
-        const keys = Array.from({ length: 1001 }, (_, i) => `k${i}`);
-
-        expect(findGoneKeys(keys)._unsafeUnwrapErr()).toMatchObject({ type: "too_many_gone_keys", count: 1001, limit: 1000 });
+        expect(areWhole()).toBe(false);
     });
 });
 
@@ -220,7 +193,7 @@ describe("the records of a source start as not whole", () => {
         markSourceBlocked(sourceId)._unsafeUnwrap();
 
         expect(stateOf(sourceId)?.records_whole).toBe(0);
-        expect(isSure()).toBe(false);
+        expect(areWhole()).toBe(false);
     });
 
     /** A database at `version`, seeded by `seed`, then opened as the CLI opens it. */
@@ -246,7 +219,7 @@ describe("the records of a source start as not whole", () => {
         });
 
         expect(conn.query("SELECT COUNT(*) AS n FROM sources").get()).toEqual({ n: 1 });
-        expect(isSure()).toBe(false);
+        expect(areWhole()).toBe(false);
     });
 
     test("after an upgrade from version 19, for a state row that exists", () => {
@@ -257,6 +230,6 @@ describe("the records of a source start as not whole", () => {
         });
 
         expect(stateOf("s1")?.records_whole).toBe(0);
-        expect(isSure()).toBe(false);
+        expect(areWhole()).toBe(false);
     });
 });

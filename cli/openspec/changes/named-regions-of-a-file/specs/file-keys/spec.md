@@ -63,7 +63,7 @@ The server MUST give each file with a region a key of 1 to 200 characters. The k
 
 ### Requirement: One key names one file
 
-Two files MUST NOT get one key, also in one call for many files and in calls at one time. One file MUST NOT have two rows in one owner. Only a path with no file is absent: a file or a folder that the server cannot read MUST be an error, and the call MUST change no row. Until a pass ends, the server MUST NOT decide that a new file at the path of a row is a save: a read MUST give `null`, and a new key MUST be refused. The same is true for a file that a pass staged and could not finish. A link at an asked path MUST give no key, to the person and to the agent, also when a row has the path.
+Two files MUST NOT get one key, also in one call for many files and in calls at one time. One file MUST NOT have two rows in one owner. Only a path with no file is absent: a file or a folder that the server cannot read MUST be an error, and the call MUST change no row. Until a pass ends, the server MUST NOT decide that a new file at the path of a row is a save: a read MUST give `null`, and a new key MUST be refused. The same is true for a file that a pass staged and could not finish. A link at an asked path MUST give no key, to the person and to the agent, also when a row has the path. When a new file gets a key at the path of a file that moved, the row of the moved file MUST stay live at its new path, when the server sees that path.
 
 #### Scenario: A moved file and a new file in one call
 
@@ -157,41 +157,3 @@ The source is whole when the count of the proven items is the count of its live 
 
 - **WHEN** a person adds a folder to a source that is whole
 - **THEN** the source is not whole until a pass ends
-
-### Requirement: The server says which files are gone
-
-A key is gone only when no live key row has it, and no record of a staged file of any source has the identity of its file: the key itself, or the identity that a row with the key holds. When a new file gets a key at the path of a file that moved, the row of the moved file MUST stay live at its new path, when the server sees that path.
-
-The server MUST call a key gone only when each source is whole and each record has an identity, because a file can move between sources. Else the answer about a key that no row and no record holds MUST be an error. An answer that no key is gone needs no proof, because it deletes nothing.
-
-Known limit: one source that is not whole stops the cleanup of all sources. If a source is never whole, for example because its drive never comes back, the old text about files that are gone stays.
-
-#### Scenario: A file with no key row
-
-- **GIVEN** a file with no region, thus with no key row
-- **WHEN** the harness asks about its key
-- **THEN** the key is not gone
-
-#### Scenario: A disk that is not connected
-
-- **GIVEN** a source on a disk that is not connected, whose staged entries stay
-- **WHEN** the harness asks about the keys of its files
-- **THEN** no key is gone
-
-#### Scenario: A pass that stopped
-
-- **GIVEN** a pass that removed the record of a renamed file, and stopped before it wrote the new one
-- **WHEN** the harness asks about its key
-- **THEN** the answer is an error, and the harness deletes nothing
-
-#### Scenario: A renamed file that cannot be read
-
-- **GIVEN** a pass that could not read a renamed file, or its folder
-- **WHEN** the harness asks about its key
-- **THEN** the answer is an error, and the harness deletes nothing
-
-#### Scenario: Another source that is not whole
-
-- **GIVEN** a deleted file, and another source whose drive is not connected
-- **WHEN** the harness asks about the key of the deleted file
-- **THEN** the answer is an error, and the harness deletes nothing

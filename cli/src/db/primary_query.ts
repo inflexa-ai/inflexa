@@ -1,4 +1,4 @@
-import { err, type Result } from "neverthrow";
+import type { Result } from "neverthrow";
 import { z } from "zod";
 // The data profile's synthetic run id, imported so the CLI never writes it: the harness authors the
 // value where it stamps the frame, and a copy here would keep compiling through a rename there —
@@ -1670,51 +1670,6 @@ export function listFileKeys(owner: FileKeyOwner): Result<FileKeyRow[], DbError>
             .query<FileKeyDbRow, [string]>(listFileKeysSql(fileKeyOwnerColumn(owner)))
             .all(owner.id)
             .map((row) => fileKeyFromRow(row, owner));
-    });
-}
-
-/** The most keys of one {@link findGoneKeys}, the most that the harness asks for in one call. */
-export const MAX_GONE_KEYS = 1000;
-
-/** {@link findGoneKeys} got more than {@link MAX_GONE_KEYS} keys. */
-export type TooManyGoneKeys = { type: "too_many_gone_keys"; count: number; limit: number };
-
-/**
- * The keys of the JSON array `?1` whose file is gone, each one time, in the order of the array. A first row with no key
- * says that the answer has no proof: a record has no identity yet, a source has no state row with whole records, or there
- * is no source. A mark is an identity that keeps its key: the key itself, and the identity of
- * each row with the key. No index of `file_keys` leads with `key`, thus `held` reads that table one time. Exported for
- * the plan test.
- */
-export const FIND_GONE_KEYS_SQL = `WITH asked AS MATERIALIZED (
-     SELECT j.value AS key, min(j.key) AS ord FROM json_each(?1) j GROUP BY j.value),
- held AS MATERIALIZED (SELECT key, identity, gone_at FROM file_keys WHERE key IN (SELECT key FROM asked)),
- marks AS MATERIALIZED (
-     SELECT key, key AS identity FROM asked
-     UNION ALL SELECT key, identity FROM held WHERE identity IS NOT NULL),
- recorded AS MATERIALIZED (SELECT identity FROM staged_files WHERE identity IN (SELECT identity FROM marks))
- SELECT key, ord FROM asked
- WHERE key NOT IN (SELECT key FROM held WHERE gone_at IS NULL)
-     AND key NOT IN (SELECT key FROM marks WHERE identity IN (SELECT identity FROM recorded))
- UNION ALL
- SELECT NULL, -1 WHERE EXISTS (SELECT 1 FROM staged_files WHERE identity IS NULL)
-     OR NOT EXISTS (SELECT 1 FROM sources)
-     OR EXISTS (SELECT 1 FROM sources s LEFT JOIN source_states st ON st.source_id = s.id WHERE st.records_whole IS NOT 1)
- ORDER BY ord`;
-
-/**
- * Those of `keys` with no live row of any owner, and with no record of any source that holds their file: a record whose
- * identity is the key, or the identity of a row with the key, live or gone. `isSure` is true only when the database has a
- * source, each source has a state row with whole records, and each record has an identity. Else one of the files can have
- * no record, or a record can hold any of them. One statement, thus one state of the database. More than
- * {@link MAX_GONE_KEYS} keys is an error.
- */
-export function findGoneKeys(keys: readonly string[]): Result<{ gone: string[]; isSure: boolean }, DbError | TooManyGoneKeys> {
-    if (keys.length > MAX_GONE_KEYS) return err({ type: "too_many_gone_keys", count: keys.length, limit: MAX_GONE_KEYS });
-    return tryQuery("findGoneKeys", (conn) => {
-        // The statement selects `key` by name, and only its last branch gives NULL, so the row shape below holds.
-        const rows = conn.query<{ key: string | null }, [string]>(FIND_GONE_KEYS_SQL).all(JSON.stringify(keys));
-        return { gone: rows.flatMap(({ key }) => (key === null ? [] : [key])), isSure: rows.every(({ key }) => key !== null) };
     });
 }
 

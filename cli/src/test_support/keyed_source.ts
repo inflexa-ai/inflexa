@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUIDv7 } from "bun";
 
 import { addItems, createProject } from "../db/primary_mutation.ts";
-import { listFileKeys, listItemsOfSource, PASS_PAGE_SIZE } from "../db/primary_query.ts";
+import { getSourceState, listFileKeys, listItemsOfSource, PASS_PAGE_SIZE } from "../db/primary_query.ts";
 import { present } from "../lib/present.ts";
 import { asStr256 } from "../lib/types.ts";
 import { settleKeysOfSource, stagedDirIn, type KeyPlace } from "../modules/project/file_keys.ts";
@@ -13,7 +13,7 @@ import { runPass, SOURCE_RECORDS, stageArrived, type ArrivedOutcome, type PassOp
 import { readProtectedFolders } from "../modules/staging/rules.ts";
 import type { FileKeyOwner } from "../types/file_key.ts";
 import type { ProjectId } from "../types/project.ts";
-import { memoryProfileRows } from "./source_store.ts";
+import { memoryProfileRows, recordsOf } from "./source_store.ts";
 
 /** `copy`: the drive of the person takes no hard link. */
 export type StageHow = "link" | "copy";
@@ -43,6 +43,8 @@ export type KeyedSource = {
     readonly place: (path: string) => KeyPlace;
     /** A pass, then the settle of the keys, as the queue of the source runs them. `false`: the pass failed, thus no key settled. */
     readonly pass: (how?: StageHow, opts?: KeyedPassOpts) => Promise<boolean>;
+    /** Whether the last pass proved each file of the source, and each identity that a record or a live key row holds. */
+    readonly known: () => { readonly isWhole: boolean; readonly identities: ReadonlySet<string | null> };
     /** Add another folder or file of the person, and give its entry in the source. */
     readonly add: (path: string, isDir: boolean) => string;
     /** Stage a complete file of the folder `mine` as a download does: beside a pass, and with no pass. */
@@ -92,6 +94,15 @@ export function keyedSource(root: string, mine: string): KeyedSource {
             await beforeSettle?.();
             (await settleKeysOfSource(sourceId, before, outcome.value.sight))._unsafeUnwrap();
             return true;
+        },
+        known: () => {
+            const live = listFileKeys(owner)
+                ._unsafeUnwrap()
+                .filter((row) => row.goneAt === null);
+            return {
+                isWhole: getSourceState(sourceId)._unsafeUnwrap()?.recordsWhole === true,
+                identities: new Set([...recordsOf(sourceId), ...live].map((one) => one.identity)),
+            };
         },
         add: (path, isDir) => {
             const { items } = addItems(projectId, [{ id: randomUUIDv7(), path, isDir }], randomUUIDv7(), new Set([path]))._unsafeUnwrap();

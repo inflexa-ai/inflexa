@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { accessSync, chmodSync, constants, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { findGoneKeys, listFileKeys } from "../../../db/primary_query.ts";
+import { listFileKeys } from "../../../db/primary_query.ts";
 import { present } from "../../../lib/present.ts";
 import { freshDb } from "../../../test_support/db.ts";
 import { keyedSource, type KeyedSource } from "../../../test_support/keyed_source.ts";
@@ -245,7 +245,7 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
                         expect(await source.pass(how)).toBe(true);
                         const after = recordsOf(sourceId).filter((one) => covered.some((older) => older.path === one.path));
                         expect(after).toEqual(covered);
-                        expect(findGoneKeys(["never seen"])._unsafeUnwrap().isSure).toBe(false);
+                        expect(source.known().isWhole).toBe(false);
                     } finally {
                         chmodSync(at(target), 0o755);
                     }
@@ -319,19 +319,19 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
                 },
             };
 
-            /** No key of a file that the person still has counts as gone, and an unsure answer is no answer. */
-            const noLivingFileIsGone = (): void => {
-                const alive = [
-                    ...held.filter((one) => isAlive(one.file)).map((one) => one.key),
-                    ...[...loose].filter(([file]) => isAlive(file)).map(([, key]) => key),
-                ];
-                const { gone, isSure } = findGoneKeys(alive)._unsafeUnwrap();
-                if (isSure) expect(gone).toEqual([]);
+            /** A source that a pass proved knows each file with a key that the person still has. */
+            const noLivingFileIsLost = (): void => {
+                const { isWhole, identities } = source.known();
+                if (!isWhole) return;
+                for (const [path, file] of disk) {
+                    if (holder(file) === undefined && !loose.has(file)) continue;
+                    expect([path, identities.has(lastingIdentityOf(lstatSync(at(path), { bigint: true })))]).toEqual([path, true]);
+                }
             };
 
             /** Also in the middle of the work: the row of each file that lives still has the identity of that file. */
             const noKeyIsWrong = (): void => {
-                noLivingFileIsGone();
+                noLivingFileIsLost();
                 const rows = new Map(
                     listFileKeys(owner)
                         ._unsafeUnwrap()
@@ -391,11 +391,15 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
             }
             expect(Object.keys(count).toSorted()).toEqual(names.toSorted());
 
-            // Each key whose file the person deleted is gone after a pass, thus the cleanup is not switched off.
+            // The row of each file that the person deleted is not live after a pass, thus a pass can prove the source.
             await steps.pass?.();
             const deleted = held.filter((one) => !isAlive(one.file)).map((one) => one.key);
             expect(deleted.length).toBeGreaterThan(0);
-            expect(findGoneKeys(deleted)._unsafeUnwrap()).toEqual({ gone: deleted, isSure: true });
+            expect(source.known().isWhole).toBe(true);
+            const live = listFileKeys(owner)
+                ._unsafeUnwrap()
+                .flatMap((row) => (row.goneAt === null ? [row.key] : []));
+            expect(live.filter((key) => deleted.includes(key))).toEqual([]);
         },
         60_000,
     );

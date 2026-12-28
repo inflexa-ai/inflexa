@@ -41,7 +41,5 @@
 - A file system that gives no birth time shows no identity. There a rename loses the key.
 - A drive that gives other inodes after a new connection also loses the key at a rename before the next pass. The pass writes the new identities.
 - A renamed file that two passes in sequence cannot read loses its key to a new file at its old path.
-- A file that moves during a pass, from a folder that the pass did not read yet to one that it read already, has no record until the next pass, and nothing shows it. It counts as gone only when two starts of the server, 30 days apart, both come after such a pass. It loses its key only when a new file is also at its old path.
-- A file that a rule keeps out of the source counts as gone, for example a renamed file with a dot name. What the harness knows about it stays for 30 days.
-- One source that is not whole stops the cleanup of all sources, because a file can move between sources. A drive that never comes back, a refused item, a file that the server can never read, and a file with no consent to its copy do this. The only effect is that the old text about files that are gone stays.
+- A file that moves during a pass, from a folder that the pass did not read yet to one that it read already, has no record until the next pass, and nothing shows it. It loses its key only when a new file is also at its old path.
 - An empty file on exFAT and FAT32 has no lasting inode, thus it has no identity until it holds a byte.
