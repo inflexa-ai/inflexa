@@ -14,6 +14,9 @@ import { analysisScopeOf, type AgentSession } from "../auth/types.js";
 import { deliverNotice, type NoticeFailure } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import type { Querier } from "../state/db.js";
+import type { FileKind } from "../contracts/file-notes.js";
+import { inferArtifactType, type ArtifactType } from "../schemas/artifact-manifest.js";
+import { upsertStepNotes } from "../state/file-notes.js";
 import { upsertSessionOutput, type OutputOf } from "../state/outputs.js";
 import { analysisOwnerOf } from "./item-owner.js";
 import { fileFormatOf, delimitedColumnsOf } from "./table-columns.js";
@@ -66,6 +69,45 @@ export function withSessionItems({ pool, logger }: SessionItemDeps, host: SyncSe
             })
             .andThen(() => tellHost(write));
     };
+}
+
+/** Files of one session, and the line that a person reads for each of them. */
+export type SessionFileNames = { readonly session: AgentSession; readonly paths: readonly string[]; readonly title: string };
+
+/** A notice: a failure is logged, and the files keep their file names. */
+export type NameSessionFiles = (names: SessionFileNames) => ResultAsync<void, NoticeFailure>;
+
+const KIND_OF_TYPE: Readonly<Record<ArtifactType, FileKind>> = {
+    script: "code",
+    notebook: "code",
+    figure: "figure",
+    output: "result-table",
+    log: "other",
+};
+
+/** Keeps the names in the notes of the files, where a list of an app and the search find them. */
+export function createNameSessionFiles({ pool, logger }: SessionItemDeps): NameSessionFiles {
+    const log = logger.named("session-files");
+    return ({ session, paths, title }) => {
+        const owner = analysisOwnerOf(session.scope);
+        const writes = [...new Set(paths)].map((path) => ({
+            note: { target: "item", path, note: { title, description: title, kind: KIND_OF_TYPE[inferArtifactType(path)] } } as const,
+            embedding: null,
+            textDigest: null,
+        }));
+        return upsertStepNotes(pool, owner, writes)
+            .map(() => undefined)
+            .orElse((error) => {
+                log.error("the names of the files of a script did not land", { analysisId: owner.analysisId, ...log.errorFields(error.cause) });
+                return okAsync(undefined);
+            });
+    };
+}
+
+/** Give the names of the files of one script to their store. An unbound store does nothing. */
+export async function nameWrittenFiles(name: NameSessionFiles | undefined, logger: Logger, names: SessionFileNames): Promise<void> {
+    if (name === undefined || names.paths.length === 0) return;
+    await deliverNotice(logger.with({ analysisId: analysisScopeOf(names.session.scope).analysisId }), "nameSessionFiles", name(names));
 }
 
 /** Give one landed write to the hook of the host. An unbound hook does nothing. */

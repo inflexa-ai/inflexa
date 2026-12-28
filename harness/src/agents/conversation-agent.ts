@@ -87,7 +87,7 @@ import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import type { EndDeadRun } from "../execution/run-canceler.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
-import type { SyncSessionFile } from "../workspace/session-files.js";
+import type { NameSessionFiles, SyncSessionFile } from "../workspace/session-files.js";
 import { createStartReportSessionTool } from "../tools/start-report-session.js";
 import type { Logger } from "../lib/logger.js";
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -216,6 +216,8 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
      * then it gives the host copy. See `SyncSessionFile` and `withSessionItems`.
      */
     readonly syncSessionFile?: SyncSessionFile;
+    /** The store of the line that says what a script does, for the script and the files that it made. */
+    readonly nameSessionFiles?: NameSessionFiles;
     /**
      * The tools of the host for one turn, after the built-in tools. The harness does not know what they do. Each gets
      * the same `ToolContext` (with `ask`) as a built-in tool. A host that gives a different list in a later turn
@@ -322,6 +324,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         sessionDir: conversationSessionDir,
         provenance: deps.provenance,
         syncSessionFile: deps.syncSessionFile,
+        nameSessionFiles: deps.nameSessionFiles,
         logger: deps.logger,
     });
 

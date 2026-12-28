@@ -153,6 +153,7 @@ describe("resolve_gene_ids — in a script", () => {
         const out = (
             await runScript.execute(
                 {
+                    description: "A script.",
                     code: `
                         const ids = await tools.resolve_gene_ids({ identifiers: ["BRCA1", "NOTAGENE123"] });
                         const entrez = ids.genes.map((gene) => gene.entrez).filter((id) => id !== null);

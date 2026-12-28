@@ -50,7 +50,7 @@ export type ScriptFileEffect = {
 
 export const ScriptFileEffectSchema = z.object({
     reads: z.array(z.object({ path: z.string(), hash: z.string(), size: z.number() })).optional(),
-    writes: z.array(z.object({ path: z.string(), hash: z.string(), size: z.number() })).optional(),
+    writes: z.array(z.object({ path: z.string(), hash: z.string(), size: z.number(), isRepeat: z.boolean().optional() })).optional(),
 });
 
 export type ScriptFileToolsDeps = {

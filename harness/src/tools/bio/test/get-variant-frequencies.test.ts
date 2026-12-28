@@ -151,6 +151,7 @@ describe("get_variant_frequencies — in a script", () => {
         const out = (
             await runScript.execute(
                 {
+                    description: "A script.",
                     code: `
                         const res = await tools.get_variant_frequencies({ variantIds: ["${FOUND}", "${MISSING}"] });
                         return { notFound: res.notFound, rare: res.variants.filter((v) => (v.genome?.af ?? 0) < 0.01).map((v) => v.variantId) };
@@ -182,6 +183,7 @@ describe("get_variant_frequencies — in a script", () => {
         const out = (
             await runScript.execute(
                 {
+                    description: "A script.",
                     code: `
                         const ids = ["1-1-A-T", "1-2-A-T", "1-3-A-T"];
                         const all = await Promise.all(ids.map((id) => tools.get_variant_frequencies({ variantIds: [id] })));

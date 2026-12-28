@@ -86,7 +86,7 @@ function ctx(invocationId = "toolu_1"): ToolContext {
 }
 
 async function run(code: string, invocationId?: string): Promise<RunScriptOutput> {
-    return (await createRunScriptTool(tools()).execute({ code }, ctx(invocationId)))._unsafeUnwrap();
+    return (await createRunScriptTool(tools()).execute({ description: "A script.", code }, ctx(invocationId)))._unsafeUnwrap();
 }
 
 beforeEach(() => {
@@ -148,7 +148,7 @@ describe("the script tools of a report session", () => {
             return okAsync(undefined);
         };
 
-        const again = (await createRunScriptTool(tools(sync)).execute({ code: derive }, ctx()))._unsafeUnwrap();
+        const again = (await createRunScriptTool(tools(sync)).execute({ description: "A script.", code: derive }, ctx()))._unsafeUnwrap();
 
         const outputPath = `${reportSessionDerivedDir(THREAD)}/by_group.csv`;
         expect(again).toMatchObject({ ok: true, value: { path: outputPath } });
@@ -166,7 +166,7 @@ describe("the script tools of a report session", () => {
         };
         const other = `await tools.read_table({ path: "${PINNED}" }); return await tools.write_derived({ name: "by_group.csv", rows: [{ group: "c", n: 1 }], inputs: ["${PINNED}"] });`;
 
-        const again = (await createRunScriptTool(tools(sync)).execute({ code: other }, ctx()))._unsafeUnwrap();
+        const again = (await createRunScriptTool(tools(sync)).execute({ description: "A script.", code: other }, ctx()))._unsafeUnwrap();
 
         expect(again).toMatchObject({ ok: true, value: { path: `${reportSessionDerivedDir(THREAD)}/by_group.csv` } });
         expect(notices).toEqual([]);

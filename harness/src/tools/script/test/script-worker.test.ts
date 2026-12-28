@@ -48,7 +48,7 @@ const pubmed = defineTool({
 
 /** The output of a script through the tool. */
 async function run(code: string, tools: Parameters<typeof createRunScriptTool>[0] = [pubmed]): Promise<RunScriptOutput> {
-    return (await createRunScriptTool(tools).execute({ code }, makeToolContext().ctx))._unsafeUnwrap();
+    return (await createRunScriptTool(tools).execute({ description: "A script.", code }, makeToolContext().ctx))._unsafeUnwrap();
 }
 
 /** Wait until `ready` holds, for at most 10 seconds. */
@@ -226,7 +226,7 @@ await waitFor(() => failures.length > 0 && hostWorkerSlotsForTest().script.inUse
 out({ failuresPastTheLimit: [...failures], slotsAfter: hostWorkerSlotsForTest().script });
 await channel.stop();
 
-const next = await createRunScriptTool([pubmed], runtime).execute({ code: 'const r = await tools.pubmed({ query: "q" }); return r.query;' }, makeToolContext().ctx);
+const next = await createRunScriptTool([pubmed], runtime).execute({ description: "Runs a script", code: 'const r = await tools.pubmed({ query: "q" }); return r.query;' }, makeToolContext().ctx);
 out({ next: next.isOk() ? next.value : next.error });
 
 // Rule 3 (independent inner Worker thread isolate check under host flags): launched through production
@@ -287,7 +287,7 @@ const gateTool = defineTool({
         return Promise.resolve(ok({ open: true }));
     },
 });
-const opened = await createRunScriptTool([gateTool], runtime).execute({ code: "await tools.open_gate({}); return 1;" }, makeToolContext().ctx);
+const opened = await createRunScriptTool([gateTool], runtime).execute({ description: "Runs a script", code: "await tools.open_gate({}); return 1;" }, makeToolContext().ctx);
 const { command, rssAtRestMib } = inspected ?? { command: "", rssAtRestMib: 0 };
 out({
     hasSecret: command.includes("HOST_WORKERS_TEST_SECRET"),
@@ -313,9 +313,9 @@ if (runFull) {
     const deferredWasm = join(driverDir, "deferred-quickjs.wasm");
     rmSync(deferredWasm, { force: true });
     const retryTool = createRunScriptTool([pubmed], { workerUrl: runtime.workerUrl, wasmPath: deferredWasm });
-    const firstTry = await retryTool.execute({ code: "return 1;" }, makeToolContext().ctx);
+    const firstTry = await retryTool.execute({ description: "Runs a script", code: "return 1;" }, makeToolContext().ctx);
     copyFileSync(runtime.wasmPath, deferredWasm);
-    const secondTry = await retryTool.execute({ code: 'return (await tools.pubmed({ query: "retry" })).query;' }, makeToolContext().ctx);
+    const secondTry = await retryTool.execute({ description: "Runs a script", code: 'return (await tools.pubmed({ query: "retry" })).query;' }, makeToolContext().ctx);
     rmSync(deferredWasm, { force: true });
     out({
         missingWasmPath: deferredWasm,
@@ -577,7 +577,7 @@ describe("the script worker of a script", () => {
         const ctx = { ...makeToolContext().ctx, signal: controller.signal };
 
         const running = createRunScriptTool([announce])
-            .execute({ code: "await tools.announce({}); for (;;) {}" }, ctx)
+            .execute({ description: "A script.", code: "await tools.announce({}); for (;;) {}" }, ctx)
             .then(
                 () => undefined,
                 (error: unknown) => error,
@@ -599,7 +599,7 @@ describe("the script worker of a script", () => {
             const controller = new AbortController();
             const ctx = { ...makeToolContext().ctx, signal: controller.signal };
             const waiting = createRunScriptTool([pubmed])
-                .execute({ code: "return 1;" }, ctx)
+                .execute({ description: "A script.", code: "return 1;" }, ctx)
                 .then(
                     () => undefined,
                     (error: unknown) => error,
@@ -621,7 +621,9 @@ describe("the script worker of a script", () => {
     test("a timeout while waiting for a script slot leaves the queue and spawns no ghost worker when a slot frees", async () => {
         const held = await Promise.all(Array.from({ length: hostWorkerSlotsForTest().script.width }, () => acquireScriptSlot()));
         try {
-            const result = (await createRunScriptToolWithTimeoutForTest([pubmed], 80).execute({ code: "return 1;" }, makeToolContext().ctx))._unsafeUnwrap();
+            const result = (
+                await createRunScriptToolWithTimeoutForTest([pubmed], 80).execute({ description: "A script.", code: "return 1;" }, makeToolContext().ctx)
+            )._unsafeUnwrap();
 
             expect(result.ok).toBe(false);
             expect(result.error?.startsWith("timeout: ")).toBe(true);
@@ -641,7 +643,10 @@ describe("the script worker of a script", () => {
         const before = new Set(workerDirs());
         // Missing embedded path throws synchronously inside copyOfEmbeddedEntry (readFileSync) before mkdtempSync and fork.
         const result = (
-            await createRunScriptTool([], { workerUrl: "/$bunfs/no-such-worker.js" }).execute({ code: "return 1;" }, makeToolContext().ctx)
+            await createRunScriptTool([], { workerUrl: "/$bunfs/no-such-worker.js" }).execute(
+                { description: "A script.", code: "return 1;" },
+                makeToolContext().ctx,
+            )
         )._unsafeUnwrap();
 
         expect(result.ok).toBe(false);
@@ -653,7 +658,10 @@ describe("the script worker of a script", () => {
 
     test("a failed worker start frees its slot, leaks no worker entry, formats the failure cleanly, and lets the next script run", async () => {
         const result = (
-            await createRunScriptTool([], { workerUrl: "/no/such/dir/codemode-worker.js" }).execute({ code: "return 1;" }, makeToolContext().ctx)
+            await createRunScriptTool([], { workerUrl: "/no/such/dir/codemode-worker.js" }).execute(
+                { description: "A script.", code: "return 1;" },
+                makeToolContext().ctx,
+            )
         )._unsafeUnwrap();
 
         expect(result.ok).toBe(false);
@@ -668,7 +676,9 @@ describe("the script worker of a script", () => {
     test("corrupt wasm through createRunScriptTool reports CompileError before close and frees the slot", async () => {
         const corrupt = join(built, "corrupt-quickjs.wasm");
         writeFileSync(corrupt, new Uint8Array([0, 1, 2, 3]));
-        const result = (await createRunScriptTool([], { wasmPath: corrupt }).execute({ code: "return 1;" }, makeToolContext().ctx))._unsafeUnwrap();
+        const result = (
+            await createRunScriptTool([], { wasmPath: corrupt }).execute({ description: "A script.", code: "return 1;" }, makeToolContext().ctx)
+        )._unsafeUnwrap();
 
         expect(result.ok).toBe(false);
         expect(result.error).toContain("CompileError");
@@ -772,7 +782,10 @@ describe("the script worker of a script", () => {
             },
         });
         const result = (
-            await createRunScriptToolWithTimeoutForTest([announce], 1000).execute({ code: "await tools.announce({}); for (;;) {}" }, makeToolContext().ctx)
+            await createRunScriptToolWithTimeoutForTest([announce], 1000).execute(
+                { description: "A script.", code: "await tools.announce({}); for (;;) {}" },
+                makeToolContext().ctx,
+            )
         )._unsafeUnwrap();
 
         expect(announced).toBe(true);
@@ -786,7 +799,7 @@ describe("the script worker of a script", () => {
     test("a run_script call waits for a held script slot and completes once a slot frees", async () => {
         const held = await Promise.all(Array.from({ length: hostWorkerSlotsForTest().script.width }, () => acquireScriptSlot()));
         try {
-            const pending = createRunScriptTool([pubmed]).execute({ code: "return 6 * 7;" }, makeToolContext().ctx);
+            const pending = createRunScriptTool([pubmed]).execute({ description: "A script.", code: "return 6 * 7;" }, makeToolContext().ctx);
             await untilReady(() => hostWorkerSlotsForTest().script.waiting === 1);
 
             held.pop()?.();
@@ -813,7 +826,7 @@ describe("the script worker of a script", () => {
 
         const result = (
             await createRunScriptTool(manyTools).execute(
-                { code: "return (await Promise.all(ALL_TOOLS.map((t) => describe(t.name)))).length;" },
+                { description: "A script.", code: "return (await Promise.all(ALL_TOOLS.map((t) => describe(t.name)))).length;" },
                 makeToolContext().ctx,
             )
         )._unsafeUnwrap();
@@ -863,6 +876,7 @@ describe("the script worker of a script", () => {
             const result = (
                 await createRunScriptToolWithTimeoutForTest([serialTool, fastConcurrent], 1000).execute(
                     {
+                        description: "A script.",
                         code: "const s = [1, 2, 3, 4].map(() => tools.serial_op({})); const c = await tools.fast_lookup({}); text(String(c.fast)); await Promise.all(s);",
                     },
                     ctx,
@@ -930,6 +944,7 @@ describe("the script worker of a script", () => {
         const { ctx: lockCtx } = makeToolContext();
         const scriptPromise = createRunScriptTool([holdConcurrent, waitingSerial]).execute(
             {
+                description: "A script.",
                 code: `const h = Array.from({ length: ${String(SCRIPT_CALL_SLOTS)} }, () => tools.hold_slot({})); const w = tools.wait_serial({}); await Promise.all([...h, w]); return true;`,
             },
             lockCtx,
@@ -983,7 +998,7 @@ describe("the script worker of a script", () => {
 
         const runTool = createRunScriptTool([orderedLookup]);
         const scriptPromise = runTool.execute(
-            { code: "return await Promise.all([1, 2, 3].map((id) => tools.ordered_lookup({ id })));" },
+            { description: "A script.", code: "return await Promise.all([1, 2, 3].map((id) => tools.ordered_lookup({ id })));" },
             makeToolContext().ctx,
         );
         await untilReady(() => entered.length === 3);
@@ -1036,7 +1051,9 @@ describe("the script worker of a script", () => {
         let framesAfterReturn = 0;
         let callsAfterReturn: readonly { readonly tool: string; readonly ok: boolean }[] = [];
         try {
-            result = (await createRunScriptToolWithTimeoutForTest([serialTool], 1000).execute({ code: "await tools.serial_op({});" }, ctx))._unsafeUnwrap();
+            result = (
+                await createRunScriptToolWithTimeoutForTest([serialTool], 1000).execute({ description: "A script.", code: "await tools.serial_op({});" }, ctx)
+            )._unsafeUnwrap();
 
             expect(result.ok).toBe(false);
             expect(result.error?.startsWith("timeout: ")).toBe(true);
@@ -1093,7 +1110,7 @@ describe("the script worker of a script", () => {
 
         let caught: unknown;
         try {
-            (await createRunScriptTool([guardedTool]).execute({ code: "await tools.guarded_op({});" }, emitCtx))._unsafeUnwrap();
+            (await createRunScriptTool([guardedTool]).execute({ description: "A script.", code: "await tools.guarded_op({});" }, emitCtx))._unsafeUnwrap();
         } catch (error) {
             caught = error;
         }
@@ -1114,7 +1131,9 @@ describe("the script worker of a script", () => {
             describeCall: "none",
             execute: () => Promise.reject(new Error("boom")),
         });
-        const throwResult = (await createRunScriptTool([throwingTool]).execute({ code: "await tools.boom_op({});" }, throwCtx))._unsafeUnwrap();
+        const throwResult = (
+            await createRunScriptTool([throwingTool]).execute({ description: "A script.", code: "await tools.boom_op({});" }, throwCtx)
+        )._unsafeUnwrap();
         expect(throwResult.ok).toBe(false);
         expect(throwResult.error).toContain("boom");
         expect(throwResult.calls).toEqual([{ tool: "boom_op", ok: false }]);
@@ -1176,7 +1195,7 @@ describe("the script worker of a script", () => {
         try {
             (
                 await createRunScriptToolWithTimeoutForTest([makeSlowTool("slow_a"), makeSlowTool("slow_b")], 1000).execute(
-                    { code: "await Promise.all([tools.slow_a({}), tools.slow_b({})]);" },
+                    { description: "A script.", code: "await Promise.all([tools.slow_a({}), tools.slow_b({})]);" },
                     emitCtx,
                 )
             )._unsafeUnwrap();
@@ -1233,7 +1252,7 @@ describe("the script worker of a script", () => {
 
         const result = (
             await createRunScriptTool([badStart, goodOp]).execute(
-                { code: "try { await tools.bad_start({}); } catch {} return await tools.good_op({});" },
+                { description: "A script.", code: "try { await tools.bad_start({}); } catch {} return await tools.good_op({});" },
                 emitCtx,
             )
         )._unsafeUnwrap();
@@ -1399,7 +1418,7 @@ import { ok } from ${JSON.stringify(NEVERTHROW)};
 import { z } from ${JSON.stringify(ZOD)};
 const pubmed = defineTool({ id: "pubmed", description: "Search PubMed.", inputSchema: z.object({ query: z.string() }), view: "none", describeCall: "none", execute: ({ query }) => Promise.resolve(ok({ query })) });
 const runtime = { workerUrl: ${JSON.stringify(`/$bunfs/root/${relative("/", ENTRY).slice(0, -".ts".length)}.js`)}, wasmPath };
-const result = await createRunScriptTool([pubmed], runtime).execute({ code: 'return (await tools.pubmed({ query: "q" })).query;' }, makeToolContext().ctx);
+const result = await createRunScriptTool([pubmed], runtime).execute({ description: "Runs a script", code: 'return (await tools.pubmed({ query: "q" })).query;' }, makeToolContext().ctx);
 console.log(JSON.stringify(result.isOk() ? { value: result.value.value } : { error: result.error }));
 `,
         );

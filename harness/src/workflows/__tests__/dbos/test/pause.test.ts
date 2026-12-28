@@ -697,9 +697,15 @@ describe("the pause of a loop inside a workflow", () => {
         markRuns = 0;
         lookupFailures = [new HostOutage("the vault does not answer")];
         const code = 'await tools.mark({ name: "in the script" }); try { await tools.lookup({}); } catch {}';
-        const { workId } = start([callTools(toolCall("c1", "mark", { name: "beside it" }), toolCall("c2", "run_script", { code })), reply([text("on")])], {
-            retryDelaysMs: [60_000],
-        });
+        const { workId } = start(
+            [
+                callTools(toolCall("c1", "mark", { name: "beside it" }), toolCall("c2", "run_script", { description: "Marks and looks up", code })),
+                reply([text("on")]),
+            ],
+            {
+                retryDelaysMs: [60_000],
+            },
+        );
         const first = await DBOS.startWorkflow(pausingLoop, { workflowID: workId })(workId);
         const ended = first.getResult().catch(() => undefined);
         const row = await waitForPause(workId, "retrying");

@@ -47,7 +47,7 @@ import type { ReportVersionStore } from "../state/report-versions.js";
 import type { ReportSessionStateGateway } from "../tools/report-authoring/authoring-tools.js";
 import { createReportAuthoringTools } from "../tools/report-authoring/authoring-tools.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
-import type { SyncSessionFile } from "../workspace/session-files.js";
+import type { NameSessionFiles, SyncSessionFile } from "../workspace/session-files.js";
 import { createListPinnedArtifactsTool, createLookAtBlockTool, createPreviewReportTool, createRecordVersionTool } from "../tools/report-session/index.js";
 import type { ResolveReportAsset } from "../report-render/assets.js";
 import { createFileStatTool, createGrepTool, createListFilesTool, createReadFileTool, createWorkspaceSearchTool } from "../tools/workspace/index.js";
@@ -119,6 +119,8 @@ export type ReportSessionAgentDeps = {
     readonly provenance?: ProvenanceSeam;
     /** The notice of each file that the session writes: the item in the assembled runtime, and the host copy. See `withSessionItems`. */
     readonly syncSessionFile?: SyncSessionFile;
+    /** The store of the line that says what a script does, for the script and the files that it made. */
+    readonly nameSessionFiles?: NameSessionFiles;
     /** Operational logging seam; omitted falls back to no-op. */
     readonly logger?: Logger;
     /** Adds `read_tool_output`. The loop of a report turn must keep its texts in the same store. */
@@ -177,7 +179,14 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
 
     // A derivation of a table of up to the read cap runs in a script, thus it starts no container. The scripts
     // of a session stay in its directory.
-    const scriptScratch = createScriptScratch({ resolveWorkspaceRoot, sessionDir: reportSessionDir, provenance, syncSessionFile, logger });
+    const scriptScratch = createScriptScratch({
+        resolveWorkspaceRoot,
+        sessionDir: reportSessionDir,
+        provenance,
+        syncSessionFile,
+        nameSessionFiles: deps.nameSessionFiles,
+        logger,
+    });
     const scriptTools = [
         // The edits of the draft. Each binds to the gateway, thus two threads never share one draft, and a script
         // builds a section in one call. A refused edit comes back as data, thus the script reads `applied`.
