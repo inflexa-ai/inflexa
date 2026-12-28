@@ -43,10 +43,10 @@ The place of a volume MUST hold `through`: a point in mm on the last slice, or n
 
 ### Requirement: A region of a table says what its rows are
 
-A place of the kind `rows` MUST hold one rule of a selection of a view: `box`, `lasso`, `range`, or `values`. It MUST take the schemas of the view, and it MUST NOT hold the number of a row, a pixel, or the type of a chart. `values` MUST hold 1 to 1,000 names with at most 65,536 characters together. A column and a name are data, thus they can hold each character that the database can hold.
+A place of the kind `rows` MUST hold one rule of a selection of a view: `box`, `lasso`, or `values`. It MUST take the schemas of the view, and it MUST NOT hold the number of a row, a pixel, or the type of a chart. `values` MUST hold 1 to 1,000 names with at most 65,536 characters together. A column and a name are data, thus they can hold each character that the database can hold.
 
 #### Scenario: The rules of a selection
-- **WHEN** a host makes a region with a lasso, a box, a range of one group, or names
+- **WHEN** a host makes a region with a lasso, a box, or names
 - **THEN** a read of the file gives the region with an equal place
 
 #### Scenario: A row number

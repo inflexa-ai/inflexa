@@ -238,7 +238,7 @@ describe("the rows of a region", () => {
         const axis = { log: false, zero: null };
         const lasso = placeOf({ kind: "lasso", x: { column: "x", ...axis }, y: { column: "y", ...axis }, corners });
         expect(regionRows(lasso, TABLE, 5)).toMatchObject({ rows: [0, 3, 4] });
-        const part = placeOf({ kind: "range", column: "x", from: 1, to: 5, group: { column: "group", value: null } });
+        const part = placeOf({ kind: "values", column: "name", values: ["a", "d"], group: { column: "group", value: null } });
         expect(regionRows(part, TABLE, 5)).toMatchObject({ rows: [3] });
     });
 
@@ -259,7 +259,7 @@ describe("the rows of a region", () => {
     it("scenario: A column that is gone", () => {
         const box = placeOf({ kind: "box", x: { column: "UMAP1", from: 2, to: 4 }, y: { column: "y", from: -3, to: 4 } });
         expect(regionRows(box, TABLE, 5)).toEqual({ status: "absent_columns", columns: ["UMAP1"] });
-        const group = placeOf({ kind: "range", column: "x", from: 1, to: 5, group: { column: "batch", value: "1" } });
+        const group = placeOf({ kind: "values", column: "name", values: ["a"], group: { column: "batch", value: "1" } });
         expect(regionRows(group, TABLE, 5)).toEqual({ status: "absent_columns", columns: ["batch"] });
         // The names are only for a reader, thus the rows stay.
         expect(regionRows({ ...placeOf(group.rule), nameColumn: "symbol", rule: { kind: "values", column: "name", values: ["a"] } }, TABLE, 5)).toMatchObject({
@@ -268,8 +268,8 @@ describe("the rows of a region", () => {
     });
 
     it("picks nothing where the rule needs numbers and the column holds text", () => {
-        const range = placeOf({ kind: "range", column: "group", from: 1, to: 5 });
-        const found = regionRows(range, TABLE, 5);
+        const box = placeOf({ kind: "box", x: { column: "group", from: 1, to: 5 }, y: { column: "y", from: 1, to: 5 } });
+        const found = regionRows(box, TABLE, 5);
         expect(found.status === "wrong_type" ? found.detail : found.status).toContain("the column group, which holds text");
     });
 });

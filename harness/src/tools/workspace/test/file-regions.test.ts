@@ -139,7 +139,8 @@ const placeOf = (rule: TableRegionPlace["rule"], members: Partial<TableRegionPla
     ...{ kind: "rows", sheet: null, nameColumn: "gene", rule },
     ...members,
 });
-const up = placeOf({ kind: "range", column: "log2fc", from: 1, to: 9 });
+const boxOf = (column: string, from: number, to: number) => placeOf({ kind: "box", x: { column, from, to }, y: { column: "padj", from: 0, to: 1 } });
+const up = boxOf("log2fc", 1, 9);
 const genes = (...values: string[]): TableRegionPlace => placeOf({ kind: "values", column: "gene", values });
 const firstGenes = (count: number): string[] => Array.from({ length: count }, (_, at) => `G${at + 1}`);
 
@@ -173,7 +174,7 @@ describe("read_file_regions on a table", () => {
     });
 
     it("scenario: A column that is gone from the table", async () => {
-        await drawn(onDrive("p-gone", "de.csv"), "Up", placeOf({ kind: "range", column: "lfc", from: 1, to: 9 }));
+        await drawn(onDrive("p-gone", "de.csv"), "Up", boxOf("lfc", 1, 9));
         await drawn(onDrive("p-gone", "de.csv"), "One", genes("G1"));
         expect(await read("p-gone", table)).toMatchObject({
             regions: [{ today: { status: "absent_columns", columns: ["lfc"] } }, { today: { status: "ok", count: 1 } }],
@@ -254,9 +255,9 @@ describe("draw_file_region", () => {
 
     it.each([
         ["a name that the table does not hold", genes("G1", "TP53"), "TP53"],
-        ["a column that the table does not hold", placeOf({ kind: "range", column: "lfc", from: 0, to: 1 }), "lfc"],
-        ["a column of text", placeOf({ kind: "range", column: "gene", from: 0, to: 1 }), "gene"],
-        ["no row", placeOf({ kind: "range", column: "log2fc", from: 50, to: 60 }), "no row"],
+        ["a column that the table does not hold", boxOf("lfc", 0, 1), "lfc"],
+        ["a column of text", boxOf("gene", 0, 1), "gene"],
+        ["no row", boxOf("log2fc", 50, 60), "no row"],
     ] as const)("scenario: A region that would pick something else: %s", async (_case, place, said) => {
         const { ctx, emitted } = contextOf("p-wrong");
         const result = (await drawWith(yes).execute({ path: table, name: "Wrong", place }, ctx))._unsafeUnwrap();
@@ -344,6 +345,19 @@ describe("draw_file_region", () => {
         const file = onDrive("p-full", "a.tif");
         for (let at = 0; at < 200; at += 1) await drawn(file, `r${at}`, image);
         expect((await drawWith(yes).execute({ path, name: "x", place: image }, ctx))._unsafeUnwrap()).toMatchObject({ status: "region_limit_reached" });
+    });
+
+    it("scenario: Too many names in the regions of one table", async () => {
+        const long = placeOf({ kind: "values", column: "gene", values: Array.from({ length: 1_000 }, (_, at) => `${at}`.padEnd(65, "x")) });
+        for (let at = 0; at < 15; at += 1) await drawn(onDrive("p-names", "de.csv"), `r${at}`, long);
+        // The 16th region of about 68 kB passes 1 MiB, and the tool saves only names of the table.
+        const wide = workspaceOver(
+            memoryHost({ "de.csv": ["gene", ...(long.rule.kind === "values" ? long.rule.values : [])].join("\n") }, {}, { "de.csv": keyOf("de.csv") }).host,
+        );
+        const tool = createDrawFileRegionTool({ workspaceFs: wide, pool, canMakeRegion: yes });
+        const { ctx } = contextOf("p-names");
+        expect((await tool.execute({ path: table, name: "x", place: long }, ctx))._unsafeUnwrap()).toMatchObject({ status: "region_size_limit_reached" });
+        expect((await tool.execute({ path: table, name: "few", place: up }, ctx))._unsafeUnwrap()).toMatchObject({ status: "not_in_the_table" });
     });
 
     it("takes a shape that the contract takes, and no other one", () => {

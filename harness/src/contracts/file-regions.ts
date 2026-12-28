@@ -8,7 +8,7 @@
 import { z } from "zod";
 
 import { slicesOf } from "./dataset-slices.js";
-import { boxRule, column, lassoRule, rangeRule, valuesRule } from "./row-rules.js";
+import { boxRule, column, lassoRule, valuesRule } from "./row-rules.js";
 
 export { slicesOf } from "./dataset-slices.js";
 
@@ -67,10 +67,10 @@ const isStorable = (text: string | null | undefined): boolean => typeof text !==
 
 function textsOfRule(rule: z.infer<typeof tableRule>): (string | null | undefined)[] {
     if (rule.kind === "box" || rule.kind === "lasso") return [rule.x.column, rule.y.column];
-    return [rule.column, rule.group?.column, rule.group?.value, ...(rule.kind === "values" ? rule.values : [])];
+    return [rule.column, rule.group?.column, rule.group?.value, ...rule.values];
 }
 
-const tableRule = z.discriminatedUnion("kind", [boxRule, lassoRule, rangeRule, namesRule]);
+const tableRule = z.discriminatedUnion("kind", [boxRule, lassoRule, namesRule]);
 
 /**
  * Rows of a table by what they are, thus the region holds in each chart of the table and in a new version of the file. It

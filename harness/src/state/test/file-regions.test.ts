@@ -10,7 +10,14 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { FileRegionSchema, MAX_FILE_REGIONS, type DrawnRegion, type FileRegion, type RegionPlace } from "../../contracts/file-regions.js";
+import {
+    FileRegionSchema,
+    MAX_FILE_REGIONS,
+    MAX_TABLE_REGION_BYTES,
+    type DrawnRegion,
+    type FileRegion,
+    type RegionPlace,
+} from "../../contracts/file-regions.js";
 import type { Connectable } from "../../lib/db-result.js";
 import {
     deleteFileRegion,
@@ -95,18 +102,62 @@ async function namesOf(file: RegionFile = FILE): Promise<string[]> {
 }
 
 /** Put `count` regions on a file in one statement, older than each region that a test makes. */
-async function fill(count: number, file: RegionFile = FILE): Promise<void> {
+async function fill(count: number, file: RegionFile = FILE, place: RegionPlace = IMAGE): Promise<void> {
     await pool.query({
         text: `INSERT INTO cortex_file_regions (id, project_id, file_key, name, place, by_agent, created_at, updated_at)
                SELECT gen_random_uuid(), $1, $2, 'r' || n, $3::jsonb, false, now() - interval '1 day', now() - interval '1 day'
                FROM generate_series(1, $4::int) AS n`,
-        values: [file.projectId, file.fileKey, JSON.stringify(IMAGE), count],
+        values: [file.projectId, file.fileKey, JSON.stringify(place), count],
     });
 }
 
 async function countRows(): Promise<number> {
     const { rows } = await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM cortex_file_regions");
     return rows[0]?.n ?? 0;
+}
+
+function heldAtCommit(): { readonly held: Connectable; readonly reached: Promise<number>; readonly release: () => void } {
+    const reached = Promise.withResolvers<number>();
+    const released = Promise.withResolvers<undefined>();
+    const held: Connectable = {
+        async connect() {
+            const client = await pool.connect();
+            const { rows } = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+            return {
+                query: async (text, values) => {
+                    if (text === "COMMIT") {
+                        reached.resolve(rows[0]?.pid ?? 0);
+                        await released.promise;
+                    }
+                    return client.query(text, values);
+                },
+                release: (destroy) => client.release(destroy),
+            };
+        },
+    };
+    return { held, reached: reached.promise, release: () => released.resolve(undefined) };
+}
+
+/** Resolve when a backend waits for a lock of the backend `pid`. */
+async function blockedBehind(pid: number): Promise<void> {
+    const deadline = Date.now() + 3_000;
+    while (Date.now() < deadline) {
+        const { rows } = await pool.query("SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid]);
+        if (rows.length > 0) return;
+        await sleep(10);
+    }
+}
+
+/** Run `second` while the commit of `first` waits, and give both answers. */
+async function atOnce<A, B>(first: (db: Connectable) => PromiseLike<A>, second: () => PromiseLike<B>): Promise<[A, B]> {
+    const { held, reached, release } = heldAtCommit();
+    const one = Promise.resolve(first(held));
+    const pid = await reached;
+    const other = Promise.resolve(second());
+    // The second write either waits for the first one, or it ends beside it.
+    await Promise.race([other, blockedBehind(pid)]);
+    release();
+    return Promise.all([one, other]);
 }
 
 describe("a region is a named shape on a file", () => {
@@ -318,62 +369,214 @@ describe("a file has at most 200 regions in a project", () => {
         await make({}, { ...FILE, fileKey: "k9" });
     });
 
-    function heldAtCommit(): { readonly held: Connectable; readonly reached: Promise<number>; readonly release: () => void } {
-        const reached = Promise.withResolvers<number>();
-        const released = Promise.withResolvers<undefined>();
-        const held: Connectable = {
-            async connect() {
-                const client = await pool.connect();
-                const { rows } = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
-                return {
-                    query: async (text, values) => {
-                        if (text === "COMMIT") {
-                            reached.resolve(rows[0]?.pid ?? 0);
-                            await released.promise;
-                        }
-                        return client.query(text, values);
-                    },
-                    release: (destroy) => client.release(destroy),
-                };
-            },
-        };
-        return { held, reached: reached.promise, release: () => released.resolve(undefined) };
-    }
-
-    /** Resolve when a backend waits for a lock of the backend `pid`. */
-    async function blockedBehind(pid: number): Promise<void> {
-        const deadline = Date.now() + 3_000;
-        while (Date.now() < deadline) {
-            const { rows } = await pool.query("SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid]);
-            if (rows.length > 0) return;
-            await sleep(10);
-        }
-    }
-
     async function lastOneOfTwo(one: RegionFile, other: RegionFile): Promise<void> {
         await fill(MAX_FILE_REGIONS - 1);
-        const { held, reached, release } = heldAtCommit();
+        const write = (db: Connectable, file: RegionFile, author: string) =>
+            makeFileRegion(db, file, writeOf({ author })).match(
+                (region) => region.author,
+                (error) => error.type,
+            );
 
-        const first = makeFileRegion(held, one, writeOf({ author: "u1" })).match(
-            (region) => region.author,
-            (error) => error.type,
+        const answers = await atOnce(
+            (held) => write(held, one, "u1"),
+            () => write(pool, other, "u2"),
         );
-        const pid = await reached;
-        const second = makeFileRegion(pool, other, writeOf({ author: "u2" })).match(
-            (region) => region.author,
-            (error) => error.type,
-        );
-        // The second write either waits for the first one, or it ends beside it.
-        await Promise.race([second, blockedBehind(pid)]);
-        release();
 
-        expect(await first).toBe("u1");
-        expect(await second).toBe("region_limit_reached");
+        expect(answers).toEqual(["u1", "region_limit_reached"]);
         expect(await countRows()).toBe(MAX_FILE_REGIONS);
     }
 
     it("scenario: two persons draw the last one", async () => {
         await lastOneOfTwo(FILE, FILE);
+    });
+});
+
+describe("the places of the regions on the table of one file have at most 1 MiB", () => {
+    /** The places of this many bytes that fill the limit exactly. */
+    const PARTS = 16;
+    const PART = MAX_TABLE_REGION_BYTES / PARTS;
+    const TOO_LARGE = { type: "region_size_limit_reached" } as const;
+
+    function rowsOf(...values: string[]): RegionPlace {
+        return { kind: "rows", sheet: null, nameColumn: "gene", rule: { kind: "values", column: "gene", values } };
+    }
+
+    async function bytesOf(place: RegionPlace): Promise<number> {
+        const { rows } = await pool.query<{ n: number }>("SELECT octet_length($1::jsonb::text) AS n", [JSON.stringify(place)]);
+        return rows[0]?.n ?? 0;
+    }
+
+    /** A place of a table that has `bytes` bytes as the database stores it. */
+    async function placeOf(bytes: number): Promise<RegionPlace> {
+        return rowsOf("g".repeat(bytes - (await bytesOf(rowsOf("")))));
+    }
+
+    async function makeRows(bytes: number, file: RegionFile = FILE): Promise<FileRegion> {
+        return make({ region: drawn({ place: await placeOf(bytes) }) }, file);
+    }
+
+    async function fillParts(count: number, file: RegionFile = FILE): Promise<void> {
+        await fill(count, file, await placeOf(PART));
+    }
+
+    async function tableBytes(): Promise<number> {
+        const { rows } = await pool.query<{ n: number }>(
+            `SELECT sum(octet_length(place::text))::int AS n FROM cortex_file_regions
+             WHERE project_id = $1 AND file_key = $2 AND place ->> 'kind' = 'rows'`,
+            [FILE.projectId, FILE.fileKey],
+        );
+        return rows[0]?.n ?? 0;
+    }
+
+    function change(regionId: string, over: { name?: string; place?: RegionPlace }, db: Connectable = pool) {
+        return updateFileRegion(db, { projectId: FILE.projectId, regionId, ...over });
+    }
+
+    function outcomeOfMake(db: Connectable, place: RegionPlace) {
+        return makeFileRegion(db, FILE, writeOf({ region: drawn({ place }) })).match(
+            () => "written",
+            (error) => error.type,
+        );
+    }
+
+    function outcomeOfChange(db: Connectable, regionId: string, place: RegionPlace) {
+        return change(regionId, { place }, db).match(
+            () => "written",
+            (error) => error.type,
+        );
+    }
+
+    it("permits the region that fills the limit exactly", async () => {
+        await fillParts(PARTS - 1);
+        await makeRows(PART);
+        expect(await tableBytes()).toBe(MAX_TABLE_REGION_BYTES);
+    });
+
+    it("refuses a region one byte past the limit, and writes nothing", async () => {
+        await fillParts(PARTS - 1);
+        const room = PART - (await bytesOf(rowsOf("")));
+        const longer = rowsOf("g".repeat(room + 1));
+        // The characters of a place that fits, with one of two bytes.
+        const wider = rowsOf("é" + "g".repeat(room - 1));
+
+        for (const place of [longer, wider]) {
+            expect(await bytesOf(place)).toBe(PART + 1);
+            expect(await refusalOf({ region: drawn({ place }) })).toEqual(TOO_LARGE);
+        }
+        expect(await countRows()).toBe(PARTS - 1);
+    });
+
+    it("refuses the region past a file at the limit, and counts each file of each project alone", async () => {
+        await fillParts(PARTS);
+        expect(await refusalOf({ region: drawn({ place: rowsOf("TP53") }) })).toEqual(TOO_LARGE);
+        expect(await countRows()).toBe(PARTS);
+        await makeRows(PART, { ...FILE, projectId: "p2" });
+        await makeRows(PART, { ...FILE, fileKey: "k9" });
+    });
+
+    it("never counts a region of another kind", async () => {
+        await fillParts(PARTS - 1);
+        await fill(50);
+        await makeRows(PART);
+        expect(await tableBytes()).toBe(MAX_TABLE_REGION_BYTES);
+    });
+
+    it("never refuses a region of another kind, also over the limit", async () => {
+        await fillParts(PARTS + 1);
+        const image = await make();
+        await make({ region: drawn({ place: OBLIQUE }) });
+        await make({ region: drawn({ place: CELLS }) });
+        const larger: RegionPlace = { ...IMAGE, image: "a long name of an image" };
+
+        expect((await change(image.id, { place: larger }))._unsafeUnwrap()?.place).toEqual(larger);
+    });
+
+    it("gives the region of an earlier call with the same id, at the limit and over it", async () => {
+        const id = randomUUID();
+        const write = { id, region: drawn({ place: await placeOf(PART) }) };
+        await fillParts(PARTS - 1);
+        const first = await make(write);
+
+        expect(await make(write)).toEqual(first);
+        await fillParts(1);
+        expect(await make(write)).toEqual(first);
+        expect(await countRows()).toBe(PARTS + 1);
+    });
+
+    it("permits a change that fills the limit exactly, and refuses one byte more", async () => {
+        await fillParts(PARTS - 1);
+        const made = await make({ region: drawn({ place: rowsOf("TP53") }) });
+        const full = (await change(made.id, { place: await placeOf(PART) }))._unsafeUnwrap();
+        expect(await tableBytes()).toBe(MAX_TABLE_REGION_BYTES);
+
+        const refused = await change(made.id, { name: "Longer", place: await placeOf(PART + 1) });
+
+        expect(refused._unsafeUnwrapErr()).toEqual(TOO_LARGE);
+        expect((await read()).find((region) => region.id === made.id)).toEqual(full ?? undefined);
+    });
+
+    it("permits a new name, and a place that is not larger, on a file over the limit", async () => {
+        const place = await placeOf(PART);
+        const made = await make({ region: drawn({ place }) });
+        await fillParts(PARTS);
+        const region = async (over: { name?: string; place?: RegionPlace }) => (await change(made.id, over))._unsafeUnwrap();
+
+        expect(await region({ name: "Renamed" })).toMatchObject({ name: "Renamed", place });
+        expect(await region({ place })).toMatchObject({ place });
+        const smaller = await placeOf(PART - 1);
+        expect(await region({ name: "Smaller", place: smaller })).toMatchObject({ name: "Smaller", place: smaller });
+        expect(await tableBytes()).toBeGreaterThan(MAX_TABLE_REGION_BYTES);
+        expect((await change(made.id, { place: await placeOf(PART) }))._unsafeUnwrapErr()).toEqual(TOO_LARGE);
+    });
+
+    it("keeps the kind of a region fixed, also over the limit", async () => {
+        await fillParts(PARTS + 1);
+        const image = await make();
+        const refused = await change(image.id, { place: await placeOf(PART) });
+        expect(refused._unsafeUnwrapErr()).toEqual({ type: "region_kind_fixed" });
+    });
+
+    it("scenario: two persons save the last one at the same time", async () => {
+        await fillParts(PARTS - 1);
+        const place = await placeOf(PART);
+
+        const answers = await atOnce(
+            (held) => outcomeOfMake(held, place),
+            () => outcomeOfMake(pool, place),
+        );
+
+        expect(answers).toEqual(["written", "region_size_limit_reached"]);
+        expect(await tableBytes()).toBe(MAX_TABLE_REGION_BYTES);
+    });
+
+    it("makes two changes at the same time count each other", async () => {
+        const one = await make({ region: drawn({ place: rowsOf("TP53") }) });
+        const other = await make({ region: drawn({ place: rowsOf("TP53") }) });
+        await fillParts(PARTS - 1);
+        const larger = await placeOf(PART - (await bytesOf(rowsOf("TP53"))));
+
+        const answers = await atOnce(
+            (held) => outcomeOfChange(held, one.id, larger),
+            () => outcomeOfChange(pool, other.id, larger),
+        );
+
+        expect(answers).toEqual(["written", "region_size_limit_reached"]);
+        expect(await tableBytes()).toBe(MAX_TABLE_REGION_BYTES);
+    });
+
+    it("makes a new region and a change at the same time count each other", async () => {
+        const made = await make({ region: drawn({ place: rowsOf("TP53") }) });
+        await fillParts(PARTS - 1);
+        const added = await placeOf(PART / 2);
+        const larger = await placeOf(PART / 2 + 1);
+
+        const answers = await atOnce(
+            (held) => outcomeOfMake(held, added),
+            () => outcomeOfChange(pool, made.id, larger),
+        );
+
+        expect(answers).toEqual(["written", "region_size_limit_reached"]);
+        expect(await tableBytes()).toBeLessThanOrEqual(MAX_TABLE_REGION_BYTES);
     });
 });
 

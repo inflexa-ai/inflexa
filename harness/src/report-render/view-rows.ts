@@ -358,8 +358,6 @@ function ruleTest(rule: TableRegionPlace["rule"], table: ViewTable): Result<Pass
         case "box":
         case "lasso":
             return regionTest(rule, table);
-        case "range":
-            return numbersOf(table, rule.column).map(({ values }) => inGroup(rule.group, table, (index) => isInRange(at(values, index), rule)));
         case "values":
             return ok(inGroup(rule.group, table, setTest(readColumn(table, rule.column), rule.values)));
         default: {

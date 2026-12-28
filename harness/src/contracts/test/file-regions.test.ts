@@ -101,7 +101,7 @@ const lasso = {
     ],
 };
 const box = { kind: "box", x: { column: "UMAP1", from: 0, to: 4 }, y: { column: "UMAP2", from: -2, to: 1.5 } };
-const part = { kind: "range", column: "percent_mt", from: 12, to: 40, group: { column: "batch", value: "B2" } };
+const part = { kind: "values", column: "gene", values: ["TP53"], group: { column: "batch", value: "B2" } };
 const named = (values: readonly string[]): object => ({ kind: "values", column: "gene", values });
 const rows = (rule: object, members: object = {}): object => ({ kind: "rows", sheet: null, nameColumn: "gene", rule, ...members });
 
@@ -117,6 +117,7 @@ describe("a region on a table", () => {
     it("scenario: A row number", () => {
         expect(refusalOf(region({ place: rows({ kind: "rows", rows: [{ row: 3, name: "TP53" }] }) }))).toBe("place.rule.kind");
         expect(refusalOf(region({ place: rows({ kind: "column", column: "gene" }) }))).toBe("place.rule.kind");
+        expect(refusalOf(region({ place: rows({ kind: "range", column: "percent_mt", from: 12, to: 40 }) }))).toBe("place.rule.kind");
     });
 
     it("scenario: Too many names", () => {
