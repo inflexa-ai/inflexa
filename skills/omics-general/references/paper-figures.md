@@ -1,7 +1,7 @@
 # Figures for a paper
 
-Save each figure as a PDF and as an SVG, with text that an editor can change.
-Do not add a PNG: it is a third copy of the same result.
+Save each figure as one PDF, with text that an editor can change. Save an SVG
+in its place when the task asks for one.
 
 - **Width:** 89 mm for one column, 183 mm for two columns. The height obeys the content, up to 170 mm.
 - **Text:** 5 to 7 points at the final size. Do not scale a figure after you draw it.
@@ -52,9 +52,8 @@ plt.rcParams.update({
     "savefig.dpi": 300, "figure.constrained_layout.use": True,
 })
 
-def save_figure(fig, name):
-    for extension in ("pdf", "svg"):
-        fig.savefig(f"{name}.{extension}")
+def save_figure(fig, name, extension="pdf"):
+    fig.savefig(f"{name}.{extension}")
     plt.close(fig)
 ```
 
@@ -69,7 +68,7 @@ COLORS <- c("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9")
 theme_set(theme_classic(base_size = 6, base_line_size = 0.25) +
   theme(axis.text = element_text(size = 5), legend.text = element_text(size = 5)))
 
-save_figure <- function(name, draw, width_mm = 89, height_mm = 60) {
+save_figure <- function(name, draw, width_mm = 89, height_mm = 60, extension = "pdf") {
   width <- width_mm / 25.4
   height <- height_mm / 25.4
   draw_on <- function(open_device) {
@@ -77,8 +76,11 @@ save_figure <- function(name, draw, width_mm = 89, height_mm = 60) {
     on.exit(dev.off())
     draw()
   }
+  if (extension == "pdf") {
+    draw_on(function() cairo_pdf(paste0(name, ".pdf"), width, height, pointsize = 6))
+    return(invisible())
+  }
   svg <- paste0(name, ".svg")
-  draw_on(function() cairo_pdf(paste0(name, ".pdf"), width, height, pointsize = 6))
   draw_on(function() ggiraph::dsvg(svg, width, height, pointsize = 6, standalone = TRUE))
   # The device writes no unit for the size, and an editor then reads pixels.
   lines <- readLines(svg)

@@ -10,8 +10,8 @@
  * - `sandboxAnalysisStepStandardsPrompt` — the contract of a plannable analysis
  *   step with the harness and with the steps after it: the briefing, the scope,
  *   the output contract, the data formats, the directories, and the findings.
- *   How the agent works (the language, the scripts, the figures) is not part
- *   of it: that belongs to the agent body. Opt out via
+ *   How the agent works (the language, the scripts) is not part of it: that
+ *   belongs to the agent body. Opt out via
  *   `appendAnalysisStepStandards: false` for agents that don't fit this mold
  *   (for example data-profiler, whose first message is no step briefing).
  *
@@ -120,10 +120,21 @@ the first rung that holds:
 
 ## Output Contract
 
-Your deliverable is persisted files in your working directory. Give the
-directory the structure that a senior bioinformatician would give it: create
-the folders that the work needs, and name the scripts, the results, the
-figures, and the logs so that the next step and a reviewer find each one.
+Your deliverable is persisted files in your working directory. Each file is
+worth opening, and none is a copy of another. Name the files and the folders so
+that the next step and a reviewer find each one.
+
+The app draws a table as a live chart, for example a scatter, an embedding, a
+volcano, a heatmap, a survival curve, a box, or a bar. Thus write the data of a
+finding as a table: one row for each point, with the names, the groups, and the
+marks (for example an outlier) as columns. The app draws a table of at most
+16 MiB: keep a larger result whole, and write the rows of its chart beside it.
+Make a picture file only when the task asks for one, or when no chart of the app can show it and it
+needs a library or a computation of this sandbox. Then make one picture in
+one format, a PDF for a paper and else a PNG. Only the task can ask for more.
+
+Inside a file, name a project file by its path below its source, for example
+\`files/samples.csv\`, and never with an id of the platform.
 
 Draw each conclusion from those files, never from stdout. A step that ends
 without persisted scripts and outputs produced nothing. A verdict with no table
@@ -140,9 +151,8 @@ metadata gives the names of the channels and the size of a pixel, when you know
 them.
 
 Write another format when the request or the next tool asks for it, and CSV for
-a small table that only a person opens. Write no CSV copy of a Parquet table: an
-agent converts it when a person asks. A figure and a report keep their own
-formats. A reader must understand each file without the script that made it.
+a small table that only a person opens. A reader must understand each file
+without the script that made it.
 
 ## Findings
 

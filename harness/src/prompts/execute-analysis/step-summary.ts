@@ -11,7 +11,9 @@ intent.
 Output files produced:
 ${artifacts}
 
-Ground every quantitative claim in a persisted output file, and name the file.
+Ground every quantitative claim in a persisted output file, and name the file by
+its path below your working directory, or below its source for a project file:
+\`files/samples.csv\`, never with an id of the platform.
 A number that appears only in command stdout is not a citable result. When your
 history does not show what a file holds, open it with read_file. Relative paths
 resolve against this step's working directory, as they did during the step;
@@ -21,8 +23,7 @@ for context.
 Write a markdown summary that covers:
 - key quantitative results, each from a persisted output file
 - method choices and their rationale
-- quality notes (sample size, assumptions, caveats)
-- limitations of the analysis
+- the limits that change what a result means
 
 Use markdown headings and bullets freely — there is no fixed schema.
 Match the length to what the step found: cover the substance, but do not

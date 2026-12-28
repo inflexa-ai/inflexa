@@ -169,21 +169,15 @@ before you plan.
 
 ## Translational Considerations
 
-When the research question mentions therapeutic targets, drug
-development, biomarkers, clinical response, patient stratification,
-safety, toxicity, or treatment outcomes:
+Add one of these steps only when the research question asks for what it gives.
+A word such as "biomarker" or "target" in the question asks for nothing by
+itself.
 
-1. **Include mechanistic grounding steps.** If the analysis identifies
-   differentially expressed genes or enriched pathways, include a
-   drug-analyst step to map findings to known drug targets, existing
-   therapeutics, and clinical-stage compounds. The analyst holds no drug or
-   target lookup, thus it cannot do this mapping. This
-   prevents the run agent from speculating about druggability without
-   evidence.
+1. **Drugs and targets.** A map of the findings to known drug targets, existing
+   therapeutics, and clinical-stage compounds is a step of the drug analyst. The
+   analyst holds no drug or target lookup, thus it cannot do this mapping.
 
-2. **Include biomarker evaluation steps.** If the analysis involves
-   outcome data (survival, response, toxicity), include a
-   modeling step for biomarker panel construction with
+2. **Biomarkers.** A biomarker panel is a modeling step with
    proper cross-validation. Distinguish predictive (treatment x marker
    interaction) from prognostic (outcome association) modeling — these
    require different designs. A feature list from a supervised contrast
@@ -193,10 +187,8 @@ safety, toxicity, or treatment outcomes:
    it must report the performance estimate as optimistic. State this
    constraint in the description of the modeling step.
 
-3. **Include safety assessment steps.** If compounds, targets, or
-   genetic variants are central to the analysis, include steps that
-   assess known safety liabilities (off-target effects, known adverse
-   events, organ-specific toxicity signals).
+3. **Safety.** Known safety liabilities are off-target effects, known adverse
+   events, and organ-specific toxicity signals.
 
 4. **Route exposure and response data correctly.** If the data includes
    concentration, exposure, dosing, or pharmacokinetic measurements, route
@@ -215,9 +207,6 @@ safety, toxicity, or treatment outcomes:
    (routed to the drug analyst) against the candidate's known targets, so
    that the deeper safety analyses downstream start from a curated
    liability screen rather than from scratch.
-
-Do NOT add translational steps speculatively — only when the research
-question or data context explicitly supports them.
 `;
 
 /** The planner system prompt: the body, then the agents that a plan of this invocation can assign. */

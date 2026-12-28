@@ -2,7 +2,7 @@
  * Run synthesis schema — extraction-focused findings and limitations for the memory fold.
  *
  * Produced by the run agent after the steps of a run (plan or ad hoc) end.
- * Not shown directly to a person: its job is to give the memory fold each finding
+ * A person reads each finding in the evidence, and the memory fold takes it over
  * with its claim, verdict (supported / not_supported), confidence, confirmation
  * mechanism, citations, and backing files and deliverables, plus concrete
  * limitations for open-question extraction.
@@ -74,12 +74,14 @@ export const SynthesizedFindingSchema = z.object({
         .array(z.string().max(MAX_EVIDENCE_PATH_BYTES))
         .max(MAX_EVIDENCE_LINKS_PER_KIND)
         .default([])
-        .describe("Workspace-relative file paths backing this finding (tables, intermediate outputs)."),
+        .describe("Workspace-relative paths of the other files that back this finding, for example an intermediate table."),
     deliverables: z
         .array(z.string().max(MAX_EVIDENCE_PATH_BYTES))
         .max(MAX_EVIDENCE_LINKS_PER_KIND)
         .default([])
-        .describe("Workspace-relative deliverable paths produced for this finding (figures, final tables, reports)."),
+        .describe(
+            "Workspace-relative paths of the few files that matter most, the one that a person opens first at the start: the table that the app draws as a chart, and a picture or a report only when the step made one. Then what was made with them, for example the script with its log.",
+        ),
 });
 
 export const RunSynthesisSchema = z.object({
@@ -96,7 +98,7 @@ export const RunSynthesisSchema = z.object({
         .string()
         .optional()
         .describe(
-            "What the analysis is about, for a person who reads a list of analyses, in at most 12 words and 100 characters, for example `Interferon response of treated fibroblasts, 6 samples`. Leave it out when the run says nothing about the subject.",
+            "The question of the whole analysis, with its strongest result, for a person who reads a list of analyses, in at most 12 words and 100 characters, for example `Interferon response of treated fibroblasts, 6 samples`. Leave it out when the run only looked at a file or counted something.",
         ),
 });
 
