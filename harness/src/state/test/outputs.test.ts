@@ -476,23 +476,23 @@ describe("the datasets of the steps", () => {
         const origins = async (): Promise<unknown[]> =>
             (await queryArtifactOrigins(pool, owner.analysisId, paths))._unsafeUnwrap().sort((a, b) => (a.path < b.path ? -1 : 1));
         const members = [
-            { path: zarr, runId: "r1", stepId: "s1" },
-            { path: `${zarr}/c/0/0`, runId: "r1", stepId: "s1" },
-            { path: `${tenx}/matrix.mtx.gz`, runId: "r2", stepId: "s2" },
-            { path: `${dicom}/1.dcm`, runId: "r3", stepId: "s3" },
+            { path: zarr, runId: "r1", stepId: "s1", size: 10 },
+            { path: `${zarr}/c/0/0`, runId: "r1", stepId: "s1", size: null },
+            { path: `${tenx}/matrix.mtx.gz`, runId: "r2", stepId: "s2", size: null },
+            { path: `${dicom}/1.dcm`, runId: "r3", stepId: "s3", size: null },
         ];
 
         expect(await origins()).toEqual(members);
 
         (await upsertStepOutputs(pool, owner, [stepOutput(`${tenx}/README.md`, {}, { runId: "r9", stepId: "s9" })]))._unsafeUnwrap();
-        expect(await origins()).toEqual([...members.slice(0, 2), { path: `${tenx}/README.md`, runId: "r9", stepId: "s9" }, ...members.slice(2)]);
+        expect(await origins()).toEqual([...members.slice(0, 2), { path: `${tenx}/README.md`, runId: "r9", stepId: "s9", size: 10 }, ...members.slice(2)]);
 
         (await upsertStepOutputs(pool, owner, [stepDataset(dicom, "dicom", 3, true)]))._unsafeUnwrap();
         expect(await origins()).toEqual([
             ...members.slice(0, 2),
-            { path: `${tenx}/README.md`, runId: "r9", stepId: "s9" },
+            { path: `${tenx}/README.md`, runId: "r9", stepId: "s9", size: 10 },
             ...members.slice(2),
-            { path: `${dicom}/I10`, runId: "r3", stepId: "s3" },
+            { path: `${dicom}/I10`, runId: "r3", stepId: "s3", size: null },
         ]);
     });
 
@@ -536,7 +536,7 @@ describe("the reads of the artifacts of an analysis", () => {
         (await upsertStepOutputs(pool, analysis("reads-b"), [stepOutput("runs/r1/s1/output/de.csv")]))._unsafeUnwrap();
     });
 
-    it("gives the page with the role and the owner of each item, and no synthesis", async () => {
+    it("gives the page with the role and the owner of each item", async () => {
         const { querier, calls } = countingQuerier(pool);
 
         const page = (await queryArtifactPage(querier, id, PATH_SORT))._unsafeUnwrap();
@@ -548,11 +548,13 @@ describe("the reads of the artifacts of an analysis", () => {
             ["runs/r1/s1/output/de.csv", "step_output", "run", null, "output"],
             ["runs/r1/s1/output/summary.md", "step_summary", "run", null, "output"],
             ["runs/r1/s1/scripts/de.py", "step_output", "run", null, "script"],
+            ["runs/r1/synthesis.json", "synthesis", "run", null, null],
             ["runs/r2/s1/output/d.csv", "step_output", "run", null, "output"],
         ]);
-        expect(page.total).toBe(6);
+        expect(page.total).toBe(7);
         expect(page.extensionCounts).toEqual([
             { extension: "csv", count: 3 },
+            { extension: "json", count: 1 },
             { extension: "md", count: 1 },
             { extension: "png", count: 1 },
             { extension: "py", count: 1 },
@@ -695,11 +697,112 @@ describe("the reads of the artifacts of an analysis", () => {
         expect(pinned.map((ref) => ref.path)).toEqual([file]);
     });
 
+    describe("the list that a host serves", () => {
+        const SYNTHESIS = "runs/r1/synthesis.json";
+
+        it("has the synthesis of a run, in its own role, with the size that it has", async () => {
+            const list = async (query: Partial<ArtifactPageQuery>) => (await queryArtifactPage(pool, id, { ...PATH_SORT, ...query }))._unsafeUnwrap().entries;
+
+            expect(await list({ role: "synthesis" })).toMatchObject([
+                { path: SYNTHESIS, role: "synthesis", ownerKind: "run", runId: "r1", stepId: null, threadId: null, fileKey: null, size: 5 },
+            ]);
+            expect((await list({ runId: "r1" })).map(({ path }) => path)).toContain(SYNTHESIS);
+            expect((await list({ role: "step_output" })).map(({ path }) => path)).not.toContain(SYNTHESIS);
+        });
+
+        it.each([
+            [undefined, { r1: 5, r2: 1 }],
+            ["step_output", { r1: 3, r2: 1 }],
+            ["step_summary", { r1: 1 }],
+            ["synthesis", { r1: 1 }],
+        ] as const)("counts each run by the rule of the total of the list, for the role %s", async (role, expected) => {
+            const totalOf = async (runId: string) => (await queryArtifactPage(pool, id, { ...PATH_SORT, runId, role }))._unsafeUnwrap().total;
+            const totals = [["r1", await totalOf("r1")] as const, ["r2", await totalOf("r2")] as const].filter(([, total]) => total > 0);
+
+            const counts = (await countArtifactsByRuns(pool, id, ["r1", "r2", "r3"], role))._unsafeUnwrap();
+
+            expect(Object.fromEntries(counts.map(({ runId, count }) => [runId, count]))).toEqual(expected);
+            expect(Object.fromEntries(totals)).toEqual(expected);
+        });
+
+        it("gives the key of a stored file, and only the files below a folder", async () => {
+            const owner = analysis("below-a-folder");
+            const at = (name: string) => `runs/r1/s1/output/${name}`;
+            const paths = ["cells/a.csv", "cells/deep/b.csv", "cells", "cells.csv", "cells_x/c.csv", "Cells/d.csv", "c%lls/e.csv"].map(at);
+            (
+                await upsertStepOutputs(
+                    pool,
+                    owner,
+                    paths.map((path) => stepOutput(path)),
+                )
+            )._unsafeUnwrap();
+            await pool.query("UPDATE cortex_outputs SET file_key = 'key-a' WHERE analysis_id = $1 AND path = $2", [owner.analysisId, at("cells/a.csv")]);
+            const below = async (under: string) => (await queryArtifactPage(pool, owner.analysisId, { ...PATH_SORT, under }))._unsafeUnwrap();
+
+            const cells = await below(at("cells"));
+            expect(cells.entries.map(({ path, fileKey }) => [path, fileKey])).toEqual([
+                [at("cells/a.csv"), "key-a"],
+                [at("cells/deep/b.csv"), null],
+            ]);
+            expect(cells.total).toBe(2);
+            expect((await below(at("c%lls"))).entries.map(({ path }) => path)).toEqual([at("c%lls/e.csv")]);
+            expect((await below(at("cells.csv"))).entries).toEqual([]);
+        });
+
+        it("gives the size with the origin of a path, and none for a member of a dataset", async () => {
+            const owner = analysis("origin-size");
+            const zarr = "runs/r1/s1/output/cells.zarr";
+            const file = "runs/r1/s1/output/de.csv";
+            (await upsertStepOutputs(pool, owner, [stepOutput(file), stepDataset(zarr, "zarr")]))._unsafeUnwrap();
+            await pool.query("UPDATE cortex_outputs SET size_bytes = 42 WHERE analysis_id = $1", [owner.analysisId]);
+
+            const origins = (await queryArtifactOrigins(pool, owner.analysisId, [file, zarr, `${zarr}/zarr.json`]))._unsafeUnwrap();
+            expect(new Map(origins.map(({ path, size }) => [path, size]))).toEqual(
+                new Map([
+                    [file, 42],
+                    [zarr, 42],
+                    [`${zarr}/zarr.json`, null],
+                ]),
+            );
+            expect((await queryArtifactOrigins(pool, id, [SYNTHESIS]))._unsafeUnwrap()).toMatchObject([{ path: SYNTHESIS, runId: "r1", stepId: null }]);
+        });
+
+        it("asks nothing about a text that is no path of a file, and still answers for the others", async () => {
+            const { querier, calls } = countingQuerier(pool);
+            const owner = analysis("origin-no-path");
+            const zarr = "runs/r1/s1/output/cells.zarr";
+            (await upsertStepOutputs(pool, owner, [stepDataset(zarr, "zarr")]))._unsafeUnwrap();
+            const noPaths = [`${zarr}/`, `${zarr}/../de.csv`, `${zarr}//a`, "a\u0000b", "a/".repeat(1000) + "a"];
+
+            expect((await queryArtifactOrigins(querier, owner.analysisId, noPaths))._unsafeUnwrap()).toEqual([]);
+            expect(calls()).toBe(0);
+            expect((await queryArtifactOrigins(querier, owner.analysisId, [...noPaths, zarr]))._unsafeUnwrap().map(({ path }) => path)).toEqual([zarr]);
+        });
+
+        it("gives no size for a synthesis whose size nobody recorded", async () => {
+            const owner = analysis("origin-no-size");
+            (
+                await upsertSynthesisOutput(pool, owner, {
+                    path: SYNTHESIS,
+                    sizeBytes: 5,
+                    format: "json",
+                    columns: null,
+                    origin: { by: "run", runId: "r1", role: "synthesis" },
+                })
+            )._unsafeUnwrap();
+            await pool.query("UPDATE cortex_outputs SET size_bytes = NULL WHERE analysis_id = $1", [owner.analysisId]);
+
+            const origins = (await queryArtifactOrigins(pool, owner.analysisId, [SYNTHESIS]))._unsafeUnwrap();
+
+            expect(origins).toEqual([{ path: SYNTHESIS, runId: "r1", stepId: null, size: null }]);
+        });
+    });
+
     it("gives the origins, the counts of the runs, the summaries, the templates, and the paths of runs", async () => {
         const origins = (await queryArtifactOrigins(pool, id, ["runs/r1/s1/output/de.csv", "runs/r1/synthesis.json", "data/inputs/f1/counts.csv", "no"]))
             ._unsafeUnwrap()
             .sort((a, b) => (a.path < b.path ? -1 : 1));
-        const counts = (await countArtifactsByRuns(pool, id, ["r1", "r2", "r3"]))._unsafeUnwrap().sort((a, b) => (a.runId < b.runId ? -1 : 1));
+        const counts = (await countArtifactsByRuns(pool, id, ["r1", "r2", "r3"], "step_output"))._unsafeUnwrap().sort((a, b) => (a.runId < b.runId ? -1 : 1));
         const summaries = (await queryStepSummaryPaths(pool, id, "r1"))._unsafeUnwrap();
         const templates = (await queryStepTemplateArtifacts(pool, id, "r1", "s1"))._unsafeUnwrap();
         const ofRuns = (
@@ -710,7 +813,10 @@ describe("the reads of the artifacts of an analysis", () => {
         )._unsafeUnwrap();
         const ofStep = (await pathsOfRuns(pool, id, [{ runId: "r2", stepId: "s1" }]))._unsafeUnwrap();
 
-        expect(origins).toEqual([{ path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1" }]);
+        expect(origins).toEqual([
+            { path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1", size: 10 },
+            { path: "runs/r1/synthesis.json", runId: "r1", stepId: null, size: 5 },
+        ]);
         expect(counts).toEqual([
             { runId: "r1", count: 3 },
             { runId: "r2", count: 1 },
@@ -727,6 +833,14 @@ describe("the reads of the artifacts of an analysis", () => {
         expect(ofStep).toEqual(["runs/r2/s1/output/d.csv"]);
     });
 
+    it("counts a repeated run once, also when the repeats are more than a page apart", async () => {
+        const others = Array.from({ length: ITEM_PAGE_ROWS }, (_, index) => `absent-${index}`);
+
+        const counts = (await countArtifactsByRuns(pool, id, ["r1", ...others, "r1"], "step_output"))._unsafeUnwrap();
+
+        expect(counts).toEqual([{ runId: "r1", count: 3 }]);
+    });
+
     it("gives a driver failure as an err", async () => {
         const broken = { query: () => Promise.reject(new Error("down")) };
 
@@ -735,7 +849,10 @@ describe("the reads of the artifacts of an analysis", () => {
             type: "query_failed",
             op: "outputs.queryArtifactOrigins",
         });
-        expect((await countArtifactsByRuns(broken, id, ["r1"]))._unsafeUnwrapErr()).toMatchObject({ type: "query_failed", op: "outputs.countArtifactsByRuns" });
+        expect((await countArtifactsByRuns(broken, id, ["r1"], undefined))._unsafeUnwrapErr()).toMatchObject({
+            type: "query_failed",
+            op: "outputs.countArtifactsByRuns",
+        });
         expect((await queryAnalysisArtifacts(broken, id))._unsafeUnwrapErr()).toMatchObject({ type: "query_failed", op: "outputs.queryAnalysisArtifacts" });
         expect((await upsertStepOutputs(broken, analysis(id), [stepOutput("runs/r1/s1/output/z.csv")]))._unsafeUnwrapErr()).toMatchObject({
             type: "mutation_failed",
@@ -747,14 +864,14 @@ describe("the reads of the artifacts of an analysis", () => {
         const paths = Array.from({ length: 200 }, (_, index) => `unknown-${index}.csv`);
         const runs = Array.from({ length: 20 }, (_, index) => `r${index + 10}`);
         expect((await queryArtifactOrigins(querier, id, []))._unsafeUnwrap()).toEqual([]);
-        expect((await countArtifactsByRuns(querier, id, []))._unsafeUnwrap()).toEqual([]);
+        expect((await countArtifactsByRuns(querier, id, [], undefined))._unsafeUnwrap()).toEqual([]);
         expect(calls()).toBe(0);
 
         expect((await queryArtifactOrigins(querier, id, [...paths, "runs/r1/s1/output/de.csv"]))._unsafeUnwrap()).toEqual([
-            { path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1" },
+            { path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1", size: 10 },
         ]);
         expect(calls()).toBe(1);
-        expect((await countArtifactsByRuns(querier, id, [...runs, "r1"]))._unsafeUnwrap()).toEqual([{ runId: "r1", count: 3 }]);
+        expect((await countArtifactsByRuns(querier, id, [...runs, "r1"], "step_output"))._unsafeUnwrap()).toEqual([{ runId: "r1", count: 3 }]);
         expect(calls()).toBe(2);
     });
 });
@@ -962,10 +1079,13 @@ describe("the plans of the reads of one analysis beside 50,000 items of another 
             },
         };
         (await queryArtifactPage(querier, "small", PATH_SORT))._unsafeUnwrap();
+        (await queryArtifactPage(querier, "small", { ...PATH_SORT, under: "runs/r1/s1/output" }))._unsafeUnwrap();
+        (await queryArtifactPage(querier, "small", { ...PATH_SORT, role: "step_output" }))._unsafeUnwrap();
         (await queryStepArtifactPaths(querier, "small", "r1", "s1", 10))._unsafeUnwrap();
         (await queryAnalysisArtifacts(querier, "small"))._unsafeUnwrap();
         (await queryArtifactOrigins(querier, "small", ["runs/r1/s1/output/a.csv"]))._unsafeUnwrap();
-        (await countArtifactsByRuns(querier, "small", ["r1"]))._unsafeUnwrap();
+        (await countArtifactsByRuns(querier, "small", ["r1"], undefined))._unsafeUnwrap();
+        (await countArtifactsByRuns(querier, "small", ["r1"], "step_output"))._unsafeUnwrap();
         (await queryStepSummaryPaths(querier, "small", "r1"))._unsafeUnwrap();
         (await queryStepTemplateArtifacts(querier, "small", "r1", "s1"))._unsafeUnwrap();
         (await pathsOfRuns(querier, "small", [{ runId: "r1", stepId: null }]))._unsafeUnwrap();
@@ -978,7 +1098,7 @@ describe("the plans of the reads of one analysis beside 50,000 items of another 
     });
 
     it("reads no row of the other analysis", async () => {
-        expect(statements.length).toBe(11);
+        expect(statements.length).toBe(16);
         for (const statement of statements) {
             const { rows } = await planPool.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(`EXPLAIN (FORMAT JSON) ${statement.text}`, statement.values);
             const plan = rows[0]?.["QUERY PLAN"][0].Plan;

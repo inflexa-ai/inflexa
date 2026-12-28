@@ -476,12 +476,17 @@ function tableOf(kind: ItemOwner["kind"]): { readonly table: string; readonly ow
 }
 
 /**
- * Whether the owner of the row `d` has another file below the path of `d`. The paths below a folder are the key range
- * from `folder/` to `folder0`: `0` follows `/` in the collation `C`.
+ * Whether `path` is below `folder`, each as SQL. The paths below a folder are the key range from `folder/` to `folder0`:
+ * `0` follows `/` in the collation `C`. An index on the path reads only that range.
  */
+function belowSql(path: string, folder: string): string {
+    return `${path} >= ${folder} || '/' AND ${path} < ${folder} || '0'`;
+}
+
+/** Whether the owner of the row `d` has another file below the path of `d`. */
 function otherFilesSql(kind: ItemOwner["kind"]): string {
     const { table, owner } = tableOf(kind);
-    return `EXISTS (SELECT FROM ${table} i WHERE i.${owner} = d.${owner} AND i.path >= d.path || '/' AND i.path < d.path || '0')`;
+    return `EXISTS (SELECT FROM ${table} i WHERE i.${owner} = d.${owner} AND ${belowSql("i.path", "d.path")})`;
 }
 
 /** The columns of a folder dataset in a row of a read. `pg` delivers the bigint of the size as a string. */
@@ -551,12 +556,9 @@ export function setAnalysisProject(q: Querier, analysisId: string, projectId: st
 
 // ── The reads of the files of an analysis ────────────────────────────
 
-/** The outputs of one analysis that are artifacts. The synthesis of a run is in none of the reads below. */
-const ARTIFACTS = "analysis_id = $1 AND origin <> 'run'";
+const ROLE_SQL = "CASE role WHEN 'summary' THEN 'step_summary' WHEN 'synthesis' THEN 'synthesis' ELSE 'step_output' END";
 
-const ROLE_SQL = "CASE WHEN role = 'summary' THEN 'step_summary' ELSE 'step_output' END";
-
-const OWNER_KIND_SQL = "CASE origin WHEN 'step' THEN 'run' WHEN 'thread' THEN 'thread' ELSE 'analysis' END";
+const OWNER_KIND_SQL = "CASE WHEN origin IN ('step', 'run') THEN 'run' WHEN origin = 'thread' THEN 'thread' ELSE 'analysis' END";
 
 /** The order of the paths that a person reads, in the collation of the database. The key of the table has byte order. */
 const BY_PATH = 'path COLLATE "default"';
@@ -637,7 +639,12 @@ export type ArtifactPageQuery = {
     q?: string;
     /** The whole path, with case. It selects the one row of that path. */
     path?: string;
-    /** The role of the row. `step_output` selects the outputs of the runs and each session file. */
+    /**
+     * The path of a folder, with case and with no `/` at its end, which the caller makes sure of. It selects each file
+     * below it at any depth, for example the files of a dataset.
+     */
+    under?: string;
+    /** The role of the row. `step_output` selects the outputs of the steps but their summaries, and each session file. */
     role?: ArtifactRole;
     /**
      * Extensions in lower case, with no dot. A row is selected when the extension of its path is a member. A row with
@@ -653,8 +660,10 @@ export type ArtifactPageQuery = {
 export type ArtifactPageEntry = {
     /** Workspace-root-relative path (`runs/{runId}/{stepId}/output/de.csv`). */
     path: string;
-    /** Bytes. */
-    size: number;
+    /** The key of the file in the storage of the host. `null` before the host stored it. */
+    fileKey: string | null;
+    /** Bytes. `null` for a synthesis whose size nobody recorded. */
+    size: number | null;
     fileType: string | null;
     role: ArtifactRole;
     ownerKind: ArtifactOwnerKind;
@@ -695,7 +704,7 @@ export type ArtifactPage = {
 export function queryArtifactPage(pool: Querier, analysisId: string, query: ArtifactPageQuery): ResultAsync<ArtifactPage, DbError> {
     return tryQuery("outputs.queryArtifactPage", async () => {
         const values: unknown[] = [analysisId];
-        const conditions = [ARTIFACTS];
+        const conditions = ["analysis_id = $1"];
         const bind = (value: unknown): string => {
             values.push(value);
             return `$${values.length}`;
@@ -706,6 +715,8 @@ export function queryArtifactPage(pool: Querier, analysisId: string, query: Arti
         // `LIKE` would turn `%` and `_` of the input into wildcards.
         if (query.q !== undefined) conditions.push(`strpos(lower(${BY_PATH}), lower(${bind(query.q)}::text)) > 0`);
         if (query.path !== undefined) conditions.push(`path = ${bind(query.path)}`);
+        // The cast gives `||` a type: PostgreSQL cannot resolve it between a parameter and a literal.
+        if (query.under !== undefined) conditions.push(belowSql("path", `${bind(query.under)}::text`));
         if (query.role !== undefined) conditions.push(`${ROLE_SQL} = ${bind(query.role)}`);
         if (query.extensions !== undefined && query.extensions.length > 0) {
             conditions.push(`${EXTENSION_SQL} = ANY(${bind([...query.extensions])}::text[])`);
@@ -722,6 +733,7 @@ export function queryArtifactPage(pool: Querier, analysisId: string, query: Arti
         const rowsResult = await pool.query<
             {
                 path: string;
+                file_key: string | null;
                 artifact_type: string | null;
                 role: ArtifactRole;
                 run_id: string | null;
@@ -731,9 +743,9 @@ export function queryArtifactPage(pool: Querier, analysisId: string, query: Arti
                 created_at: Date;
                 template: unknown;
                 link_target: string | null;
-            } & (DatasetRow | { shape: "file" | "indexed"; size: string; other_files: null })
+            } & (DatasetRow | { shape: "file" | "indexed"; size: string | null; other_files: null })
         >({
-            text: `SELECT path, size_bytes AS size, artifact_type, ${ROLE_SQL} AS role, ${OWNER_KIND_SQL} AS owner_kind, run_id, step_id,
+            text: `SELECT path, file_key, size_bytes AS size, artifact_type, ${ROLE_SQL} AS role, ${OWNER_KIND_SQL} AS owner_kind, run_id, step_id,
                           thread_id, created_at, template, link_target, shape, members,
                           CASE WHEN shape IN ('zarr', '10x', 'dicom') THEN ${otherFilesSql("analysis")} END AS other_files
                    FROM cortex_outputs AS d WHERE ${where}
@@ -744,7 +756,8 @@ export function queryArtifactPage(pool: Querier, analysisId: string, query: Arti
         return {
             entries: rowsResult.rows.map((r) => ({
                 path: r.path,
-                size: Number(r.size),
+                fileKey: r.file_key,
+                size: r.size === null ? null : Number(r.size),
                 fileType: r.artifact_type,
                 role: r.role,
                 ownerKind: r.owner_kind,
@@ -763,21 +776,24 @@ export function queryArtifactPage(pool: Querier, analysisId: string, query: Arti
     });
 }
 
-/** The run and the step that wrote one path. Both are `null` for a file that no step wrote. */
+/** The run and the step that wrote one path. Both are `null` for a file of a session, and the step for a synthesis. */
 export type ArtifactOrigin = {
     /** Workspace-root-relative path (`runs/{runId}/{stepId}/output/de.csv`). */
     path: string;
     runId: string | null;
     stepId: string | null;
+    /** Bytes. `null` for a member of a folder dataset, and for a synthesis whose size nobody recorded. */
+    size: number | null;
 };
 
 /**
- * The run and the step of each path of a list that has a file of the analysis. A path below a folder dataset of a step
- * gives those of the dataset only when it is a member of the dataset. A path with none has no entry, and the order of
- * the entries is not defined. An empty list gives `[]` and sends no statement.
+ * The run, the step, and the size of each path of a list that has a file of the analysis. A path below a folder dataset
+ * of a step gives the run and the step of the dataset, and no size, only when it is a member of the dataset. A path with
+ * no file and a text that is no path of a file have no entry, and the order of the entries is not defined. A list with no
+ * path gives `[]` and sends no statement.
  */
 export function queryArtifactOrigins(pool: Querier, analysisId: string, paths: readonly string[]): ResultAsync<ArtifactOrigin[], DbError> {
-    return eachPage([...new Set(paths)], (page) =>
+    return eachPage([...new Set(paths.filter(isItemPath))], (page) =>
         tryQuery("outputs.queryArtifactOrigins", async () => {
             const result = await pool.query<{
                 path: string;
@@ -786,43 +802,55 @@ export function queryArtifactOrigins(pool: Querier, analysisId: string, paths: r
                 any_slice_name: boolean;
                 run_id: string | null;
                 step_id: string | null;
+                size: string | null;
             }>({
                 // The folders of a dataset are the prefixes of the path. The array of them is the key of the index scan.
-                text: `SELECT k.path, i.path AS item, i.shape, i.any_slice_name, i.run_id, i.step_id
+                // A running `string_agg` builds them: a slice for each prefix costs the square of the count of segments.
+                text: `SELECT k.path, i.path AS item, i.shape, i.any_slice_name, i.run_id, i.step_id, i.size_bytes AS size
                        FROM unnest($2::text[]) AS k(path)
-                       CROSS JOIN LATERAL (SELECT string_to_array(k.path, '/') AS parts) AS s
                        CROSS JOIN LATERAL (
-                           SELECT path, shape, any_slice_name, run_id, step_id FROM cortex_outputs
-                           WHERE ${ARTIFACTS}
-                             AND path = ANY(ARRAY(SELECT array_to_string(s.parts[1:n], '/') FROM generate_series(1, cardinality(s.parts)) AS n))
+                           SELECT path, shape, any_slice_name, run_id, step_id, size_bytes FROM cortex_outputs
+                           WHERE analysis_id = $1
+                             AND path = ANY(ARRAY(SELECT string_agg(p.part, '/') OVER (ORDER BY p.n)
+                                                  FROM string_to_table(k.path, '/') WITH ORDINALITY AS p(part, n)))
                              AND (path = k.path OR (origin = 'step' AND shape IN ('zarr', '10x', 'dicom')))
                            ORDER BY length(path) DESC LIMIT 1
                        ) AS i`,
                 values: [analysisId, page],
             });
-            return result.rows.filter(namesFile).map((r) => ({ path: r.path, runId: r.run_id, stepId: r.step_id }));
+            return result.rows.filter(namesFile).map((r) => ({
+                path: r.path,
+                runId: r.run_id,
+                stepId: r.step_id,
+                size: r.item === r.path && r.size !== null ? Number(r.size) : null,
+            }));
         }),
     ).map((pages) => pages.flat());
 }
 
-/** The count of the step outputs of one run. */
+/** The count of the outputs of one run. */
 export type RunArtifactCount = {
     runId: string;
     count: number;
 };
 
 /**
- * The count of the step outputs of each run of a list. A run with none has no entry, and a caller reads it as 0. The
- * run-completed card and a list of runs use this one rule.
+ * The count of the outputs of each run of a list: the `total` of {@link queryArtifactPage} for that run and `role`. A run
+ * with none has no entry, and a caller reads it as 0. The run-completed card and a list of runs count `step_output`.
  */
-export function countArtifactsByRuns(pool: Querier, analysisId: string, runIds: readonly string[]): ResultAsync<RunArtifactCount[], DbError> {
-    return eachPage(runIds, (page) =>
+export function countArtifactsByRuns(
+    pool: Querier,
+    analysisId: string,
+    runIds: readonly string[],
+    role: ArtifactRole | undefined,
+): ResultAsync<RunArtifactCount[], DbError> {
+    return eachPage([...new Set(runIds)], (page) =>
         tryQuery("outputs.countArtifactsByRuns", async () => {
             const result = await pool.query<{ run_id: string; n: number }>({
                 text: `SELECT run_id, COUNT(*)::int AS n FROM cortex_outputs
-                       WHERE analysis_id = $1 AND run_id = ANY($2::text[]) AND role = 'output'
+                       WHERE analysis_id = $1 AND run_id = ANY($2::text[]) AND ($3::text IS NULL OR ${ROLE_SQL} = $3)
                        GROUP BY run_id`,
-                values: [analysisId, page],
+                values: [analysisId, page, role ?? null],
             });
             return result.rows.map((r) => ({ runId: r.run_id, count: r.n }));
         }),

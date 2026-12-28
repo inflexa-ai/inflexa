@@ -456,17 +456,18 @@ Each helper of the items takes a `Querier` first and gives a `ResultAsync<…, D
 
 ### Requirement: One read gives the artifact count of each run of a list
 
-The state module MUST give a grouped read that takes a `Querier`, an analysis id, and a list of run ids. It MUST give one entry `{ runId, count }` for each run of the list that has a `step_output` row of the analysis. A run with no such row MUST have no entry, and a caller reads it as 0. The count MUST cover the `step_output` rows only, thus an `input` row never counts.
+The state module MUST give a grouped read that takes a `Querier`, an analysis id, a list of run ids, and a role or `undefined`. It MUST give one entry `{ runId, count }` for each run of the list that has a row of the role. `undefined` MUST count each row of the run. A run with no such row MUST have no entry, and a caller reads it as 0. The count of a run MUST be equal to the `total` that the paged read gives for the same run and the same role. A run id that the list holds more than one time MUST give one entry.
 
-The read MUST run as one SQL statement for the whole list. An empty list MUST give an empty result and send no query. A failed query MUST ride the error channel as a `DbError`.
+The read MUST send one SQL statement for a list that fits in one page of ids. An empty list MUST give an empty result and send no query. A failed query MUST ride the error channel as a `DbError`.
 
-The run-completed card MUST get its artifact count from this read, with the one run of the card.
+The run-completed card MUST get its artifact count from this read, with the one run of the card and the role `step_output`.
 
 #### Scenario: The counts of a page of runs
 
-- **GIVEN** run `r1` with 3 step outputs, run `r2` with no step output, and an input row of the analysis
-- **WHEN** the read runs for `[r1, r2]`
+- **GIVEN** run `r1` with 3 step outputs, a step summary, and a synthesis, and run `r2` with no file
+- **WHEN** the read runs for `[r1, r2]` with the role `step_output`
 - **THEN** it gives one entry, `r1` with the count 3
+- **AND** with no role it gives `r1` with the count 5
 
 #### Scenario: One statement serves the list
 
@@ -475,16 +476,16 @@ The run-completed card MUST get its artifact count from this read, with the one 
 
 ### Requirement: One read gives the origin of each path of a list
 
-The state module MUST give a read that takes a `Querier`, an analysis id, and a list of workspace-relative paths. It MUST give one entry `{path, runId, stepId}` for each path of the list that has a ledger row of the analysis. `runId` and `stepId` are the `source_run` and the `source_step` of the row, or `null`. A path with no row MUST have no entry, with one exception: a member of a dataset of a step MUST give the run and the step of the dataset, because a member has no row. In a 10x folder and in a DICOM folder, only a file with the name of a member is one.
+The state module MUST give a read that takes a `Querier`, an analysis id, and a list of workspace-relative paths. It MUST give one entry `{path, runId, stepId, size}` for each path of the list that has a ledger row of the analysis. `runId` and `stepId` are the run and the step of the row, or `null`. The synthesis of a run has a run and no step. `size` is the count of the bytes. It is `null` for a member of a dataset, and for a synthesis whose size nobody recorded. A path with no row MUST have no entry, with one exception: a member of a dataset of a step MUST give the run and the step of the dataset, because a member has no row. In a 10x folder and in a DICOM folder, only a file with the name of a member is one.
 
-The read MUST run as one SQL statement for the whole list, through the key `(analysis_id, path)`. An empty list MUST give an empty result and send no query. A failed query MUST ride the error channel as a `DbError`. The caller bounds the length of the list.
+The read MUST run as one SQL statement for the whole list, through the key `(analysis_id, path)`. A text that is no path of a file MUST have no entry, and the read MUST NOT send it. A list with no path MUST give an empty result and send no query. A failed query MUST ride the error channel as a `DbError`. The caller bounds the length of the list.
 
 #### Scenario: The origins of a page of paths
 
-- **GIVEN** analysis `a1` with the step output `runs/r1/s1/output/de.csv` of run `r1` and step `s1`
-- **AND** the input row `data/inputs/f1/counts.csv` of `a1`, and a row of analysis `a2` at `runs/r1/s1/output/de.csv`
-- **WHEN** the read runs for `a1` with `runs/r1/s1/output/de.csv`, `data/inputs/f1/counts.csv`, and `runs/r1/s1/output/none.csv`
-- **THEN** it gives two entries: `de.csv` with `r1` and `s1`, and `counts.csv` with `null` for each
+- **GIVEN** analysis `a1` with the step output `runs/r1/s1/output/de.csv` of 10 bytes, of run `r1` and step `s1`, and the synthesis `runs/r1/synthesis.json` of 5 bytes
+- **AND** a row of analysis `a2` at `runs/r1/s1/output/de.csv`
+- **WHEN** the read runs for `a1` with the two paths and `runs/r1/s1/output/none.csv`
+- **THEN** it gives two entries: `de.csv` with `r1`, `s1`, and 10, and `synthesis.json` with `r1`, no step, and 5
 - **AND** the path `none.csv` has no entry
 
 #### Scenario: One statement serves the list
@@ -501,7 +502,7 @@ The read MUST run as one SQL statement for the whole list, through the key `(ana
 
 - **GIVEN** the dataset `runs/r1/s1/output/cells.zarr` of step `s1`
 - **WHEN** the read runs with `runs/r1/s1/output/cells.zarr/c/0/0`
-- **THEN** it gives that path with `r1` and `s1`
+- **THEN** it gives that path with `r1`, `s1`, and a `null` size
 
 ### Requirement: The package root exports the artifact list reads
 
@@ -538,12 +539,13 @@ The state module MUST give a delete of the session rows (the owner is a thread o
 
 The state module MUST give a paged read of the artifact ledger. The read takes a `Querier`, an analysis id, the filters, a sort, a limit, and an offset. It MUST give the entries of one page, `total`, and `extensionCounts`. `total` is the exact count of the rows that the filters select.
 
-The read MUST give each ledger row of the analysis that the filters select. This includes an `input` row, and a `step_output` row of a run or of a session. It does not include the synthesis of a run. Each entry MUST carry these fields:
+The read MUST give each ledger row of the analysis that the filters select. This includes a file of a step, a file of a session, and the synthesis of a run. Each entry MUST carry these fields:
 
 - `path`, the workspace-relative path of the item
-- `size`, in bytes, as a number
+- `fileKey`, the key of the file in the storage of the host, or `null` before the host stored it
+- `size`, in bytes, as a number, or `null` for a synthesis whose size nobody recorded
 - `fileType`, the `file_type` of the row, or `null`
-- `role`, `input`, `step_output`, or `step_summary`
+- `role`, `step_output`, `step_summary`, or `synthesis`
 - `ownerKind`, `run`, `thread`, or `analysis`
 - `runId` and `stepId`, the `source_run` and the `source_step` of the row, or `null`
 - `threadId`, the owner id of a thread owner, else `null`
@@ -565,7 +567,8 @@ The filters MUST combine with AND. A filter that is absent MUST select each row:
 - `fileType` selects the rows whose `file_type` is equal to the value.
 - `q` selects the rows whose path holds the value, with no regard to case. Each character of `q` MUST match only itself, thus `%` and `_` are not wildcards.
 - `path` selects the row whose path is equal to the value. Case is significant.
-- `role` is `input`, `step_output`, or `step_summary`. It selects the rows whose `role` is equal to the value.
+- `under` is the path of a folder with no `/` at its end. It selects each row below the folder at any depth. Case is significant, and each character matches only itself.
+- `role` is `step_output`, `step_summary`, or `synthesis`. It selects the rows whose `role` is equal to the value.
 - `extensions` is a list of extensions in lower case. It selects the rows whose path has an extension that is in the list. A row with no extension never matches. An empty list MUST select each row.
 
 `extensionCounts` MUST give one entry `{ extension, count }` for each extension that a selected row has. It MUST give one entry with `extension` `null` for the selected rows that have no extension. It MUST give no entry with a count of 0. The entries MUST be in the order of the extension, and the `null` entry MUST come last. The sum of the counts MUST be equal to `total`. The entries do not depend on the sort, the limit, or the offset.
@@ -638,17 +641,23 @@ The read MUST send at most two statements, whatever the filters, the limit, and 
 
 #### Scenario: The run outputs of an analysis
 
-- **GIVEN** analysis `a1` with the `input` row `data/inputs/f1/counts.csv`, two `step_output` rows of run `r1`, and one `step_output` row of run `r2`
+- **GIVEN** analysis `a1` with two `step_output` rows and the synthesis of run `r1`, and one `step_output` row of run `r2`
 - **WHEN** the read runs for `a1` with `role` `step_output` and no `runId`
 - **THEN** it gives the three run outputs, and `total` is 3
 - **AND** `extensionCounts` counts only the three run outputs
-- **AND** `total` is equal to the sum of the counts that the grouped run count gives for `r1` and `r2`
+- **AND** `total` is equal to the sum of the counts that the grouped run count gives for `r1` and `r2` with the same role
 
-#### Scenario: The input rows of an analysis
+#### Scenario: The synthesis of a run
 
 - **GIVEN** the rows of the scenario above
-- **WHEN** the read runs for `a1` with `role` `input`
-- **THEN** it gives only `data/inputs/f1/counts.csv`, and `total` is 1
+- **WHEN** the read runs for `a1` with `role` `synthesis`
+- **THEN** it gives only the synthesis of `r1`, with `ownerKind` `run`, `runId` `r1`, and `stepId` `null`, and `total` is 1
+
+#### Scenario: The files below a folder
+
+- **GIVEN** analysis `a1` with `cells/a.csv`, `cells/deep/b.csv`, `cells.csv`, and `Cells/d.csv` in `runs/r1/s1/output`
+- **WHEN** the read runs with `under` `runs/r1/s1/output/cells`
+- **THEN** it gives `cells/a.csv` and `cells/deep/b.csv`, and `total` is 2
 
 #### Scenario: The statement count does not grow with the page
 

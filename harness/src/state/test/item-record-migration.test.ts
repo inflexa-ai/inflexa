@@ -173,7 +173,9 @@ describe("the migration that keeps one item for each file", () => {
         await initCortexState(pool);
 
         const page = (await queryArtifactPage(pool, "a1", { sort: "path", limit: 50, offset: 0 }))._unsafeUnwrap();
-        expect(page.entries.map((entry) => [entry.path, entry.role, entry.ownerKind, entry.fileType, entry.size, entry.createdAt])).toEqual([
+        const [syntheses, others] = [true, false].map((is) => page.entries.filter(({ role }) => (role === "synthesis") === is));
+        expect(syntheses).toMatchObject([{ path: "runs/r1/synthesis.json", ownerKind: "run", runId: "r1", stepId: null, size: null }]);
+        expect(others?.map((entry) => [entry.path, entry.role, entry.ownerKind, entry.fileType, entry.size, entry.createdAt])).toEqual([
             ["conversation-sessions/t1/derived/top.csv", "step_output", "thread", null, 40, "2026-12-01T11:00:00.000Z"],
             ["notes/summary.md", "step_output", "analysis", null, 50, "2026-12-01T12:00:00.000Z"],
             ["runs/r1/de/figures/plot.png", "step_output", "run", "figure", 20, "2026-12-01T10:00:02.000Z"],

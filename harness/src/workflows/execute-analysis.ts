@@ -2224,7 +2224,7 @@ async function collectAndComplete(args: CollectAndCompleteArgs): Promise<Execute
     if (status === "completed" || status === "partial") {
         const artifactCount = await DBOS.runStep(
             async () =>
-                await countArtifactsByRuns(deps.pool, input.analysisId, [runId])
+                await countArtifactsByRuns(deps.pool, input.analysisId, [runId], "step_output")
                     .map((counts) => counts[0]?.count ?? 0)
                     .unwrapOr(0),
             { name: "count-run-artifacts" },

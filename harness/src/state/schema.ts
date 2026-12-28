@@ -20,7 +20,7 @@ export const AnalysisStateRowSchema = z.object({
 });
 export type AnalysisStateRow = z.infer<typeof AnalysisStateRowSchema>;
 
-export const ArtifactRole = z.enum(["step_output", "step_summary"]);
+export const ArtifactRole = z.enum(["step_output", "step_summary", "synthesis"]);
 export type ArtifactRole = z.infer<typeof ArtifactRole>;
 
 /** The owner of an artifact row: the run that wrote it, the thread of the session that wrote it, or the analysis. */
