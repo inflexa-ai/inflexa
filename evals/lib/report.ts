@@ -26,6 +26,9 @@ const CaseReportSchema = z.object({
 
 export const ReportSchema = z.object({
     model: z.string(),
+    /** The version of the harness that ran. `-dirty`: with changes that no commit holds. */
+    harness: z.string(),
+    /** Absent for a commit that `origin/main` does not hold, because a reader cannot find it. */
     commit: z.string().optional(),
     date: z.string(),
     /** The digest of the system prompt and the tool definitions. */
@@ -124,7 +127,7 @@ export function reportTable(report: Report, k: number): string {
         const all = passHatK(c.passed, c.trials, k);
         return [c.id, setOf(c.id), `${c.passed}/${c.trials}`, percent(rateOf(c)), interval(wilson(c.passed, c.trials)), all === undefined ? "-" : percent(all), String(c.errors ?? "")];
     });
-    const head = `${report.model} · prompt ${report.promptDigest}${report.commit === undefined ? "" : ` · ${report.commit}`}`;
+    const head = `${report.model} · harness ${report.harness} · prompt ${report.promptDigest}${report.commit === undefined ? "" : ` · ${report.commit}`}`;
     return `${head}\n${table(["case", "set", "pass", "rate", "95% CI", `pass^${k}`, "errors"], rows)}`;
 }
 

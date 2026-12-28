@@ -1,9 +1,9 @@
 {
   "model": "claude-opus-5-5",
-  "commit": "77b6f3d92..961400819",
+  "harness": "0.67.0..0.69.0",
   "date": "2026-12-28",
   "promptDigest": "8c2f45cb5b7d0d3c..6a17612715c0af39",
-  "note": "This is not one full run. It joins the newest result of each case from the runs of 2026-12-28, thus the commit and the prompt digest are ranges, and older results had older prompts and graders.",
+  "note": "This is not one full run. It joins the newest result of each case from the runs of 2026-12-28, thus the harness version and the prompt digest are ranges, and older results had older prompts and graders. The first runs had the code between the releases 0.67.0 and 0.68.0, and the last ones the code before the release 0.69.0.",
   "cases": [
     {"id":"adhoc-run-titled","passed":5,"trials":5,"tokens":160392},
     {"id":"adhoc-run-titled-held-out","passed":5,"trials":5,"tokens":160926},
