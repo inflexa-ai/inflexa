@@ -1,3 +1,4 @@
+import { DEFAULT_NETWORK_OPTS, guardedFetch, type NetworkOpts } from "../downloads/request.js";
 import { errorMessageOf, errorOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
 import { aggregateCitationResolution } from "./aggregate.js";
@@ -63,6 +64,8 @@ export type CitationResolverConfig = {
 export type CitationResolverDependencies = RateLimitRuntime & {
     readonly fetch?: typeof globalThis.fetch;
     readonly clients?: readonly CitationSourceClient[];
+    /** How a request to doi.org and its redirects reach the network. Absent: the network of the downloads. */
+    readonly network?: NetworkOpts;
 };
 
 type PendingCitation = {
@@ -90,7 +93,12 @@ function createDefaultClients(config: CitationResolverConfig, deps: CitationReso
     };
     const crossref = http("crossref");
     return [
-        createDoiRegistryClient({ ...http("doi_registry"), metadataSchedule: crossref.schedule }),
+        // The owner of a DOI selects where doi.org redirects to.
+        createDoiRegistryClient({
+            ...http("doi_registry"),
+            fetch: deps.fetch ?? guardedFetch(deps.network ?? DEFAULT_NETWORK_OPTS),
+            metadataSchedule: crossref.schedule,
+        }),
         createCrossrefClient({
             ...crossref,
             mailto: config.crossref?.mailto,

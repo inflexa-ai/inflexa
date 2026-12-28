@@ -1,7 +1,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { Readable } from "node:stream";
+
 import { describe, expect, it } from "bun:test";
 
+import type { DownloadResponse, NetworkOpts } from "../../downloads/request.js";
 import { createCrossrefClient } from "../clients/crossref.js";
 import { createCitationResolver } from "../resolve.js";
 import type { CitationRecord, CitationSource, CitationSourceClient, CitationSourceOutcome, CitationSourceRequest } from "../types.js";
@@ -440,5 +443,54 @@ describe("the requests that reach Crossref", () => {
 
         expect([...reached].sort()).toEqual(["api.crossref.org", "doi.org"]);
         expect(maximum).toBe(1);
+    });
+});
+
+describe("the redirects of doi.org", () => {
+    const answer = (status: number, body: string, location?: string): DownloadResponse => ({
+        status,
+        headers: location === undefined ? {} : { location },
+        body: Readable.from([body]),
+    });
+    const only = { crossref: { enabled: false }, pubmed: { enabled: false }, arxiv: { enabled: false }, semantic_scholar: { enabled: false } };
+
+    /** Resolve one DOI whose metadata request goes to `target`, and give the evidence with each host that got a connection. */
+    async function resolveVia(target: string) {
+        const connected: string[] = [];
+        const network: NetworkOpts = {
+            resolveHost: (host) => Promise.resolve([{ address: host === "intranet.example" ? "10.0.0.7" : "93.184.216.34", family: 4 }]),
+            request: (url) => {
+                connected.push(url.host);
+                if (url.pathname.startsWith("/api/handles/")) return Promise.resolve(answer(200, JSON.stringify({ responseCode: 1 })));
+                if (url.pathname.startsWith("/doiRA/")) return Promise.resolve(answer(200, JSON.stringify([{ RA: "Crossref" }])));
+                if (url.host === "doi.org") return Promise.resolve(answer(302, "", target));
+                const padding = url.pathname === "/large" ? "x".repeat(6 * 1024 * 1024) : "";
+                return Promise.resolve(answer(200, JSON.stringify({ title: "Example study", padding })));
+            },
+            pause: () => Promise.resolve(),
+        };
+        const resolver = createCitationResolver({ sources: only }, { network, sleep: () => Promise.resolve() });
+        const [result] = await resolver.resolveMany([{ citation: "10.1000/one" }]);
+        return { result: JSON.stringify(result), connected: new Set(connected) };
+    }
+
+    it("reads the metadata at a public address", async () => {
+        const { result, connected } = await resolveVia("https://api.crossref.org/v1/works/one");
+        expect(connected).toEqual(new Set(["doi.org", "api.crossref.org"]));
+        expect(result).toContain("Example study");
+    });
+
+    it.each(["https://intranet.example/x", "https://api.crossref.org:80@intranet.example/x", "http://api.crossref.org/x"])(
+        "opens no connection for a redirect to %s",
+        async (target) => {
+            const { result, connected } = await resolveVia(target);
+            expect(connected).toEqual(new Set(["doi.org"]));
+            expect(result).not.toContain("Example study");
+        },
+    );
+
+    it("reads no metadata from an answer over the size limit", async () => {
+        const { result } = await resolveVia("https://api.crossref.org/large");
+        expect(result).not.toContain("Example study");
     });
 });

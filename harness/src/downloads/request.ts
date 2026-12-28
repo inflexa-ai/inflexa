@@ -270,6 +270,29 @@ export function readText(
     });
 }
 
+const FETCH_MAX_BYTES = 5 * 1024 * 1024;
+
+/**
+ * A `fetch` for GET requests with the rules of a download: HTTPS and a public address at each hop. A refusal rejects, and
+ * it opens no connection. A body past {@link FETCH_MAX_BYTES} rejects too.
+ */
+export function guardedFetch(network: NetworkOpts): (url: string, init: RequestInit) => Promise<Response> {
+    return async (url, { headers, signal }) => {
+        const opened = await openResponse(new URL(url), () => Object.fromEntries(new Headers(headers)), network, signal ?? new AbortController().signal);
+        if (opened.isErr()) throw new Error(opened.error.reason);
+        const { status, body } = opened.value;
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const raw of body) {
+            const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw));
+            size += chunk.length;
+            if (size > FETCH_MAX_BYTES) throw new Error(`the answer is over ${formatBytes(FETCH_MAX_BYTES)}`);
+            chunks.push(chunk);
+        }
+        return new Response(Buffer.concat(chunks), { status });
+    };
+}
+
 /** The size that the server declares for a URL, or `undefined` when it declares none or does not answer. */
 export async function declaredSize(url: URL, network: NetworkOpts, signal: AbortSignal): Promise<number | undefined> {
     try {

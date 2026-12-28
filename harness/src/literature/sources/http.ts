@@ -5,7 +5,7 @@ import { setTimeout as timerSleep } from "node:timers/promises";
 import { z } from "zod";
 
 export type SourceHttpOptions = {
-    readonly fetch?: typeof globalThis.fetch;
+    readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
     /**
      * Admission gate wrapped around each network attempt, the body included — a
      * rate limiter, a concurrency semaphore, or both. The request timeout is armed *inside* it,
