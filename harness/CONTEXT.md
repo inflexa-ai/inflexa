@@ -369,6 +369,13 @@ fact after the operation. Its `err` goes to the log, and the operation continues
   queue with a limit. A tool uses this interface, and never the durability engine. One
   host-neutral realization, `createDbosRunLauncher`
   (`execution/dbos-run-launcher.ts`), is shared by each embedder.
+- **`ProvLogStore`** (`provenance/recorder.ts`) — the provenance log of the host.
+  `originOf` names the log of an analysis, and `append` adds signed entries. A host
+  gives it to `bootHarness` as a part of `provenanceLog`, with the signer and the
+  actors. The recorder of the harness keeps each fact in `cortex_prov_events` first,
+  and it sends the facts from there. Thus an answer of `retry` only makes them wait.
+  An answer of `refused` makes a fact a gap for ever. If `provenanceLog` is absent,
+  the harness keeps no fact. No local realization exists.
 
 Each hook is optional, except `canMakeRegion`. `syncSessionFile` is a notice, and each other one is a gate:
 

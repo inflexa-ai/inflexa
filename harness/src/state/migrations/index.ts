@@ -92,6 +92,7 @@ import { keepTheLineAboutAnAnalysis } from "./20261227200000_keep_the_line_about
 import { keepAUserGrantInOneOrganization } from "./20261228090000_keep_a_user_grant_in_one_organization.js";
 import { keepTheModelsOfAStep } from "./20261228100000_keep_the_models_of_a_step.js";
 import { giveAChatToAPersonWhoWroteInIt } from "./20261228110000_give_a_chat_to_a_person_who_wrote_in_it.js";
+import { keepTheProvenanceEvents } from "./20261228120000_keep_the_provenance_events.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -190,5 +191,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261228090000_keep_a_user_grant_in_one_organization": keepAUserGrantInOneOrganization,
         "20261228100000_keep_the_models_of_a_step": keepTheModelsOfAStep,
         "20261228110000_give_a_chat_to_a_person_who_wrote_in_it": giveAChatToAPersonWhoWroteInIt(logger),
+        "20261228120000_keep_the_provenance_events": keepTheProvenanceEvents,
     };
 }

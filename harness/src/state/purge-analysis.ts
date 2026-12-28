@@ -30,8 +30,10 @@
  * the sweep of the sandbox reconciler then removes the machine and after it the row), the
  * download ledger (`cortex_downloads`: a row belongs to the key of a file, and it names the
  * analysis that made it), the words that the profile of a drive wrote, the regions of files (`cortex_file_regions`: a row belongs to a
- * project and to the key of a file, thus it stays), and workspace files on disk (the embedder
- * owns their disposal).
+ * project and to the key of a file, thus it stays), the provenance facts (`cortex_prov_events`: its
+ * rows are the only memory of the numbers and of the event ids that the permanent log has, thus a
+ * delete would give a number two times. A fact that waits, and a gap, keeps its content), and
+ * workspace files on disk (the embedder owns their disposal).
  */
 
 import { ResultAsync, errAsync, okAsync } from "neverthrow";
