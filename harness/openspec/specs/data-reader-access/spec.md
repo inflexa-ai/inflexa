@@ -128,7 +128,7 @@ The code that decodes a file SHALL run in a process of its own for each read. Th
 
 ### Requirement: One file does not stop the others
 
-A read SHALL end after 20 seconds, and its process SHALL have a limit of 1 GiB of memory, or 3 GiB for a file that is named as an R file. When a decoder crashes, does not end, or takes too much memory, only its own read SHALL fail. A read SHALL end when its client goes away.
+A read SHALL end after 20 seconds, and its process SHALL have a limit of 1 GiB of memory. For a file that is named as an R file, the limit SHALL be 3 GiB, or what the machine has for one read when that is less, and never below 1 GiB. When a decoder crashes, does not end, or takes too much memory, only its own read SHALL fail. A read SHALL end when its client goes away.
 
 #### Scenario: Four hostile files and one good one
 - **WHEN** one file crashes the decoder, one never ends, one asks for 4 GiB, and one has a loop in its index, while a good file is read
@@ -140,11 +140,15 @@ A read SHALL end after 20 seconds, and its process SHALL have a limit of 1 GiB o
 
 ### Requirement: Each read leaves one log line
 
-The reader SHALL write one JSON line for each read with: the kind of the read, the format, the layout of the matrix or of the pixels, the counts of cells, the bytes and requests to the storage, the bytes of the answer, the time in the storage, in the decoder, and in total, the memory, and the result with its reason. The line SHALL hold no address, grant, file name, column name, feature name, or name of an image or a channel.
+The reader SHALL write one JSON line for each read with: the kind of the read, the format, the layout of the matrix or of the pixels, the counts of cells, the bytes and requests to the storage, the bytes of the answer, the time in the storage, in the decoder, and in total, the memory, and the result with its reason. When a read is refused with `too-large` before the reader knows the format, the format SHALL come from the file name. The line SHALL hold no address, grant, file name, column name, feature name, or name of an image or a channel.
 
 #### Scenario: A gene that is refused
 - **WHEN** a read of a gene is refused with `too-large`
 - **THEN** its line has the layout of the matrix, the bytes that the read needed, and the reason
+
+#### Scenario: A file that is refused for its size
+- **WHEN** a read of `study.RDS` is refused with `too-large` before the reader sees its content
+- **THEN** its line has the format `rds`, and no other part of the name
 
 #### Scenario: A tile that the reader made
 - **WHEN** a read asks for a tile of a level that the file does not have
@@ -186,9 +190,9 @@ The reader SHALL run at most 8 reads at the same time, and only as many as the m
 - **WHEN** a read of R waits for room, and more small reads arrive
 - **THEN** they start after the read of R
 
-#### Scenario: A machine that is too small for R
-- **WHEN** the machine has 2 GiB, and a client reads an R file
-- **THEN** the answer is `too-large`, and H5AD files still open
+#### Scenario: A machine that is small for R
+- **WHEN** the machine has 2 GiB, and a client reads an R file that fits, and then one that needs more memory
+- **THEN** the first one opens with the same answer as on a larger machine, the second one gives `too-large`, and the next read works
 
 ### Requirement: The name and the content agree
 

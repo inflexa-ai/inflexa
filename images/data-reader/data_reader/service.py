@@ -14,7 +14,7 @@ from aiohttp import web
 from yarl import URL
 
 from data_reader import grant, storage
-from data_reader.decoder import check_lock, is_named_r, is_named_slide, memory_of, read_file
+from data_reader.decoder import check_lock, is_named_r, is_named_slide, read_file
 from data_reader.errors import REASONS, Code, ReadError
 from data_reader.limits import (
     ANSWER_BYTES,
@@ -45,6 +45,16 @@ _CELL_FORMATS = ("h5ad", "h5mu", "loom", "10x", "h5seurat", "rds", "rdata")
 _IMAGE_FORMATS = ("ome-tiff", "tiff", "imagej", "svs", "ndpi", "czi", "nd2", "lif", "mrxs")
 _RUN_FORMATS = ("thermo-raw", "mzml", "mzxml")
 _FORMATS = (*_CELL_FORMATS, *_IMAGE_FORMATS, *_RUN_FORMATS, "xlsx", "xlsb", "xls", "ods")
+# The first ending that fits a name gives its format.
+_ENDINGS = {
+    ".ome.tif": "ome-tiff",
+    ".ome.tiff": "ome-tiff",
+    ".tif": "tiff",
+    ".rda": "rdata",
+    ".h5": "10x",
+    ".raw": "thermo-raw",
+    **{f".{name}": name for name in _FORMATS},
+}
 _LAYOUTS = ("by_cell", "by_feature", "dense", "none", "tiles", "strips", "planes", "made")
 _DECODER_ERRORS = ("bad_request", "not_found", "too-large", "unsupported")
 _RANGES = 16_384
@@ -143,11 +153,18 @@ class Reader:
         if not is_named_slide(file.path):
             files = files[:1]
         named_r = is_named_r(file.path)
-        # Each read of a file of R goes through all of it.
-        if named_r and file.size > READ_BYTES:
-            raise ReadError("too-large", "source_bytes", needed=file.size)
-        async with self._room.place(memory_of(named_r)):
-            return await _decode(storage.Source(self._http, files), files, read, line)
+        memory = self._room.memory_of(named_r)
+        try:
+            # Each read of a file of R goes through all of it.
+            if named_r and file.size > READ_BYTES:
+                raise ReadError("too-large", "source_bytes", needed=file.size)
+            async with self._room.place(memory):
+                return await _decode(storage.Source(self._http, files), files, read, memory, line)
+        except ReadError as error:
+            # Such a read can end before the decoder tells the format.
+            if error.code == "too-large" and line.format is None:
+                line.format = _named_format(file.path)
+            raise
 
 
 async def _send(request: web.Request, body: bytes, kind: str, deadline: asyncio.Timeout, line: Line) -> web.StreamResponse:
@@ -181,11 +198,11 @@ async def _send(request: web.Request, body: bytes, kind: str, deadline: asyncio.
     return answer
 
 
-async def _decode(source: storage.Source, files: list[grant.GrantFile], read: Read, line: Line) -> bytes:
+async def _decode(source: storage.Source, files: list[grant.GrantFile], read: Read, memory: int, line: Line) -> bytes:
     started = time.monotonic()
     try:
         async with asyncio.timeout(READ_SECONDS):
-            told, body = await _run(read_file, ([(file.path, file.size) for file in files], read), source)
+            told, body = await _run(read_file, ([(file.path, file.size) for file in files], read, memory), source)
     except TimeoutError:
         raise ReadError("storage_failed", "storage") if source.waiting else ReadError("too-large", "time") from None
     finally:
@@ -243,6 +260,10 @@ async def _run(target: Callable[..., None], args: tuple[Any, ...], source: stora
 
 def _numbers(form: str, data: bytes) -> tuple[int, ...]:
     return struct.unpack(f"<{form}", data)
+
+
+def _named_format(path: str) -> str | None:
+    return next((name for ending, name in _ENDINGS.items() if path.casefold().endswith(ending)), None)
 
 
 def _count(value: object) -> int | None:

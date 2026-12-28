@@ -2,25 +2,29 @@
 
 import asyncio
 import os
+import resource
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from data_reader.errors import ReadError
-from data_reader.limits import PLACE_SECONDS, READ_SERVICE_MEMORY, READS_AT_ONCE, SERVICE_MEMORY
+from data_reader.limits import DECODER_MEMORY, PLACE_SECONDS, R_DECODER_MEMORY, READ_SERVICE_MEMORY, READS_AT_ONCE, SERVICE_MEMORY
 
 # The limit of the container, from the second and from the first version of the control groups of Linux.
 _LIMITS = (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"))
 
 
 def machine_memory() -> int:
-    """The memory of the machine or of its container, the smaller one."""
+    """The memory of the machine, of its container, or of a process, the smallest one."""
     found = [os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")]
     for path in _LIMITS:
         try:
             found.append(int(path.read_text()))
         except (OSError, ValueError):
             continue  # The file is not there, or it says `max`.
+    # A decoder cannot raise a limit that this process already has.
+    if (limit := resource.getrlimit(resource.RLIMIT_AS)[1]) != resource.RLIM_INFINITY:
+        found.append(limit)
     return min(found)
 
 
@@ -33,6 +37,10 @@ class Room:
         # Only the first read of the queue looks for room. The lock gives the turn in the order of the arrival.
         self._turn = asyncio.Lock()
         self._changed = asyncio.Event()
+
+    def memory_of(self, named_r: bool) -> int:
+        """The memory limit of a decoder. It comes from the name of the file, because the lock comes before the first byte."""
+        return max(DECODER_MEMORY, min(R_DECODER_MEMORY, self._all - READ_SERVICE_MEMORY)) if named_r else DECODER_MEMORY
 
     @asynccontextmanager
     async def place(self, decoder_memory: int) -> AsyncIterator[None]:

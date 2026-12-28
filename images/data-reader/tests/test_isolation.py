@@ -124,6 +124,19 @@ def test_a_decoder_that_does_not_read_is_not_a_failure_of_the_storage(hostile: R
     assert line["storage_ms"] < line["decoder_ms"]
 
 
+@pytest.mark.parametrize(
+    ("name", "named"), [("cut.H5AD", "h5ad"), ("cut.h5", "10x"), ("cut.tif", "tiff"), ("cut.raw", "thermo-raw"), ("cut", None)]
+)
+def test_the_line_of_a_read_that_ends_by_its_bound_names_the_format(
+    hostile: Reader, host: Host, files: Path, name: str, named: str | None
+) -> None:
+    (files / name).write_bytes(b"x")
+    at = hostile.next_line()
+    assert attempt(hostile, host, "loop", host.grant(name)) == (422, "too-large")
+    line = hostile.line(at)
+    assert (line["format"], line["result"], line["reason"]) == (named, "too-large", "time")
+
+
 def test_a_new_key_after_the_wait(hostile: Reader, host: Host) -> None:
     keys, second = [*host.keys], new_key()
     now = int(time.time())

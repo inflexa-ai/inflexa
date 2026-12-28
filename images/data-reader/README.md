@@ -76,9 +76,11 @@ and the columns of the file still open.
 ## The log
 
 The service writes one JSON line for each read. The line holds sizes, times, and the
-result. It holds no address, no grant, and no name from the file. Two fields need an
+result. It holds no address, no grant, and no name from the file. These fields need an
 explanation:
 
+- `format` is the format that the decoder found. When a read is `too-large` before that, it is the format of the
+  file name.
 - `needed_bytes` is the count of bytes that a refused read asked for.
 - `storage_ms` is the time in which the decoder waited for the storage. `decoder_ms` is
   the other time of the decoder.
@@ -136,7 +138,7 @@ For the function:
   be larger.
 - Set no CORS in the function URL. The reader gives these headers from `ORIGINS`, and a
   browser refuses two of them.
-- A function gets one read at a time. Its memory must hold a read of R, see the table below.
+- A function gets one read at a time. Its memory gives the largest file of R, see below.
 - Set a time limit of 60 seconds. A read can take 20 seconds, and the keys of the host and a
   slow connection need the rest.
 - Do not set `HOST`. The adapter reads this variable too.
@@ -144,16 +146,18 @@ For the function:
 
 ### The memory
 
-One decoder can take 1 GiB, or 3 GiB for a file with a name of R (`.rds`, `.rda`, or
-`.RData`), because such a file has no index. The service takes 512 MiB, and 128 MiB more for
-each read. It reads the limit of its container, and it starts only the reads that fit.
+One decoder can take 1 GiB. For a file with a name of R (`.rds`, `.rda`, or `.RData`) it can
+take 3 GiB, because such a file has no index. The service takes 512 MiB, and 128 MiB more for
+each read. It reads the limit of its container, and it starts only the reads that fit. On a
+machine below 3,712 MiB, a decoder of R gets what the machine has. A file that needs more
+gets `too-large`.
 
 The library of the images starts one thread for each processor, and each thread takes 2 MiB of
 the limit of a decoder. A machine with hundreds of processors leaves little room for an image.
 
 | Memory of the container | Reads at the same time |
 | --- | --- |
-| 2 GiB | 1 small read, and no file of R |
+| 2 GiB | 1 small read, or 1 of a file of R with 1.4 GiB |
 | 4 GiB | 3 small reads, or 1 of a file of R |
 | 16 GiB | 8 small reads, or 4 of a file of R |
 

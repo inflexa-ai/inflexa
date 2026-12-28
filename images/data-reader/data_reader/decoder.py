@@ -11,7 +11,7 @@ from itertools import accumulate, pairwise
 from typing import Any
 
 from data_reader.errors import ReadError
-from data_reader.limits import ANSWER_BYTES, DECODER_MEMORY, R_DECODER_MEMORY
+from data_reader.limits import ANSWER_BYTES, DECODER_MEMORY
 from data_reader.lock import keep_only, lock
 from data_reader.remote import Remote, write_all
 from data_reader.report import Report
@@ -31,12 +31,7 @@ def is_named_slide(path: str) -> bool:
     return path.casefold().endswith(_SLIDE_NAME)
 
 
-def memory_of(named_r: bool) -> int:
-    """The memory limit of a decoder. It comes from the name of the file, because the lock comes before the first byte."""
-    return R_DECODER_MEMORY if named_r else DECODER_MEMORY
-
-
-def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Read) -> None:
+def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Read, memory: int) -> None:
     """`files` has the path and the size of each file that this decoder can read. Their bytes come as if they were one file."""
     # The service imports this module too, and it needs none of the libraries that decode.
     from data_reader.viewers import answer_of
@@ -62,7 +57,7 @@ def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Re
             raise ReadError("too-large", "answer_size")
         return body
 
-    _run(channel, answer, report, memory_of(named_r))
+    _run(channel, answer, report, memory)
 
 
 def check_lock(channel: socket.socket) -> None:

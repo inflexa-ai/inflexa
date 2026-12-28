@@ -1,17 +1,23 @@
 """The memory of a read comes from the name of its file, and the reads that run at the same time fit the machine."""
 
 import asyncio
+import gzip
 import http.client
 import json
+import struct
+import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from data_reader import room
+from data_reader import room, service
 from data_reader.errors import ReadError
 from data_reader.limits import DECODER_MEMORY, GIB, MIB, R_DECODER_MEMORY, READ_BYTES, READS_AT_ONCE
+from data_reader.r import CHAR, HAS_ATTRIBUTES, HAS_TAG, INTEGER, NOTHING, PAIRS, REAL, SYMBOL
 from data_reader.room import Room, machine_memory
 from tests.client import Reader, until
 from tests.host import Host
@@ -126,19 +132,36 @@ def test_a_read_waits_for_a_bounded_time(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.mark.parametrize(
-    ("memory", "small", "large"), [(1 * GIB, 0, 0), (2 * GIB, 1, 0), (4 * GIB, 3, 1), (16 * GIB, 8, 4), (64 * GIB, 8, 8)]
+    ("memory", "small", "large"), [(1 * GIB, 0, 0), (2 * GIB, 1, 1), (4 * GIB, 3, 1), (16 * GIB, 8, 4), (64 * GIB, 8, 8)]
 )
 def test_how_many_reads_a_machine_runs(memory: int, small: int, large: int) -> None:
     """The table of the README."""
 
-    async def most(decoder: int) -> int:
+    async def most(named_r: bool) -> int:
         queue = Queue(memory)
         for at in range(READS_AT_ONCE + 1):
-            await queue.arrive(str(at), decoder)
+            await queue.arrive(str(at), queue.room.memory_of(named_r))
         assert (len(queue.refused) > 0) == (not queue.running)
         return len(queue.running)
 
-    assert (asyncio.run(most(SMALL)), asyncio.run(most(LARGE))) == (small, large)
+    assert (asyncio.run(most(False)), asyncio.run(most(True))) == (small, large)
+
+
+@pytest.mark.parametrize(
+    ("machine", "decoder"),
+    [
+        (1 * GIB, DECODER_MEMORY),
+        (1664 * MIB, DECODER_MEMORY),
+        (1665 * MIB, 1025 * MIB),
+        (3008 * MIB, 2368 * MIB),
+        (3711 * MIB, 3071 * MIB),
+        (3712 * MIB, R_DECODER_MEMORY),
+        (64 * GIB, R_DECODER_MEMORY),
+    ],
+)
+def test_a_decoder_of_r_takes_what_the_machine_has(machine: int, decoder: int) -> None:
+    place = Room(machine)
+    assert (place.memory_of(True), place.memory_of(False)) == (decoder, DECODER_MEMORY)
 
 
 @pytest.mark.parametrize(
@@ -186,12 +209,71 @@ def large_machine(host: Host) -> Iterator[Reader]:
     reader.close()
 
 
-def test_a_machine_that_is_too_small_for_r(small_machine: Reader, host: Host, names: dict[str, str]) -> None:
-    requests = len(host.requests)
-    assert small_machine.read(names["upper.RDS"], "facts").refusal == (422, "too-large")
-    assert len(host.requests) == requests
-    assert small_machine.read(host.grant("by_cell.h5ad"), "facts").status == 200
-    small_machine.logged(result="ok")
+def test_the_limit_of_the_process_is_a_limit_of_the_machine() -> None:
+    program = """
+import resource
+from data_reader.room import machine_memory
+resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
+print(machine_memory())
+"""
+    assert int(subprocess.run([sys.executable, "-c", program], capture_output=True, check=True).stdout) <= 2 * GIB
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("a/Study.RDS", "rds"),
+        (".rda", "rdata"),
+        ("a.ome.tif", "ome-tiff"),
+        ("a.OME.TIFF", "ome-tiff"),
+        ("a.tif", "tiff"),
+        ("a.xlsx", "xlsx"),
+        ("rds", None),
+        ("rds/a.txt", None),
+    ],
+)
+def test_the_format_of_a_name(name: str, expected: str | None) -> None:
+    assert service._named_format(name) == expected
+
+
+def test_a_machine_that_is_too_small_for_each_read(host: Host, names: dict[str, str]) -> None:
+    reader, requests = Reader(f"{host.url}/keys", "tests.hostile_reader", MACHINE_MEMORY=str(1 * GIB)), len(host.requests)
+    try:
+        for grant, kind in ((names["upper.RDS"], "rds"), (names["study.rda"], "rdata"), (host.grant("by_cell.h5ad"), "h5ad")):
+            assert reader.read(grant, "facts").refusal == (422, "too-large")
+            reader.logged(format=kind, result="too-large", reason="address_space")
+        assert len(host.requests) == requests
+    finally:
+        reader.close()
+
+
+def test_a_file_of_r_opens_or_is_too_large_for_the_machine(
+    small_machine: Reader, large_machine: Reader, host: Host, names: dict[str, str]
+) -> None:
+    """The machine of 2 GiB has 1.4 GiB for the decoder. The large file unpacks to 1.2 GiB, and the decoder itself takes 0.4 GiB."""
+    write_large_matrix(host.folder / "large_matrix.rds", 1200 * MIB)
+    grant = host.grant("large_matrix.rds")
+    asked: dict[str, Any] = {"table": "", "columns": [1], "from": 0, "count": 2}
+    small = small_machine.read(names["upper.RDS"], "facts")
+    assert (small.status, small.json) == (200, large_machine.read(names["upper.RDS"], "facts").json)
+    assert large_machine.read(grant, "rows", **asked).json["columns"] == [[1.5, 1.5]]
+    at = small_machine.next_line()
+    assert small_machine.read(grant, "rows", **asked).refusal == (422, "too-large")
+    line = small_machine.line(at)
+    assert (line["format"], line["reason"]) == ("rds", "address_space")
+    assert small_machine.read(names["upper.RDS"], "facts").status == 200
+
+
+def write_large_matrix(path: Path, size: int) -> None:
+    """A matrix of R with two columns, and 1.5 in each place."""
+    count = size // 8
+    piece = struct.pack(">d", 1.5) * (MIB // 8)
+    with gzip.open(path, "wb", compresslevel=1) as file:
+        file.write(b"X\n" + struct.pack(">5i", 2, 0, 0, REAL | HAS_ATTRIBUTES, count))
+        for _ in range(size // MIB):
+            file.write(piece)
+        name = struct.pack(">4i", PAIRS | HAS_TAG, SYMBOL, CHAR, 3) + b"dim"
+        file.write(name + struct.pack(">4i", INTEGER, 2, count // 2, 2) + struct.pack(">i", NOTHING))
 
 
 @pytest.mark.parametrize("name", ["content_r.h5ad", "content_plain_r.h5ad", "content_h5ad.rds"])
@@ -253,4 +335,4 @@ def test_a_large_file_of_r_is_refused_before_its_first_byte(reader: Reader, host
     requests = len(host.requests)
     assert reader.read(host.grant("large.rds"), "facts").refusal == (422, "too-large")
     assert len(host.requests) == requests
-    reader.logged(result="too-large", needed_bytes=READ_BYTES + 1)
+    reader.logged(format="rds", result="too-large", needed_bytes=READ_BYTES + 1)
