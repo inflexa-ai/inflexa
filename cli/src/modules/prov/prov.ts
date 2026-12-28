@@ -130,8 +130,8 @@ function toKernelEvent(event: StampedProvEvent): ProvEvent {
 
 /**
  * Append an act. Recovered work emits its earlier acts again, and their model is not known then. A second record of such
- * an act would say `modelRecorded = false` of an act whose model the first record names. Thus a repeat adds only the
- * records that the document does not hold, for example another file of the same call or a new read, and never the activity again.
+ * an act would say `modelRecorded = false` of an act whose model the first record names. Thus a repeat adds each of its
+ * records but the activity: it can hold another file of the same call or a new read, and the flush merges equal records.
  */
 function appendAct(doc: ProvDocument, event: ProvEvent): void {
     const isModelUnknown = "model" in event && (Array.isArray(event.model) ? event.model.includes(null) : event.model === null);
@@ -146,7 +146,7 @@ function appendAct(doc: ProvDocument, event: ProvEvent): void {
         return;
     }
     for (const record of act.getRecords()) {
-        if (record.identifier === null || doc.getRecord(record.identifier).length === 0) doc.addRecord(record);
+        if (!(record instanceof ProvActivity && holdsActivity(doc, record))) doc.addRecord(record);
     }
 }
 
