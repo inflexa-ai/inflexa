@@ -128,14 +128,5 @@ export type { TimelineEvent, TimelineKind, TimelinePage } from "./timeline.js";
 export { createAnalysisPurge } from "./purge-analysis.js";
 export type { AnalysisPurge, AnalysisPurgeDeps, AnalysisPurgeOutcome } from "./purge-analysis.js";
 
-export {
-    AnalysisStateRowSchema,
-    ArtifactRole,
-    RunStatus,
-    StepExecutionStatus,
-    SynthesisStatus,
-    CortexRunRowSchema,
-    StepExecutionRowSchema,
-    CortexPlanRowSchema,
-} from "./schema.js";
+export { AnalysisStateRowSchema, ArtifactRole, RunStatus, SynthesisStatus, CortexRunRowSchema, StepExecutionRowSchema, CortexPlanRowSchema } from "./schema.js";
 export type { AnalysisStateRow, ArtifactOwnerKind, CortexRunRow, StepExecutionRow, CortexPlanRow, TerminalRunStatus } from "./schema.js";

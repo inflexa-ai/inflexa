@@ -284,8 +284,9 @@ connection footprint fits inside Postgres `max_connections`.
 
 ### Requirement: Unreachable dependents are visible as skipped in the DAG stream
 
-The `DagStepState.status` vocabulary in the `data-dag-state` part SHALL gain a
-`"skipped"` value. When a step settles as a failure or as a blocker, and not as a suspension, the parent MUST walk the
+The ledger, the `data-dag-state` part, and the observation of a run MUST use one status type for a step,
+`StepExecutionStatus`. A step that settles as canceled or as blocked MUST have the status `canceled` or `blocked` in the
+three, with its reason in `error`. When a step settles as a failure or as a blocker, and not as a suspension, the parent MUST walk the
 plan DAG. The parent MUST mark each transitive dependent of the failed step as `"skipped"` in the emitted snapshot. A
 dependent that is already terminal keeps its status. Thus the snapshot shows which steps can never run and which steps
 will still run.
@@ -301,6 +302,12 @@ during the run is a stream concern only.
 - **GIVEN** a plan `A → B → D` with D pending and B running
 - **WHEN** B settles as `failed`
 - **THEN** the next `data-dag-state` emission shows D as `"skipped"` while independent steps keep their own statuses
+
+#### Scenario: A canceled step and a blocked step keep their status in the stream
+
+- **GIVEN** a run whose step B reports a blocker and whose step C is canceled
+- **WHEN** the two steps settle
+- **THEN** the next `data-dag-state` emission shows B as `"blocked"` and C as `"canceled"`, each with its reason
 
 #### Scenario: The ledger is not written at doom-marking time
 

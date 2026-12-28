@@ -23,6 +23,7 @@
 import type { AnalogicalReasonerOutput } from "./analogy-report.js";
 import type { ToolCallOutcome } from "./chat-events.js";
 import type { FileRegion } from "./file-regions.js";
+import type { StepExecutionStatus } from "./schemas/chat-parts.js";
 import type { TokenUsageRollup } from "./usage.js";
 import type { LiveView } from "./view.js";
 
@@ -257,15 +258,11 @@ export type RunStartedPart = {
 
 // ── DAG State (reconciliating) ──────────────────────────────────────
 
-/** `"pending"` = waiting on dependencies; `"skipped"` = unreachable — an
- *  upstream dependency failed or blocked, so the step can never be dispatched. */
-export type StepStatus = "pending" | "running" | "completed" | "failed" | "skipped";
-
 export type DagStepState = {
     id: string;
     name: string;
     agent: string;
-    status: StepStatus;
+    status: StepExecutionStatus;
     /**
      * Topological depth from DAG sources (level 0 = no deps; level N = max(level(deps)) + 1).
      * Layout-only — does NOT gate execution. Two steps at the same level may run or
@@ -281,7 +278,7 @@ export type DagStepState = {
     artifactCount?: number;
     /** Brief summary (set on completion). */
     summary?: string;
-    /** Error message (set on failure). */
+    /** Why the step did not complete. Set on `failed`, `canceled`, and `blocked`. */
     error?: string;
 };
 

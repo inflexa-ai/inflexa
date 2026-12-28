@@ -39,7 +39,7 @@
 import { type Counter, type Histogram, metrics, type UpDownCounter } from "@opentelemetry/api";
 
 import type { WorkKind } from "../contracts/chat-parts.js";
-import type { StepExecutionStatus } from "../state/schema.js";
+import type { StepExecutionStatus } from "../contracts/schemas/chat-parts.js";
 
 /** Terminal status of a run, the same as the run ledger. */
 export type RunOutcome = "completed" | "partial" | "failed" | "canceled";

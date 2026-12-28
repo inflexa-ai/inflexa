@@ -7,6 +7,7 @@
 
 import { z } from "zod";
 
+import { StepExecutionStatusSchema } from "../contracts/schemas/chat-parts.js";
 import { AnsweredBySchema } from "../provenance/answered-by.js";
 
 // ── Table Row Types ──────────────────────────────────────────────────
@@ -48,9 +49,6 @@ export type TerminalRunStatus = Exclude<RunStatus, "running">;
 
 /** The statuses of an ended run that a retry accepts. A retry also accepts a paused run, whose status is `running`. */
 export const RETRYABLE_RUN_STATUSES: readonly RunStatus[] = ["failed", "partial", "canceled"];
-
-export const StepExecutionStatus = z.enum(["pending", "running", "completed", "failed", "skipped", "canceled", "blocked"]);
-export type StepExecutionStatus = z.infer<typeof StepExecutionStatus>;
 
 // Run-level synthesis outcome, distinct from RunStatus: a run can reach
 // status="completed" while synthesis produced nothing. "produced" is the only
@@ -102,7 +100,7 @@ export const StepExecutionRowSchema = z.object({
     analysisId: z.string(),
     wave: z.number(),
     agentId: z.string(),
-    status: StepExecutionStatus,
+    status: StepExecutionStatusSchema,
     startedAt: z.string().nullable(),
     completedAt: z.string().nullable(),
     durationMs: z.number().nullable(),

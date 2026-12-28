@@ -230,14 +230,22 @@ export const RunStartedPartSchema = z.object({
 
 // ── DAG State ───────────────────────────────────────────────────────
 
-export const StepStatusSchema = z.enum(["pending", "running", "completed", "failed", "skipped"]);
+/**
+ * The status of one step of a run, in the ledger and in the stream alike.
+ *
+ * `pending` waits for its dependencies. `skipped` never ran and never will, because a step that it depends on did not
+ * complete: the stream says it at once, and the ledger row stays `pending` until the end of the run. `canceled` was
+ * stopped from outside. `blocked` declared that it cannot deliver, and its dependents are skipped as after a failure.
+ */
+export const StepExecutionStatusSchema = z.enum(["pending", "running", "completed", "failed", "skipped", "canceled", "blocked"]);
+export type StepExecutionStatus = z.infer<typeof StepExecutionStatusSchema>;
 
 export const DagStepStateSchema = z
     .object({
         id: z.string(),
         name: z.string(),
         agent: z.string(),
-        status: StepStatusSchema,
+        status: StepExecutionStatusSchema,
         level: z.number().int().nonnegative(),
         dependsOn: z.array(z.string()),
         startedAt: z.string().optional(),

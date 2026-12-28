@@ -544,7 +544,6 @@ export type {
     DagStatePart,
     DagStepState,
     PlanGraphStep,
-    StepStatus,
     StepActivityPart,
     ActivityEntryPart,
     SubAgentActivityEntry,
@@ -584,6 +583,7 @@ export type {
     ReportRenderedPart,
     AnalogyReportPart,
 } from "./contracts/chat-parts.js";
+export type { StepExecutionStatus } from "./contracts/schemas/chat-parts.js";
 export { PART_REGISTRY, isTransient, isReconciling, isSidebarPart } from "./contracts/part-registry.js";
 export type { ChatPartType, PartDescriptor, PartEmitter, PartConsumer } from "./contracts/part-registry.js";
 // The source grammar of a `structure` presentation card — a host re-runs the same parse over a
@@ -895,14 +895,7 @@ export type {
 // close over the registered child callable). `assembleCoreRuntime` also wires
 // these, but an embedder running only the run engine registers them directly.
 export { registerExecuteAnalysis } from "./workflows/execute-analysis.js";
-export type {
-    ExecuteAnalysisDeps,
-    ExecuteAnalysisInput,
-    ExecuteAnalysisResult,
-    RunObservation,
-    RunStepObservation,
-    StepRuntimeStatus,
-} from "./workflows/execute-analysis.js";
+export type { ExecuteAnalysisDeps, ExecuteAnalysisInput, ExecuteAnalysisResult, RunObservation, RunStepObservation } from "./workflows/execute-analysis.js";
 export { registerSandboxStep } from "./workflows/sandbox-step.js";
 export type { SandboxStepDeps, SandboxStepInput, SandboxStepResult, StepAgentDeps } from "./workflows/sandbox-step.js";
 

@@ -16,7 +16,6 @@ export type {
     FileReferencePart,
     AskPart,
     RunStartedPart,
-    StepStatus,
     DagStepState,
     PlanGraphStep,
     DagStatePart,
@@ -59,6 +58,7 @@ export type {
     ChatPart,
     KnownChatPart,
 } from "./chat-parts.js";
+export type { StepExecutionStatus } from "./schemas/chat-parts.js";
 
 export type {
     EventSource,

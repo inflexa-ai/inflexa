@@ -391,7 +391,7 @@ describe("the data-plan-approval part", () => {
     });
 });
 
-describe("data-dag-state — the start of a step", () => {
+describe("data-dag-state — a step", () => {
     const step: DagStepState = { id: "A", name: "Align", agent: "analyst", status: "running", level: 0, dependsOn: [] };
     const part = (extra: Partial<DagStepState>) => ({ type: "data-dag-state" as const, id: "dag-run-1", runId: "run-1", steps: [{ ...step, ...extra }] });
 
@@ -403,6 +403,11 @@ describe("data-dag-state — the start of a step", () => {
     test("accepts a step with no startedAt, the shape of a step that was never dispatched", () => {
         const parsed = ChatPartSchema.parse(part({}));
         expect(parsed.type === "data-dag-state" && parsed.steps[0] !== undefined && "startedAt" in parsed.steps[0]).toBe(false);
+    });
+
+    test.each(["canceled", "blocked"] as const)("round-trips a step that is %s, with its reason", (status) => {
+        const ended = part({ status, error: "No batch column." });
+        expect(ChatPartSchema.parse(ended)).toEqual(ended);
     });
 
     test("rejects a startedAt that is not a string", () => {

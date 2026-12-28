@@ -8,7 +8,7 @@ export {
     FileReferenceEntrySchema,
     FileReferencePartSchema,
     RunStartedPartSchema,
-    StepStatusSchema,
+    StepExecutionStatusSchema,
     DagStepStateSchema,
     DagStatePartSchema,
     StepPhaseSchema,

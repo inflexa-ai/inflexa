@@ -57,7 +57,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Error as DBOSErrors, type StepConfig } from "@dbos-inc/dbos-sdk";
 import { errAsync, okAsync } from "neverthrow";
-import { ChatPartSchema, RunSynthesisPartSchema } from "@inflexa-ai/harness/contracts/schemas/chat-parts.js";
+import { ChatPartSchema, DagStatePartSchema, RunSynthesisPartSchema } from "@inflexa-ai/harness/contracts/schemas/chat-parts.js";
 
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { Pool } from "pg";
@@ -790,6 +790,30 @@ describe("executeAnalysis body", () => {
         expect(dbosState.cancelled.size).toBe(0);
         expect(dbosState.childInputs.map((i) => i.stepId)).not.toContain("D");
         expect(record.chargeCloseCalls).toEqual([{ outcome: { kind: "ok" } }]);
+    });
+
+    it("names a canceled step and a blocked step in the stream and to the observer as the ledger does", async () => {
+        const { deps, record } = makeDeps({
+            pool: makeFakePool(),
+            childResults: new Map<string, SandboxStepResult | Error>([
+                ["A", { status: "complete", durationMs: 1, finishReason: "stop", error: null }],
+                ["B", { status: "blocked", durationMs: 1, finishReason: "end_turn", error: "required input file missing" }],
+                ["C", { status: "canceled", durationMs: 1, finishReason: null, error: null }],
+            ]),
+        });
+        const observed: RunObservation[] = [];
+
+        await runExecuteAnalysisBody(input([{ id: "A" }, { id: "B" }, { id: "C" }, { id: "D", depends_on: ["B"] }], false), {
+            ...deps,
+            observeRun: (observation) => observed.push(observation),
+        });
+
+        const ended = { A: "completed", B: "blocked", C: "canceled", D: "skipped" };
+        const statusesOf = (steps: readonly { readonly id: string; readonly status: string }[]) => Object.fromEntries(steps.map((s) => [s.id, s.status]));
+        const last = DagStatePartSchema.parse(record.emittedParts.filter((p) => p.type === "data-dag-state").at(-1));
+        expect(statusesOf(last.steps)).toEqual(ended);
+        expect(last.steps.map((s) => s.error)).toEqual([undefined, "required input file missing", "canceled", undefined]);
+        expect(statusesOf(observed.at(-1)?.steps ?? [])).toEqual(ended);
     });
 
     it("failure isolation: a diamond plan continues its independent branch; doomed dependents show skipped", async () => {
