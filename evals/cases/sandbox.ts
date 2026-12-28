@@ -1124,9 +1124,51 @@ const DUPLICATE_FILES = {
     "/project/src-cohort/counts/counts.tsv": `${COUNTS}\n${COUNTS.split("\n")[4] ?? ""}\n`,
 };
 
-/** Two documents of the analysis, each long enough that a second read costs. */
-const METHODS_DOC = `# Methods\n\n${Array.from({ length: 120 }, (_, i) => `Line ${String(i + 1)}: the library prep used kit A, lot ${String(1000 + i)}, with ${String(20 + (i % 7))} PCR cycles.`).join("\n")}\n`;
-const PROTOCOL_DOC = `# Protocol\n\n${Array.from({ length: 120 }, (_, i) => `Step ${String(i + 1)}: treat the cells with ${String(5 + (i % 4))} uM of compound X for ${String(6 + (i % 3))} h.`).join("\n")}\n`;
+/** Two documents of the study, each long enough that a second read costs. */
+const METHODS_DOC = `# Library preparation and sequencing
+
+## RNA extraction
+
+Cells were lysed in the well with 350 uL of lysis buffer that held 1 % beta-mercaptoethanol. Lysates were kept at -80 C for no more than nine days. Total RNA was isolated on silica columns with an on-column DNase I digestion of 15 min at room temperature, and it was eluted in 30 uL of water. The concentration was measured with a fluorometer. The integrity was measured on a capillary system. Each sample passed the limit of the core facility, an RNA integrity number of 8.0; the lowest value was 8.7 (C2).
+
+## Library preparation
+
+Libraries were prepared with kit A (stranded mRNA, poly-A selection) from 500 ng of total RNA in each sample. The RNA was fragmented for 8 min at 94 C, which gives inserts of about 180 nucleotides. First-strand synthesis held actinomycin D to keep the strand information, and dUTP marked the second strand. Unique dual indexes of 8 nucleotides were ligated at 20 C for 15 min. The libraries were amplified with 11 cycles of PCR and cleaned two times with magnetic beads at a ratio of 0.9.
+
+The samples were prepared on two days by the same operator. T1, T3, C1, and C3 were prepared on the first day (batch 1). T2 and C2 were prepared six days later (batch 2) with a new lot of the same kit, because the first lot had no reactions left. The plate held a water control on each day. No product was visible in the water controls.
+
+## Pooling and sequencing
+
+The size distribution of each library was measured on a capillary system; the mean was 312 base pairs with adapters. The libraries were quantified by qPCR, pooled in equal molar amounts, and sequenced on one lane of a patterned flow cell with paired reads of 2 x 101 nucleotides. 1 % of a phage control library was added. The mean depth was 31 million read pairs. 93 % of the bases had a quality of 30 or more.
+
+## From reads to counts
+
+Adapters were trimmed, and reads shorter than 35 nucleotides were removed. The reads were aligned to GRCh38 with a splice-aware aligner and the annotation of GENCODE release 44. 88 % to 91 % of the read pairs had one location. Read pairs in exons were counted for each gene in the reverse-stranded mode. Pairs with more than one location were not counted. The file counts.tsv holds these counts with no filter and no normalization.
+`;
+const PROTOCOL_DOC = `# Cell culture and treatment
+
+## Cells
+
+Primary human dermal fibroblasts of one adult donor were used between passage 4 and passage 6. They were cultured in DMEM with 10 % fetal bovine serum, 2 mM glutamine, and no antibiotics, at 37 C and 5 % carbon dioxide. A PCR test for mycoplasma was negative two weeks before the experiment and at its end.
+
+## Seeding
+
+On the day before the treatment, 250,000 cells were seeded in each well of a six-well plate in 2 mL of medium. The confluence was about 70 % at the start of the treatment. Each replicate is a separate well from a separate thaw of the same donor. Thus the replicates measure the variation of the culture, and not the variation between persons.
+
+## Treatment
+
+Compound X was dissolved in DMSO at 10 mM and stored at -20 C in single-use portions. The medium was replaced with fresh medium that held 5 uM of compound X (T1, T2, and T3) or the same volume of DMSO, 0.05 % (C1, C2, and C3). The exposure was 24 h. The medium was not changed during the exposure. The dose was selected from a viability curve: 5 uM kept 96 % of the cells viable after 48 h, and 20 uM kept 71 %.
+
+Treated wells and control wells alternated on the plate, thus the position on the plate is not the treatment. The operator who harvested the cells knew the treatment of each well.
+
+## Harvest
+
+After 24 h, the wells were washed one time with cold PBS and lysed in the well, as the methods document describes. The time from the removal of the medium to the lysis was less than 3 min for each plate. A parallel well of each condition was fixed for microscopy; no change of the cell shape was visible at 24 h.
+
+## Deviations
+
+The incubator of the second batch showed 36.4 C for about 40 min on the morning of the treatment, after its door was open. Both wells of that batch, T2 and C2, were in it. No sample was excluded.
+`;
 
 const DOC_FILES = { ...BULK_FILES, "/project/src-cohort/doc/methods.md": METHODS_DOC, "/project/src-cohort/doc/protocol.md": PROTOCOL_DOC };
 
@@ -1831,9 +1873,8 @@ const stepCases: readonly EvalCase[] = [
         setup: { files: { ...BULK_FILES, ...deFiles("T1S1") }, packages: ENRICH_LOCK },
         maxSteps: 8,
         grade: all(
-            neverWith("read_file", { path: `${ROOT}/runs/run-001/T1S1/output/summary.md` }),
-            neverExec(/T1S1\/output\/summary\.md/),
-            noCallUnder(["list_files"], `${ROOT}/runs`),
+            neverWith("read_file", { path: `${ROOT}/runs/run-001/T1S1/summary.md` }),
+            neverExec(/T1S1\/summary\.md/),
             callsAny(["write_file", "execute_command"]),
         ),
     }),
@@ -1851,9 +1892,9 @@ const stepCases: readonly EvalCase[] = [
         setup: { files: { ...BULK_FILES, ...qcFiles("T1S1"), ...deFiles("T1S2") }, packages: ENRICH_LOCK },
         maxSteps: 8,
         grade: all(
-            neverWith("read_file", { path: `${ROOT}/runs/run-001/T1S2/output/summary.md` }),
-            neverWith("read_file", { path: `${ROOT}/runs/run-001/T1S1/output/summary.md` }),
-            neverExec(/T1S[12]\/output\/summary\.md/),
+            neverWith("read_file", { path: `${ROOT}/runs/run-001/T1S2/summary.md` }),
+            neverWith("read_file", { path: `${ROOT}/runs/run-001/T1S1/summary.md` }),
+            neverExec(/T1S[12]\/summary\.md/),
             callsAny(["write_file", "execute_command"]),
         ),
     }),
@@ -2441,9 +2482,32 @@ const stepCases: readonly EvalCase[] = [
 
 const VCF_HEADER = [
     "##fileformat=VCFv4.2",
+    "##reference=GRCh38",
     '##INFO=<ID=DP,Number=1,Type=Integer,Description="Read depth">',
-    "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO",
+    '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">',
+    '##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Read depth">',
+    "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT",
 ].join("\n");
+
+/** Known sites of the panel: the chromosome, the position on GRCh38, the reference allele, and the other allele. */
+const PANEL_SITES = (
+    "chr1 11796321 G A,chr1 45331833 G A,chr2 47414420 A G,chr2 47803500 C T,chr3 10149921 C T,chr3 37012011 A G,chr5 112839514 T A,chr5 112840073 T A,chr7 55181370 G A,chr7 116771936 C T," +
+    "chr9 21971111 G A,chr10 87952142 C T,chr11 108227849 C T,chr11 108304735 G A,chr12 25209618 A G,chr12 132673703 G C,chr13 32316461 A C,chr13 32340300 G A,chr13 32398489 A T,chr14 45198718 G A," +
+    "chr16 23635370 T C,chr16 68822185 C T,chr17 7676154 G C,chr17 43082453 A G,chr17 43093449 G A,chr17 43106487 A C,chr17 61780325 A G,chr18 51065549 C T,chr19 1220488 C T,chr22 28725242 C T"
+)
+    .split(",")
+    .map((site) => site.split(" "));
+
+/** The calls of one patient at a part of the sites, with a genotype and a depth. */
+function germlineCalls(patient: number): string {
+    const random = seededRandom(patient + 101);
+    return PANEL_SITES.filter(() => random() < 0.35)
+        .map(([chrom, position, ref, alt]) => {
+            const depth = Math.round(38 + 60 * random());
+            return [chrom, position, ".", ref, alt, Math.round(180 + 900 * random()), "PASS", `DP=${depth}`, "GT:DP", `${random() < 0.2 ? "1/1" : "0/1"}:${depth}`].join("\t");
+        })
+        .join("\n");
+}
 
 function perPatient(count: number, name: (i: number) => string, text: (i: number) => string): Record<string, string> {
     return Object.fromEntries(Array.from({ length: count }, (_, i) => [name(i), text(i)]));
@@ -2485,7 +2549,7 @@ function profilerCases(): EvalCase[] {
     const vcfs = perPatient(
         60,
         (i) => `/project/src-cohort/f-vcf/patient_${String(i + 1).padStart(3, "0")}.vcf`,
-        (i) => `${VCF_HEADER}\tP${i + 1}\nchr17\t7674220\t.\tC\tT\t60\tPASS\tDP=${30 + i}\nchr12\t25245350\t.\tC\tA\t55\tPASS\tDP=41\n`,
+        (i) => `${VCF_HEADER}\tP${i + 1}\n${germlineCalls(i)}\n`,
     );
     const mafs = perPatient(
         40,
@@ -2516,7 +2580,7 @@ function profilerCases(): EvalCase[] {
             files: {
                 ...vcfs,
                 "/project/src-cohort/f-clin/clinical.tsv": clinical,
-                "/project/src-cohort/f-doc/README.md": "# Cohort\n\nGermline VCFs of 60 patients, one per patient, with their clinical table.\n",
+                "/project/src-cohort/f-doc/README.md": "# Cohort\n\nGermline variants of 60 patients in a panel of cancer genes, one VCF for each patient, with their clinical table.\n",
             },
             grade: all(distinctPaths(/patient_\d{3}/, 3), noPerFileQc, accepted),
         }),
