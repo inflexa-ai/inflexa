@@ -92,11 +92,11 @@ ATTEMPTS: dict[str, Callable[[], bytes]] = {
 }
 
 
-def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Read) -> None:
+def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Read, memory: int) -> None:
     if read.name in ATTEMPTS:
-        decoder._run(channel, ATTEMPTS[read.name], Report(), decoder.memory_of(decoder.is_named_r(files[0][0])))
+        decoder._run(channel, ATTEMPTS[read.name], Report(), memory)
     else:
-        decoder.read_file(channel, files, read)
+        decoder.read_file(channel, files, read, memory)
 
 
 if __name__ == "__main__":
