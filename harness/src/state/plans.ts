@@ -12,8 +12,8 @@ import type { QueryConfig } from "pg";
 import { z } from "zod";
 
 import { clampLimit, decodeCursor, encodeCursor, type InvalidCursor } from "../lib/cursor.js";
-import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
-import { ensureAnalysisState } from "./analyses.js";
+import { tryMutation, tryQuery, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import { withAnalysisRow } from "./analyses.js";
 import type { Querier } from "./db.js";
 
 /**
@@ -64,28 +64,6 @@ function checkParentScope(pool: Querier, parentPlanId: string, analysisId: strin
             throw new Error(`parent plan ${parentPlanId} belongs to a different analysis`);
         }
     });
-}
-
-/**
- * Run `write` in one transaction with the row of the analysis, which the plan needs for its foreign key. A purge of an
- * analysis with no plan makes that row and holds it, thus the write waits for the purge, and each lock wait of the
- * transaction fails after 10 s. The transaction is `READ COMMITTED`, thus a plan that a different writer committed after
- * the first statement is no serialization failure on a host with a stricter default.
- */
-function withAnalysisRow<T>(
-    pool: Connectable,
-    op: string,
-    analysisId: string,
-    write: (client: TransactionQuerier) => ResultAsync<T, DbError>,
-): ResultAsync<T, DbError> {
-    return withTransaction(pool, op, (client) =>
-        tryQuery(op, async () => {
-            await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
-            await client.query("SET LOCAL lock_timeout = '10s'");
-        })
-            .andThen(() => ensureAnalysisState(client, analysisId))
-            .andThen(() => write(client)),
-    );
 }
 
 /**

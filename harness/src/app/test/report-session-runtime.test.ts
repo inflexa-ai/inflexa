@@ -2,9 +2,7 @@
  * The report session-state runtime, against the Postgres test schema.
  *
  * Each test names its own analysis and thread, thus the cases do not disturb one
- * another inside the one shared schema. The runtime writes the session-state row,
- * whose analysis id has a foreign key to `cortex_analysis_state`, thus every test
- * seeds that row and a thread row first. The thread row carries the analysis that
+ * another inside the one shared schema. The thread row carries the analysis that
  * the anchor operation resolves.
  */
 
@@ -104,6 +102,15 @@ describe("createReportSessionRuntime", () => {
         // The membership is the frozen anchor. The late artifact is not a member, thus
         // the pin ran one time and the second load read the stored snapshot.
         expect(Object.keys(second.state.snapshot.artifacts)).toEqual([earlyPath]);
+    });
+
+    it("opens a report thread whose first pin found no row of the analysis", async () => {
+        await seedThread("thread-no-row", "analysis-no-row");
+        const runtime = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
+
+        const loaded = await runtime.gateway.load("thread-no-row", sessionOf("analysis-no-row"));
+
+        expect(loaded).toMatchObject({ outcome: "found", state: { document: { title: "", sections: [] } } });
     });
 
     it("recovers after a failed ensure writes no row", async () => {

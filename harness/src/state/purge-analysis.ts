@@ -180,7 +180,7 @@ function refuse(op: string, message: string): ResultAsync<AnalysisPurgeOutcome, 
  * Lock the row of the analysis against the transaction of a launch, then fail for a run whose workflow the purge did
  * not collect. The engine owns the workflow rows, thus this transaction cannot delete the workflow of such a run.
  *
- * An analysis with no plan has no row, and a lock of no row stops no launch. Thus one statement makes the row or locks
+ * An analysis with only a chat has no row, and a lock of no row stops no launch. Thus one statement makes the row or locks
  * it, and the last delete of the purge removes it. The first launch then waits where it makes that row. The update of a
  * column that is in no key locks `FOR NO KEY UPDATE`. `FOR UPDATE` also stops each insert with a foreign key to the
  * analysis, and such a transaction can hold a row that the purge deletes.
