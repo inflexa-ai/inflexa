@@ -124,7 +124,7 @@ export function isHttpsUrl(value: string): boolean {
 const SHELL_PLAIN_CHARS = ASCII_LOWERCASE + ASCII_UPPERCASE + ASCII_DIGITS + "@%+=:,./-_";
 
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- The Unicode categories and the property of the characters with no glyph have no string API: a property escape is the only test of them.
-const UNSEEN_CHARS = /(?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+const UNSEEN_CHARS = /(?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800\u{1D159}]/gu;
 
 /**
  * `text` with each character that a person cannot see written as its code, for example `\u202E`: a control or a direction
@@ -141,7 +141,7 @@ export function withVisibleCodes(text: string): string {
 function shellWord(word: string): string {
     if (consistsOf(word, SHELL_PLAIN_CHARS)) return word;
     // `$'...'` of bash and zsh reads `\u202E` as the character, thus the line still names the same word.
-    if (withVisibleCodes(word) !== word) return `$'${withVisibleCodes(word.replaceAll("\\", "\\\\").replaceAll("'", "\\'"))}'`;
+    if (word.search(UNSEEN_CHARS) !== -1) return `$'${withVisibleCodes(word.replaceAll("\\", "\\\\").replaceAll("'", "\\'"))}'`;
     return `'${word.replaceAll("'", `'\\''`)}'`;
 }
 

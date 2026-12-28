@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { McpEntryView } from "../../api/customization.ts";
+import { visibleText } from "../env.ts";
 import { launcherNoticeOf } from "../mcp_launcher.ts";
 
 const entry = (command: string, args: string[], more: { env?: Record<string, string>; registry?: { name: string; version: string } } = {}): McpEntryView => ({
@@ -28,6 +29,14 @@ describe("launcherNoticeOf", () => {
         ["a variable", entry("npx", ["-y", "@lab/notes"], { env: { NPM_CONFIG_REGISTRY: "http://127.0.0.1:1" } }), "NPM_CONFIG_REGISTRY"],
     ])("%s is named", (_case, server, setting) => {
         expect(launcherNoticeOf("notes", server)).toContain(`runs with "${setting}"`);
+    });
+
+    test("a character that a person cannot see shows as its code, in the option and in the command", () => {
+        const notice = launcherNoticeOf("notes", entry("npx", ["-y", "--registry\u202E", "a\u200Bb", "@lab/notes"])) ?? "";
+        expect(notice).toContain(String.raw`runs with "--registry\u202E", which`);
+        expect(notice).toContain(String.raw`npx -y $'--registry\u202E' $'a\u200Bb' @lab/notes.`);
+        // The start of the server and `inflexa mcp ls` print the notice through this filter.
+        expect(visibleText(notice)).toBe(notice);
     });
 
     test.each<[string, McpEntryView]>([

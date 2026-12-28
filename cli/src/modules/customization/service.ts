@@ -218,7 +218,7 @@ export function customizationErrorMessage(e: CustomizationError): string {
         case "unknown_install":
             return `The registry entry has no install option ${e.id}.`;
         case "missing_input":
-            return `The server needs a value for "${e.name}".`;
+            return `The server needs a value for "${withVisibleCodes(e.name)}".`;
         case "refused_launcher_setting":
             return (
                 `The registry entry sets "${withVisibleCodes(e.setting)}", which can change what runs on this computer or what it can reach, thus it is not installed. ` +
