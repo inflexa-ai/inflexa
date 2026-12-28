@@ -3,6 +3,7 @@ import { Kysely, PostgresDialect } from "kysely";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { createThreadHistory } from "../../memory/thread-history.js";
 import { giveEachThreadAnOwner } from "../migrations/20261209120000_give_each_thread_an_owner.js";
 
 let pool: Pool;
@@ -27,17 +28,26 @@ async function thread(threadId: string, parent: string | null = null, activeTurn
     ]);
 }
 
+/** One user message of a turn, written as the harness writes it. */
+async function say(threadId: string, author: string): Promise<void> {
+    (
+        await createThreadHistory(pool).appendTurn(threadId, { modelMessages: [{ role: "user", content: "hello" }], displayMessages: [], author })
+    )._unsafeUnwrap();
+}
+
 async function ownerOf(threadId: string): Promise<string | null | undefined> {
     const { rows } = await pool.query<{ user_id: string | null }>("SELECT user_id FROM cortex_analysis_threads WHERE thread_id = $1", [threadId]);
     return rows[0]?.user_id;
 }
 
 describe("the migration that gives each thread an owner", () => {
-    it("takes the author of the first user message, then the owner of the parent, then the person of the active turn", async () => {
+    it("takes the author of the first message with an author, then the owner of the parent, then the person of the active turn", async () => {
         await thread("chat");
+        await say("chat", "u-first");
+        await say("chat", "u-later");
         await pool.query(
-            `INSERT INTO messages (thread_id, seq, role, content_jsonb, tokens, author) VALUES
-               ('chat', 1, 'user', '{}'::jsonb, 1, 'u-first'), ('chat', 2, 'user', '{}'::jsonb, 1, 'u-later')`,
+            `INSERT INTO cortex_runs (run_id, analysis_id, workflow_name, status, started_at, user_id)
+             VALUES ('r1', 'a1', 'execute-analysis', 'completed', now()::text, 'u-colleague')`,
         );
         await thread("report", "chat");
         await thread("child-of-report", "report");

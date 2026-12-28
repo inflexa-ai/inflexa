@@ -266,13 +266,19 @@ Each row of `cortex_analysis_threads` MUST carry a `NOT NULL` `user_id`, the opa
 
 A versioned migration MUST give an owner to each thread that has none, and then set `NOT NULL`. The owner of such a thread comes from the first source that names a person:
 
-1. the author of its first user message
+1. the author of its first message with an author, which only a message that a person sent holds
 2. the owner of its parent thread, level by level
 3. the person of its active turn
 4. the person of the newest run of its analysis
 5. the person of the data profile of its analysis
 
 If no source names a person for a thread, the migration MUST stop with an error that names such threads, and it MUST NOT set `NOT NULL`.
+
+A later versioned migration MUST repair a thread when another person wrote a message before the owner migration and the current owner wrote none before it. The cut-off time is the timestamp of `20261209120000_give_each_thread_an_owner` in `cortex_migration`. The repair MUST compare `messages.created_at` strictly before that time. If there is no record, every message counts. The thread takes the author of the message with the lowest `seq` among its authored messages before the cut-off, or among all its authored messages if there is no record. The cut-off protects only a thread judged by its own messages. A thread with no message with an author MUST take the new owner of its repaired parent, level by level, even if the child was created at or after the cut-off.
+
+The repair MUST set all four thread mandate columns to null in the same statement that changes the owner. The old mandate belongs to the old owner, and a background turn can use its subject without a person opening the turn. Each other thread keeps its owner and mandate. A column that names the person of an act, for example of a run or of an ask, MUST NOT change.
+
+The repair MUST log one line with the counts of changed threads in each category. The categories are threads whose owner never wrote, threads whose owner wrote only at or after the cut-off, and child threads that took the new owner of their parent. The line MUST contain no person or thread identifiers. A read-only count before the repair MUST give the same categories and the total number of threads. A second run over the same messages and thread lineage MUST change no row.
 
 #### Scenario: A thread keeps the user of its first make
 
@@ -287,9 +293,29 @@ If no source names a person for a thread, the migration MUST stop with an error 
 
 #### Scenario: The migration of a thread with no owner
 
-- **GIVEN** a thread with no `user_id` whose first user message names the author `u1`
+- **GIVEN** a thread with no `user_id` whose first message with an author names `u1`
 - **WHEN** the migration runs
 - **THEN** the thread has `user_id` `u1`, and an insert with no `user_id` fails
+
+#### Scenario: The repair of a chat that another person wrote
+
+- **GIVEN** a thread with `user_id` `u2` whose lowest-sequence authored message before the cut-off is from `u1`
+- **AND** `u2` wrote only after the cut-off in a message with a lower sequence
+- **AND** the thread has a child created after the cut-off with no message with an author
+- **WHEN** the repair runs
+- **THEN** the thread and its child have `user_id` `u1` and their thread mandate columns are null
+
+#### Scenario: The repair keeps an owner who wrote
+
+- **GIVEN** a thread with `user_id` `u2` whose first author is `u1` and whose second author is `u2`, with messages before the cut-off
+- **WHEN** the repair runs
+- **THEN** the thread keeps `user_id` `u2` and its mandate
+
+#### Scenario: The repair keeps a newer chat
+
+- **GIVEN** a thread with two authors whose messages are all at or after the cut-off
+- **WHEN** the repair runs
+- **THEN** the thread keeps its owner and mandate
 
 ### Requirement: listThreads narrows to one person
 
