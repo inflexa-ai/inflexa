@@ -1,4 +1,4 @@
-import { lstat, readdir } from "node:fs/promises";
+import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { FsError } from "@inflexa-ai/harness/lib/fs-result.js";
@@ -260,13 +260,19 @@ async function lookFor({ root, above, alone }: DiskPart, rows: readonly FileKeyR
  */
 async function filesIn(root: string, folder: string): Promise<Result<Shown, FileKeyError>> {
     const unsure = (cause: string): FileKeyError => ({ type: "read_failed", op: "fileKeys.list", path: join(root, folder), cause: new Error(cause) });
-    const listed = await openBelow(root, folder, "directory", (opened) => readdir(pathThrough(opened), { encoding: "buffer" }));
+    const listed = await openBelow(root, folder, "directory", async (opened) => {
+        const names: string[] = [];
+        for await (const { name } of await opendir(pathThrough(opened))) {
+            names.push(name);
+            if (names.length > MAX_BESIDE) break;
+        }
+        return names;
+    });
     if (listed.isErr()) return err(listed.error);
     // The folder held a file a moment before, thus each answer but a listing is a doubt.
     if (listed.value.kind !== "ok") return err(unsure(`the folder of a file is ${listed.value.kind}`));
-    if (listed.value.value.length > MAX_BESIDE) return ok(new Map());
-    // A name that is not UTF-8 is no file of the owner, and no look by its text finds it.
-    const names = listed.value.value.flatMap((name) => (Buffer.from(name.toString()).equals(name) ? [name.toString()] : []));
+    const names = listed.value.value;
+    if (names.length > MAX_BESIDE) return ok(new Map());
     const belowOf = (name: string): string => (folder === "" ? name : `${folder}/${name}`);
     const shown = new Map<string, string | null>();
     const others: string[] = [];
@@ -278,7 +284,8 @@ async function filesIn(root: string, folder: string): Promise<Result<Shown, File
                 break;
             case "absent":
             case "link":
-                others.push(name);
+                // A name that is not UTF-8 is no file of the owner. Its text holds U+FFFD, and no look by that text finds it.
+                if (!name.includes("\uFFFD")) others.push(name);
                 break;
             case "failed":
                 return err(look.error);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as promises from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -228,19 +228,24 @@ async function keyedAnalysis(): Promise<{ files: KeyedFiles & { directory: strin
     return { files, key: present((await makeFileKeys(files, ["a"]))._unsafeUnwrap()[0], "the key") };
 }
 
+/** Replace the names that a listing of a folder gives. */
+function useListing(names: (path: string) => Iterable<string>): Promise<void> {
+    const entries = function* (path: string): Generator<{ name: string }> {
+        for (const name of names(path)) yield { name };
+    };
+    return useCalls({ ...REAL, opendir: (path: string) => Promise.resolve(entries(path)) });
+}
+
 test("a renamed file that gets another name while its folder is listed does not lose its key to a new file at its old path", async () => {
     const { files, key } = await keyedAnalysis();
     renameSync(at("workspace/a"), at("workspace/b"));
     write("workspace/a");
     let isListed = false;
-    await useCalls({
-        ...REAL,
-        readdir: async (...args: unknown[]): Promise<unknown> => {
-            const names: unknown = await Reflect.apply(REAL.readdir, REAL, args);
-            if (!isListed && args[0] === files.directory) renameSync(at("workspace/b"), at("workspace/c"));
-            isListed ||= args[0] === files.directory;
-            return names;
-        },
+    await useListing(function* (path) {
+        const names = readdirSync(path);
+        if (!isListed) renameSync(at("workspace/b"), at("workspace/c"));
+        isListed = true;
+        yield* names;
     });
 
     const during = await makeFileKeys(files, ["a"]);
@@ -256,15 +261,23 @@ test("a name beside a saved file that is not UTF-8 does not stop its key", async
     const { files, key } = await keyedAnalysis();
     write("saved");
     renameSync(at("saved"), at("workspace/a"));
-    // macOS refuses to make such a name, and Linux does not.
-    const foreign = Buffer.from([0x66, 0xff]);
-    await useCalls({
-        ...REAL,
-        readdir: async (path: string, options?: { encoding?: string }): Promise<unknown> =>
-            options?.encoding === "buffer"
-                ? [...(await REAL.readdir(path, { encoding: "buffer" })), foreign]
-                : [...(await REAL.readdir(path)), foreign.toString()],
+    // macOS refuses to make a name with the byte 0xFF, and Linux does not. A listing as text gives U+FFFD for it.
+    await useListing(function* (path) {
+        yield* [...readdirSync(path), "f\uFFFD"];
     });
 
     expect((await makeFileKeys(files, ["a"]))._unsafeUnwrap()).toEqual([key]);
+});
+
+test("the search beside a saved file stops one name after its limit, and the save keeps the key", async () => {
+    const { files, key } = await keyedAnalysis();
+    write("saved");
+    renameSync(at("saved"), at("workspace/a"));
+    let names = 0;
+    await useListing(function* () {
+        while (names < 3_000) yield `f${(names += 1)}`;
+    });
+
+    expect((await makeFileKeys(files, ["a"]))._unsafeUnwrap()).toEqual([key]);
+    expect(names).toBe(2_001);
 });
