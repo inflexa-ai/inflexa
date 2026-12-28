@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, linkSync, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, linkSync, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 
+import { ageFile, writeOldFile } from "../../../test_support/old_file.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 
 import { DEFAULT_WALK_OPTS, fileIdentityOf, isIgnoredWalkDir, lastingIdentityOf, METADATA_WIDTH, walkFiles, type WalkOpts } from "../staging.ts";
@@ -296,5 +297,53 @@ describe("lastingIdentityOf", () => {
         ["no unique file id, with no sign", { ino: 0xffff_ffff_ffff_ffffn, birthtimeNs: born, ctimeNs: born }],
     ])("on Windows, a file system that gives %s gives no identity", (_kind, stats) => {
         expect(lastingIdentityOf(stats, "win32")).toBeNull();
+    });
+});
+
+describe("the lasting identity of a real file", () => {
+    const at = (name: string): string => join(dir, name);
+    const identityOf = async (name: string): Promise<string | null> => lastingIdentityOf(await lstat(at(name), { bigint: true }));
+
+    beforeEach(() => writeOldFile(at("a.csv"), "one"));
+
+    test("it stays through an edit in place, a rename, and a move to another folder", async () => {
+        const identity = await identityOf("a.csv");
+        expect(identity).not.toBeNull();
+        writeFileSync(at("a.csv"), "one and two");
+        appendFileSync(at("a.csv"), ", and three");
+        expect(await identityOf("a.csv")).toBe(identity);
+        renameSync(at("a.csv"), at("a name that is longer than the old one.csv"));
+        expect(await identityOf("a name that is longer than the old one.csv")).toBe(identity);
+        mkdirSync(at("sub"));
+        renameSync(at("a name that is longer than the old one.csv"), at("sub/a.csv"));
+        expect(await identityOf("sub/a.csv")).toBe(identity);
+    });
+
+    test("a copy gets another one, and the original keeps its own", async () => {
+        const identity = await identityOf("a.csv");
+        copyFileSync(at("a.csv"), at("copy.csv"));
+        ageFile(at("copy.csv"));
+        expect(await identityOf("copy.csv")).not.toBeNull();
+        expect(await identityOf("copy.csv")).not.toBe(identity);
+        expect(await identityOf("a.csv")).toBe(identity);
+    });
+
+    test("a save that replaces the file gives the path the one of the new file", async () => {
+        const identity = await identityOf("a.csv");
+        writeOldFile(at("a.csv.tmp"), "two");
+        const next = await identityOf("a.csv.tmp");
+        renameSync(at("a.csv.tmp"), at("a.csv"));
+        expect(next).not.toBeNull();
+        expect(await identityOf("a.csv")).toBe(next);
+        expect(next).not.toBe(identity);
+    });
+
+    // Windows gives the new file the creation time of the deleted one when it comes within 15 s, thus only the file id differs.
+    test("a new file at the path of a deleted one gets another one", async () => {
+        const identity = await identityOf("a.csv");
+        rmSync(at("a.csv"));
+        writeOldFile(at("a.csv"), "two");
+        expect(await identityOf("a.csv")).not.toBeNull();
+        expect(await identityOf("a.csv")).not.toBe(identity);
     });
 });
