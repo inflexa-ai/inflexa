@@ -119,7 +119,7 @@ Each arm of `AiSdkProviderConfig` MUST accept an optional `requestTimeoutMs` fie
 
 ### Requirement: The provider bounds each silent interval of an attempt
 
-When `requestTimeoutMs` is set, the provider MUST bound each silent interval of a request attempt. A silent interval is the wait until the response starts, or a gap between two content chunks. The response-start wait MUST be bounded by the provider's own guard timer, and the timer MUST clear when the headers arrive. Each content gap of a streamed body MUST be bounded through the SDK `timeout` setting with `chunkMs`. A chunk that carries no content, for example a keep-alive comment, MUST NOT reset the gap bound. The guard MUST compose with the abort signal of the caller, and the caller signal MUST keep its normal effect. The guard MUST apply per attempt, so each retry of the envelope receives a full window. The total length of a stream with steady content MUST NOT trip any bound.
+When `requestTimeoutMs` is set, the provider MUST bound each silent interval of a request attempt. A silent interval is the wait until the response starts, the wait for the stream of the vendor client after that, or a gap between two content chunks. The response-start wait MUST be bounded by the provider's own guard timer, and the timer MUST clear when the headers arrive. A vendor client can hold the stream until an early event of the reply, thus the retry envelope MUST end an attempt that gives no stream within two windows from its start: one for the headers, and one for the event. The retry envelope MUST bound each content gap with its own timer. A chunk that carries no content, for example a keep-alive comment, MUST NOT reset the gap bound. The guard MUST compose with the abort signal of the caller, and the caller signal MUST keep its normal effect. The guard MUST apply per attempt, so each retry of the envelope receives a full window. The total length of a stream with steady content MUST NOT trip any bound.
 
 #### Scenario: A slow response start trips the guard
 
@@ -127,17 +127,23 @@ When `requestTimeoutMs` is set, the provider MUST bound each silent interval of 
 - **WHEN** the endpoint does not start its response within the window
 - **THEN** the attempt is aborted with a typed request-timeout reason
 
+#### Scenario: A response with headers and no first event ends
+
+- **GIVEN** the `anthropic` arm or the `openai` arm with `requestTimeoutMs` set
+- **WHEN** the endpoint sends its headers, and then only pings or keep-alive comments for two windows
+- **THEN** the attempt ends with a typed request-timeout reason, its connection closes, and the envelope can retry it
+
 #### Scenario: A steady stream does not trip the guard
 
 - **GIVEN** a streamed response whose headers arrived within the window
 - **WHEN** the stream runs longer than `requestTimeoutMs` with each content gap under the window
 - **THEN** no bound aborts the stream
 
-#### Scenario: A stalled stream trips the SDK bound
+#### Scenario: A stalled stream trips the gap bound
 
 - **GIVEN** a streamed response whose headers arrived within the window
 - **WHEN** no content chunk arrives for `requestTimeoutMs`
-- **THEN** the attempt is aborted through the SDK chunk bound
+- **THEN** the attempt ends with a typed request-timeout reason
 
 #### Scenario: A keep-alive does not feed the stream
 
@@ -160,14 +166,14 @@ A guard abort MUST surface as a provider error with `retryable: true`, and its m
 - **WHEN** the guard aborts an attempt and the retry limit is not reached
 - **THEN** the envelope makes another attempt with a fresh window
 
-#### Scenario: The envelope retries an SDK chunk timeout at establishment
+#### Scenario: The envelope retries a gap timeout at establishment
 
-- **WHEN** the SDK chunk bound aborts a stream before its first delta and the retry limit is not reached
+- **WHEN** the gap bound ends a stream before its first delta and the retry limit is not reached
 - **THEN** the envelope makes another attempt with a fresh window
 
 #### Scenario: A mid-stream chunk timeout propagates
 
-- **WHEN** the SDK chunk bound aborts a stream after its first delta
+- **WHEN** the gap bound ends a stream after its first delta
 - **THEN** the provider error propagates without an envelope retry, per the establishment coverage of a stream
 
 #### Scenario: A caller-signal expiry does not loop
