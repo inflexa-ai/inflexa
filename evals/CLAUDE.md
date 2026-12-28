@@ -110,11 +110,12 @@ run that you stop, or a run that stops because the provider quota ends, keeps
 the trials that finished. The final write removes `complete`. `compare` names a
 partial report. A partial report is not a baseline.
 
-A report holds the model, the commit, the date, the prompt digest, and one line
-for each case. The line gives the passed trials, the graded trials, the mean
+A report holds the model, the version of the harness, the date, the prompt
+digest, and one line for each case. It holds the commit only when `origin/main`
+has it. The line of a case gives the passed trials, the graded trials, the mean
 token volume, and one sentence for a failure. The prompt digest identifies the
-prompt variant that ran. A run reads its commit at its start. A report of a
-commit with uncommitted changes carries `-dirty`, thus it is no baseline.
+prompt variant that ran. A run reads its version at its start. The version of a
+run with uncommitted changes carries `-dirty`, thus its report is no baseline.
 
 The full record of each trial goes to a local file beside the report, with the
 ending `.trials.jsonl`. It holds the calls with their inputs and values, the

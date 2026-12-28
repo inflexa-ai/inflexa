@@ -20,6 +20,7 @@ import { parseArgs } from "node:util";
 
 import { createConsoleLogger, createNoopLogger } from "@inflexa-ai/harness/lib/console-logger.js";
 import { parseJsonAs } from "@inflexa-ai/harness/lib/parse-json.js";
+import harnessPackage from "../harness/package.json" with { type: "json" };
 import { allCases } from "./cases/index.js";
 import { evalRun } from "./lib/runner.js";
 import { evalAgents, exposed, runnerAgent, TOOL_EXPOSURES, type StaticAgentKind, type ToolExposure } from "./lib/agent.js";
@@ -59,15 +60,20 @@ function positiveInt(value: string | undefined, fallback: number, name: string):
     return parsed;
 }
 
-function commitOf(): string | undefined {
+function git(...args: string[]): string | undefined {
     try {
-        const head = execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
-        // An untracked file runs only through a tracked import, which shows as a change, thus it does not mark the run.
-        const dirty = execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }).trim().length > 0;
-        return dirty ? `${head}-dirty` : head;
+        return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     } catch {
         return undefined;
     }
+}
+
+/** The code of a run: the version of the harness, and the commit when `origin/main` holds it. */
+function codeOf(): Pick<ReportMeta, "harness" | "commit"> {
+    // An untracked file runs only through a tracked import, which shows as a change, thus it does not mark the run.
+    if (git("status", "--porcelain", "--untracked-files=no") !== "") return { harness: `${harnessPackage.version}-dirty` };
+    const commit = git("merge-base", "--is-ancestor", "HEAD", "origin/main") === undefined ? undefined : git("rev-parse", "--short", "HEAD");
+    return { harness: harnessPackage.version, commit };
 }
 
 function selectCases(set: string, ids: readonly string[]): EvalCase[] {
@@ -122,8 +128,8 @@ async function run(args: readonly string[]): Promise<void> {
     const sandbox = sandboxCases.length === 0 || values.provider !== undefined ? undefined : await cliProvider(logger, "sandbox", values.model);
     const agents = await evalAgents();
     const startedAt = new Date().toISOString();
-    // The code loads at the start, thus the commit of the start is the commit that ran.
-    const commit = commitOf();
+    // The code loads at the start, thus the code of the start is the code that ran.
+    const code = codeOf();
     const digest = promptDigest(
         exposedAgents(agents, exposure),
         [...(await sandboxAgentsOf(sandboxCases)), await runnerAgent(DIGEST_RUN.run, [])].map((agent) => exposed(agent, exposure)),
@@ -133,7 +139,7 @@ async function run(args: readonly string[]): Promise<void> {
         `${cases.length} cases x ${trials} trials on ${identity.model}${sandbox === undefined ? "" : ` (sandbox ${sandbox.identity.model})`}, prompt ${digest}\n`,
     );
     const models = [identity.model, ...(sandbox === undefined || sandbox.identity.model === identity.model ? [] : [`${sandbox.identity.model} (sandbox)`])];
-    const meta: ReportMeta = { model: models.join(", "), commit, date: startedAt.slice(0, 10), promptDigest: digest };
+    const meta: ReportMeta = { model: models.join(", "), ...code, date: startedAt.slice(0, 10), promptDigest: digest };
     // Only a production run of each case replaces the kept result. Each other file in `results/` is local.
     const full = cases.length === allCases.length && exec === "docker" && exposure === "base" && override === undefined;
     const out = values.out ?? join(import.meta.dirname, "results", full ? "latest.json" : `${startedAt.replaceAll(":", "-")}.json`);

@@ -26,7 +26,7 @@ function caseReport(id: string, passed: number, trials: number): CaseReport {
 }
 
 function report(promptDigest: string, cases: readonly CaseReport[]): Report {
-    return { model: "m", date: "2026-10-27", promptDigest, cases: [...cases] };
+    return { model: "m", harness: "1.2.3", date: "2026-10-27", promptDigest, cases: [...cases] };
 }
 
 function graded(pass: boolean, detail: string): TrialResult {
@@ -46,7 +46,7 @@ function graded(pass: boolean, detail: string): TrialResult {
     };
 }
 
-const META: ReportMeta = { model: "m", commit: "abc", date: "2026-12-28", promptDigest: "d" };
+const META: ReportMeta = { model: "m", harness: "1.2.3", commit: "abc", date: "2026-12-28", promptDigest: "d" };
 const CASE: EvalCase = { id: "c", set: "dev", source: "test", user: "hi", maxSteps: 1, grade: () => ({ pass: true, detail: "ok" }) };
 
 describe("compareReports", () => {
