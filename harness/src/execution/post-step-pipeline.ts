@@ -19,7 +19,7 @@ import type { Querier } from "../state/db.js";
 
 import type { ToolOutputStore } from "../loop/tool-output.js";
 import type { LoopMessage } from "../loop/types.js";
-import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
+import type { EmbeddingProvider } from "../providers/types.js";
 import { STEP_SUMMARY_FILE, STEP_WORK_DIR, stepSummaryPaths, type ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { StepSummary } from "../schemas/step-summary.js";
@@ -54,8 +54,6 @@ export type PostStepPipelineDeps = {
     readonly usageRecorder?: UsageRecorder;
     /** The store of the task, thus a reference of the task stays readable in the metadata + summary continuations. */
     readonly toolOutputStore?: ToolOutputStore;
-    /** The provider of the task, which the metadata and summary follow-up requests extend. */
-    readonly provider: ChatProvider;
     /** Write-side embedder for the notes. */
     readonly embedding: EmbeddingProvider;
     readonly artifactRegistry: ArtifactRegistry;
@@ -93,7 +91,8 @@ export async function generateStepFileMetadata(
     const { input, session, transcript, agent, fileMetadata, stepDir } = postCtx;
     return coreGenerateFileMetadata({
         logger: deps.logger,
-        provider: deps.provider,
+        provider: postCtx.provider,
+        askedModel: postCtx.askedModel,
         usageRecorder: deps.usageRecorder,
         toolOutputStore: deps.toolOutputStore,
         recordModels: postCtx.recordModels,
@@ -120,7 +119,8 @@ export async function generateStepSummaryAndWrite(
 
     const summary = await coreGenerateStepSummary({
         logger: deps.logger,
-        provider: deps.provider,
+        provider: postCtx.provider,
+        askedModel: postCtx.askedModel,
         usageRecorder: deps.usageRecorder,
         toolOutputStore: deps.toolOutputStore,
         recordModels: postCtx.recordModels,

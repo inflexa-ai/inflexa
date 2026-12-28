@@ -495,7 +495,8 @@ describe("the requests to doi.org", () => {
         const large = { status: 200, body: JSON.stringify({ title: "Example study", padding: "x".repeat(6 * 1024 * 1024) }) };
         const { outcome, connected } = await resolveWith(large);
         expect(connected).toEqual(["doi.org"]);
-        expect(outcome).toMatchObject({ status: "unavailable", detail: expect.stringContaining("5") });
+        expect(outcome?.status).toBe("unavailable");
+        expect(outcome?.detail).toContain("the answer is over");
     });
 
     it("wait as long as a busy server asks", async () => {

@@ -3,6 +3,7 @@
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import type { LanguageModelMiddleware } from "ai";
 
+import { isAllDigits } from "../lib/text.js";
 import type { AnsweredBy } from "../provenance/answered-by.js";
 import { fallbackModelOf, fallbackTargetOf, isFallbackPart } from "../providers/ai-sdk.js";
 
@@ -10,8 +11,9 @@ import { fallbackModelOf, fallbackTargetOf, isFallbackPart } from "../providers/
 function isModel(asked: string, answered: string): boolean {
     if (answered === asked) return true;
     if (!answered.startsWith(`${asked}-`)) return false;
-    const date = answered.slice(asked.length).replaceAll("-", "");
-    return date.length === 8 && Number.isInteger(Number(date));
+    const date = answered.slice(asked.length + 1);
+    const digits = date.length === 10 && date[4] === "-" && date[7] === "-" ? date.replaceAll("-", "") : date;
+    return digits.length === 8 && isAllDigits(digits);
 }
 
 function answeredBy(model: string | null, asked: string): AnsweredBy {

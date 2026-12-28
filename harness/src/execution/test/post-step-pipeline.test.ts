@@ -63,7 +63,7 @@ function makeRunSession(analysisId: string): RunSession {
 
 function makePostCtx(
     analysisId: string,
-    over: { readonly stepDir?: string; readonly title?: string; readonly withMetadataTool?: boolean } = {},
+    over: { readonly stepDir?: string; readonly title?: string; readonly withMetadataTool?: boolean; readonly provider?: ChatProvider } = {},
 ): PostStepContext {
     const input: SandboxStepInput = {
         setup: testStepSetup(),
@@ -78,6 +78,8 @@ function makePostCtx(
     };
     const fileMetadata = createFileMetadataCell();
     return {
+        provider: over.provider ?? unusedChatProvider(),
+        askedModel: undefined,
         recordModels: undefined,
         input,
         session: makeRunSession(analysisId),
@@ -103,13 +105,11 @@ function makeDeps(
     pool: Pool,
     embedding: EmbeddingProvider,
     logger: Logger,
-    provider: ChatProvider = unusedChatProvider(),
 ): PostStepPipelineDeps & { readonly pool: Pool } {
     return {
         pool,
         logger,
         embedding,
-        provider,
         artifactRegistry: createNoopArtifactRegistry(ROOTS),
         resolveWorkspaceRoot: (id) => Promise.resolve(id),
         workspaceFs: { readAccess: refusingReadAccess },
@@ -536,9 +536,9 @@ describe("generateStepFileMetadata", () => {
     it("lists each output by its path in the working directory of the agent, a log and an object too", async () => {
         const note = { target: { kind: "file", path: "output/cells.h5ad", title: "Cells" }, description: "The cells.", kind: "single-cell" };
         const { provider, calls } = scriptedModel([callTools(toolCall("t1", "submit_file_metadata", { notes: [note] })), reply([text("done")])]);
-        const deps = makeDeps(new Pool(), recordingEmbedding(), createCapturingLogger(), provider);
+        const deps = makeDeps(new Pool(), recordingEmbedding(), createCapturingLogger());
 
-        const { notes } = await generateStepFileMetadata(deps, makePostCtx(uniqueAnalysisId(), { withMetadataTool: true }), [
+        const { notes } = await generateStepFileMetadata(deps, makePostCtx(uniqueAnalysisId(), { withMetadataTool: true, provider }), [
             manifestEntry("work/output/cells.h5ad"),
             manifestEntry("work/logs/run.log", "log"),
         ]);

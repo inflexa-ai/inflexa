@@ -14,6 +14,7 @@ import { okAsync } from "neverthrow";
 import { z } from "zod";
 
 import { entryOf, type ProvActors, type ProvEntry, type ProvFact } from "../event-map.js";
+import { presentAt } from "../../lib/present.js";
 import type { AnsweredBy } from "../answered-by.js";
 import { fileOf } from "../file-name.js";
 
@@ -482,14 +483,14 @@ describe("the content of an entry", () => {
 
     test("an act names the model that answered and the asked one, and an act with no recorded model names none", () => {
         const { fact } = golden.report_previewed[0];
-        const textOf = (by: AnsweredBy): string => JSON.stringify(entryOf({ ...fact, ...by }, accounts));
+        const actOf = (by: AnsweredBy) => {
+            const delta = deltaOf(entryOf({ ...fact, ...by }, accounts));
+            const [, activity] = presentAt(recordsOf(delta, "activity"), 0, "the activity of the act");
+            return { agents: kernelNameOf(delta, "agent", "inflexa:agent-model-").length, asked: activity["inflexa:askedModel"], recorded: activity["inflexa:modelRecorded"] };
+        };
 
-        const moved = textOf({ model: "claude-y", askedModel: "claude-x" });
-        expect(moved).toContain("inflexa:askedModel");
-        expect(moved).toContain("anthropic/claude-x");
-        const unknown = textOf({ model: null });
-        expect(unknown).toContain("inflexa:modelRecorded");
-        expect(unknown).not.toContain("inflexa:agent-model-");
+        expect(actOf({ model: "claude-y", askedModel: "claude-x" })).toEqual({ agents: 1, asked: "anthropic/claude-x", recorded: undefined });
+        expect(actOf({ model: null })).toEqual({ agents: 0, asked: undefined, recorded: false });
     });
 
     test("an input of a command from the folder of its own step is `own`, which no entity says, and each other one has a source", () => {

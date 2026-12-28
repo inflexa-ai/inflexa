@@ -39,7 +39,7 @@ import type { TokenUsageRollup } from "@inflexa-ai/harness/contracts/usage.js";
 import type { Connectable } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
 
-import { insertStepExecution, recordStepModel, updateStepExecution, type FileNotStored } from "../state/index.js";
+import { insertStepExecution, recordStepModels, updateStepExecution, type FileNotStored } from "../state/index.js";
 import { recordStepCompleted } from "../lib/metrics.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { deliverNotice, passGate, type GateRefusal } from "../lib/hooks.js";
@@ -381,6 +381,9 @@ export type PostStepContext = {
     readonly startedAtFsMs: number;
     /** The read view of the step at its start, which bounds the reads beyond the own tree that keep their edge. */
     readonly startView: ProjectView;
+    /** The provider that the task ended on, and the model that it asked first. A follow-up request continues with them. */
+    readonly provider: ChatProvider;
+    readonly askedModel: string | undefined;
     /** See `LoopOptions.recordModels`: a follow-up request counts as a reply of the step. */
     readonly recordModels: LoopOptions["recordModels"];
 };
@@ -727,10 +730,8 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
 
     // The row and not the result of this workflow, because a step that failed or was canceled has no result.
     const recordModels = async (models: readonly AnsweredBy[]): Promise<void> => {
-        for (const by of models) {
-            const recorded = await recordStepModel(deps.pool, { runId: input.runId, stepId: input.stepId, by });
-            if (recorded.isErr()) logger.error("the model of a reply was not recorded", { model: by.model, ...logger.errorFields(recorded.error) });
-        }
+        const recorded = await recordStepModels(deps.pool, { runId: input.runId, stepId: input.stepId, models });
+        if (recorded.isErr()) logger.error("the models of a reply were not recorded", logger.errorFields(recorded.error));
     };
 
     const initial: LoopMessage[] = [{ role: "user", content: `${input.prompt}\n\n${renderTurnBudget(agent.maxIterations)}` }, ...(stepInstance?.waiting ?? [])];
@@ -746,11 +747,12 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     // `false` until the loop reports otherwise: a loop that throws never reached its cap.
     let hitMaxSteps = false;
     let stepUsage: TokenUsageRollup | undefined;
+    // The model of the launch: a recovery after a change of the model of the host keeps the model of the run.
+    let endedOn: { readonly provider: ChatProvider; readonly askedModel?: string } = { provider: providerOfModel(deps.provider, input.setup.model) };
     if (!templateUnrunnable) {
         const loopOptions = {
             recordModels,
-            // The model of the launch: a recovery after a change of the model of the host keeps the model of the run.
-            provider: providerOfModel(deps.provider, input.setup.model),
+            provider: endedOn.provider,
             signal: neverAbort,
             emit,
             usageRecorder: deps.usageRecorder,
@@ -807,6 +809,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
             finishReason = agentResult.finish.reason;
             hitMaxSteps = agentResult.finish.cappedOut;
             stepUsage = agentResult.finish.usage;
+            endedOn = agentResult;
         } catch (err) {
             // A failure with a cause of a pause waited in the loop, thus this one fails the step: tear down, mark failed (scrubbed), re-raise so
             // the parent's `getResult` sees ERROR and the fail-fast cascade fires.
@@ -960,6 +963,8 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         lineageCollector,
         startedAtFsMs,
         startView,
+        provider: endedOn.provider,
+        askedModel: endedOn.askedModel,
         recordModels,
     };
 

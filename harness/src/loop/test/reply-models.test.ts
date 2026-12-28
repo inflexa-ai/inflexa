@@ -80,6 +80,8 @@ describe("the model that wrote a call", () => {
         ["big-5-20260101", undefined],
         ["big-5-2026-01-01", undefined],
         ["big-5-mini", "big-5"],
+        ["big-5-0x123456", "big-5"],
+        ["big-5---12345678", "big-5"],
         ["big-50", "big-5"],
     ])("%s has the asked model %p", async (modelId, askedModel) => {
         const { called } = await modelsOf([{ ...callTools(act("a")), modelId }, done]);
