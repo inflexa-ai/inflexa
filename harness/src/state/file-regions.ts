@@ -101,7 +101,7 @@ const MAKE_REGION = `WITH held AS (
         SELECT ${COLUMNS}, (project_id = $2 AND file_key = $3) AS same_file
         FROM cortex_file_regions WHERE id = $1
     ), used AS (
-        SELECT count(*) AS regions, COALESCE(sum(octet_length(place::text)) FILTER (WHERE place ->> 'kind' = 'rows'), 0) AS table_bytes
+        SELECT count(*) AS regions, COALESCE(sum(octet_length(place::text)) FILTER (WHERE place ->> 'kind' = 'table'), 0) AS table_bytes
         FROM cortex_file_regions WHERE file_key = $3 AND project_id = $2
     ), added AS (
         INSERT INTO cortex_file_regions (id, project_id, file_key, name, version_tag, place, author, by_agent)
@@ -109,7 +109,7 @@ const MAKE_REGION = `WITH held AS (
         FROM used
         WHERE NOT EXISTS (SELECT FROM held)
           AND used.regions < $9::int
-          AND ($6::jsonb ->> 'kind' <> 'rows' OR used.table_bytes + octet_length($6::jsonb::text) <= $10::int)
+          AND ($6::jsonb ->> 'kind' <> 'table' OR used.table_bytes + octet_length($6::jsonb::text) <= $10::int)
         RETURNING ${COLUMNS}, true AS same_file
     )
     SELECT used.regions >= $9::int AS count_reached, r.*
@@ -199,16 +199,17 @@ const UPDATE_REGION = `WITH held AS (
     ), judged AS (
         SELECT h.id,
             COALESCE(h.place ->> 'kind' <> $4::jsonb ->> 'kind', false) AS other_kind,
-            CASE WHEN $4::jsonb ->> 'kind' = 'rows' AND octet_length($4::jsonb::text) > octet_length(h.place::text)
+            CASE WHEN $4::jsonb ->> 'kind' = 'table' AND octet_length($4::jsonb::text) > octet_length(h.place::text)
                 THEN octet_length($4::jsonb::text) + (
                     SELECT COALESCE(sum(octet_length(o.place::text)), 0) FROM cortex_file_regions o
-                    WHERE o.file_key = h.file_key AND o.project_id = h.project_id AND o.id <> h.id AND o.place ->> 'kind' = 'rows'
+                    WHERE o.file_key = h.file_key AND o.project_id = h.project_id AND o.id <> h.id AND o.place ->> 'kind' = 'table'
                 ) > $5::int
                 ELSE false
             END AS too_large
         FROM held h
     ), changed AS (
-        UPDATE cortex_file_regions r SET name = COALESCE($3, r.name), place = COALESCE($4::jsonb, r.place), updated_at = clock_timestamp()
+        UPDATE cortex_file_regions r SET name = COALESCE($3, r.name), place = COALESCE($4::jsonb, r.place),
+            version_tag = CASE WHEN $4::jsonb IS NULL THEN r.version_tag ELSE $6::text END, updated_at = clock_timestamp()
         FROM judged j
         WHERE r.id = j.id AND NOT j.other_kind AND NOT j.too_large
         RETURNING r.*
@@ -222,21 +223,28 @@ type ChangedRow = { other_kind: boolean } & (RegionRow | { id: null });
 /** Give the region with its new name, its new place, or both, or `null` when the project has no region of the id. */
 export function updateFileRegion(
     pool: Connectable,
-    { projectId, regionId, name, place }: { readonly projectId: string; readonly regionId: string } & Readonly<UpdateFileRegion>,
+    { projectId, regionId, name, place, versionTag }: { readonly projectId: string; readonly regionId: string } & Readonly<UpdateFileRegion>,
 ): ResultAsync<FileRegion | null, UpdateRegionError> {
-    const change = admit(UpdateFileRegionSchema, { name, place }, "fileRegions.update", "UpdateFileRegionSchema");
+    const change = admit(UpdateFileRegionSchema, { name, place, versionTag }, "fileRegions.update", "UpdateFileRegionSchema");
     if (change.isErr()) return errAsync(change.error);
     if (!isRegionId(regionId)) return okAsync(null);
     const next = change.value;
     return withTransaction<FileRegion | null, UpdateRegionError>(pool, "fileRegions.update", (client) =>
         tryQuery("fileRegions.update", () => client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
-            .andThen(() => (next.place?.kind === "rows" ? lockKeyOfRegion(client, projectId, regionId) : okAsync(true)))
+            .andThen(() => (next.place?.kind === "table" ? lockKeyOfRegion(client, projectId, regionId) : okAsync(true)))
             .andThen((canUpdate) => {
                 if (!canUpdate) return okAsync(null);
                 return tryMutation("fileRegions.update", async () => {
                     const { rows } = await client.query<ChangedRow>({
                         text: UPDATE_REGION,
-                        values: [regionId, projectId, next.name ?? null, next.place === undefined ? null : JSON.stringify(next.place), MAX_TABLE_REGION_BYTES],
+                        values: [
+                            regionId,
+                            projectId,
+                            next.name ?? null,
+                            next.place === undefined ? null : JSON.stringify(next.place),
+                            MAX_TABLE_REGION_BYTES,
+                            next.versionTag ?? null,
+                        ],
                     });
                     const row = rows[0];
                     if (row === undefined) return null;

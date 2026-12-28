@@ -136,7 +136,7 @@ describe("read_file_regions", () => {
 
 const table = "/project/src1/de.csv";
 const placeOf = (rule: TableRegionPlace["rule"], members: Partial<TableRegionPlace> = {}): TableRegionPlace => ({
-    ...{ kind: "rows", sheet: null, nameColumn: "gene", rule },
+    ...{ kind: "table", sheet: null, nameColumn: "gene", rule },
     ...members,
 });
 const boxOf = (column: string, from: number, to: number) => placeOf({ kind: "box", x: { column, from, to }, y: { column: "padj", from: 0, to: 1 } });
@@ -156,7 +156,7 @@ describe("read_file_regions on a table", () => {
                 { name: "Up", place: up, today: { status: "ok", count: 25, names: firstGenes(20), read: whole } },
                 { name: "Two genes", today: { status: "ok", count: 1, names: ["G3"], missing: { count: 1, names: ["OLD"] }, read: whole } },
             ],
-            units: { rows: REGION_UNITS.rows },
+            units: { table: REGION_UNITS.table },
         });
     });
 

@@ -7,7 +7,7 @@ import { runDecodeTask } from "../decode-tasks.js";
 const LINES = Array.from({ length: 10 }, (_, at) => `G${at},${at}`);
 const bytes = () => ownBuffer(Buffer.from(["gene,x", ...LINES].join("\n")));
 const named = (...values: string[]): TableRegionPlace => ({
-    ...{ kind: "rows", sheet: null, nameColumn: "gene" },
+    ...{ kind: "table", sheet: null, nameColumn: "gene" },
     rule: { kind: "values", column: "gene", values },
 });
 const countWith = (places: TableRegionPlace[], cellBudget: number) =>

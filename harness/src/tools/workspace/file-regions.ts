@@ -114,7 +114,7 @@ async function countsOf(
 
 /** The place with its first names, and the count of the other ones. */
 function shortPlace(place: FileRegion["place"], mostNames: number): Pick<AgentRegion, "place" | "hiddenNames"> {
-    if (place.kind !== "rows" || place.rule.kind !== "values" || place.rule.values.length <= mostNames) return { place };
+    if (place.kind !== "table" || place.rule.kind !== "values" || place.rule.values.length <= mostNames) return { place };
     const { rule } = place;
     return { place: { ...place, rule: { ...rule, values: rule.values.slice(0, mostNames) } }, hiddenNames: rule.values.length - mostNames };
 }
@@ -158,10 +158,10 @@ export function createReadFileRegionsTool(deps: {
             const listed = file === null ? [] : unwrapOrThrow(await listFileRegions(deps.pool, file));
             const wanted = only === undefined ? listed : listed.filter(({ id }) => id === only);
             const mostNames = only === undefined ? LISTED_NAMES : MAX_REGION_NAMES;
-            const places = wanted.flatMap(({ place }) => (place.kind === "rows" ? [place] : []));
+            const places = wanted.flatMap(({ place }) => (place.kind === "table" ? [place] : []));
             const counts = await countsOf(deps.workspaceFs, { path: target.file.target.canonical, places, mostNames }, ctx);
             const regions = wanted.map(({ id, name, place, byAgent }): AgentRegion => {
-                const today = place.kind === "rows" ? counts[places.indexOf(place)] : undefined;
+                const today = place.kind === "table" ? counts[places.indexOf(place)] : undefined;
                 return { id, name, byAgent, ...shortPlace(place, mostNames), today };
             });
             const units = Object.fromEntries(regions.flatMap(({ place: { kind } }) => (kind === "unknown" ? [] : [[kind, REGION_UNITS[kind]]])));
@@ -205,7 +205,7 @@ const DrawFileRegionInputSchema = z.object({
     place: RegionPlaceSchema.describe(
         `The shape, or the rows of a table. An outline has 3 to 64 corners in order, and the last one is not the first one again. image: ${REGION_UNITS.image} \`layers\` is the first and the last layer from 0, or null for all. ` +
             `volume: ${REGION_UNITS.volume} cells: ${REGION_UNITS.cells} ` +
-            `rows, for a table and its charts: ${REGION_UNITS.rows} \`nameColumn\` is the column that names the rows. \`sheet\` is the sheet of a workbook, or null for another table.`,
+            `table, for a table and its charts: ${REGION_UNITS.table} \`nameColumn\` is the column that names the rows. \`sheet\` is the sheet of a workbook, or null for another table.`,
     ),
 });
 
@@ -240,7 +240,7 @@ export function createDrawFileRegionTool(deps: {
                 return ok({ status: "not_permitted", path: target.path, message: "The person cannot write in this analysis, thus the region was not drawn." });
             }
 
-            const places = place.kind === "rows" ? [place] : [];
+            const places = place.kind === "table" ? [place] : [];
             const [today] = await countsOf(deps.workspaceFs, { path: target.file.target.canonical, places, mostNames: LISTED_NAMES }, ctx);
             // A canceled read gives no count, and no count is no reason against a save.
             ctx.signal.throwIfAborted();

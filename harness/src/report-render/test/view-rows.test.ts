@@ -222,7 +222,7 @@ describe("the typed columns", () => {
 });
 
 describe("the rows of a region", () => {
-    const placeOf = (rule: TableRegionPlace["rule"]): TableRegionPlace => ({ kind: "rows", sheet: null, nameColumn: "name", rule });
+    const placeOf = (rule: TableRegionPlace["rule"]): TableRegionPlace => ({ kind: "table", sheet: null, nameColumn: "name", rule });
     const whole = { rows: 5, of: 5 };
     const named = (...values: string[]) => placeOf({ kind: "values", column: "name", values });
 

@@ -17,6 +17,7 @@ import {
     type DrawnRegion,
     type FileRegion,
     type RegionPlace,
+    type UpdateFileRegion,
 } from "../../contracts/file-regions.js";
 import type { Connectable } from "../../lib/db-result.js";
 import {
@@ -249,14 +250,14 @@ describe("the regions belong to a project and to the key of a file", () => {
         expect(await read()).toEqual([made]);
     });
 
-    it("renames a region, and records the time of the change", async () => {
+    it("renames a region, keeps its version tag, and records the time of the change", async () => {
         const made = await make();
         const renamed = (await updateFileRegion(pool, { projectId: "p1", regionId: made.id, name: "Necrosis" }))._unsafeUnwrap();
         expect(renamed).toEqual({ ...made, name: "Necrosis", updatedAt: renamed?.updatedAt ?? "" });
         expect(Date.parse(renamed?.updatedAt ?? "")).toBeGreaterThanOrEqual(Date.parse(made.updatedAt));
         const { rows } = await pool.query<{ later: boolean }>("SELECT updated_at > created_at AS later FROM cortex_file_regions");
         expect(rows).toEqual([{ later: true }]);
-        expect(await namesOf()).toEqual(["Necrosis"]);
+        expect<(FileRegion | null)[]>(await read()).toEqual([renamed]);
     });
 
     it("scenario: An outline that a person corrects", async () => {
@@ -272,24 +273,35 @@ describe("the regions belong to a project and to the key of a file", () => {
         };
         const region = { projectId: "p1", regionId: made.id };
 
-        const moved = (await updateFileRegion(pool, { ...region, place }))._unsafeUnwrap();
-        expect(moved).toEqual({ ...made, place, updatedAt: moved?.updatedAt ?? "" });
-        const both = (await updateFileRegion(pool, { ...region, name: "Edge", place: IMAGE }))._unsafeUnwrap();
+        const moved = (await updateFileRegion(pool, { ...region, place, versionTag: "v2" }))._unsafeUnwrap();
+        expect(moved).toEqual({ ...made, place, versionTag: "v2", updatedAt: moved?.updatedAt ?? "" });
+        expect<(FileRegion | null)[]>(await read()).toEqual([moved]);
+        const both = (await updateFileRegion(pool, { ...region, name: "Edge", place: IMAGE, versionTag: "v3" }))._unsafeUnwrap();
 
-        const expected = { ...made, name: "Edge", updatedAt: both?.updatedAt ?? "" };
+        const expected = { ...made, name: "Edge", versionTag: "v3", updatedAt: both?.updatedAt ?? "" };
         expect(both).toEqual(expected);
         expect(await read()).toEqual([expected]);
+    });
+
+    it("clears the version tag when a new place has no version", async () => {
+        const made = await make();
+        const place: RegionPlace = { ...IMAGE, layers: null };
+
+        const moved = (await updateFileRegion(pool, { projectId: "p1", regionId: made.id, place, versionTag: null }))._unsafeUnwrap();
+
+        expect(moved).toMatchObject({ place, versionTag: null });
+        expect<(FileRegion | null)[]>(await read()).toEqual([moved]);
     });
 
     it("scenario: A place of another kind", async () => {
         const made = await make();
         const place: RegionPlace = { kind: "cells", map: "umap", corners: IMAGE.corners };
 
-        const refused = await updateFileRegion(pool, { projectId: "p1", regionId: made.id, name: "Edge", place });
+        const refused = await updateFileRegion(pool, { projectId: "p1", regionId: made.id, name: "Edge", place, versionTag: "v2" });
 
         expect(refused._unsafeUnwrapErr()).toEqual({ type: "region_kind_fixed" });
         expect(await read()).toEqual([made]);
-        expect((await updateFileRegion(pool, { projectId: "p1", regionId: randomUUID(), place }))._unsafeUnwrap()).toBeNull();
+        expect((await updateFileRegion(pool, { projectId: "p1", regionId: randomUUID(), place, versionTag: "v2" }))._unsafeUnwrap()).toBeNull();
     });
 
     it("deletes one region", async () => {
@@ -336,7 +348,7 @@ describe("a value that the schema of a region refuses", () => {
     });
 
     it.each([
-        ["a place with one corner", { place: bad }],
+        ["a place with one corner", { place: bad, versionTag: "v2" }],
         ["an empty name", { name: "" }],
         ["neither a name nor a place", {}],
     ])("is no change of a region: %s", async (_, change) => {
@@ -398,7 +410,7 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
     const TOO_LARGE = { type: "region_size_limit_reached" } as const;
 
     function rowsOf(...values: string[]): RegionPlace {
-        return { kind: "rows", sheet: null, nameColumn: "gene", rule: { kind: "values", column: "gene", values } };
+        return { kind: "table", sheet: null, nameColumn: "gene", rule: { kind: "values", column: "gene", values } };
     }
 
     async function bytesOf(place: RegionPlace): Promise<number> {
@@ -422,13 +434,13 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
     async function tableBytes(): Promise<number> {
         const { rows } = await pool.query<{ n: number }>(
             `SELECT sum(octet_length(place::text))::int AS n FROM cortex_file_regions
-             WHERE project_id = $1 AND file_key = $2 AND place ->> 'kind' = 'rows'`,
+             WHERE project_id = $1 AND file_key = $2 AND place ->> 'kind' = 'table'`,
             [FILE.projectId, FILE.fileKey],
         );
         return rows[0]?.n ?? 0;
     }
 
-    function change(regionId: string, over: { name?: string; place?: RegionPlace }, db: Connectable = pool) {
+    function change(regionId: string, over: UpdateFileRegion, db: Connectable = pool) {
         return updateFileRegion(db, { projectId: FILE.projectId, regionId, ...over });
     }
 
@@ -440,7 +452,7 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
     }
 
     function outcomeOfChange(db: Connectable, regionId: string, place: RegionPlace) {
-        return change(regionId, { place }, db).match(
+        return change(regionId, { place, versionTag: "v2" }, db).match(
             () => "written",
             (error) => error.type,
         );
@@ -488,7 +500,7 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         await make({ region: drawn({ place: CELLS }) });
         const larger: RegionPlace = { ...IMAGE, image: "a long name of an image" };
 
-        expect((await change(image.id, { place: larger }))._unsafeUnwrap()?.place).toEqual(larger);
+        expect((await change(image.id, { place: larger, versionTag: "v2" }))._unsafeUnwrap()?.place).toEqual(larger);
     });
 
     it("gives the region of an earlier call with the same id, at the limit and over it", async () => {
@@ -506,10 +518,10 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
     it("permits a change that fills the limit exactly, and refuses one byte more", async () => {
         await fillParts(PARTS - 1);
         const made = await make({ region: drawn({ place: rowsOf("TP53") }) });
-        const full = (await change(made.id, { place: await placeOf(PART) }))._unsafeUnwrap();
+        const full = (await change(made.id, { place: await placeOf(PART), versionTag: "v2" }))._unsafeUnwrap();
         expect(await tableBytes()).toBe(MAX_TABLE_REGION_BYTES);
 
-        const refused = await change(made.id, { name: "Longer", place: await placeOf(PART + 1) });
+        const refused = await change(made.id, { name: "Longer", place: await placeOf(PART + 1), versionTag: "v3" });
 
         expect(refused._unsafeUnwrapErr()).toEqual(TOO_LARGE);
         expect((await read()).find((region) => region.id === made.id)).toEqual(full ?? undefined);
@@ -519,20 +531,20 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         const place = await placeOf(PART);
         const made = await make({ region: drawn({ place }) });
         await fillParts(PARTS);
-        const region = async (over: { name?: string; place?: RegionPlace }) => (await change(made.id, over))._unsafeUnwrap();
+        const region = async (over: UpdateFileRegion) => (await change(made.id, over))._unsafeUnwrap();
 
         expect(await region({ name: "Renamed" })).toMatchObject({ name: "Renamed", place });
-        expect(await region({ place })).toMatchObject({ place });
+        expect(await region({ place, versionTag: "v2" })).toMatchObject({ place });
         const smaller = await placeOf(PART - 1);
-        expect(await region({ name: "Smaller", place: smaller })).toMatchObject({ name: "Smaller", place: smaller });
+        expect(await region({ name: "Smaller", place: smaller, versionTag: "v3" })).toMatchObject({ name: "Smaller", place: smaller });
         expect(await tableBytes()).toBeGreaterThan(MAX_TABLE_REGION_BYTES);
-        expect((await change(made.id, { place: await placeOf(PART) }))._unsafeUnwrapErr()).toEqual(TOO_LARGE);
+        expect((await change(made.id, { place: await placeOf(PART), versionTag: "v4" }))._unsafeUnwrapErr()).toEqual(TOO_LARGE);
     });
 
     it("keeps the kind of a region fixed, also over the limit", async () => {
         await fillParts(PARTS + 1);
         const image = await make();
-        const refused = await change(image.id, { place: await placeOf(PART) });
+        const refused = await change(image.id, { place: await placeOf(PART), versionTag: "v2" });
         expect(refused._unsafeUnwrapErr()).toEqual({ type: "region_kind_fixed" });
     });
 
@@ -562,7 +574,7 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
 
         try {
             await Promise.race([reached, inserted]);
-            const changed = await change(id, { place: rowsOf("TP53", "BRCA1") }, afterLookup);
+            const changed = await change(id, { place: rowsOf("TP53", "BRCA1"), versionTag: "v2" }, afterLookup);
             expect(changed._unsafeUnwrap()).toBeNull();
         } finally {
             release();

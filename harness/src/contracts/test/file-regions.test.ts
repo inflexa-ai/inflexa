@@ -70,10 +70,25 @@ describe("a new region", () => {
 });
 
 describe("a change of a region", () => {
-    it("takes a name, a place, or both, and no other member", () => {
-        const takes = (change: object): boolean => UpdateFileRegionSchema.safeParse(change).success;
-        for (const change of [{ name: "Edge" }, { place: image }, { name: "Edge", place: volume }]) expect(takes(change)).toBe(true);
-        for (const change of [{}, { name: "Edge", versionTag: "v2" }, { place: { ...image, corners: [...square, [0, 0]] } }]) expect(takes(change)).toBe(false);
+    const refusedAt = (change: object): string => UpdateFileRegionSchema.safeParse(change).error?.issues[0]?.path.join(".") ?? "accepted";
+
+    it("takes a name, a place with the version of the file, or both", () => {
+        for (const change of [
+            { name: "Edge" },
+            { place: image, versionTag: "v2" },
+            { place: image, versionTag: null },
+            { name: "Edge", place: volume, versionTag: "v2" },
+        ]) {
+            expect(refusedAt(change)).toBe("accepted");
+        }
+        expect(refusedAt({})).toBe("");
+        expect(refusedAt({ place: { ...image, corners: [...square, [0, 0]] }, versionTag: "v2" })).toBe("place.corners");
+    });
+
+    it("scenario: A new place with no version", () => {
+        expect(refusedAt({ place: image })).toBe("versionTag");
+        expect(refusedAt({ name: "Edge", versionTag: "v2" })).toBe("versionTag");
+        expect(refusedAt({ name: "Edge", versionTag: null })).toBe("versionTag");
     });
 });
 
@@ -103,7 +118,7 @@ const lasso = {
 const box = { kind: "box", x: { column: "UMAP1", from: 0, to: 4 }, y: { column: "UMAP2", from: -2, to: 1.5 } };
 const part = { kind: "values", column: "gene", values: ["TP53"], group: { column: "batch", value: "B2" } };
 const named = (values: readonly string[]): object => ({ kind: "values", column: "gene", values });
-const rows = (rule: object, members: object = {}): object => ({ kind: "rows", sheet: null, nameColumn: "gene", rule, ...members });
+const rows = (rule: object, members: object = {}): object => ({ kind: "table", sheet: null, nameColumn: "gene", rule, ...members });
 
 describe("a region on a table", () => {
     it("scenario: The rules of a selection", () => {
@@ -155,9 +170,13 @@ describe("the regions that an app reads", () => {
         expect(FileRegionsSchema.parse({ regions }).regions).toEqual(regions);
     });
 
+    it("scenario: The two meanings of rows", () => {
+        expect(refusalOf(region({ place: { ...rows(box), kind: "rows" } }))).toBe("place.kind");
+    });
+
     it("nobody saves an unknown kind", () => {
         expect(refusalOf(region({ place: { kind: "unknown", stored: "sphere" } }))).toBe("place.kind");
-        expect(UpdateFileRegionSchema.safeParse({ place: { kind: "unknown", stored: "sphere" } }).success).toBe(false);
+        expect(UpdateFileRegionSchema.safeParse({ place: { kind: "unknown", stored: "sphere" }, versionTag: null }).success).toBe(false);
     });
 });
 

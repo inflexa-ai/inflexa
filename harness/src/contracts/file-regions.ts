@@ -78,7 +78,7 @@ const tableRule = z.discriminatedUnion("kind", [boxRule, lassoRule, namesRule]);
  */
 const tablePlace = z
     .strictObject({
-        kind: z.literal("rows"),
+        kind: z.literal("table"),
         sheet: column().nullable(),
         nameColumn: column().nullable(),
         rule: tableRule,
@@ -105,18 +105,28 @@ export type RegionPlace = z.infer<typeof RegionPlaceSchema>;
 
 export const RegionNameSchema = text(100);
 
-/** What a person or an agent draws. `versionTag` is the version of the file, compared for equality only, or null when the caller has none. */
-export const DrawnRegionSchema = z.strictObject({ name: RegionNameSchema, versionTag: text(200).nullable(), place: RegionPlaceSchema });
+/** The version of the file, compared for equality only, or null when the caller has none. */
+const versionTag = text(200).nullable();
+
+/** What a person or an agent draws. */
+export const DrawnRegionSchema = z.strictObject({ name: RegionNameSchema, versionTag, place: RegionPlaceSchema });
 export type DrawnRegion = z.infer<typeof DrawnRegionSchema>;
 
 /** The body of a new region. `path` is the path that the host gave to the app. */
 export const NewFileRegionSchema = z.strictObject({ path: z.string().min(1), ...DrawnRegionSchema.shape });
 export type NewFileRegion = z.infer<typeof NewFileRegionSchema>;
 
-/** The body of a change of a region: its name, its place, or both. The kind of the place cannot change. */
+/**
+ * The body of a change of a region: its name, its place, or both. The kind of the place cannot change. A new place comes
+ * with the version of the file that it was drawn on, because the version of the old place is not true for it.
+ */
 export const UpdateFileRegionSchema = z
-    .strictObject({ name: RegionNameSchema.optional(), place: RegionPlaceSchema.optional() })
-    .refine(({ name, place }) => name !== undefined || place !== undefined, { message: "a name, a place, or both" });
+    .strictObject({ name: RegionNameSchema.optional(), place: RegionPlaceSchema.optional(), versionTag: versionTag.optional() })
+    .refine(({ name, place }) => name !== undefined || place !== undefined, { message: "a name, a place, or both" })
+    .refine(({ place, versionTag }) => (place === undefined) === (versionTag === undefined), {
+        message: "with a place, and only with it: the version of the file, or null",
+        path: ["versionTag"],
+    });
 export type UpdateFileRegion = z.infer<typeof UpdateFileRegionSchema>;
 
 /** A place of a kind that a newer version stored. `stored` is that kind. One such region must not hide the other ones of its file. */

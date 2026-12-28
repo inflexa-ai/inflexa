@@ -8,7 +8,7 @@ Keep the named shapes that a person, or an agent for a person, draws on an image
 
 ### Requirement: A region is a named shape on a file
 
-A region MUST have an ID, a name of 1 to 100 characters, a place, the version tag of the file at the time of the drawing or null, its author or null, whether an agent drew it, and the times of its creation and of its last change. A name and each other text of a region MUST hold no control character, no separator of lines, no mark of a text direction, and no unpaired surrogate. A write MUST check the region, because one bad row makes each later read of the file fail.
+A region MUST have an ID, a name of 1 to 100 characters, a place, the version tag of the file at the time of the drawing of its place or null, its author or null, whether an agent drew it, and the times of its creation and of its last change. A name and each other text of a region MUST hold no control character, no separator of lines, no mark of a text direction, and no unpaired surrogate. A write MUST check the region, because one bad row makes each later read of the file fail.
 
 #### Scenario: A name with a line break
 - **WHEN** a host makes a region whose name holds a line break
@@ -21,7 +21,7 @@ The place MUST be one of these. Each outline of an image, a map of cells, or a v
 - `image`: pairs in pixels of the full image, the name of the image in the file or null, and the first and the last layer as whole numbers from 0, or null for all layers
 - `cells`: pairs in the coordinates of the map, and the name of the map
 - `volume`: triples in mm of the patient in RAS, all on one slice, and the plane of the viewer
-- `rows`: rows of a table by what they are, with the name of the sheet or null, and the column that names the rows or null
+- `table`: rows of a table by what they are, with the name of the sheet or null, and the column that names the rows or null
 
 A corner MUST have finite numbers. The last corner MUST NOT be the first one again. The first layer MUST NOT be after the last one.
 
@@ -43,7 +43,7 @@ The place of a volume MUST hold `through`: a point in mm on the last slice, or n
 
 ### Requirement: A region of a table says what its rows are
 
-A place of the kind `rows` MUST hold one rule of a selection of a view: `box`, `lasso`, or `values`. It MUST take the schemas of the view, and it MUST NOT hold the number of a row, a pixel, or the type of a chart. `values` MUST hold 1 to 1,000 names with at most 65,536 characters together. A column and a name are data, thus they can hold each character that the database can hold.
+A place of the kind `table` MUST hold one rule of a selection of a view: `box`, `lasso`, or `values`. It MUST take the schemas of the view, and it MUST NOT hold the number of a row, a pixel, or the type of a chart. `values` MUST hold 1 to 1,000 names with at most 65,536 characters together. A column and a name are data, thus they can hold each character that the database can hold.
 
 #### Scenario: The rules of a selection
 - **WHEN** a host makes a region with a lasso, a box, or names
@@ -77,7 +77,7 @@ A place of the kind `rows` MUST hold one rule of a selection of a view: `box`, `
 
 ### Requirement: The regions on the table of one file have a limit of their size
 
-The places of all regions of the kind `rows` of one file in one project MUST hold at most 1 MiB, because one read gives them all. A new region and a new place past it MUST change nothing and give `region_size_limit_reached`, also when two persons save at the same time. A change of a name MUST always work. Other kinds MUST NOT count.
+The places of all regions of the kind `table` of one file in one project MUST hold at most 1 MiB, because one read gives them all. A new region and a new place past it MUST change nothing and give `region_size_limit_reached`, also when two persons save at the same time. A change of a name MUST always work. Other kinds MUST NOT count.
 
 #### Scenario: Two persons save at the limit
 - **GIVEN** a file whose regions leave room for one more
@@ -128,12 +128,16 @@ A region MUST belong to a project and to the key of its file, and it MUST hold n
 
 ### Requirement: A person changes the name and the place of a region
 
-`updateFileRegion` MUST change the name, the place, or both, and the time of the last change. The new place MUST obey the same checks as at the drawing. The kind of the place MUST NOT change: another kind MUST change nothing and give `region_kind_fixed`. The version tag, the author, and the mark of an agent MUST stay.
+`updateFileRegion` MUST change the name, the place, or both, and the time of the last change. The new place MUST obey the same checks as at the drawing. The kind of the place MUST NOT change: another kind MUST change nothing and give `region_kind_fixed`. A new place MUST come with the version tag of the file that it was drawn on, or with null when the caller has none, and the region MUST keep that tag with it. A tag with no place, and a place with no tag, MUST be refused. A change of only the name MUST keep the version tag. The author and the mark of an agent MUST always stay.
 
 #### Scenario: An outline that a person corrects
 - **GIVEN** a region of an agent on an image
-- **WHEN** a host gives it a place with other corners
-- **THEN** a read gives the new corners, with the same version tag, author, and mark of an agent
+- **WHEN** a host gives it a place with other corners and the version tag `v2`
+- **THEN** a read gives the new corners with `v2`, and with the same author and mark of an agent
+
+#### Scenario: A new place with no version
+- **WHEN** a host gives a region a place and no version tag
+- **THEN** the schema refuses it and names the version tag
 
 #### Scenario: A place of another kind
 - **WHEN** a host gives a region on an image a place of the kind `cells`
