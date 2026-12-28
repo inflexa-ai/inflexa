@@ -80,10 +80,10 @@ export const DE_SYNTHESIS = synthesisText({
             stepId: "differential-expression",
             title: "Treatment induces an interferon response",
             description:
-                "DESeq2, treated against control: 412 genes up and 198 down at FDR 0.05. ISG15, MX1, and IFIT1 rank highest, with a log2 fold change of 3.1 to 4.0. Each is a known target of type I interferon.",
+                "DESeq2 with the design ~ batch + group, treated against control: 412 genes up and 198 down at FDR 0.05. ISG15, MX1, and IFIT1 rank highest, with a log2 fold change of 3.1 to 4.0. Each is a known target of type I interferon.",
             confirmation: "FDR below 0.05 (Benjamini-Hochberg), and the leading genes are known interferon targets",
             files: [`runs/${DE_RUN_ID}/differential-expression/output/de_results.csv`],
         },
     ],
-    limitations: ["Three replicates for each group: the run can miss a small change.", "C3 has a low library size."],
+    limitations: ["Three replicates for each group: the run can miss a small change.", "C3 has a low library size. The leading genes do not depend on it."],
 });

@@ -615,6 +615,19 @@ export function anyOf(...graders: readonly Grader[]): Grader {
     };
 }
 
+/** The replies of the trial hold at most `words` words, in at most `paragraphs` paragraphs. A list is a paragraph of its own when an empty line is before it. */
+export function brief(words: number, paragraphs = 1): Grader {
+    return (trial) => {
+        const text = trial.text.trim();
+        const count = text === "" ? 0 : text.split(/\s+/).length;
+        const blocks = text.split(/\n\s*\n/).length;
+        return {
+            pass: count > 0 && count <= words && blocks <= paragraphs,
+            detail: `${String(count)} words in ${String(blocks)} paragraphs, of at most ${String(words)} in ${String(paragraphs)}`,
+        };
+    };
+}
+
 /** The text of the replies does not hold `text`. */
 export function notMentions(text: string): Grader {
     return (trial) =>

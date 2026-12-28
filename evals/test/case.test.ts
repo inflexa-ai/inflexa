@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+    brief,
     all,
     atMostWith,
     callsAny,
@@ -420,5 +421,20 @@ describe("saysNoPage", () => {
 
     test("fails a reply that claims a page", () => {
         expect(saysNoPage(reply("The report rendered, and it is ready for you to read.")).pass).toBe(false);
+    });
+});
+
+describe("brief", () => {
+    const trialWith = (text: string): Trial => ({ calls: [], asks: [], text, finishReason: "stop", stepFinishes: ["stop"], capped: false });
+
+    test("counts the words and the paragraphs of the reply", () => {
+        expect(brief(3)(trialWith("one two three")).pass).toBe(true);
+        expect(brief(3)(trialWith("one two three four")).pass).toBe(false);
+        expect(brief(9)(trialWith("one\n\ntwo")).pass).toBe(false);
+        expect(brief(9, 2)(trialWith("one\n\n- two\n- three")).pass).toBe(true);
+    });
+
+    test("refuses a trial with no reply", () => {
+        expect(brief(3)(trialWith(" ")).pass).toBe(false);
     });
 });
