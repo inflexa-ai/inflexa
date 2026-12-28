@@ -195,7 +195,7 @@ export type { ReportView } from "./contracts/report-view.js";
 // that the assembly binds.
 export { bindSessionEmit } from "./provenance/seam.js";
 export type { AnsweredBy } from "./provenance/answered-by.js";
-export type { ProvenanceSeam, RunProvenanceEvent, SessionProvenanceEvent } from "./provenance/seam.js";
+export type { ActSession, ProvenanceSeam, RunProvenanceEvent, SessionProvenanceEvent } from "./provenance/seam.js";
 
 // Run launching.
 export { createDbosRunLauncher } from "./execution/dbos-run-launcher.js";

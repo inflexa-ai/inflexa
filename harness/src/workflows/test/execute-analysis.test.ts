@@ -67,7 +67,7 @@ import type { RunChargeOutcome } from "../../billing/run-charge.js";
 
 import { runExecuteAnalysisBody, SYNTHESIS_FAILED_NOTE, synthesisRowUpdate } from "../execute-analysis.js";
 import type { ExecuteAnalysisDeps, ExecuteAnalysisInput, RunObservation } from "../execute-analysis.js";
-import type { RunProvenanceEvent, SessionProvenanceEvent } from "../../provenance/seam.js";
+import type { ActSession, RunProvenanceEvent, SessionProvenanceEvent } from "../../provenance/seam.js";
 import type { SandboxStepInput, SandboxStepResult } from "../sandbox-step.js";
 import { RESUME_MESSAGE } from "../pause.js";
 import { persistSynthesis } from "../../execution/run-synthesis.js";
@@ -1216,7 +1216,7 @@ describe("executeAnalysis body", () => {
         ["a run that the charge gate refuses", { reason: "charge_refused", suspend: false }, ["approve-plan", "run_completed"]],
     ])("emits the approval of the plan with the session of the run, first, for %s", async (_name, refusal, events) => {
         const { deps } = makeDeps({ pool: makeFakePool(WON_STATUS_WRITE), childResults: completeResults("A") });
-        const emitted: { event: RunProvenanceEvent | SessionProvenanceEvent; session: AgentSession | undefined }[] = [];
+        const emitted: { event: RunProvenanceEvent | SessionProvenanceEvent; session: ActSession }[] = [];
         const observed: ExecuteAnalysisDeps = {
             ...deps,
             runCharge: { ...deps.runCharge, open: () => (refusal === undefined ? okAsync(undefined) : errAsync(refusal)) },

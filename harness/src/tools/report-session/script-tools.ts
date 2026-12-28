@@ -12,13 +12,12 @@
  * back, and it emits the derivation again.
  */
 
-import type { AnsweredBy } from "../../provenance/answered-by.js";
 import { join } from "node:path";
 
 import { ok, err, type Result } from "neverthrow";
 import { z } from "zod";
 
-import type { AgentSession } from "../../auth/types.js";
+import { analysisScopeOf, type AgentSession } from "../../auth/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
 import type { Logger } from "../../lib/logger.js";
@@ -27,7 +26,7 @@ import { snapshotEntry } from "../../report-model/reference-resolver.js";
 import type { DerivationRecord, DerivationSource, ReportSessionStateStore } from "../../state/report-session-state.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { isSafeId, reportSessionDerivedDir, reportSessionDir, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
-import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
+import { defineTool, withToolCallRecord, type Tool, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { openReportThread, type ReportSessionStateGateway } from "../report-authoring/authoring-tools.js";
 import { ReadTableOutputSchema, readTableRows, rowsText, TABLE_CELL_BUDGET, tableFileName, type ScriptFileEffect } from "../script/file-tools.js";
 import { DERIVED_FILE_CAP_BYTES } from "../script/scratch.js";
@@ -131,17 +130,20 @@ function derivedOutput(record: DerivationRecord, size: number, columns: readonly
 function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeof writeDerivedInput>, DerivedOutput> {
     const logger = (deps.logger ?? createNoopLogger()).named("report-write-derived");
     const observe = bindSessionEmit(deps.provenance, logger);
-    const observeDerived = (analysisId: string, threadId: string, by: AnsweredBy, record: DerivationRecord): void => {
-        observe({
-            type: "run-derivation",
-            analysisId,
-            threadId,
-            by,
-            outputPath: record.outputPath,
-            outputHash: record.outputHash,
-            scriptHash: record.scriptHash,
-            sources: record.sources.map((source) => ({ path: source.path, hash: source.hash })),
-        });
+    const observeDerived = (threadId: string, { by, session }: Pick<ToolContext, "by" | "session">, record: DerivationRecord): void => {
+        observe(
+            {
+                type: "run-derivation",
+                analysisId: analysisScopeOf(session.scope).analysisId,
+                threadId,
+                by,
+                outputPath: record.outputPath,
+                outputHash: record.outputHash,
+                scriptHash: record.scriptHash,
+                sources: record.sources.map((source) => ({ path: source.path, hash: source.hash })),
+            },
+            session,
+        );
     };
 
     const notifyDerived = (session: AgentSession, threadId: string, record: DerivationRecord, bytes: Buffer): Promise<void> =>
@@ -177,7 +179,7 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
             // The notice of the first call can be lost in a crash after the record, thus the rerun gives it again.
             const recorded = derivations.find((record) => record.toolCallId === ctx.invocationId);
             if (recorded !== undefined) {
-                observeDerived(analysisId, threadId, ctx.by, recorded);
+                observeDerived(threadId, ctx, recorded);
                 const recordedBytes = Buffer.from(rowsText(name, rows) ?? "", "utf8");
                 if (computeSha256(recordedBytes) === recorded.outputHash) await notifyDerived(ctx.session, threadId, recorded, recordedBytes);
                 return ok(derivedOutput(recorded, recordedBytes.length, columns));
@@ -231,7 +233,7 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
             }
             if (appended.value === "duplicate") return refused(`another turn recorded ${outputPath} first, thus this table takes a new name`);
             if (appended.value === "absent") return refused("no report session state row exists to hold the derivation");
-            observeDerived(analysisId, threadId, ctx.by, record);
+            observeDerived(threadId, ctx, record);
             await notifyDerived(ctx.session, threadId, record, landed.bytes);
             return ok(derivedOutput(record, landed.bytes.length, columns));
         },

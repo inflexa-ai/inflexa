@@ -90,9 +90,6 @@ export function openScopeRefusal(scope: Scope, analysisId: string): string | und
     return scopeRefusal(scope);
 }
 
-/** The person of a turn: the session of the turn names it. A thread that the open makes takes this person as its owner. */
-export type TurnPerson = { readonly identity: { readonly user: string } };
-
 export type PrepareChatTurnResult =
     | ({
           readonly kind: "ok";
@@ -161,12 +158,12 @@ export async function readLastActivityAt(pool: Querier & Connectable, threadId: 
  * Open the thread of a turn: make it when it is absent, and seed its title. A thread that a different analysis
  * owns is `not_found`, and so is an archived thread: a turn never writes into hidden state and never restores it.
  * A failed make of the thread throws, because without its row the open cannot tell an absent thread from one that
- * it must refuse.
+ * it must refuse. The person of `session` owns a thread that the open makes.
  */
 export async function openThread(
     deps: PrepareChatTurnDeps,
     params: PrepareChatTurnParams,
-    person: TurnPerson,
+    session: ChatTurnSession,
 ): Promise<
     | { readonly kind: "ok"; readonly threadType: ThreadType; readonly model: string | null }
     | { readonly kind: "not_found" }
@@ -174,7 +171,7 @@ export async function openThread(
 > {
     const { pool } = deps;
     const { analysisId, threadId, userInput } = params;
-    const userId = person.identity.user;
+    const userId = session.identity.user;
     const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
     // An unbound member gives a call that does nothing, thus the emit below needs
     // no test of its own.
@@ -195,7 +192,7 @@ export async function openThread(
         // row that already existed, archived or owned by a different analysis. A
         // conflict writes nothing, thus the refusal comes before each write of the
         // turn.
-        const created = unwrapOrThrow(
+        const { thread, created } = unwrapOrThrow(
             await store.createThread({
                 threadId,
                 analysisId,
@@ -203,20 +200,14 @@ export async function openThread(
                 userId,
             }),
         );
-        if (created.analysisId !== analysisId || created.deletedAt !== null) {
+        if (thread.analysisId !== analysisId || thread.deletedAt !== null) {
             return { kind: "not_found" };
         }
         // A concurrent create of another person wins the thread, and this open writes into it nothing.
-        if (created.userId !== userId) return { kind: "not_thread_owner" };
-        // The row that comes back is not proof that this call wrote it: a create
-        // that races another writer reads that writer's row back. This site writes
-        // a live conversation thread and nothing else, thus a row of another kind
-        // is one that already existed. A root session has no parent, thus the event
-        // carries none.
-        if (created.threadType === "conversation") {
-            observe({ type: "create-session", analysisId, threadId, sessionKind: created.threadType });
-        }
-        return { kind: "ok", threadType: created.threadType, model: created.model };
+        if (thread.userId !== userId) return { kind: "not_thread_owner" };
+        // A concurrent open of the same thread gets the row of the other one, and only the open that wrote it emits.
+        if (created) observe({ type: "create-session", analysisId, threadId, sessionKind: "conversation" }, session);
+        return { kind: "ok", threadType: thread.threadType, model: thread.model };
     }
 
     // Only the person of a thread writes into it.

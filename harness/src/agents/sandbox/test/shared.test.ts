@@ -527,7 +527,7 @@ describe("createSandboxAgent — the lineage of the workspace reads", () => {
     async function call(def: ReturnType<typeof createSandboxAgent>, id: string, input: unknown): Promise<unknown> {
         const tool = presentFind(def.tools, (t) => t.id === id);
         const result = (await tool.execute(input, makeToolContext().ctx))._unsafeUnwrap();
-        tool.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" });
+        tool.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" }, makeToolContext().ctx.session);
         return result;
     }
 
@@ -589,7 +589,11 @@ describe("createSandboxAgent — the lineage of the workspace reads", () => {
         const { def, collector } = setup();
         const readPdf = presentFind(def.scriptTools ?? [], (t) => t.id === "read_pdf");
 
-        readPdf.foldCallRecord?.({ reads: [{ path: "data/inputs/f1/paper.pdf", hash: computeSha256(Buffer.from("%PDF-1.4")) }] }, { model: "test-model" });
+        readPdf.foldCallRecord?.(
+            { reads: [{ path: "data/inputs/f1/paper.pdf", hash: computeSha256(Buffer.from("%PDF-1.4")) }] },
+            { model: "test-model" },
+            makeToolContext().ctx.session,
+        );
 
         expect(inputs(collector)).toEqual([{ path: "/analysis-001/data/inputs/f1/paper.pdf", hash: computeSha256(Buffer.from("%PDF-1.4")), source: "input" }]);
     });

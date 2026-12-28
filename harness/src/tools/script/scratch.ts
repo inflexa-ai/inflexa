@@ -78,7 +78,7 @@ export type ScriptScratch = {
         readonly content: string | Uint8Array;
     }): Promise<DerivedWrite>;
     /** Record what one script did to files. A script that read and wrote nothing records nothing. */
-    recordRun(record: ScriptRunRecord, by: AnsweredBy): void;
+    recordRun(record: ScriptRunRecord, by: AnsweredBy, session: AgentSession): void;
 };
 
 export type ScriptScratchDeps = {
@@ -207,7 +207,7 @@ export function createScriptScratch(deps: ScriptScratchDeps): ScriptScratch {
             return { status: "written", file: landed };
         },
 
-        recordRun(record, by) {
+        recordRun(record, by, session) {
             if (record.reads.length === 0 && record.writes.length === 0) return;
             const event: Extract<SessionProvenanceEvent, { type: "run-script" }> = {
                 type: "run-script",
@@ -221,7 +221,7 @@ export function createScriptScratch(deps: ScriptScratchDeps): ScriptScratch {
             };
             if (record.threadId !== undefined) event.threadId = record.threadId;
             if (record.script !== undefined) event.script = { path: record.script.path, hash: record.script.hash, size: record.script.size };
-            observe(event);
+            observe(event, session);
         },
     };
 }

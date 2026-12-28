@@ -782,20 +782,23 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
         if (rows.length < placed.length) logger.warn("downloaded files have no key, thus no record of their source", { files: placed.length - rows.length });
         unwrapOrThrow(await writeDownloads(deps.pool, rows));
         const { runId, stepId } = ctx.session.runFrame ?? {};
-        emitSession({
-            type: "download",
-            analysisId,
-            by: ctx.by,
-            threadId,
-            step: runId === undefined || stepId === undefined ? undefined : { runId, stepId },
-            invocationId: ctx.invocationId,
-            files: placed.map(({ file, version }, index) => ({
-                path: shown[index] ?? "",
-                hash: projectFileHash(version),
-                size: file.sizeBytes,
-                source: file.source,
-            })),
-        });
+        emitSession(
+            {
+                type: "download",
+                analysisId,
+                by: ctx.by,
+                threadId,
+                step: runId === undefined || stepId === undefined ? undefined : { runId, stepId },
+                invocationId: ctx.invocationId,
+                files: placed.map(({ file, version }, index) => ({
+                    path: shown[index] ?? "",
+                    hash: projectFileHash(version),
+                    size: file.sizeBytes,
+                    source: file.source,
+                })),
+            },
+            ctx.session,
+        );
         return ok({
             source: job.label,
             status: "downloaded",

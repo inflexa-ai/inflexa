@@ -6,7 +6,7 @@ import { createReportSessionRuntime } from "../../app/report-session-runtime.js"
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { createThreadStore, type ThreadStore, type ThreadType } from "../thread-store.js";
-import { createThreadHistory } from "../thread-history.js";
+import { conversationRecordTurn, createThreadHistory } from "../thread-history.js";
 import { archiveThreadRow } from "../__fixtures__/archive-thread.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 import { upsertAnalysis } from "../../state/analyses.js";
@@ -96,7 +96,7 @@ async function readStamps(threadId: string): Promise<{ createdAt: string; update
 
 describe("createThread + getThread", () => {
     it("round-trips a thread by id (2.1)", async () => {
-        const created = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Run PCA" }))._unsafeUnwrap();
+        const { thread: created } = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Run PCA" }))._unsafeUnwrap();
         expect(created.threadId).toBe("t1");
         expect(created.analysisId).toBe(ANALYSIS_A);
         expect(created.title).toBe("Run PCA");
@@ -114,9 +114,11 @@ describe("createThread + getThread", () => {
     });
 
     it("is idempotent on thread_id and preserves created_at (2.2)", async () => {
-        const first = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Original" }))._unsafeUnwrap();
+        const { thread: first } = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Original" }))._unsafeUnwrap();
 
-        const second = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Different title" }))._unsafeUnwrap();
+        const { thread: second } = (
+            await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Different title" })
+        )._unsafeUnwrap();
 
         // No duplicate, no overwrite — original row preserved.
         expect(second.title).toBe("Original");
@@ -127,9 +129,23 @@ describe("createThread + getThread", () => {
     });
 });
 
+describe("createThread says which call wrote the row", () => {
+    it.each([
+        ["with no first turn", undefined],
+        ["with a first turn", conversationRecordTurn("The brief.")],
+    ])("gives created to one of two makes at the same time, %s", async (_name, firstTurn) => {
+        const input = { threadId: "t-race", analysisId: ANALYSIS_A, userId: "u1", firstTurn };
+
+        const made = await Promise.all([0, 1].map(async () => (await store.createThread(input))._unsafeUnwrap()));
+
+        expect(made.map(({ thread }) => thread.threadId)).toEqual(["t-race", "t-race"]);
+        expect(made.filter(({ created }) => created)).toHaveLength(1);
+    });
+});
+
 describe("the person of a thread", () => {
     it("gives the user of the make on the created row and on a later read", async () => {
-        const created = (await store.createThread({ threadId: "t-u1", analysisId: ANALYSIS_A, userId: "u1" }))._unsafeUnwrap();
+        const { thread: created } = (await store.createThread({ threadId: "t-u1", analysisId: ANALYSIS_A, userId: "u1" }))._unsafeUnwrap();
 
         expect(created.userId).toBe("u1");
         expect((await store.getThread("t-u1"))._unsafeUnwrap()?.userId).toBe("u1");
@@ -138,7 +154,7 @@ describe("the person of a thread", () => {
     it("keeps the first person when a second make names the same thread with another user", async () => {
         (await store.createThread({ threadId: "t-keep", analysisId: ANALYSIS_A, userId: "u1" }))._unsafeUnwrap();
 
-        const second = (await store.createThread({ threadId: "t-keep", analysisId: ANALYSIS_A, userId: "u2" }))._unsafeUnwrap();
+        const { thread: second } = (await store.createThread({ threadId: "t-keep", analysisId: ANALYSIS_A, userId: "u2" }))._unsafeUnwrap();
 
         expect(second.userId).toBe("u1");
         const { rows } = await pool.query<{ user_id: string | null }>("SELECT user_id FROM cortex_analysis_threads WHERE thread_id = 't-keep'");
@@ -232,7 +248,7 @@ describe("setAutoTitle", () => {
 
 describe("setModel", () => {
     it("starts a thread on the model of the host", async () => {
-        const created = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A }))._unsafeUnwrap();
+        const { thread: created } = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A }))._unsafeUnwrap();
 
         expect(created.model).toBeNull();
     });
@@ -496,7 +512,7 @@ describe("a stored row with deleted_at", () => {
 
 describe("createThread type and parent edge", () => {
     it("defaults an unqualified create to a conversation standing on its own", async () => {
-        const created = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Plain" }))._unsafeUnwrap();
+        const { thread: created } = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Plain" }))._unsafeUnwrap();
 
         expect(created.threadType).toBe("conversation");
         expect(created.parentThreadId).toBeNull();
@@ -511,7 +527,7 @@ describe("createThread type and parent edge", () => {
     it("round-trips a type, a parent and its anchor", async () => {
         (await store.createThread({ userId: "u-1", threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
 
-        const created = (
+        const { thread: created } = (
             await store.createThread({
                 userId: "u-1",
                 threadId: "spawned",
@@ -634,7 +650,7 @@ describe("createThread integrity rules", () => {
         (await store.createThread({ userId: "u-1", threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
         await archiveThreadRow(pool, "root");
 
-        const created = (
+        const { thread: created } = (
             await store.createThread({ userId: "u-1", threadId: "spawned", analysisId: ANALYSIS_A, parentThreadId: "root", parentSeq: 3 })
         )._unsafeUnwrap();
 
@@ -676,7 +692,7 @@ describe("createThread idempotency over the parent edge", () => {
             })
         )._unsafeUnwrap();
 
-        expect(second).toEqual(first);
+        expect(second).toEqual({ thread: first.thread, created: false });
         expect(await readRow("t1")).toEqual({ threadType: "conversation", parentThreadId: null, parentSeq: null });
         expect(await threadRowCount("t1")).toBe(1);
         expect(await threadRowCount("ghost")).toBe(0);
@@ -971,19 +987,26 @@ describe("resolveConversationThread gives one conversation for each person in an
     }
 
     it("makes a new conversation of the person when the analysis has none", async () => {
-        const thread = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
+        const { thread: thread } = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
 
         expect(thread).toMatchObject({ analysisId: ANALYSIS_A, userId: "u1", threadType: "conversation", title: null, parentThreadId: null, deletedAt: null });
         expect(await conversationIdsOf(ANALYSIS_A, "u1")).toEqual([thread.threadId]);
     });
 
     it("gives the same thread to a second call", async () => {
-        const first = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
+        const { thread: first } = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
 
-        const second = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
+        const { thread: second } = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
 
         expect(second.threadId).toBe(first.threadId);
         expect(await conversationIdsOf(ANALYSIS_A, "u1")).toEqual([first.threadId]);
+    });
+
+    it("says that it made the thread on the first call only", async () => {
+        const first = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
+        const second = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
+
+        expect([first.created, second.created]).toEqual([true, false]);
     });
 
     it("gives the conversation of the person with the newest update time", async () => {
@@ -992,7 +1015,7 @@ describe("resolveConversationThread gives one conversation for each person in an
         await pool.query("UPDATE cortex_analysis_threads SET updated_at = now() - interval '1 hour' WHERE thread_id = 'c-old'");
         await pool.query("UPDATE cortex_analysis_threads SET updated_at = now() WHERE thread_id = 'c-new'");
 
-        const thread = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
+        const { thread: thread } = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
 
         expect(thread.threadId).toBe("c-new");
         expect(await conversationIdsOf(ANALYSIS_A, "u1")).toEqual(["c-new", "c-old"]);
@@ -1005,7 +1028,7 @@ describe("resolveConversationThread gives one conversation for each person in an
         await archiveThreadRow(pool, "c-archived");
         (await store.createThread({ threadId: "c-other-analysis", analysisId: ANALYSIS_B, userId: "u1" }))._unsafeUnwrap();
 
-        const thread = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
+        const { thread: thread } = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
 
         expect(["c-u2", "r-u1", "c-archived", "c-other-analysis"]).not.toContain(thread.threadId);
         expect(thread).toMatchObject({ analysisId: ANALYSIS_A, userId: "u1", threadType: "conversation", deletedAt: null });
@@ -1033,8 +1056,10 @@ describe("resolveConversationThread gives one conversation for each person in an
             }
             await blocker.query("COMMIT");
 
-            const ids = new Set((await calls).map((thread) => thread.threadId));
+            const made = await calls;
+            const ids = new Set(made.map(({ thread }) => thread.threadId));
             expect(ids.size).toBe(1);
+            expect(made.filter(({ created }) => created)).toHaveLength(1);
             expect(await conversationIdsOf(ANALYSIS_A, "u1")).toEqual([...ids]);
         } finally {
             await blocker.query("ROLLBACK");

@@ -353,6 +353,7 @@ export function outcomeOf(output: ToolCallOutput): ToolOutcome {
 export function foldCallRecords(
     tools: readonly Tool[],
     calls: readonly { readonly toolName: string; readonly toolCallId: string; readonly by: AnsweredBy; readonly record: unknown }[],
+    session: AgentSession,
     log: Logger,
 ): void {
     const byId = new Map(tools.map((t) => [t.id, t]));
@@ -361,7 +362,7 @@ export function foldCallRecords(
         const tool = byId.get(call.toolName);
         if (tool?.foldCallRecord === undefined) continue;
         try {
-            tool.foldCallRecord(call.record, call.by);
+            tool.foldCallRecord(call.record, call.by, session);
         } catch (err) {
             log.error("a tool call record did not fold", { tool: tool.id, toolCallId: call.toolCallId, ...log.errorFields(err) });
         }

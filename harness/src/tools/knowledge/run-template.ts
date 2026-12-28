@@ -492,9 +492,9 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
             };
             return ok(withToolCallRecord(output, record));
         },
-        foldCallRecord: (record, by) => {
-            deps.mutator.recordWrite(record.write, by);
-            for (const companion of record.companionWrites ?? []) deps.mutator.recordWrite(companion, by);
+        foldCallRecord: (record, by, session) => {
+            deps.mutator.recordWrite(record.write, by, session);
+            for (const companion of record.companionWrites ?? []) deps.mutator.recordWrite(companion, by, session);
             if (!deps.lineageCollector || !deps.mountRoot) return;
             try {
                 feedExecFrame({

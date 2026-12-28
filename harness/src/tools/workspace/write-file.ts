@@ -65,6 +65,6 @@ export function createWriteFileTool(deps: WriteFileDeps): Tool<z.infer<typeof Wr
             const { record, ...result } = write;
             return ok(withToolCallRecord(result, record));
         },
-        foldCallRecord: (record, by) => deps.mutator.recordWrite(record, by),
+        foldCallRecord: (record, by, session) => deps.mutator.recordWrite(record, by, session),
     });
 }

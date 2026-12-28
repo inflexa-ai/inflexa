@@ -10,7 +10,7 @@ import type { MemoryPort } from "../../memory/port.js";
 import { createPostgresMemory } from "../../memory/postgres-memory.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { seedStepItem } from "../../state/__fixtures__/items.js";
-import type { SessionProvenanceEvent } from "../../provenance/seam.js";
+import type { ActSession, SessionProvenanceEvent } from "../../provenance/seam.js";
 import { reportSessionSeeds } from "../__fixtures__/report-session-seeds.js";
 import { createReportSessionRuntime } from "../report-session-runtime.js";
 import { parseReportBriefSeed, type ReportBrief } from "../../contracts/report-brief.js";
@@ -253,11 +253,33 @@ describe("spawnReportSession observation", () => {
     it("gives the bound seam one create-session event with the child, the kind, and the parent", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
         const events: SessionProvenanceEvent[] = [];
-        const observed = createReportSessionSpawn({ pool, provenance: { emitSessionEvent: (event) => events.push(event) } });
+        const sessions: ActSession[] = [];
+        const observed = createReportSessionSpawn({
+            pool,
+            provenance: {
+                emitSessionEvent: (event, session) => {
+                    events.push(event);
+                    sessions.push(session);
+                },
+            },
+        });
 
         const child = (await observed.spawnReportSession("p1", BRIEF, undefined, SESSION))._unsafeUnwrap();
 
         expect(events).toEqual([{ type: "create-session", analysisId: ANALYSIS_A, threadId: child.threadId, sessionKind: "report", parentThreadId: "p1" }]);
+        expect(sessions).toEqual([SESSION]);
+    });
+
+    // The earlier run can stop between its insert and its emit, thus the rerun emits the act again.
+    it("emits the event again on a rerun that finds the child of its earlier run", async () => {
+        await seedConversation("p1", ANALYSIS_A, "Parent");
+        const events: SessionProvenanceEvent[] = [];
+        const observed = createReportSessionSpawn({ pool, provenance: { emitSessionEvent: (event) => events.push(event) } });
+
+        for (const _run of [1, 2]) (await observed.spawnReportSession("p1", BRIEF, "child-of-step", SESSION))._unsafeUnwrap();
+
+        expect(events.map((event) => event.threadId)).toEqual(["child-of-step", "child-of-step"]);
+        expect(await reportThreadCount()).toBe(1);
     });
 
     it("spawns the same child when the composition binds no seam", async () => {

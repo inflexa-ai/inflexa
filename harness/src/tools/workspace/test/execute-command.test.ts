@@ -246,7 +246,7 @@ describe("execute_command lineage", () => {
         const out = (await tool.execute({ command: ["python", "scripts/de.py"] }, ctx))._unsafeUnwrap();
         const foldCallRecord = tool.foldCallRecord?.bind(tool);
         if (foldCallRecord === undefined) throw new Error("the tool folds no call record");
-        foldCallRecord(readToolCallRecord(out), { model: "test-model" });
+        foldCallRecord(readToolCallRecord(out), { model: "test-model" }, ctx.session);
 
         expect(collector.getRecords().map((record) => [record.outputPath, record.scriptPath])).toEqual([["output/de.csv", "runs/run-abc/step1/scripts/de.py"]]);
     });

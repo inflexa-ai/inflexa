@@ -206,20 +206,23 @@ export type ThreadPage = {
     readonly hasMore: boolean;
 };
 
+/** The thread of a call that makes it when it is absent. `created` is true only for the one call that wrote the row, also when two calls race. */
+export type MadeThread = { readonly thread: Thread; readonly created: boolean };
+
 export type ThreadStore = {
     /**
      * Create a thread row. Idempotent on `thread_id` — a second create for an
      * existing id is a no-op that preserves the existing row (including its
      * `created_at`) and reads none of the supplied type, parent, or anchor. A
      * caller that needs those persisted compares them against the returned row.
-     * Returns the stored row, live or archived.
+     * Returns the stored row, live or archived, and whether this call wrote it.
      *
      * Refused with a `ThreadInputError`, no row written: a parent belonging to
      * another analysis, a parent supplied without its anchor or an anchor
      * without its parent, and a type outside the closed set. A parent naming no
      * row is the foreign key's refusal and arrives as a `DbError`.
      */
-    createThread(input: CreateThreadInput): ResultAsync<Thread, DbError | ThreadInputError>;
+    createThread(input: CreateThreadInput): ResultAsync<MadeThread, DbError | ThreadInputError>;
     /** The live thread by id, or `null` if absent or archived. */
     getThread(threadId: string): ResultAsync<Thread | null, DbError>;
     /**
@@ -258,7 +261,7 @@ export type ThreadStore = {
      * pair give one thread, because the table has no unique key on the pair and the call serializes on an advisory lock. The
      * read after the lock sees the commit of the call before it only at the isolation level READ COMMITTED, the Postgres default.
      */
-    resolveConversationThread(analysisId: string, userId: string): ResultAsync<Thread, DbError>;
+    resolveConversationThread(analysisId: string, userId: string): ResultAsync<MadeThread, DbError>;
 };
 
 type ThreadRow = {
@@ -376,17 +379,17 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
      * needs its type, parent, or anchor persisted compares them against the
      * returned row.
      */
-    function insertThread(input: CreateThreadInput): ResultAsync<Thread, DbError> {
+    function insertThread(input: CreateThreadInput): ResultAsync<MadeThread, DbError> {
         const { firstTurn } = input;
-        if (firstTurn === undefined) return insertRow(pool, input).map(({ thread }) => thread);
+        if (firstTurn === undefined) return insertRow(pool, input);
         return withTransaction(pool, "thread-store.createThread", (client) =>
-            insertRow(client, input).andThen(({ thread, inserted }) =>
-                inserted ? appendTurnIn(client, thread.threadId, firstTurn).map(() => thread) : okAsync<Thread, DbError>(thread),
+            insertRow(client, input).andThen((made) =>
+                made.created ? appendTurnIn(client, made.thread.threadId, firstTurn).map(() => made) : okAsync<MadeThread, DbError>(made),
             ),
         );
     }
 
-    function insertRow(querier: Querier, input: CreateThreadInput): ResultAsync<{ thread: Thread; inserted: boolean }, DbError> {
+    function insertRow(querier: Querier, input: CreateThreadInput): ResultAsync<MadeThread, DbError> {
         return tryMutation("thread-store.createThread.insert", () =>
             querier.query<ThreadRow>(
                 `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, title, thread_type, parent_thread_id, parent_seq, user_id)
@@ -404,17 +407,17 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
                 ],
             ),
         ).andThen(({ rows }) => {
-            if (rows[0]) return okAsync<{ thread: Thread; inserted: boolean }, DbError>({ thread: toThread(rows[0]), inserted: true });
+            if (rows[0]) return okAsync<MadeThread, DbError>({ thread: toThread(rows[0]), created: true });
             // Row already existed — ON CONFLICT DO NOTHING returns nothing. Read it
             // back (it may be archived; return it regardless so the caller sees
             // the existing row's identity).
             return tryQuery("thread-store.createThread.readback", () =>
                 querier.query<ThreadRow>(`SELECT ${THREAD_COLUMNS} FROM cortex_analysis_threads WHERE thread_id = $1`, [input.threadId]),
-            ).map(({ rows: existing }) => ({ thread: toThread(presentFirst(existing, "the thread row read back")), inserted: false }));
+            ).map(({ rows: existing }) => ({ thread: toThread(presentFirst(existing, "the thread row read back")), created: false }));
         });
     }
 
-    function createThread(input: CreateThreadInput): ResultAsync<Thread, DbError | ThreadInputError> {
+    function createThread(input: CreateThreadInput): ResultAsync<MadeThread, DbError | ThreadInputError> {
         // Widened on purpose: the compile-time union covers a caller inside this
         // package's type graph, and this check is for the value that reached the
         // store from outside it — across a package boundary, out of a JSON body,
@@ -452,7 +455,7 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
         // A data-integrity rule, not an authorization one: it keeps a parent edge
         // inside a single analysis. The store never compares a caller's request
         // scope against a row.
-        return parentAnalysisOf(parentThreadId).andThen((parentAnalysisId): ResultAsync<Thread, DbError | ThreadInputError> => {
+        return parentAnalysisOf(parentThreadId).andThen((parentAnalysisId): ResultAsync<MadeThread, DbError | ThreadInputError> => {
             if (parentAnalysisId !== null && parentAnalysisId !== input.analysisId) {
                 return errAsync({
                     type: "parent_analysis_mismatch",
@@ -631,7 +634,7 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
         ).map(({ rows }) => rows.map(toThread));
     }
 
-    function resolveConversationThread(analysisId: string, userId: string): ResultAsync<Thread, DbError> {
+    function resolveConversationThread(analysisId: string, userId: string): ResultAsync<MadeThread, DbError> {
         return withTransaction(pool, "thread-store.resolveConversationThread", (client) =>
             // A JSON array encodes the pair without ambiguity, thus ("a:b", "c") and ("a", "b:c") lock different keys.
             // A hash collision with another key only makes the two transactions wait for each other.
@@ -655,8 +658,8 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
                     ),
                 )
                 .andThen(({ rows }) => {
-                    if (rows[0]) return okAsync<Thread, DbError>(toThread(rows[0]));
-                    return insertRow(client, { threadId: randomUUID(), analysisId, userId }).map(({ thread }) => thread);
+                    if (rows[0]) return okAsync<MadeThread, DbError>({ thread: toThread(rows[0]), created: false });
+                    return insertRow(client, { threadId: randomUUID(), analysisId, userId });
                 }),
         );
     }

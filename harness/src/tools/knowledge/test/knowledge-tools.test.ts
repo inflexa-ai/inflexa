@@ -672,7 +672,7 @@ describe("the release pin of one plan", () => {
         const record = readToolCallRecord(out);
         expect(record).toMatchObject({ match: "applicable", snapshot: SNAPSHOT });
         expect(answers).toEqual([]);
-        recommend.foldCallRecord?.(record, { model: "test-model" });
+        recommend.foldCallRecord?.(record, { model: "test-model" }, makeSession());
         expect(answers).toHaveLength(1);
         expect(presentAt(answers, 0).snapshot).toEqual(SNAPSHOT);
     });
@@ -686,7 +686,7 @@ describe("the release pin of one plan", () => {
         // The replay gives the recorded result: the recommend body does not run again.
         const replay = fakeKnowledgeClient();
         const tools = createKnowledgeTools({ client: replay.client });
-        presentAt(tools, 0, "the recommend tool").foldCallRecord?.(recorded, { model: "test-model" });
+        presentAt(tools, 0, "the recommend tool").foldCallRecord?.(recorded, { model: "test-model" }, makeSession());
         await awaitOk(
             presentFind(tools, (tool) => tool.id === "knowledge_check").execute(
                 { ...SITUATION, steps: [{ step_type: "differential_expression", method: "DESeq2 Wald" }] },

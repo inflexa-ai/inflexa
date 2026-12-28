@@ -701,8 +701,11 @@ export type ReportAuthoringToolDeps = {
     readonly stepKey?: () => string | undefined;
 };
 
+/** The model and the session of an act. */
+type ActAuthor = { readonly by: AnsweredBy; readonly session: AgentSession };
+
 /** The thread of a mutation, and the key of the durable step that runs the call. */
-type OpenedMutation = OpenedThread & { readonly callKey: string | undefined; readonly by: AnsweredBy };
+type OpenedMutation = OpenedThread & { readonly callKey: string | undefined } & ActAuthor;
 
 /**
  * Make the eight authoring tools over a session-state gateway.
@@ -736,14 +739,14 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
      * events again. A consumer can get an act two times, never zero times. The parse of the result drops the events,
      * thus the model reads the result alone.
      */
-    const replayed = (landed: unknown, by: AnsweredBy): MutationResult => {
+    const replayed = (landed: unknown, { by, session }: ActAuthor): MutationResult => {
         const parsed = LandedResultSchema.safeParse(landed);
         if (!parsed.success) {
             return refuse({ reason: "state-unavailable", detail: "the stored result of an earlier run of this call does not parse" });
         }
         const stored = StoredEventsSchema.safeParse(landed);
         for (const observed of stored.success ? stored.data.events : []) {
-            observe({ ...observed, by });
+            observe({ ...observed, by }, session);
         }
         return parsed.data;
     };
@@ -759,8 +762,8 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         const callKey = step === undefined ? undefined : `${step}:${ctx.invocationId}`;
         const opened = await openReportThread(gateway, ctx.session, callKey);
         if (opened.isErr()) return { done: refuse(opened.error) };
-        if (opened.value.landed !== undefined) return { done: replayed(opened.value.landed, ctx.by) };
-        return { opened: { ...opened.value, callKey, by: ctx.by } };
+        if (opened.value.landed !== undefined) return { done: replayed(opened.value.landed, ctx) };
+        return { opened: { ...opened.value, callKey, by: ctx.by, session: ctx.session } };
     };
 
     /**
@@ -808,10 +811,10 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
             return { applied: false, refusal: { reason: "state-unavailable", detail: persisted.detail } };
         }
         if (persisted.outcome === "replayed") {
-            return replayed(persisted.landed, opened.by);
+            return replayed(persisted.landed, opened);
         }
         for (const event of observed) {
-            observe({ ...event, by: opened.by });
+            observe({ ...event, by: opened.by }, opened.session);
         }
         return landed;
     };

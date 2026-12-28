@@ -16,7 +16,7 @@ import type { ReportSnapshot } from "../../../report-model/reference-resolver.js
 import { createCapturingLogger } from "../../../__tests__/setup/logger.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import type { ToolContext } from "../../define-tool.js";
-import type { SessionProvenanceEvent } from "../../../provenance/seam.js";
+import type { ActSession, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import {
     createReportAuthoringTools,
     type ReportAuthoringTools,
@@ -929,7 +929,16 @@ describe("the report observation", () => {
     // The earlier run can crash between its persist and its emit, thus the rerun emits the act again.
     it("emits the events of a landed call again on a rerun that finds its stored result", async () => {
         const events: SessionProvenanceEvent[] = [];
-        const { tools, gateway } = seeded({ provenance: { emitSessionEvent: (event) => events.push(event) }, stepKey: () => "wf-1:4" });
+        const sessions: ActSession[] = [];
+        const { tools, gateway } = seeded({
+            provenance: {
+                emitSessionEvent: (event, session) => {
+                    events.push(event);
+                    sessions.push(session);
+                },
+            },
+            stepKey: () => "wf-1:4",
+        });
         const ctx = ctxForThread("t1");
         const addBlock = (): ReturnType<typeof tools.add_block.execute> =>
             tools.add_block.execute({ block: { kind: "text", id: "t3", content: { prose: "c" } }, parentId: "s1" }, ctx);
@@ -947,6 +956,7 @@ describe("the report observation", () => {
             blockKind: "text",
         };
         expect(events).toEqual([added, added]);
+        expect(sessions).toEqual([ctx.session, ctx.session]);
         expect(peeked(gateway, "t1").document.sections[0]?.blocks.map((block) => block.id)).toEqual(["t1", "t2", "t3"]);
     });
 

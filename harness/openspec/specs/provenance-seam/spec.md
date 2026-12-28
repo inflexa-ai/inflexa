@@ -17,8 +17,12 @@ The harness MUST declare one `ProvenanceSeam` type with three optional
 members: the run emit, the session emit, and the document read. Each member
 is optional alone, and the harness treats an absent member as absence, never
 as an error. The code of the harness never branches on which realization is
-bound. A session act carries no session, thus the session emit takes the
-event alone.
+bound.
+
+The session emit MUST take the session that the act ran under: the session of
+the turn, of the step, or of the run for `approve-plan`. The parameter names no
+agent, because the open of a chat has none. Thus a host records an act with no
+state of its own about the open turns.
 
 The run emit takes an `AgentSession` parameter, because each of its emit sites
 holds one. The workflow body passes the `RunSession` of its durable input. The
@@ -29,6 +33,12 @@ run canceler passes the session of the cancel.
 - **WHEN** the composition binds only the session emit
 - **THEN** the session acts emit, the run events go nowhere, and the page
   carries no document asset
+
+#### Scenario: Each act has its own session
+
+- **GIVEN** two open chats of one analysis
+- **WHEN** the agent of each chat writes a file
+- **THEN** the member receives each event with the session of the chat that wrote the file
 
 #### Scenario: The run emit receives the session
 
@@ -131,7 +141,8 @@ places each block by its own event. A refused add emits nothing.
 
 The `create-session` event MUST come from the site that writes the thread
 row. The site emits it after the row lands, and before any act of that
-session. A refused write emits nothing, because no
+session. The open of a conversation MUST emit it only when the store says that
+this open wrote the row. A refused write emits nothing, because no
 session exists. The store of the threads MUST NOT emit, because the state
 layer knows no seam.
 
@@ -180,6 +191,11 @@ these acts at least one time, and it can get an act two times.
 - **WHEN** the turn runs on a conversation thread that the store already
   holds
 - **THEN** the member receives no `create-session` event
+
+#### Scenario: Two opens of one new conversation at the same time emit one event
+
+- **WHEN** two turns open the same new conversation thread at the same time
+- **THEN** the member receives one `create-session` event
 
 #### Scenario: The creation of a report session emits
 

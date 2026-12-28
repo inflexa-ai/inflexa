@@ -7,7 +7,7 @@ import { okAsync, type ResultAsync } from "neverthrow";
 
 import type { DbError } from "../../../lib/db-result.js";
 import { computeSha256 } from "../../../lib/fs-helpers.js";
-import type { SessionProvenanceEvent } from "../../../provenance/seam.js";
+import type { ActSession, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import type { ReportSnapshot } from "../../../report-model/reference-resolver.js";
 import type { AppendDerivationOutcome, DerivationRecord } from "../../../state/report-session-state.js";
@@ -30,6 +30,7 @@ const TABLE = "group,n\na,3\nb,5\na,2\n";
 let root: string;
 let records: DerivationRecord[];
 let events: SessionProvenanceEvent[];
+let sessions: ActSession[];
 let snapshot: ReportSnapshot;
 
 function gateway(): ReportSessionStateGateway {
@@ -66,7 +67,12 @@ function tools(syncSessionFile?: SyncSessionFile): Tool[] {
                 return okAsync("appended");
             },
         },
-        provenance: { emitSessionEvent: (event) => events.push(event) },
+        provenance: {
+            emitSessionEvent: (event, session) => {
+                events.push(event);
+                sessions.push(session);
+            },
+        },
         syncSessionFile,
     });
 }
@@ -90,6 +96,7 @@ beforeEach(() => {
     snapshot = { artifacts: { [PINNED]: { hash: computeSha256(Buffer.from(TABLE)) } } };
     records = [];
     events = [];
+    sessions = [];
 });
 
 afterEach(() => {
@@ -121,6 +128,7 @@ describe("the script tools of a report session", () => {
             },
         ]);
         expect(events).toMatchObject([{ type: "run-derivation", threadId: THREAD, outputPath }]);
+        expect(sessions).toEqual([ctx().session]);
     });
 
     test("a rerun of the call gives its record back, and lands no second record", async () => {

@@ -1200,6 +1200,7 @@ async function runSeries(
                 const step = settled.get(call.toolCallId);
                 return { ...call, by: answeredByOf(call.toolCallId), record: step !== undefined && "record" in step ? step.record : undefined };
             }),
+            session,
             log,
         );
 

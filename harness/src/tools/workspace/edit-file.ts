@@ -345,8 +345,8 @@ export function createEditFileTool(deps: EditFileDeps): Tool<z.infer<typeof Edit
             if (write.status !== "ok") return ok(write);
             return ok(withToolCallRecord(resultOf(write), [write.record]));
         },
-        foldCallRecord: (records, by) => {
-            for (const record of records) deps.mutator.recordWrite(record, by);
+        foldCallRecord: (records, by, session) => {
+            for (const record of records) deps.mutator.recordWrite(record, by, session);
         },
     });
 }

@@ -49,7 +49,7 @@ import type { ThreadAgentResolver } from "../../runtime/assemble.js";
 import { insertRun, seedStepExecutions, updateRunStatus } from "../../state/index.js";
 import { insertRunAgent } from "../../state/agent-instances.js";
 import { createToolOutputStore } from "../../state/tool-outputs.js";
-import type { SessionProvenanceEvent } from "../../provenance/seam.js";
+import type { ActSession, SessionProvenanceEvent } from "../../provenance/seam.js";
 import { callTools, reasoning, reply, scriptedModel, text, toolCall, type ScriptedModel, type ScriptedReply, type ScriptStep } from "../../testing.js";
 import { defineTool, type Tool } from "../../tools/define-tool.js";
 import { viewCode, viewFields, viewJson, viewText } from "../../tools/tool-view.js";
@@ -391,15 +391,48 @@ describe("prepareChatTurn", () => {
 
     it("emits one create-session event when it writes a new conversation thread", async () => {
         const events: SessionProvenanceEvent[] = [];
+        const sessions: ActSession[] = [];
 
         const result = await prepareChatTurn(
-            { pool, resolveProjectView: NO_VIEW, provenance: { emitSessionEvent: (event) => events.push(event) } },
+            {
+                pool,
+                resolveProjectView: NO_VIEW,
+                provenance: {
+                    emitSessionEvent: (event, session) => {
+                        events.push(event);
+                        sessions.push(session);
+                    },
+                },
+            },
             { analysisId: ANALYSIS_A, threadId: "t-observed", userInput: "hello" },
             PERSON,
         );
 
         expect(result.kind).toBe("ok");
         expect(events).toEqual([{ type: "create-session", analysisId: ANALYSIS_A, threadId: "t-observed", sessionKind: "conversation" }]);
+        expect(sessions).toEqual([PERSON]);
+    });
+
+    it("emits nothing when another open makes the thread between its read and its insert", async () => {
+        const events: SessionProvenanceEvent[] = [];
+        const make = { userId: PERSON.identity.user, threadId: "t-raced", analysisId: ANALYSIS_A, title: "First" };
+        const raced: Querier & Connectable = {
+            query: async (textOrConfig, values) => {
+                const text = typeof textOrConfig === "string" ? textOrConfig : textOrConfig.text;
+                if (text.includes("INSERT INTO cortex_analysis_threads")) (await createThreadStore(pool).createThread(make))._unsafeUnwrap();
+                return await pool.query(textOrConfig, values);
+            },
+            connect: () => pool.connect(),
+        };
+
+        const result = await prepareChatTurn(
+            { pool: raced, resolveProjectView: NO_VIEW, provenance: { emitSessionEvent: (event) => events.push(event) } },
+            { analysisId: ANALYSIS_A, threadId: "t-raced", userInput: "hello" },
+            PERSON,
+        );
+
+        expect(result.kind).toBe("ok");
+        expect(events).toEqual([]);
     });
 
     it("emits nothing on a turn over a thread that the store already holds", async () => {

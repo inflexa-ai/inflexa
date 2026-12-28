@@ -15,7 +15,7 @@ import { withSchema } from "../../../__tests__/setup/postgres.js";
 import type { CuratedDataset } from "../../../downloads/datasets.js";
 import type { CompletedFile, CompletedPlace, ProjectDownloads } from "../../../downloads/port.js";
 import type { NetworkOpts, ResolvedAddress } from "../../../downloads/request.js";
-import type { SessionProvenanceEvent } from "../../../provenance/seam.js";
+import type { ActSession, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import type { HostFiles } from "../../../workspace/host-files.js";
 import type { ResolveProjectView } from "../../../workspace/project-view.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
@@ -44,6 +44,7 @@ let pool: Pool;
 let drop: () => Promise<void>;
 let folder = "";
 let events: SessionProvenanceEvent[] = [];
+let sessions: ActSession[] = [];
 let completed: CompletedFile[] = [];
 let calls = 0;
 /** The project files of the host, and the versions of those that changed. */
@@ -152,7 +153,12 @@ function toolWith(over: Partial<DownloadToolDeps> = {}): ReturnType<typeof creat
         resolveProjectView,
         readAccess: createReadAccess({ files: hostFiles, resolveProjectView }),
         githubToken: () => Promise.resolve("secret"),
-        provenance: { emitSessionEvent: (event) => events.push(event) },
+        provenance: {
+            emitSessionEvent: (event, session) => {
+                events.push(event);
+                sessions.push(session);
+            },
+        },
         network: networkWith(),
         ...over,
     });
@@ -242,7 +248,8 @@ describe("a file by URL", () => {
         ]);
     });
 
-    test("a download of a step names its step, and a download of a chat names none", async () => {
+    test("a download of a step names its step and its session, and a download of a chat names no step", async () => {
+        sessions = [];
         serve("ftp.ensembl.org/pub/x.fa.gz", "ACGT");
         serve("ftp.ensembl.org/pub/y.fa.gz", "ACGT");
         const tool = toolWith();
@@ -253,6 +260,7 @@ describe("a file by URL", () => {
         (await tool.execute({ source: urls("https://ftp.ensembl.org/pub/y.fa.gz"), reason: REASON }, { ...ctx, session }))._unsafeUnwrap();
 
         expect(events.map((event) => (event.type === "download" ? event.step : "another event"))).toEqual([undefined, { runId: "r1", stepId: "s1" }]);
+        expect(sessions).toEqual([ctx.session, session]);
     });
 
     test("a second call gives the existing path, sends no request, and emits nothing", async () => {

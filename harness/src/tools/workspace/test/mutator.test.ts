@@ -22,7 +22,7 @@ import { createSessionWorkspaceMutator, createWorkspaceMutator, type LandedWrite
 import { createEditFileTool } from "../edit-file.js";
 import { createWriteFileTool } from "../write-file.js";
 import { ProvenanceCollector } from "../../../provenance/collector.js";
-import type { SessionProvenanceEvent } from "../../../provenance/seam.js";
+import type { ActSession, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import { computeSha256 } from "../../../lib/fs-helpers.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { stepWritePrefix } from "../../../workspace/paths.js";
@@ -38,7 +38,7 @@ const STEP = "step-1";
 /** Write, then record the write the way the fold of a tool does. */
 async function writeAndRecord(mutator: WorkspaceMutator, args: Parameters<WorkspaceMutator["writeFile"]>[0]) {
     const result = await mutator.writeFile(args);
-    if (result.status === "ok") mutator.recordWrite(result.record, { model: "test-model" });
+    if (result.status === "ok") mutator.recordWrite(result.record, { model: "test-model" }, args.session);
     return result;
 }
 
@@ -145,7 +145,7 @@ describe("WorkspaceMutator provenance recording", () => {
         expect(out.status).toBe("ok");
         const foldCallRecord = tool.foldCallRecord?.bind(tool);
         if (foldCallRecord === undefined) throw new Error("the tool folds no call record");
-        foldCallRecord(readToolCallRecord(out), { model: "test-model" });
+        foldCallRecord(readToolCallRecord(out), { model: "test-model" }, ctx.session);
 
         // The key a manifest entry would use — the path relative to the step directory, not a record-less leaf.
         const records = collector.getRecords();
@@ -408,14 +408,41 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
 
     function buildSessionMutator() {
         const events: SessionProvenanceEvent[] = [];
+        const sessions: ActSession[] = [];
         const mutator = createSessionWorkspaceMutator({
             resolveWorkspaceRoot: (id) => Promise.resolve(join(basePath, id)),
-            provenance: { emitSessionEvent: (event) => events.push(event) },
+            provenance: {
+                emitSessionEvent: (event, actSession) => {
+                    events.push(event);
+                    sessions.push(actSession);
+                },
+            },
         });
-        return { mutator, events };
+        return { mutator, events, sessions };
     }
 
     const chatSession = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: "thread-1" } });
+
+    test("two chats of one analysis that write in turns each emit under their own session", async () => {
+        const { mutator, events, sessions } = buildSessionMutator();
+        const sessionOf = (user: string, threadId: string) =>
+            makeSession({ user, scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId } });
+        const first = sessionOf("u-1", "thread-1");
+        const second = sessionOf("u-2", "thread-2");
+
+        for (const [index, writer] of [first, second, first].entries()) {
+            await writeAndRecord(mutator, {
+                path: `notes/${index}.md`,
+                content: "x",
+                toolName: "write_file",
+                invocationId: `inv-${index}`,
+                session: writer,
+            });
+        }
+
+        expect(events.map((event) => event.threadId)).toEqual(["thread-1", "thread-2", "thread-1"]);
+        expect(sessions).toEqual([first, second, first]);
+    });
 
     test("a write lands anywhere inside the analysis tree and emits a write-file event with hash, size, and attribution", async () => {
         const { mutator, events } = buildSessionMutator();
@@ -746,7 +773,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         expect(written.status).toBe("ok");
         const foldWritten = writeTool.foldCallRecord?.bind(writeTool);
         if (foldWritten === undefined) throw new Error("the write tool folds no call record");
-        foldWritten(readToolCallRecord(written), { model: "test-model" });
+        foldWritten(readToolCallRecord(written), { model: "test-model" }, ctx.session);
 
         const edited = (
             await editTool.execute({ path: "notes/draft.md", old_string: "beta", new_string: "gamma", replace_all: false, regex: false }, ctx)
@@ -754,7 +781,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         expect(edited.status).toBe("ok");
         const foldEdited = editTool.foldCallRecord?.bind(editTool);
         if (foldEdited === undefined) throw new Error("the edit tool folds no call record");
-        foldEdited(readToolCallRecord(edited), { model: "test-model" });
+        foldEdited(readToolCallRecord(edited), { model: "test-model" }, ctx.session);
         expect(readFileSync(join(basePath, "analysis-001", "notes", "draft.md"), "utf8")).toBe("alpha gamma\n");
 
         expect(events.map((event) => (event.type === "write-file" ? event.tool : event.type))).toEqual(["write_file", "edit_file"]);

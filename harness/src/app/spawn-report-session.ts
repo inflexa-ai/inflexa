@@ -404,7 +404,7 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
                         )
                         // The pin follows the seed. `pinSessionSnapshot` never
                         // rejects, thus the safe bridge adds no error variant.
-                        .andThen((child) => ResultAsync.fromSafePromise(pinSessionSnapshot(child, session)))
+                        .andThen(({ thread }) => ResultAsync.fromSafePromise(pinSessionSnapshot(thread, session)))
                 );
             });
         });
@@ -412,19 +412,23 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
         // embedder nothing. The child row is on disk at this point, and no
         // authoring act of the session ran yet.
         //
-        // The kind comes from the row and not from the input, because the insert
-        // is idempotent and the store tells a caller to read the type back.
+        // `created` does not gate the emit. The id of the child belongs to this one
+        // call, thus a row that exists is the row of its earlier run, which can have
+        // stopped before its emit. The kind comes from the row for the same reason.
         return spawned.map((child) => {
             // A provenance session is a conversation or a report. An agent instance is no session of a person.
             if (child.threadType === "conversation" || child.threadType === "report") {
-                observe({
-                    type: "create-session",
-                    analysisId: child.analysisId,
-                    threadId: child.threadId,
-                    sessionKind: child.threadType,
-                    parentThreadId,
-                    by,
-                });
+                observe(
+                    {
+                        type: "create-session",
+                        analysisId: child.analysisId,
+                        threadId: child.threadId,
+                        sessionKind: child.threadType,
+                        parentThreadId,
+                        by,
+                    },
+                    session,
+                );
             }
             return child;
         });

@@ -156,7 +156,7 @@ export type WorkspaceMutator = {
      * Record one landed write in provenance. A tool calls it from its call-record
      * fold, thus the record reaches process-local state on each replay too.
      */
-    recordWrite(record: WriteRecord, by: AnsweredBy): void;
+    recordWrite(record: WriteRecord, by: AnsweredBy, session: AgentSession): void;
 };
 
 /** The file calls of a landing. A test wraps them to change the disk between two calls. */
@@ -622,7 +622,7 @@ export function createSessionWorkspaceMutator(deps: SessionWorkspaceMutatorDeps)
             });
             return write;
         },
-        recordWrite(record, by) {
+        recordWrite(record, by, session) {
             const event: Extract<SessionProvenanceEvent, { type: "write-file" }> = {
                 type: "write-file",
                 analysisId: record.analysisId,
@@ -634,7 +634,7 @@ export function createSessionWorkspaceMutator(deps: SessionWorkspaceMutatorDeps)
                 invocationId: record.invocationId,
             };
             if (record.threadId !== undefined) event.threadId = record.threadId;
-            observe(event);
+            observe(event, session);
         },
     };
 }

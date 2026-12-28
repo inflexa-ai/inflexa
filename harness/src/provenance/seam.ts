@@ -9,7 +9,7 @@
  * that it records, and the harness reads an absent member as absence and never as an error. The run emit
  * takes an `AgentSession`, because a persisting realization needs the credential of the actor. The
  * workflow body passes the `RunSession` of its durable input, and the run canceler passes the session of
- * the cancel. A session act carries no session, thus the session emit takes the event alone.
+ * the cancel. The session emit takes the session of its act for the same reason.
  *
  * Both emit members are fire-and-forget. Neither gives a result, and the harness reads none. The writer
  * that wins the conditional terminal write of the run row emits `run_completed`. The body emits it before
@@ -19,7 +19,7 @@
 
 import type { AnsweredBy } from "./answered-by.js";
 import type { DownloadSource } from "../downloads/source.js";
-import type { AgentSession, RunSession } from "../auth/types.js";
+import type { AgentSession } from "../auth/types.js";
 import type { Logger } from "../lib/logger.js";
 import type { AuthoringBlock } from "../report-model/authoring-grammar.js";
 import type { ExecuteAnalysisFinalStatus, ExecuteAnalysisInput } from "../workflows/execute-analysis.js";
@@ -245,11 +245,14 @@ export type ProvenanceSeam = {
     readonly emitRunEvent?: (event: RunProvenanceEvent, session: AgentSession) => void;
     /**
      * A session emits one act here. It is synchronous by signature for the same reason as the run emit.
-     * `session` comes with `approve-plan` only: the body of the run emits it, which can be in a different
-     * process than the request of the approval. Each other act runs under no authorized run.
+     * `session` is the session that the act ran under: of the turn, of the step, or of the run for `approve-plan`.
+     * Thus a realization records an act with no state of its own about the open turns.
      */
-    readonly emitSessionEvent?: (event: SessionProvenanceEvent, session?: RunSession) => void;
+    readonly emitSessionEvent?: (event: SessionProvenanceEvent, session: ActSession) => void;
 };
+
+/** The session of an act. The open of a chat has no agent yet, thus the session names none. */
+export type ActSession = Omit<AgentSession, "provenance">;
 
 /**
  * Bind the optional session emit and the logger of one site into a total emit.
@@ -261,12 +264,12 @@ export type ProvenanceSeam = {
  * realization reaches the log and stops there: an observation is a record of an act, and a defect in it
  * must never undo the act that already landed.
  */
-export function bindSessionEmit(seam: ProvenanceSeam | undefined, logger: Logger): (event: SessionProvenanceEvent, session?: RunSession) => void {
+export function bindSessionEmit(seam: ProvenanceSeam | undefined, logger: Logger): (event: SessionProvenanceEvent, session: ActSession) => void {
     const emit = seam?.emitSessionEvent;
     if (emit === undefined) {
         return () => undefined;
     }
-    return (event: SessionProvenanceEvent, session?: RunSession): void => {
+    return (event, session) => {
         try {
             emit(event, session);
         } catch (cause) {

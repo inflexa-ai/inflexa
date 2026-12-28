@@ -75,7 +75,7 @@ async function writeFile(syncSessionFile: SyncSessionFile, path: string, content
     const mutator = mutatorWith(syncSessionFile);
     const result = await mutator.writeFile({ path, content, toolName: "write_file", invocationId: "inv-1", session });
     expect(result.status).toBe("ok");
-    if (result.status === "ok") mutator.recordWrite(result.record, { model: "test-model" });
+    if (result.status === "ok") mutator.recordWrite(result.record, { model: "test-model" }, session);
 }
 
 describe("the synthesis of a run", () => {
