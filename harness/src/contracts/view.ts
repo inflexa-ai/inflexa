@@ -14,6 +14,22 @@
 import { z } from "zod";
 
 import { MAX_REGION_CORNERS, MIN_REGION_CORNERS, RegionPointSchema, VOLUME_PLANES } from "./file-regions.js";
+import {
+    boxRule,
+    column,
+    group,
+    isRising,
+    lassoCorners,
+    lassoRule,
+    orNull,
+    partRange,
+    RANGE_ENDS,
+    rangeRule,
+    valuesRule,
+    ViewRegionSchema,
+} from "./row-rules.js";
+
+export { isInRange, lassoTest, MAX_LASSO_CORNERS, ViewRegionSchema, type LassoRule, type ViewGroup, type ViewRegion } from "./row-rules.js";
 
 /** The version of the shape. Each holder of a `View` keeps the version beside it: the reference of a message, and the state of an app. */
 export const VIEW_VERSION = 1;
@@ -23,13 +39,10 @@ export const MAX_VIEW_NAMES = 50;
 /** The rows that one filter names, and the values of one filter. */
 export const MAX_FILTER_ITEMS = 100;
 export const MAX_VIEW_FILTERS = 32;
-export const MAX_LASSO_CORNERS = 64;
 /** The genes that the table of the cells shows as columns. */
 const MAX_TABLE_GENES = 50;
 
-const column = (text?: string): z.ZodString => (text === undefined ? z.string().min(1) : z.string().min(1).describe(text));
 const id = z.string().min(1);
-const orNull = <Schema extends z.ZodType>(schema: Schema): z.ZodDefault<z.ZodNullable<Schema>> => schema.nullable().default(null);
 const listOf = <Item extends z.ZodType>(item: Item, most: number): z.ZodDefault<z.ZodArray<Item>> => z.array(item).max(most).default([]);
 
 const significance = z.number().positive().max(1);
@@ -298,72 +311,6 @@ const source = z.strictObject({ path: z.string().min(1), version: orNull(z.strin
 export const ViewRowSchema = z.strictObject({ row: z.int().min(0), name: z.string() });
 export type ViewRow = z.infer<typeof ViewRowSchema>;
 
-const corner = z.tuple([z.number(), z.number()]);
-const lassoCorners = z.array(corner).min(3).max(MAX_LASSO_CORNERS);
-
-const RANGE_ENDS = { message: "`from` is at most `to`.", path: ["from"] };
-const isRising = ({ from, to }: { readonly from: number; readonly to: number }): boolean => from <= to;
-const rangeMembers = { column: column(), from: z.number(), to: z.number() };
-const columnRange = z.strictObject(rangeMembers).refine(isRising, RANGE_ENDS);
-/** Absent and not null, thus a rule with no group keeps the members of a filter with no group. */
-const group = z
-    .strictObject({ column: column(), value: z.string().nullable().describe("Null is the rows with no value.") })
-    .optional()
-    .describe("Only the rows of one group of the chart, for example of one segment of a bar.");
-const partRange = { kind: z.literal("range").describe("The numbers from one end to the other, with both ends."), ...rangeMembers, group };
-const rangeRule = z.strictObject(partRange).refine(isRising, RANGE_ENDS);
-
-/** The rows whose numbers in two columns are in both ranges, with the ends in them. The numbers are the ones of the columns, also where the axis draws a logarithm. */
-const boxRule = z.strictObject({ kind: z.literal("box"), x: columnRange, y: columnRange });
-
-/** An axis on which a person drew a lasso, because the rows inside it must stay the same when the chart takes other axes. */
-const lassoAxis = z.strictObject({
-    column: column(),
-    log: z.boolean().default(false).describe("Whether the axis draws the logarithm, as a volcano plot does for the p value."),
-    zero: orNull(z.number().positive()).describe("The value at whose place a logarithm draws a 0. Null is no place."),
-});
-
-/** The rows inside a line around them. A corner holds the numbers of the two columns, and the line between two corners is straight on the axes of the rule. */
-const lassoRule = z.strictObject({ kind: z.literal("lasso"), x: lassoAxis, y: lassoAxis, corners: lassoCorners });
-
-export const ViewRegionSchema = z.discriminatedUnion("kind", [boxRule, lassoRule]);
-export type ViewRegion = z.infer<typeof ViewRegionSchema>;
-export type LassoRule = Extract<ViewRegion, { kind: "lasso" }>;
-
-/** The test of a point, in the numbers of the two columns. A missing value is `NaN`, and it is in no lasso. */
-export function lassoTest(rule: LassoRule): (x: number, y: number) => boolean {
-    const xOf = placeOn(rule.x);
-    const yOf = placeOn(rule.y);
-    const corners = rule.corners.map(([x, y]) => [cornerOn(rule.x, x), cornerOn(rule.y, y)] as const);
-    return (x, y) => isInside(xOf(x), yOf(y), corners);
-}
-
-function placeOn({ log, zero }: LassoRule["x"]): (value: number) => number {
-    if (!log) return (value) => value;
-    const zeroPlace = zero === null ? Number.NaN : Math.log10(zero);
-    return (value) => (value === 0 ? zeroPlace : Math.log10(value));
-}
-
-/** An app computes a corner from its place on the screen, and a place past the smallest number gives a 0. No row is past that number. */
-function cornerOn({ log }: LassoRule["x"], value: number): number {
-    return log ? Math.log10(Math.max(value, Number.MIN_VALUE)) : value;
-}
-
-/** Whether a point is inside a closed line: a ray from it crosses the line an odd number of times. A point with a `NaN` is outside. */
-function isInside(x: number, y: number, corners: readonly (readonly [number, number])[]): boolean {
-    let inside = false;
-    let last = corners.at(-1);
-    for (const corner of corners) {
-        if (last !== undefined) {
-            const [x1, y1] = last;
-            const [x2, y2] = corner;
-            if (y1 > y !== y2 > y && x < (x2 - x1) * ((y - y1) / (y2 - y1)) + x1) inside = !inside;
-        }
-        last = corner;
-    }
-    return inside;
-}
-
 /** The conditions of a number, and of a text. A condition of a text ignores the case. */
 export const NUMBER_TESTS = [
     "equals",
@@ -400,16 +347,8 @@ export const ViewFilterSchema = z.discriminatedUnion("kind", [
 ]);
 export type ViewFilter = z.infer<typeof ViewFilterSchema>;
 
-/** The rule of a range and of each side of a box: both ends are in it. A missing number is in no range. */
-export function isInRange(value: number, { from, to }: { readonly from: number; readonly to: number }): boolean {
-    return value >= from && value <= to;
-}
-
 const rowRule = z.strictObject({ kind: z.literal("row"), ...ViewRowSchema.shape });
 const rowsRule = z.strictObject(rowList);
-
-/** The rows of one group of a chart. */
-export type ViewGroup = NonNullable<z.infer<typeof group>>;
 
 /** What the person selected. A rule names it, thus a selection of any size has one length. */
 export const ViewSelectionRuleSchema = z.discriminatedUnion("kind", [
@@ -420,14 +359,20 @@ export const ViewSelectionRuleSchema = z.discriminatedUnion("kind", [
     rowsRule,
     z.strictObject({ kind: z.literal("cell"), ...ViewRowSchema.shape, column: column() }),
     z.strictObject({ kind: z.literal("column"), column: column() }),
-    z.strictObject({ kind: z.literal("values"), column: column(), values: z.array(z.string()).min(1).max(MAX_VIEW_NAMES), group }),
+    valuesRule(MAX_VIEW_NAMES),
+    z.strictObject({ kind: z.literal("saved"), id, name: z.string().min(1) }).describe("A saved region of the table."),
 ]);
 export type ViewSelectionRule = z.infer<typeof ViewSelectionRuleSchema>;
 
 /** `count` is null until the app counted the rows of the rule, and `names` holds the first of them. */
 const selected = { count: orNull(z.int().min(0)), names: listOf(z.string(), MAX_VIEW_NAMES) };
 
-export const ViewSelectionSchema = z.strictObject({ rule: ViewSelectionRuleSchema, ...selected });
+/** The rows of the file that the app read. `of` is null when nobody counted them. The selection holds no row past the read ones. */
+const partlyRead = orNull(z.strictObject({ rows: z.int().min(0), of: orNull(z.int().min(0)) })).describe(
+    "Null means that the app read the whole table. Else the count and the names come from the first `rows` of the `of` rows only.",
+);
+
+export const ViewSelectionSchema = z.strictObject({ rule: ViewSelectionRuleSchema, ...selected, read: partlyRead });
 export type ViewSelection = z.infer<typeof ViewSelectionSchema>;
 
 /** The limits in the numbers that the axis shows, or null for the limits of the data. `log` is for an axis that the chart does not draw as a logarithm itself. */

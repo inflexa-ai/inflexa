@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
-import { datasetFileOf, NewFileRegionSchema, UpdateFileRegionSchema } from "../file-regions.js";
+import { datasetFileOf, FileRegionsSchema, NewFileRegionSchema, UpdateFileRegionSchema } from "../file-regions.js";
+import { ViewSchema } from "../view.js";
 
 const square = [
     [0, 0],
@@ -86,5 +87,86 @@ describe("the one file of a dataset", () => {
         expect(datasetFileOf(["b.dcm", "B.dcm", "a.dcm", "DICOMDIR", "0.txt"])).toBe("B.dcm");
         expect(datasetFileOf(["IM2", "IM10", "README"])).toBe("IM10");
         expect(datasetFileOf(["notes.txt"])).toBeUndefined();
+    });
+});
+
+const lasso = {
+    kind: "lasso",
+    x: { column: "log2FoldChange", log: false, zero: null },
+    y: { column: "padj", log: true, zero: 1e-300 },
+    corners: [
+        [1.2, 0.001],
+        [4.8, 0.001],
+        [4.8, 1e-40],
+    ],
+};
+const box = { kind: "box", x: { column: "UMAP1", from: 0, to: 4 }, y: { column: "UMAP2", from: -2, to: 1.5 } };
+const part = { kind: "range", column: "percent_mt", from: 12, to: 40, group: { column: "batch", value: "B2" } };
+const named = (values: readonly string[]): object => ({ kind: "values", column: "gene", values });
+const rows = (rule: object, members: object = {}): object => ({ kind: "rows", sheet: null, nameColumn: "gene", rule, ...members });
+
+describe("a region on a table", () => {
+    it("scenario: The rules of a selection", () => {
+        for (const rule of [lasso, box, part, named(["TP53", "MYC"])]) {
+            const place = rows(rule, { sheet: "QC" });
+            expect(NewFileRegionSchema.parse(region({ place }))).toMatchObject({ place });
+        }
+        expect(refusalOf(region({ place: rows(box, { nameColumn: null }) }))).toBe("accepted");
+    });
+
+    it("scenario: A row number", () => {
+        expect(refusalOf(region({ place: rows({ kind: "rows", rows: [{ row: 3, name: "TP53" }] }) }))).toBe("place.rule.kind");
+        expect(refusalOf(region({ place: rows({ kind: "column", column: "gene" }) }))).toBe("place.rule.kind");
+    });
+
+    it("scenario: Too many names", () => {
+        const genes = (count: number): string[] => Array.from({ length: count }, (_, at) => `G${at}`);
+        expect(refusalOf(region({ place: rows(named(genes(1_000))) }))).toBe("accepted");
+        expect(refusalOf(region({ place: rows(named(genes(1_001))) }))).toBe("place.rule.values");
+        expect(refusalOf(region({ place: rows(named([])) }))).toBe("place.rule.values");
+        expect(refusalOf(region({ place: rows(named(["x".repeat(65_537)])) }))).toBe("place.rule.values");
+    });
+
+    it("refuses a text that the database cannot hold", () => {
+        expect(refusalOf(region({ place: rows(named(["a\u0000"])) }))).toBe("place");
+        expect(refusalOf(region({ place: rows({ ...part, column: "\ud800" }) }))).toBe("place");
+        expect(refusalOf(region({ place: rows(box, { nameColumn: "\u0000" }) }))).toBe("place");
+        // A header of a table can hold a line break.
+        expect(refusalOf(region({ place: rows(box, { nameColumn: "gene\nname" }) }))).toBe("accepted");
+    });
+});
+
+describe("the regions that an app reads", () => {
+    const stored = (place: object): object => ({
+        ...{ id: "r1", name: "Up", versionTag: null, place, author: null, byAgent: false },
+        ...{ createdAt: "2026-12-28T00:00:00.000Z", updatedAt: "2026-12-28T00:00:00.000Z" },
+    });
+
+    it("scenario: A kind that this version does not know", () => {
+        const { regions } = FileRegionsSchema.parse({ regions: [stored(image), stored({ kind: "sphere", center: [1, 2, 3], radius: 4 })] });
+        expect(regions.map(({ name, place }) => [name, place.kind])).toEqual([
+            ["Up", "image"],
+            ["Up", "unknown"],
+        ]);
+        const unknown = regions[1]?.place;
+        expect(unknown).toEqual({ kind: "unknown", stored: "sphere" });
+        // A host that is older than the region gives it on to an app, thus the second read keeps the raw kind.
+        expect(FileRegionsSchema.parse({ regions }).regions).toEqual(regions);
+    });
+
+    it("nobody saves an unknown kind", () => {
+        expect(refusalOf(region({ place: { kind: "unknown", stored: "sphere" } }))).toBe("place.kind");
+        expect(UpdateFileRegionSchema.safeParse({ place: { kind: "unknown", stored: "sphere" } }).success).toBe(false);
+    });
+});
+
+describe("the open view of a table with a region", () => {
+    const table = (selection: object): unknown => ViewSchema.safeParse({ kind: "table", source: { path: "/a/de.csv" }, selection }).data;
+
+    it("scenario: A person presses a region", () => {
+        const rule = { kind: "saved", id: "r1", name: "Up" };
+        const read = { rows: 100_000, of: 2_400_000 };
+        expect(table({ rule, count: 312, names: ["TP53"], read })).toMatchObject({ selection: { rule, count: 312, read } });
+        expect(table({ rule: box, count: 2 })).toMatchObject({ selection: { read: null } });
     });
 });

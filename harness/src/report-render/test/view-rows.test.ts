@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test";
 
+import type { TableRegionPlace } from "../../contracts/file-regions.js";
 import { ViewSchema, type ViewInput } from "../../contracts/view.js";
 import type { ChartRow } from "../chart.js";
-import { cellOf, chartRows, shownRows, viewColumns, viewTable, type ChartView } from "../view-rows.js";
+import { cellOf, chartRows, regionRows, shownRows, viewColumns, viewTable, type ChartView } from "../view-rows.js";
 
 type TableInput = Extract<ViewInput, { kind: "table" }>;
 
@@ -217,5 +218,58 @@ describe("the typed columns", () => {
 
         expect(Object.entries(first ?? {})).toEqual([["__proto__", "a"]]);
         expect(second).toEqual({ x: 2 });
+    });
+});
+
+describe("the rows of a region", () => {
+    const placeOf = (rule: TableRegionPlace["rule"]): TableRegionPlace => ({ kind: "rows", sheet: null, nameColumn: "name", rule });
+    const whole = { rows: 5, of: 5 };
+    const named = (...values: string[]) => placeOf({ kind: "values", column: "name", values });
+
+    it("scenario: A region by place", () => {
+        const box = placeOf({ kind: "box", x: { column: "x", from: 2, to: 4 }, y: { column: "y", from: -3, to: 4 } });
+        expect(regionRows(box, TABLE, 5)).toEqual({ status: "ok", rows: [1, 3], missingNames: [], read: whole });
+        const corners: [number, number][] = [
+            [0, 0],
+            [6, 0],
+            [6, 6],
+            [0, 6],
+        ];
+        const axis = { log: false, zero: null };
+        const lasso = placeOf({ kind: "lasso", x: { column: "x", ...axis }, y: { column: "y", ...axis }, corners });
+        expect(regionRows(lasso, TABLE, 5)).toMatchObject({ rows: [0, 3, 4] });
+        const part = placeOf({ kind: "range", column: "x", from: 1, to: 5, group: { column: "group", value: null } });
+        expect(regionRows(part, TABLE, 5)).toMatchObject({ rows: [3] });
+    });
+
+    it("scenario: One gene less in a new version", () => {
+        expect(regionRows(named("a", "gone", "d"), TABLE, 5)).toEqual({ status: "ok", rows: [0, 3], missingNames: ["gone"], read: whole });
+    });
+
+    it("scenario: A name in a column of numbers", () => {
+        const ids = viewTable(["name"], [{ name: "1" }, { name: "2" }], false);
+        expect(regionRows(named("2", "1.0", "x"), ids, 2)).toMatchObject({ rows: [0, 1], missingNames: ["x"] });
+    });
+
+    it("scenario: A table that is read in part", () => {
+        expect(regionRows(named("a", "z"), TABLE, 900)).toEqual({ status: "ok", rows: [0], missingNames: ["z"], read: { rows: 5, of: 900 } });
+        expect(regionRows(named("a"), TABLE, null)).toMatchObject({ read: { rows: 5, of: null } });
+    });
+
+    it("scenario: A column that is gone", () => {
+        const box = placeOf({ kind: "box", x: { column: "UMAP1", from: 2, to: 4 }, y: { column: "y", from: -3, to: 4 } });
+        expect(regionRows(box, TABLE, 5)).toEqual({ status: "absent_columns", columns: ["UMAP1"] });
+        const group = placeOf({ kind: "range", column: "x", from: 1, to: 5, group: { column: "batch", value: "1" } });
+        expect(regionRows(group, TABLE, 5)).toEqual({ status: "absent_columns", columns: ["batch"] });
+        // The names are only for a reader, thus the rows stay.
+        expect(regionRows({ ...placeOf(group.rule), nameColumn: "symbol", rule: { kind: "values", column: "name", values: ["a"] } }, TABLE, 5)).toMatchObject({
+            rows: [0],
+        });
+    });
+
+    it("picks nothing where the rule needs numbers and the column holds text", () => {
+        const range = placeOf({ kind: "range", column: "group", from: 1, to: 5 });
+        const found = regionRows(range, TABLE, 5);
+        expect(found.status === "wrong_type" ? found.detail : found.status).toContain("the column group, which holds text");
     });
 });

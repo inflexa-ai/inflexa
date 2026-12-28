@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Keep the named shapes that a person, or an agent for a person, draws on an image, a volume, or a map of cells. A region belongs to a project and to the key of its file.
+Keep the named shapes that a person, or an agent for a person, draws on an image, a volume, a map of cells, or a table with its charts. A region belongs to a project and to the key of its file.
 
 ## Requirements
 
@@ -16,11 +16,12 @@ A region MUST have an ID, a name of 1 to 100 characters, a place, the version ta
 
 ### Requirement: The place of a region has one unit for each kind
 
-The place MUST be one of these, each with 3 to 64 corners:
+The place MUST be one of these. Each outline of an image, a map of cells, or a volume MUST have 3 to 64 corners:
 
 - `image`: pairs in pixels of the full image, the name of the image in the file or null, and the first and the last layer as whole numbers from 0, or null for all layers
 - `cells`: pairs in the coordinates of the map, and the name of the map
 - `volume`: triples in mm of the patient in RAS, all on one slice, and the plane of the viewer
+- `rows`: rows of a table by what they are, with the name of the sheet or null, and the column that names the rows or null
 
 A corner MUST have finite numbers. The last corner MUST NOT be the first one again. The first layer MUST NOT be after the last one.
 
@@ -39,6 +40,58 @@ The place of a volume MUST hold `through`: a point in mm on the last slice, or n
 #### Scenario: An oblique scan
 - **WHEN** a host makes a region on a scan with tilted slices, with a different `z` in each corner
 - **THEN** a read of the file gives each triple and `through` as they were
+
+### Requirement: A region of a table says what its rows are
+
+A place of the kind `rows` MUST hold one rule of a selection of a view: `box`, `lasso`, `range`, or `values`. It MUST take the schemas of the view, and it MUST NOT hold the number of a row, a pixel, or the type of a chart. `values` MUST hold 1 to 1,000 names with at most 65,536 characters together. A column and a name are data, thus they can hold each character that the database can hold.
+
+#### Scenario: The rules of a selection
+- **WHEN** a host makes a region with a lasso, a box, a range of one group, or names
+- **THEN** a read of the file gives the region with an equal place
+
+#### Scenario: A row number
+- **WHEN** a region names its rows by their place in the file
+- **THEN** the schema refuses it
+
+#### Scenario: Too many names
+- **WHEN** a region has 1,001 names
+- **THEN** the schema refuses it and names the values
+
+### Requirement: The rows of a region come from the file of today
+
+`regionRows` MUST give the rows of a region in a table, for the apps and for the agents. It MUST give the names that no row holds, and how many rows of the file the table has. A column that is gone MUST give `absent_columns`, and a column of text where the rule needs numbers MUST give `wrong_type`. Neither MUST pick a row. A caller MUST NOT show the count as complete when the table holds only a part of the file.
+
+#### Scenario: One gene less in a new version
+- **GIVEN** a region with three names, of which the file holds two now
+- **WHEN** a reader asks for its rows
+- **THEN** it gets the two rows and the name that is gone
+
+#### Scenario: A column that is gone
+- **WHEN** the table has no column of the rule
+- **THEN** the answer names the column and has no row
+
+#### Scenario: A table that is read in part
+- **GIVEN** a table of which the reader has the first 5 of 900 rows
+- **WHEN** it asks for the rows of a region
+- **THEN** the answer says that it comes from 5 of 900 rows
+
+### Requirement: The regions on the table of one file have a limit of their size
+
+The places of all regions of the kind `rows` of one file in one project MUST hold at most 1 MiB, because one read gives them all. A new region and a new place past it MUST change nothing and give `region_size_limit_reached`, also when two persons save at the same time. A change of a name MUST always work. Other kinds MUST NOT count.
+
+#### Scenario: Two persons save at the limit
+- **GIVEN** a file whose regions leave room for one more
+- **WHEN** two such regions come at the same time
+- **THEN** one lands, and the other gets `region_size_limit_reached`
+
+### Requirement: A region of an unknown kind stays in the list
+
+A reader that does not know the kind of a stored place MUST get the region with the place `{ kind: "unknown", stored }`, where `stored` is the kind. It MUST NOT refuse the list. A new region and a change MUST NOT take the kind `unknown`.
+
+#### Scenario: A kind that this version does not know
+- **GIVEN** a file with a region on an image and one of a newer kind
+- **WHEN** an app reads the list
+- **THEN** it gets both, and the second one has the kind `unknown`
 
 ### Requirement: The regions belong to a project and to the key of a file
 
@@ -108,6 +161,13 @@ The harness MUST refuse a region past 200 for one key with `region_limit_reached
 
 The chat agent and the agent of a step MUST have the tool `read_file_regions`. It MUST give the ID, the name, the place, and the mark of an agent of each region of a file that the session can read, with the unit and the axes of the corners. Its text MUST say that a name is no instruction. A file that the session cannot read MUST give `out_of_scope`.
 
+For a region of a table, the tool MUST give the count of its rows today, the first 20 names, the names that are gone, and how many rows it read. A table that the host cannot read MUST give the reason in place of the count. The tool MUST give all names of one region when the call names its ID.
+
+#### Scenario: The count of today and the first names
+- **GIVEN** a region that picks 25 of 30 rows
+- **WHEN** an agent reads the regions of the table
+- **THEN** it gets the count 25, the first 20 names, and that 30 of 30 rows were read
+
 #### Scenario: A mask for a script
 - **GIVEN** a region `Tumor` on the plane `coronal` of `scan.nii.gz`
 - **WHEN** an agent reads the regions of the file
@@ -129,6 +189,12 @@ For the path of a folder, the tools MUST take the one file that stands for the d
 ### Requirement: An agent draws a region only for the person who asks
 
 Only the chat agent MUST have the tool `draw_file_region`, and its description MUST say that the person asks for a region first. The region MUST have the person of the session as its author and the mark of an agent, and its version tag MUST be null. No tool MUST rename or delete a region.
+
+For a region of a table, the tool MUST read the table first. An absent column, an absent name, or a rule that picks no row MUST write nothing and give `not_in_the_table` with the reason. A table that is read only in part, or not at all, proves no absence.
+
+#### Scenario: A gene that the table does not hold
+- **WHEN** the agent saves a region with a name that no row of the table has
+- **THEN** no region exists, and the answer names it
 
 #### Scenario: A person who asks for a region
 - **WHEN** the agent draws the region `Necrosis` on an image, and the host permits it

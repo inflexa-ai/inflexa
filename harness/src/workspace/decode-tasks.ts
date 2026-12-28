@@ -1,7 +1,7 @@
 /**
  * The decodes of untrusted file content that run in a decode worker (`lib/host-workers.ts`): a table, the columns of a
  * Parquet file, the files of a compressed file, the text of a PDF, the start of a gzip file, the header readout of a
- * container, the PNG of an SVG, the PNG of a chart card, and the card of a view of a table. The host reads the bytes through the read of the workspace, which confines the path,
+ * container, the PNG of an SVG, the PNG of a chart card, the card of a view of a table, and the counts of its regions. The host reads the bytes through the read of the workspace, which confines the path,
  * and sends a copy. The decode worker opens a named entry of a compressed file, decodes it, and sends the answer.
  *
  * An expected outcome (a missing entry, a table over the budget, a damaged file) is a variant of the answer. Only a
@@ -10,6 +10,7 @@
 
 import { Gunzip } from "fflate";
 
+import type { TableRegionPlace } from "../contracts/file-regions.js";
 import { readTypedCell } from "../contracts/table-cell.js";
 import { readContainer, type HostContainerFormat } from "../input-scan/container-readout.js";
 import type { PrefixReadout } from "../input-scan/readout.js";
@@ -20,7 +21,7 @@ import { parquetColumns, type ParquetColumns } from "../report-model/parquet-foo
 import { loadChartRuntime, renderCardSvg } from "../report-render/chart-export.js";
 import type { ChartExportSize } from "../report-render/design.js";
 import { viewCard, type ViewCardAnswer, type ViewCardInput, type ViewFileRows, type ViewFiles } from "../report-render/view-card.js";
-import { viewColumns } from "../report-render/view-rows.js";
+import { regionCount, ruleColumns, viewColumns, viewTable, type RegionCount } from "../report-render/view-rows.js";
 import { decodeTable, type TableDecode, type TableDecodeOptions, type TabularFormat } from "../report-model/production-resolver.js";
 import { listArchive, readArchiveEntry, type ArchiveEntry, type ArchiveKind, type EntryRefusal } from "../tools/script/archive.js";
 
@@ -85,6 +86,14 @@ export type ViewBudget = { readonly bytes: number; readonly cells: number };
 /** The card of a view from its file, the files of its trees, and the file of its tests. The rows stay in the worker. */
 export type ViewCardTask = { readonly kind: "view-card"; readonly files: ViewFiles<ViewFile>; readonly budget: ViewBudget } & ViewCardInput;
 
+/** The count of the rows of each region of a table. The rows stay in the worker, and at most `cellBudget` cells load. */
+export type RegionCountTask = {
+    readonly kind: "region-count";
+    readonly places: readonly TableRegionPlace[];
+    readonly mostNames: number;
+    readonly cellBudget: number;
+} & ViewFile;
+
 /** The columns and the count of the rows of a Parquet file, from the bytes of its footer. */
 export type ParquetColumnsTask = { readonly kind: "parquet-columns"; readonly bytes: ArrayBuffer };
 
@@ -97,7 +106,8 @@ export type HostTask =
     | ContainerReadoutTask
     | SvgPngTask
     | CardPngTask
-    | ViewCardTask;
+    | ViewCardTask
+    | RegionCountTask;
 
 /** A named entry that did not open. */
 export type EntryAnswer = { readonly kind: "entry"; readonly refusal: EntryRefusal };
@@ -132,7 +142,9 @@ export type HostTaskAnswer<T extends HostTask> = T extends TableTask
                 ? SvgPng
                 : T extends ViewCardTask
                   ? ViewCardAnswer | FileRefusal | OverBudget
-                  : never;
+                  : T extends RegionCountTask
+                    ? { readonly kind: "counts"; readonly counts: RegionCount[] } | TableRefusal
+                    : never;
 
 /** The file of a view that gave no row, and why. */
 type FileRefusal = { readonly kind: "file"; readonly path: string; readonly refusal: TableRefusal };
@@ -213,6 +225,25 @@ async function viewFileRows({ files, view, budget }: ViewCardTask): Promise<View
     return { table, trees, tests };
 }
 
+/** The counts, in the order of the places. A column that is gone fails only the regions that need it. */
+async function regionCounts(task: RegionCountTask): Promise<HostTaskAnswer<RegionCountTask>> {
+    const { path, archive, format, places, mostNames, cellBudget } = task;
+    const named = namedBytes(task.bytes, path, archive);
+    if ("kind" in named) return named;
+    const wanted = [...new Set(places.flatMap((place) => [...ruleColumns(place), ...(place.nameColumn === null ? [] : [place.nameColumn])]))];
+    const decode = (columns: readonly string[]): Promise<TableDecode> =>
+        decodeTable(format, named, { columns, cellBudget, numericText: false, cutAtBudget: true }, readTypedCell);
+    let decoded = await decode(wanted);
+    if (decoded.kind === "missing_columns") {
+        const { missing } = decoded;
+        decoded = await decode(wanted.filter((column) => !missing.includes(column)));
+    }
+    if (decoded.kind !== "rows") return decoded;
+    const { columns, rows, totalRows } = decoded;
+    const table = viewTable(columns, rows, format === "parquet" || format === "json");
+    return { kind: "counts", counts: places.map((place) => regionCount(place, table, totalRows, mostNames)) };
+}
+
 /** Run one decode task. The worker entry calls it, and a test can call it in its own process. */
 export async function runDecodeTask(task: HostTask): Promise<HostTaskAnswer<HostTask>> {
     switch (task.kind) {
@@ -253,6 +284,8 @@ export async function runDecodeTask(task: HostTask): Promise<HostTaskAnswer<Host
             const files = await viewFileRows(task);
             return "kind" in files ? files : viewCard(task, files);
         }
+        case "region-count":
+            return regionCounts(task);
         default: {
             const unhandled: never = task;
             throw new Error(`unhandled decode task: ${JSON.stringify(unhandled)}`);

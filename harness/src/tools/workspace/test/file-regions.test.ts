@@ -3,7 +3,7 @@ import { errAsync, okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../../__tests__/setup/postgres.js";
-import type { RegionPlace } from "../../../contracts/file-regions.js";
+import type { RegionPlace, TableRegionPlace } from "../../../contracts/file-regions.js";
 import type { AgentSession } from "../../../auth/types.js";
 import { ChatPartSchema } from "../../../contracts/schemas/chat-parts.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
@@ -48,6 +48,8 @@ const view: ProjectView = {
         indexRoots: [{ indexRootId: "src1", name: "Lab", root: { hostPath: "/roots/src1" }, protected: false }],
     },
 };
+/** 30 genes, of which the first 25 are up. */
+const DE = ["gene,log2fc,padj", ...Array.from({ length: 30 }, (_, at) => `G${at + 1},${at < 25 ? 2 : -2},0.0${at + 1}`)].join("\n");
 const TREE = {
     "scan.nii.gz": "x",
     "a.tif": "x",
@@ -56,6 +58,8 @@ const TREE = {
     "cells.zarr/.zgroup": "{}",
     "series/IM2": "x",
     "series/IM10": "x",
+    "de.csv": DE,
+    "book.xlsx": "x",
 };
 const keyOf = (path: string): string => `key of ${path}`;
 const workspaceOver = (files: HostFiles) => createWorkspaceFilesystem({ files, resolveProjectView: () => Promise.resolve(view) });
@@ -130,6 +134,60 @@ describe("read_file_regions", () => {
     });
 });
 
+const table = "/project/src1/de.csv";
+const placeOf = (rule: TableRegionPlace["rule"], members: Partial<TableRegionPlace> = {}): TableRegionPlace => ({
+    ...{ kind: "rows", sheet: null, nameColumn: "gene", rule },
+    ...members,
+});
+const up = placeOf({ kind: "range", column: "log2fc", from: 1, to: 9 });
+const genes = (...values: string[]): TableRegionPlace => placeOf({ kind: "values", column: "gene", values });
+const firstGenes = (count: number): string[] => Array.from({ length: count }, (_, at) => `G${at + 1}`);
+
+describe("read_file_regions on a table", () => {
+    const whole = { rows: 30, of: 30 };
+
+    it("scenario: The count of today and the first names", async () => {
+        await drawn(onDrive("p-table", "de.csv"), "Up", up);
+        await drawn(onDrive("p-table", "de.csv"), "Two genes", genes("G3", "OLD"));
+
+        expect(await read("p-table", table)).toMatchObject({
+            regions: [
+                { name: "Up", place: up, today: { status: "ok", count: 25, names: firstGenes(20), read: whole } },
+                { name: "Two genes", today: { status: "ok", count: 1, names: ["G3"], missing: { count: 1, names: ["OLD"] }, read: whole } },
+            ],
+            units: { rows: REGION_UNITS.rows },
+        });
+    });
+
+    it("scenario: A region of many names", async () => {
+        const region = await drawn(onDrive("p-many", "de.csv"), "Up", genes(...firstGenes(25)));
+
+        const listed = await read("p-many", table);
+        expect(listed).toMatchObject({ regions: [{ place: { rule: { values: firstGenes(20) } }, hiddenNames: 5 }] });
+
+        const { ctx } = contextOf("p-many");
+        const one = await createReadFileRegionsTool({ workspaceFs, pool }).execute({ path: table, region: region.id }, ctx);
+        const found = one._unsafeUnwrap();
+        expect(found).toMatchObject({ regions: [{ place: { rule: { values: firstGenes(25) } }, today: { count: 25, names: firstGenes(25) } }] });
+        expect(JSON.stringify(found)).not.toContain("hiddenNames");
+    });
+
+    it("scenario: A column that is gone from the table", async () => {
+        await drawn(onDrive("p-gone", "de.csv"), "Up", placeOf({ kind: "range", column: "lfc", from: 1, to: 9 }));
+        await drawn(onDrive("p-gone", "de.csv"), "One", genes("G1"));
+        expect(await read("p-gone", table)).toMatchObject({
+            regions: [{ today: { status: "absent_columns", columns: ["lfc"] } }, { today: { status: "ok", count: 1 } }],
+        });
+    });
+
+    it("scenario: A file that the host cannot count", async () => {
+        await drawn(onDrive("p-book", "book.xlsx"), "Up", { ...up, sheet: "DE" });
+        const found = await read("p-book", "/project/src1/book.xlsx");
+        expect(found).toMatchObject({ regions: [{ name: "Up", today: { status: "not_read" } }] });
+        expect(JSON.stringify(found)).toContain("book.xlsx has no table format");
+    });
+});
+
 describe("the keys of the host at a read", () => {
     const RENAMED = { "b.tif": keyOf("a.tif") };
 
@@ -184,6 +242,27 @@ describe("draw_file_region", () => {
         expect(asked).toEqual([ctx.session]);
         expect(emitted).toEqual([{ type: "data-file-region", source: ctx.session.provenance, data: { path, region } }]);
         expect(ChatPartSchema.safeParse({ type: "data-file-region", path, region }).success).toBe(true);
+    });
+
+    it("scenario: Genes that the person asks for", async () => {
+        const { ctx, emitted } = contextOf("p-genes");
+        const result = (await drawWith(yes).execute({ path: table, name: "Mine", place: genes("G1", "G2") }, ctx))._unsafeUnwrap();
+        expect(result).toMatchObject({ status: "ok", today: { count: 2, names: ["G1", "G2"] } });
+        expect((await listFileRegions(pool, onDrive("p-genes", "de.csv")))._unsafeUnwrap()).toMatchObject([{ name: "Mine", place: genes("G1", "G2") }]);
+        expect(emitted).toHaveLength(1);
+    });
+
+    it.each([
+        ["a name that the table does not hold", genes("G1", "TP53"), "TP53"],
+        ["a column that the table does not hold", placeOf({ kind: "range", column: "lfc", from: 0, to: 1 }), "lfc"],
+        ["a column of text", placeOf({ kind: "range", column: "gene", from: 0, to: 1 }), "gene"],
+        ["no row", placeOf({ kind: "range", column: "log2fc", from: 50, to: 60 }), "no row"],
+    ] as const)("scenario: A region that would pick something else: %s", async (_case, place, said) => {
+        const { ctx, emitted } = contextOf("p-wrong");
+        const result = (await drawWith(yes).execute({ path: table, name: "Wrong", place }, ctx))._unsafeUnwrap();
+        expect(result.status === "not_in_the_table" ? result.message : result.status).toContain(said);
+        expect((await listFileRegions(pool, onDrive("p-wrong", "de.csv")))._unsafeUnwrap()).toEqual([]);
+        expect(emitted).toEqual([]);
     });
 
     it("scenario: A person who can only read", async () => {

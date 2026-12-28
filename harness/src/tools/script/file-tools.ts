@@ -20,11 +20,13 @@ import { ok, err, type Result } from "neverthrow";
 import { z } from "zod";
 
 import type { AgentSession } from "../../auth/types.js";
+import type { TableRegionPlace } from "../../contracts/file-regions.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
 import { DECODE_ANSWER_LIMIT_BYTES, DECODE_DEADLINE_MS, DECODE_SLOT_MIB, ownBuffer, withDecodeSlot, type HostTaskFailure } from "../../lib/host-workers.js";
 import { detectFormat, type Row, type TabularFormat } from "../../report-model/production-resolver.js";
 import { CHART_EXPORT_SIZES, SCATTER_CROWD_ROWS } from "../../report-render/design.js";
 import { loadChartRuntime, plottedPoints, renderChartSvg } from "../../report-render/chart-export.js";
+import type { RegionCount } from "../../report-render/view-rows.js";
 import { parseUnknownRecord, UnknownArraySchema } from "../../lib/unknown-containers.js";
 import { projectFileHash } from "../../provenance/types.js";
 import type { WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
@@ -74,7 +76,7 @@ type ReadBytes = { readonly bytes: Buffer; readonly size: number; readonly hash:
 
 /** The arguments of one file read of a script tool. */
 type ScriptFileRead = {
-    readonly workspaceFs: WorkspaceFilesystem;
+    readonly workspaceFs: Pick<WorkspaceFilesystem, "readFile">;
     readonly session: AgentSession;
     readonly path: string;
     readonly entry: string | undefined;
@@ -260,6 +262,32 @@ export async function readTableRows(args: {
     if (table.cut) recordReadRefusal("over_budget");
     const note = table.cut ? cutNote(path, args.offset ?? 0, table.rows.length, table.columns, table.totalRows) : undefined;
     return ok({ hash: file.hash, size: file.size, columns: table.columns, rows: table.rows, totalRows: table.totalRows, note });
+}
+
+/** Count the rows of each region of one table, in the order of the places. A refusal is a line for the agent. */
+export async function countRegionRows(args: {
+    readonly workspaceFs: Pick<WorkspaceFilesystem, "readFile">;
+    readonly session: AgentSession;
+    readonly path: string;
+    readonly places: readonly TableRegionPlace[];
+    readonly mostNames: number;
+    readonly signal: AbortSignal | undefined;
+}): Promise<Result<RegionCount[], string>> {
+    const { workspaceFs, session, path, places, mostNames } = args;
+    const named = namedTable(path, undefined);
+    if (named.isErr()) return err(named.error);
+    const { format } = named.value;
+    const tooLarge = "a script of a run counts the rows of its regions";
+    const decoded = await readAndDecode(
+        { workspaceFs, session, path, entry: undefined, maxBytes: TABLE_READ_CAP_BYTES, tooLarge },
+        args.signal,
+        (bytes, { archive }) => ({ kind: "region-count", bytes, path, archive, format, places, mostNames, cellBudget: TABLE_CELL_BUDGET }),
+    );
+    return decoded.andThen(({ file, answer }) => {
+        if (answer.kind !== "counts") return err(tableRefusal({ path, entry: file.archive?.entry, tooLarge }, answer));
+        recordReadBytes(file.size);
+        return ok(answer.counts);
+    });
 }
 
 /** The name and the format of the table at a path, or of the entry inside it. */

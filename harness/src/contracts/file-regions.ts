@@ -1,6 +1,6 @@
 /**
- * A region: a named shape that a person, or an agent for a person, drew on a file. It serves an image, a volume, and a
- * map of cells. The routes of each host and the apps take these schemas, thus each host gives the same bodies.
+ * A region: a named shape that a person, or an agent for a person, drew on a file. It serves an image, a volume, a
+ * map of cells, and a table with its charts. The routes of each host and the apps take these schemas, thus each host gives the same bodies.
  *
  * Browser-safe: imports only `zod` and the modules beside it.
  */
@@ -8,6 +8,7 @@
 import { z } from "zod";
 
 import { slicesOf } from "./dataset-slices.js";
+import { boxRule, column, lassoRule, rangeRule, valuesRule } from "./row-rules.js";
 
 export { slicesOf } from "./dataset-slices.js";
 
@@ -15,6 +16,11 @@ export { slicesOf } from "./dataset-slices.js";
 export const MAX_FILE_REGIONS = 200;
 export const MIN_REGION_CORNERS = 3;
 export const MAX_REGION_CORNERS = 64;
+/** The names of one region of a table, and the characters of all its names together. */
+export const MAX_REGION_NAMES = 1_000;
+export const MAX_REGION_NAME_CHARS = 65_536;
+/** The bytes of the places of all regions on the table of one file, because one read gives them all. */
+export const MAX_TABLE_REGION_BYTES = 1024 * 1024;
 
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- no builtin tests a set of code points: the control characters, the separators of lines, and the marks of a text direction, which can show a name as another one. With `u`, `Cs` is only an unpaired surrogate.
 const REFUSED = /[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c\ufeff]/u;
@@ -48,6 +54,40 @@ const layers = z
 
 export const VOLUME_PLANES = ["axial", "coronal", "sagittal"] as const;
 
+const namesRule = valuesRule(MAX_REGION_NAMES).refine(({ values }) => values.reduce((sum, value) => sum + value.length, 0) <= MAX_REGION_NAME_CHARS, {
+    message: `at most ${String(MAX_REGION_NAME_CHARS)} characters of names`,
+    path: ["values"],
+});
+
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- with `u`, `Cs` is only an unpaired surrogate, and the target of the library has no `isWellFormed`.
+const UNPAIRED = /\p{Cs}/u;
+
+/** A column and a value of a table are data, thus each character is good that the database can hold. */
+const isStorable = (text: string | null | undefined): boolean => typeof text !== "string" || !(text.includes("\u0000") || UNPAIRED.test(text));
+
+function textsOfRule(rule: z.infer<typeof tableRule>): (string | null | undefined)[] {
+    if (rule.kind === "box" || rule.kind === "lasso") return [rule.x.column, rule.y.column];
+    return [rule.column, rule.group?.column, rule.group?.value, ...(rule.kind === "values" ? rule.values : [])];
+}
+
+const tableRule = z.discriminatedUnion("kind", [boxRule, lassoRule, rangeRule, namesRule]);
+
+/**
+ * Rows of a table by what they are, thus the region holds in each chart of the table and in a new version of the file. It
+ * names no row by its number. `nameColumn` names the rows for a reader. `sheet` is null for a file that has no sheets.
+ */
+const tablePlace = z
+    .strictObject({
+        kind: z.literal("rows"),
+        sheet: column().nullable(),
+        nameColumn: column().nullable(),
+        rule: tableRule,
+    })
+    .refine(({ sheet, nameColumn, rule }) => [sheet, nameColumn, ...textsOfRule(rule)].every(isStorable), {
+        message: "no NUL character and no unpaired surrogate",
+    });
+export type TableRegionPlace = z.infer<typeof tablePlace>;
+
 /** Where a region is. The unit of the corners belongs to the kind. */
 export const RegionPlaceSchema = z.discriminatedUnion("kind", [
     /** The corners are pixels of the full image. `image` is the name of the image in the file, or null for its first image. */
@@ -59,6 +99,7 @@ export const RegionPlaceSchema = z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("volume"), plane: z.enum(VOLUME_PLANES), corners: cornersOf(RegionPointSchema), through: RegionPointSchema.nullable() }),
     /** The corners are coordinates of the map. */
     z.strictObject({ kind: z.literal("cells"), map: text(200), corners: cornersOf(RegionPairSchema) }),
+    tablePlace,
 ]);
 export type RegionPlace = z.infer<typeof RegionPlaceSchema>;
 
@@ -78,10 +119,19 @@ export const UpdateFileRegionSchema = z
     .refine(({ name, place }) => name !== undefined || place !== undefined, { message: "a name, a place, or both" });
 export type UpdateFileRegion = z.infer<typeof UpdateFileRegionSchema>;
 
+/** A place of a kind that a newer version stored. `stored` is that kind. One such region must not hide the other ones of its file. */
+const unknownPlace = z.strictObject({ kind: z.literal("unknown"), stored: z.string() });
+const anyPlace = z.union([
+    RegionPlaceSchema,
+    unknownPlace,
+    z.looseObject({ kind: z.string() }).transform(({ kind }): z.infer<typeof unknownPlace> => ({ kind: "unknown", stored: kind })),
+]);
+
 /** A region as each host gives it. An app can be older than its host, thus a member that it does not know is no fault. */
 export const FileRegionSchema = z.object({
     id: z.string(),
     ...DrawnRegionSchema.shape,
+    place: anyPlace,
     /** The ID of the person who drew it, or for whom an agent did. */
     author: z.string().nullable(),
     byAgent: z.boolean(),
