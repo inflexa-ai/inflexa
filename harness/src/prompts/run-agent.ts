@@ -115,8 +115,9 @@ analysis takes its facts from it:
    which open questions can be extracted.
 
 \`aboutLine\` is the line under the name of the analysis in a list. It is about the
-whole analysis: its question, with the strongest result when there is one. It does
-not say that a run is complete, and it does not name the steps or the methods. A run
+whole analysis, and not about this run: its goal, with the strongest result of all
+its work when there is one. "The analysis so far" of your first message gives the
+goal and the earlier findings. It does not say that a run is complete, and it does not name the steps or the methods. A run
 that only looks at a file or counts something leaves it out.
 
 ### The Files of the Run

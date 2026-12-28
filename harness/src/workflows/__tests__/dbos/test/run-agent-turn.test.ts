@@ -35,7 +35,6 @@ import { parseJsonAs } from "../../../../lib/parse-json.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
 import { createCallLock } from "../../../../loop/call-lock.js";
 import type { LoopOptions } from "../../../../loop/run-loop.js";
-import { createPostgresMemory } from "../../../../memory/postgres-memory.js";
 import { makeSession } from "../../../../providers/__fixtures__/session.js";
 import type { ChatProvider } from "../../../../providers/types.js";
 import { RunSynthesisSchema } from "../../../../schemas/run-synthesis.js";
@@ -52,6 +51,7 @@ import { readAccessOver } from "../../../../workspace/__fixtures__/read-access.j
 import type { SessionFileWrite } from "../../../../workspace/session-files.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView, type ProjectViewFailure } from "../../../../workspace/project-view.js";
 import { completeProfileOfSource, sourceProfileResult, viewOfSources } from "../../../../app/__fixtures__/session-profiles.js";
+import { createPostgresMemory } from "../../../../memory/postgres-memory.js";
 
 /** A pause whose reads of the host run with no row. */
 const inPlace = <T>(reads: () => Promise<T>): Promise<T> => reads();
@@ -130,6 +130,9 @@ function viewOfHost(): ResultAsync<ProjectView, ProjectViewFailure> {
 const turns = registerRunAgentTurns({
     get pool() {
         return rig.pool;
+    },
+    get memory() {
+        return createPostgresMemory({ pool: rig.pool });
     },
     kinds,
     get watches() {

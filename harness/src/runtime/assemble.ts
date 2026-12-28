@@ -626,6 +626,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     // The run agent of each run: its wake turns run under the session of the run, and its pause is a pause of the run.
     const runAgentDeps: RunAgentDeps = {
         pool: conversation.pool,
+        memory,
         kinds: inboxKinds,
         watches: threadWatches,
         instances,
