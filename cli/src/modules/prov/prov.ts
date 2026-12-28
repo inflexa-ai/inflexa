@@ -1,5 +1,5 @@
 import { ok, err, type Result } from "neverthrow";
-import { ProvActivity, ProvEntity, type ProvDocument } from "@inflexa-ai/tsprov";
+import { ProvActivity, type ProvDocument } from "@inflexa-ai/tsprov";
 import { applyProvEvent, computeChainHash, signHexDigest, PROV_UNIFY_OPTIONS, type ProvEvent } from "@inflexa-ai/prov-kernel";
 import type { BusEvent, StampedEvent } from "../../types/events.ts";
 import type { ProvActor } from "../../types/prov.ts";
@@ -129,28 +129,34 @@ function toKernelEvent(event: StampedProvEvent): ProvEvent {
 }
 
 /**
- * True for an act with an unknown model that the document already holds whole. Recovered work emits its earlier acts
- * again, and their provider is not known then. A second record would say `modelRecorded = false` of an act whose model
- * the first record names. A step that ends again with another time or status is a new end, and a call that writes another
- * file is a new act under the id of the call, thus neither is a repeat.
+ * Append an act. Recovered work emits its earlier acts again, and their model is not known then. A second record of such
+ * an act would say `modelRecorded = false` of an act whose model the first record names. Thus a repeat adds only the
+ * records that the document does not hold, for example another file of the same call or a new read, and never the activity again.
  */
-function isRepeatWithUnknownModel(doc: ProvDocument, event: ProvEvent): boolean {
-    if (!("model" in event) || event.model === undefined) return false;
-    if (!(Array.isArray(event.model) ? event.model.includes(null) : event.model === null)) return false;
+function appendAct(doc: ProvDocument, event: ProvEvent): void {
+    const isModelUnknown = "model" in event && (Array.isArray(event.model) ? event.model.includes(null) : event.model === null);
+    if (!isModelUnknown) {
+        applyProvEvent(provModel, doc, event);
+        return;
+    }
     const act = provModel.freshDocument({ analysisId: event.analysisId });
     applyProvEvent(provModel, act, event);
-    const endOf = (activity: ProvActivity): string => `${Date.parse(String(activity.getEndTime()))} ${activity.getAttribute("inflexa:status").join()}`;
-    const holdsEachEntity = act.getRecords(ProvEntity).every((entity) => entity.identifier !== null && doc.getRecord(entity.identifier).length > 0);
-    return (
-        holdsEachEntity &&
-        act.getRecords(ProvActivity).some(
-            (activity) =>
-                activity.identifier !== null &&
-                doc.getRecord(activity.identifier).some(
-                    // The reads of a step declare its activity before its end, and only the end gives the type.
-                    (held) => held instanceof ProvActivity && held.getAssertedTypes().length > 0 && endOf(held) === endOf(activity),
-                ),
-        )
+    if (!act.getRecords(ProvActivity).some((activity) => holdsActivity(doc, activity))) {
+        applyProvEvent(provModel, doc, event);
+        return;
+    }
+    for (const record of act.getRecords()) {
+        if (record.identifier === null || doc.getRecord(record.identifier).length === 0) doc.addRecord(record);
+    }
+}
+
+/** True when the document holds the activity with its type, its end, and its status. A step that ends again with another time or status is a new end. */
+function holdsActivity(doc: ProvDocument, activity: ProvActivity): boolean {
+    const endOf = (one: ProvActivity): string => `${Date.parse(String(one.getEndTime()))} ${one.getAttribute("inflexa:status").join()}`;
+    if (activity.identifier === null) return false;
+    return doc.getRecord(activity.identifier).some(
+        // The reads of a step declare its activity before its end, and only the end gives the type.
+        (held) => held instanceof ProvActivity && held.getAssertedTypes().length > 0 && endOf(held) === endOf(activity),
     );
 }
 
@@ -167,9 +173,7 @@ function onEvent(event: StampedEvent): void {
     // the step, orphaning its outputs. So a defect in one builder must drop that single record (log +
     // skip the dirty-mark), never crash the emitting mutation/step.
     try {
-        const act = toKernelEvent(event);
-        if (isRepeatWithUnknownModel(doc, act)) return;
-        applyProvEvent(provModel, doc, act);
+        appendAct(doc, toKernelEvent(event));
     } catch (err) {
         log.error({ type: event.type, analysisId: event.analysisId, err }, "prov builder threw; record dropped");
         return;

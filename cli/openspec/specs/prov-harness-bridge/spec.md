@@ -150,10 +150,12 @@ the model id of each reply, and the realization SHALL put the slug before it. No
 records its provider, and a change of the connection starts a new process. Thus the
 realization SHALL give a null model for the replies of work that a recovery resumes, and
 it MUST NOT guess the provider. The boot SHALL read the ids of the live workflows before
-DBOS launches: a run or a chat turn with such an id is resumed work. Background work
-belongs to the turn that started it. After a failed read, the process SHALL name no
-model. Resumed work emits its earlier acts again: the recorder SHALL skip an act with no
-model only when the document holds the act with each of its files. A pause, an approval, and a change of the model of an
+DBOS launches: a run or a chat turn with such an id is resumed work. Only a run or a chat
+turn that started in this process names its models, thus the late cancel of an earlier run
+names none. Background work belongs to the turn that started it. After a failed read, the process SHALL name no
+model. Resumed work emits its earlier acts again: when the document holds an act, a repeat with
+no model SHALL add only the records that the document does not hold, and it MUST NOT
+change what the document says of the model. A pause, an approval, and a change of the model of an
 agent start no new process, thus they change nothing. The
 realization MUST NOT read the configured model. The mapping SHALL use
 the harness-supplied `analysisId` unchanged and SHALL pass timestamps through without

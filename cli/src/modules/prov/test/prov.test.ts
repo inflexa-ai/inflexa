@@ -1285,7 +1285,10 @@ describe("provenance recorder handles execution events (bus → flush → signed
 
         const by = { model: "m" } as const;
         /** One process of the program: its connection, and the work that was live before its start. */
-        const processOf = (slug: string, resumed: readonly string[]) => createProvenanceSeam(createReplyProvider(slug, () => new Set(resumed)));
+        const processOf = (slug: string, resumed: readonly string[]) => {
+            const replies = createReplyProvider(slug, () => new Set(resumed));
+            return { turnStarted: replies.workStarted, ...createProvenanceSeam(replies) };
+        };
         const endProcess = async (): Promise<void> => {
             await flushProvenanceAsync();
             resetProvenanceRecorderForTests();
@@ -1360,12 +1363,15 @@ describe("provenance recorder handles execution events (bus → flush → signed
             const write = (invocationId: string, path = `${invocationId}.md`) =>
                 ({ type: "write-file", analysisId: "a1", by, threadId: "t1", path, hash: `hash-${path}`, size: 1, tool: "write_file", invocationId }) as const;
             const first = processOf("anthropic", []);
+            first.turnStarted("turn-1");
             first.emitSessionEvent(write("before"), session("turn-1"));
             await endProcess();
 
             const second = processOf("openai", ["turn-1"]);
+            second.turnStarted("turn-1");
             second.emitSessionEvent(write("before"), session("turn-1"));
             second.emitSessionEvent(write("after"), session("turn-1"));
+            second.turnStarted("turn-2");
             second.emitSessionEvent(write("next"), session("turn-2"));
             // Background work of the resumed turn ends after the next turn of the thread started.
             second.emitSessionEvent(write("late"), session("turn-1"));
@@ -1383,6 +1389,42 @@ describe("provenance recorder handles execution events (bus → flush → signed
                 expect(modelsOf(callOf(id))).toEqual([]);
                 expect(isUnrecorded(callOf(id))).toBe(true);
             }
+        });
+
+        test("the late cancel of a run that no recovery resumed names no model", async () => {
+            // The workflow of the run ended before this process, and only the cancel of its row was left.
+            const second = processOf("openai", []);
+            second.emitRunEvent({ ...step, stepId: "s1", status: "canceled", atMs: 2_000 });
+
+            const { modelsOf, isUnrecorded } = await statementsOf();
+            expect(modelsOf("step-r1-s1")).toEqual([]);
+            expect(isUnrecorded("step-r1-s1")).toBe(true);
+        });
+
+        test("a repeat of a command adds its new input, and keeps the model on record", async () => {
+            const output: ProvFileRef = { path: "runs/r1/s1/output/a.csv", hash: "h-out", size: 1, producer: "command" };
+            const input = (name: string) => ({ path: `data/${name}.csv`, hash: `h-${name}`, source: "input" as const });
+            const ranCommand = (named: ProvModelId | null, inputs: readonly string[]) =>
+                Bus.emit("inflexa", {
+                    type: "prov.command_executed",
+                    analysisId: "a1",
+                    actor: system,
+                    step: { runId: "r1", stepId: "s1" },
+                    model: named,
+                    command: { kind: "command", command: "python a.py", exitCode: 0, outputs: [output], inputs: inputs.map(input) },
+                });
+            // The document holds the file of the second input already, thus only its edge to the command is new.
+            Bus.emit("inflexa", { type: "prov.input_used", analysisId: "a1", actor: system, step: { runId: "r0", stepId: "s0" }, input: input("second") });
+            ranCommand("anthropic/m", ["first"]);
+            await endProcess();
+            ranCommand(null, ["first", "second"]);
+
+            const { provn, modelsOf } = await statementsOf();
+            const commandQn = commandQName({ runId: "r1", stepId: "s1" }, [output]);
+            const reads = provn.split("\n").filter((line) => line.includes("used(") && line.includes(commandQn));
+            expect(reads.map((line) => ["first", "second"].find((name) => line.includes(fileQName(input(name))))).sort()).toEqual(["first", "second"]);
+            expect(modelsOf(commandQn)).toEqual(["anthropic/m"]);
+            expect(provn).not.toContain("modelRecorded");
         });
 
         test("each file of one call of a resumed turn is recorded, and an act with no id of its work names no model", async () => {

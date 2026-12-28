@@ -70,23 +70,26 @@ import { messageOf } from "../../lib/cause.ts";
 
 /** Which provider answered the replies of a piece of work: a run by its run id, and a chat turn by its turn id. */
 export type ReplyProvider = {
-    /** The provider slug, or `null` for work that a recovery resumed and for work with no id. */
+    /** Note that the body of a run or of a chat turn runs in this process. A recovery notes its resumed work too. */
+    readonly workStarted: (id: string) => void;
+    /** The provider slug for work that started in this process, else `null`. */
     readonly ofWork: (id: string | undefined) => string | null;
 };
 
 /**
  * One connection answers each reply of a process, because a change of the connection starts a new process. No reply
- * records its provider. Thus resumed work has no known provider: it can hold replies of the connection of an earlier
- * process. `resumed` gives the ids of the workflows that were live before the launch of DBOS, which are the ones that a
- * recovery can resume, or `null` when nobody could read them. A pause or an approval waits in its process, thus it
- * changes nothing.
+ * records its provider. Thus only work that started in this process has a known provider: other work can hold replies of
+ * the connection of an earlier process. `resumed` gives the ids of the workflows that were live before the launch of
+ * DBOS, which are the ones that a recovery can resume, or `null` when nobody could read them. A pause or an approval
+ * waits in its process, thus it changes nothing.
  */
 export function createReplyProvider(slug: string, resumed: () => ReadonlySet<string> | null): ReplyProvider {
+    const started = new Set<string>();
     return {
-        ofWork: (id) => {
-            const ids = resumed();
-            return id === undefined || ids === null || ids.has(id) ? null : slug;
+        workStarted: (id) => {
+            if (resumed()?.has(id) === false) started.add(id);
         },
+        ofWork: (id) => (id !== undefined && started.has(id) ? slug : null),
     };
 }
 
@@ -474,6 +477,7 @@ export function createRunProvenanceEmitter(replies: ReplyProvider): (event: RunP
     return (event: RunProvenanceEvent): void => {
         switch (event.type) {
             case "run_started":
+                replies.workStarted(event.runId);
                 Bus.emit("inflexa", {
                     type: "prov.run_started",
                     analysisId: event.analysisId,
