@@ -40,7 +40,7 @@ export const MAX_VIEW_NAMES = 50;
 export const MAX_FILTER_ITEMS = 100;
 export const MAX_VIEW_FILTERS = 32;
 /** The genes that the table of the cells shows as columns. */
-const MAX_TABLE_GENES = 50;
+export const MAX_TABLE_GENES = 50;
 
 const id = z.string().min(1);
 const listOf = <Item extends z.ZodType>(item: Item, most: number): z.ZodDefault<z.ZodArray<Item>> => z.array(item).max(most).default([]);
@@ -387,14 +387,12 @@ const pointSize = orNull(z.number().positive().max(20));
 /** The groups that the legend hides. Null names the rows with no group, because a group can have an empty name. */
 const hiddenGroups = listOf(z.string().nullable(), MAX_FILTER_ITEMS);
 
-const textSize = orNull(z.enum(["small", "medium", "large"]));
-
 /** Each null is the value of the chart itself. */
 const look = z
     .strictObject({
         opacity,
         pointSize,
-        textSize,
+        textSize: orNull(z.enum(["small", "medium", "large"])),
         hideGrid: z.boolean().default(false),
         hideGuides: z.boolean().default(false).describe("The lines of the cut-offs."),
         samples: orNull(z.boolean()).describe("One point for each row over the bars of means or the boxes."),
@@ -413,6 +411,14 @@ const tableState = z
     .prefault({});
 
 const pair = z.tuple([z.number(), z.number()]);
+const lowToHigh = pair.refine(([low, high]) => low < high, { message: "The low end is less than the high end." });
+
+/** The zoomed part of a chart of points. It is apart from the limits of `axes`, which a person typed and which stay when the zoom ends. */
+const chartCamera = orNull(z.strictObject({ x: lowToHigh, y: lowToHigh })).describe(
+    "The part of the chart that shows, in the unit of the limits of the axes. Null shows the whole chart.",
+);
+
+const hideRegions = z.boolean().default(false).describe("The saved regions on the content.");
 
 const saved = orNull(z.strictObject({ id, name: z.string().min(1) })).describe("The saved region that the shape shows. Null is a shape that nobody saved.");
 
@@ -442,6 +448,9 @@ const cellFilter = z.discriminatedUnion("kind", [
     rowsFilter,
 ]);
 
+export const STRUCTURE_COLORINGS = ["secondary", "confidence", "chain"] as const;
+export const ResiduesSchema = z.strictObject({ chain: z.string(), start: z.int(), end: z.int() });
+
 const GENOME_TRACKS = ["genes", "coverage", "reads", "variants"] as const;
 
 const labelPoints = listOf(ViewRowSchema, MAX_VIEW_NAMES).describe("The points that show their name beside them.");
@@ -457,6 +466,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         form,
         chart: orNull(ViewChartSchema).describe("Null lets the app pick the chart from the columns."),
         axes: z.strictObject({ x: axis, y: axis }).prefault({}),
+        camera: chartCamera,
         filters: listOf(ViewFilterSchema, MAX_VIEW_FILTERS),
         table: tableState,
         labels: z
@@ -483,7 +493,6 @@ export const ViewSchema = z.discriminatedUnion("kind", [
             ]),
         ),
         hideCode: z.boolean().default(false).describe("The code of a notebook."),
-        textSize,
     }),
     z.strictObject({ kind: z.literal("run"), runId: id, stepId: orNull(id) }),
     z.strictObject({ kind: z.literal("plan"), planId: id }),
@@ -510,6 +519,8 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         pointSize,
         hiddenGroups,
         hideNames: z.boolean().default(false).describe("The names of the groups on the map."),
+        hideRegions,
+        camera: chartCamera,
         labels: z.strictObject({ points: labelPoints }).prefault({}),
         filters: listOf(cellFilter, MAX_VIEW_FILTERS).describe(CELL_COLUMN),
         table: tableState.describe(CELL_COLUMN),
@@ -534,6 +545,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         camera: orNull(z.strictObject({ center: pair, zoom: z.number().positive() })).describe(
             "The middle in pixels of the full image, and the pixels of the screen for each pixel of the full image. Null shows the whole image.",
         ),
+        hideRegions,
         region: orNull(imageRegion).describe("The selected rectangle or free shape of the shown image, in pixels of the full image."),
     }),
     z.strictObject({
@@ -548,6 +560,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
             "The middle in mm of the shown plane, and the pixels of the screen for each mm. Null shows the whole slice.",
         ),
         window: orNull(pair),
+        hideRegions,
         region: orNull(volumeRegion).describe("The selected shape on one slice of `plane`: x, y, and z of each corner in mm in RAS."),
     }),
     z.strictObject({
@@ -559,8 +572,8 @@ export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({
         kind: z.literal("structure"),
         source,
-        coloring: orNull(z.enum(["secondary", "confidence", "chain"])),
-        residues: orNull(z.strictObject({ chain: z.string(), start: z.int(), end: z.int() })),
+        coloring: orNull(z.enum(STRUCTURE_COLORINGS)),
+        residues: orNull(ResiduesSchema),
     }),
 ]);
 export type View = z.infer<typeof ViewSchema>;
@@ -570,6 +583,74 @@ export type ViewOf<Kind extends View["kind"]> = Extract<View, { kind: Kind }>;
 
 /** A view of a file. */
 export type FileView = Extract<View, { source: unknown }>;
+
+type MemberOf<Kind extends FileView["kind"]> = Exclude<keyof ViewOf<Kind>, "kind" | "source">;
+
+/** How the agent learns the value: `drawn`, the content reports the value that shows, also for a null of the state, or `held`, the state goes as it is. */
+type MemberRead = "drawn" | "held";
+/** What changes the member for the agent. `person`: no tool does, and a live view clears it. `none`: no tool does yet. */
+type MemberSetter = "show_file" | "draw_chart" | "person" | "none";
+
+const held = <Setter extends MemberSetter>(set: Setter): { readonly read: "held"; readonly set: Setter } => ({ read: "held", set });
+const drawn = <Setter extends MemberSetter>(set: Setter): { readonly read: "drawn"; readonly set: Setter } => ({ read: "drawn", set });
+
+/** The decision for each member of each view of a file: how the agent reads it, and what sets it. A member with no decision does not compile. */
+export const VIEW_MEMBERS = {
+    table: {
+        sheet: drawn("show_file"),
+        form: drawn("show_file"),
+        chart: drawn("draw_chart"),
+        axes: held("show_file"),
+        camera: held("draw_chart"),
+        filters: held("show_file"),
+        table: held("show_file"),
+        labels: held("show_file"),
+        selection: held("person"),
+        look: held("draw_chart"),
+        columnNames: held("draw_chart"),
+    },
+    file: { place: held("show_file"), hideCode: held("none") },
+    cells: {
+        form: drawn("show_file"),
+        map: drawn("show_file"),
+        color: drawn("show_file"),
+        range: held("none"),
+        split: held("show_file"),
+        opacity: held("none"),
+        pointSize: held("none"),
+        hiddenGroups: held("none"),
+        hideNames: held("none"),
+        hideRegions: held("none"),
+        camera: held("none"),
+        labels: drawn("none"),
+        filters: drawn("show_file"),
+        table: held("show_file"),
+        genes: held("show_file"),
+        selection: held("person"),
+    },
+    image: {
+        image: drawn("show_file"),
+        plane: drawn("show_file"),
+        time: drawn("none"),
+        channels: drawn("show_file"),
+        ranges: drawn("none"),
+        colors: held("none"),
+        camera: held("none"),
+        hideRegions: held("none"),
+        region: held("person"),
+    },
+    volume: {
+        plane: held("show_file"),
+        place: held("none"),
+        slice: drawn("show_file"),
+        camera: held("none"),
+        window: drawn("show_file"),
+        hideRegions: held("none"),
+        region: held("person"),
+    },
+    genome: { locus: held("show_file"), hiddenTracks: held("none") },
+    structure: { coloring: held("show_file"), residues: held("show_file") },
+} as const satisfies { readonly [Kind in FileView["kind"]]: Readonly<Record<MemberOf<Kind>, { readonly read: MemberRead; readonly set: MemberSetter }>> };
 
 /**
  * What a card opens beside the chat. `new` opens a tab, and `open` changes the tab that was open when the person sent

@@ -24,12 +24,12 @@ The card of a chart and the card of files MUST be able to hold a live view: the 
 `show_file` MUST take a view in a short form for a call with one file. The short form MUST hold the kind of the view and only these controls:
 
 - a table: the form, the sheet, the color of its chart, the filters, the limits of the axes, the points with a name, and one sort key
-- cells: the form, the map, the color (one column, or 1 to 3 genes), the split, the filters, and one sort key
+- cells: the form, the map, the color (one column, or 1 to 3 genes), the split, the filters, one sort key, and the genes of the table
 - a file: a page or a line
-- an image: the channels
-- a volume: the slice
+- an image: the name of the image, the plane, and the channels
+- a volume: the plane, the slice, and the window of its contrast
 - a genome: the locus
-- a structure: no control
+- a structure: the residues and the coloring
 
 A filter MUST be one shape for tables and cells: a column with a set of values, or with one or both ends of a range, and `exclude` for the opposite of a set or of a range with both ends. In a new tab, each control that the agent does not give MUST have the default of the view. A control that the kind does not have, a view for more than one file, and a tab with no view MUST give no card, and the result MUST say why.
 
@@ -45,9 +45,9 @@ A filter MUST be one shape for tables and cells: a column with a set of values, 
 
 ### Requirement: A change of the open view keeps what the agent does not name
 
-With the tab `open`, `show_file` MUST put the short form over the open view of the newest message of the person. When that message holds no view, no card MUST show, also when an older message holds one. Each member that the agent does not name MUST stay, also one end of an axis whose other end the agent gives. A limit of null MUST be the limit of the data. A new color MUST show each group again, and it MUST end the limits of the color scale, because both hold values of the color before. A slice MUST replace the point of the three planes. A filter MUST replace the filters of its column only, and a filter with a column and no condition MUST remove them. A color by genes MUST keep the mean of the genes. The newest message MUST include one that came during the request that made the call. When the open tab does not show this file, shows it as another kind, or shows a file that the person of the session cannot read, no card MUST show, and the result MUST say so. Two forms of one path MUST name the same file.
+With the tab `open`, `show_file` MUST put the short form over the open view of the newest message of the person. When that message holds no view, no card MUST show, also when an older message holds one. Each member that the agent does not name MUST stay, also one end of an axis whose other end the agent gives. A limit of null MUST be the limit of the data. A new color MUST show each group again, and it MUST end the limits of the color scale, because both hold values of the color before. A slice MUST replace the point of the three planes. Another plane of a volume MUST end the slice and the camera, and the point MUST stay. New limits of the axes, and another map, MUST end the camera of the chart, because the camera hides them. A filter MUST replace the filters of its column only, and a filter with a column and no condition MUST remove them. A color by genes MUST keep the mean of the genes. The newest message MUST include one that came during the request that made the call. When the open tab does not show this file, shows it as another kind, or shows a file that the person of the session cannot read, no card MUST show, and the result MUST say so. Two forms of one path MUST name the same file.
 
-Another sheet of a workbook MUST start with no state of the open sheet: no filter, sort, search, selection, chart, or other control of the open sheet MUST stay. Each control that the agent gives with the new sheet MUST apply. The name of the open sheet MUST change nothing. An open view with no name of its sheet shows the first sheet, and each name of a sheet is another sheet there, because the view does not hold the name of the first sheet.
+Another image of a file MUST start with no state of the open image, but the saved regions stay hidden when they were. Another sheet of a workbook MUST start with no state of the open sheet: no filter, sort, search, selection, chart, or other control of the open sheet MUST stay. Each control that the agent gives with the new sheet MUST apply. The name of the open sheet MUST change nothing. An open view with no name of its sheet shows the first sheet, and each name of a sheet is another sheet there, because the view does not hold the name of the first sheet.
 
 A color of a chart MUST change only the member that gives its colors. For a chart whose `group` also splits its rows, for example a Manhattan plot, no card MUST show, and the result MUST send the agent to `draw_chart`.
 
@@ -62,6 +62,24 @@ A color of a chart MUST change only the member that gives its colors. For a char
 - **GIVEN** an open table with a filter by a lasso and a filter on `padj`
 - **WHEN** the agent sets another range on `padj`
 - **THEN** the view has the lasso and the new range
+
+#### Scenario: New limits on a zoomed chart
+
+- **GIVEN** an open volcano plot with a camera
+- **WHEN** the agent sets the minimum of its x axis
+- **THEN** the view on the card has the minimum and no camera, and a change of only the sort keeps the camera
+
+#### Scenario: Another plane of a scan
+
+- **GIVEN** an open volume with a slice, a camera, and a point in mm
+- **WHEN** the agent shows another plane
+- **THEN** the point stays, and the slice and the camera are null
+
+#### Scenario: Another image of a file
+
+- **GIVEN** an open image with channels, ranges, and a camera
+- **WHEN** the agent shows another image of the file
+- **THEN** the view has the new name and none of them
 
 #### Scenario: The agent shows another sheet
 

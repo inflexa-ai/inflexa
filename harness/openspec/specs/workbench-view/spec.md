@@ -391,12 +391,48 @@ The view of a volume MUST hold a camera or null: the middle in mm of the shown p
 
 ### Requirement: The view of a file keeps its settings
 
-The view of a file MUST hold whether its code is hidden, false by default, and the size of its text: small, medium, large, or null for the size of the app.
+The view of a file MUST hold whether its code is hidden, false by default.
 
 #### Scenario: A notebook with no code
 
-- **WHEN** a person hides the code of a notebook and sets a large text
-- **THEN** the view holds the two, and a view with neither of them shows the code and has a null size
+- **WHEN** a person hides the code of a notebook
+- **THEN** the view holds it, and a view with no such member shows the code
+
+### Requirement: The view of a chart keeps its zoom
+
+The view of a table and the view of cells MUST hold a camera or null: the two ends of the x axis and of the y axis that show in a chart of points, each low end less than its high end. The ends MUST have the unit of the limits of the axes. Null MUST be the whole chart. The limits of the axes MUST stay apart from the camera, because a person typed them and they stay when the zoom ends.
+
+#### Scenario: A zoom into a chart
+
+- **WHEN** a view of a table or of cells holds a camera with x from -2 to 2 and y from 0 to 12
+- **THEN** the parse keeps it, it refuses y from 12 to 0, and a view with no camera has null
+
+### Requirement: A view says whether the saved regions show
+
+The view of an image, of a volume, and of cells MUST hold whether the saved regions are hidden on the content, false by default.
+
+#### Scenario: Hidden regions
+
+- **WHEN** a person hides the saved regions of an image
+- **THEN** the view holds it, and a view with no such member shows the regions
+
+### Requirement: A comparison names its matched columns
+
+The second side of an open tab MUST hold the pairs of columns that match now, at most 32, and none by default. Each pair MUST name the column of the open side and the column of the second side. A pair with an unsafe name MUST go, and the other pairs MUST stay.
+
+#### Scenario: Two files with a matched column
+
+- **WHEN** the column `gene` of the open table matches the column `symbol` of the second one
+- **THEN** the message holds the pair, and the agent reads it
+
+### Requirement: Each member of a view has a decision
+
+The contract MUST give one table with each member of each view of a file, but its kind and its source. For each member, the table MUST say if the app reports the value that shows or the value of its state, and what sets the member: `show_file`, `draw_chart`, only the person, or nothing yet. A member with no decision MUST NOT compile. `show_file` MUST change each member that the table gives to it, and a live view MUST clear each member of the person.
+
+#### Scenario: A new member of a view
+
+- **WHEN** a view of a file gets a member that the table does not name
+- **THEN** the types of the contract do not compile
 
 ### Requirement: The view of a genome keeps its hidden tracks
 

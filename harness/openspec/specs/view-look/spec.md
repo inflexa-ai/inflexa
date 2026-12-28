@@ -39,6 +39,21 @@ A limit MUST be in the numbers that the axis shows. A null limit MUST keep the e
 - **WHEN** the view sets the minimum of the x axis to 100
 - **THEN** the result is a reason with the limit 100, and nothing is drawn
 
+### Requirement: A chart of points draws the camera of the view
+
+A volcano plot, an MA plot, and a scatter plot MUST draw only the part of the camera of the view, in the picture of the agent and in the plot of the app. The ends of the camera MUST win over the limits of the axes. When the picture does not end where the camera ends, `leftOut` MUST hold `camera`: an axis of categories has no numbers, and a log axis has no place for an end at 0 or less. Each other type of chart MUST draw its whole plot, and `leftOut` MUST hold `camera`.
+
+#### Scenario: A zoomed volcano plot
+
+- **GIVEN** a view of a volcano plot with the x axis from -9 to 9
+- **WHEN** its camera shows x from -2.5 to 2.5 and y from 0 to 10
+- **THEN** the picture has the ends of the camera, and `leftOut` is empty
+
+#### Scenario: A zoom beside each point
+
+- **WHEN** no point is inside the camera
+- **THEN** the result is a reason with the ends of the camera, and nothing is drawn
+
 ### Requirement: An axis takes the log scale of the view
 
 `log` MUST draw a straight axis of numbers as a log axis, and it MUST change nothing on an axis that shows a logarithm already. The scale beside the chart of the app MUST be the drawn one. On a log axis, a point or a cut-off line at 0 or less MUST NOT draw, and a limit of 0 or less MUST count as null.

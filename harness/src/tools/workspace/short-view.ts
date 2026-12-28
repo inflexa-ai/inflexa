@@ -6,13 +6,18 @@
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
+import { VOLUME_PLANES } from "../../contracts/file-regions.js";
 import {
     MAX_FILTER_ITEMS,
+    MAX_TABLE_GENES,
     MAX_VIEW_FILTERS,
     MAX_VIEW_NAMES,
+    ResiduesSchema,
+    STRUCTURE_COLORINGS,
     ViewRowSchema,
     ViewSchema,
     type FileView,
+    type View,
     type ViewChartType,
     type ViewFilter,
     type ViewOf,
@@ -62,21 +67,30 @@ export const shortViewInput = z.strictObject({
     split: name.optional().describe("One map of cells for each value of the column."),
     page: z.int().min(1).optional(),
     line: z.int().min(1).optional(),
+    genes: z.array(name).max(MAX_TABLE_GENES).optional().describe("The genes that the table of cells shows as columns."),
+    image: name.optional().describe("The name of an image in a file with more than one."),
     channels: z.array(z.int().min(0)).max(8).optional().describe("The shown channels of an image."),
+    plane: z
+        .union([z.enum(VOLUME_PLANES), z.int().min(0)])
+        .optional()
+        .describe("The name of the plane of a volume, or the number of the plane of an image from 0."),
     slice: z.int().min(0).optional().describe("The slice of a volume."),
+    window: z.tuple([z.number(), z.number()]).optional().describe("The values of a volume at black and at white."),
     locus: name.optional().describe("The place in a genome, for example `chr17:7,661,779-7,687,550`."),
+    residues: ResiduesSchema.optional().describe("The residues of a structure to point at."),
+    coloring: z.enum(STRUCTURE_COLORINGS).optional().describe("The colors of a structure."),
 });
 type ShortView = z.infer<typeof shortViewInput>;
 type Control = Exclude<keyof ShortView, "kind">;
 
 const CONTROLS: Readonly<Record<ShortView["kind"], readonly Control[]>> = {
     table: ["form", "sheet", "color", "filters", "axes", "points", "sort"],
-    cells: ["form", "map", "color", "split", "filters", "sort"],
+    cells: ["form", "map", "color", "split", "filters", "sort", "genes"],
     file: ["page", "line"],
-    image: ["channels"],
-    volume: ["slice"],
+    image: ["image", "plane", "channels"],
+    volume: ["plane", "slice", "window"],
     genome: ["locus"],
-    structure: [],
+    structure: ["residues", "coloring"],
 };
 
 /** The view of the short form over `open`. The error is a sentence for the agent. */
@@ -84,7 +98,7 @@ export function viewOfShort(short: ShortView, open: FileView): Result<FileView, 
     const { kind, ...controls } = short;
     const other = Object.entries(controls).find(([control]) => !CONTROLS[kind].some((known) => known === control));
     if (other !== undefined) return err(`a view of the kind ${kind} has no \`${other[0]}\``);
-    const base = isOtherSheet(short, open) ? ViewSchema.parse({ kind: "table", source: open.source, sheet: short.sheet }) : open;
+    const base = startOf(short, open);
     if (!("source" in base)) return err("a view needs a file");
     return changesOf(short, base).andThen((changes) => {
         const parsed = ViewSchema.safeParse({ ...base, ...changes });
@@ -93,9 +107,12 @@ export function viewOfShort(short: ShortView, open: FileView): Result<FileView, 
     });
 }
 
-/** Another sheet has other rows and columns, thus it starts with no state of the open one. */
-function isOtherSheet({ sheet }: ShortView, open: FileView): boolean {
-    return open.kind === "table" && sheet !== undefined && sheet !== open.sheet;
+/** Another sheet has other rows and columns, and another image has other channels, thus each starts with no state of the open one. */
+function startOf({ sheet, image }: ShortView, open: FileView): View {
+    if (open.kind === "table" && sheet !== undefined && sheet !== open.sheet) return ViewSchema.parse({ kind: open.kind, source: open.source, sheet });
+    if (open.kind === "image" && image !== undefined && image !== open.image)
+        return ViewSchema.parse({ kind: open.kind, source: open.source, image, hideRegions: open.hideRegions });
+    return open;
 }
 
 type Changes = Readonly<Record<string, unknown>>;
@@ -112,19 +129,33 @@ function changesOf(short: ShortView, base: FileView): Result<Changes, string> {
             return ok(short.line === undefined ? {} : { place: { kind: "line", line: short.line } });
         }
         case "image":
-            return ok(given({ channels: short.channels }));
+            return ok(given({ image: short.image, plane: short.plane, channels: short.channels }));
         case "volume":
-            // The place of the person wins over a slice.
-            return ok(short.slice === undefined ? {} : { slice: short.slice, place: null });
+            return ok(volumeChanges(short, base));
         case "genome":
             return ok(given({ locus: short.locus }));
         case "structure":
-            return ok({});
+            if (short.residues !== undefined && short.residues.start > short.residues.end) return err("`start` of the `residues` is at most `end`");
+            return ok(given({ residues: short.residues, coloring: short.coloring }));
         default: {
             const unhandled: never = base;
             throw new Error(`unhandled view: ${JSON.stringify(unhandled)}`);
         }
     }
+}
+
+function volumeChanges({ slice, window, ...short }: ShortView, base: ViewOf<"volume">): Changes {
+    const plane = short.plane ?? base.plane;
+    // The count of a slice and the middle of the camera are of the plane before. A place in mm is true for each plane.
+    const held = plane === base.plane ? base : { ...base, slice: null, camera: null };
+    return {
+        plane,
+        window: window ?? held.window,
+        camera: held.camera,
+        slice: slice ?? held.slice,
+        // The place of the person wins over a slice.
+        place: slice === undefined ? held.place : null,
+    };
 }
 
 function tableChanges(short: ShortView, base: ViewOf<"table">): Result<Changes, string> {
@@ -136,6 +167,8 @@ function tableChanges(short: ShortView, base: ViewOf<"table">): Result<Changes, 
             look: { ...base.look, hiddenGroups: short.color === undefined ? base.look.hiddenGroups : [] },
             filters,
             axes: { x: { ...base.axes.x, ...given(axes?.x ?? {}) }, y: { ...base.axes.y, ...given(axes?.y ?? {}) } },
+            // The limits of the call must show, and the camera wins over them.
+            camera: axes === undefined ? base.camera : null,
             labels: { ...base.labels, ...given({ points: short.points }) },
             table: { ...base.table, ...given({ sort: short.sort && [short.sort] }) },
         })),
@@ -171,7 +204,8 @@ function chartColored(color: ShortView["color"], chart: ViewOf<"table">["chart"]
 function cellsChanges(short: ShortView, base: ViewOf<"cells">): Result<Changes, string> {
     return cellsColor(short.color, base.color).andThen((color) =>
         withFilters(base.filters, short.filters ?? []).map((filters) => ({
-            ...given({ form: short.form, map: short.map, split: short.split, color }),
+            ...given({ form: short.form, map: short.map, split: short.split, color, genes: short.genes }),
+            camera: short.map === undefined || short.map === base.map ? base.camera : null,
             // The ends of the scale and the hidden groups are values of the color before.
             range: color === undefined ? base.range : null,
             hiddenGroups: color === undefined ? base.hiddenGroups : [],

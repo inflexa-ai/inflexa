@@ -110,6 +110,7 @@ export const MAX_VIEW_TEXT_CHARS = 8_000;
 /** The JSON text of a view that the check reads. A longer one keeps its screen only. */
 const MAX_VIEW_READ_CHARS = 64 * 1024;
 const MAX_VIEW_CUTS = 32;
+const MAX_MATCHED_COLUMNS = 32;
 
 const EARLIER_NOTES = "earlier notes on what is cut";
 export const UNSAFE_NOTE = "each part with a credential or a control character";
@@ -163,7 +164,15 @@ export const ViewTurnReferenceSchema = z.strictObject({
             tab: z.string().min(1),
             view: ViewSchema,
             compare: z
-                .strictObject({ view: ViewSchema, linked: z.boolean().default(false) })
+                .strictObject({
+                    view: ViewSchema,
+                    linked: z.boolean().default(false),
+                    columns: z
+                        .array(z.strictObject({ view: z.string().min(1), beside: z.string().min(1) }))
+                        .max(MAX_MATCHED_COLUMNS)
+                        .default([])
+                        .describe("The columns that match now: `view` of the open side, and `beside` of the second side."),
+                })
                 .nullable()
                 .default(null),
         })

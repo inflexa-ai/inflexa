@@ -406,6 +406,38 @@ describe("the view of the app", () => {
         expect(ViewTurnReferenceSchema.parse({ kind: "view", version: 1, ...parseJsonAs(viewText(view), ViewTurnReferenceSchema.partial()) })).toEqual(view);
     });
 
+    describe("the matched columns of two sides", () => {
+        const side = { kind: "table", source: { path: "/a1/b.csv" } };
+        const beside = (columns: object[]) => viewOf(table(), { active: { tab: "tab-1", view: table(), compare: { view: side, linked: true, columns } } });
+
+        it("scenario: Two files with a matched column", () => {
+            const columns = [{ view: "gene", beside: "symbol" }];
+
+            expect(checked(beside(columns)).active?.compare).toMatchObject({ linked: true, columns });
+            expect(viewText(checked(beside(columns)))).toContain('"columns":[{"view":"gene","beside":"symbol"}]');
+            expect(checked(viewOf(table(), { active: { tab: "tab-1", view: table(), compare: { view: side } } })).active?.compare).toMatchObject({
+                columns: [],
+            });
+        });
+
+        it("takes 32 pairs, and a pair with an unsafe name goes alone", () => {
+            const pairs = (count: number) => Array.from({ length: count }, (_, at) => ({ view: `a${String(at)}`, beside: `b${String(at)}` }));
+
+            expect(ViewTurnReferenceSchema.safeParse(beside(pairs(32))).success).toBe(true);
+            expect(ViewTurnReferenceSchema.safeParse(beside(pairs(33))).success).toBe(false);
+            const safe = { view: "gene", beside: "symbol" };
+            for (const unsafe of [
+                { view: "gene", beside: "a\u0007b" },
+                { view: "a\u0007b", beside: "symbol" },
+                { view: "gene", beside: "sk-ant-api03-123456789012345678901234" },
+            ]) {
+                const cleaned = checked(beside([unsafe, safe]));
+                expect(cleaned.active?.compare?.columns).toEqual([safe]);
+                expect(cleaned.cut).toEqual(["each part with a credential or a control character"]);
+            }
+        });
+    });
+
     it("counts one time in a message, also when the first one cannot be read", () => {
         const run = { kind: "run", runId: "r1" } as const;
 

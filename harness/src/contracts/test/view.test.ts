@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { parseJsonAs } from "../../lib/parse-json.js";
-import { lassoTest, MAX_FILTER_ITEMS, MAX_LASSO_CORNERS, ViewSchema, type View, type ViewInput } from "../view.js";
+import { lassoTest, MAX_FILTER_ITEMS, MAX_LASSO_CORNERS, VIEW_MEMBERS, ViewSchema, type View, type ViewInput } from "../view.js";
 
 const source = { path: "/a1/runs/r1/T1S1/output/de.csv" };
 const table = (members: object): object => ({ kind: "table", source, ...members });
@@ -255,11 +255,34 @@ describe("a view", () => {
     });
 
     it("scenario: A notebook with no code", () => {
-        const settings = { hideCode: true, textSize: "large" };
+        expect(ViewSchema.parse({ kind: "file", source, hideCode: true })).toMatchObject({ hideCode: true });
+        expect(ViewSchema.parse({ kind: "file", source })).toEqual({ kind: "file", source: { ...source, version: null }, place: null, hideCode: false });
+        expect(refusalOf({ kind: "file", source, textSize: null })).toContain("textSize");
+    });
 
-        expect(ViewSchema.parse({ kind: "file", source, ...settings })).toMatchObject(settings);
-        expect(ViewSchema.parse({ kind: "file", source })).toMatchObject({ hideCode: false, textSize: null, place: null });
-        expect(refusalOf({ kind: "file", source, textSize: "huge" })).toStartWith("textSize: Invalid option");
+    it.each(["table", "cells"])("scenario: A zoom into a chart, of %s", (kind) => {
+        const zoomed = (camera: object): object => ({ kind, source, camera });
+        const camera = { x: [-2, 2], y: [0, 12] };
+
+        expect(ViewSchema.parse(zoomed(camera))).toMatchObject({ camera });
+        expect(ViewSchema.parse({ kind, source })).toMatchObject({ camera: null });
+        expect(refusalOf(zoomed({ ...camera, y: [12, 0] }))).toStartWith("camera.y");
+        expect(refusalOf(zoomed({ ...camera, x: [1, 1] }))).toStartWith("camera.x");
+    });
+
+    it.each(["image", "volume", "cells"])("scenario: Hidden regions, of %s", (kind) => {
+        expect(ViewSchema.parse({ kind, source, hideRegions: true })).toMatchObject({ hideRegions: true });
+        expect(ViewSchema.parse({ kind, source })).toMatchObject({ hideRegions: false });
+    });
+
+    it("scenario: A new member of a view", () => {
+        const kinds = Object.entries(VIEW_MEMBERS).map(([kind, members]) => [kind, Object.keys(members).sort()] as const);
+        const parsed = kinds.map(([kind]) => {
+            const { kind: _kind, source: _source, ...members }: Record<string, unknown> = ViewSchema.parse({ kind, source });
+            return [kind, Object.keys(members).sort()] as const;
+        });
+
+        expect(kinds).toEqual(parsed);
     });
 
     it("scenario: The second sheet of a workbook", () => {
