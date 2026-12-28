@@ -23,7 +23,7 @@
  */
 
 import type { AgentSession } from "../auth/types.js";
-import { continueLoop, type FollowUpResult } from "../loop/run-loop.js";
+import { continueLoop, type LoopOptions, type FollowUpResult } from "../loop/run-loop.js";
 import { SUBMIT_STEP_SUMMARY_TOOL_ID, submittedSummaryOf } from "../tools/sandbox/submit-step-summary.js";
 import { READ_TOOL_OUTPUT_TOOL_ID, type ToolOutputStore } from "../loop/tool-output.js";
 import type { AgentDefinition, LoopMessage } from "../loop/types.js";
@@ -52,6 +52,8 @@ export type GenerateStepSummaryOptions = {
     readonly usageRecorder?: UsageRecorder;
     /** The store of the task, thus the loop of the continuation keeps its texts where the read tool of the agent reads them. */
     readonly toolOutputStore?: ToolOutputStore;
+    /** See `LoopOptions.recordModels`. */
+    readonly recordModels?: LoopOptions["recordModels"];
     /** The provider of the task, thus each request extends the prefix that the task cached. */
     readonly provider: ChatProvider;
     readonly session: AgentSession;
@@ -89,6 +91,7 @@ export async function generateStepSummary(opts: GenerateStepSummaryOptions): Pro
                 emit: () => {},
                 usageRecorder: opts.usageRecorder,
                 toolOutputStore: opts.toolOutputStore,
+                recordModels: opts.recordModels,
             },
         );
     } catch (err) {

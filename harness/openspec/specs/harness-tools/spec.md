@@ -72,7 +72,7 @@ Requiring the decision rather than defaulting it is deliberate. A positional def
 ### Requirement: ToolContext carries only request-scoped values
 
 The `ToolContext` passed to `execute` MUST be exactly
-`{ invocationId, session, signal, emit, callLock, turnUsage, script }`. `invocationId` MUST be
+`{ invocationId, by, session, signal, emit, callLock, turnUsage, script }`. `invocationId` MUST be
 the stable AI SDK tool-call id for this dispatch. It is the same when the same
 call is delivered again, and it is different for a new model-issued call.
 
@@ -96,7 +96,7 @@ client, a logger, or any other injected dependency.
 
 - **GIVEN** the `ToolContext` type for a regular tool
 - **WHEN** a tool's `execute` is typed against it
-- **THEN** only `invocationId`, `session`, `signal`, `emit`, `callLock`, `turnUsage`, and `script` are reachable
+- **THEN** only `invocationId`, `by`, `session`, `signal`, `emit`, `callLock`, `turnUsage`, and `script` are reachable
 - **AND** `runStep` is not reachable
 
 #### Scenario: An approval is denied by default when unwired

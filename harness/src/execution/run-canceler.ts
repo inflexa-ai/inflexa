@@ -381,6 +381,7 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
                     runId,
                     stepId: step.stepId,
                     status: "canceled",
+                    models: step.models,
                     atMs,
                 };
                 if (durationMs !== undefined) event.durationMs = durationMs;

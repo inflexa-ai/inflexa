@@ -67,6 +67,7 @@
  *      writes no message of a thread: a turn of the thread takes the item.
  */
 
+import type { AnsweredBy } from "../provenance/answered-by.js";
 import { hostFailureOf } from "../catalog/sign-in.js";
 import { describeFsError } from "../lib/fs-result.js";
 import { runOutside } from "../background/promote.js";
@@ -432,6 +433,19 @@ function emitProvenanceGuarded(deps: ExecuteAnalysisDeps, event: RunProvenanceEv
     } catch (err) {
         logger.error("the run emit of the provenance seam threw", { runId: event.runId, event: event.type, ...logger.errorFields(err) });
     }
+}
+
+/** The models that answered in an ended step. A failed read gives the entry of a model that nobody recorded, because a run must not fail on it. */
+async function modelsOfStep(deps: ExecuteAnalysisDeps, runId: string, stepId: string): Promise<readonly AnsweredBy[]> {
+    const unknown: readonly AnsweredBy[] = [{ model: null }];
+    return (await queryStepsByRun(deps.pool, runId)).match(
+        (rows) => rows.find((row) => row.stepId === stepId)?.models ?? unknown,
+        (error) => {
+            const logger = (deps.logger ?? createNoopLogger()).named("executeAnalysis");
+            logger.error("the read of the models of a step failed", { runId, stepId, ...logger.errorFields(error) });
+            return unknown;
+        },
+    );
 }
 
 /**
@@ -1952,6 +1966,8 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
         // timestamp replay-stable. Never-dispatched steps reach no settlement, so
         // they emit nothing by design.
         const settledAtMs = await DBOS.now();
+        // A read with no step: the row of an ended step does not change, thus a replay reads the same models.
+        const models = await modelsOfStep(deps, runId, settled.stepId);
         const stepAgent = input.setup.agents[input.agentByStepId[settled.stepId] ?? DEFAULT_EXECUTOR_ID]?.identity;
         emitProvenanceGuarded(
             deps,
@@ -1963,6 +1979,7 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
                 status: stepStatus,
                 durationMs: stepDurationMs,
                 agent: stepAgent === undefined ? undefined : { agentId: stepAgent.id, name: stepAgent.name, promptHash: stepAgent.promptHash },
+                models,
                 atMs: settledAtMs,
             },
             input.runSession,

@@ -259,3 +259,37 @@ The harness MUST emit one `download` session event for each `download` call that
 - **GIVEN** a download that the host placed as `/project/src1/downloads/a.csv` with the version `v7`
 - **WHEN** a step reads the file, and its reads reach provenance
 - **THEN** the event of the download and the read of the step name the file by the same path and the same hash `version:v7`
+
+### Requirement: Each act names the model that wrote its call
+
+Each session event of a tool call MUST carry `by`, with the model that wrote that call. `askedModel` MUST stand beside it when the run started with another model, and a dated id of the asked model is no other model. A call of a script MUST have the model that wrote the script. A provider can move a reply to another model in the middle. Then a call before the move and a call after it MUST each name their own model.
+
+The harness MUST read the model from the reply, which the step cache holds, thus a replay names the same model. A reply that names no model MUST give `model: null`. The harness MUST NOT put the configured model or the model of another reply there.
+
+`create-session` MUST carry `by` only when an agent started the session. `approve-plan` MUST NOT carry it, because a person approves. The record of a command and of a file write that goes to the artifact registry MUST carry `by` too.
+
+#### Scenario: A move in the middle of a reply
+
+- **WHEN** the model `big-5` writes the call `before`, and the provider then moves the reply to `small-4`, which writes the call `after`
+- **THEN** `before` has the model `big-5`, and `after` has the model `small-4` with the asked model `big-5`
+
+#### Scenario: A stored reply with no model
+
+- **GIVEN** a run whose stored reply names no model, and which a restart continues
+- **WHEN** the act of the stored reply and the act of the next reply emit
+- **THEN** the first one has `model: null`, and the second one names its model
+
+### Requirement: The end of a step names each model that answered
+
+`step_completed` MUST carry `models`: each model that wrote a part of a reply in the step, in order and one time each, also for a step that failed or that a person canceled. A step that ended before its first reply MUST have an empty list. A reply with no recorded model MUST give one entry with `model: null`.
+
+#### Scenario: A step that fails after a reply
+
+- **WHEN** a model answers in a step, and the next request fails the step
+- **THEN** its `step_completed` event has the status `failed` and names that model
+
+#### Scenario: A step that waited over the upgrade
+
+- **GIVEN** a step that started before the harness recorded the models
+- **WHEN** it continues and completes
+- **THEN** its event has first an entry with `model: null`, and then the models of its next replies

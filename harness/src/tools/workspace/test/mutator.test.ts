@@ -38,7 +38,7 @@ const STEP = "step-1";
 /** Write, then record the write the way the fold of a tool does. */
 async function writeAndRecord(mutator: WorkspaceMutator, args: Parameters<WorkspaceMutator["writeFile"]>[0]) {
     const result = await mutator.writeFile(args);
-    if (result.status === "ok") mutator.recordWrite(result.record);
+    if (result.status === "ok") mutator.recordWrite(result.record, { model: "test-model" });
     return result;
 }
 
@@ -145,7 +145,7 @@ describe("WorkspaceMutator provenance recording", () => {
         expect(out.status).toBe("ok");
         const foldCallRecord = tool.foldCallRecord?.bind(tool);
         if (foldCallRecord === undefined) throw new Error("the tool folds no call record");
-        foldCallRecord(readToolCallRecord(out));
+        foldCallRecord(readToolCallRecord(out), { model: "test-model" });
 
         // The key a manifest entry would use — the path relative to the step directory, not a record-less leaf.
         const records = collector.getRecords();
@@ -438,6 +438,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
 
         expect(events).toHaveLength(1);
         expect(events[0]).toEqual({
+            by: { model: "test-model" },
             type: "write-file",
             analysisId: ANALYSIS,
             threadId: "thread-1",
@@ -745,7 +746,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         expect(written.status).toBe("ok");
         const foldWritten = writeTool.foldCallRecord?.bind(writeTool);
         if (foldWritten === undefined) throw new Error("the write tool folds no call record");
-        foldWritten(readToolCallRecord(written));
+        foldWritten(readToolCallRecord(written), { model: "test-model" });
 
         const edited = (
             await editTool.execute({ path: "notes/draft.md", old_string: "beta", new_string: "gamma", replace_all: false, regex: false }, ctx)
@@ -753,7 +754,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         expect(edited.status).toBe("ok");
         const foldEdited = editTool.foldCallRecord?.bind(editTool);
         if (foldEdited === undefined) throw new Error("the edit tool folds no call record");
-        foldEdited(readToolCallRecord(edited));
+        foldEdited(readToolCallRecord(edited), { model: "test-model" });
         expect(readFileSync(join(basePath, "analysis-001", "notes", "draft.md"), "utf8")).toBe("alpha gamma\n");
 
         expect(events.map((event) => (event.type === "write-file" ? event.tool : event.type))).toEqual(["write_file", "edit_file"]);

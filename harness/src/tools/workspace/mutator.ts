@@ -35,6 +35,7 @@
  * process that dies mid-write leaves the target as it was.
  */
 
+import type { AnsweredBy } from "../../provenance/answered-by.js";
 import { createHash } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, unlink, type FileHandle } from "node:fs/promises";
@@ -155,7 +156,7 @@ export type WorkspaceMutator = {
      * Record one landed write in provenance. A tool calls it from its call-record
      * fold, thus the record reaches process-local state on each replay too.
      */
-    recordWrite(record: WriteRecord): void;
+    recordWrite(record: WriteRecord, by: AnsweredBy): void;
 };
 
 /** The file calls of a landing. A test wraps them to change the disk between two calls. */
@@ -526,15 +527,18 @@ export function createWorkspaceMutator(deps: WorkspaceMutatorDeps): WorkspaceMut
             if (landed.status !== "ok") return { ...landed, path };
             return landedWrite(landed);
         },
-        recordWrite(record) {
-            deps.lineageCollector?.recordFileToolWrite({
-                path: record.path,
-                hash: record.hash,
-                size: record.size,
-                toolName: record.toolName,
-                invocationId: record.invocationId,
-                template: record.template,
-            });
+        recordWrite(record, by) {
+            deps.lineageCollector?.recordFileToolWrite(
+                {
+                    path: record.path,
+                    hash: record.hash,
+                    size: record.size,
+                    toolName: record.toolName,
+                    invocationId: record.invocationId,
+                    template: record.template,
+                },
+                by,
+            );
         },
     };
 }
@@ -618,10 +622,11 @@ export function createSessionWorkspaceMutator(deps: SessionWorkspaceMutatorDeps)
             });
             return write;
         },
-        recordWrite(record) {
+        recordWrite(record, by) {
             const event: Extract<SessionProvenanceEvent, { type: "write-file" }> = {
                 type: "write-file",
                 analysisId: record.analysisId,
+                by,
                 path: record.path,
                 hash: record.hash,
                 size: record.size,

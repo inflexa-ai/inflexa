@@ -78,6 +78,7 @@ function makePostCtx(
     };
     const fileMetadata = createFileMetadataCell();
     return {
+        recordModels: undefined,
         input,
         session: makeRunSession(analysisId),
         transcript: [],

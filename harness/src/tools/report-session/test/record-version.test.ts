@@ -706,8 +706,8 @@ describe("createRecordVersionTool", () => {
             // The thread holds one version, thus the second event names the same id and it marks the
             // replacement.
             expect(events).toEqual([
-                { type: "record-version", analysisId: ANALYSIS_ID, threadId, versionId: first.versionId, replaced: false },
-                { type: "record-version", analysisId: ANALYSIS_ID, threadId, versionId: first.versionId, replaced: true },
+                { type: "record-version", by: { model: "test-model" }, analysisId: ANALYSIS_ID, threadId, versionId: first.versionId, replaced: false },
+                { type: "record-version", by: { model: "test-model" }, analysisId: ANALYSIS_ID, threadId, versionId: first.versionId, replaced: true },
             ]);
         });
 

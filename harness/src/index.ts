@@ -194,6 +194,7 @@ export type { ReportView } from "./contracts/report-view.js";
 // because an embedder that calls `prepareChatTurn` or one tool factory directly binds the same total form
 // that the assembly binds.
 export { bindSessionEmit } from "./provenance/seam.js";
+export type { AnsweredBy } from "./provenance/answered-by.js";
 export type { ProvenanceSeam, RunProvenanceEvent, SessionProvenanceEvent } from "./provenance/seam.js";
 
 // Run launching.

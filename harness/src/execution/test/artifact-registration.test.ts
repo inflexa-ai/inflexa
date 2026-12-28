@@ -506,22 +506,25 @@ describe("registerStepArtifacts — the role and the template of a row", () => {
         try {
             (await upsertAnalysis(pool, RID))._unsafeUnwrap();
             const collector = new ProvenanceCollector({ stepId: STEP, runId: RUN });
-            collector.recordFileToolWrite({
-                path: `runs/${RUN}/${STEP}/work/qc.R`,
-                hash: HASH,
-                size: 10,
-                toolName: "run_template",
-                invocationId: "inv-1",
-                template: {
-                    template: "tpl-qc-eda@1.4.0",
-                    label: "QC",
-                    method: { id: "M-0001", label: "VST and PCA" },
-                    snapshot: "sha256:71ac",
-                    settings: [{ name: "alpha", value: 0.05, source: "plan" }],
-                    overrides: [],
-                    environmentMatch: "exact",
+            collector.recordFileToolWrite(
+                {
+                    path: `runs/${RUN}/${STEP}/work/qc.R`,
+                    hash: HASH,
+                    size: 10,
+                    toolName: "run_template",
+                    invocationId: "inv-1",
+                    template: {
+                        template: "tpl-qc-eda@1.4.0",
+                        label: "QC",
+                        method: { id: "M-0001", label: "VST and PCA" },
+                        snapshot: "sha256:71ac",
+                        settings: [{ name: "alpha", value: 0.05, source: "plan" }],
+                        overrides: [],
+                        environmentMatch: "exact",
+                    },
                 },
-            });
+                { model: "test-model" },
+            );
             const artifacts: ArtifactManifestEntry[] = [
                 { stepId: STEP, runId: RUN, path: "work/qc.R", size: 10, type: "script", hash: HASH },
                 { stepId: STEP, runId: RUN, path: "work/pca.csv", size: 10, type: "output", hash: HASH },

@@ -268,7 +268,14 @@ export function createRecordVersionTool(deps: RecordVersionToolDeps): Tool<Recor
             });
             if (recorded.isOk()) {
                 // The version stands from here, thus the event states a version that a reader can open.
-                observe({ type: "record-version", analysisId, threadId, versionId: recorded.value.versionId, replaced: recorded.value.outcome === "replaced" });
+                observe({
+                    type: "record-version",
+                    analysisId,
+                    threadId,
+                    by: ctx.by,
+                    versionId: recorded.value.versionId,
+                    replaced: recorded.value.outcome === "replaced",
+                });
                 // An edit of prose needs no new preview, thus the saved view of the draft can be older than the version.
                 const hash = computeDraftHash(draft);
                 if (hash !== renderedHash) {

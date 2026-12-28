@@ -14,6 +14,7 @@ import { okAsync } from "neverthrow";
 import { z } from "zod";
 
 import { entryOf, type ProvActors, type ProvEntry, type ProvFact } from "../event-map.js";
+import type { AnsweredBy } from "../answered-by.js";
 import { fileOf } from "../file-name.js";
 
 const analysisId = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -150,7 +151,7 @@ const golden: { readonly [K in ProvFact["type"]]: readonly [Row<K>, ...Row<K>[]]
     ],
     step_completed: [
         {
-            fact: { type: "step_completed", ...step, status: "completed", models: ["claude-x", "gpt-y"], durationMs: 987, atMs },
+            fact: { type: "step_completed", ...step, status: "completed", models: [{ model: "claude-x" }, { model: "gpt-y" }], durationMs: 987, atMs },
             again: { status: "canceled", models: [], atMs: 1 },
             eventId: `${inRun}/step:${S}/end`,
             scope: inRun,
@@ -283,8 +284,17 @@ const golden: { readonly [K in ProvFact["type"]]: readonly [Row<K>, ...Row<K>[]]
     ],
     session_created: [
         {
-            fact: { type: "session_created", analysisId, threadId: "t-1", kind: "report", parentThreadId: "t-0", userId: "u-42", model: "claude-x", atMs },
-            again: { model: undefined, atMs: 1 },
+            fact: {
+                type: "session_created",
+                analysisId,
+                threadId: "t-1",
+                kind: "report",
+                parentThreadId: "t-0",
+                userId: "u-42",
+                by: { model: "claude-x" },
+                atMs,
+            },
+            again: { by: undefined, atMs: 1 },
             eventId: "session:t-1/created",
             scope: "chat:t-1",
             actor: "person",
@@ -460,13 +470,26 @@ describe("the content of an entry", () => {
 
     test("a step names each model that answered, and a model with no known vendor is `unknown`", () => {
         const { fact } = golden.step_completed[0];
-        const modelsOf = (models: readonly string[]): string[] =>
+        const modelsOf = (models: readonly AnsweredBy[]): string[] =>
             kernelNameOf(deltaOf(entryOf({ ...fact, models }, accounts)), "agent", "inflexa:agent-model-");
 
-        expect(modelsOf(["claude-x", "gpt-y"])).toHaveLength(2);
+        expect(modelsOf([{ model: "claude-x" }, { model: "gpt-y" }])).toHaveLength(2);
+        expect(modelsOf([{ model: null }, { model: "gpt-y" }])).toHaveLength(1);
         expect(JSON.stringify(entryOf(fact, accounts))).toContain("anthropic/claude-x");
         expect(JSON.stringify(entryOf(fact, accounts))).toContain("unknown/gpt-y");
         expect(modelsOf([])).toEqual([]);
+    });
+
+    test("an act names the model that answered and the asked one, and an act with no recorded model names none", () => {
+        const { fact } = golden.report_previewed[0];
+        const textOf = (by: AnsweredBy): string => JSON.stringify(entryOf({ ...fact, ...by }, accounts));
+
+        const moved = textOf({ model: "claude-y", askedModel: "claude-x" });
+        expect(moved).toContain("inflexa:askedModel");
+        expect(moved).toContain("anthropic/claude-x");
+        const unknown = textOf({ model: null });
+        expect(unknown).toContain("inflexa:modelRecorded");
+        expect(unknown).not.toContain("inflexa:agent-model-");
     });
 
     test("an input of a command from the folder of its own step is `own`, which no entity says, and each other one has a source", () => {

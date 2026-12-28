@@ -156,7 +156,7 @@ describe("run_template", () => {
         const out = (
             await tool.execute({ slots: { counts_path: COUNTS, lfc_shrink: "ashr" }, overrides: [{ slot: "lfc_shrink", reason }] }, ctx)
         )._unsafeUnwrap();
-        tool.foldCallRecord?.(readToolCallRecord(out));
+        tool.foldCallRecord?.(readToolCallRecord(out), { model: "test-model" });
 
         const record = presentFind(collector.getRecords(), (candidate) => candidate.outputPath === "work/tpl-deseq2-two-group.R", "the record of the script");
         expect(record.producer).toMatchObject({
@@ -182,7 +182,7 @@ describe("run_template", () => {
         const { tool, collector } = build({ binding: binding(), answers: { render: { ...answer, slots: [...answer.slots, ...sent] } } });
         const { ctx } = makeToolContext();
         const out = (await tool.execute({ slots: { counts_path: COUNTS, min_count: 10, min_samples: 3 } }, ctx))._unsafeUnwrap();
-        tool.foldCallRecord?.(readToolCallRecord(out));
+        tool.foldCallRecord?.(readToolCallRecord(out), { model: "test-model" });
 
         const record = presentFind(collector.getRecords(), (candidate) => candidate.outputPath === "work/tpl-deseq2-two-group.R", "the record of the script");
         if (record.producer.type !== "file_tool") throw new Error("the script has no file-tool record");
@@ -314,7 +314,7 @@ describe("run_template and the facts of the machine", () => {
         const { tool, collector } = build({ render: { ...answer, slots: [...answer.slots, unread] } });
         const { ctx } = makeToolContext();
         const out = (await tool.execute({ slots: { counts_path: COUNTS } }, ctx))._unsafeUnwrap();
-        tool.foldCallRecord?.(readToolCallRecord(out));
+        tool.foldCallRecord?.(readToolCallRecord(out), { model: "test-model" });
         const record = presentFind(collector.getRecords(), (candidate) => candidate.outputPath === "work/tpl-deseq2-two-group.R", "the record of the script");
         if (record.producer.type !== "file_tool") throw new Error("the script has no file-tool record");
         expect(record.producer.template?.settings).toEqual([{ name: "counts_path", value: COUNTS, source: "caller", lines: [1] }]);

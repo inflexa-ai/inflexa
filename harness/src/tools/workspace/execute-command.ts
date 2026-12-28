@@ -232,13 +232,14 @@ export function createExecuteCommandTool(
             return ok(withToolCallRecord(bounded, record));
         },
         // Best-effort: a collector failure must never fail the exec.
-        foldCallRecord: (record) => {
+        foldCallRecord: (record, by) => {
             if (!lineageCollector || !mountRoot) return;
             try {
                 feedExecFrame({
                     collector: lineageCollector,
                     mountRoot,
                     command: record.command,
+                    by,
                     scriptPath: record.scriptPath,
                     exitCode: record.exitCode,
                     durationMs: record.durationMs,

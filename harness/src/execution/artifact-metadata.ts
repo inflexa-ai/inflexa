@@ -14,7 +14,7 @@
  */
 
 import type { AgentSession } from "../auth/types.js";
-import { continueLoop, type LoopStep } from "../loop/run-loop.js";
+import { continueLoop, type LoopOptions, type LoopStep } from "../loop/run-loop.js";
 import { recordedInputOf } from "../loop/tool-adapter.js";
 import { READ_TOOL_OUTPUT_TOOL_ID, type ToolOutputStore } from "../loop/tool-output.js";
 import type { AgentDefinition, LoopMessage } from "../loop/types.js";
@@ -43,6 +43,8 @@ export type GenerateFileMetadataOptions = {
     readonly usageRecorder?: UsageRecorder;
     /** The store of the task, thus the loop of the continuation keeps its texts where the read tool of the agent reads them. */
     readonly toolOutputStore?: ToolOutputStore;
+    /** See `LoopOptions.recordModels`. */
+    readonly recordModels?: LoopOptions["recordModels"];
     /** The provider of the task, thus each request extends the prefix that the task cached. */
     readonly provider: ChatProvider;
     readonly session: AgentSession;
@@ -205,6 +207,7 @@ export async function generateFileMetadata(opts: GenerateFileMetadataOptions): P
                 emit: () => {},
                 usageRecorder: opts.usageRecorder,
                 toolOutputStore: opts.toolOutputStore,
+                recordModels: opts.recordModels,
             },
         );
         const notes = submittedNotes(continued.steps, outputs);

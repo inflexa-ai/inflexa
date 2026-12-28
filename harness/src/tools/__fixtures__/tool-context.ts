@@ -19,6 +19,7 @@ export function makeToolContext(signal?: AbortSignal): TestToolContext {
     const emitted: unknown[] = [];
     const ctx: ToolContext = {
         invocationId: "test-tool-call",
+        by: { model: "test-model" },
         session: makeSession(),
         signal: signal ?? new AbortController().signal,
         callLock: createCallLock(),

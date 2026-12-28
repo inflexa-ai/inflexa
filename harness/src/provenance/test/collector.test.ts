@@ -28,13 +28,13 @@ describe("ProvenanceCollector.recordFileToolWrite", () => {
     test("an analysis-relative write path is keyed step-relative in getRecords()", () => {
         const collector = new ProvenanceCollector({ stepId: STEP, runId: RUN });
 
-        collector.recordFileToolWrite(fileToolWrite(`${STEP_PREFIX}output/x.csv`, "write_file"));
+        collector.recordFileToolWrite(fileToolWrite(`${STEP_PREFIX}output/x.csv`, "write_file"), { model: "test-model" });
 
         const records = collector.getRecords();
         expect(records).toHaveLength(1);
         const rec = presentAt(records, 0);
         expect(rec.outputPath).toBe("output/x.csv");
-        expect(rec.producer).toEqual({ type: "file_tool", tool: "write_file", invocationId: "inv-1" });
+        expect(rec.producer).toEqual({ type: "file_tool", tool: "write_file", invocationId: "inv-1", by: { model: "test-model" } });
         expect(rec.inputs).toEqual([]);
         expect(rec.outputHash).toBe(HASH);
     });
@@ -42,9 +42,9 @@ describe("ProvenanceCollector.recordFileToolWrite", () => {
     test("file-tool then command on the same path resolves to the command record", () => {
         const collector = new ProvenanceCollector({ stepId: STEP, runId: RUN });
 
-        collector.recordFileToolWrite(fileToolWrite(`${STEP_PREFIX}output/x.csv`, "write_file"));
+        collector.recordFileToolWrite(fileToolWrite(`${STEP_PREFIX}output/x.csv`, "write_file"), { model: "test-model" });
         // Exec frames arrive with an already-step-relative write path.
-        collector.recordCommandExecution("python3", ["scripts/x.py"], 0, 100, [{ path: "output/x.csv", hash: HASH, size: 20 }]);
+        collector.recordCommandExecution("python3", ["scripts/x.py"], 0, 100, [{ path: "output/x.csv", hash: HASH, size: 20 }], { model: "test-model" });
 
         const records = collector.getRecords();
         expect(records).toHaveLength(1);
@@ -57,13 +57,13 @@ describe("ProvenanceCollector.recordFileToolWrite", () => {
         // Command write in the step-relative shape; file-tool write in the
         // analysis-relative shape. Both must normalize to `output/x.csv` or the
         // later file-tool feed cannot unlink the earlier command record.
-        collector.recordCommandExecution("python3", ["scripts/x.py"], 0, 100, [{ path: "output/x.csv", hash: HASH, size: 20 }]);
-        collector.recordFileToolWrite(fileToolWrite(`${STEP_PREFIX}output/x.csv`, "edit_file"));
+        collector.recordCommandExecution("python3", ["scripts/x.py"], 0, 100, [{ path: "output/x.csv", hash: HASH, size: 20 }], { model: "test-model" });
+        collector.recordFileToolWrite(fileToolWrite(`${STEP_PREFIX}output/x.csv`, "edit_file"), { model: "test-model" });
 
         const records = collector.getRecords();
         expect(records).toHaveLength(1);
         const rec = presentAt(records, 0);
-        expect(rec.producer).toEqual({ type: "file_tool", tool: "edit_file", invocationId: "inv-1" });
+        expect(rec.producer).toEqual({ type: "file_tool", tool: "edit_file", invocationId: "inv-1", by: { model: "test-model" } });
         expect(rec.inputs).toEqual([]);
         expect(rec.outputPath).toBe("output/x.csv");
     });
@@ -226,18 +226,24 @@ describe("ProvenanceCollector versions of a step file", () => {
     test("an edit of a rendered script keeps the render as an earlier version, in the order of the writes", () => {
         const collector = new ProvenanceCollector({ stepId: STEP, runId: RUN });
 
-        collector.recordFileToolWrite({
-            path: `${STEP_PREFIX}work/qc.R`,
-            hash: RENDERED,
-            size: 10,
-            toolName: "run_template",
-            invocationId: "inv-1",
-            template: RENDER,
-        });
-        collector.recordFileToolWrite({ path: `${STEP_PREFIX}work/qc.R`, hash: EDITED, size: 12, toolName: "edit_file", invocationId: "inv-2" });
+        collector.recordFileToolWrite(
+            {
+                path: `${STEP_PREFIX}work/qc.R`,
+                hash: RENDERED,
+                size: 10,
+                toolName: "run_template",
+                invocationId: "inv-1",
+                template: RENDER,
+            },
+            { model: "test-model" },
+        );
+        collector.recordFileToolWrite(
+            { path: `${STEP_PREFIX}work/qc.R`, hash: EDITED, size: 12, toolName: "edit_file", invocationId: "inv-2" },
+            { model: "test-model" },
+        );
 
         expect(collector.getSupersededRecords().map((record) => [record.outputHash, record.producer])).toEqual([
-            [RENDERED, { type: "file_tool", tool: "run_template", invocationId: "inv-1", template: RENDER }],
+            [RENDERED, { type: "file_tool", tool: "run_template", invocationId: "inv-1", by: { model: "test-model" }, template: RENDER }],
         ]);
         expect(collector.getRecords().map((record) => record.outputHash)).toEqual([EDITED]);
     });
@@ -245,8 +251,8 @@ describe("ProvenanceCollector versions of a step file", () => {
     test("a command write with no hash yet is not an earlier version", () => {
         const collector = new ProvenanceCollector({ stepId: STEP, runId: RUN });
 
-        collector.recordCommandExecution("Rscript", ["qc.R"], 0, 100, [{ path: "work/pca.csv", hash: "", size: 20 }]);
-        collector.recordFileToolWrite(fileToolWrite(`${STEP_PREFIX}work/pca.csv`, "write_file"));
+        collector.recordCommandExecution("Rscript", ["qc.R"], 0, 100, [{ path: "work/pca.csv", hash: "", size: 20 }], { model: "test-model" });
+        collector.recordFileToolWrite(fileToolWrite(`${STEP_PREFIX}work/pca.csv`, "write_file"), { model: "test-model" });
 
         expect(collector.getSupersededRecords()).toEqual([]);
     });
@@ -255,17 +261,27 @@ describe("ProvenanceCollector versions of a step file", () => {
         const collector = new ProvenanceCollector({ stepId: STEP, runId: RUN });
         const read = { path: `/an-1/${STEP_PREFIX}work/qc.R`, hash: "", source: "own" as const, stepId: STEP, runId: RUN };
 
-        collector.recordFileToolWrite({
-            path: `${STEP_PREFIX}work/qc.R`,
-            hash: RENDERED,
-            size: 10,
-            toolName: "run_template",
-            invocationId: "inv-1",
-            template: RENDER,
-        });
-        collector.recordCommandExecution("Rscript", ["qc.R"], 0, 100, [{ path: "work/pca.csv", hash: HASH, size: 20 }], undefined, [read]);
-        collector.recordFileToolWrite({ path: `${STEP_PREFIX}work/qc.R`, hash: EDITED, size: 12, toolName: "edit_file", invocationId: "inv-2" });
-        collector.recordCommandExecution("Rscript", ["qc.R"], 0, 100, [{ path: "work/pca.csv", hash: HASH, size: 20 }], undefined, [read]);
+        collector.recordFileToolWrite(
+            {
+                path: `${STEP_PREFIX}work/qc.R`,
+                hash: RENDERED,
+                size: 10,
+                toolName: "run_template",
+                invocationId: "inv-1",
+                template: RENDER,
+            },
+            { model: "test-model" },
+        );
+        collector.recordCommandExecution("Rscript", ["qc.R"], 0, 100, [{ path: "work/pca.csv", hash: HASH, size: 20 }], { model: "test-model" }, undefined, [
+            read,
+        ]);
+        collector.recordFileToolWrite(
+            { path: `${STEP_PREFIX}work/qc.R`, hash: EDITED, size: 12, toolName: "edit_file", invocationId: "inv-2" },
+            { model: "test-model" },
+        );
+        collector.recordCommandExecution("Rscript", ["qc.R"], 0, 100, [{ path: "work/pca.csv", hash: HASH, size: 20 }], { model: "test-model" }, undefined, [
+            read,
+        ]);
 
         const inputHashes = [...collector.getSupersededRecords(), ...collector.getRecords()]
             .filter((record) => record.outputPath === "work/pca.csv")

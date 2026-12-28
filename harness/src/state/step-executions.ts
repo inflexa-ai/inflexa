@@ -9,6 +9,7 @@ import { z } from "zod";
 import type { TokenUsageRollup } from "../contracts/usage.js";
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
 import { storedJson } from "../lib/stored-json.js";
+import { AnsweredBySchema, type AnsweredBy } from "../provenance/answered-by.js";
 import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "./db.js";
 import { pausedRunSql } from "./paused-work.js";
@@ -52,11 +53,11 @@ export function seedStepExecutions(pool: Querier, rows: readonly SeedStepExecuti
             values.push(row.runId, row.stepId, row.analysisId, row.wave, row.agentId, row.reusedFromRunId ?? null);
             const base = values.length - 6;
             const status = row.reusedFromRunId === undefined ? "'pending'" : "'completed'";
-            return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, ${status}, $${base + 6})`;
+            return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, ${status}, $${base + 6}, '[]'::jsonb)`;
         });
         await pool.query({
             text: `INSERT INTO cortex_step_executions
-          (run_id, step_id, analysis_id, wave, agent_id, status, reused_from_run_id)
+          (run_id, step_id, analysis_id, wave, agent_id, status, reused_from_run_id, models)
           VALUES ${tuples.join(", ")}
           ON CONFLICT (run_id, step_id) DO NOTHING`,
             values,
@@ -93,8 +94,8 @@ export function insertStepExecution(pool: Querier, input: InsertStepExecutionInp
             text: `INSERT INTO cortex_step_executions
           (run_id, step_id, analysis_id, wave, agent_id, status, started_at,
            attempts, last_error_class, finish_reason, hit_max_steps,
-           child_workflow_id, agent_name, prompt_hash)
-          VALUES ($1, $2, $3, $4, $5, 'running', ${DB_CLOCK_ISO}, 1, NULL, NULL, 0, $6, $7, $8)
+           child_workflow_id, agent_name, prompt_hash, models)
+          VALUES ($1, $2, $3, $4, $5, 'running', ${DB_CLOCK_ISO}, 1, NULL, NULL, 0, $6, $7, $8, '[]'::jsonb)
           ON CONFLICT (run_id, step_id) DO UPDATE SET
             wave = EXCLUDED.wave,
             agent_id = EXCLUDED.agent_id,
@@ -110,7 +111,11 @@ export function insertStepExecution(pool: Querier, input: InsertStepExecutionInp
             hit_max_steps = 0,
             child_workflow_id = EXCLUDED.child_workflow_id,
             agent_name = EXCLUDED.agent_name,
-            prompt_hash = EXCLUDED.prompt_hash`,
+            prompt_hash = EXCLUDED.prompt_hash,
+            models = CASE
+              WHEN cortex_step_executions.started_at IS NULL AND cortex_step_executions.models IS NULL THEN '[]'::jsonb
+              ELSE cortex_step_executions.models
+            END`,
             values: [
                 input.runId,
                 input.stepId,
@@ -121,6 +126,22 @@ export function insertStepExecution(pool: Querier, input: InsertStepExecutionInp
                 input.agentName ?? null,
                 input.promptHash ?? null,
             ],
+        });
+    });
+}
+
+export function recordStepModel(pool: Querier, { runId, stepId, by }: { runId: string; stepId: string; by: AnsweredBy }): ResultAsync<void, DbError> {
+    return tryMutation("stepExecutions.recordStepModel", async () => {
+        // JSONB containment matches an object with fewer keys, so compare whole entries.
+        await pool.query({
+            text: `UPDATE cortex_step_executions
+          SET models = COALESCE(models, '[{"model": null}]'::jsonb) || jsonb_build_array($3::jsonb)
+          WHERE run_id = $1 AND step_id = $2
+            AND NOT EXISTS (
+              SELECT 1 FROM jsonb_array_elements(models) AS recorded(entry)
+              WHERE entry = $3::jsonb
+            )`,
+            values: [runId, stepId, JSON.stringify(AnsweredBySchema.parse(by))],
         });
     });
 }
@@ -296,7 +317,7 @@ export function queryStepsByRun(pool: StepRowQuerier, runId: string): ResultAsyn
                  status, started_at, completed_at, duration_ms, error,
                  attempts, last_error_class, finish_reason, hit_max_steps,
                  blocked_reason, child_workflow_id, agent_name, prompt_hash,
-                 reused_from_run_id
+                 reused_from_run_id, models
           FROM cortex_step_executions
           WHERE run_id = $1
           ORDER BY wave, started_at NULLS LAST, step_id`,
@@ -417,5 +438,6 @@ function mapStepExecutionRow(row: Record<string, unknown>): StepExecutionRow {
         agentName: row.agent_name ?? null,
         promptHash: row.prompt_hash ?? null,
         reusedFromRunId: row.reused_from_run_id ?? null,
+        models: row.models ?? (row.started_at == null ? [] : [{ model: null }]),
     });
 }

@@ -33,6 +33,7 @@ afterEach(async () => {
 
 function toolCtx(org = "local"): ToolContext {
     return {
+        by: { model: "test-model" },
         invocationId: "tool-call-1",
         session: {
             ...makeSession({

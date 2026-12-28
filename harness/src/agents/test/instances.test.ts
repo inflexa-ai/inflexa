@@ -81,6 +81,7 @@ function instancesOver(options: { readonly woken?: string[]; readonly stillRuns?
 
 function contextOf(scope: { analysisId: string; threadId: string }, invocationId: string): ToolContext {
     return {
+        by: { model: "test-model" },
         invocationId,
         session: makeSession({
             user: "u-1",

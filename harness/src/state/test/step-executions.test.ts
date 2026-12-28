@@ -1,10 +1,12 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
-import { newDatabase } from "../../__tests__/setup/own-database.js";
+import { newDatabase, type OwnDatabase } from "../../__tests__/setup/own-database.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { initCortexState } from "../init.js";
+import type { Querier } from "../db.js";
 import { insertRun } from "../runs.js";
+import * as stepExecutions from "../step-executions.js";
 import {
     cancelRunningStepExecutions,
     countStepsByRuns,
@@ -19,7 +21,7 @@ import {
 import type { LoopStep, LoopToolCall } from "../../loop/run-loop.js";
 import { blockerOf, createStepReportTool } from "../../tools/sandbox/report-blocker.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
-import { migrateTo } from "./migration-replay.js";
+import { databaseAt, migrateTo } from "./migration-replay.js";
 
 async function seedRunning(pool: Pool, runId: string, stepId: string): Promise<void> {
     (
@@ -621,5 +623,235 @@ describe("step-executions: files that are not stored", () => {
         } finally {
             await earlier.drop();
         }
+    });
+});
+
+describe("step-executions: the models of a step", () => {
+    const BEFORE_THE_MODELS = "20261228090000_keep_a_user_grant_in_one_organization";
+    const OPUS = { model: "claude-opus-5-6" };
+    const SONNET = { model: "claude-sonnet-5-6" };
+    const SONNET_FOR_OPUS = { model: "claude-sonnet-5-6", askedModel: "claude-opus-5-6" };
+
+    let pool: Pool;
+    let drop: () => Promise<void>;
+
+    beforeAll(async () => {
+        const ctx = await withSchema("step_exec_models");
+        pool = ctx.pool;
+        drop = ctx.drop;
+    });
+
+    afterAll(async () => {
+        await drop();
+    });
+
+    async function record(runId: string, by: { model: string | null; askedModel?: string }, on: Querier = pool, stepId = "s1"): Promise<void> {
+        (await stepExecutions.recordStepModel(on, { runId, stepId, by }))._unsafeUnwrap();
+    }
+
+    async function modelsOf(runId: string, stepId = "s1", from: Pool = pool) {
+        return (await readStep(from, runId, stepId))?.models;
+    }
+
+    // The text tells an SQL NULL (`null`) from a JSONB `null` (`"null"`) and from an empty list (`"[]"`).
+    async function storedModels(runId: string, stepId = "s1", from: Pool = pool): Promise<string | null | undefined> {
+        const { rows } = await from.query<{ models: string | null }>(
+            "SELECT models::text AS models FROM cortex_step_executions WHERE run_id = $1 AND step_id = $2",
+            [runId, stepId],
+        );
+        return rows[0]?.models;
+    }
+
+    it("stores an empty list in a new seeded row, pending or reused", async () => {
+        (await insertRun(pool, { runId: "run-models-source", analysisId: "analysis-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
+        const row = { runId: "run-seeded", analysisId: "analysis-1", wave: 0, agentId: "analyst" };
+        (
+            await seedStepExecutions(pool, [
+                { ...row, stepId: "s1" },
+                { ...row, stepId: "s2", reusedFromRunId: "run-models-source" },
+            ])
+        )._unsafeUnwrap();
+
+        for (const stepId of ["s1", "s2"]) {
+            expect(await storedModels("run-seeded", stepId)).toBe("[]");
+            expect(await modelsOf("run-seeded", stepId)).toEqual([]);
+        }
+    });
+
+    it("stores an empty list in a new row that mark-running inserts", async () => {
+        await seedRunning(pool, "run-direct", "s1");
+
+        expect(await storedModels("run-direct")).toBe("[]");
+        expect(await modelsOf("run-direct")).toEqual([]);
+    });
+
+    it("keeps the models in the order of their first reply", async () => {
+        await seedRunning(pool, "run-order", "s1");
+        await record("run-order", SONNET);
+        await record("run-order", OPUS);
+        await record("run-order", { model: null });
+
+        expect(await modelsOf("run-order")).toEqual([SONNET, OPUS, { model: null }]);
+    });
+
+    it("keeps one entry for a model that answers again, and its first position", async () => {
+        await seedRunning(pool, "run-repeat", "s1");
+        for (const by of [OPUS, OPUS, SONNET_FOR_OPUS, OPUS, SONNET_FOR_OPUS]) await record("run-repeat", by);
+
+        expect(await modelsOf("run-repeat")).toEqual([OPUS, SONNET_FOR_OPUS]);
+    });
+
+    // JSONB containment finds `{model}` inside `{model, askedModel}`, thus only an exact comparison keeps the plain entry.
+    it("records the plain model after the same model answered as a fallback", async () => {
+        await seedRunning(pool, "run-fallback-first", "s1");
+        await record("run-fallback-first", SONNET_FOR_OPUS);
+        await record("run-fallback-first", SONNET);
+
+        expect(await modelsOf("run-fallback-first")).toEqual([SONNET_FOR_OPUS, SONNET]);
+    });
+
+    it("records the fallback after the plain model, and one entry for each asked model", async () => {
+        const sonnetForHaiku = { ...SONNET, askedModel: "claude-haiku-5-5" };
+        await seedRunning(pool, "run-plain-first", "s1");
+        for (const by of [SONNET, SONNET_FOR_OPUS, sonnetForHaiku]) await record("run-plain-first", by);
+
+        expect(await modelsOf("run-plain-first")).toEqual([SONNET, SONNET_FOR_OPUS, sonnetForHaiku]);
+    });
+
+    it("keeps the models when mark-running or the seed runs again", async () => {
+        await seedRunning(pool, "run-marked", "s1");
+        await record("run-marked", OPUS);
+        await record("run-marked", SONNET_FOR_OPUS);
+
+        await seedRunning(pool, "run-marked", "s1");
+        (await seedStepExecutions(pool, [{ runId: "run-marked", stepId: "s1", analysisId: "analysis-1", wave: 0, agentId: "analyst" }]))._unsafeUnwrap();
+
+        expect(await modelsOf("run-marked")).toEqual([OPUS, SONNET_FOR_OPUS]);
+    });
+
+    it("changes only the row of the run and the step", async () => {
+        await seedRunning(pool, "run-target", "s1");
+        await seedRunning(pool, "run-target", "s2");
+        await seedRunning(pool, "run-neighbor", "s1");
+        await record("run-target", OPUS);
+
+        expect(await modelsOf("run-target")).toEqual([OPUS]);
+        expect(await modelsOf("run-target", "s2")).toEqual([]);
+        expect(await modelsOf("run-neighbor")).toEqual([]);
+    });
+
+    it("changes nothing for a row that is absent", async () => {
+        await seedRunning(pool, "run-absent", "s1");
+        await record("run-absent", OPUS, pool, "s-absent");
+
+        const rows = (await queryStepsByRun(pool, "run-absent"))._unsafeUnwrap();
+        expect(rows.map((row) => [row.stepId, row.models])).toEqual([["s1", []]]);
+    });
+
+    it("keeps each entry one time when a write waits for another write of the row", async () => {
+        await seedRunning(pool, "run-concurrent", "s1");
+        const first = await pool.connect();
+        let waiting: Promise<unknown> = Promise.resolve();
+        try {
+            await first.query("BEGIN");
+            const { rows: self } = await first.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+            await record("run-concurrent", OPUS, first);
+            await record("run-concurrent", SONNET, first);
+
+            // The second write starts before the commit, thus its snapshot holds the empty list.
+            waiting = Promise.allSettled([record("run-concurrent", OPUS)]);
+            const deadline = Date.now() + 3_000;
+            let blocked = false;
+            while (!blocked && Date.now() < deadline) {
+                const { rows } = await pool.query<{ blocked: boolean }>(
+                    "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))) AS blocked",
+                    [self[0]?.pid],
+                );
+                blocked = rows[0]?.blocked === true;
+                if (!blocked) await Bun.sleep(10);
+            }
+            expect(blocked).toBe(true);
+
+            await first.query("COMMIT");
+            expect(await waiting).toEqual([{ status: "fulfilled", value: undefined }]);
+        } finally {
+            // After the commit, the rollback only gives a warning.
+            await first.query("ROLLBACK");
+            first.release();
+            await waiting;
+        }
+
+        expect(await modelsOf("run-concurrent")).toEqual([OPUS, SONNET]);
+    });
+
+    describe("on a row from before the migration", () => {
+        let earlier: OwnDatabase;
+
+        beforeEach(async () => {
+            earlier = await databaseAt(BEFORE_THE_MODELS);
+            await earlier.pool.query(
+                `INSERT INTO cortex_step_executions (run_id, step_id, analysis_id, wave, agent_id, status, started_at, completed_at)
+                 VALUES ('run-1', 'running', 'analysis-1', 0, 'analyst', 'running', '2026-12-27T10:00:00.000Z', NULL),
+                        ('run-1', 'completed', 'analysis-1', 0, 'analyst', 'completed', '2026-12-27T10:00:00.000Z', '2026-12-27T10:05:00.000Z'),
+                        ('run-1', 'pending', 'analysis-1', 1, 'analyst', 'pending', NULL, NULL),
+                        ('run-1', 'skipped', 'analysis-1', 1, 'analyst', 'skipped', NULL, '2026-12-27T10:05:00.000Z')`,
+            );
+            await initCortexState(earlier.pool);
+        }, 20_000);
+
+        afterEach(async () => {
+            await earlier.drop();
+        });
+
+        it("adds a nullable column with no default, and writes no value into the row", async () => {
+            const { rows } = await earlier.pool.query(
+                `SELECT data_type, is_nullable, column_default FROM information_schema.columns
+                  WHERE table_schema = current_schema() AND table_name = 'cortex_step_executions' AND column_name = 'models'`,
+            );
+            expect(rows).toEqual([{ data_type: "jsonb", is_nullable: "YES", column_default: null }]);
+            for (const stepId of ["running", "completed", "pending", "skipped"]) {
+                expect(await storedModels("run-1", stepId, earlier.pool)).toBeNull();
+            }
+        });
+
+        it("reads one model that nobody recorded for a started step, and no model for a step that never started", async () => {
+            const rows = (await queryStepsByRun(earlier.pool, "run-1"))._unsafeUnwrap();
+
+            expect(Object.fromEntries(rows.map((row) => [row.stepId, row.models]))).toEqual({
+                running: [{ model: null }],
+                completed: [{ model: null }],
+                pending: [],
+                skipped: [],
+            });
+        });
+
+        it("adds a new model after the one that nobody recorded, one time", async () => {
+            await record("run-1", OPUS, earlier.pool, "running");
+            expect(await modelsOf("run-1", "running", earlier.pool)).toEqual([{ model: null }, OPUS]);
+
+            await record("run-1", OPUS, earlier.pool, "running");
+            await record("run-1", SONNET_FOR_OPUS, earlier.pool, "running");
+            expect(await modelsOf("run-1", "running", earlier.pool)).toEqual([{ model: null }, OPUS, SONNET_FOR_OPUS]);
+        });
+
+        it("records a complete model list when a seeded step starts for the first time", async () => {
+            expect(await storedModels("run-1", "pending", earlier.pool)).toBeNull();
+            expect((await readStep(earlier.pool, "run-1", "pending"))?.startedAt).toBeNull();
+
+            await seedRunning(earlier.pool, "run-1", "pending");
+
+            expect(await modelsOf("run-1", "pending", earlier.pool)).toEqual([]);
+            expect(await storedModels("run-1", "pending", earlier.pool)).toBe("[]");
+
+            await record("run-1", OPUS, earlier.pool, "pending");
+            expect(await modelsOf("run-1", "pending", earlier.pool)).toEqual([OPUS]);
+        });
+
+        it("keeps the NULL when mark-running runs again for a step that already started", async () => {
+            await seedRunning(earlier.pool, "run-1", "running");
+
+            expect(await storedModels("run-1", "running", earlier.pool)).toBeNull();
+            expect(await modelsOf("run-1", "running", earlier.pool)).toEqual([{ model: null }]);
+        });
     });
 });

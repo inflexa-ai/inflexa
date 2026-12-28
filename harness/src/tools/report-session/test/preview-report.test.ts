@@ -103,7 +103,7 @@ describe("a finished draft", () => {
         expect(parseJsonAs(JSON.stringify(saved?.view), ReportViewSchema).values.f1).toEqual({ type: "figure", src: "data:image/png;base64,UE5H" });
         expect(emitted).toHaveLength(1);
         expect(emitted[0]).toMatchObject({ type: "data-report-rendered", data: { id: "test-tool-call", title: "Report" } });
-        expect(acts).toEqual([{ type: "preview", analysisId: "analysis-001", threadId: "t1", documentHash }]);
+        expect(acts).toEqual([{ type: "preview", by: { model: "test-model" }, analysisId: "analysis-001", threadId: "t1", documentHash }]);
     });
 
     it("gives no part when the view does not save", async () => {

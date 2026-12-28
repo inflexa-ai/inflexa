@@ -777,6 +777,7 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
         emitSession({
             type: "download",
             analysisId,
+            by: ctx.by,
             threadId,
             step: runId === undefined || stepId === undefined ? undefined : { runId, stepId },
             invocationId: ctx.invocationId,

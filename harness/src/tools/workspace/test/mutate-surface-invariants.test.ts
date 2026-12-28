@@ -16,11 +16,12 @@ import type { ToolContext } from "../../define-tool.js";
 import { createCallLock } from "../../../loop/call-lock.js";
 
 describe("mutate surface invariants", () => {
-    it("ToolContext requires exactly { invocationId, session, signal, emit, callLock }", () => {
+    it("ToolContext requires exactly { invocationId, by, session, signal, emit, callLock }", () => {
         // Build a value-level fake that satisfies the type; if the type adds a
         // new required field (e.g. `sandboxClient`), TS will refuse to compile
         // this object literal — the test fails at type-check time.
         const ctx: ToolContext = {
+            by: { model: "test-model" },
             invocationId: "tool-call-test",
             session: {
                 identity: { user: "surface-test", org: "org-1" },
@@ -32,7 +33,7 @@ describe("mutate surface invariants", () => {
             callLock: createCallLock(),
             emit: () => {},
         };
-        expect(Object.keys(ctx).sort()).toEqual(["callLock", "emit", "invocationId", "session", "signal"]);
+        expect(Object.keys(ctx).sort()).toEqual(["by", "callLock", "emit", "invocationId", "session", "signal"]);
     });
 
     it("the SandboxClient dependency is confined to execute_command", () => {

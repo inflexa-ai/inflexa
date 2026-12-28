@@ -684,7 +684,7 @@ Other facts:
   No module reaches for a dependency. `getPool()` is a pool factory and a test
   seam, not a hidden request context. The conversation-agent factory is a nested
   composition root: it receives its deps from the root and explodes them apart for
-  each tool. `ToolContext` is `{session, signal, emit, ask, invocationId, turnUsage}`,
+  each tool. `ToolContext` is `{session, signal, emit, ask, invocationId, by, turnUsage}`,
   which is request-scoped values only, with no injected deps.
 - **A process fact is exempt.** State that is one for each process, write-only,
   and never faked stays module-level: the `lifecycle.ts` draining flag, the
@@ -720,7 +720,7 @@ Other facts:
   by meaning for the model. With no value, a search gives at most the 5 nearest
   hits by meaning.
 - **`defineTool({id, description, inputSchema: ZodSchema, execute(input, ctx) => result, describeCall, view})`**
-  — `ctx` is `ToolContext = {session, signal, emit, ask, invocationId, turnUsage}`,
+  — `ctx` is `ToolContext = {session, signal, emit, ask, invocationId, by, turnUsage}`,
   which is request-scoped values with no deps. `tools/define-tool.ts` has it. The
   `z.toJSONSchema()` of Zod 4 emits the tool input schema that the AI SDK accepts:
   a top-level object only, and it rejects a union at construction. A tool that

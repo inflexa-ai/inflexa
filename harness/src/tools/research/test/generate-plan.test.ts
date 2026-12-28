@@ -68,6 +68,7 @@ const TERMINAL_TOOLS = ["submit", "report"];
 /** A ToolContext whose session scopes the tool to `analysisId` — where it reads the profile from. */
 function toolContext(analysisId = "analysis-001", options: { readonly emitted?: unknown[]; readonly invocationId?: string } = {}): ToolContext {
     return {
+        by: { model: "test-model" },
         invocationId: options.invocationId ?? "tool-call-test",
         session: makeSession({
             scope: { kind: "analysis", analysisId, projectId: "p1" },

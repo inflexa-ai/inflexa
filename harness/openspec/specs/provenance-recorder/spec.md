@@ -152,7 +152,7 @@ The path of an output of a run names the file. When neither the path nor a versi
 
 ### Requirement: An entry names who acted
 
-The host MUST name each actor. A run names who started it, and a step names the program. An act of a chat names the person. The harness gives the host only the opaque id of the person. Each model is the one that answered, with the vendor that the host knows, or `unknown`.
+The host MUST name each actor. A run names who started it, and a step names the program. An act of a chat names the person. The harness gives the host only the opaque id of the person. Each model is the one that answered, with the vendor that the host knows, or `unknown`. An act whose model nobody recorded names none, and says so.
 
 #### Scenario: A host that names the program as the starter
 

@@ -15,6 +15,7 @@ import { ok, okAsync } from "neverthrow";
 import { z } from "zod";
 
 import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
+import type { AnsweredBy } from "../../../../provenance/answered-by.js";
 import type { LlmUsageRecord, UsageRecorder } from "../../../../billing/usage-recorder.js";
 import { recoverAtCrashPoint } from "../../../../__tests__/setup/dbos-crash.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptEntry } from "../../../../testing.js";
@@ -84,6 +85,48 @@ const loopWorkflow = DBOS.registerWorkflow(
     { name: "loop-replay" },
 );
 
+let unnamedParked = false;
+const acts: { readonly id: string; readonly by: AnsweredBy }[] = [];
+const recordedActs: AnsweredBy[] = [];
+const act = defineTool({
+    id: "act",
+    description: "Act.",
+    inputSchema: z.object({}),
+    view: "none",
+    describeCall: "none",
+    execute: (_input, ctx) => {
+        acts.push({ id: ctx.invocationId, by: ctx.by });
+        return Promise.resolve(ok(withToolCallRecord({ done: true }, { done: true })));
+    },
+    foldCallRecord: (_record, by) => {
+        recordedActs.push(by);
+    },
+});
+
+const unnamed = scriptedModel([
+    { ...callTools(toolCall("a1", "act", {})), modelId: "" },
+    async (call) => {
+        unnamedParked = true;
+        await new Promise<void>((resolve) => call.abortSignal?.addEventListener("abort", () => resolve(), { once: true }));
+        return { fail: call.abortSignal?.reason };
+    },
+    { ...callTools(toolCall("a2", "act", {})), modelId: "small-4" },
+    reply([text("done")]),
+]);
+
+const unnamedWorkflow = DBOS.registerWorkflow(
+    async (): Promise<string> => {
+        const result = await runLoop(
+            { id: "unnamed-agent", systemPrompt: "Test.", model: "scripted-model", tools: [act], maxIterations: 5 },
+            [{ role: "user", content: "go" }],
+            makeSession({ agentId: "unnamed-agent", callPath: ["unnamed-agent"] }),
+            { provider: unnamed.provider, emit: () => undefined, signal: new AbortController().signal },
+        );
+        return result.finish.reason;
+    },
+    { name: "loop-replay-unnamed" },
+);
+
 let rig: DbosTestRig;
 
 beforeAll(async () => {
@@ -114,5 +157,22 @@ describe("the loop inside a workflow", () => {
         expect(folded).toEqual([{ lineage: "hi" }, { lineage: "hi" }]);
         // The replay gives the first call from its checkpoint, thus its usage counts one time.
         expect(usageRecords.map((record) => record.recordKey)).toEqual(["run-1:step-1:replay-agent:response-0", "run-1:step-1:replay-agent:response-2"]);
+    });
+
+    it("gives the act of a stored reply with no model a null, and the act of the next reply its model", async () => {
+        const wfId = rig.nextWorkflowId("loop-unnamed-");
+        const first = await DBOS.startWorkflow(unnamedWorkflow, { workflowID: wfId })();
+        const ended = first.getResult().catch(() => undefined);
+
+        const handle = await recoverAtCrashPoint<string>(wfId, () => unnamedParked, { ended });
+
+        expect(await handle.getResult()).toBe("stop");
+        const moved = { model: "small-4", askedModel: "scripted-model" };
+        expect(acts).toEqual([
+            { id: "a1", by: { model: null } },
+            { id: "a2", by: moved },
+        ]);
+        // The replay folds the record of the first act again, with the same model.
+        expect(recordedActs).toEqual([{ model: null }, { model: null }, moved]);
     });
 });

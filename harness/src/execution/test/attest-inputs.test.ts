@@ -84,6 +84,7 @@ async function attest({ answers = {}, refusal, tools, laterTools, held = {}, ver
     const collector = new ProvenanceCollector(STEP);
     tools?.(createWorkspaceReadLineage({ collector, analysisId: "A" }));
     feedExecFrame({
+        by: { model: "test-model" },
         collector,
         mountRoot: "/A",
         command: ["python3", "de.py"],

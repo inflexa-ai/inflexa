@@ -88,6 +88,7 @@ import { keepTheRegionsOfAFile } from "./20261226210000_keep_the_regions_of_a_fi
 import { splitTheListingAndTheOutputs } from "./20261227120000_split_the_listing_and_the_outputs.js";
 import { keepTheLineAboutAnAnalysis } from "./20261227200000_keep_the_line_about_an_analysis.js";
 import { keepAUserGrantInOneOrganization } from "./20261228090000_keep_a_user_grant_in_one_organization.js";
+import { keepTheModelsOfAStep } from "./20261228100000_keep_the_models_of_a_step.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -184,5 +185,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261227120000_split_the_listing_and_the_outputs": splitTheListingAndTheOutputs,
         "20261227200000_keep_the_line_about_an_analysis": keepTheLineAboutAnAnalysis,
         "20261228090000_keep_a_user_grant_in_one_organization": keepAUserGrantInOneOrganization,
+        "20261228100000_keep_the_models_of_a_step": keepTheModelsOfAStep,
     };
 }

@@ -22,6 +22,7 @@
  * rerun of `remove_block` does not refuse its own removed target.
  */
 
+import type { AnsweredBy } from "../../provenance/answered-by.js";
 import { err, ok, type Result } from "neverthrow";
 import { basename } from "node:path";
 import { z } from "zod";
@@ -208,9 +209,13 @@ const DRAFT_BLOCK_KINDS: Record<DraftBlock["kind"], true> = {
     citation: true,
 };
 
+type EventOfDraft = Extract<SessionProvenanceEvent, { type: "add-block" | "change-block" | "remove-block" | "move-block" | "set-title" }>;
+/** An act with no model. The call names it at the emit, on the first run and on a rerun alike. */
+type DraftAct = EventOfDraft extends infer Event ? (Event extends EventOfDraft ? Omit<Event, "by"> : never) : never;
+
 /** The events that a stored result carries. The harness wrote each one, thus a check of the event type is enough. */
 const StoredEventsSchema = z.object({
-    events: z.array(z.custom<SessionProvenanceEvent>((value) => z.object({ type: z.string() }).safeParse(value).success)),
+    events: z.array(z.custom<DraftAct>((value) => z.object({ type: z.string() }).safeParse(value).success)),
 });
 
 const LandedResultSchema: z.ZodType<LandedResult> = z.object({
@@ -328,7 +333,7 @@ export type SessionStatePersist =
  */
 export type LandingCall = {
     readonly key: string;
-    readonly result: LandedResult & { readonly events: readonly SessionProvenanceEvent[] };
+    readonly result: LandedResult & { readonly events: readonly DraftAct[] };
 };
 
 /**
@@ -641,7 +646,7 @@ function blockActOf(
     scope: { analysisId: string; threadId: string },
     document: DraftDocument,
     blockId: string,
-): SessionProvenanceEvent[] {
+): DraftAct[] {
     const kind = locate(document, blockId)?.block.kind;
     if (kind === undefined) {
         return [];
@@ -653,12 +658,12 @@ function blockActOf(
  * The event of each block that one add landed, in document order. A section lands with its children in one
  * call, and a reader of the record places each block by its own event.
  */
-function addedActsOf(scope: { analysisId: string; threadId: string }, document: DraftDocument, blockId: string): SessionProvenanceEvent[] {
+function addedActsOf(scope: { analysisId: string; threadId: string }, document: DraftDocument, blockId: string): DraftAct[] {
     const located = locate(document, blockId);
     if (located === undefined) {
         return [];
     }
-    const events: SessionProvenanceEvent[] = [];
+    const events: DraftAct[] = [];
     const visit = (block: DraftBlock): void => {
         events.push({ type: "add-block", analysisId: scope.analysisId, threadId: scope.threadId, blockId: block.id, blockKind: block.kind });
         if (block.kind === "section") {
@@ -697,7 +702,7 @@ export type ReportAuthoringToolDeps = {
 };
 
 /** The thread of a mutation, and the key of the durable step that runs the call. */
-type OpenedMutation = OpenedThread & { readonly callKey: string | undefined };
+type OpenedMutation = OpenedThread & { readonly callKey: string | undefined; readonly by: AnsweredBy };
 
 /**
  * Make the eight authoring tools over a session-state gateway.
@@ -731,14 +736,14 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
      * events again. A consumer can get an act two times, never zero times. The parse of the result drops the events,
      * thus the model reads the result alone.
      */
-    const replayed = (landed: unknown): MutationResult => {
+    const replayed = (landed: unknown, by: AnsweredBy): MutationResult => {
         const parsed = LandedResultSchema.safeParse(landed);
         if (!parsed.success) {
             return refuse({ reason: "state-unavailable", detail: "the stored result of an earlier run of this call does not parse" });
         }
         const stored = StoredEventsSchema.safeParse(landed);
         for (const observed of stored.success ? stored.data.events : []) {
-            observe(observed);
+            observe({ ...observed, by });
         }
         return parsed.data;
     };
@@ -754,8 +759,8 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         const callKey = step === undefined ? undefined : `${step}:${ctx.invocationId}`;
         const opened = await openReportThread(gateway, ctx.session, callKey);
         if (opened.isErr()) return { done: refuse(opened.error) };
-        if (opened.value.landed !== undefined) return { done: replayed(opened.value.landed) };
-        return { opened: { ...opened.value, callKey } };
+        if (opened.value.landed !== undefined) return { done: replayed(opened.value.landed, ctx.by) };
+        return { opened: { ...opened.value, callKey, by: ctx.by } };
     };
 
     /**
@@ -780,7 +785,7 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         opened: OpenedMutation,
         result: Result<DraftDocument, DraftRefusal>,
         holders: (previous: DraftDocument, next: DraftDocument) => (string | undefined)[],
-        events: (previous: DraftDocument, next: DraftDocument) => readonly SessionProvenanceEvent[],
+        events: (previous: DraftDocument, next: DraftDocument) => readonly DraftAct[],
     ): Promise<MutationResult> => {
         if (result.isErr()) {
             return { applied: false, refusal: result.error };
@@ -803,10 +808,10 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
             return { applied: false, refusal: { reason: "state-unavailable", detail: persisted.detail } };
         }
         if (persisted.outcome === "replayed") {
-            return replayed(persisted.landed);
+            return replayed(persisted.landed, opened.by);
         }
         for (const event of observed) {
-            observe(event);
+            observe({ ...event, by: opened.by });
         }
         return landed;
     };

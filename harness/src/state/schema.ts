@@ -7,6 +7,8 @@
 
 import { z } from "zod";
 
+import { AnsweredBySchema } from "../provenance/answered-by.js";
+
 // ── Table Row Types ──────────────────────────────────────────────────
 
 export const AnalysisStateRowSchema = z.object({
@@ -123,6 +125,7 @@ export const StepExecutionRowSchema = z.object({
     promptHash: z.string().nullable().default(null),
     /** The run that ran the step, when this run reused its result instead of running it; null for a step that this run ran. */
     reusedFromRunId: z.string().nullable().default(null),
+    models: z.array(AnsweredBySchema),
 });
 export type StepExecutionRow = z.infer<typeof StepExecutionRowSchema>;
 

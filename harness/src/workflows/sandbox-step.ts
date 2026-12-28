@@ -29,6 +29,7 @@
  * the start of the machine under the run, not this child.
  */
 
+import type { AnsweredBy } from "../provenance/answered-by.js";
 import { join } from "node:path";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
@@ -38,7 +39,7 @@ import type { TokenUsageRollup } from "@inflexa-ai/harness/contracts/usage.js";
 import type { Connectable } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
 
-import { insertStepExecution, updateStepExecution, type FileNotStored } from "../state/index.js";
+import { insertStepExecution, recordStepModel, updateStepExecution, type FileNotStored } from "../state/index.js";
 import { recordStepCompleted } from "../lib/metrics.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { deliverNotice, passGate, type GateRefusal } from "../lib/hooks.js";
@@ -53,7 +54,7 @@ import { unwrapOrThrow } from "../lib/result.js";
 import type { ProjectView } from "../workspace/project-view.js";
 import type { AgentDefinition, EmitFn, LoopMessage } from "../loop/types.js";
 import { maskExcept } from "../loop/call-policy.js";
-import { runLoop, runWithSalvage, withRunScript, type LoopStep } from "../loop/run-loop.js";
+import { runLoop, runWithSalvage, withRunScript, type LoopOptions, type LoopStep } from "../loop/run-loop.js";
 import type { ToolOutputStore } from "../loop/tool-output.js";
 import { withoutToolValues } from "../loop/tool-value.js";
 import { lastExecOutcome } from "../sandbox/exec-outcome.js";
@@ -380,6 +381,8 @@ export type PostStepContext = {
     readonly startedAtFsMs: number;
     /** The read view of the step at its start, which bounds the reads beyond the own tree that keep their edge. */
     readonly startView: ProjectView;
+    /** See `LoopOptions.recordModels`: a follow-up request counts as a reply of the step. */
+    readonly recordModels: LoopOptions["recordModels"];
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────
@@ -722,6 +725,14 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         }
     };
 
+    // The row and not the result of this workflow, because a step that failed or was canceled has no result.
+    const recordModels = async (models: readonly AnsweredBy[]): Promise<void> => {
+        for (const by of models) {
+            const recorded = await recordStepModel(deps.pool, { runId: input.runId, stepId: input.stepId, by });
+            if (recorded.isErr()) logger.error("the model of a reply was not recorded", { model: by.model, ...logger.errorFields(recorded.error) });
+        }
+    };
+
     const initial: LoopMessage[] = [{ role: "user", content: `${input.prompt}\n\n${renderTurnBudget(agent.maxIterations)}` }, ...(stepInstance?.waiting ?? [])];
 
     await emitActivity("executing", `Running ${input.agentId}`);
@@ -737,6 +748,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     let stepUsage: TokenUsageRollup | undefined;
     if (!templateUnrunnable) {
         const loopOptions = {
+            recordModels,
             // The model of the launch: a recovery after a change of the model of the host keeps the model of the run.
             provider: providerOfModel(deps.provider, input.setup.model),
             signal: neverAbort,
@@ -948,6 +960,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         lineageCollector,
         startedAtFsMs,
         startView,
+        recordModels,
     };
 
     await emitActivity("generating-metadata", "Describing output files");

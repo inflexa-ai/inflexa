@@ -1081,6 +1081,7 @@ describe("the ask of a step instance", () => {
         const answered = ask.execute(
             { question: "Which column holds the batch?" },
             {
+                by: { model: "test-model" },
                 invocationId: "q1",
                 session: makeSession({
                     scope: { kind: "analysis", analysisId: run.analysisId, projectId: "p1", threadId: stepThread },

@@ -36,6 +36,7 @@ afterEach(async () => {
 
 const kinds = defaultKindRegistry();
 const ctx: ToolContext = {
+    by: { model: "test-model" },
     invocationId: "call-1",
     session: makeSession({ scope: { kind: "analysis", analysisId: "a1", projectId: "p1", threadId: "t1" } }),
     signal: new AbortController().signal,

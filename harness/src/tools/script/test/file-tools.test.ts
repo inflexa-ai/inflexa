@@ -130,7 +130,7 @@ describe("read_pdf", () => {
 
         const code = 'return (await tools.read_pdf({ path: "data/inputs/f1/paper.pdf" })).totalPages;';
         const result = (await script.execute({ code }, ctx()))._unsafeUnwrap();
-        script.foldCallRecord?.(readToolCallRecord(result));
+        script.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" });
 
         expect(result).toMatchObject({ ok: true, value: 1 });
         expect(collector.getTrackedInputs().map(({ path, hash, size, source }) => ({ path, hash, size, source }))).toEqual([
@@ -468,11 +468,12 @@ describe("the scratch directory", () => {
 
     test("records a script that read or wrote a file, and nothing for a script that only looked up", () => {
         const base = { analysisId: ANALYSIS, threadId: THREAD, invocationId: "c", tools: ["pubmed"], ok: true };
-        scratch.recordRun({ ...base, reads: [], writes: [] });
-        scratch.recordRun({ ...base, reads: [{ path: "runs/r1/s1/output/de.csv", hash: "h1", size: 3 }], writes: [] });
+        scratch.recordRun({ ...base, reads: [], writes: [] }, { model: "test-model" });
+        scratch.recordRun({ ...base, reads: [{ path: "runs/r1/s1/output/de.csv", hash: "h1", size: 3 }], writes: [] }, { model: "test-model" });
 
         expect(events).toEqual([
             {
+                by: { model: "test-model" },
                 type: "run-script",
                 analysisId: ANALYSIS,
                 threadId: THREAD,

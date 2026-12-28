@@ -17,6 +17,7 @@
  * changes the row, thus a refused cancel emits nothing.
  */
 
+import type { AnsweredBy } from "./answered-by.js";
 import type { DownloadSource } from "../downloads/source.js";
 import type { AgentSession, RunSession } from "../auth/types.js";
 import type { Logger } from "../lib/logger.js";
@@ -66,6 +67,8 @@ export type RunProvenanceEvent =
           durationMs?: number;
           /** The agent that the step ran on: its id, its name, and the hash of its prompt. Absent for a run from before the agent catalog. */
           agent?: { agentId: string; name: string; promptHash: string };
+          /** Each model that answered in the step, in order. A step that ended before its first reply has none. */
+          models: readonly AnsweredBy[];
           atMs: number;
       }
     | {
@@ -89,6 +92,7 @@ export type RunProvenanceEvent =
 type BlockAct = {
     analysisId: string;
     threadId: string;
+    by: AnsweredBy;
     blockId: string;
     blockKind: AuthoringBlock["kind"];
 };
@@ -101,6 +105,9 @@ type BlockAct = {
  * file, the approval of a plan, and a download. Each event carries
  * the analysis and the thread, thus a consumer places it with no lookup. The title sits on the document,
  * thus the title event names no block.
+ *
+ * `by` names the model that wrote the tool call of the act, thus a host never names the model of its own configuration. A
+ * call of a script has the model that wrote the script. The approval of a plan has none, because a person gives it.
  *
  * Each member carries what its own site holds at the moment that the act lands, and nothing more. The
  * derivation carries the chain of the table, because the site pins it and a consumer cannot rebuild it
@@ -119,23 +126,26 @@ export type SessionProvenanceEvent =
           threadId: string;
           sessionKind: "conversation" | "report";
           parentThreadId?: string;
+          /** The model of the agent that started the session. Absent for a session that a person opened. */
+          by?: AnsweredBy;
       }
     | ({ type: "add-block" } & BlockAct)
     | ({ type: "change-block" } & BlockAct)
     | ({ type: "remove-block" } & BlockAct)
     | ({ type: "move-block" } & BlockAct)
-    | { type: "set-title"; analysisId: string; threadId: string; title: string }
+    | { type: "set-title"; analysisId: string; threadId: string; by: AnsweredBy; title: string }
     | {
           type: "run-derivation";
           analysisId: string;
           threadId: string;
+          by: AnsweredBy;
           outputPath: string;
           outputHash: string;
           scriptHash: string;
           sources: ReadonlyArray<{ path: string; hash: string }>;
       }
-    | { type: "preview"; analysisId: string; threadId: string; documentHash: string }
-    | { type: "record-version"; analysisId: string; threadId: string; versionId: string; replaced: boolean }
+    | { type: "preview"; analysisId: string; threadId: string; by: AnsweredBy; documentHash: string }
+    | { type: "record-version"; analysisId: string; threadId: string; by: AnsweredBy; versionId: string; replaced: boolean }
     | {
           /**
            * A host approved a plan and the approval started its run. This is the one session event that
@@ -160,6 +170,7 @@ export type SessionProvenanceEvent =
            */
           type: "write-file";
           analysisId: string;
+          by: AnsweredBy;
           /** The conversation thread whose turn wrote the file. Absent when the scope carries none. */
           threadId?: string;
           /** Analysis-root-relative path of the landed file. */
@@ -182,6 +193,7 @@ export type SessionProvenanceEvent =
            */
           type: "run-script";
           analysisId: string;
+          by: AnsweredBy;
           /** The thread whose turn ran the script. Absent when the scope carries none. */
           threadId?: string;
           /** The loop's tool-call id of the `run_script` call. */
@@ -205,9 +217,10 @@ export type SessionProvenanceEvent =
            */
           type: "download";
           analysisId: string;
+          by: AnsweredBy;
           /** The thread whose turn downloaded. Absent when the scope carries none. */
           threadId?: string;
-          /** The step whose agent downloaded, thus a host can name the model of that agent. Absent when a chat turn downloaded. */
+          /** The step whose agent downloaded. Absent when a chat turn downloaded. */
           step?: { readonly runId: string; readonly stepId: string };
           /** The loop's tool-call id of the download. */
           invocationId: string;

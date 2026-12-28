@@ -9,6 +9,7 @@
  *     whose host-side reads no exec frame names
  */
 
+import type { AnsweredBy } from "./answered-by.js";
 import { RESERVED_RESOURCE_ID } from "../auth/scope.js";
 import type { ArtifactRecord } from "../execution/artifact-record.js";
 import { isSafeId } from "../workspace/paths.js";
@@ -309,7 +310,7 @@ export class ProvenanceCollector {
      * File tool writes are agent-authored content — not derived from input
      * files via execution — so no inputs are attributed.
      */
-    recordFileToolWrite(artifact: ArtifactRecord): void {
+    recordFileToolWrite(artifact: ArtifactRecord, by: AnsweredBy): void {
         // Normalize analysis-relative paths to step-relative (mirroring
         // recordCommandExecution) so file-tool and command records land in one
         // keyspace. Without this the cross-feed last-write-wins unlink dead-fires
@@ -329,6 +330,7 @@ export class ProvenanceCollector {
                 type: "file_tool",
                 tool: artifact.toolName ?? "unknown",
                 invocationId: artifact.invocationId,
+                by,
                 template: artifact.template,
             },
             inputs: [],
@@ -359,6 +361,7 @@ export class ProvenanceCollector {
         exitCode: number,
         durationMs: number,
         writes: ObservedWrite[],
+        by: AnsweredBy,
         scriptPath?: string,
         commandReads?: InputRef[],
     ): void {
@@ -374,6 +377,7 @@ export class ProvenanceCollector {
             exitCode,
             durationMs,
             timestamp,
+            by,
         };
 
         for (const write of writes) {

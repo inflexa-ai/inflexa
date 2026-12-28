@@ -1671,6 +1671,7 @@ describe("executeAnalysis body", () => {
                 status: "completed",
                 durationMs: 1,
                 agent: STEP_AGENT,
+                models: [{ model: null }],
                 atMs: FAKE_CLOCK_BASE_MS + 2 * FAKE_CLOCK_STEP_MS,
             },
             {
@@ -1707,6 +1708,7 @@ describe("executeAnalysis body", () => {
                 status: "failed",
                 agent: STEP_AGENT,
                 durationMs: 1,
+                models: [{ model: null }],
                 atMs: FAKE_CLOCK_BASE_MS + 2 * FAKE_CLOCK_STEP_MS,
             },
             {

@@ -263,6 +263,7 @@ function fakeContext(invocationId = "tool-call-1", emitted: unknown[] = []): Too
         auth: makeLocalAuth(),
     };
     return {
+        by: { model: "test-model" },
         session,
         invocationId,
         signal: new AbortController().signal,

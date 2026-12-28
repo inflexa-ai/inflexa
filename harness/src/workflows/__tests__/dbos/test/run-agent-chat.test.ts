@@ -173,6 +173,7 @@ function sendTool(
 
 function contextOf(scope: { analysisId: string; threadId: string }, invocationId: string, user?: string): ToolContext {
     return {
+        by: { model: "test-model" },
         invocationId,
         session: makeSession({ user, scope: { kind: "analysis", projectId: "p1", ...scope }, agentId: "conversation-agent", callPath: ["conversation-agent"] }),
         signal: new AbortController().signal,

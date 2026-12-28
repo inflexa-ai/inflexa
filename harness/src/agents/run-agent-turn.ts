@@ -407,7 +407,7 @@ export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest):
                                 stopWhen: (done) => outcomeOfSteps(done) !== null,
                             },
                             session,
-                            { ...loopOptions, provider: result.provider },
+                            { ...loopOptions, provider: result.provider, askedModel: result.askedModel },
                         );
                         messages = [...messages, ...salvaged.messages];
                         steps = [...steps, ...salvaged.steps];

@@ -60,6 +60,7 @@ export type { InsertRunInput, RunPage } from "./runs.js";
 
 export {
     insertStepExecution,
+    recordStepModel,
     seedStepExecutions,
     cancelRunningStepExecutions,
     sweepPendingStepExecutions,
