@@ -26,9 +26,9 @@ function appendRun(model: ProvDocumentModelInternal, doc: ProvDocument, analysis
             outputs: [outputKey],
             inputs: [{ ...inputKey, source: "input" }],
         },
-        "anthropic/test-model",
+        { model: "anthropic/test-model" },
     );
-    model.appendFileWritten(doc, analysisId, actor, { ...outputKey, size: 10, producer: "command" }, "command", "anthropic/test-model");
+    model.appendFileWritten(doc, analysisId, actor, { ...outputKey, size: 10, producer: "command" }, "command", { model: "anthropic/test-model" });
     model.appendInputUsed(doc, analysisId, actor, step, { ...inputKey, source: "input" });
     model.appendStepCompleted(
         doc,
@@ -96,7 +96,7 @@ describe("document builders", () => {
         const model = buildDocumentModel();
         const producer = model.freshDocument({ analysisId: "B" });
         const qcKey = { path: "runs/r1/qc/work/output/qc.csv", hash: "sha256:ccc" };
-        model.appendFileWritten(producer, "B", actor, { ...qcKey, size: 10, producer: "command" }, "command", "anthropic/test-model");
+        model.appendFileWritten(producer, "B", actor, { ...qcKey, size: 10, producer: "command" }, "command", { model: "anthropic/test-model" });
         const consumer = model.freshDocument({ analysisId: "A" });
         model.appendInputUsed(consumer, "A", actor, step, { ...qcKey, source: "artifact", analysisId: "B" });
 

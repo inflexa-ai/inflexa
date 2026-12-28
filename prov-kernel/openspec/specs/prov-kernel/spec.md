@@ -120,6 +120,58 @@ vocabulary, and the golden fixture MUST cover the nine members.
 - **THEN** the action has one association, with the agent of the person, and the
   document has no model agent
 
+### Requirement: An act names the model that answered
+
+The model of each event of an agent MUST be the model that answered. An event MAY carry
+`askedModel`, the model that the request asked for. The activity MUST carry
+`inflexa:askedModel` only when the recorded answers show that a model answered in place of
+another one. A
+`step_completed` MAY list more than one asked model, because a step can go on after a
+change of the configured model. The activity MUST then carry each of them or none, and a
+reader of the lineage MUST get each of them.
+
+A `null` model says that nobody recorded which model answered. The activity MUST then carry
+`inflexa:modelRecorded` with the value `false`, and the document MUST name no model for the
+act. An answer with no recorded model MUST NOT count as the answer of another model. The
+list of a `step_completed` can hold `null` beside the models that are known. An event with no `askedModel` and no `null` MUST give the bytes that it gave before.
+
+#### Scenario: Another model answered
+
+- **WHEN** `applyProvEvent` maps an act with the model `vendor/small` and the asked model
+  `vendor/large`
+- **THEN** the activity is associated with the agent of `vendor/small`, and it carries
+  `inflexa:askedModel` with the value `vendor/large`
+
+#### Scenario: Nobody recorded the model
+
+- **WHEN** `applyProvEvent` maps an act with the model `null`
+- **THEN** the activity carries `inflexa:modelRecorded` with the value `false`, its one
+  association is the one with the actor, and the document has no model agent
+- **AND** the document is the same when the event names an asked model
+
+#### Scenario: A step with two asked models
+
+- **WHEN** a `step_completed` with the asked models `vendor/large` and `vendor/huge` lists
+  the model `vendor/large`
+- **THEN** the step carries the two asked models, because `vendor/huge` did not answer
+
+#### Scenario: A step that goes on after a change of the model
+
+- **WHEN** two `step_completed` of one step name different asked models, and another model
+  answered each time
+- **THEN** the step carries the two asked models, and the activity node has the two
+
+#### Scenario: A step with a reply of a lost model
+
+- **WHEN** a `step_completed` lists `null` and two models
+- **THEN** the step is associated with the agents of the two models, and it carries
+  `inflexa:modelRecorded` with the value `false`
+
+#### Scenario: A reader of the lineage
+
+- **WHEN** `deriveLineageModel` reads a document with one of the two attributes
+- **THEN** the activity node has `askedModels`, or `modelRecorded` with the value `false`
+
 ### Requirement: The file-written event names its generation authority
 
 The `file_written` event MUST carry the file ref, the model id, and one

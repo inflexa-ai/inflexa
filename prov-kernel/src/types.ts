@@ -47,6 +47,14 @@ export type ProvActor =
  */
 export type ProvModelId = `${string}/${string}`;
 
+/** The model of one act of an agent. */
+export type ProvActModel = {
+    /** The model that answered. `null` says that nobody recorded it, and the act then names no model. */
+    model: ProvModelId | null;
+    /** The model that the request asked for. The document holds it only when another model answered. */
+    askedModel?: ProvModelId | undefined;
+};
+
 /**
  * The subject an analysis document is seeded from — the identity fields written onto the
  * analysis's PROV subject entity. `name`/`slug` are attributes when the host has them; the id

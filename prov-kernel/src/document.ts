@@ -4,6 +4,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import type {
     ProvActor,
     ProvCallKey,
+    ProvActModel,
     ProvModelId,
     ProvRunRef,
     ProvPlanApprovalRef,
@@ -115,32 +116,39 @@ export type ProvDocumentModelInternal = {
     appendRunStarted(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvRunRef): void;
     appendRunCompleted(doc: ProvDocument, analysisId: string, actor: ProvActor, outcome: ProvRunOutcome): void;
     appendPlanApproved(doc: ProvDocument, analysisId: string, actor: ProvActor, approval: ProvPlanApprovalRef): void;
-    appendStepCompleted(doc: ProvDocument, analysisId: string, actor: ProvActor, outcome: ProvStepOutcome, models: readonly ProvModelId[]): void;
+    appendStepCompleted(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        outcome: ProvStepOutcome,
+        models: readonly (ProvModelId | null)[],
+        askedModels?: readonly ProvModelId[],
+    ): void;
     appendStepReads(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, reads: string): void;
-    appendCommandExecuted(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, command: ProvCommandRef, model: ProvModelId): void;
+    appendCommandExecuted(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, command: ProvCommandRef, by: ProvActModel): void;
     appendFileWritten(
         doc: ProvDocument,
         analysisId: string,
         actor: ProvActor,
         file: ProvFileRef,
         generation: "command" | "step" | "call",
-        model: ProvModelId,
+        by: ProvActModel,
         call?: ProvCallRef,
         step?: ProvStepRef,
     ): void;
     appendInputUsed(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, input: ProvUsedInputRef): void;
-    appendFileRead(doc: ProvDocument, analysisId: string, actor: ProvActor, call: ProvCallRef, input: ProvUsedInputRef, model: ProvModelId): void;
-    appendScriptRun(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvScriptRunRef, model: ProvModelId): void;
-    appendFilesDownloaded(doc: ProvDocument, analysisId: string, actor: ProvActor, download: ProvDownloadRef, model: ProvModelId): void;
-    appendSessionCreated(doc: ProvDocument, analysisId: string, actor: ProvActor, session: ProvSessionRef, model: ProvModelId | undefined): void;
-    appendReportBlockAdded(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
-    appendReportBlockChanged(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
-    appendReportBlockRemoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
-    appendReportBlockMoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
-    appendReportTitleSet(doc: ProvDocument, analysisId: string, actor: ProvActor, title: ProvReportTitleRef, model: ProvModelId): void;
-    appendReportDerivationRun(doc: ProvDocument, analysisId: string, actor: ProvActor, derivation: ProvReportDerivationRef, model: ProvModelId): void;
-    appendReportPreviewed(doc: ProvDocument, analysisId: string, actor: ProvActor, preview: ProvReportPreviewRef, model: ProvModelId): void;
-    appendReportVersionRecorded(doc: ProvDocument, analysisId: string, actor: ProvActor, version: ProvReportVersionRef, model: ProvModelId): void;
+    appendFileRead(doc: ProvDocument, analysisId: string, actor: ProvActor, call: ProvCallRef, input: ProvUsedInputRef, by: ProvActModel): void;
+    appendScriptRun(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvScriptRunRef, by: ProvActModel): void;
+    appendFilesDownloaded(doc: ProvDocument, analysisId: string, actor: ProvActor, download: ProvDownloadRef, by: ProvActModel): void;
+    appendSessionCreated(doc: ProvDocument, analysisId: string, actor: ProvActor, session: ProvSessionRef, by: ProvActModel | undefined): void;
+    appendReportBlockAdded(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void;
+    appendReportBlockChanged(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void;
+    appendReportBlockRemoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void;
+    appendReportBlockMoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void;
+    appendReportTitleSet(doc: ProvDocument, analysisId: string, actor: ProvActor, title: ProvReportTitleRef, by: ProvActModel): void;
+    appendReportDerivationRun(doc: ProvDocument, analysisId: string, actor: ProvActor, derivation: ProvReportDerivationRef, by: ProvActModel): void;
+    appendReportPreviewed(doc: ProvDocument, analysisId: string, actor: ProvActor, preview: ProvReportPreviewRef, by: ProvActModel): void;
+    appendReportVersionRecorded(doc: ProvDocument, analysisId: string, actor: ProvActor, version: ProvReportVersionRef, by: ProvActModel): void;
 };
 
 /**
@@ -464,6 +472,24 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     }
 
     /**
+     * What an activity says of its models: the asked ones when another model answered, and that a model is not recorded.
+     * A reply whose model nobody recorded can come from the asked model, thus it never shows that another one answered.
+     */
+    function modelAttributes(models: readonly (ProvModelId | null)[], asked: readonly ProvModelId[]): Record<string, string[] | boolean | undefined> {
+        const answered = models.filter((model) => model !== null);
+        const isEachRecorded = answered.length === models.length;
+        const hasOther =
+            answered.some((model) => !asked.includes(model)) || (isEachRecorded && answered.length > 0 && asked.some((model) => !answered.includes(model)));
+        return {
+            "inflexa:askedModel": hasOther && asked.length > 0 ? [...new Set(asked)] : undefined,
+            "inflexa:modelRecorded": isEachRecorded ? undefined : false,
+        };
+    }
+
+    const actAttributes = ({ model, askedModel }: ProvActModel): Record<string, string[] | boolean | undefined> =>
+        modelAttributes([model], askedModel === undefined ? [] : [askedModel]);
+
+    /**
      * Declare the model agent and associate it with a lifecycle ACTION. The association is
      * anonymous, like the actor association `appendLifecycleAction` writes: an action takes a fresh
      * id per act, thus it is never re-emitted and an identifier would dedupe nothing.
@@ -606,7 +632,14 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * point of the model agent). A step that ended before its first reply has no model. The step is an activity (not an
      * entity) so a file's `wasGeneratedBy` can validly reference it.
      */
-    function appendStepCompleted(doc: ProvDocument, analysisId: string, actor: ProvActor, outcome: ProvStepOutcome, models: readonly ProvModelId[]): void {
+    function appendStepCompleted(
+        doc: ProvDocument,
+        analysisId: string,
+        actor: ProvActor,
+        outcome: ProvStepOutcome,
+        models: readonly (ProvModelId | null)[],
+        askedModels: readonly ProvModelId[] = [],
+    ): void {
         const { agentQn } = recordPreamble(doc, analysisId, actor);
         const rQn = runQName(outcome.runId);
         const sQn = stepQName(outcome);
@@ -619,11 +652,12 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "inflexa:stepId": outcome.stepId,
             "inflexa:status": outcome.status,
             "inflexa:durationMs": outcome.durationMs,
+            ...modelAttributes(models, askedModels),
         });
         doc.wasInformedBy(sQn, rQn, `${NS_PREFIX}:informed-${outcome.runId}-${outcome.stepId}`);
         const assocIdBase = `${NS_PREFIX}:assoc-step-${outcome.runId}-${outcome.stepId}`;
         doc.wasAssociatedWith(sQn, agentQn, undefined, `${assocIdBase}-${agentDigest(agentQn)}`);
-        for (const model of models) appendModelAgent(doc, model, agentQn, sQn, assocIdBase);
+        for (const model of models) if (model !== null) appendModelAgent(doc, model, agentQn, sQn, assocIdBase);
     }
 
     /**
@@ -641,7 +675,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         actor: ProvActor,
         step: ProvStepRef,
         command: ProvCommandRef,
-        model: ProvModelId,
+        by: ProvActModel,
     ): void {
         const { agentQn } = recordPreamble(doc, analysisId, actor);
         const sQn = stepQName(step);
@@ -669,11 +703,12 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "inflexa:exitCode": command.exitCode,
             "inflexa:durationMs": command.durationMs,
             "inflexa:unresolvedScript": writtenScript !== undefined || isScriptRead ? undefined : scriptPath,
+            ...actAttributes(by),
         });
         doc.wasInformedBy(cmdQn, sQn, `${NS_PREFIX}:informed-cmd-${step.runId}-${step.stepId}-${groupDigest}`);
         const assocIdBase = `${NS_PREFIX}:assoc-cmd-${step.runId}-${step.stepId}-${groupDigest}`;
         doc.wasAssociatedWith(cmdQn, agentQn, undefined, `${assocIdBase}-${agentDigest(agentQn)}`);
-        appendModelAgent(doc, model, agentQn, cmdQn, assocIdBase);
+        if (by.model !== null) appendModelAgent(doc, by.model, agentQn, cmdQn, assocIdBase);
 
         // Generation authority for each output — with no key, the SAME `gen-{fileDigest}` id the step-level edge
         // uses, so a file entity can never accrue two generation records (a host's
@@ -707,7 +742,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         doc: ProvDocument,
         type: "inflexa:FileToolWrite" | "inflexa:FileToolRead",
         agentQn: string,
-        model: ProvModelId,
+        by: ProvActModel,
         call: ProvCallRef,
         step?: ProvStepRef,
     ): string {
@@ -719,11 +754,12 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "inflexa:invocationId": call.invocationId,
             "inflexa:threadId": call.threadId,
             ...templateAttributes(call.template),
+            ...actAttributes(by),
         });
         if (step !== undefined) doc.wasInformedBy(cQn, stepQName(step), `${NS_PREFIX}:informed-call-${cDigest}`);
         const assocIdBase = `${NS_PREFIX}:assoc-call-${cDigest}`;
         doc.wasAssociatedWith(cQn, agentQn, undefined, `${assocIdBase}-${agentDigest(agentQn)}`);
-        appendModelAgent(doc, model, agentQn, cQn, assocIdBase);
+        if (by.model !== null) appendModelAgent(doc, by.model, agentQn, cQn, assocIdBase);
         return cQn;
     }
 
@@ -749,7 +785,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         actor: ProvActor,
         file: ProvFileRef,
         generation: "command" | "step" | "call",
-        model: ProvModelId,
+        by: ProvActModel,
         call?: ProvCallRef,
         step?: ProvStepRef,
     ): void {
@@ -763,7 +799,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         let generatorQn: string | undefined;
         if (generation === "call") {
             if (call === undefined) throw new Error('file_written with generation "call" requires a call ref');
-            generatorQn = appendCall(doc, "inflexa:FileToolWrite", agentQn, model, call, step);
+            generatorQn = appendCall(doc, "inflexa:FileToolWrite", agentQn, by, call, step);
         } else if (generation === "step") {
             if (step === undefined) throw new Error('file_written with generation "step" requires a step ref');
             generatorQn = stepQName(step);
@@ -789,7 +825,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * script; and for each file it wrote, the file entity and its generation edge. The digest is the one of a session call
      * ({@link callDigest}), thus a durable re-emission dedupes.
      */
-    function appendScriptRun(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvScriptRunRef, model: ProvModelId): void {
+    function appendScriptRun(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvScriptRunRef, by: ProvActModel): void {
         const { analysisQn, agentQn } = recordPreamble(doc, analysisId, actor);
         const sDigest = callDigest(run, undefined);
         const sQn = `${NS_PREFIX}:script-${sDigest}`;
@@ -799,10 +835,11 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "inflexa:threadId": run.threadId,
             "inflexa:tool": run.tools.length > 0 ? [...run.tools] : undefined,
             "inflexa:ok": run.ok,
+            ...actAttributes(by),
         });
         const assocIdBase = `${NS_PREFIX}:assoc-script-${sDigest}`;
         doc.wasAssociatedWith(sQn, agentQn, undefined, `${assocIdBase}-${agentDigest(agentQn)}`);
-        appendModelAgent(doc, model, agentQn, sQn, assocIdBase);
+        if (by.model !== null) appendModelAgent(doc, by.model, agentQn, sQn, assocIdBase);
 
         const usedPrefix = `${NS_PREFIX}:used-script-${sDigest}`;
         if (run.script !== undefined) {
@@ -878,7 +915,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * generation edge, and its derivation from its source. The activity has no edge to a source: a walk from one file must
      * not reach the source of another file of the same call. The digest is the one of a call, thus a durable re-emission dedupes.
      */
-    function appendFilesDownloaded(doc: ProvDocument, analysisId: string, actor: ProvActor, download: ProvDownloadRef, model: ProvModelId): void {
+    function appendFilesDownloaded(doc: ProvDocument, analysisId: string, actor: ProvActor, download: ProvDownloadRef, by: ProvActModel): void {
         const { analysisQn, agentQn } = recordPreamble(doc, analysisId, actor);
         const dDigest = callDigest(download, download.step);
         const dQn = `${NS_PREFIX}:download-${dDigest}`;
@@ -886,11 +923,12 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "prov:type": "inflexa:Download",
             "inflexa:invocationId": download.invocationId,
             "inflexa:threadId": download.threadId,
+            ...actAttributes(by),
         });
         if (download.step !== undefined) doc.wasInformedBy(dQn, stepQName(download.step), `${NS_PREFIX}:informed-download-${dDigest}`);
         const assocIdBase = `${NS_PREFIX}:assoc-download-${dDigest}`;
         doc.wasAssociatedWith(dQn, agentQn, undefined, `${assocIdBase}-${agentDigest(agentQn)}`);
-        appendModelAgent(doc, model, agentQn, dQn, assocIdBase);
+        if (by.model !== null) appendModelAgent(doc, by.model, agentQn, dQn, assocIdBase);
         for (const file of download.files) {
             const fQn = fileQName(file);
             const suffix = fileDigest(file);
@@ -959,9 +997,9 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     }
 
     /** Append the records of a file that an agent read with a file tool outside a step: the call activity, and the read. */
-    function appendFileRead(doc: ProvDocument, analysisId: string, actor: ProvActor, call: ProvCallRef, input: ProvUsedInputRef, model: ProvModelId): void {
+    function appendFileRead(doc: ProvDocument, analysisId: string, actor: ProvActor, call: ProvCallRef, input: ProvUsedInputRef, by: ProvActModel): void {
         const { agentQn } = recordPreamble(doc, analysisId, actor);
-        const cQn = appendCall(doc, "inflexa:FileToolRead", agentQn, model, call);
+        const cQn = appendCall(doc, "inflexa:FileToolRead", agentQn, by, call);
         appendRead(doc, cQn, input, `${NS_PREFIX}:used-call-${callDigest(call, undefined)}`);
     }
 
@@ -1028,13 +1066,13 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         doc: ProvDocument,
         analysisId: string,
         actor: ProvActor,
-        model: ProvModelId | undefined,
+        by: ProvActModel | undefined,
         activityType: string,
         attributes: ReportActAttributes,
     ): ReportAction {
         const { actionQn, agentQn, time } = appendLifecycleAction(doc, analysisId, actor, activityType);
-        doc.activity(actionQn, undefined, undefined, attributes);
-        if (model !== undefined) appendActionModelAgent(doc, model, agentQn, actionQn);
+        doc.activity(actionQn, undefined, undefined, by === undefined ? attributes : { ...attributes, ...actAttributes(by) });
+        if (by !== undefined && by.model !== null) appendActionModelAgent(doc, by.model, agentQn, actionQn);
         return { actionQn, agentQn, time };
     }
 
@@ -1048,12 +1086,12 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         doc: ProvDocument,
         analysisId: string,
         actor: ProvActor,
-        model: ProvModelId,
+        by: ProvActModel,
         activityType: string,
         threadId: string,
         attributes: ReportActAttributes,
     ): ReportAction {
-        const action = appendReportAction(doc, analysisId, actor, model, activityType, { "inflexa:threadId": threadId, ...attributes });
+        const action = appendReportAction(doc, analysisId, actor, by, activityType, { "inflexa:threadId": threadId, ...attributes });
         doc.used(action.actionQn, appendReportEntity(doc, threadId), action.time);
         return action;
     }
@@ -1067,9 +1105,9 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * the session tree, but only a report session HAS an entity, thus the stamp on the action is
      * what keeps the parent of a conversation session.
      */
-    function appendSessionCreated(doc: ProvDocument, analysisId: string, actor: ProvActor, session: ProvSessionRef, model: ProvModelId | undefined): void {
+    function appendSessionCreated(doc: ProvDocument, analysisId: string, actor: ProvActor, session: ProvSessionRef, by: ProvActModel | undefined): void {
         const { threadId, kind, parentThreadId } = session;
-        const action = appendReportAction(doc, analysisId, actor, model, "inflexa:CreateSession", {
+        const action = appendReportAction(doc, analysisId, actor, by, "inflexa:CreateSession", {
             "inflexa:threadId": threadId,
             "inflexa:sessionKind": kind,
             "inflexa:parentThreadId": parentThreadId,
@@ -1091,43 +1129,43 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         analysisId: string,
         actor: ProvActor,
         block: ProvReportBlockRef,
-        model: ProvModelId,
+        by: ProvActModel,
         activityType: string,
     ): void {
-        appendReportAct(doc, analysisId, actor, model, activityType, block.threadId, {
+        appendReportAct(doc, analysisId, actor, by, activityType, block.threadId, {
             "inflexa:blockId": block.blockId,
             "inflexa:blockKind": block.blockKind,
         });
     }
 
     /** Append the records of an added block. */
-    function appendReportBlockAdded(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void {
-        appendReportBlockAct(doc, analysisId, actor, block, model, "inflexa:AddReportBlock");
+    function appendReportBlockAdded(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void {
+        appendReportBlockAct(doc, analysisId, actor, block, by, "inflexa:AddReportBlock");
     }
 
     /** Append the records of a changed block. */
-    function appendReportBlockChanged(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void {
-        appendReportBlockAct(doc, analysisId, actor, block, model, "inflexa:ChangeReportBlock");
+    function appendReportBlockChanged(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void {
+        appendReportBlockAct(doc, analysisId, actor, block, by, "inflexa:ChangeReportBlock");
     }
 
     /** Append the records of a removed block. */
-    function appendReportBlockRemoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void {
-        appendReportBlockAct(doc, analysisId, actor, block, model, "inflexa:RemoveReportBlock");
+    function appendReportBlockRemoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void {
+        appendReportBlockAct(doc, analysisId, actor, block, by, "inflexa:RemoveReportBlock");
     }
 
     /** Append the records of a moved block. */
-    function appendReportBlockMoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void {
-        appendReportBlockAct(doc, analysisId, actor, block, model, "inflexa:MoveReportBlock");
+    function appendReportBlockMoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void {
+        appendReportBlockAct(doc, analysisId, actor, block, by, "inflexa:MoveReportBlock");
     }
 
     /** Append the records of a title set on a report document. */
-    function appendReportTitleSet(doc: ProvDocument, analysisId: string, actor: ProvActor, title: ProvReportTitleRef, model: ProvModelId): void {
-        appendReportAct(doc, analysisId, actor, model, "inflexa:SetReportTitle", title.threadId, { "inflexa:title": title.title });
+    function appendReportTitleSet(doc: ProvDocument, analysisId: string, actor: ProvActor, title: ProvReportTitleRef, by: ProvActModel): void {
+        appendReportAct(doc, analysisId, actor, by, "inflexa:SetReportTitle", title.threadId, { "inflexa:title": title.title });
     }
 
     /** Append the records of a derivation a report session ran: the output, the script, and the sources it read. */
-    function appendReportDerivationRun(doc: ProvDocument, analysisId: string, actor: ProvActor, derivation: ProvReportDerivationRef, model: ProvModelId): void {
-        appendReportAct(doc, analysisId, actor, model, "inflexa:RunReportDerivation", derivation.threadId, {
+    function appendReportDerivationRun(doc: ProvDocument, analysisId: string, actor: ProvActor, derivation: ProvReportDerivationRef, by: ProvActModel): void {
+        appendReportAct(doc, analysisId, actor, by, "inflexa:RunReportDerivation", derivation.threadId, {
             "inflexa:outputPath": derivation.outputPath,
             "inflexa:outputHash": derivation.outputHash,
             "inflexa:scriptHash": derivation.scriptHash,
@@ -1139,15 +1177,15 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     }
 
     /** Append the records of a preview: the draft document that it shows. */
-    function appendReportPreviewed(doc: ProvDocument, analysisId: string, actor: ProvActor, preview: ProvReportPreviewRef, model: ProvModelId): void {
-        appendReportAct(doc, analysisId, actor, model, "inflexa:PreviewReport", preview.threadId, {
+    function appendReportPreviewed(doc: ProvDocument, analysisId: string, actor: ProvActor, preview: ProvReportPreviewRef, by: ProvActModel): void {
+        appendReportAct(doc, analysisId, actor, by, "inflexa:PreviewReport", preview.threadId, {
             "inflexa:documentHash": preview.documentHash,
         });
     }
 
     /** Append the records of a recorded version: the act, the version entity, and its specialization of the report. */
-    function appendReportVersionRecorded(doc: ProvDocument, analysisId: string, actor: ProvActor, version: ProvReportVersionRef, model: ProvModelId): void {
-        const action = appendReportAct(doc, analysisId, actor, model, "inflexa:RecordReportVersion", version.threadId, {
+    function appendReportVersionRecorded(doc: ProvDocument, analysisId: string, actor: ProvActor, version: ProvReportVersionRef, by: ProvActModel): void {
+        const action = appendReportAct(doc, analysisId, actor, by, "inflexa:RecordReportVersion", version.threadId, {
             "inflexa:versionId": version.versionId,
             "inflexa:replaced": version.replaced,
         });

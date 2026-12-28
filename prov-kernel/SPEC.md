@@ -341,10 +341,10 @@ PROV-JSON attribute values encode per JSON type of the supplied value:
 | Value type | Encoding | Dialect attributes |
 |-|-|-|
 | string | plain JSON string | `inflexa:path`, `inflexa:hash`, `inflexa:name`, `inflexa:slug`, `inflexa:command`, `inflexa:args`, `inflexa:tool`, `inflexa:source`, `inflexa:fileId`, `inflexa:analysisId`, `inflexa:status`, `inflexa:runId`, `inflexa:stepId`, `inflexa:planSummary`, `inflexa:unresolvedScript`, `inflexa:invocationId`, `inflexa:version`, `inflexa:commit`, `inflexa:model`, `inflexa:threadId`, `inflexa:parentThreadId`, `inflexa:sessionKind`, `inflexa:blockId`, `inflexa:blockKind`, `inflexa:title`, `inflexa:outputPath`, `inflexa:outputHash`, `inflexa:scriptHash`, `inflexa:documentHash`, `inflexa:versionId`, `inflexa:digest`, `inflexa:ranges`, `inflexa:unidentified`, `inflexa:reads`, `inflexa:folder`, `prov:label`, `prov:type` (the type name is a plain string) |
-| boolean | plain JSON boolean | `inflexa:replaced`, `inflexa:ok` |
+| boolean | plain JSON boolean | `inflexa:replaced`, `inflexa:ok`, `inflexa:modelRecorded` |
 | integral number | `{"$": "n", "type": T}`, where T is the integer type below | `inflexa:size`, `inflexa:exitCode`, `inflexa:durationMs` |
 | non-integral number | `{"$": "n", "type": "xsd:double"}` | none in the dialect |
-| multiple values | JSON array of the encoded values | the model agent's `prov:type`, a derivation's `inflexa:source`, a script run's `inflexa:tool`, a run's `inflexa:folder` |
+| multiple values | JSON array of the encoded values | the model agent's `prov:type`, a derivation's `inflexa:source`, a script run's `inflexa:tool`, a run's `inflexa:folder`, an activity's `inflexa:askedModel`. One value is a plain value and no array |
 
 The value `$` is always a JSON string. An integral number has all its digits,
 no exponent, and the first of these types whose range holds it: `xsd:int`
@@ -496,6 +496,24 @@ model-agent statements, after the actor association of its activity:
    `inflexa:delegation-{digest(modelQn)}-{digest(actorQn)}`
 3. `wasAssociatedWith(activity, model)`, id `{assocIdBase}-{digest(modelQn)}`
 
+The model of an event is the model that **answered**. Two attributes on the activity
+say more about it:
+
+- `inflexa:askedModel` is the model that the request asked for. It is there only when
+  the recorded answers show that a model answered in place of another one. An activity of
+  more than one event can have more than one value, for example a step that goes on after
+  a change of the configured model. A reader must read each value, and their order says
+  nothing.
+- `inflexa:modelRecorded` is `false` when nobody recorded which model answered: the
+  `model` of the event is `null`. The event then appends no model-agent statement, and
+  a writer must not put another model there. An answer that nobody recorded does not show
+  that another model answered, thus `null` alone gives no `inflexa:askedModel`. The
+  attribute is never `true`. It stays on an activity whose later event has a model,
+  because the model of the earlier answer is still not recorded.
+
+The payload "the model of the act" below is the model id or `null`, with an optional
+`askedModel`. Each activity of such an event carries the two attributes by these rules.
+
 A session or report event appends the same agent and the same delegation. Its
 model association is **anonymous**, because the association lands on a lifecycle
 action. Refer to "The session and report family" below.
@@ -555,16 +573,23 @@ plan entity, thus `inflexa:planId` carries the plan.
 ### step_completed
 
 Payload: `runId`, `stepId`, `status`, `completedAtMs`, optional `durationMs`,
-and one model id or a list of model ids. The list is empty for a step that ended before
-the first reply of a model.
+one model id or a list of model ids, and an optional `askedModel`, one model id or a list.
+The list of the models is empty for a step that ended before the first reply of a model.
+An entry `null` is a reply whose model nobody recorded. The step has each asked model as
+`inflexa:askedModel` in one of these cases, and else none:
+
+- a model that answered is not one of the asked models
+- each reply has a recorded model, there is a reply, and one of the asked models did not
+  answer
 
 1. the step activity `inflexa:step-{runId}-{stepId}`, `prov:endTime` from
    `completedAtMs`, `prov:type` `inflexa:Step`, `inflexa:runId`,
-   `inflexa:stepId`, `inflexa:status`, optional `inflexa:durationMs`
+   `inflexa:stepId`, `inflexa:status`, optional `inflexa:durationMs`, optional
+   `inflexa:askedModel`, and optional `inflexa:modelRecorded`
 2. `wasInformedBy(step, run)`, id `inflexa:informed-{runId}-{stepId}`
 3. `wasAssociatedWith(step, actor)`, id
    `inflexa:assoc-step-{runId}-{stepId}-{aDigest}`
-4. for each model, the model-agent statements, with
+4. for each model that is not `null`, the model-agent statements, with
    `assocIdBase = inflexa:assoc-step-{runId}-{stepId}`
 
 ### step_reads
@@ -580,7 +605,7 @@ own statements refer to neither.
 
 ### command_executed
 
-Payload: the step ref, the command ref, and the model id.
+Payload: the step ref, the command ref, and the model of the act.
 
 1. the command activity `inflexa:cmd-{runId}-{stepId}-{groupDigest}` with the
    command attributes and no formal time
@@ -612,8 +637,8 @@ the `file_written` event declares it.
 
 ### file_written
 
-Payload: the file ref, the model id, and the generation authority (`command`,
-`step`, or `call`). A `step` authority requires the step ref. A `call`
+Payload: the file ref, the model of the act, and the generation authority (`command`,
+`step`, or `call`). Only a `call` authority writes the model. A `step` authority requires the step ref. A `call`
 authority requires the call ref, and the step ref is optional. A producer
 must reject a `step` event with no step ref, and a `call` event with no call
 ref.
@@ -661,7 +686,7 @@ agent reference.
 
 ### file_read
 
-Payload: the call ref, the used-input ref, and the model id. The event says that an agent
+Payload: the call ref, the used-input ref, and the model of the act. The event says that an agent
 read a file with a file tool outside a step, for example in a chat.
 
 1. the call activity `inflexa:call-{callDigest}` with `prov:type`
@@ -672,7 +697,7 @@ read a file with a file tool outside a step, for example in a chat.
 
 ### script_run
 
-Payload: the model id and the script run ref: the invocation id, the optional
+Payload: the model of the act and the script run ref: the invocation id, the optional
 key and time, the optional thread id, the optional saved script (its key, its size, and
 the facts of its read), the files that the script read, the files that it wrote (key,
 size), the tools that it called, and `ok`.
@@ -714,7 +739,7 @@ in the call itself.
 
 ### files_downloaded
 
-Payload: the model id and the download ref: the invocation id, the optional
+Payload: the model of the act and the download ref: the invocation id, the optional
 key and time, the optional thread id, the optional step whose agent asked, and the files
 that the download wrote (key, size, source).
 The source is one of these:
@@ -756,8 +781,8 @@ two holds one source entity and one derivation.
 ### The session and report family
 
 Nine members record a started session and the acts on its report document.
-Each one carries the model id, but a `session_created` has none when a person opened the
-session. Each one mints one lifecycle action activity,
+Each one carries the model of the act, but a `session_created` has none when a person
+opened the session. Each one mints one lifecycle action activity,
 and the data of the act rides that activity as attributes.
 
 | Member | Activity type | Attributes after `inflexa:threadId` |
@@ -782,12 +807,12 @@ Every member appends these statements, in this order:
 1. the action activity `inflexa:action-{mintActionId()}`, `prov:type` from the
    table, start = end = the model clock
 2. `wasAssociatedWith(action, actor)` — anonymous
-3. the SAME action activity again, with the attributes from the table and with
-   **no** formal time. Both time slots hold the model clock already, and a
+3. the SAME action activity again, with the attributes from the table, the optional
+   `inflexa:askedModel` and `inflexa:modelRecorded`, and with **no** formal time. Both time slots hold the model clock already, and a
    second stamp is a merge hazard.
-4. only with a model id: the model agent and its delegation, per the model-agent
+4. only with a model id that is not `null`: the model agent and its delegation, per the model-agent
    statements above
-5. only with a model id: `wasAssociatedWith(action, model)` — anonymous. An action takes a fresh id
+5. only with a model id that is not `null`: `wasAssociatedWith(action, model)` — anonymous. An action takes a fresh id
    per act, thus it is never re-emitted and an identifier would dedupe nothing.
 
 Every member except `session_created` then appends:
