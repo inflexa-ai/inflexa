@@ -57,6 +57,23 @@ def test_a_run_that_is_cut(run: RunFile, name: str, part: int) -> None:
         assert answer.refusal in REFUSALS or shown(answer) == good[at]
 
 
+@pytest.mark.parametrize(
+    ("after", "is_whole"),
+    [
+        (b"\n<!-- one --> <!----><!-- </mzML> -->\n", True),
+        (b"<!--" + b"--><!--" * 140 + b"-->", True),
+        (b"<!--" + b"--><!--" * 140, False),
+        (b"<!--" + b"--><!--" * 140 + b"-->x", False),
+        (b"<!-- no end", False),
+        (b"<spectrum/>", False),
+    ],
+)
+def test_what_comes_after_the_end_of_a_run(run: RunFile, after: bytes, is_whole: bool) -> None:
+    run.path.write_bytes(GOOD["mzml"] + after)
+    answer = run.read("facts")
+    assert answer.status == 200 if is_whole else answer.refusal in REFUSALS
+
+
 @pytest.mark.parametrize("name", GOOD)
 def test_bytes_that_are_wrong(run: RunFile, name: str) -> None:
     whole = np.frombuffer(GOOD[name], "u1")

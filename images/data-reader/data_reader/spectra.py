@@ -20,8 +20,8 @@ from data_reader.wire import binary
 
 # A signature, and then "Finnigan", the first maker of these instruments.
 _THERMO = b"\x01\xa1" + "Finniga".encode("utf-16-le")
-# The end of a whole file. A comment can come after it.
-_END = re.compile(rb"</(indexedmzML|mzML|mzXML)>\s*(<!--(?:(?!-->).)*-->\s*)*\Z", re.DOTALL)
+# The end of a whole file. Comments can come after it.
+_END = re.compile(rb"</(?:indexedmzML|mzML|mzXML)>")
 # The element that declares the count of the scans, and its attribute.
 _COUNTS = {
     ("indexedmzML", "mzML", "run", "spectrumList"): "count",
@@ -70,6 +70,21 @@ class Scan(NamedTuple):
 def is_run(first: bytes) -> bool:
     """Whether the file can be a run. mzML and mzXML are XML, and only the library finds which XML it is."""
     return first.startswith(_THERMO) or first.removeprefix(_MARK_OF_UTF_8).lstrip().startswith(b"<")
+
+
+def _is_whole(tail: bytes) -> bool:
+    """Whether a file with this tail has its end: the last element closes, and only comments and white space follow."""
+    return any(_only_comments(tail[end.end() :]) for end in _END.finditer(tail))
+
+
+def _only_comments(rest: bytes) -> bool:
+    rest = rest.lstrip()
+    while rest.startswith(b"<!--"):
+        _, closed, rest = rest.removeprefix(b"<!--").partition(b"-->")
+        if not closed:
+            return False
+        rest = rest.lstrip()
+    return not rest
 
 
 class Run:
@@ -180,7 +195,7 @@ def _checked(remote: Remote) -> int:
     """Refuse an mzML or an mzXML that the library opens with less than the whole run. Gives the count of scans that the file declares."""
     # In a file that is cut, the library gives the spectra before the cut as the whole run.
     remote.seek(max(0, remote.size - _TAIL_BYTES))
-    if not _END.search(remote.read(_TAIL_BYTES)):
+    if not _is_whole(remote.read(_TAIL_BYTES)):
         raise ReadError("unsupported", "layout")
     parser, names = expat.ParserCreate(), list[str]()
     declared: int | None = None
