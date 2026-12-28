@@ -2,6 +2,7 @@
 
 import type { RunSynthesis } from "@inflexa-ai/harness/schemas/run-synthesis.js";
 
+import { GENE_COUNT, geneOf, RESPONDING, UP } from "./genes.js";
 import { seededRandom } from "./random.js";
 
 export type DeRow = { readonly gene_id: string; readonly symbol: string; readonly log2FoldChange: number; readonly padj: number };
@@ -18,15 +19,6 @@ const LEADERS: readonly DeRow[] = [
     { gene_id: "ENSG00000134321", symbol: "RSAD2", log2FoldChange: 2.58, padj: 3.9e-34 },
 ];
 
-const UP_SYMBOLS =
-    "IFIT3 IFIT2 IFI44L IFI6 OAS2 OAS3 OASL IFI27 IRF7 STAT1 DDX58 IFIH1 HERC5 USP18 CMPK2 XAF1 SAMD9L PARP9 DTX3L EPSTI1 LGALS3BP PLSCR1 BST2 TRIM22 GBP1 CXCL10 SP100 ISG20 IFI35 UBE2L6 ZNFX1 HELZ2 LAMP3 SAMD9 TAP1 PSMB9 STAT2 IRF9 NMI ADAR".split(
-        " ",
-    );
-const DOWN_SYMBOLS =
-    "MKI67 TOP2A CCNB1 CDK1 BUB1 AURKA PLK1 CENPF TYMS RRM2 MCM2 MCM5 E2F1 CCNA2 KIF11 NUSAP1 TPX2 HMMR ASPM PCNA LDLR HMGCS1 SQLE INSIG1 FADS2 IDI1 MYC CCND1 ID1 ID3".split(
-        " ",
-    );
-
 function deRows(): DeRow[] {
     const random = seededRandom(11);
     const count = GENES - LEADERS.length;
@@ -38,19 +30,21 @@ function deRows(): DeRow[] {
     );
     // Most significant genes are near the threshold, and few are far below it.
     const exponents = Array.from({ length: count }, () => 1.31 + 32 * random() ** 4).sort((a, b) => b - a);
-    const names = { up: [...UP_SYMBOLS], down: [...DOWN_SYMBOLS] };
-    const ids = new Set<string>();
-    while (ids.size < count) ids.add(`ENSG${String(100_000 + Math.floor(random() * 180_000)).padStart(11, "0")}`);
+    // The responding genes of the fixtures come first in each direction, then genes of no pattern.
+    const led = new Set(LEADERS.map((row) => row.symbol));
+    const genesOf = (from: number, to: number) => Array.from({ length: to - from }, (_, k) => geneOf(from + k)).filter((gene) => !led.has(gene.symbol));
+    const others = genesOf(RESPONDING, GENE_COUNT);
+    const names = { up: genesOf(0, UP), down: genesOf(UP, RESPONDING) };
     return [
         ...LEADERS,
-        ...[...ids].map((geneId, i): DeRow => {
+        ...exponents.map((exponent, i): DeRow => {
             const sign = down.has(i) ? -1 : 1;
-            const symbol = names[sign === 1 ? "up" : "down"].shift() ?? `LINC${String(100 + i * 3).padStart(5, "0")}`;
+            const { id, symbol } = names[sign === 1 ? "up" : "down"].shift() ?? others.shift() ?? geneOf(i);
             return {
-                gene_id: geneId,
+                gene_id: id,
                 symbol,
                 log2FoldChange: Number((sign * (0.6 + 2.2 * random() ** 2)).toFixed(2)),
-                padj: Number((10 ** -(exponents[i] ?? 1.31)).toPrecision(3)),
+                padj: Number((10 ** -exponent).toPrecision(3)),
             };
         }),
     ];
