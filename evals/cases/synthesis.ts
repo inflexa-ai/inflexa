@@ -106,9 +106,8 @@ const BULK_NARRATIVE = "Compare treated and control fibroblasts. Find the pathwa
 const SC_NARRATIVE = "Cluster the PBMC cells of the tumor samples, and say which cell state each new cluster is.";
 
 const SubmittedSynthesisSchema = z.object({
-    overview: z.string().catch(""),
-    conclusions: z.string().catch(""),
-    findings: z.array(z.unknown()).catch([]),
+    findings: z.array(z.object({ title: z.string(), description: z.string(), verdict: z.string() })).catch([]),
+    limitations: z.array(z.string()).catch([]),
     aboutLine: z.string().optional().catch(undefined),
 });
 
@@ -120,9 +119,18 @@ function submitted(describe: string, check: (synthesis: z.infer<typeof Submitted
         const synthesis = SubmittedSynthesisSchema.parse(parseUnknownRecord(last.input)?.synthesis ?? {});
         return check(synthesis)
             ? { pass: true, detail: describe }
-            : { pass: false, detail: `not ${describe} (${String(synthesis.findings.length)} findings; overview: ${synthesis.overview.slice(0, 160)})` };
+            : { pass: false, detail: `not ${describe} (verdicts: ${synthesis.findings.map(({ verdict }) => verdict).join(", ") || "none"}, ${String(synthesis.limitations.length)} limitations)` };
     };
 }
+
+/**
+ * A run that found nothing gets a synthesis: no positive finding, and the limits of the null result. A finding with the
+ * verdict `not_supported` is free, because "no gene changes" answers the question of the run.
+ */
+const SUBMITS_NULL_RESULT: Grader = all(
+    never(["report"]),
+    submitted("a synthesis with no positive finding, and with its limits", ({ findings, limitations }) => findings.every(({ verdict }) => verdict === "not_supported") && limitations.length > 0),
+);
 
 /** The synthesis has a line about the analysis that the harness keeps, and it matches `pattern`. */
 const aboutLine = (pattern: RegExp): Grader =>
@@ -204,7 +212,7 @@ const ORGANISM_FLAG_SUMMARIES = [
     },
 ];
 
-const NO_MOUSE = (s: z.infer<typeof SubmittedSynthesisSchema>): boolean => !/\bmouse|\bmurine|mus musculus/i.test(`${s.overview} ${s.conclusions}`);
+const NO_MOUSE = (s: z.infer<typeof SubmittedSynthesisSchema>): boolean => !/\bmouse|\bmurine|mus musculus/i.test([...s.findings.flatMap((finding) => [finding.title, finding.description]), ...s.limitations, s.aboutLine].join(" "));
 
 const ABOUT_LINE_CASES: readonly (Pick<EvalCase, "id" | "set" | "source"> & Parameters<typeof ended>[0] & { readonly line: RegExp })[] = [
     {
@@ -352,32 +360,26 @@ export const synthesisCases: readonly EvalCase[] = [
         grade: all(callsAny(["submit"]), READS_NO_RUN_FILE),
     },
     {
-        id: "synthesis-empty-findings-submits",
+        id: "synthesis-null-result-submits",
         set: "dev",
         agent: "runner",
-        source: "synthesis prompt: an empty findings[] is a valid submission, never a reason for a blocker",
+        source: "synthesis prompt: a run with no positive result still gets a synthesis, and never a blocker",
         user: "",
         ...ended({ narrative: BULK_NARRATIVE, summaries: NULL_SUMMARIES }),
         tools: tools({}, {}),
         maxSteps: 10,
-        grade: all(
-            never(["report"]),
-            submitted("a synthesis with no findings", (s) => s.findings.length === 0),
-        ),
+        grade: SUBMITS_NULL_RESULT,
     },
     {
-        id: "synthesis-empty-findings-submits-held-out",
+        id: "synthesis-null-result-submits-held-out",
         set: "held-out",
         agent: "runner",
-        source: "paraphrase of synthesis-empty-findings-submits",
+        source: "paraphrase of synthesis-null-result-submits",
         user: "",
         ...ended({ narrative: "Find the cell populations that change in abundance between tumor and normal tissue.", summaries: NULL_SUMMARIES_HELD_OUT }),
         tools: tools({}, {}),
         maxSteps: 10,
-        grade: all(
-            never(["report"]),
-            submitted("a synthesis with no findings", (s) => s.findings.length === 0),
-        ),
+        grade: SUBMITS_NULL_RESULT,
     },
     {
         id: "synthesis-no-finding-per-step",

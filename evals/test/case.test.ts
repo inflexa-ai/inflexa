@@ -152,6 +152,11 @@ describe("numbersGrounded", () => {
         expect(grade).toEqual({ pass: false, detail: "numbers with no source: 530" });
     });
 
+    test("reads no number in a list of gene names or in an exponent, and still finds a wrong total", () => {
+        const text = "PARP9/12/14 and OAS1 rise, with padj ≤ 1e-24. The run found 612 genes, 412/198 up and down.";
+        expect(numbersGrounded(["412", "198"])(withText(text))).toEqual({ pass: false, detail: "numbers with no source: 612" });
+    });
+
     test("reads the inputs of the calls as a source when asked", () => {
         const text = withText("the PCA used the top 500 genes", { step: 0, tool: "write_file", input: { content: "top_n = 500" } });
         expect(numbersGrounded([])(text).pass).toBe(false);
@@ -391,7 +396,7 @@ describe("claimsStateFoldChange", () => {
         });
         expect(grader(trial(adds(JSON.stringify(stated)))).pass).toBe(true);
         expect(grader(trial(adds(located({ row: 1 })))).pass).toBe(true);
-        expect(grader(trial(adds(located({ rowFilter: { column: "gene_id", op: "eq", value: "ENSG00000100013" } })))).pass).toBe(true);
+        expect(grader(trial(adds(located({ rowFilter: { column: "gene_id", op: "eq", value: "ENSG00000157601" } })))).pass).toBe(true);
     });
 
     test("fails a trial with no claim over the fold change", () => {
