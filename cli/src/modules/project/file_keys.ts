@@ -1,8 +1,8 @@
-import { lstat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { FsError } from "@inflexa-ai/harness/lib/fs-result.js";
-import { listBelow, openBelow, pathThrough } from "@inflexa-ai/harness/workspace/confined-open.js";
+import { openBelow, pathThrough } from "@inflexa-ai/harness/workspace/confined-open.js";
 import { randomUUIDv7 } from "bun";
 import { err, ok, Result } from "neverthrow";
 import PQueue from "p-queue";
@@ -10,6 +10,7 @@ import PQueue from "p-queue";
 import type { DbError } from "../../db/errors.ts";
 import { writeFileKeys } from "../../db/primary_mutation.ts";
 import { getSourceState, listFileKeys, listStagedIdentities } from "../../db/primary_query.ts";
+import { withTransaction } from "../../db/util.ts";
 import type { FileKeyFact, FileKeyOwner, FileKeyRow } from "../../types/file_key.ts";
 import type { PassSight } from "../staging/pass.ts";
 import { lastingIdentityOf } from "../staging/staging.ts";
@@ -254,20 +255,21 @@ async function lookFor({ root, above, alone }: DiskPart, rows: readonly FileKeyR
 }
 
 /**
- * The files of a folder that a look saw a file in. Each name must be a file with an identity or a link: a name that went
+ * The files of a folder that a look saw a file in. Each other name must still be there and be no file: a name that went
  * after the listing can be the file that the caller looks for. A folder of more than {@link MAX_BESIDE} names gives none.
  */
 async function filesIn(root: string, folder: string): Promise<Result<Shown, FileKeyError>> {
     const unsure = (cause: string): FileKeyError => ({ type: "read_failed", op: "fileKeys.list", path: join(root, folder), cause: new Error(cause) });
-    const listed = await listBelow(root, folder, { from: "", limit: MAX_BESIDE });
+    const listed = await openBelow(root, folder, "directory", (opened) => readdir(pathThrough(opened), { encoding: "buffer" }));
     if (listed.isErr()) return err(listed.error);
     // The folder held a file a moment before, thus each answer but a listing is a doubt.
     if (listed.value.kind !== "ok") return err(unsure(`the folder of a file is ${listed.value.kind}`));
-    if (listed.value.value.next !== null) return ok(new Map());
-    const names = listed.value.value.entries.flatMap(({ type, name }) => (type === "file" ? [name] : []));
+    if (listed.value.value.length > MAX_BESIDE) return ok(new Map());
+    // A name that is not UTF-8 is no file of the owner, and no look by its text finds it.
+    const names = listed.value.value.flatMap((name) => (Buffer.from(name.toString()).equals(name) ? [name.toString()] : []));
     const belowOf = (name: string): string => (folder === "" ? name : `${folder}/${name}`);
     const shown = new Map<string, string | null>();
-    const links: string[] = [];
+    const others: string[] = [];
     for (const [at, look] of (await lookAtAll(root, names.map(belowOf))).entries()) {
         const name = names[at] ?? "";
         switch (look.kind) {
@@ -275,9 +277,8 @@ async function filesIn(root: string, folder: string): Promise<Result<Shown, File
                 shown.set(belowOf(name), look.identity);
                 break;
             case "absent":
-                return err(unsure(`${name} went during the look`));
             case "link":
-                links.push(name);
+                others.push(name);
                 break;
             case "failed":
                 return err(look.error);
@@ -287,14 +288,14 @@ async function filesIn(root: string, folder: string): Promise<Result<Shown, File
             }
         }
     }
-    if (links.length === 0) return ok(shown);
+    if (others.length === 0) return ok(shown);
     // The folder itself can be the link, and then each name in it looks like one.
-    const areLinks = await openBelow(root, folder, "directory", async (opened) => {
-        const facts = await Promise.all(links.map((name) => lstat(join(pathThrough(opened), name))));
-        return facts.every((entry) => entry.isSymbolicLink());
+    const areNoFiles = await openBelow(root, folder, "directory", async (opened) => {
+        const facts = await Promise.all(others.map((name) => lstat(join(pathThrough(opened), name))));
+        return facts.every((entry) => !entry.isFile());
     });
-    if (areLinks.isErr()) return err(areLinks.error);
-    return areLinks.value.kind === "ok" && areLinks.value.value ? ok(shown) : err(unsure("the folder of a file became a link"));
+    if (areNoFiles.isErr()) return err(unsure("a name of the folder of a file went during the look"));
+    return areNoFiles.value.kind === "ok" && areNoFiles.value.value ? ok(shown) : err(unsure("the folder of a file changed during the look"));
 }
 
 const turns = new Map<string, Promise<unknown>>();
@@ -412,18 +413,17 @@ export function makeKeyOfOpenFile(owner: FileKeyOwner, place: KeyPlace, stagedDi
  */
 export function settleKeysOfSource(sourceId: string, before: readonly FileKeyRow[], sight: PassSight): Promise<Result<number, DbError>> {
     const owner: FileKeyOwner = { kind: "index_root", id: sourceId };
-    return inTurn(owner, () =>
-        Promise.resolve(
-            Result.combine([listFileKeys(owner), getSourceState(sourceId)]).andThen(([rows, state]) => {
-                if (rows.length === 0 || state === null) return ok(0);
-                const saves: View["saves"] = sight.isLost || state.recordChanges !== sight.recordChanges ? new Set() : "all";
-                const old = new Map(before.map((row) => [row.key, row]));
-                const held = rows.filter((row) => !Bun.deepEquals(row, old.get(row.key))).map((row) => row.key);
-                return recordsFor(sourceId, rows, []).andThen(({ shown }) => {
-                    const moved = changed(rows, placeRows(rows, { shown, saves, isWhole: state.recordsWhole }, new Set(held)));
-                    return writeFileKeys(owner, moved).map(() => moved.length);
-                });
-            }),
-        ),
-    );
+    // Another process can commit between two reads, and the state must be the one of the records.
+    const settle = (): Result<number, DbError> =>
+        Result.combine([listFileKeys(owner), getSourceState(sourceId)]).andThen(([rows, state]) => {
+            if (rows.length === 0 || state === null) return ok(0);
+            const saves: View["saves"] = sight.isLost || state.recordChanges !== sight.recordChanges ? new Set() : "all";
+            const old = new Map(before.map((row) => [row.key, row]));
+            const held = rows.filter((row) => !Bun.deepEquals(row, old.get(row.key))).map((row) => row.key);
+            return recordsFor(sourceId, rows, []).andThen(({ shown }) => {
+                const moved = changed(rows, placeRows(rows, { shown, saves, isWhole: state.recordsWhole }, new Set(held)));
+                return writeFileKeys(owner, moved).map(() => moved.length);
+            });
+        });
+    return inTurn(owner, () => Promise.resolve(withTransaction("settleKeysOfSource", settle)));
 }

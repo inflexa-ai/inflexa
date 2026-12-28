@@ -5,12 +5,16 @@ import { dirname, join } from "node:path";
 
 import { z } from "zod";
 
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { findGoneKeys, listFileKeys } from "../../../db/primary_query.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { present } from "../../../lib/present.ts";
+import { asStr256 } from "../../../lib/types.ts";
+import { buildAnalysis } from "../../../test_support/builders.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { keyedSource, type KeyedSource, type StageHow } from "../../../test_support/keyed_source.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 import { lastingIdentityOf } from "../../staging/staging.ts";
-import { findFileKeys, makeFileKeys } from "../file_keys.ts";
+import { findFileKeys, makeFileKeys, type KeyedFiles } from "../file_keys.ts";
 
 // Each asynchronous call to the file system in one pass fails one time, one pass for each call. No failure can make a
 // file that lives count as gone, and none can give its key to another file.
@@ -213,4 +217,54 @@ describe.each(["link", "copy"] as const)("a pass whose staged entries are each a
         },
         60_000,
     );
+});
+
+/** The workspace of an analysis with the file `a` that has a key. */
+async function keyedAnalysis(): Promise<{ files: KeyedFiles & { directory: string }; key: string }> {
+    const files = { kind: "analysis", id: "a1", directory: at("workspace") } as const;
+    insertAnchor({ id: "n1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+    insertTestAnalysis(buildAnalysis({ id: "a1", name: asStr256("A1"), slug: "a1", anchorId: "n1", projectId: source.projectId }));
+    write("workspace/a");
+    return { files, key: present((await makeFileKeys(files, ["a"]))._unsafeUnwrap()[0], "the key") };
+}
+
+test("a renamed file that gets another name while its folder is listed does not lose its key to a new file at its old path", async () => {
+    const { files, key } = await keyedAnalysis();
+    renameSync(at("workspace/a"), at("workspace/b"));
+    write("workspace/a");
+    let isListed = false;
+    await useCalls({
+        ...REAL,
+        readdir: async (...args: unknown[]): Promise<unknown> => {
+            const names: unknown = await Reflect.apply(REAL.readdir, REAL, args);
+            if (!isListed && args[0] === files.directory) renameSync(at("workspace/b"), at("workspace/c"));
+            isListed ||= args[0] === files.directory;
+            return names;
+        },
+    });
+
+    const during = await makeFileKeys(files, ["a"]);
+    expect(during.unwrapOr([])).not.toContain(key);
+    expect(during._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "fileKeys.list" });
+    expect(isListed).toBe(true);
+    const [fresh, renamed] = (await makeFileKeys(files, ["a", "c"]))._unsafeUnwrap();
+    expect(renamed).toBe(key);
+    expect(fresh).not.toBe(key);
+});
+
+test("a name beside a saved file that is not UTF-8 does not stop its key", async () => {
+    const { files, key } = await keyedAnalysis();
+    write("saved");
+    renameSync(at("saved"), at("workspace/a"));
+    // macOS refuses to make such a name, and Linux does not.
+    const foreign = Buffer.from([0x66, 0xff]);
+    await useCalls({
+        ...REAL,
+        readdir: async (path: string, options?: { encoding?: string }): Promise<unknown> =>
+            options?.encoding === "buffer"
+                ? [...(await REAL.readdir(path, { encoding: "buffer" })), foreign]
+                : [...(await REAL.readdir(path)), foreign.toString()],
+    });
+
+    expect((await makeFileKeys(files, ["a"]))._unsafeUnwrap()).toEqual([key]);
 });

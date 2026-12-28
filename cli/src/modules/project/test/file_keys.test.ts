@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Database, SQLiteError } from "bun:sqlite";
+import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from "bun:test";
 import { chmodSync, statSync } from "node:fs";
 import { copyFile, link, mkdir, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { insertAnchor } from "../../../db/primary_mutation.ts";
-import { listFileKeys } from "../../../db/primary_query.ts";
+import * as query from "../../../db/primary_query.ts";
+import { env } from "../../../lib/env.ts";
 import { present } from "../../../lib/present.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { buildAnalysis } from "../../../test_support/builders.ts";
@@ -13,6 +15,8 @@ import { keyedSource, type KeyedPassOpts, type KeyedSource, type StageHow } from
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 import { findFileKeys, keyOfOpenFile, makeFileKeys, makeKeyOfOpenFile, settleKeysOfSource } from "../file_keys.ts";
 import { goneFileKeys } from "../gone_files.ts";
+
+const { getSourceState: realState, listFileKeys } = query;
 
 let home: string;
 /** The folder of the person. */
@@ -765,4 +769,35 @@ test("a link at the path of a file with a region gives nobody the key of that fi
         expect((await makeKeyOfOpenFile(owner, place("a.tiff"), source.stagedDir))._unsafeUnwrap()).toBeNull();
         await rm(join(mine, "a.tiff"));
     }
+});
+
+test("a record that another process writes while the keys settle gives no key to a new file", async () => {
+    await write("a.tiff", "one");
+    await pass();
+    const key = await draw("a.tiff");
+    const before = listFileKeys(owner)._unsafeUnwrap();
+    const { recordChanges } = present(query.getSourceState(owner.id)._unsafeUnwrap(), "the state");
+    using other = new Database(env.dbPath);
+    const read = spyOn(query, "getSourceState");
+    onTestFinished(() => read.mockRestore());
+    let isRefused = false;
+    read.mockImplementationOnce((id) => {
+        const state = realState(id);
+        try {
+            // The file moved, a download came to its path, and its records are not whole.
+            other.transaction(() => {
+                other.run("UPDATE source_states SET record_changes = record_changes + 1, records_whole = 0 WHERE source_id = ?", [id]);
+                other.run("UPDATE staged_files SET identity = 'new' WHERE source_id = ? AND path = ?", [id, inSource("a.tiff")]);
+            })();
+        } catch (cause) {
+            isRefused = cause instanceof SQLiteError && cause.code === "SQLITE_BUSY";
+        }
+        return state;
+    });
+
+    (await settleKeysOfSource(owner.id, before, { isLost: false, recordChanges }))._unsafeUnwrap();
+
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(listFileKeys(owner)._unsafeUnwrap()).toMatchObject([{ key, identity: identityAt("a.tiff") }]);
+    expect(isRefused).toBe(true);
 });
