@@ -18,6 +18,7 @@ import {
     symlinkSync,
     writeFileSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 
 import { addItems, createProject } from "../../../db/primary_mutation.ts";
@@ -31,6 +32,7 @@ import type { PassReport } from "../../../api/sources.ts";
 import { DEFAULT_LINK } from "../link.ts";
 import { runPass, SOURCE_RECORDS, type PassOpts } from "../pass.ts";
 import { readProtectedFolders } from "../rules.ts";
+import { lastingIdentityOf } from "../staging.ts";
 
 // The facts of win32 that the design of the Local files reads (decision 10). They hold only on Windows, thus the
 // file runs in the windows job of CI and skips on each other platform.
@@ -90,6 +92,23 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
             const a = statSync(join(top, "a.csv"), { bigint: true });
             const b = statSync(join(top, "b.csv"), { bigint: true });
             expect([b.dev, b.ino]).toEqual([a.dev, a.ino]);
+        } finally {
+            rmSync(top, { recursive: true, force: true });
+        }
+    });
+
+    test("a file on NTFS has a lasting identity, and the path and an open handle give the same one", async () => {
+        const top = scratch();
+        try {
+            writeFileSync(join(top, "a.csv"), "x");
+            const handle = await open(join(top, "a.csv"));
+            try {
+                const identity = lastingIdentityOf(await handle.stat({ bigint: true }));
+                expect(identity).not.toBeNull();
+                expect(lastingIdentityOf(lstatSync(join(top, "a.csv"), { bigint: true }))).toBe(identity);
+            } finally {
+                await handle.close();
+            }
         } finally {
             rmSync(top, { recursive: true, force: true });
         }

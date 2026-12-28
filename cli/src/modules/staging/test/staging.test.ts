@@ -277,4 +277,24 @@ describe("lastingIdentityOf", () => {
         expect([...given]).toHaveLength(1);
         expect([null, ...given]).toContain(seen[0] ?? null);
     });
+
+    // An id that NTFS gave on Windows: the sequence number 79 above the 48 bits of the place.
+    const ntfs = 22236523161601600n;
+
+    test("a file of NTFS has an identity on Windows", () => {
+        expect(lastingIdentityOf({ ino: ntfs, birthtimeNs: born, ctimeNs: born }, "win32")).toBe(`${ntfs.toString(36)}-${born.toString(36)}`);
+    });
+
+    test.each([
+        ["no creation time, which Bun gives as 2009", { ino: ntfs, birthtimeNs: 1_240_428_288_000_000_000n, ctimeNs: born }],
+        ["no creation time, as the start of 1601", { ino: ntfs, birthtimeNs: -11_644_473_600_000_000_000n, ctimeNs: born }],
+        ["a creation time in steps of 10 ms, as FAT and exFAT", { ino: ntfs, birthtimeNs: 1_798_407_694_970_000_000n, ctimeNs: born }],
+        ["the byte offset of the folder entry as the file id, as FAT", { ino: 1_099_511_627_776n, birthtimeNs: born, ctimeNs: born }],
+        ["the inode of a server as the file id", { ino: 4_294_967_297n, birthtimeNs: born, ctimeNs: born }],
+        ["no file id", { ino: 0n, birthtimeNs: born, ctimeNs: born }],
+        ["no unique file id, as ReFS can", { ino: -1n, birthtimeNs: born, ctimeNs: born }],
+        ["no unique file id, with no sign", { ino: 0xffff_ffff_ffff_ffffn, birthtimeNs: born, ctimeNs: born }],
+    ])("on Windows, a file system that gives %s gives no identity", (_kind, stats) => {
+        expect(lastingIdentityOf(stats, "win32")).toBeNull();
+    });
 });

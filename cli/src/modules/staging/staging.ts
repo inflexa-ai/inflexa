@@ -83,18 +83,34 @@ export function fileIdentityOf(stats: Pick<BigIntStats, "dev" | "ino">): string 
 }
 
 /**
+ * Whether Windows gives a file of NTFS. Of the file systems of Windows, the ids of FAT, FAT32, and exFAT are not stable and
+ * not unique (MS-FSCC, 2.1.9), and a server can give any number. An id of NTFS has a sequence number above its low 48 bits,
+ * which is never 0 and which a new file at the same place raises. The byte offset of FAT and the usual inode of a server
+ * stay below it. FAT and exFAT count the creation time in steps of 10 ms, and NTFS in steps of 100 ns. A file system
+ * with no creation time gives 0, which is a step of 10 ms too: libuv and Bun keep only the low 32 bits of its seconds, thus
+ * it is a date of 2009 and not a negative number. A file of NTFS whose creation time a program set to a full step counts as none.
+ */
+function isOfNtfs(ino: bigint, birthtimeNs: bigint): boolean {
+    return ino >> 48n > 0n && birthtimeNs % 10_000_000n !== 0n;
+}
+
+/**
  * The inode and the birth time of a file: they stay through a rename, an edit in place, a hard link, and a new connection
  * of its drive, and a copy gets others. Without the device, because an external drive gets a new one when it connects
- * again. `null` when the file system gives no birth time, or no inode of its own: an empty file on exFAT and FAT32 has a
- * negative one, which changes.
+ * again. `null` when the file system gives no birth time, or no lasting inode of its own: an empty file on exFAT and FAT32
+ * has a negative one on macOS, which changes, and on Windows only NTFS has one for certain.
  *
  * On Linux, a birth time that is equal to the change time is a doubt and gives `null`. When the system refuses `statx`, Bun
  * gives the change time as the birth time, and each edit and each rename moves it. A new file on a good system shows the
  * same until its first change, and the hard link of a pass is such a change.
  */
 export function lastingIdentityOf(stats: Pick<BigIntStats, "ino" | "birthtimeNs" | "ctimeNs">, platform: NodeJS.Platform = process.platform): string | null {
-    const { ino, birthtimeNs, ctimeNs } = stats;
-    if (birthtimeNs <= 0n || ino <= 0n || (platform === "linux" && birthtimeNs === ctimeNs)) return null;
+    const { birthtimeNs, ctimeNs } = stats;
+    // Windows gives 0xFFFFFFFFFFFFFFFF for a file with no unique id, and a runtime can give the 64 bits with or without a sign.
+    const ino = BigInt.asIntN(64, stats.ino);
+    if (birthtimeNs <= 0n || ino <= 0n) return null;
+    if (platform === "linux" && birthtimeNs === ctimeNs) return null;
+    if (platform === "win32" && !isOfNtfs(ino, birthtimeNs)) return null;
     return `${ino.toString(36)}-${birthtimeNs.toString(36)}`;
 }
 
