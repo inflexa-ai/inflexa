@@ -2,7 +2,7 @@
 
 import { err, ok, type Result } from "neverthrow";
 
-import { ownBuffer, runHostTask, withDecodeSlot, type HostTaskFailure } from "../lib/host-workers.js";
+import { ownBuffer, withDrawingSlot, type HostTaskFailure } from "../lib/host-workers.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import type { CardPngTask, HostTaskAnswer, SvgPngTask, ViewCardTask, ViewFile } from "../workspace/decode-tasks.js";
 import { resolveReportAssetFromInstallation } from "./asset-lookup.js";
@@ -26,8 +26,11 @@ export type DrawView = (
     signal?: AbortSignal,
 ) => Promise<Result<HostTaskAnswer<ViewCardTask>, string>>;
 
-/** A chart of the most rows draws in about 1 s. A draw holds one of the few decode slots of the host. */
+/** A chart of the most rows draws in about 1 s. The host draws one picture at a time, thus each other draw waits. */
 const CARD_DEADLINE_MS = 20_000;
+
+/** The files of a view load while each other drawing waits, thus a file that does not arrive must end the draw. */
+const FILES_DEADLINE_MS = 30_000;
 
 export function createDrawSvg(resolveAsset: ResolveReportAsset = resolveReportAssetFromInstallation): DrawSvg {
     return async (svg, widthPx, signal) =>
@@ -39,18 +42,49 @@ export function createDrawCard(resolveAsset: ResolveReportAsset): DrawCard {
         pngOf(await runDraw(resolveAsset, (library) => ({ kind: "card-png", option, size, ...library }), { signal, deadlineMs: CARD_DEADLINE_MS }));
 }
 
-export function createDrawView(resolveAsset: ResolveReportAsset, deadlineMs = CARD_DEADLINE_MS): DrawView {
+export function createDrawView(
+    resolveAsset: ResolveReportAsset,
+    { filesMs = FILES_DEADLINE_MS, drawMs = CARD_DEADLINE_MS }: { readonly filesMs?: number; readonly drawMs?: number } = {},
+): DrawView {
     return async (view, readFiles, signal) => {
         const library = pictureLibrary(resolveAsset);
         if (library.isErr()) return err(library.error);
-        const held = await withDecodeSlot(signal, async (run) => {
-            const files = await readFiles();
+        const held = await withDrawingSlot(signal, async (run, outlast) => {
+            const read = readFiles();
+            outlast(read);
+            const files = await inTime(read, filesMs, signal);
             if (files.isErr()) return err(files.error);
-            const drawn = await run({ kind: "view-card", ...view, files: files.value, ...library.value }, { deadlineMs });
+            const drawn = await run({ kind: "view-card", ...view, files: files.value, ...library.value }, { deadlineMs: drawMs });
             return drawn.mapErr((failure) => drawFailure(failure, true));
         });
         return held.mapErr((failure) => drawFailure(failure, true)).andThen((drawn) => drawn);
     };
+}
+
+/**
+ * The files that `read` gives, or the reason when they do not arrive in `filesMs` or `signal` aborts first. The port of
+ * the host takes no signal, thus the read itself goes on, and it holds its decode slot until it ends.
+ */
+async function inTime<F>(read: Promise<Result<F, string>>, filesMs: number, signal: AbortSignal | undefined): Promise<Result<F, string>> {
+    const deadline = AbortSignal.timeout(filesMs);
+    const ended = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
+    const late = Promise.withResolvers<Result<F, string>>();
+    const stop = (): void =>
+        late.resolve(
+            err(
+                signal?.aborted === true
+                    ? drawFailure({ kind: "aborted" }, true)
+                    : "the files of the view did not arrive in time; nothing was drawn, try again",
+            ),
+        );
+    ended.addEventListener("abort", stop, { once: true });
+    try {
+        // A signal that aborted before the listener gives no event.
+        if (ended.aborted) stop();
+        return await Promise.race([read, late.promise]);
+    } finally {
+        ended.removeEventListener("abort", stop);
+    }
 }
 
 function pngOf(drawn: Result<HostTaskAnswer<SvgPngTask>, string>): Result<Uint8Array, string> {
@@ -67,8 +101,9 @@ async function runDraw<T extends SvgPngTask | CardPngTask>(
 ): Promise<Result<HostTaskAnswer<T>, string>> {
     const library = pictureLibrary(resolveAsset);
     if (library.isErr()) return err(library.error);
-    const drawn = await runHostTask(taskOf(library.value), { signal, deadlineMs });
-    return drawn.mapErr((failure) => drawFailure(failure, deadlineMs !== undefined));
+    const { value } = library;
+    const held = await withDrawingSlot(signal, async (run) => run(taskOf(value), { deadlineMs }));
+    return held.andThen((drawn) => drawn).mapErr((failure) => drawFailure(failure, deadlineMs !== undefined));
 }
 
 function pictureLibrary(resolveAsset: ResolveReportAsset): Result<PictureLibrary, string> {

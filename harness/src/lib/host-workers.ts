@@ -8,6 +8,9 @@
  * Node and Bun. A decode past it ends only its decode worker, and its caller gets `out_of_memory`. A decode worker that
  * gave an answer serves the next decode of its slot, thus a small read starts no process.
  *
+ * A drawing runs in a decode worker of its own with {@link DRAWING_SLOT_MIB}. The process draws one picture at a time,
+ * thus one decode slot of the budget holds the memory of a drawing.
+ *
  * The VM of a script runs in a script worker, a child process too: a relay on its main thread, and the VM in a
  * worker thread of that process. The child starts with the V8 limits of a script worker as its own flags, thus no heap
  * flag of the host loosens them. Its VM memory is wasm memory with its own limit.
@@ -32,7 +35,7 @@ import { deserialize } from "node:v8";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
-import type { HostTask, HostTaskAnswer } from "../workspace/decode-tasks.js";
+import type { DecodeTask, DrawTask, HostTask, HostTaskAnswer } from "../workspace/decode-tasks.js";
 import { packRows, unpackRows } from "./packed-rows.js";
 import { errorMessageOf } from "./thrown.js";
 import { isUnknownArray } from "./unknown-array.js";
@@ -75,11 +78,20 @@ const SCRIPT_WORKER_BASELINE_MIB = 64;
 export const DECODE_SLOT_MIB = 512;
 export const SCRIPT_SLOT_MIB = 2 * (SCRIPT_WORKER_HEAP_MIB + WORKER_YOUNG_GENERATION_MIB) + SCRIPT_VM_MEMORY_MIB + SCRIPT_WORKER_BASELINE_MIB;
 
+/**
+ * The memory limit of a drawing. A heatmap of 200 x 100 cells draws at a peak of up to 488 MiB under Bun on Linux, thus
+ * the slot of a decode leaves it almost no room.
+ */
+export const DRAWING_SLOT_MIB = 768;
+
+/** What one drawing at a time adds to the memory of the decode slots. */
+const DRAWING_EXTRA_MIB = DRAWING_SLOT_MIB - DECODE_SLOT_MIB;
+
 /** The most worker memory that a host can give, 1 TiB. A larger value is a mistake, for example bytes in place of MiB. */
 const MAX_HOST_WORKER_MEMORY_MIB = 1024 * 1024;
 
-/** The worker memory of a host that gives none: two decode slots and three script slots. */
-export const DEFAULT_HOST_WORKER_MEMORY_MIB = 2 * DECODE_SLOT_MIB + 3 * SCRIPT_SLOT_MIB;
+/** The worker memory of a host that gives none: two decode slots, one of them with a drawing, and three script slots. */
+export const DEFAULT_HOST_WORKER_MEMORY_MIB = 2 * DECODE_SLOT_MIB + DRAWING_EXTRA_MIB + 3 * SCRIPT_SLOT_MIB;
 
 /** The slots that a worker memory gives, and the memory that the slots hold at most. */
 export type HostWorkerBudget = { readonly decodeSlots: number; readonly scriptSlots: number; readonly memoryMib: number };
@@ -96,7 +108,7 @@ export function hostWorkerBudget(memoryMib: number): HostWorkerBudget {
     for (let total = Math.max(2, Math.floor(memoryMib / Math.min(DECODE_SLOT_MIB, SCRIPT_SLOT_MIB))); ; total -= 1) {
         const decodeSlots = Math.max(1, Math.min(total - 1, Math.round(total * 0.4)));
         const scriptSlots = total - decodeSlots;
-        const budget = { decodeSlots, scriptSlots, memoryMib: decodeSlots * DECODE_SLOT_MIB + scriptSlots * SCRIPT_SLOT_MIB };
+        const budget = { decodeSlots, scriptSlots, memoryMib: decodeSlots * DECODE_SLOT_MIB + DRAWING_EXTRA_MIB + scriptSlots * SCRIPT_SLOT_MIB };
         if (total === 2 || budget.memoryMib <= memoryMib) return budget;
     }
 }
@@ -249,6 +261,9 @@ const defaultBudget = hostWorkerBudget(DEFAULT_HOST_WORKER_MEMORY_MIB);
 const decodeSlots: Slots = { width: defaultBudget.decodeSlots, inUse: 0, waiting: [] };
 const scriptSlots: Slots = { width: defaultBudget.scriptSlots, inUse: 0, waiting: [] };
 
+/** The queue of the drawings. A drawing holds it and a decode slot. */
+const drawingSlots: Slots = { width: 1, inUse: 0, waiting: [] };
+
 /** The decode workers that wait for a task. There is at most one for each decode slot, because each one served a slot. */
 const idleDecodeWorkers: ChildProcess[] = [];
 
@@ -324,8 +339,13 @@ export type HostTaskOptions = {
     readonly deadlineMs?: number;
 };
 
-/** Run one task in a decode slot that the caller holds. */
-export type DecodeRun = <T extends HostTask>(task: T, options?: HostTaskOptions) => ResultAsync<HostTaskAnswer<T>, HostTaskFailure>;
+/** Run one task in a slot that the caller holds. */
+type TaskRun<Task extends HostTask> = <T extends Task>(task: T, options?: HostTaskOptions) => ResultAsync<HostTaskAnswer<T>, HostTaskFailure>;
+export type DecodeRun = TaskRun<DecodeTask>;
+export type DrawingRun = TaskRun<DrawTask>;
+
+/** The slot that a task runs in. */
+type SlotKind = "decode" | "drawing";
 
 type Outcome<T extends HostTask> = { ok: true; answer: HostTaskAnswer<T> } | { ok: false; failure: HostTaskFailure };
 
@@ -437,12 +457,12 @@ function forkWorker(entry: string | URL, args: readonly string[], nodeExecArgv: 
     });
 }
 
-/** Start a decode worker. See {@link forkWorker} for its environment and its flags. */
-function startDecodeWorker(): ChildProcess {
+/** Start a decode worker that ends past `limitMib`. See {@link forkWorker} for its environment and its flags. */
+function startDecodeWorker(limitMib: number): ChildProcess {
     const worker = forkWorker(
         hostWorkerEntry(),
-        [DECODE_WORKER_ROLE, String(DECODE_SLOT_MIB)],
-        [`--max-old-space-size=${String(2 * DECODE_SLOT_MIB)}`, `--max-semi-space-size=${String(WORKER_SEMI_SPACE_MIB)}`],
+        [DECODE_WORKER_ROLE, String(limitMib)],
+        [`--max-old-space-size=${String(2 * limitMib)}`, `--max-semi-space-size=${String(WORKER_SEMI_SPACE_MIB)}`],
     );
     const drop = (): void => {
         const at = idleDecodeWorkers.indexOf(worker);
@@ -498,15 +518,28 @@ export function holdOpen(worker: ChildProcess, open: boolean): void {
     }
 }
 
+/** End `worker`, and resolve when its process exited. */
+function endWorker(worker: ChildProcess): Promise<void> {
+    if (worker.pid === undefined || worker.exitCode !== null || worker.signalCode !== null) return Promise.resolve();
+    // The host stays open for the exit, because the caller frees or uses the slot of the worker after it.
+    holdOpen(worker, true);
+    return new Promise((resolve) => {
+        worker.once("exit", () => resolve());
+        // An `error` is no exit, and one with no listener ends the host.
+        worker.on("error", () => undefined);
+        worker.kill("SIGKILL");
+    });
+}
+
 /**
- * Run one task in an idle decode worker, or in a new one. The answer is the value that the task gave, and the decode
- * worker then waits for the next task. Each other outcome ends the decode worker, and the outcome resolves after it
- * exited, thus the caller frees the slot of a process that holds no memory. A task that throws is `crashed`. An exit by
- * `SIGKILL` that the host did not send is `out_of_memory`: the memory thread sends it, and so does the OOM killer of the
- * kernel. A decode worker past its deadline is `timed_out`, and `signal` ends it as `aborted`, also a signal that
- * aborted before the start.
+ * Run one decode in an idle decode worker, or in a new one. The answer is the value that the task gave, and the decode
+ * worker then waits for the next task. A drawing runs in a new worker, which ends after its answer. Each other outcome
+ * ends the decode worker, and the outcome resolves after it exited, thus the caller frees the slot of a process that
+ * holds no memory. A task that throws is `crashed`. An exit by `SIGKILL` that the host did not send is `out_of_memory`:
+ * the memory thread sends it, and so does the OOM killer of the kernel. A decode worker past its deadline is
+ * `timed_out`, and `signal` ends it as `aborted`, also a signal that aborted before the start.
  */
-function runInDecodeWorker<T extends HostTask>(task: T, options: HostTaskOptions): Promise<Outcome<T>> {
+function runInDecodeWorker<T extends HostTask>(slot: SlotKind, task: T, options: HostTaskOptions): Promise<Outcome<T>> {
     return new Promise((resolve) => {
         if (options.signal?.aborted === true) {
             resolve({ ok: false, failure: { kind: "aborted" } });
@@ -514,7 +547,7 @@ function runInDecodeWorker<T extends HostTask>(task: T, options: HostTaskOptions
         }
         let worker: ChildProcess;
         try {
-            worker = idleDecodeWorkers.pop() ?? startDecodeWorker();
+            worker = slot === "drawing" ? startDecodeWorker(DRAWING_SLOT_MIB) : (idleDecodeWorkers.pop() ?? startDecodeWorker(DECODE_SLOT_MIB));
         } catch (cause) {
             resolve({ ok: false, failure: { kind: "crashed", detail: `the decode worker did not start: ${errorMessageOf(cause) ?? "an unknown fault"}` } });
             return;
@@ -563,15 +596,14 @@ function runInDecodeWorker<T extends HostTask>(task: T, options: HostTaskOptions
             if (ended !== undefined) return;
             detach();
             const done: Outcome<T> = { ok: true, answer: reply.data.answer };
-            if (reply.data.grownMib <= REUSE_GROWTH_MIB) {
+            if (slot === "decode" && reply.data.grownMib <= REUSE_GROWTH_MIB) {
                 holdOpen(worker, false);
                 idleDecodeWorkers.push(worker);
                 resolve(done);
                 return;
             }
             // The answer resolves after the exit, thus the caller frees the slot of a process that holds no memory.
-            worker.once("exit", () => resolve(done));
-            if (!worker.kill("SIGKILL")) resolve(done);
+            void endWorker(worker).then(() => resolve(done));
         };
         const onError = (error: Error): void => end({ kind: "crashed", detail: `the decode worker failed: ${errorMessageOf(error) ?? "an unknown fault"}` });
         const onAbort = (): void => end({ kind: "aborted" });
@@ -592,31 +624,65 @@ function runInDecodeWorker<T extends HostTask>(task: T, options: HostTaskOptions
 }
 
 /**
- * Hold a decode slot for `body`, and free it when `body` ends. A caller reads the bytes of a file inside `body`, thus
- * a read that waits for a slot holds no bytes, and the process holds the bytes of at most the decode slots. An abort
- * of `signal` while the caller waits gives `aborted`, and `body` does not run.
+ * Hold a slot for `body`, and free it when `body` ends. A caller reads the bytes of a file inside `body`, thus a read
+ * that waits for a slot holds no bytes, and the process holds the bytes of at most the decode slots. A drawing waits in
+ * the queue of the drawings first, thus a drawing that waits for another one holds no decode slot. An abort of `signal`
+ * while the caller waits gives `aborted`, and `body` does not run.
+ *
+ * A `body` that ends before a read that it started gives the read to `outlast`. The decode slot then stays held until
+ * the read ends, because the read still holds its bytes.
  */
-export async function withDecodeSlot<R>(
+async function withSlot<Task extends HostTask, R>(
+    slot: SlotKind,
     signal: AbortSignal | undefined,
-    body: (run: DecodeRun) => Promise<R>,
+    body: (run: TaskRun<Task>, outlast: (read: Promise<unknown>) => void) => Promise<R>,
 ): Promise<Result<R, { readonly kind: "aborted" }>> {
-    const free = await acquire(decodeSlots, signal);
-    if (free === undefined) return err({ kind: "aborted" });
-    const run: DecodeRun = (task, options = {}) =>
+    const run: TaskRun<Task> = (task, options = {}) =>
         new ResultAsync(
-            runInDecodeWorker(task, { ...options, signal: options.signal ?? signal }).then((outcome) =>
+            runInDecodeWorker(slot, task, { ...options, signal: options.signal ?? signal }).then((outcome) =>
                 outcome.ok ? ok(outcome.answer) : err(outcome.failure),
             ),
         );
+    const freeDrawing = slot === "drawing" ? await acquire(drawingSlots, signal) : () => undefined;
+    if (freeDrawing === undefined) return err({ kind: "aborted" });
+    let freeDecode: (() => void) | undefined;
+    let left: Promise<unknown> | undefined;
     try {
-        return ok(await body(run));
+        freeDecode = await acquire(decodeSlots, signal);
+        if (freeDecode === undefined) return err({ kind: "aborted" });
+        // The slot of a drawing holds no memory for an idle decode worker beside it.
+        const idle = slot === "drawing" ? idleDecodeWorkers.pop() : undefined;
+        if (idle !== undefined) await endWorker(idle);
+        if (signal?.aborted === true) return err({ kind: "aborted" });
+        return ok(
+            await body(run, (read) => {
+                left = read;
+            }),
+        );
     } finally {
-        free();
+        freeDrawing();
+        if (freeDecode !== undefined) {
+            if (left === undefined) freeDecode();
+            else void left.then(freeDecode, freeDecode);
+        }
     }
 }
 
-/** Run one task in a decode slot, after the slot is free. See {@link withDecodeSlot}. */
-export function runHostTask<T extends HostTask>(task: T, options: HostTaskOptions = {}): ResultAsync<HostTaskAnswer<T>, HostTaskFailure> {
+/** Hold a decode slot for `body`. See {@link withSlot}. */
+export function withDecodeSlot<R>(signal: AbortSignal | undefined, body: (run: DecodeRun) => Promise<R>): Promise<Result<R, { readonly kind: "aborted" }>> {
+    return withSlot("decode", signal, body);
+}
+
+/** Hold the slot of a drawing for `body`. See {@link withSlot}. */
+export function withDrawingSlot<R>(
+    signal: AbortSignal | undefined,
+    body: (run: DrawingRun, outlast: (read: Promise<unknown>) => void) => Promise<R>,
+): Promise<Result<R, { readonly kind: "aborted" }>> {
+    return withSlot("drawing", signal, body);
+}
+
+/** Run one decode in a decode slot, after the slot is free. See {@link withDecodeSlot}. */
+export function runHostTask<T extends DecodeTask>(task: T, options: HostTaskOptions = {}): ResultAsync<HostTaskAnswer<T>, HostTaskFailure> {
     return new ResultAsync(withDecodeSlot(options.signal, (run) => Promise.resolve(run(task, options)))).andThen((ran) => ran);
 }
 

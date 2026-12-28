@@ -13,6 +13,7 @@ import {
     DECODE_ANSWER_LIMIT_BYTES,
     DECODE_SLOT_MIB,
     DEFAULT_HOST_WORKER_MEMORY_MIB,
+    DRAWING_SLOT_MIB,
     hostWorkerBudget,
     hostWorkerSlotsForTest,
     idleDecodeWorkersForTest,
@@ -24,7 +25,7 @@ import {
     withDecodeSlot,
 } from "../host-workers.js";
 import { TABLE_CELL_BUDGET, TABLE_READ_CAP_BYTES } from "../../tools/script/file-tools.js";
-import type { HostTask } from "../../workspace/decode-tasks.js";
+import type { DecodeTask, HostTask } from "../../workspace/decode-tasks.js";
 import { parseJsonAs } from "../parse-json.js";
 import { buildInflatingPdf, buildPdf, deflatedRepeat } from "./pdf-fixture.js";
 
@@ -41,11 +42,11 @@ function csvBuffer(text: string): ArrayBuffer {
     return new TextEncoder().encode(text).buffer;
 }
 
-function tableTask(bytes: ArrayBuffer): HostTask {
+function tableTask(bytes: ArrayBuffer): DecodeTask {
     return { kind: "table", bytes, path: "t.csv", format: "csv", options: { cellBudget: 1_000_000, numericText: true } };
 }
 
-function manyRowsTask(): HostTask {
+function manyRowsTask(): DecodeTask {
     return {
         kind: "table",
         bytes: ownBuffer(readFileSync(MANY_ROWS_PARQUET)),
@@ -199,14 +200,15 @@ describe("the heavy workers", () => {
 
     test("the slots fit in the worker memory of the host, with at least one of each kind", () => {
         expect(hostWorkerBudget(DEFAULT_HOST_WORKER_MEMORY_MIB)).toEqual({ decodeSlots: 2, scriptSlots: 3, memoryMib: DEFAULT_HOST_WORKER_MEMORY_MIB });
-        expect(hostWorkerBudget(1136)).toEqual({ decodeSlots: 1, scriptSlots: 1, memoryMib: DECODE_SLOT_MIB + SCRIPT_SLOT_MIB });
-        expect(hostWorkerBudget(4000)).toEqual({ decodeSlots: 2, scriptSlots: 4, memoryMib: 2 * DECODE_SLOT_MIB + 4 * SCRIPT_SLOT_MIB });
-        expect(hostWorkerBudget(100)).toEqual({ decodeSlots: 1, scriptSlots: 1, memoryMib: DECODE_SLOT_MIB + SCRIPT_SLOT_MIB });
+        const smallest = { decodeSlots: 1, scriptSlots: 1, memoryMib: DRAWING_SLOT_MIB + SCRIPT_SLOT_MIB };
+        expect(hostWorkerBudget(1392)).toEqual(smallest);
+        expect(hostWorkerBudget(4000)).toEqual({ decodeSlots: 2, scriptSlots: 4, memoryMib: DECODE_SLOT_MIB + DRAWING_SLOT_MIB + 4 * SCRIPT_SLOT_MIB });
+        expect(hostWorkerBudget(100)).toEqual(smallest);
     });
 
     test("the host sizes the slots of the process, and the default comes back", () => {
         try {
-            expect(configureHostWorkers({ memoryMib: 800 })).toEqual({ decodeSlots: 1, scriptSlots: 1, memoryMib: DECODE_SLOT_MIB + SCRIPT_SLOT_MIB });
+            expect(configureHostWorkers({ memoryMib: 800 })).toEqual({ decodeSlots: 1, scriptSlots: 1, memoryMib: DRAWING_SLOT_MIB + SCRIPT_SLOT_MIB });
             expect(hostWorkerSlotsForTest()).toEqual({ decode: { width: 1, inUse: 0, waiting: 0 }, script: { width: 1, inUse: 0, waiting: 0 } });
         } finally {
             configureHostWorkers({});
@@ -237,6 +239,16 @@ describe("the memory limit of a decode worker", () => {
         const start = ownBuffer(await deflatedRepeat(createGzip({ level: 9 }), Buffer.alloc(1024 * 1024), PAST_THE_SLOT));
 
         const failed = await runHostTask({ kind: "gzip-starts", starts: [start], cap: 2 * PAST_THE_SLOT });
+
+        expect(failed._unsafeUnwrapErr()).toEqual({ kind: "out_of_memory" });
+    }, 60_000);
+
+    test("a decode gets the memory of a decode slot, and not the memory of a drawing", async () => {
+        // The decoder holds a multiple of its answer: this one peaks between the two limits, on Linux and on macOS.
+        const size = 140 * 1024 * 1024;
+        const start = ownBuffer(await deflatedRepeat(createGzip({ level: 9 }), Buffer.alloc(1024 * 1024), size));
+
+        const failed = await runHostTask({ kind: "gzip-starts", starts: [start], cap: size });
 
         expect(failed._unsafeUnwrapErr()).toEqual({ kind: "out_of_memory" });
     }, 60_000);
@@ -444,7 +456,7 @@ describe("the reuse of a decode worker", () => {
             // A task of no kind: the decode worker throws for it, as for a fault of a decoder.
             const bogus = parseJsonAs(
                 '{"kind":"no-such-task"}',
-                z.custom<HostTask>(() => true),
+                z.custom<DecodeTask>(() => true),
             );
 
             const failed = await runHostTask(bogus);
