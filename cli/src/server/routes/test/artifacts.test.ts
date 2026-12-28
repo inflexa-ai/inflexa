@@ -1,5 +1,5 @@
 import { randomUUIDv7 } from "bun";
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from "bun:test";
 import {
     chmodSync,
     existsSync,
@@ -39,6 +39,7 @@ import type { OpenTarget } from "../../../types/session.ts";
 import type { PoolRuntime, ServerEnv } from "../../http.ts";
 import { DEFAULT_AGENT_PATH_OPTS, prunePreviews, readSessionOf } from "../../../modules/harness/artifact_open.ts";
 import { readFileReference } from "../../../modules/harness/chat_printer.ts";
+import * as rules from "../../../modules/staging/rules.ts";
 import { buildToolContext } from "../../../test_support/builders.ts";
 import { artifactRoutes, DEFAULT_ARTIFACT_ROUTES_OPTS, type ArtifactRoutesOpts } from "../artifacts.ts";
 import { DEFAULT_FS_ROUTE_OPTS, fsRoutes } from "../fs.ts";
@@ -431,6 +432,36 @@ describe("POST {A}/artifacts/resolve", () => {
             await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: `/project/${sourceId}/trial-data/counts.csv` }], true)),
         );
 
+        expect(entries).toEqual([
+            { kind: "workspace-file", path: join(stored, "counts.csv"), degraded: true, error: { type: "missing", path: join(stored, "counts.csv") } },
+        ]);
+    });
+
+    test("the original of an item whose folder is another one after its check opens nothing", async () => {
+        const root = await seedAnalysis("ana-1");
+        const home = realpathSync(join(root, "..", "..", ".."));
+        const [stored, other] = [join(home, "trial-data"), join(home, "other")];
+        const added = addItems("p1", [{ id: randomUUIDv7(), path: stored, isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
+        const sourceId = added.sourceId ?? "";
+        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", ...NO_PROOF, items: [] })._unsafeUnwrap();
+        for (const dir of [stored, other, join(env.sourcesDir, sourceId, "files", "trial-data")]) {
+            mkdirSync(dir, { recursive: true });
+            writeFileSync(join(dir, "counts.csv"), "x");
+        }
+        const { checkSourcePath } = rules;
+        const check = spyOn(rules, "checkSourcePath").mockImplementation(async (request, folders) => {
+            const checked = await checkSourcePath(request, folders);
+            renameSync(stored, `${stored}-before`);
+            symlinkSync(other, stored);
+            return checked;
+        });
+        onTestFinished(() => check.mockRestore());
+
+        const { entries } = resolvedBody.parse(
+            await jsonBody(resolve("ana-1", [{ kind: "workspace-file", path: `/project/${sourceId}/trial-data/counts.csv` }], true)),
+        );
+
+        expect(check).toHaveBeenCalledTimes(1);
         expect(entries).toEqual([
             { kind: "workspace-file", path: join(stored, "counts.csv"), degraded: true, error: { type: "missing", path: join(stored, "counts.csv") } },
         ]);

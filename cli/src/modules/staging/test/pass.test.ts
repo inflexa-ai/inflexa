@@ -41,7 +41,7 @@ import { realTempDir } from "../../../test_support/temp_dir.ts";
 import { memoryProfileRows, recordOf, recordsOf, watchedRecords, type MemoryProfileRows, type WatchedRecords } from "../../../test_support/source_store.ts";
 import type { ProjectId } from "../../../types/project.ts";
 import { DEFAULT_LINK, type LinkCall } from "../link.ts";
-import { runPass, stageArrived, type ArrivedFile, type PassOpts, type PassOutcome, type PublishLock, type SourceRecords } from "../pass.ts";
+import { arrivedDirOf, runPass, stageArrived, type ArrivedFile, type PassOpts, type PassOutcome, type PublishLock, type SourceRecords } from "../pass.ts";
 import { readProtectedFolders, type ProtectedFolders } from "../rules.ts";
 
 // A pass over real folders and a real SQLite. The rows of the profiles in Postgres are in memory.
@@ -490,6 +490,52 @@ describe("staging links each file, and copies only a file that cannot be linked"
         expect(recordOf(sourceId, "trial/counts.csv")).toBeUndefined();
         expect(outcome.report.paths.unstable).toEqual(["trial/counts.csv"]);
         expect(readdirSync(join(sourcesDir, sourceId, ".staging"))).toEqual([]);
+    });
+
+    describe("the folder of an item is another one after its check", () => {
+        /** Put `other` at the path of `dir` one time. */
+        function replaced(dir: string, other: string): () => void {
+            let isDone = false;
+            return () => {
+                if (isDone) return;
+                isDone = true;
+                renameSync(dir, `${dir}-before`);
+                symlinkSync(other, dir, process.platform === "win32" ? "junction" : "dir");
+            };
+        }
+
+        test("before the walk: the pass reads no file of it", async () => {
+            const dir = folderWith({ "counts.csv": "mine" });
+            const { sourceId } = add(dir);
+            const replace = replaced(dir, folderWith({ "counts.csv": "other", "more.csv": "other" }, "other"));
+            const page: typeof records.page = (id, after) => {
+                replace();
+                return records.page(id, after);
+            };
+
+            passed(await pass(sourceId, optsWith({ records: { ...records, page } })));
+
+            expect(staged(sourceId)).toEqual([]);
+            expect(recordsOf(sourceId)).toEqual([]);
+        });
+
+        test("before the files are staged: each staged file stays as it was", async () => {
+            const dir = folderWith({ "counts.csv": "mine" });
+            const { sourceId } = add(dir);
+            passed(await pass(sourceId));
+            rmSync(join(dir, "counts.csv"));
+            writeFileSync(join(dir, "counts.csv"), "mine, saved again");
+            const replace = replaced(dir, folderWith({ "counts.csv": "other" }, "other"));
+            const clear: typeof records.clear = (id, paths) => {
+                replace();
+                return records.clear(id, paths);
+            };
+
+            passed(await pass(sourceId, optsWith({ records: { ...records, clear } })));
+
+            expect(lstatSync(dir).isSymbolicLink()).toBe(true);
+            expect(readFileSync(stagedPath(sourceId, "trial/counts.csv"), "utf8")).toBe("mine");
+        });
     });
 
     for (const code of ["EXDEV", "EPERM", "EACCES", "EMLINK", "ENOTSUP", "EOPNOTSUPP"]) {
@@ -1480,6 +1526,19 @@ describe("stageArrived", () => {
         expect(recordOf(added.sourceId, "trial/downloads/a.csv")?.sha256).toBe("a".repeat(64));
     });
 
+    test("an item that is not reachable leaves no staging folder", async () => {
+        const dir = join(tmp("inflexa-arrived-"), "trial");
+        mkdirSync(dir);
+        const added = add(dir);
+        const gone = item(added, dir);
+        rmSync(dir, { recursive: true });
+
+        const outcomes = (await stageArrived(added.sourceId, gone, [arrived("a.csv", "gene")], optsWith()))._unsafeUnwrap();
+
+        expect(outcomes).toMatchObject([{ kind: "failed" }]);
+        expect(readdirSync(arrivedDirOf(sourcesDir, added.sourceId))).toEqual([]);
+    });
+
     test("scenario: a file that the walk leaves out gets a reason, and the other files of the call are staged", async () => {
         const dir = join(tmp("inflexa-arrived-"), "trial");
         mkdirSync(join(dir, "node_modules"), { recursive: true });
@@ -1550,6 +1609,23 @@ describe("stageArrived", () => {
             expect(outcomes).toEqual([{ kind: "failed", reason: "the file changed during its stage" }]);
             expect(recordsOf(added.sourceId)).toEqual([]);
         }
+    });
+
+    test("a folder that the source rules refuse now gives no file to the project", async () => {
+        const base = tmp("inflexa-arrived-");
+        const dir = join(base, "trial");
+        for (const folder of [dir, join(base, ".hidden")]) {
+            mkdirSync(folder);
+            writeFileSync(join(folder, "a.csv"), "gene");
+        }
+        const added = add(dir);
+        renameSync(dir, `${dir}-before`);
+        symlinkSync(join(base, ".hidden"), dir, process.platform === "win32" ? "junction" : "dir");
+
+        const outcomes = (await stageArrived(added.sourceId, item(added, dir), [arrived("a.csv", "gene")], optsWith()))._unsafeUnwrap();
+
+        expect(outcomes).toEqual([{ kind: "failed", reason: "the file could not be staged" }]);
+        expect(recordsOf(added.sourceId)).toEqual([]);
     });
 
     test("a file whose size is not the size of the transfer, and a file through a link, are not files of the project", async () => {
