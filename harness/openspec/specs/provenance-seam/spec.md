@@ -24,6 +24,10 @@ the turn, of the step, or of the run for `approve-plan`. The parameter names no
 agent, because the open of a chat has none. Thus a host records an act with no
 state of its own about the open turns.
 
+The session of an act of a chat turn MUST carry `turnId`, the id of its root turn.
+Work that a call started and that ends after the turn MUST keep the id of that
+turn, also when a later turn of the thread runs. An act outside a chat turn has none.
+
 The run emit takes an `AgentSession` parameter, because each of its emit sites
 holds one. The workflow body passes the `RunSession` of its durable input. The
 run canceler passes the session of the cancel.
@@ -39,6 +43,12 @@ run canceler passes the session of the cancel.
 - **GIVEN** two open chats of one analysis
 - **WHEN** the agent of each chat writes a file
 - **THEN** the member receives each event with the session of the chat that wrote the file
+
+#### Scenario: A background call ends after its turn
+
+- **GIVEN** a call of a turn that moved to the background, and the turn ended
+- **WHEN** the call emits its act
+- **THEN** the session of the act carries the id of the turn that made the call
 
 #### Scenario: The run emit receives the session
 

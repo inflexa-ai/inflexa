@@ -12,6 +12,8 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { err, errAsync, ok, okAsync } from "neverthrow";
 import { MockLanguageModelV4 } from "ai/test";
 import { Pool } from "pg";
+import { createNoopLogger } from "../../lib/console-logger.js";
+import { bindSessionEmit } from "../../provenance/seam.js";
 import { z } from "zod";
 
 import { executionLeft, recoverAtCrashPoint } from "../../__tests__/setup/dbos-crash.js";
@@ -117,13 +119,7 @@ let refuseTurnStart = false;
 let turnStarted: (() => Promise<void>) | undefined;
 let dropCredentialBeforeChild = false;
 let credentialDelayMs = 10;
-const startedTurns: {
-    readonly analysisId: string;
-    readonly threadId: string;
-    readonly turnId: string;
-    readonly origin: string;
-    readonly startedAtMs: number;
-}[] = [];
+const startedTurns: { readonly analysisId: string; readonly threadId: string; readonly turnId: string; readonly origin: string }[] = [];
 let signalListener: SignalListener | undefined;
 let askWaitSeconds = 60;
 let guardedRuns = 0;
@@ -244,6 +240,12 @@ const lookupStarted = new Set<string>();
 const lookupAborted = new Set<string>();
 const lookupInputs = new Map<string, unknown>();
 let lookupRuns = 0;
+/** The turn of the act that each slow lookup emits at its end, by the id of its call. */
+const lookupActTurns = new Map<string, string | undefined>();
+const emitLookupAct = bindSessionEmit(
+    { emitSessionEvent: (event, session) => void (event.type === "write-file" && lookupActTurns.set(event.invocationId, session.turnId)) },
+    createNoopLogger(),
+);
 
 /** A promotable tool: it shows one file card before its gate opens and one after, and it obeys its signal. */
 const slowLookup = defineTool({
@@ -273,6 +275,19 @@ const slowLookup = defineTool({
             source: ctx.session.provenance,
             data: { id: `${ctx.invocationId}-after`, files: [{ path: "after.tsv" }] },
         });
+        emitLookupAct(
+            {
+                type: "write-file",
+                analysisId: ANALYSIS,
+                by: ctx.by,
+                path: "after.tsv",
+                hash: "h",
+                size: 1,
+                tool: "slow_lookup",
+                invocationId: ctx.invocationId,
+            },
+            ctx.session,
+        );
         return ok({ gene: input.gene, variants: 1284 });
     },
 });
@@ -2228,6 +2243,8 @@ describe("the background calls of a chat turn workflow", () => {
         ]);
         expect(done[0]?.payload).toMatchObject({ tool: "slow_lookup", summary: JSON.stringify({ gene: "BRCA1", variants: 1284 }) });
         expect(await partsOf(`${turnId}:l1`)).toEqual([{ seq: 0, durable: true, id: "l1-after" }]);
+        // The act of a call that ended after its turn still names that turn.
+        expect([lookupActTurns.get("l1"), lookupActTurns.get("l2")]).toEqual([turnId, turnId]);
 
         // The display of the thread puts the kept part after the card, and the card takes the state of the row.
         const stored = await transcriptOf(threadId);
@@ -4118,7 +4135,7 @@ describe("the hooks of the host at the start of a turn", () => {
             const turnId = wakeTurnIdOf(`call.done:${callId}`);
 
             expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(turnId).getResult()).toMatchObject({ status: "done" });
-            expect(startedTurns.filter((turn) => turn.turnId === turnId)).toMatchObject([{ analysisId: ANALYSIS, threadId, turnId, origin: "notification" }]);
+            expect(startedTurns.filter((turn) => turn.turnId === turnId)).toEqual([{ analysisId: ANALYSIS, threadId, turnId, origin: "notification" }]);
         } finally {
             credentialAsync = false;
         }
@@ -4606,9 +4623,7 @@ describe("the hooks of the host at the start of a turn", () => {
 
         expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
         // The hook runs at least once for each process that runs the turn.
-        const starts = startedTurns.filter((turn) => turn.turnId === turnId);
-        expect(starts.length).toBeGreaterThanOrEqual(2);
-        expect(new Set(starts.map((turn) => turn.startedAtMs)).size).toBe(1);
+        expect(startedTurns.filter((turn) => turn.turnId === turnId).length).toBeGreaterThanOrEqual(2);
     });
 
     it("fails a turn that the start hook refuses, before its open, and takes its message out of the inbox", async () => {

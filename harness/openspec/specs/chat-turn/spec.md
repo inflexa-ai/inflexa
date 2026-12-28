@@ -715,7 +715,7 @@ The record of a turn in `cortex_thread_turns` MUST hold the id of the turn workf
 
 ### Requirement: The host refuses the start of a turn with a hook
 
-The process that runs a turn MUST call the hook `onTurnStarted` of the host with the analysis, the thread, the turn, the origin, and the first start time of the turn, before the first model request of the turn. A recovery of the turn in another process MUST call it again with the same start time, and it MUST take the answer of the first call. A throw of the first call MUST fail the turn before its open with the code `turn_start_refused`. The turn MUST write no row, it MUST withdraw the message of a person, and it MUST hold each wake item of the thread.
+The process that runs a turn MUST call the hook `onTurnStarted` of the host with the analysis, the thread, the turn, and the origin, before the first model request of the turn. A recovery of the turn in another process MUST call it again, and it MUST take the answer of the first call. A throw of the first call MUST fail the turn before its open with the code `turn_start_refused`. The turn MUST write no row, it MUST withdraw the message of a person, and it MUST hold each wake item of the thread.
 
 An outage of the host in the hook is no refusal. The turn MUST wait in place, and it MUST call the hook again until the host answers. A stop of the turn in that wait MUST act as a stop during the read of the credential.
 
@@ -729,7 +729,7 @@ An outage of the host in the hook is no refusal. The turn MUST wait in place, an
 
 - **GIVEN** a turn whose process stops after a tool step
 - **WHEN** a recovery runs the turn
-- **THEN** the hook ran at least two times for the turn, each time with the first start time, and the turn ends `done`
+- **THEN** the hook ran at least two times for the turn, and the turn ends `done`
 
 #### Scenario: An outage in the hook
 

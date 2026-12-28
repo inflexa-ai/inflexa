@@ -30,6 +30,7 @@ import type { EmitFn } from "../loop/types.js";
 import type { Querier } from "../state/db.js";
 import type { BackgroundSummary, ToolContext } from "../tools/define-tool.js";
 import { excerptOf, keptTextOf } from "../loop/tool-output.js";
+import { currentRootTurn, withRootTurn } from "../loop/turn-credentials.js";
 import { createToolOutputStore } from "../state/tool-outputs.js";
 import { putCallPart } from "./call-parts.js";
 import {
@@ -350,7 +351,9 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
             };
             const usage: AgentRunUsage = {};
             const workCtx: ToolContext = { ...ctx, signal: controller.signal, emit, turnUsage: usage };
-            const running = outside(() => work(workCtx));
+            // The work leaves the contexts of DBOS, and it keeps its root turn: its acts and its children name that turn.
+            const rootTurnId = currentRootTurn() ?? turn.turnId;
+            const running = outside(() => withRootTurn(rootTurnId, () => work(workCtx)));
             const stopWaiting = new AbortController();
             const promote = (startsInBackground === true ? Promise.resolve() : promotes.wait(turn.turnId, stopWaiting.signal)).then(() => "promote" as const);
             const first = await Promise.race([running.then((settled) => ({ settled })), promote])

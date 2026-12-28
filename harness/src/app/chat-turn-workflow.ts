@@ -162,8 +162,6 @@ export type OnTurnStarted = (turn: {
     readonly threadId: string;
     readonly turnId: string;
     readonly origin: TurnOrigin;
-    /** The first start of the turn, in epoch milliseconds. A recovery gives the same value, thus a host can tell it from a new turn. */
-    readonly startedAtMs: number;
 }) => void | Promise<void>;
 
 /** The values of a turn that a host opens. */
@@ -1186,13 +1184,7 @@ function refusedAtStart(reason: string): StartRefusal {
 async function turnStartRefusal(deps: TurnWorkflowDeps, input: ChatTurnInput, pause: InPlacePause, signal: AbortSignal): Promise<StartRefusal | undefined> {
     const { onTurnStarted } = deps;
     if (onTurnStarted === undefined) return undefined;
-    const turn = {
-        analysisId: input.analysisId,
-        threadId: input.threadId,
-        turnId: input.turnId,
-        origin: input.origin ?? "user",
-        startedAtMs: input.startedAtMs,
-    };
+    const turn = { analysisId: input.analysisId, threadId: input.threadId, turnId: input.turnId, origin: input.origin ?? "user" };
     try {
         await readAfterOutage(pause, async () => await onTurnStarted(turn), signal);
         return undefined;
