@@ -21,6 +21,8 @@ import {
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 
+import { openBelow, provesDescriptorsOnWin32 } from "@inflexa-ai/harness/workspace/confined-open.js";
+
 import { addItems, createProject } from "../../../db/primary_mutation.ts";
 import { errnoCode } from "../../../lib/fs.ts";
 import { canonicalPath, pathFormOf } from "../../../lib/paths.ts";
@@ -109,6 +111,19 @@ describe.skipIf(process.platform !== "win32")("the facts of win32", () => {
             } finally {
                 await handle.close();
             }
+        } finally {
+            rmSync(top, { recursive: true, force: true });
+        }
+    });
+
+    test("the process proves the final path of a descriptor, and an open below a folder gives its file", async () => {
+        expect(await provesDescriptorsOnWin32()).toBe(true);
+        const top = scratch();
+        try {
+            mkdirSync(join(top, "Data"));
+            writeFileSync(join(top, "Data", "a.csv"), "x");
+            const read = await openBelow(top, "data/A.csv", "file", ({ handle }) => handle.readFile("utf8"));
+            expect(read._unsafeUnwrap()).toEqual({ kind: "ok", value: "x" });
         } finally {
             rmSync(top, { recursive: true, force: true });
         }

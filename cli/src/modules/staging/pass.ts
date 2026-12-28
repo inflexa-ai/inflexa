@@ -6,10 +6,9 @@ import { StringDecoder } from "node:string_decoder";
 
 import { quarantineReason } from "@inflexa-ai/harness/input-scan/quarantine.js";
 import type { DbError as HarnessDbError } from "@inflexa-ai/harness/lib/db-result.js";
-import type { FsError } from "@inflexa-ai/harness/lib/fs-result.js";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { readIndexRootProfiles, type IndexRootProfileLifecycleStatus } from "@inflexa-ai/harness/state/index-root-profiles.js";
-import { CONFINEMENT_RULE, diskVersionOf, openBelow, type ConfinedOutcome, type OpenedBelow } from "@inflexa-ai/harness/workspace/confined-open.js";
+import { CONFINEMENT_RULE, diskVersionOf, openBelow, type OpenedBelow } from "@inflexa-ai/harness/workspace/confined-open.js";
 import { err, ok, type Result } from "neverthrow";
 import type { ResultAsync } from "neverthrow";
 import PQueue from "p-queue";
@@ -159,18 +158,6 @@ function provesNoFile(reason: PassReason): boolean {
 
 /** Platforms where `openBelow` has no `O_NOFOLLOW` and would follow an internal junction or symlink without an `lstat` check first. */
 const NO_O_NOFOLLOW = CONFINEMENT_RULE === "win32" || CONFINEMENT_RULE === "realpath";
-
-/** Bun file descriptors on win32 are not CRT descriptors of `ucrtbase.dll`, so `_get_osfhandle` ends the process; skip it here. */
-const WIN32_NO_DESCRIPTOR_PATH = (): Promise<undefined> => Promise.resolve(undefined);
-
-function openConfined<T>(
-    root: string,
-    relative: string,
-    kind: "file" | "directory" | "any",
-    use: (opened: OpenedBelow) => Promise<T>,
-): ResultAsync<ConfinedOutcome<T>, FsError> {
-    return openBelow(root, relative, kind, use, CONFINEMENT_RULE, WIN32_NO_DESCRIPTOR_PATH);
-}
 
 /** Schema of one spooled {@link ItemPassOutcome} line written by {@link ReportBuilder.evictCompleted}. */
 const itemPassOutcomeSchema = z.object({
@@ -398,7 +385,7 @@ async function listFolder(ctx: WalkContext, rel: string): Promise<Listing> {
         const entryFacts = await lstat(join(ctx.root, rel)).catch(() => null);
         if (entryFacts?.isSymbolicLink()) return { kind: "unreadable" };
     }
-    const listed = await openConfined(ctx.root, rel, "directory", async ({ handle, realPath }) => {
+    const listed = await openBelow(ctx.root, rel, "directory", async ({ handle, realPath }) => {
         if (isProtected(await handle.stat({ bigint: true }), ctx.folders)) return null;
         const at = CONFINEMENT_RULE === "linux" ? `/proc/self/fd/${handle.fd}` : realPath;
         // Bun gives no type of an entry with `encoding: "buffer"`: the confined open of each child gives it.
@@ -460,7 +447,7 @@ async function childOf(ctx: WalkContext, rel: string, name: Buffer, listedAt: st
         if (!entryFacts.ok) return entryFacts.code === "ENOENT" ? { kind: "went", path: record } : keep;
         if (entryFacts.facts.isSymbolicLink()) return linkAt(entryPath);
     }
-    const opened = await openConfined(ctx.root, childRel, "any", async ({ handle }) => {
+    const opened = await openBelow(ctx.root, childRel, "any", async ({ handle }) => {
         const facts = await handle.stat({ bigint: true });
         return facts.isDirectory() ? null : facts;
     });
@@ -903,7 +890,7 @@ async function openItemFile<T extends StageResult | PrepareResult>(entry: StageE
         const entryFacts = await lstat(join(entry.item.openRoot, entry.item.openRel(entry.rel))).catch(() => null);
         if (entryFacts?.isSymbolicLink()) return { kind: "link" };
     }
-    const opened = await openConfined(entry.item.openRoot, entry.item.openRel(entry.rel), "file", use);
+    const opened = await openBelow(entry.item.openRoot, entry.item.openRel(entry.rel), "file", use);
     if (opened.isErr()) return { kind: "unreadable" };
     switch (opened.value.kind) {
         case "ok":
