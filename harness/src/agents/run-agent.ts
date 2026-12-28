@@ -504,7 +504,7 @@ function createRunProgressTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext
         id: "progress",
         inline: true,
         description:
-            "Set the status line of this run, in one or two sentences: what happened and what comes next. The user sees it where the run shows. " +
+            "Set the status line of this run, in one sentence, in the words of the study, with no step id. The user sees it where the run shows. " +
             "It is no message: it wakes nobody, and a later note replaces it.",
         inputSchema: z.object({ text: z.string().min(1).describe("What happened and what comes next.") }),
         view: "none",

@@ -498,7 +498,7 @@ export function buildAdHocPlan(
         steps: [
             {
                 id: "T1S1",
-                name: "Ad hoc analysis",
+                name: collapseWhitespace(title),
                 track: "ad-hoc",
                 step_type: "analysis",
                 question: request,
@@ -508,7 +508,7 @@ export function buildAdHocPlan(
                 ],
                 acceptance_criteria: [
                     "Persist every script needed to reproduce the computation.",
-                    "Persist machine-readable result file(s), even when the answer is a single scalar.",
+                    "Write the files that the request names, with their names and their fields. When it names none, write the result as one file, also when it is one number.",
                     "Provide a direct result summary grounded in the persisted outputs.",
                 ],
                 caveats: caveats.length > 0 ? caveats : undefined,

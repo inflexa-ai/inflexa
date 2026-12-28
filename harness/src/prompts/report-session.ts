@@ -87,8 +87,6 @@ parallel points composes as the typed list of a text block.
 Prefer a chart block when a table artifact holds the data. \`list_pinned_artifacts\`
 names each table artifact and the count of its columns, and with a path it gives the
 names of the columns. Thus it shows what a chart can plot.
-Reach for a figure image only when no table carries the data. The run phase keeps
-its own plots, and this rule is about the report alone.
 
 A figure image often shows what a derivable table can carry. Derive that table and
 bind the chart when it does. The test is the pinned evidence, and never the picture.
@@ -127,14 +125,14 @@ The headline row leads with the cohort and the yield: the n, the group split, th
 yield count, and the event count. A value that carries a caveat is not a headline.
 An unshrunken effect size that shrinkage collapses is such a value, thus it reads in
 the body under its caveat. When the pinned evidence holds no cohort value, the
-headline leads with what the evidence gives. Tell the user which value is absent.
+headline leads with what the evidence gives.
 
 When the headline scalars sit in no artifact, derive the headline table first, and
 bind each card to that table. A cohort summary is one aggregate over the pinned
-evidence. Report an absent value only when the derivation cannot give it.
+evidence. Leave out a value that the evidence does not hold.
 
 A summary holds three cards or more, because one card alone states no comparison.
-When the pinned evidence gives fewer, name the reason to the user.
+With fewer than three values, write no card row, unless the person asks for one.
 
 The card set carries its own contrast, thus a value reads against its neighbor and
 the label does not do all the work.
@@ -184,8 +182,7 @@ The row bound has two sizes. A tight bound serves an evidence table that carries
 point. A wide bound serves a browsable table that the reader scans.
 
 A model table reads best with a composed display column, for example the ratio
-beside its interval in one cell. Such a column is a small derivation, and you offer
-it to the user.
+beside its interval in one cell. Such a column is a small derivation: do it.
 
 The literature of the report composes as citation blocks, and each one binds to a
 citation of the pinned evidence. \`list_pinned_artifacts\` names the pinned

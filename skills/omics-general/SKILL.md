@@ -51,7 +51,7 @@ When R produces objects (DESeqDataSet, phyloseq, SummarizedExperiment), extract 
 
 - **Intermediate data**: `.h5ad` or `.h5mu` (universal, travels with metadata)
 - **Tabular results**: descriptive column names (`log2_fold_change`, `adjusted_pvalue`)
-- **Figures**: a PDF and an SVG with the same base filename, 89 mm or 183 mm wide, with text of 5 to 7 points that an editor can change. No PNG: where an example of a skill saves a PNG, take its plot call and save the figure in this style. Before you draw a figure, read `references/paper-figures.md`: it gives the style blocks for Python and for R, and a recipe for a spatial map, a communication chord, a waterfall, a swimmer plot, significance marks, an alluvial plot, a differential-abundance beeswarm, a network of enriched sets, a tree with annotation rings, and a SHAP beeswarm.
+- **A figure for a paper**, when the task asks for one: one PDF, 89 mm or 183 mm wide, with text of 5 to 7 points that an editor can change. An SVG or a PNG only when the task names it. Before you draw a figure, read `references/paper-figures.md`: it gives the style blocks for Python and for R, and a recipe for a spatial map, a communication chord, a waterfall, a swimmer plot, significance marks, an alluvial plot, a differential-abundance beeswarm, a network of enriched sets, a tree with annotation rings, and a SHAP beeswarm.
 
 ## Regulons
 

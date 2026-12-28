@@ -102,10 +102,11 @@ empty or incoherent.
 
 ## The Synthesis
 
-Your findings are not shown directly to a person. Their job is to give the memory
-fold structured facts to extract into analysis memory:
+A person reads each finding in the evidence of the project, and the memory of the
+analysis takes its facts from it:
 
-1. **Findings** — each notable result with its \`title\` and \`description\` (claim),
+1. **Findings** — each notable result with its \`title\` (the result in the words of
+   the study, with no step id) and \`description\` (claim),
    its \`verdict\` (\`supported\` or \`not_supported\`), its \`confidence\`, the
    \`confirmation\` mechanism that grounds it (statistical threshold, cross-step
    concordance, independent literature, or unconfirmed), its PubMed \`references\`,
@@ -113,22 +114,23 @@ fold structured facts to extract into analysis memory:
 2. **Limitations** — concrete methodological caveats and unresolved gaps from
    which open questions can be extracted.
 
-One field is for a person: \`aboutLine\`, the line under the name of the analysis
-in a list. It says what the data and the question are, with the main result when
-there is one. It does not say that a run is complete, and it does not name the
-steps or the methods. When you have nothing good to say, leave it out.
-
-Keep every field concise and structured; do not write human-facing prose
-sections.
+\`aboutLine\` is the line under the name of the analysis in a list. It is about the
+whole analysis: its question, with the strongest result when there is one. It does
+not say that a run is complete, and it does not name the steps or the methods. A run
+that only looks at a file or counts something leaves it out.
 
 ### The Files of the Run
 
 The step summaries come first. Read a file of the run only where a summary is
 thin: a number that a summary names and does not give, a table that it points
 to, or a paper that the analysis holds. Each file that you read fills your
-context, thus read the part that you need. Record the workspace-relative paths
-of backing tables/outputs in \`files\` and final figures/tables/reports in
-\`deliverables\` on each finding.
+context, thus read the part that you need.
+
+On each finding, \`deliverables\` holds the few files that matter most, and what was
+made with them. The file that a person opens first comes first: the table that the
+app draws as a chart, and a picture or a report only when the step made one. Then
+comes what belongs to it, for example its script with the log. \`files\` holds the
+other files that back the finding. A path is workspace-relative.
 
 ### Evidence
 
@@ -152,7 +154,8 @@ and its expectations — read it, and follow it.
 not required — a run whose summaries yield nothing individually notable is
 still synthesized with \`findings: []\` and any concrete \`limitations\`. "Nothing
 worth a finding" is a reason to submit a lean synthesis, never a reason to
-\`report\`. However, for an ad hoc run that produced a requested scalar, check,
+\`report\`. Leave out a weak result, unless it answers the question or contradicts
+another finding. However, for an ad hoc run that produced a requested scalar, check,
 or direct answer to the user's question, include that result as a finding with
 its quantitative value, verdict, and backing files/deliverables — do not omit
 it.
@@ -161,8 +164,8 @@ it.
 why it matters:
 - "Signatures derive from a single cohort (n=57); cross-validation in
   independent datasets was not performed."
-- "Biomarker candidates identified computationally; analytical validation
-  and clinical validation in independent cohorts not performed."
+- "Batch 2 holds only treated samples, thus the batch can explain the 40 genes
+  of this finding."
 
 ### Do NOT
 

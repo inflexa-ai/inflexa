@@ -303,9 +303,9 @@ describe("createReportSessionAgent", () => {
     });
 
     test("the prompt teaches the headline derivation", () => {
-        // The derivation comes first, and the absence branch is the last resort.
+        // The derivation comes first, and a value that it cannot give stays out.
         expect(reportSessionPrompt).toContain("derive the headline table first");
-        expect(reportSessionPrompt).toContain("Report an absent value only when the derivation cannot give it");
+        expect(reportSessionPrompt).toContain("Leave out a value that the evidence does not hold");
     });
 
     test("the prompt teaches the declarations, the row bound, and the composed column", () => {
@@ -318,8 +318,9 @@ describe("createReportSessionAgent", () => {
         expect(reportSessionPrompt).toContain("The row bound has two sizes");
         expect(reportSessionPrompt).toContain("A tight bound serves an evidence table");
         expect(reportSessionPrompt).toContain("A wide bound serves a browsable table");
-        // The composed display column is an offer, thus the agent proposes it.
+        // The composed display column is a small derivation, thus the agent does it with no question.
         expect(reportSessionPrompt).toContain("composed display column");
+        expect(reportSessionPrompt).toContain("Such a column is a small derivation: do it");
     });
 
     test("the prompt ends the probes at the block call", () => {
@@ -449,11 +450,10 @@ describe("createReportSessionAgent", () => {
     });
 
     test("the prompt carries the chart-first rule", () => {
-        // The preference, its table condition, and the report-page bound are stable
-        // substrings, thus the assertion does not couple to the full prose.
+        // The preference and its table condition are stable substrings, thus the
+        // assertion does not couple to the full prose.
         expect(reportSessionPrompt).toContain("Prefer a chart block when a table artifact holds the data");
-        expect(reportSessionPrompt).toContain("a figure image only when no table carries the data");
-        expect(reportSessionPrompt).toContain("this rule is about the report alone");
+        expect(reportSessionPrompt).toContain("It serves a picture that no table can carry");
     });
 
     test("the prompt carries the headline obligations", () => {
@@ -467,9 +467,9 @@ describe("createReportSessionAgent", () => {
         expect(reportSessionPrompt).toContain("The card set carries its own contrast");
         // The page owns the notation of a number, thus the prose never rounds one of its own.
         expect(reportSessionPrompt).not.toContain("Round a number in the prose");
-        // A summary of fewer than three cards states no comparison, thus it names why.
+        // A row of fewer than three cards states no comparison, thus the summary has none.
         expect(reportSessionPrompt).toContain("A summary holds three cards or more");
-        expect(reportSessionPrompt).toContain("name the reason to the user");
+        expect(reportSessionPrompt).toContain("With fewer than three values, write no card row");
     });
 
     test("the definition carries no per-session value in the prompt", async () => {
