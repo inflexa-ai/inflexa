@@ -184,6 +184,7 @@ function codeOf(e: CustomizationError): ApiErrorCode | null {
         case "role_mismatch":
         case "unknown_install":
         case "missing_input":
+        case "unusable_text":
         case "refused_launcher_setting":
         case "registry_entry_changed":
             return "validation_error";

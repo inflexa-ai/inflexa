@@ -6,7 +6,7 @@ import { err, errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow
 import { z } from "zod";
 
 import { isLauncherVariable, isVariableName, launcherOptionsOf, type McpLauncher } from "../../lib/mcp_launcher.ts";
-import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE, consistsOf, shellQuoted, withoutPrefix } from "../../lib/text.ts";
+import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE, consistsOf, isArgumentText, shellQuoted, withoutPrefix } from "../../lib/text.ts";
 import type { McpCandidateView, RegistryInputView, RegistryInstallView, RegistryServerList, RegistryServerView } from "../../api/customization.ts";
 import { messageOf } from "../../lib/cause.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
@@ -436,6 +436,15 @@ export function installLabelOf(server: RegistryServer, id: number): string | und
     return option === undefined ? undefined : installView(option, server.version).label;
 }
 
+/** The words of an option after `inflexa mcp add <name>`. */
+function addWordsOf(option: InstallOption, version: string): string[] {
+    if (option.kind === "remote") {
+        return ["--url", option.remote.url, ...presetsOf(option.remote.headers).flatMap(({ name, text }) => ["--header", `${name}=${text}`])];
+    }
+    const { command, args } = shownCommandOf(option, version);
+    return [...presetsOf(option.pkg.environmentVariables).flatMap(({ name, text }) => ["--env", `${name}=${text}`]), "--", command, ...args];
+}
+
 /** The config entry of an install, and the secrets that the entry references. */
 export type InstallPlan = {
     readonly entry:
@@ -447,6 +456,8 @@ export type InstallPlan = {
 export type InstallError =
     | { readonly type: "unknown_install"; readonly id: number }
     | { readonly type: "missing_input"; readonly name: string }
+    /** `text` holds a character that no argument of a process can hold, thus no command to copy can name it. */
+    | { readonly type: "unusable_text"; readonly text: string }
     /** `setting` can change what the launcher runs or what it can reach. `command` is the full command, for a shell. */
     | { readonly type: "refused_launcher_setting"; readonly setting: string; readonly command: string };
 
@@ -465,16 +476,11 @@ export function planInstall(
 ): Result<InstallPlan, InstallError> {
     const option = installOptions(server).find((candidate) => candidate.id === id);
     if (option === undefined) return err({ type: "unknown_install", id });
-    const refused = (setting: string): Result<never, InstallError> => {
-        if (option.kind === "remote") {
-            const headers = presetsOf(option.remote.headers).flatMap(({ name, text }) => ["--header", `${name}=${text}`]);
-            return err({ type: "refused_launcher_setting", setting, command: shellQuoted(["--url", option.remote.url, ...headers]) });
-        }
-        const { command, args } = shownCommandOf(option, server.version);
-        const variables = presetsOf(option.pkg.environmentVariables).flatMap(({ name, text }) => ["--env", `${name}=${text}`]);
-        return err({ type: "refused_launcher_setting", setting, command: shellQuoted([...variables, "--", command, ...args]) });
-    };
+    const words = addWordsOf(option, server.version);
+    const refused = (setting: string): Result<never, InstallError> => err({ type: "refused_launcher_setting", setting, command: shellQuoted(words) });
     const declared = option.kind === "remote" ? (option.remote.headers ?? []) : (option.pkg.environmentVariables ?? []);
+    const unusable = [...words, ...declared.map((input) => input.name)].find((text) => !isArgumentText(text));
+    if (unusable !== undefined) return err({ type: "unusable_text", text: unusable });
     const inputOf = (name: string): string | undefined => (Object.hasOwn(inputs, name) ? inputs[name] : undefined);
     if (option.kind !== "remote") {
         const setting = refusedSettingOf(option, server.version);
