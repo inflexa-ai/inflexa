@@ -3,6 +3,7 @@ import type { ScriptRuntime } from "@inflexa-ai/harness/tools/script/run-script.
 import {
     createNoopRunCharge,
     runStepDir,
+    type ArtifactRegistry,
     type ChatProvider,
     type CoreWorkflowDeps,
     type EmbeddingProvider,
@@ -20,7 +21,7 @@ import {
     type WorkspaceFilesystem,
 } from "@inflexa-ai/harness";
 
-import { provenanceSeam, type SwappableSandboxEmitters } from "./prov_bridge.ts";
+import { provenanceSeam } from "./prov_bridge.ts";
 import { emitRunObservation } from "./run_bridge.ts";
 
 /**
@@ -34,8 +35,7 @@ export type AgentBackend = {
     readonly provider: ChatProvider;
     /**
      * This agent's RESOLVED model id (config agent override → `harness.model` → connection default),
-     * never a config `null`. Kept BARE (it is the id sent on every API call); the provenance identity
-     * composes it with {@link RunEngineComposition.modelProvider}.
+     * never a config `null`. Kept BARE, because it is the id sent on every API call.
      */
     readonly model: string;
 };
@@ -72,24 +72,8 @@ export type RunEngineComposition = {
     readonly conversation: AgentBackend;
     /** The sandbox agent's backend — drives step agents, data profile, run synthesis, and post-step metadata. */
     readonly sandbox: AgentBackend;
-    /**
-     * The vendor slug naming every agent's provider (`anthropic`, `openai`, …) — an open vocabulary,
-     * the model connection's CONFIGURED provider fed by boot (one connection across
-     * agents), never derived from a model id. A separate FACT beside each agent's `model`, never a
-     * combined string, so the composition holds no redundant field to drift; boot composes the
-     * `{provider}/{model}` provenance name from this slug and the sandbox agent's model when it builds
-     * {@link sandboxEmitters}.
-     */
-    readonly modelProvider: string;
-    /**
-     * The sandbox agent's provenance emitters as STABLE delegating handles. The run-engine
-     * bundles inject `sandboxEmitters.artifactRegistry` / `sandboxEmitters.emitProvenance` verbatim
-     * rather than constructing emitters themselves, so the registered workflows hold ONE identity for
-     * the runtime's life. A live sandbox-model switch calls {@link SwappableSandboxEmitters.swap}, which
-     * re-points only the cli-owned inner behind these handles — no consumer-held field is mutated, so
-     * the swap lands no matter when a consumer reads its deps fields.
-     */
-    readonly sandboxEmitters: SwappableSandboxEmitters;
+    /** What records the files and the commands of a step in the signed document, and what answers about the files of a step. */
+    readonly artifactRegistry: ArtifactRegistry;
     /**
      * Host path of the farm `inflexa.lock` of each analysis, resolved with the resource of the
      * session. The tool re-reads the file per call, thus a farm that a link extended mid-session
@@ -121,21 +105,19 @@ export type RunEngineComposition = {
 
 /**
  * Assemble the {@link SandboxStepDeps} the child workflow registers with. The
- * composition's stable delegating artifact registry ({@link
- * RunEngineComposition.sandboxEmitters}) is the only run-specific realization;
+ * artifact registry of the composition is the only run-specific realization;
  * everything else is a straight pass-through of the shared backends. The harness
  * builds each step agent from the agent catalog and from `agentDeps`. `resolveStepDir` follows the harness's own path
  * convention (`workspace/paths.ts`) resolved to an ABSOLUTE path under the
  * analysis's workspace root.
  *
  * The injected registry emits `prov.command_executed` / `prov.file_written` /
- * `prov.input_used` events, each stamped with the composed `{provider}/{model}` name (never
+ * `prov.input_used` events, each with the model that wrote its call (never
  * `prov.step_completed` — that comes from the scheduler settlement via the
- * emitter half of the holder — and never a write of the items: the harness
+ * run emit of the seam — and never a write of the items: the harness
  * owns that ledger AROUND the seam, and writes the returned external id back onto
  * its own row), so a registered step's outputs land in the analysis's signed
- * tsprov document. It is the SAME stable object the switch re-points on a live
- * model change, so the registered workflow observes the swap without re-registration.
+ * tsprov document.
  *
  * The return type is the assembly cohort's slot, which OMITS `usageRecorder` and
  * `citationResolver`: `assembleCoreRuntime` builds one of each and stamps it onto
@@ -149,7 +131,7 @@ export function buildSandboxStepDeps(comp: RunEngineComposition): CoreWorkflowDe
         logger: comp.logger,
         provider: comp.sandbox.provider,
         embedding: comp.embedding,
-        artifactRegistry: comp.sandboxEmitters.artifactRegistry,
+        artifactRegistry: comp.artifactRegistry,
         workspaceFs: comp.workspaceFs,
         resolveWorkspaceRoot: comp.resolveWorkspaceRoot,
         model: comp.sandbox.model,
@@ -179,12 +161,9 @@ export function buildSandboxStepDeps(comp: RunEngineComposition): CoreWorkflowDe
  * `runCharge` is the harness no-op bracket. Synthesis is selected per durable
  * workflow input, defaulting to enabled for legacy planned runs.
  *
- * `provenance` is the ONE seam that the boot installed, over the composition's stable
- * delegating run-lifecycle emitter, so the run's start/terminal boundaries land as
+ * `provenance` is the ONE seam that the boot installed, so the run's start/terminal boundaries land as
  * `prov.run_started` / `prov.run_completed` in the signed document — including on a DBOS
- * recovery boot, where body re-execution re-fires it. The run emit inside it is the SAME
- * stable function the switch re-points on a live model change, so the registered parent
- * workflow observes the swap without re-registration. The body reads that member alone;
+ * recovery boot, where body re-execution re-fires it. The body reads that member alone;
  * the other two ride along because the seam is one type. With no installed seam the field
  * is absent, which the harness reads as absence and never as an error.
  *

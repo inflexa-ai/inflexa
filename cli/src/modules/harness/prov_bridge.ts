@@ -1,5 +1,6 @@
 import { okAsync, ResultAsync } from "neverthrow";
 import type {
+    AnsweredBy,
     ArtifactRegistrationInput,
     ArtifactRegistry,
     ExternalRegistrationResult,
@@ -12,6 +13,7 @@ import type {
 
 import { Bus } from "../../lib/bus.ts";
 import type {
+    ProvActModel,
     ProvCallRef,
     ProvCommandInputRef,
     ProvCommandRef,
@@ -64,6 +66,18 @@ import { messageOf } from "../../lib/cause.ts";
 // `generation: "step"`. The bucket decision rides the file event and the recorder never infers it
 // across events. Files, command-scoped inputs, and command activities all originate here; step
 // lifecycle stays at the scheduler.
+
+/**
+ * The model of one act as the document names it. The harness gives ids with no vendor, and `provider` is the slug of the
+ * connection, which is a configured fact and never comes from the id. A null model stays null: nobody recorded it, and
+ * the configured model would be a guess.
+ */
+function actModel(provider: string, by: AnsweredBy): ProvActModel {
+    const named = (model: string): ProvModelId => `${provider}/${model}`;
+    const act: ProvActModel = { model: by.model === null ? null : named(by.model) };
+    if (by.askedModel !== undefined) act.askedModel = named(by.askedModel);
+    return act;
+}
 
 // A collector record (`getRecords()` element), its `producer` object (the grouping key), and its
 // per-command `inputs` — derived off the already-imported `ArtifactRegistrationInput` because the
@@ -223,11 +237,8 @@ function callOf(producer: Extract<CollectorProducer, { type: "file_tool" }>): Pr
  * cross-reference its local ledger into the signed document, and does NOT emit
  * `prov.step_completed` (see the module note on the split and the producer grouping).
  *
- * `model` is the id of the model driving the step agent — resolved ONCE at boot (composition), so
- * stamping the construction-time id on every `prov.command_executed` and `prov.file_written` is
- * exactly "the model this run's steps ran on". It rides the event so the recorder never infers it
- * across events; when the agents split (chat/decision/synthesis), this constructor takes the step
- * agent's own id with no event-shape change.
+ * Each command and each file-tool write names the model that wrote its call (`producer.by`), thus two calls of one
+ * step can name two models. A leaf file has no known call, thus it names none: its step names the models.
  *
  * Three seam-contract facts shape the behavior:
  *
@@ -252,7 +263,7 @@ function callOf(producer: Extract<CollectorProducer, { type: "file_tool" }>): Pr
  *     `source: "artifact"` read then keys onto the SAME file QName the producing run emitted, chaining
  *     lineage across runs for free.
  */
-export function createBusArtifactRegistry(model: ProvModelId): Pick<ArtifactRegistry, "register" | "sync"> {
+export function createBusArtifactRegistry(provider: string): Pick<ArtifactRegistry, "register" | "sync"> {
     const registerOnBus = (input: ArtifactRegistrationInput): ExternalRegistrationResult => {
         // One actor stamp for the whole step — `systemActor()` is pure over pkg version + build
         // commit, so a single value across the step's events is identical to re-reading per event.
@@ -287,7 +298,7 @@ export function createBusArtifactRegistry(model: ProvModelId): Pick<ArtifactRegi
                 type: "prov.file_written",
                 analysisId: input.resourceId,
                 actor,
-                model,
+                ...actModel(provider, version.producer.by),
                 file,
                 generation: "call",
                 call: callOf(version.producer),
@@ -346,10 +357,11 @@ export function createBusArtifactRegistry(model: ProvModelId): Pick<ArtifactRegi
             if (files.length === 0) continue;
 
             const producer = record.producer;
+            const by = actModel(provider, producer.by);
             if (producer.type === "file_tool") {
                 const call = callOf(producer);
                 for (const file of files) {
-                    Bus.emit("inflexa", { type: "prov.file_written", analysisId: input.resourceId, actor, model, file, generation: "call", call, step });
+                    Bus.emit("inflexa", { type: "prov.file_written", analysisId: input.resourceId, actor, ...by, file, generation: "call", call, step });
                     registered.push({ path: file.path, externalId: provModel.fileQName(file) });
                 }
                 continue;
@@ -357,9 +369,9 @@ export function createBusArtifactRegistry(model: ProvModelId): Pick<ArtifactRegi
 
             const outputs: ProvFileKey[] = files.map((f) => ({ path: f.path, hash: f.hash }));
             const command = toCommandRef(producer, record, outputs, input.resourceId, input.runId, input.stepId, producedHashByPath, versionKeys);
-            Bus.emit("inflexa", { type: "prov.command_executed", analysisId: input.resourceId, actor, step, command, model });
+            Bus.emit("inflexa", { type: "prov.command_executed", analysisId: input.resourceId, actor, step, command, ...by });
             for (const file of files) {
-                Bus.emit("inflexa", { type: "prov.file_written", analysisId: input.resourceId, actor, model, file, generation: "command", step });
+                Bus.emit("inflexa", { type: "prov.file_written", analysisId: input.resourceId, actor, ...by, file, generation: "command", step });
                 registered.push({ path: file.path, externalId: provModel.fileQName(file) });
             }
         }
@@ -369,7 +381,7 @@ export function createBusArtifactRegistry(model: ProvModelId): Pick<ArtifactRegi
         for (const entry of leaves) {
             const file = attest(entry);
             if (file === null) continue;
-            Bus.emit("inflexa", { type: "prov.file_written", analysisId: input.resourceId, actor, model, file, generation: "step", step });
+            Bus.emit("inflexa", { type: "prov.file_written", analysisId: input.resourceId, actor, model: null, file, generation: "step", step });
             registered.push({ path: file.path, externalId: provModel.fileQName(file) });
         }
 
@@ -420,11 +432,9 @@ export function createBusArtifactRegistry(model: ProvModelId): Pick<ArtifactRegi
  * Realize the harness's optional `emitProvenance` dep as bus emission: map each of the three
  * run-lifecycle arms onto a `prov.*` event stamped with the system actor (cli version + commit).
  * This is the site that emits `prov.step_completed` (from the scheduler-settlement `step_completed`
- * arm — the only place every EXECUTED step is observed), NOT the artifact registry above. `model`
- * is the boot-resolved id of the model driving the step agent (see
- * {@link createBusArtifactRegistry}); it stamps `prov.step_completed` only — the run arms carry no
- * model because the issue scopes model association to the step and command activities the model
- * drove.
+ * arm — the only place every EXECUTED step is observed), NOT the artifact registry above. A step
+ * names each model that answered in it, in order. The run arms name none, because the program
+ * starts and ends a run.
  *
  * The harness-supplied `analysisId` passes through unchanged — it equals the cli `analysisId` by the
  * trigger contract, and the recorder silently drops unknown ids. Every timestamp (`atMs`,
@@ -434,7 +444,7 @@ export function createBusArtifactRegistry(model: ProvModelId): Pick<ArtifactRegi
  * This mapping NEVER reads a clock; doing so would diverge across replays and defeat the merge. The
  * mapping is fire-and-forget; the harness guards the call site so a throw here never fails the run.
  */
-export function createRunProvenanceEmitter(model: ProvModelId): (event: RunProvenanceEvent) => void {
+export function createRunProvenanceEmitter(provider: string): (event: RunProvenanceEvent) => void {
     return (event: RunProvenanceEvent): void => {
         switch (event.type) {
             case "run_started":
@@ -448,7 +458,15 @@ export function createRunProvenanceEmitter(model: ProvModelId): (event: RunProve
             case "step_completed": {
                 const outcome: ProvStepOutcome = { runId: event.runId, stepId: event.stepId, status: event.status, completedAtMs: event.atMs };
                 if (event.durationMs !== undefined) outcome.durationMs = event.durationMs;
-                Bus.emit("inflexa", { type: "prov.step_completed", analysisId: event.analysisId, actor: systemActor(), model, outcome });
+                const models = event.models.map((by) => actModel(provider, by));
+                Bus.emit("inflexa", {
+                    type: "prov.step_completed",
+                    analysisId: event.analysisId,
+                    actor: systemActor(),
+                    model: models.map(({ model }) => model),
+                    askedModel: models.flatMap(({ askedModel }) => askedModel ?? []),
+                    outcome,
+                });
                 return;
             }
             case "run_completed":
@@ -468,98 +486,28 @@ export function createRunProvenanceEmitter(model: ProvModelId): (event: RunProve
     };
 }
 
-/**
- * A pair of sandbox provenance emitters whose stamped `{provider}/{model}` name can be swapped live,
- * exposed as STABLE delegating handles — the same shape the chat provider's `SwappableChatProvider`
- * gives. The run-engine deps bundles inject `artifactRegistry` and
- * `emitProvenance` ONCE at composition; a live model switch calls {@link swap}, which rebuilds only the
- * cli-owned inner emitters WITH the new name and re-points delegation. No field of any consumer-held
- * object is ever mutated, so a consumer that snapshots either reference at registration still observes
- * the swap — correctness is independent of when or how often the consumer reads its deps fields.
- */
-export type SwappableSandboxEmitters = {
-    /** Stable {@link ArtifactRegistry} the deps bundles inject — forwards `register` AND `sync` to the current inner. */
-    readonly artifactRegistry: ArtifactRegistry;
-    /** Stable run-provenance emitter fn the deps bundles inject — forwards to the current inner. */
-    readonly emitProvenance: (event: RunProvenanceEvent) => void;
-    /** Rebuild both inners WITH `name` stamped into each at construction, and re-point delegation. */
-    swap(name: ProvModelId): void;
-};
-
-/**
- * Build the {@link SwappableSandboxEmitters} holder over an initial `{provider}/{model}` name.
- *
- * The two inners (`registry`, `emitter`) are the ONLY state a swap mutates; no consumer ever holds
- * them — consumers hold the stable outer `artifactRegistry` object and `emitProvenance` function, whose
- * methods read the CURRENT inner at call time. That is what makes the swap effective regardless of the
- * consumer's read discipline: re-pointing the inner is visible through every captured outer reference at
- * once, exactly as `SwappableChatProvider` re-points every captured provider handle. The name is baked
- * into each inner at construction (via the two prov-bridge constructors), so a swap re-stamps every
- * FUTURE step/run while in-flight work — excluded by the switch's idle gate — keeps its emitters.
- *
- * `stepFiles` answers about the files of a step. No answer names a model, thus a swap leaves them.
- */
-export function createSwappableSandboxEmitters(
-    initialName: ProvModelId,
-    stepFiles: Pick<ArtifactRegistry, "resultsOf" | "versionsRead">,
-): SwappableSandboxEmitters {
-    let registry = createBusArtifactRegistry(initialName);
-    let emitter = createRunProvenanceEmitter(initialName);
-    return {
-        // Stable outer object: `register`/`sync` forward to whichever inner `swap` last installed. Both
-        // params are contextually typed by the `ArtifactRegistry` seam, so no local type annotation is needed.
-        artifactRegistry: {
-            ...stepFiles,
-            register: (input, session) => registry.register(input, session),
-            sync: (input, session) => registry.sync(input, session),
-        },
-        // Stable outer function: reads the current inner emitter at call time.
-        emitProvenance: (event) => emitter(event),
-        swap(name) {
-            registry = createBusArtifactRegistry(name);
-            emitter = createRunProvenanceEmitter(name);
-        },
-    };
-}
-
-/**
- * The live provenance name of the model that does an act, as `{provider}/{model}`: the model of the step agents for an act
- * in a step of a run, else the model that drives the session.
- *
- * A function and not a value, because a person can change the model of the conversation agent while
- * the runtime runs. The session emit reads the name at each act, thus every record names the model
- * that did it. The seam constructor takes this source, thus a session emit with no model cannot exist.
- */
-export type ReportSessionModel = (inStep: boolean) => ProvModelId;
-
 /** The four block acts name four different bus members, and they carry one payload shape. */
 type ReportBlockMember = "prov.report_block_added" | "prov.report_block_changed" | "prov.report_block_removed" | "prov.report_block_moved";
+type ReportBlockAct = Extract<SessionProvenanceEvent, { blockId: string }>;
 
 /**
- * Realize the session emit of the seam as bus emission over one source of the live model: map each
- * observed act of a session onto its `prov.*` member, stamped with the system actor and that model.
+ * Realize the session emit of the seam as bus emission: map each observed act of a session onto its
+ * `prov.*` member, stamped with the system actor and the model that wrote the tool call of the act.
  *
- * The agent does each of these acts, thus the record names the system actor and carries the model on
- * whose behalf it acted — the same treatment a model-driven step gets. The source is total and the
- * emit reads it at act time, thus every record names a model and a live agent switch re-stamps every
- * later act. The approval of a plan is the one act that a person does, thus it names the user actor
- * and no model.
+ * The approval of a plan is the act of a person, thus it names the user actor and no model. A session
+ * that no agent started names no model either.
  *
  * The mapping restates each payload into the cli's own ref names instead of forwarding the harness
  * object. Thus a widened seam shape fails to compile here, and it never reaches a subscriber
  * unannounced.
  */
-export function createSessionEmit(sessionModel: ReportSessionModel): (event: SessionProvenanceEvent) => void {
+export function createSessionEmit(provider: string): (event: SessionProvenanceEvent) => void {
     return (event: SessionProvenanceEvent): void => {
-        // One name for the whole mapping, because the block helper below reads it inside its own body.
-        const model = sessionModel(event.type === "download" && event.step !== undefined);
         const actor = systemActor();
         const analysisId = event.analysisId;
 
-        // The thread, the block, and its kind ride in as arguments, because the narrowing of the switch
-        // below does not reach into this body.
-        function emitBlockAct(type: ReportBlockMember, threadId: string, blockId: string, blockKind: string): void {
-            Bus.emit("inflexa", { type, analysisId, actor, model, block: { threadId, blockId, blockKind } });
+        function emitBlockAct(type: ReportBlockMember, { by, threadId, blockId, blockKind }: ReportBlockAct): void {
+            Bus.emit("inflexa", { type, analysisId, actor, ...actModel(provider, by), block: { threadId, blockId, blockKind } });
         }
 
         switch (event.type) {
@@ -568,27 +516,28 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
                 // A root session has no parent, thus the key stays absent rather than carrying
                 // `undefined` into the record.
                 if (event.parentThreadId !== undefined) session.parentThreadId = event.parentThreadId;
-                Bus.emit("inflexa", { type: "prov.session_created", analysisId, actor, model, session });
+                const by = event.by === undefined ? {} : actModel(provider, event.by);
+                Bus.emit("inflexa", { type: "prov.session_created", analysisId, actor, ...by, session });
                 return;
             }
             case "add-block":
-                emitBlockAct("prov.report_block_added", event.threadId, event.blockId, event.blockKind);
+                emitBlockAct("prov.report_block_added", event);
                 return;
             case "change-block":
-                emitBlockAct("prov.report_block_changed", event.threadId, event.blockId, event.blockKind);
+                emitBlockAct("prov.report_block_changed", event);
                 return;
             case "remove-block":
-                emitBlockAct("prov.report_block_removed", event.threadId, event.blockId, event.blockKind);
+                emitBlockAct("prov.report_block_removed", event);
                 return;
             case "move-block":
-                emitBlockAct("prov.report_block_moved", event.threadId, event.blockId, event.blockKind);
+                emitBlockAct("prov.report_block_moved", event);
                 return;
             case "set-title":
                 Bus.emit("inflexa", {
                     type: "prov.report_title_set",
                     analysisId,
                     actor,
-                    model,
+                    ...actModel(provider, event.by),
                     title: { threadId: event.threadId, title: event.title },
                 });
                 return;
@@ -597,7 +546,7 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
                     type: "prov.report_derivation_run",
                     analysisId,
                     actor,
-                    model,
+                    ...actModel(provider, event.by),
                     derivation: {
                         threadId: event.threadId,
                         outputPath: event.outputPath,
@@ -613,7 +562,7 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
                     type: "prov.report_previewed",
                     analysisId,
                     actor,
-                    model,
+                    ...actModel(provider, event.by),
                     preview: { threadId: event.threadId, documentHash: event.documentHash },
                 });
                 return;
@@ -622,7 +571,7 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
                     type: "prov.report_version_recorded",
                     analysisId,
                     actor,
-                    model,
+                    ...actModel(provider, event.by),
                     version: { threadId: event.threadId, versionId: event.versionId, replaced: event.replaced },
                 });
                 return;
@@ -637,7 +586,7 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
                     type: "prov.file_written",
                     analysisId,
                     actor,
-                    model,
+                    ...actModel(provider, event.by),
                     file: { path: event.path, hash: event.hash, size: event.size, producer: "file_tool" },
                     generation: "call",
                     call,
@@ -657,7 +606,7 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
                 // `undefined` into the record. The same holds for a session that kept no copy of the script.
                 if (event.threadId !== undefined) script.threadId = event.threadId;
                 if (event.script !== undefined) script.script = { path: event.script.path, hash: event.script.hash, size: event.script.size };
-                Bus.emit("inflexa", { type: "prov.script_run", analysisId, actor, model, script });
+                Bus.emit("inflexa", { type: "prov.script_run", analysisId, actor, ...actModel(provider, event.by), script });
                 return;
             }
             case "download": {
@@ -666,7 +615,7 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
                     files: event.files.map((file) => ({ path: file.path, hash: file.hash, size: file.size, source: { ...file.source } })),
                 };
                 if (event.threadId !== undefined) download.threadId = event.threadId;
-                Bus.emit("inflexa", { type: "prov.files_downloaded", analysisId, actor, model, download });
+                Bus.emit("inflexa", { type: "prov.files_downloaded", analysisId, actor, ...actModel(provider, event.by), download });
                 return;
             }
             case "approve-plan":
@@ -689,28 +638,15 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
     };
 }
 
-/**
- * Bind the whole {@link ProvenanceSeam} for the composition root: the run emit of the swappable
- * holder, and the session emit over the live model source.
- *
- * The source is a constructor parameter, thus a seam that cannot name the model of a session act is
- * unrepresentable. The two model mechanisms stay different on purpose. The run emit carries the name
- * that was stamped into its inner at construction, and the idle-gated agent switch re-stamps it
- * through {@link SwappableSandboxEmitters.swap}, so in-flight run work keeps the name it started
- * with. A session act has no such window: it must name the model at act time, thus the session emit
- * reads the source at each act instead.
- */
-export function createProvenanceSeam(deps: { emitters: SwappableSandboxEmitters; sessionModel: ReportSessionModel }): ProvenanceSeam {
-    return {
-        emitRunEvent: deps.emitters.emitProvenance,
-        emitSessionEvent: createSessionEmit(deps.sessionModel),
-    };
+/** The whole {@link ProvenanceSeam} for the composition root. `provider` is the vendor slug of the model connection. */
+export function createProvenanceSeam(provider: string): ProvenanceSeam {
+    return { emitRunEvent: createRunProvenanceEmitter(provider), emitSessionEvent: createSessionEmit(provider) };
 }
 
 // The one installed seam. A process runs one embedded runtime, thus one seam. It is a module
 // singleton and not a parameter, because the core bag, the run-engine deps, and the chat-turn engine
 // must reach ONE object: a second binding would be a second, and possibly different, claim about a
-// created session and about the model that made it.
+// created session.
 let installedSeam: ProvenanceSeam | null = null;
 
 /**

@@ -1,4 +1,4 @@
-import type { ProvenanceCollector } from "@inflexa-ai/harness";
+import type { AnsweredBy, ProvenanceCollector } from "@inflexa-ai/harness";
 
 type TemplateRender = Extract<ReturnType<ProvenanceCollector["getRecords"]>[number]["producer"], { type: "file_tool" }>["template"];
 
@@ -8,8 +8,8 @@ type TemplateRender = Extract<ReturnType<ProvenanceCollector["getRecords"]>[numb
  */
 export type FakeInputRef = { path: string; hash: string; source: "input" | "project" | "artifact" | "own"; fileId?: string; analysisId?: string };
 export type FakeProducer =
-    | { type: "command"; command: string; args?: string[]; exitCode: number; durationMs?: number; timestamp: string }
-    | { type: "file_tool"; tool: string; invocationId: string; template?: TemplateRender };
+    | { type: "command"; command: string; args?: string[]; exitCode: number; durationMs?: number; timestamp: string; by: AnsweredBy }
+    | { type: "file_tool"; tool: string; invocationId: string; by: AnsweredBy; template?: TemplateRender };
 export type FakeRecord = { outputPath: string; producer: FakeProducer; inputs?: FakeInputRef[]; scriptPath?: string | null };
 /** An earlier version of a step file, as `getSupersededRecords()` gives it. */
 export type FakeVersion = FakeRecord & { outputHash: string; outputSize: number };

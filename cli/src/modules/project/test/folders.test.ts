@@ -497,7 +497,7 @@ describe("the lineage of a download", () => {
                 resolveProjectView,
                 readAccess,
                 githubToken: () => Promise.resolve(undefined),
-                provenance: { emitSessionEvent: createSessionEmit(() => "anthropic/chat-model") },
+                provenance: { emitSessionEvent: createSessionEmit("anthropic") },
                 network: {
                     resolveHost: () => Promise.resolve([{ address: "93.184.216.34", family: 4 }]),
                     request: () => Promise.resolve({ status: 200, headers: {}, body: Readable.from([Buffer.from("gene")]) }),
@@ -520,6 +520,7 @@ describe("the lineage of a download", () => {
                 command: ["python3", "qc.py"],
                 exitCode: 0,
                 durationMs: 1,
+                by: { model: "step-model" },
                 provenance: {
                     disabled: false,
                     reads: [{ path: downloaded, layers: ["python"] }],
@@ -539,9 +540,7 @@ describe("the lineage of a download", () => {
                     { ...ofStep, workspaceRoot: tree, step: { resourceId: analysisId, ...step }, session, view: viewNow(), startedAtFsMs: Date.now() },
                 ),
             );
-            await awaitOk(
-                createBusArtifactRegistry("anthropic/step-model").register({ resourceId: analysisId, ...step, artifacts: manifest, collector }, session),
-            );
+            await awaitOk(createBusArtifactRegistry("anthropic").register({ resourceId: analysisId, ...step, artifacts: manifest, collector }, session));
             await flushProvenanceAsync();
 
             const analysis = resolveAnalysisForProv(analysisId)._unsafeUnwrap();

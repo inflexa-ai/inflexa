@@ -39,6 +39,8 @@ import {
     verifyProvenance,
     verifyPayload,
 } from "@inflexa-ai/prov-kernel";
+import { createProvenanceSeam } from "../../harness/prov_bridge.ts";
+import { buildRunSession } from "../../../test_support/builders.ts";
 import { provModel, serializeProvenance } from "../document.ts";
 import { updateAnalysisProvenance } from "../../../db/primary_mutation.ts";
 import { createAnalysis } from "../../analysis/analysis.ts";
@@ -999,7 +1001,7 @@ describe("provenance recorder handles execution events (bus → flush → signed
 
         Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
         Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a1", actor: system, run: runRef });
-        Bus.emit("inflexa", { type: "prov.step_completed", analysisId: "a1", actor: system, outcome: stepOutcome, model });
+        Bus.emit("inflexa", { type: "prov.step_completed", analysisId: "a1", actor: system, outcome: stepOutcome, model: [model], askedModel: [] });
         Bus.emit("inflexa", { type: "prov.file_written", analysisId: "a1", actor: system, model, file: fileRef, generation: "step", step: stepRef });
         Bus.emit("inflexa", {
             type: "prov.input_used",
@@ -1107,7 +1109,7 @@ describe("provenance recorder handles execution events (bus → flush → signed
 
         Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
         Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a1", actor: system, run: runRef });
-        Bus.emit("inflexa", { type: "prov.step_completed", analysisId: "a1", actor: system, outcome: stepOutcome, model });
+        Bus.emit("inflexa", { type: "prov.step_completed", analysisId: "a1", actor: system, outcome: stepOutcome, model: [model], askedModel: [] });
         // Command group A + its produced file (the chain's head).
         Bus.emit("inflexa", { type: "prov.command_executed", analysisId: "a1", actor: system, step: stepRef, command: cmdRunDe, model });
         Bus.emit("inflexa", {
@@ -1228,6 +1230,42 @@ describe("provenance recorder handles execution events (bus → flush → signed
 
         resetSigningForTests(null);
         rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test("scenario: Nobody recorded the model of a reply", async () => {
+        const keyFolder = mkdtempSync(join(tmpdir(), "prov-models-"));
+        resetSigningForTests(join(keyFolder, "prov_key.json"));
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+
+        const { emitRunEvent, emitSessionEvent } = createProvenanceSeam("anthropic");
+        const step = { type: "step_completed", analysisId: "a1", runId: "r1", status: "completed", atMs: 1 } as const;
+        const moved = { model: "claude-small", askedModel: "claude-test" };
+        const session = buildRunSession();
+        present(emitRunEvent)({ ...step, stepId: "moved", models: [{ model: "claude-test" }, moved] }, session);
+        present(emitRunEvent)({ ...step, stepId: "waited", models: [{ model: null }] }, session);
+        present(emitSessionEvent)({ type: "preview", analysisId: "a1", threadId: "t1", documentHash: "h", by: { model: null } });
+        present(emitSessionEvent)({ type: "create-session", analysisId: "a1", threadId: "t1", sessionKind: "conversation" });
+        await flushProvenanceAsync();
+
+        const provn = ProvDocument.deserialize(present(getAnalysisProvenance("a1")._unsafeUnwrap()), "json").serialize("provn");
+        const linesOf = (kind: string, text: string): string[] => provn.split("\n").filter((line) => line.includes(`${kind}(`) && line.includes(text));
+        const asked: ProvModelId = "anthropic/claude-test";
+        const other: ProvModelId = "anthropic/claude-small";
+        const modelsOf = (text: string): ProvModelId[] =>
+            [asked, other].filter((id) => linesOf("wasAssociatedWith", text).some((line) => line.includes(modelAgentQName(id))));
+        const activity = (text: string): string => present(linesOf("activity", text)[0]);
+
+        expect(modelsOf("step-r1-moved")).toEqual([asked, other]);
+        expect(activity("step-r1-moved")).toContain(`inflexa:askedModel="${asked}"`);
+        expect(activity("step-r1-moved")).not.toContain("modelRecorded");
+        expect(modelsOf("step-r1-waited")).toEqual([]);
+        expect(activity("step-r1-waited")).toContain('inflexa:modelRecorded="false"');
+        // The step that waited and the preview have no model on record. The session of a person needs none.
+        expect(linesOf("activity", "inflexa:modelRecorded")).toHaveLength(2);
+
+        resetSigningForTests(null);
+        rmSync(keyFolder, { recursive: true, force: true });
     });
 
     test("a second run start with a different time keeps the first start time", async () => {

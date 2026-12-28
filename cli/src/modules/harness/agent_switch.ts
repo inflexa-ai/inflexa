@@ -3,7 +3,6 @@ import type { ChatProvider } from "@inflexa-ai/harness";
 
 import { Bus } from "../../lib/bus.ts";
 import type { StampedEvent } from "../../types/events.ts";
-import type { ProvModelId } from "../../types/prov.ts";
 import type { AgentEffort, AgentName, ResolvedModelConnection } from "./config.ts";
 
 // The live role-model switch. Two cooperating pieces live here because they
@@ -13,13 +12,11 @@ import type { AgentEffort, AgentName, ResolvedModelConnection } from "./config.t
 // one embedded runtime per process (`runtime.ts`), so one gauge and one controller.
 //
 // The mechanism is reconstruction-at-idle, never a mid-flight field flip. Application rebuilds the
-// affected agent's provider instance and — for the sandbox agent — its provenance emitters WITH the new
-// `{provider}/{model}` name stamped at construction, then swaps them
+// affected agent's provider instance, then swaps it
 // atomically while the gauge is idle so no request observes a mix. The registered DBOS workflows are
-// NOT re-registered: they reach the swapped objects through stable delegating handles injected once at
-// composition — the agent's {@link SwappableChatProvider} and the sandbox emitters' delegating
-// `artifactRegistry` / `emitProvenance` (re-pointed by the `swapSandboxEmitters` closure the boot
-// supplies). A swap replaces only the cli-owned inner behind each handle, so no field of a
+// NOT re-registered: they reach the swapped provider through the stable delegating handle injected once at
+// composition, the agent's {@link SwappableChatProvider}. A swap replaces only the cli-owned inner behind
+// the handle, so no field of a
 // consumer-held object is ever mutated and correctness never rides on when a workflow reads its deps.
 // In-flight work keeps the instances it started with because the swap waits for idle.
 
@@ -185,24 +182,15 @@ function sameSelection(a: AgentSelection, b: AgentSelection): boolean {
 }
 
 /**
- * The boot-supplied wiring the switch reconstructs through. The boot owns provider construction and the
- * emitter re-point (both need construction details — connection, key, deps references — that stay in
- * `runtime.ts`); the switch owns the WHEN. Passed once to {@link installAgentSwitch}.
+ * The boot-supplied wiring the switch reconstructs through. The boot owns provider construction (it
+ * needs the connection and the key, which stay in `runtime.ts`); the switch owns the WHEN. Passed once to {@link installAgentSwitch}.
  */
 export type AgentSwitchWiring = {
     /** Each agent's stable delegating provider handle — the object every consumer captured; swapping its inner is the agent swap. */
     readonly swappable: Readonly<Record<AgentName, SwappableChatProvider>>;
     /** Construct a fresh inner {@link ChatProvider} bound to the selection over the shared connection (the boot's own construction path). */
     readonly rebuildProvider: (selection: AgentSelection) => ChatProvider;
-    /**
-     * Re-point the sandbox agent's provenance emitters (artifact registry + run-lifecycle emitter) at
-     * new inners constructed WITH `name`. Supplied by the boot because it owns the emitter holder the
-     * run-engine bundles injected as stable delegating handles; a re-point swaps only the inner behind
-     * those handles, so every FUTURE step re-stamps while in-flight steps keep theirs — and a workflow
-     * that snapshotted its deps field still observes the change.
-     */
-    readonly swapSandboxEmitters: (name: ProvModelId) => void;
-    /** The connection of the boot — constant across an agent swap, so only the model half of the provenance name changes. */
+    /** The connection of the boot — constant across an agent swap. */
     readonly connection: ResolvedModelConnection;
     /** The selection each agent booted on — the switch's starting `current` state. */
     readonly initialSelections: Readonly<Record<AgentName, AgentSelection>>;
@@ -230,17 +218,11 @@ function notifyStateChange(): void {
 
 /**
  * Apply an agent selection to the live runtime NOW (the caller guarantees the gauge is idle): rebuild the
- * agent's provider inner and swap it into the stable handle; for the sandbox agent also re-point its
- * provenance emitters so subsequent step/command events carry the new `{provider}/{model}` name. The
- * conversation agent has no provenance emitter (chat turns write the Solid store, not the bus), so only
- * its provider swaps. Mutates `current` and clears any `pending` for the agent.
+ * agent's provider inner and swap it into the stable handle. Provenance needs no swap, because each act
+ * names the model that answered it. Mutates `current` and clears any `pending` for the agent.
  */
 function applyAgent(state: ActiveSwitch, agent: AgentName, selection: AgentSelection): void {
     state.wiring.swappable[agent].swap(state.wiring.rebuildProvider(selection));
-    // The provenance name carries the model only, thus an effort-only change keeps the emitters.
-    if (agent === "sandbox" && state.current.sandbox.model !== selection.model) {
-        state.wiring.swapSandboxEmitters(`${state.wiring.connection.provider}/${selection.model}`);
-    }
     state.current[agent] = selection;
     state.pending.delete(agent);
 }

@@ -98,7 +98,7 @@ import type { ContentError } from "./content_extract.ts";
 import { createRunInflexaTool } from "./inflexa_tool.ts";
 import { createLaunchDirTool } from "./launch_dir_tool.ts";
 import { createManageSourcesTool, DEFAULT_MANAGE_SOURCES_TOOL_OPTS } from "./sources_tool.ts";
-import { createProvenanceSeam, createSwappableSandboxEmitters, installProvenanceSeam } from "./prov_bridge.ts";
+import { createBusArtifactRegistry, createProvenanceSeam, installProvenanceSeam } from "./prov_bridge.ts";
 import { buildExecuteAnalysisDeps, buildSandboxStepDeps, type RunEngineComposition, type AgentBackend } from "./run_deps.ts";
 import { createUsageRecorder } from "./usage_recorder.ts";
 // The QuickJS VM of `run_script`. A compiled binary has no node_modules on disk, thus it embeds this wasm, and the build
@@ -106,7 +106,7 @@ import { createUsageRecorder } from "./usage_recorder.ts";
 // node_modules.
 import quickjsWasm from "@inflexa-ai/harness/tools/script/quickjs.wasm" with { type: "file" };
 import type { ScriptRuntime } from "@inflexa-ai/harness/tools/script/run-script.js";
-import { clearAgentSwitch, createSwappableProvider, currentAgentModels, installAgentSwitch, type AgentSelection } from "./agent_switch.ts";
+import { clearAgentSwitch, createSwappableProvider, installAgentSwitch, type AgentSelection } from "./agent_switch.ts";
 import { messageOf } from "../../lib/cause.ts";
 import { createFileCatalog } from "../customization/catalog.ts";
 import { createCredentialReader, modelKeySourceOpts, readModelKeyAccount } from "../customization/credentials.ts";
@@ -1216,26 +1216,9 @@ async function bootHarnessRuntimeOnce(
         // would be a second writer of the same table with nothing to gain from the split.
         const usageRecorder = createUsageRecorder();
 
-        // ONE holder of the sandbox agent's provenance emitters, stamped WITH the boot `{provider}/{model}`
-        // name and injected as STABLE delegating handles into the run-engine deps bundles below. The
-        // registered workflows hold these identities for the runtime's life; a live sandbox-model switch
-        // re-points only the cli-owned inner behind them via `emitters.swap`, so
-        // no harness-held object is mutated and the swap lands regardless of the workflows' read discipline.
-        const emitters = createSwappableSandboxEmitters(`${connection.provider}/${sandboxModel}`, createDiskStepFiles(diskRoots));
-        // The ONE provenance seam of this boot: the run emit is the holder's stable handle, the
-        // session emit names the model that drove each act, and the read gives the recorded document
-        // back. The conversation agent is the one that drives a report session, thus the source reads
-        // the agent switch AT ACT TIME: a live model change re-stamps every later act, the way a swap
-        // re-stamps the sandbox emitters. The boot model answers while the switch names nothing, thus
-        // an act that lands before the first swap still names the model that did it. The provider slug
-        // is the connection's, and a swap changes only the model half.
-        const provenance = createProvenanceSeam({
-            emitters,
-            sessionModel: (inStep) => {
-                const models = currentAgentModels();
-                return `${connection.provider}/${inStep ? models.sandbox || sandboxModel : models.conversation || conversationModel}`;
-            },
-        });
+        // The ONE provenance seam of this boot. Each act names the model that answered it, thus the seam takes only the
+        // vendor of the connection, and a live model switch changes nothing here.
+        const provenance = createProvenanceSeam(connection.provider);
         // Install it before the cohort assembles. The run-engine deps read the installed seam as they
         // are built, and the chat turn reads it at each turn, thus one object answers each surface and
         // a created session carries one claim whichever surface drives it.
@@ -1272,15 +1255,10 @@ async function bootHarnessRuntimeOnce(
             // Both user-facing agents carried on the one composition. The run-engine
             // bundles draw `sandbox`; `conversation` rides so boot has a single carrier for the
             // conversation assembly and the handle. Each carries its resolved model bare (the API
-            // model param); the prov-bridge emitters compose the `{provider}/{model}` provenance name
-            // from the sandbox agent's model and the CONFIGURED provider slug below.
+            // model param).
             conversation: conversationBackend,
             sandbox: sandboxBackend,
-            // The connection's configured provider slug — the attested fact provenance records,
-            // shared across agents, never derived from a model id.
-            modelProvider: connection.provider,
-            // The stable delegating sandbox emitters the run-engine bundles inject.
-            sandboxEmitters: emitters,
+            artifactRegistry: { ...createDiskStepFiles(diskRoots), ...createBusArtifactRegistry(connection.provider) },
             farmLockFile,
             imagePackagesFile,
             // The farm-extension seam, which gives each sandbox agent the `link_packages`
@@ -1413,17 +1391,6 @@ async function bootHarnessRuntimeOnce(
             scriptRuntime: codemodeRuntime(),
             hostTools: () => hostTools,
         };
-        // Re-point the sandbox agent's provenance emitters when its model switches live.
-        // The run-engine bundles injected the holder's STABLE `artifactRegistry` / `emitProvenance`
-        // handles, so the harness holds ONE identity for each for the runtime's life; a swap replaces only
-        // the cli-owned inner those handles delegate to, rebuilt WITH the new `{provider}/{model}` name
-        // stamped at construction. Correctness is therefore independent of when or how often
-        // the registered workflows read their deps fields — a field snapshotted at registration still sees
-        // the swap — so no harness read-discipline assumption is load-bearing here. In-flight work, excluded
-        // by the idle gate, keeps the emitters it started with; the conversation agent needs no equivalent
-        // because chat turns write the Solid store, never the provenance bus.
-        const swapSandboxEmitters = (name: `${string}/${string}`): void => emitters.swap(name);
-
         // Host-specific pre-launch work, run by `bootHarness` AFTER it registers
         // the workflow cohort and BEFORE `DBOS.launch()`:
         //   1. Cancel this executor's stale PENDING `ephemeral:*` rows. The assemble
@@ -1466,7 +1433,6 @@ async function bootHarnessRuntimeOnce(
                     observer: observerProvider,
                 },
                 rebuildProvider: buildProvider,
-                swapSandboxEmitters,
                 connection,
                 initialSelections: {
                     conversation: conversationSelection,

@@ -15,6 +15,7 @@
  */
 export type {
     ProvActor,
+    ProvActModel,
     ProvModelId,
     ProvRunRef,
     ProvRunOutcome,

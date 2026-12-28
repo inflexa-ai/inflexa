@@ -260,14 +260,12 @@ The runtime SHALL track in-flight agent work — analysis runs, data profiling,
 and chat turns. A persisted role-model selection SHALL apply to the live runtime
 immediately when no agent work is in flight; otherwise it SHALL be pending and
 apply when the last in-flight work settles. Application SHALL reconstruct that
-role's provider inner and, only for `sandbox`, its provenance emitters with the
-new `{provider}/{model}` name.
+role's provider inner.
 
-Every swappable provider and emitter SHALL reach consumers as a stable delegating
+Every swappable provider SHALL reach consumers as a stable delegating
 handle injected once at composition. Applying a switch SHALL replace only the
 CLI-owned target behind the selected handle, never mutate an object a consumer
-holds. In-flight work SHALL complete and record provenance under the model that
-started it; no request SHALL observe a mid-flight role change, and a streamed
+holds. In-flight work SHALL complete under the model that started it; no request SHALL observe a mid-flight role change, and a streamed
 chat response SHALL never be interrupted by a switch. An indeterminate busy
 state SHALL defer.
 

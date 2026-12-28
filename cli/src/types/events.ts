@@ -1,5 +1,6 @@
 import type { AnalysisId } from "./analysis.ts";
 import type {
+    ProvActModel,
     ProvActor,
     ProvModelId,
     ProvRunRef,
@@ -86,28 +87,21 @@ export type BusEvent =
           actor: ProvActor;
           outcome: ProvStepOutcome;
           /**
-           * The model that drove the step — REQUIRED so a forgotten wiring is a compile error at the
-           * emit site, never a silent gap in exactly the record this field exists to make. Rides the
-           * event (like `generation` on `prov.file_written`) so the recorder never infers it across
-           * events.
+           * Each model that answered in the step, in order. REQUIRED, thus a forgotten wiring is a compile error at the
+           * emit site and never a silent gap. Null is a reply whose model nobody recorded, and an empty list is a step
+           * that ended before its first reply.
            */
-          model: ProvModelId;
+          model: readonly (ProvModelId | null)[];
+          /** The models that the requests asked for, where another one answered. */
+          askedModel: readonly ProvModelId[];
       }
-    | {
-          type: "prov.command_executed";
-          analysisId: AnalysisId;
-          actor: ProvActor;
-          step: ProvStepRef;
-          command: ProvCommandRef;
-          /** The model that drove the producing step — see `prov.step_completed`'s `model`. */
-          model: ProvModelId;
-      }
-    | {
+    /** The model is the one that wrote the call of the command. */
+    | ({ type: "prov.command_executed"; analysisId: AnalysisId; actor: ProvActor; step: ProvStepRef; command: ProvCommandRef } & ProvActModel)
+    /** The kernel records the model in the `call` arm only. A `step` file has no known call, thus its model is null. */
+    | ({
           type: "prov.file_written";
           analysisId: AnalysisId;
           actor: ProvActor;
-          /** The model that drove the writing agent — used by the kernel only in the `call` arm. */
-          model: ProvModelId;
           file: ProvFileRef;
           /**
            * Which activity owns this file's generation edge: `"command"` when a producer group's
@@ -122,32 +116,33 @@ export type BusEvent =
           call?: ProvCallRef;
           /** The producing step — required for `"step"`; scopes a step-side call; absent on a session write. */
           step?: ProvStepRef;
-      }
+      } & ProvActModel)
     | { type: "prov.input_used"; analysisId: AnalysisId; actor: ProvActor; step: ProvStepRef; input: ProvUsedInputRef }
     /** A script of `run_script` that read or wrote a file: the script, the files it read, and the files it derived. */
-    | { type: "prov.script_run"; analysisId: AnalysisId; actor: ProvActor; model: ProvModelId; script: ProvScriptRunRef }
+    | ({ type: "prov.script_run"; analysisId: AnalysisId; actor: ProvActor; script: ProvScriptRunRef } & ProvActModel)
     /** A download into the project: each file with its source. */
-    | { type: "prov.files_downloaded"; analysisId: AnalysisId; actor: ProvActor; model: ProvModelId; download: ProvDownloadRef }
+    | ({ type: "prov.files_downloaded"; analysisId: AnalysisId; actor: ProvActor; download: ProvDownloadRef } & ProvActModel)
     /**
      * The report family. The agent performs each of these acts, so every member stamps the SYSTEM
-     * actor and carries the model that drove the session at emit time — the same treatment
-     * `prov.step_completed` gives a model-driven step, and the reason `model` is required rather
-     * than optional here too. The user steers the agent; recording that steering is a separate
+     * actor and carries the model that wrote the tool call of the act. A session that no agent
+     * started names no model. The user steers the agent; recording that steering is a separate
      * concern from recording who acted.
      *
      * Every payload ref is a kernel shape, `ProvReportBlockRef`'s `blockKind` included, so the
      * recorder hands the whole family straight to the kernel dispatch. A widened kernel shape thus
      * reaches this contract only through the pin, never silently.
      */
-    | { type: "prov.session_created"; analysisId: AnalysisId; actor: ProvActor; model: ProvModelId; session: ProvSessionRef }
-    | { type: "prov.report_block_added"; analysisId: AnalysisId; actor: ProvActor; model: ProvModelId; block: ProvReportBlockRef }
-    | { type: "prov.report_block_changed"; analysisId: AnalysisId; actor: ProvActor; model: ProvModelId; block: ProvReportBlockRef }
-    | { type: "prov.report_block_removed"; analysisId: AnalysisId; actor: ProvActor; model: ProvModelId; block: ProvReportBlockRef }
-    | { type: "prov.report_block_moved"; analysisId: AnalysisId; actor: ProvActor; model: ProvModelId; block: ProvReportBlockRef }
-    | { type: "prov.report_title_set"; analysisId: AnalysisId; actor: ProvActor; model: ProvModelId; title: ProvReportTitleRef }
-    | { type: "prov.report_derivation_run"; analysisId: AnalysisId; actor: ProvActor; model: ProvModelId; derivation: ProvReportDerivationRef }
-    | { type: "prov.report_previewed"; analysisId: AnalysisId; actor: ProvActor; model: ProvModelId; preview: ProvReportPreviewRef }
-    | { type: "prov.report_version_recorded"; analysisId: AnalysisId; actor: ProvActor; model: ProvModelId; version: ProvReportVersionRef };
+    | ({ type: "prov.session_created"; analysisId: AnalysisId; actor: ProvActor; session: ProvSessionRef } & (
+          ProvActModel | { model?: undefined; askedModel?: undefined }
+      ))
+    | ({ type: "prov.report_block_added"; analysisId: AnalysisId; actor: ProvActor; block: ProvReportBlockRef } & ProvActModel)
+    | ({ type: "prov.report_block_changed"; analysisId: AnalysisId; actor: ProvActor; block: ProvReportBlockRef } & ProvActModel)
+    | ({ type: "prov.report_block_removed"; analysisId: AnalysisId; actor: ProvActor; block: ProvReportBlockRef } & ProvActModel)
+    | ({ type: "prov.report_block_moved"; analysisId: AnalysisId; actor: ProvActor; block: ProvReportBlockRef } & ProvActModel)
+    | ({ type: "prov.report_title_set"; analysisId: AnalysisId; actor: ProvActor; title: ProvReportTitleRef } & ProvActModel)
+    | ({ type: "prov.report_derivation_run"; analysisId: AnalysisId; actor: ProvActor; derivation: ProvReportDerivationRef } & ProvActModel)
+    | ({ type: "prov.report_previewed"; analysisId: AnalysisId; actor: ProvActor; preview: ProvReportPreviewRef } & ProvActModel)
+    | ({ type: "prov.report_version_recorded"; analysisId: AnalysisId; actor: ProvActor; version: ProvReportVersionRef } & ProvActModel);
 
 /** A {@link BusEvent} stamped with a unique id by the bus on emit (for telemetry correlation). */
 export type StampedEvent = BusEvent & { __infId: string };

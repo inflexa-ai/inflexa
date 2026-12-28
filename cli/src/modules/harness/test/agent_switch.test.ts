@@ -1,10 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { fixedTurnAgent, type AgentDefinition, type AgentSession, type ChatProvider, type ChatTurns, type RunProvenanceEvent } from "@inflexa-ai/harness";
 
-import { Bus } from "../../../lib/bus.ts";
-import type { StampedEvent } from "../../../types/events.ts";
-import { refusingStepFiles } from "../../../test_support/harness_stubs.ts";
-import { createSwappableSandboxEmitters } from "../prov_bridge.ts";
+import { createRunProvenanceEmitter } from "../prov_bridge.ts";
 import { buildChatSession, runChatTurn } from "../turn.ts";
 import {
     __resetGaugeForTest,
@@ -60,10 +57,7 @@ function sel(model: string, effort: AgentEffort = "medium"): AgentSelection {
     return { model, effort };
 }
 
-// Install a switch over faked wiring. `swapSandboxEmitters` matches `runtime.ts`'s realization: it
-// delegates to a REAL {@link createSwappableSandboxEmitters} holder, and the returned emit helpers read
-// that holder's stable emitter at call time — so an event emitted before a swap carries the old name and
-// one after carries the new, exactly as an in-flight run's steps vs. a post-swap run's steps would.
+// Install a switch over faked wiring. The run events go through the real emitter, thus the gauge reads the real bus members.
 function setup(
     models: { conversation: string; sandbox: string; observer: string } = {
         conversation: "claude-conv",
@@ -73,18 +67,15 @@ function setup(
 ): {
     swappable: Record<"conversation" | "sandbox" | "observer", SwappableChatProvider>;
     rebuildCount: () => number;
-    emitterSwapNames: string[];
     emitRunStarted: (runId: string) => void;
     emitRunCompleted: (runId: string) => void;
-    emitStepCompleted: () => void;
 } {
     const swappable = {
         conversation: createSwappableProvider(fakeProvider(sel(models.conversation))),
         sandbox: createSwappableProvider(fakeProvider(sel(models.sandbox))),
         observer: createSwappableProvider(fakeProvider(sel(models.observer))),
     };
-    const emitters = createSwappableSandboxEmitters(`anthropic/${models.sandbox}`, refusingStepFiles);
-    const emitterSwapNames: string[] = [];
+    const emitRunEvent = createRunProvenanceEmitter("anthropic");
     let rebuilds = 0;
 
     installAgentSwitch({
@@ -92,14 +83,6 @@ function setup(
         rebuildProvider: (selection) => {
             rebuilds += 1;
             return fakeProvider(selection);
-        },
-        // `runtime.ts` realizes this seam as `emitters.swap(name)`; the fake delegates to the SAME real
-        // holder so the emit helpers below read through the stable delegating handle the boot injects.
-        // `emitterSwapNames` is a test-observation layered on top (proving the controller called the seam
-        // with the composed name), never a substitute for the holder's own swap.
-        swapSandboxEmitters: (name) => {
-            emitterSwapNames.push(name);
-            emitters.swap(name);
         },
         connection: { mode: "cliproxy", provider: "anthropic", agents: {} },
         initialSelections: {
@@ -125,46 +108,19 @@ function setup(
         atMs: 9,
         durationMs: 8,
     });
-    const stepCompleted: RunProvenanceEvent = {
-        type: "step_completed",
-        analysisId: "an-1",
-        runId: "run-1",
-        stepId: "step-1",
-        status: "completed",
-        atMs: 5,
-    };
-
     return {
         swappable,
         rebuildCount: () => rebuilds,
-        emitterSwapNames,
-        emitRunStarted: (runId) => emitters.emitProvenance(runStarted(runId)),
-        emitRunCompleted: (runId) => emitters.emitProvenance(runCompleted(runId)),
-        emitStepCompleted: () => emitters.emitProvenance(stepCompleted),
+        emitRunStarted: (runId) => emitRunEvent(runStarted(runId)),
+        emitRunCompleted: (runId) => emitRunEvent(runCompleted(runId)),
     };
-}
-
-// Bus spy — capture every emitted event so a `prov.step_completed`'s recorded model can be asserted
-// across a swap. Always detach in cleanup so no listener leaks across tests.
-let captured: StampedEvent[] = [];
-function spy(event: StampedEvent): void {
-    captured.push(event);
-}
-
-function lastStepModel(): string {
-    const step = [...captured].reverse().find((e) => e.type === "prov.step_completed");
-    if (step === undefined) throw new Error("no prov.step_completed captured");
-    return step.model;
 }
 
 beforeEach(() => {
     __resetGaugeForTest();
     clearAgentSwitch();
-    captured = [];
-    Bus.on("inflexa", spy);
 });
 afterEach(() => {
-    Bus.off("inflexa", spy);
     clearAgentSwitch();
     __resetGaugeForTest();
 });
@@ -230,20 +186,16 @@ describe("the swappable provider", () => {
 });
 
 describe("agent switch — idle applies immediately", () => {
-    test("switching the sandbox model while idle applies now, rebuilds the provider, and re-stamps the emitters", () => {
+    test("switching the sandbox model while idle applies now and rebuilds the provider", () => {
         const h = setup();
         const result = requestAgentModelChange("sandbox", sel("claude-new"));
 
         expect(result).toEqual({ status: "applied" });
         expect(agentModel(h.swappable.sandbox)).toBe("claude-new");
         expect(currentAgentModels().sandbox).toBe("claude-new");
-        expect(h.emitterSwapNames).toEqual(["anthropic/claude-new"]);
-        // The next step records the NEW name.
-        h.emitStepCompleted();
-        expect(lastStepModel()).toBe("anthropic/claude-new");
     });
 
-    test("switching the chat model while idle re-points only the conversation agent (not sandbox, no emitter swap)", () => {
+    test("switching the chat model while idle re-points only the conversation agent", () => {
         const h = setup({
             conversation: "same-model",
             sandbox: "same-model",
@@ -255,10 +207,8 @@ describe("agent switch — idle applies immediately", () => {
 
         expect(result).toEqual({ status: "applied" });
         expect(agentModel(h.swappable.conversation)).toBe("claude-chat-new");
-        // The sandbox agent's inner is untouched (independent per-agent handles) and no emitter swapped
-        // (the conversation agent drives no provenance).
+        // The sandbox agent's inner is untouched (independent per-agent handles).
         expect(agentProviderInner(h.swappable.sandbox)).toBe(sandboxInnerBefore);
-        expect(h.emitterSwapNames).toEqual([]);
     });
 
     test("selecting the model an agent already runs is a no-op that reports applied without a rebuild", () => {
@@ -270,7 +220,7 @@ describe("agent switch — idle applies immediately", () => {
         expect(pendingAgentSelections().size).toBe(0);
     });
 
-    test("an effort-only change while idle rebuilds the provider at the new effort and keeps the provenance emitters", () => {
+    test("an effort-only change while idle rebuilds the provider at the new effort", () => {
         const h = setup();
         const result = requestAgentModelChange("sandbox", sel("claude-sand", "high"));
 
@@ -283,35 +233,25 @@ describe("agent switch — idle applies immediately", () => {
             sandbox: "high",
             observer: "medium",
         });
-        // The provenance name carries the model only, thus the emitters stay.
-        expect(h.emitterSwapNames).toEqual([]);
     });
 });
 
 describe("agent switch — busy schedules, then lands at settlement", () => {
-    test("a switch behind a run is scheduled; the in-flight run records the OLD model, post-swap steps the NEW", () => {
+    test("a switch behind a run is scheduled, and it lands when the run settles", () => {
         const h = setup();
         h.emitRunStarted("run-1");
-
-        // The in-flight run's steps still record the model that started it.
-        h.emitStepCompleted();
-        expect(lastStepModel()).toBe("anthropic/claude-sand");
 
         const result = requestAgentModelChange("sandbox", sel("claude-next"));
         expect(result).toEqual({ status: "scheduled" });
         expect(pendingAgentSelections().get("sandbox")).toEqual(sel("claude-next"));
-        // Not yet applied — the provider still delegates to the old inner and no emitter re-stamped.
+        // Not yet applied — the provider still delegates to the old inner.
         expect(agentModel(h.swappable.sandbox)).toBe("claude-sand");
-        expect(h.emitterSwapNames).toEqual([]);
 
         // The run settles → last in-flight work gone → the pending switch lands.
         h.emitRunCompleted("run-1");
         expect(agentModel(h.swappable.sandbox)).toBe("claude-next");
         expect(currentAgentModels().sandbox).toBe("claude-next");
         expect(pendingAgentSelections().size).toBe(0);
-        // Subsequent steps record the NEW name.
-        h.emitStepCompleted();
-        expect(lastStepModel()).toBe("anthropic/claude-next");
     });
 
     test("a switch behind a streaming chat turn defers to the turn boundary", () => {
