@@ -337,7 +337,7 @@ A file with a start token whose process lives but whose port does not answer nam
 
 When no server answers, the client MUST take the `server-spawn` lock, read the file again, and run `inflexa server start`. Then it MUST probe until the server answers, up to 30 s. A client that finds the lock held MUST start nothing, and it MUST wait for the server that the holder starts. Thus two clients that find no server start one server. The client MUST tell the person that it starts the server, and it MUST name the server log.
 
-The client MUST compare the package version of the server with its own version. An update replaces the binary, but the old server keeps its old code. When the server is older and has no active work, the client MUST stop the server and start a server of its own version. When the server is older and has active work, the client MUST keep the server, and it MUST tell the person to run `inflexa server stop` when the work ends. The client MUST NOT stop a newer server. A client that starts no server (`INFLEXA_SERVER_FILE`) MUST NOT stop a server.
+The client MUST compare the package version of the server with its own version. An update replaces the binary, but the old server keeps its old code. When the server is older and has no active work, the client MUST stop the server and start a server of its own version. When the server is older and has active work, the client MUST keep the server, and it MUST tell the person to run `inflexa server stop` when the work ends. When paused runs are all the active work, the client MUST name them in the place of this line, and MUST give the two ways out: a resume of the run, or `inflexa server stop` and a retry of the run in the new version. A run with a step that works, and a wait that ends on its own, are not paused. The client MUST NOT stop a newer server. A client that starts no server (`INFLEXA_SERVER_FILE`) MUST NOT stop a server.
 
 A server whose `apiVersion` differs from the API version of the client, and that the client does not replace, MUST be refused, with the instruction to run `inflexa server stop`. The message MUST name the path and the install channel of the server binary and of the client binary, or say that the server did not record them.
 
@@ -370,6 +370,12 @@ A server whose `apiVersion` differs from the API version of the client, and that
 - **GIVEN** a server of an older version with a chat turn that runs
 - **WHEN** the person runs an `instance` command
 - **THEN** the command uses that server and tells the person to run `inflexa server stop` when the work ends
+
+#### Scenario: An older server that only a paused run holds
+
+- **GIVEN** a server of an older version whose only work is a run that waits for a resume
+- **WHEN** the person runs an `instance` command
+- **THEN** the command keeps that server, names the run, and gives the resume and `inflexa server stop` as the two ways
 
 #### Scenario: A server of a different API version
 

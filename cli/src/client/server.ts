@@ -1,4 +1,5 @@
 import { err, ok, Result, ResultAsync } from "neverthrow";
+import { z } from "zod";
 
 import pkg from "../../package.json";
 import {
@@ -363,14 +364,78 @@ async function useServer(server: ConnectedServer, opts: EnsureServerOpts, mayRep
     const versions = `The Inflexa server (pid ${server.discovery.pid}) is inflexa ${server.state.version}, and this command is inflexa ${pkg.version}.`;
     const activity = await fetchServerActivity(server.discovery, opts.fetch);
     if (activity.isErr() || hasActiveWork(activity.value)) {
+        const paused = activity.isOk() ? await onlyPausedRuns(server.discovery, activity.value, opts.fetch) : [];
         const work = activity.isOk() ? describeActivity(activity.value) : "unknown, because the activity read failed";
-        opts.notice(`${versions} It has active work (${work}), thus it keeps running. Run \`inflexa server stop\` when the work ends.`);
+        opts.notice(
+            paused.length === 0
+                ? `${versions} It has active work (${work}), thus it keeps running. Run \`inflexa server stop\` when the work ends.`
+                : `${versions} ${describePausedRuns(paused)}`,
+        );
         return sameApiVersion(server);
     }
     opts.notice(`${versions} It has no active work, thus it stops, and inflexa ${pkg.version} starts.`);
     const stopped = await stopServer(server.discovery, "drain", opts, opts.notice);
     if (stopped.isErr()) return err({ type: "start_failed", detail: stopped.error, logPath: opts.logPath });
     return connectOrStart(opts, false);
+}
+
+// An older server can answer in another form, thus these schemas read its answers. Each literal is a condition: work
+// that is no paused run, or that does not fit, gives no match.
+const runWaiterSchema = z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("step"), stepId: z.string() }),
+    z.object({ kind: z.literal("synthesis") }),
+    z.object({ kind: z.literal("run") }),
+]);
+const pausedRunsSchema = z.object({
+    hasMore: z.literal(false),
+    pausedWork: z.array(
+        z.object({
+            workId: z.uuid(),
+            kind: z.literal("run"),
+            analysisId: z.uuid(),
+            waiting: z.array(z.object({ state: z.literal("paused"), waiter: runWaiterSchema })).min(1),
+        }),
+    ),
+});
+const liveRunSchema = z.object({
+    status: z.literal("running"),
+    planTitle: z.string().nullish(),
+    steps: z.array(z.object({ stepId: z.string(), status: z.string() })),
+});
+
+/**
+ * The names of the paused runs of the server, when they are all its work, else none. A paused run ends only by an act of
+ * a person, thus the advice to wait for its end would hold the old server for ever. A read that fails, and a run with
+ * another step that works, give none.
+ */
+async function onlyPausedRuns(discovery: ServerDiscovery, activity: ServerActivity, fetchFn: ServerLookupOpts["fetch"]): Promise<string[]> {
+    if (activity.turns > 0 || activity.durable.state !== "counted") return [];
+    const client = serverClient(discovery, fetchFn, REQUEST_TIMEOUT_MS);
+    // One limit for all the reads: the command of the person waits for them.
+    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const read = async <T>(path: string, schema: z.ZodType<T>): Promise<T | undefined> =>
+        (await request<unknown>("GET", path, { signal }, client)).match(
+            (body) => schema.safeParse(body).data,
+            () => undefined,
+        );
+    const paused = (await read("/api/v1/paused-work", pausedRunsSchema))?.pausedWork ?? [];
+    if (new Set(paused.map(({ workId }) => workId)).size !== activity.durable.runs) return [];
+    const names: string[] = [];
+    for (const { workId, analysisId, waiting } of paused) {
+        const run = await read(`/api/v1/analyses/${analysisId}/run/${workId}`, liveRunSchema);
+        const held = new Set(waiting.map(({ waiter }) => (waiter.kind === "step" ? waiter.stepId : waiter.kind)));
+        if (run === undefined || run.steps.some(({ stepId, status }) => status === "running" && !held.has(stepId))) return [];
+        names.push(run.planTitle == null ? `run ${workId}` : `"${visibleText(run.planTitle)}" (run ${workId})`);
+    }
+    return names;
+}
+
+function describePausedRuns(names: readonly string[]): string {
+    const [only, it] = names.length === 1 ? ["a paused run holds", "the run"] : ["paused runs hold", "each run"];
+    return (
+        `Only ${only} it: ${names.join(", ")}. You have two ways. Resume ${it} in the Inflexa window that is still open, and wait for its end. ` +
+        "Or run `inflexa server stop`: the new version cancels a run that it cannot continue, and a retry keeps each complete step."
+    );
 }
 
 /** Send the stop request to the server of `discovery`, and wait for the exit of its process. `say` tells the person. */
