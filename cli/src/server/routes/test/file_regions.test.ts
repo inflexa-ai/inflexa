@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -20,6 +20,7 @@ import { findFileKeys, stagedDirIn } from "../../../modules/project/file_keys.ts
 import { lastingIdentityOf } from "../../../modules/staging/staging.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { fakeTransactionalPool } from "../../../test_support/fake_pool.ts";
+import { writeOldFile } from "../../../test_support/old_file.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import { fileRegionRoutes, type FileRegionRouteOpts } from "../file_regions.ts";
@@ -100,7 +101,7 @@ afterEach(() => {
 function file(...parts: string[]): string {
     const path = join(...parts);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, path);
+    writeOldFile(path, path);
     return path;
 }
 

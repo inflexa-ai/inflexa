@@ -12,7 +12,7 @@ import { setTheme } from "../../theme.ts";
 import { useKeymapRoot } from "../../keymap.ts";
 import { DialogOverlay, DialogShowcase, dialogClear, dialogPush } from "../../components/dialog/dialog_host.tsx";
 import { UsageDialog } from "../../components/dialog/usage_dialog.tsx";
-import { RunBlock } from "../../components/run_block.tsx";
+import { RunBlock, type RunStepView } from "../../components/run_block.tsx";
 import { FixedList } from "../../components/fixed_list.tsx";
 import { absTimeShort, idTail, shortRunName } from "../../hooks/sidebar_live.ts";
 import { DesignGallery } from "../design_gallery.tsx";
@@ -102,6 +102,11 @@ function pickerItems(): { value: string; title: string; meta: string }[] {
     });
 }
 
+/** The windowed run with a start that is as old as at the load of the fixtures. An age of 10 minutes wraps the row inside the figure. */
+function railSteps(): RunStepView[] {
+    return mockLongRun.steps.map((step) => (step.startedAt ? { ...step, startedAt: Date.ago(6 * 60_000) } : step));
+}
+
 /** The gallery's usage-dialog exhibit, driven exactly as the gallery drives it. */
 function usageDialogExhibit(): JSX.Element {
     return (
@@ -160,7 +165,7 @@ const CASES: FigureCase[] = [
                 tag={mockLongRun.tag}
                 done={mockLongRun.done}
                 total={mockLongRun.total}
-                steps={mockLongRun.steps}
+                steps={railSteps()}
                 maxSteps={size.railStepRows}
                 heading={false}
             />

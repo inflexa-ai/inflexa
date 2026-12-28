@@ -31,6 +31,7 @@ import { DEFAULT_LINK, type LinkCall } from "../../modules/staging/link.ts";
 import type { SourceRecords } from "../../modules/staging/pass.ts";
 import { readProtectedFolders, type ProtectedFolders } from "../../modules/staging/rules.ts";
 import { freshDb } from "../../test_support/db.ts";
+import { writeOldFile } from "../../test_support/old_file.ts";
 import { memoryProfileRows, recordOf, recordsOf, watchedRecords, type MemoryProfileRows, type WatchedRecords } from "../../test_support/source_store.ts";
 import { until } from "../../test_support/until.ts";
 import {
@@ -158,7 +159,7 @@ async function started(opts: SourceWorkOpts = optsWith()): Promise<SourceWork> {
 function folderSource(): { id: string; projectId: ProjectId; dir: string; itemId: string } {
     const dir = join(tmp("inflexa-queue-src-"), "trial");
     mkdirSync(dir);
-    writeFileSync(join(dir, "counts.csv"), "a");
+    writeOldFile(join(dir, "counts.csv"), "a");
     const project = createProject({ name: asStr256(`p-${randomUUIDv7()}`), description: null, tags: [] })._unsafeUnwrap();
     const outcome = addItems(project.id, [{ id: randomUUIDv7(), path: dir, isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
     const item = outcome.items[0];
