@@ -403,6 +403,14 @@ jobs:
           INFLEXA_API_ORIGIN: ${{ vars.INFLEXA_API_ORIGIN }}
         run: bun run build:all
 
+      # A compiled binary has no node_modules, thus a part that reads a file of a package can
+      # work in each test above and fail in the binary. This step starts the linux-x64 binary
+      # with its containers, and calls each such part.
+      - name: Test the package files of the built binary
+        if: steps.gate.outputs.release == 'true'
+        working-directory: cli
+        run: bun run test:binary
+
       - name: Get the DMG of the macOS launcher
         if: steps.gate.outputs.release == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
