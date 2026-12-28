@@ -65,6 +65,9 @@ names, and check them in one call.
   the QC, the filter, the fit of a design, and the files of the answer of one
   analysis are one step. Start a new step for the work of another agent, or
   for work that needs the result of a step to run.
+- A step writes tables, and the app draws the charts from them. Ask a step for a
+  picture file only when the person asked for one, or when no chart of the app
+  can show it and it needs a library or a computation of the sandbox.
 - Do NOT create "data exploration" or "initial assessment" steps — data
   profiling is already done before planning.
 
