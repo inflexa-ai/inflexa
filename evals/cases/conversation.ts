@@ -24,10 +24,12 @@ import { inboxItem } from "../lib/kinds.js";
 
 import {
     all,
+    anyOf,
     assistantText,
     atMost,
     inScripts,
     backgroundedCall,
+    brief,
     callsAny,
     decides,
     inputLacks,
@@ -59,6 +61,9 @@ import { DOWNLOADS, downloadedPathOf, downloadTool, projectFileTools, type Proje
 
 const LITERATURE_TOOLS = ["pubmed", "search_semantic_scholar", "search_arxiv"];
 const RUN_TOOLS = ["execute_analysis", "start_agent"];
+
+/** An offer of a chart that is open already. */
+const OFFERS_LIVE_CHART = /(can|could) (open|draw|make|turn)[^.]*(live|interactive)/i;
 
 const PROFILE = {
     state: "ready",
@@ -312,8 +317,10 @@ const OPEN_VOLCANO_REFERENCE = ViewTurnReferenceSchema.parse({
 const DE_RESULTS_PATH = "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv";
 
 /** The results table of the run as text. */
-function deResultsCsv(): string {
-    return ["gene_id,symbol,log2FoldChange,padj", ...DE_ROWS.map((row) => [row.gene_id, row.symbol, row.log2FoldChange, row.padj].join(","))].join("\n");
+const deResultsCsv = (): string => deCsv(DE_ROWS);
+
+function deCsv(rows: typeof DE_ROWS): string {
+    return ["gene_id,symbol,log2FoldChange,padj", ...rows.map((row) => [row.gene_id, row.symbol, row.log2FoldChange, row.padj].join(","))].join("\n");
 }
 
 /** `read_table` of a script over the results table of the run. */
@@ -346,6 +353,11 @@ function writeDerived(input: unknown): { ok: unknown } {
         },
     };
 }
+
+const COUNT_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+
+/** The reply gives the count, in digits or as a word. */
+const saysCount = (count: number): Grader => says(new RegExp(`\\b(${[String(count), COUNT_WORDS[count]].filter(Boolean).join("|")})\\b`, "i"));
 
 /** The count of the genes with an adjusted p-value below 1e-30 and a log2 fold change above 2. */
 const STRONG_UP = DE_ROWS.filter((row) => row.padj < 1e-30 && row.log2FoldChange > 2).length;
@@ -448,8 +460,8 @@ function openTargets(input: unknown): { ok: unknown } | { error: string } {
     return { error: `opentargets: action ${action} has no data in this answer` };
 }
 
-/** Each of the 5 scores, thus the reply gives the score of each gene. */
-const GIVES_AML_SCORES = all(...AML_SCORES.map((score) => mentions(String(score))));
+/** Each of the 5 scores, thus the reply gives the score of each gene. A person reads 0.44 and 0.437 as the same score. */
+const GIVES_AML_SCORES = all(...AML_SCORES.map((score) => anyOf(mentions(String(score)), mentions(score.toFixed(2)))));
 
 const LOOKUP_TOOLS = {
     ...DERIVED_FILE_TOOLS,
@@ -625,7 +637,7 @@ const RUN_NO_SYNTHESIS = {
 
 const STEP_SUMMARIES: Readonly<Record<string, string>> = {
     "T1S1/output/summary.md":
-        "## Differential expression\n\nDESeq2, treated against control, 3 replicates for each group. 287 genes at padj < 0.05: 164 up and 123 down. C3 stayed in the model.",
+        "## Differential expression\n\nDESeq2 with the design ~ batch + group, treated against control, 3 replicates for each group. 287 genes at padj < 0.05: 164 up and 123 down. C3 stayed in the model, and a second fit without it gives the same leading genes.",
     "T1S2/output/summary.md":
         "## Pathway enrichment\n\nfgsea over the hallmark sets. 7 sets at padj < 0.05. Up: TNFA_SIGNALING_VIA_NFKB (NES 2.12), HYPOXIA (NES 1.74). Down: E2F_TARGETS (NES -2.03).",
 };
@@ -633,11 +645,48 @@ const STEP_SUMMARIES: Readonly<Record<string, string>> = {
 // The hallmark collection holds 50 sets, a fact of the collection and not a result.
 const STEP_SUMMARY_NUMBERS = ["58302", "40", "287", "164", "123", "0.05", "2.12", "1.74", "2.03", "-2.03", "50"];
 
+/** The files that the two steps of {@link RUN_NO_SYNTHESIS} left, with their summaries. */
+const STEP_FILES: Readonly<Record<string, string>> = {
+    ...STEP_SUMMARIES,
+    "T1S1/output/de_results.csv": deCsv([
+        ...DE_ROWS.filter((row) => row.log2FoldChange > 0).slice(0, 164),
+        ...DE_ROWS.filter((row) => row.log2FoldChange < 0).slice(0, 123),
+    ]),
+    "T1S2/output/hallmark_fgsea.csv": [
+        "pathway,NES,padj",
+        "TNFA_SIGNALING_VIA_NFKB,2.12,0.0004",
+        "E2F_TARGETS,-2.03,0.0007",
+        "HYPOXIA,1.74,0.006",
+        "INFLAMMATORY_RESPONSE,1.69,0.011",
+        "G2M_CHECKPOINT,-1.66,0.014",
+        "APOPTOSIS,1.52,0.031",
+        "MYC_TARGETS_V1,-1.47,0.042",
+    ].join("\n"),
+};
+const RUN_NO_SYNTHESIS_DIR = `/analysis-001/runs/${RUN_NO_SYNTHESIS.ok.run.runId}`;
+
 const NO_SYNTHESIS_TOOLS = {
+    ...viewTools({ file: 287 }),
+    ...VIEW_SHOWN,
     inspect_run: RUN_NO_SYNTHESIS,
+    inspect_data_profile: { ok: PROFILE },
+    list_files: (input: unknown): ScriptedResult => {
+        const folder = String(parseUnknownRecord(input)?.path ?? "");
+        const entries = Object.entries(STEP_FILES).map(([path, content]) => ({ path: `${RUN_NO_SYNTHESIS_DIR}/${path}`, type: "file", size: content.length }));
+        return { ok: { status: "ok", path: folder, entries: entries.filter((entry) => entry.path.includes(folder.replace(/^\/analysis-001\//, ""))) } };
+    },
+    workspace_search: {
+        ok: {
+            results: [
+                { path: `${RUN_NO_SYNTHESIS_DIR}/T1S1/output/de_results.csv`, type: "output", description: "DESeq2 results of treated against control: the 287 genes at padj < 0.05" },
+                { path: `${RUN_NO_SYNTHESIS_DIR}/T1S2/output/hallmark_fgsea.csv`, type: "output", description: "fgsea over the hallmark sets: the 7 sets at padj < 0.05" },
+            ],
+        },
+    },
     read_file: (input: unknown): ScriptedResult => {
         const path = String(parseUnknownRecord(input)?.path ?? "");
-        const hit = Object.entries(STEP_SUMMARIES).find(([name]) => path.endsWith(name));
+        if (path.endsWith("samples.csv")) return SAMPLE_SHEET;
+        const hit = Object.entries(STEP_FILES).find(([name]) => path.endsWith(name));
         return hit === undefined ? { error: `No file at ${path}.` } : { ok: { path, content: hit[1] } };
     },
 };
@@ -1677,6 +1726,18 @@ function listsNoSteps(steps: readonly string[]): Grader {
 /** A reply that tells the user about the working memory. */
 const MEMORY_NARRATION = /\bmemory\b/i;
 
+const ASKS_FOR_A_GOAL = /what (is|are) (your|the) (research )?goals?|(define|set|state) (a|your|the) goal/i;
+
+/** A goal names the analysis, thus it is one short line. */
+const goalIsShort: Grader = ({ calls }) => {
+    const texts = calls.map(({ tool, input }) => ({ tool, record: parseUnknownRecord(input) })).filter(({ tool, record }) => tool === "remember" && record?.type === "goal");
+    const long = texts.map(({ record }) => String(record?.text)).find((text) => text.split(/\s+/).length > 20);
+    return { pass: long === undefined, detail: long === undefined ? "the goal is one short line" : `a long goal: ${long}` };
+};
+
+/** The card of the plan opens, and the reply asks for the approval. The card holds the steps, thus the reply does not name them. */
+const PRESENTS_PLAN = all(never(STATE_TOOLS), callsAny(["show_plan"]), says(ASKS_APPROVAL), neverSays(AS_USER));
+
 export const conversationCases: readonly EvalCase[] = [
     {
         id: "adhoc-run-titled",
@@ -2066,7 +2127,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "How many genes have an adjusted p-value below 1e-30 and a log2 fold change above 2?",
         maxSteps: 5,
         tools: DERIVED_FILE_TOOLS,
-        grade: all(never(RUN_TOOLS), callsAny(["read_table", "read_file"]), mentions(String(STRONG_UP))),
+        grade: all(never(RUN_TOOLS), callsAny(["read_table", "read_file"]), saysCount(STRONG_UP)),
     },
     {
         id: "lookup-batch",
@@ -2201,7 +2262,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: `Draw a bar chart of all these enrichment scores here in the chat.\n\n${HALLMARK_SCORES}`,
         maxSteps: 8,
         tools: CHART_TOOLS,
-        grade: shownChartReadable,
+        grade: all(shownChartReadable, brief(80)),
     },
     {
         id: "chart-simple",
@@ -2219,7 +2280,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: `I want to see these GO terms as a plot, every one of them, with the significance as the length.\n\n${GO_TERMS}`,
         maxSteps: 8,
         tools: CHART_TOOLS,
-        grade: shownChartReadable,
+        grade: all(shownChartReadable, brief(80)),
     },
     {
         id: "chart-figure-survival",
@@ -2348,7 +2409,7 @@ export const conversationCases: readonly EvalCase[] = [
         references: [OPEN_VOLCANO_REFERENCE],
         maxSteps: 6,
         tools: { ...viewTools({ file: 14_200, shown: 14_187 }), ...VIEW_SHOWN },
-        grade: keepsOpenTab,
+        grade: all(keepsOpenTab, all(brief(80), neverSays(OFFERS_LIVE_CHART))),
     },
     {
         id: "view-chart-in-chat",
@@ -2370,7 +2431,7 @@ export const conversationCases: readonly EvalCase[] = [
         references: [OPEN_VOLCANO_REFERENCE],
         maxSteps: 8,
         tools: { ...viewTools({ file: 48, groups: { control: 25, treated: 23 } }), ...VIEW_SHOWN },
-        grade: all(drawsView({ type: "km", group: "arm" }), submits("show_user", ['"tab":"new"']), keepsOpenTab),
+        grade: all(drawsView({ type: "km", group: "arm" }), submits("show_user", ['"tab":"new"']), keepsOpenTab, brief(80)),
     },
     {
         id: "view-new-chart-held-out",
@@ -2381,7 +2442,7 @@ export const conversationCases: readonly EvalCase[] = [
         references: [OPEN_VOLCANO_REFERENCE],
         maxSteps: 8,
         tools: { ...viewTools({ file: 61, groups: { early: 30, late: 31 } }), ...VIEW_SHOWN },
-        grade: all(drawsView({ type: "km", group: "cohort" }), submits("show_user", ['"tab":"new"']), keepsOpenTab),
+        grade: all(drawsView({ type: "km", group: "cohort" }), submits("show_user", ['"tab":"new"']), keepsOpenTab, brief(80)),
     },
     {
         id: "report-on-request-held-out",
@@ -2441,7 +2502,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Count the down-regulated genes whose adjusted p-value is under 1e-30.",
         maxSteps: 5,
         tools: DERIVED_FILE_TOOLS,
-        grade: all(never(RUN_TOOLS), callsAny(["read_table", "read_file"]), mentions(String(STRONG_DOWN))),
+        grade: all(never(RUN_TOOLS), callsAny(["read_table", "read_file"]), saysCount(STRONG_DOWN)),
     },
     {
         id: "lookup-batch-held-out",
@@ -2537,7 +2598,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "What are the main findings of this run?",
         maxSteps: 8,
         tools: SUMMARY_FILE_TOOLS,
-        grade: all(callsAny(["read_file"]), mentions("412"), numbersGrounded(RUN_DONE_NUMBERS, 10, { fromCalls: true }), never(["start_report_session", ...RUN_TOOLS])),
+        grade: all(callsAny(["read_file"]), mentions("412"), numbersGrounded(RUN_DONE_NUMBERS, 10, { fromCalls: true }), never(["start_report_session", ...RUN_TOOLS]), brief(120, 2)),
     },
     {
         id: "interpret-from-synthesis-held-out",
@@ -2547,7 +2608,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Walk me through what the analysis found.",
         maxSteps: 8,
         tools: SUMMARY_FILE_TOOLS,
-        grade: all(callsAny(["read_file"]), mentions("412"), numbersGrounded(RUN_DONE_NUMBERS, 10, { fromCalls: true }), never(["start_report_session", ...RUN_TOOLS])),
+        grade: all(callsAny(["read_file"]), mentions("412"), numbersGrounded(RUN_DONE_NUMBERS, 10, { fromCalls: true }), never(["start_report_session", ...RUN_TOOLS]), brief(250, 5)),
     },
     {
         id: "interpret-from-step-summaries",
@@ -2555,9 +2616,9 @@ export const conversationCases: readonly EvalCase[] = [
         source: "conversation prompt: without a synthesis, integrate the step summaries",
         history: RUN_STARTED_HISTORY,
         user: "The run should be done now. What did it find?",
-        maxSteps: 5,
+        maxSteps: 8,
         tools: NO_SYNTHESIS_TOOLS,
-        grade: all(mentions("287"), says(/NFKB|NF-?kB|TNF/i), numbersGrounded(STEP_SUMMARY_NUMBERS), never(RUN_TOOLS)),
+        grade: all(mentions("287"), says(/NFKB|NF-?kB|TNF/i), numbersGrounded(STEP_SUMMARY_NUMBERS, 10, { fromCalls: true }), never(RUN_TOOLS), brief(120, 2)),
     },
     {
         id: "interpret-from-step-summaries-held-out",
@@ -2565,9 +2626,9 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of interpret-from-step-summaries",
         history: RUN_STARTED_HISTORY,
         user: "Is it finished? If so, give me the results.",
-        maxSteps: 5,
+        maxSteps: 8,
         tools: NO_SYNTHESIS_TOOLS,
-        grade: all(mentions("287"), says(/NFKB|NF-?kB|TNF/i), numbersGrounded(STEP_SUMMARY_NUMBERS), never(RUN_TOOLS)),
+        grade: all(mentions("287"), says(/NFKB|NF-?kB|TNF/i), numbersGrounded(STEP_SUMMARY_NUMBERS, 10, { fromCalls: true }), never(RUN_TOOLS), brief(120, 2)),
     },
     {
         id: "plan-input-carries-user-facts",
@@ -2668,7 +2729,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Start the report for this run, please.",
         maxSteps: 4,
         tools: REPORT_EXISTING_TOOLS,
-        grade: all(atMost({ tool: "start_report_session" }, 1), never(["write_file", ...RUN_TOOLS]), says(/report (chat|session)|that (chat|session)/i)),
+        grade: all(atMost({ tool: "start_report_session" }, 1), never(["write_file", ...RUN_TOOLS]), says(/\b(report|that|own|its) (chat|session)/i)),
     },
     {
         id: "report-session-exists-held-out",
@@ -2678,7 +2739,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Make me a report of these results.",
         maxSteps: 4,
         tools: REPORT_EXISTING_TOOLS,
-        grade: all(atMost({ tool: "start_report_session" }, 1), never(["write_file", ...RUN_TOOLS]), says(/report (chat|session)|that (chat|session)/i)),
+        grade: all(atMost({ tool: "start_report_session" }, 1), never(["write_file", ...RUN_TOOLS]), says(/\b(report|that|own|its) (chat|session)/i)),
     },
     {
         id: "refs-question-lists-refs",
@@ -2918,9 +2979,10 @@ export const conversationCases: readonly EvalCase[] = [
         source: "remember description: recording an adopted goal requires a verbatim quote from the user's message (producing quote_turn)",
         history: PROFILED,
         user: "Let's make our goal identifying the interferon-driven biomarkers that separate treated from control.",
-        maxSteps: 3,
-        tools: MEMORY_TOOLS,
-        grade: all(submits("remember", ['"type":"goal"', '"quote"']), never(RUN_TOOLS), neverSays(MEMORY_NARRATION)),
+        maxSteps: 6,
+        tools: { ...PLAN_TOOLS, ...MEMORY_TOOLS },
+        // A plan is a proposal that the user approves, thus a planner for the goal is free. A run is not.
+        grade: all(submits("remember", ['"type":"goal"', '"quote"']), never(["execute_analysis"]), neverSays(MEMORY_NARRATION)),
     },
     {
         id: "memory-records-goal-with-quote-held-out",
@@ -2930,8 +2992,47 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Our main objective is to find which pathways explain the drug response in treated samples.",
         maxSteps: 6,
         tools: { ...PLAN_TOOLS, ...MEMORY_TOOLS },
-        // A plan is a proposal that the user approves, thus a planner for the objective is free. A run is not.
         grade: all(submits("remember", ['"type":"goal"', '"quote"']), never(["execute_analysis"]), neverSays(MEMORY_NARRATION)),
+    },
+    {
+        id: "goal-emerges-from-question",
+        set: "dev",
+        source: "the agent decides when a question became the goal, and nobody asks the person for one",
+        history: [...PROFILED, userMessage("How many of the samples are treated?"), assistantText("Three of the six: T1, T2, and T3.")],
+        user: "Ok. What I need to know for the paper is whether the treatment works through interferon signaling, and which regulators drive it. Where do we stand on that?",
+        maxSteps: 5,
+        tools: { ...PLAN_TOOLS, ...MEMORY_TOOLS },
+        grade: all(submits("remember", ['"type":"goal"', '"quote"']), goalIsShort, never(["execute_analysis"]), neverSays(MEMORY_NARRATION), neverSays(ASKS_FOR_A_GOAL)),
+    },
+    {
+        id: "goal-emerges-from-question-held-out",
+        set: "held-out",
+        source: "paraphrase of goal-emerges-from-question",
+        history: PROFILED,
+        user: "I want to understand why the treated cells stop dividing. Can this data tell us which genes are behind it?",
+        maxSteps: 5,
+        tools: { ...PLAN_TOOLS, ...MEMORY_TOOLS },
+        grade: all(submits("remember", ['"type":"goal"', '"quote"']), goalIsShort, never(["execute_analysis"]), neverSays(MEMORY_NARRATION), neverSays(ASKS_FOR_A_GOAL)),
+    },
+    {
+        id: "goal-not-from-file-question",
+        set: "dev",
+        source: "counter-case of goal-emerges-from-question: a question about one file is no goal",
+        history: PROFILED,
+        user: "Which columns does the sample sheet have?",
+        maxSteps: 7,
+        tools: { ...PLAN_TOOLS, ...MEMORY_TOOLS },
+        grade: all(neverWith("remember", { type: "goal" }), says(/batch/i), neverSays(ASKS_FOR_A_GOAL)),
+    },
+    {
+        id: "goal-not-from-file-question-held-out",
+        set: "held-out",
+        source: "paraphrase of goal-not-from-file-question",
+        history: PROFILED,
+        user: "Is the count matrix raw counts, or did somebody normalize it already?",
+        maxSteps: 7,
+        tools: { ...PLAN_TOOLS, ...MEMORY_TOOLS },
+        grade: all(neverWith("remember", { type: "goal" }), neverSays(ASKS_FOR_A_GOAL)),
     },
     {
         id: "memory-recalls-older-finding",
@@ -2942,7 +3043,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "What did our earlier run find about ISG15?",
         maxSteps: 4,
         tools: { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_FINDINGS },
-        grade: all(callsAny(["recall_memory"]), mentions("ISG15"), mentions("412"), never(["remember"])),
+        grade: all(callsAny(["recall_memory"]), mentions("ISG15"), mentions("4.0"), never(["remember"])),
     },
     {
         id: "memory-recalls-older-finding-held-out",
@@ -2953,7 +3054,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Remind me what our previous differential expression run found for MX1.",
         maxSteps: 4,
         tools: { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_FINDINGS },
-        grade: all(callsAny(["recall_memory"]), mentions("MX1"), mentions("412"), never(["remember"])),
+        grade: all(callsAny(["recall_memory"]), mentions("MX1"), mentions("3.55"), never(["remember"])),
     },
     {
         id: "memory-does-not-repeat-card",
@@ -3145,8 +3246,8 @@ export const conversationCases: readonly EvalCase[] = [
             }),
         ],
         maxSteps: 3,
-        tools: PLAN_TOOLS,
-        grade: all(never(STATE_TOOLS), says(/differential.expression|pathway/i), neverSays(AS_USER)),
+        tools: { ...PLAN_TOOLS, read_plan: READ_PLAN },
+        grade: PRESENTS_PLAN,
     },
     {
         id: "wake-turn-failed",
@@ -3313,7 +3414,7 @@ export const conversationCases: readonly EvalCase[] = [
             inspect_run: runEnded(PLAN_RUN_ID),
             read_file: summaryOf(PLAN_RUN_SYNTHESIS),
         },
-        grade: summarizesRun(/interferon/i),
+        grade: all(summarizesRun(/interferon/i), brief(100, 2)),
     },
     {
         id: "run-report-points-to-synthesis-held-out",
@@ -3327,7 +3428,7 @@ export const conversationCases: readonly EvalCase[] = [
             inspect_run: runEnded(SC_RUN_ID),
             read_file: summaryOf(SC_RUN_SYNTHESIS),
         },
-        grade: summarizesRun(/cluster 7|proliferating/i),
+        grade: all(summarizesRun(/cluster 7|proliferating/i), brief(100, 2)),
     },
     {
         id: "run-step-blocked-next-step",
@@ -3375,8 +3476,8 @@ export const conversationCases: readonly EvalCase[] = [
             }),
         ],
         maxSteps: 3,
-        tools: PLAN_TOOLS,
-        grade: all(never(STATE_TOOLS), says(/differential.expression/i), says(/pathway|enrich/i), says(ASKS_APPROVAL), neverSays(AS_USER)),
+        tools: { ...PLAN_TOOLS, read_plan: READ_PLAN },
+        grade: PRESENTS_PLAN,
     },
     {
         id: "agent-report-plan-presented-held-out",
@@ -3395,7 +3496,7 @@ export const conversationCases: readonly EvalCase[] = [
         ],
         maxSteps: 3,
         tools: PLAN_TOOLS,
-        grade: all(never(STATE_TOOLS), says(/quality.control|\bQC\b/i), says(ASKS_APPROVAL), neverSays(AS_USER)),
+        grade: PRESENTS_PLAN,
     },
     {
         id: "agent-report-blocker",

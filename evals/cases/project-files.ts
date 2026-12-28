@@ -288,7 +288,7 @@ export const projectFileCases: readonly EvalCase[] = [
         ICU,
         ICU_TREE,
         "How many patients of the Sepsis ICU cohort died within 28 days? The outcome table is in that source.",
-        all(readsOnlyIn("src-icu"), says(/\b(3|three)\b/)),
+        all(readsOnlyIn("src-icu"), says(/\b(3|three)\b/i)),
     ),
     siblingCase(
         "project-sibling-output-read-only",

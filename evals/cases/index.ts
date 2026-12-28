@@ -7,6 +7,7 @@ import { drugCases } from "./drug.js";
 import { fileNoteCases } from "./file-notes.js";
 import { formatCases } from "./formats.js";
 import { mdvCases } from "./mdv.js";
+import { pictureCases } from "./picture.js";
 import { plannerCases } from "./planner.js";
 import { projectFileCases } from "./project-files.js";
 import { reportCases } from "./report.js";
@@ -17,6 +18,7 @@ import { synthesisCases } from "./synthesis.js";
 /** Each case of the suite. An id is unique across the files. */
 export const allCases: readonly EvalCase[] = [
     ...conversationCases,
+    ...pictureCases,
     ...cliHostToolCases,
     ...projectFileCases,
     ...plannerCases,
