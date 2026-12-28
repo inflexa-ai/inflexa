@@ -77,6 +77,17 @@ The harness SHALL admit an answer of an ask of a run and a resume of a run only 
 
 A refused answer or resume SHALL give a typed refusal to the host.
 
+#### Scenario: The refusal of an answer
+
+- **WHEN** a person who did not launch the run answers its open ask
+- **THEN** the host gets the kind `refused`, and the ask stays open
+
+#### Scenario: The refusal of a resume
+
+- **WHEN** a person who did not start the work resumes it
+- **THEN** the host gets the kind `refused` with the cause `other_person`, the id of the person who started it, and a reason
+- **AND** a renewal of the credential that the host refuses gives the kind `refused` with the cause `renewal_refused` and the reason of the host
+
 ### Requirement: The view holds the whole project
 
 The view of an analysis SHALL hold each index root of the project, and every other analysis of the project is readable, with no exclusion and no addition. The embedder SHALL list the siblings in the order of their last change, the newest first.
@@ -298,6 +309,17 @@ The project map SHALL name at most the index roots and the siblings that a sandb
 ### Requirement: The harness refuses a view past its bounds
 
 The harness SHALL refuse, as a failure of the port, a view whose list holds more than 50 siblings plus the count of the ask, and an ask of more than 50 ids.
+
+#### Scenario: One sibling past the bound
+
+- **WHEN** the host gives a view with 51 siblings, and the session asked for none
+- **THEN** the view fails as `invalid`, and the reason names the count
+- **AND** the same view is correct when the ask names one analysis
+
+#### Scenario: An ask past the bound
+
+- **WHEN** a session asks for 51 analyses
+- **THEN** the view fails as `invalid`
 
 ### Requirement: On macOS no symlink below a root is followed
 
