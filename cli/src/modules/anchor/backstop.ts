@@ -42,13 +42,13 @@ export type RepairOutcome = { outcome: "repaired" | "unchanged"; anchorId: strin
  *
  * A folder whose anchor still has its marker at the cached path is a copy, not a move: a repair there would
  * give the identity of the original to the copy, and the original would then read as the copy. The repair
- * refuses it, and the caller offers the copy a new identity instead.
+ * refuses it, and the caller offers the copy a new identity instead. With `dryRun`, it gives the outcome and writes nothing.
  */
-export function repairAnchorAt(path: string): ResultAsync<RepairOutcome, RepairError> {
-    return new ResultAsync(repairAnchor(path));
+export function repairAnchorAt(path: string, opts: { dryRun: boolean }): ResultAsync<RepairOutcome, RepairError> {
+    return new ResultAsync(repairAnchor(path, opts));
 }
 
-async function repairAnchor(path: string): Promise<Result<RepairOutcome, RepairError>> {
+async function repairAnchor(path: string, opts: { dryRun: boolean }): Promise<Result<RepairOutcome, RepairError>> {
     const dir = await canonicalPathAsync(path);
     const marker = await readMarker(dir);
     if (marker.isErr()) return err({ type: "marker_unreadable", dir, cause: marker.error });
@@ -65,6 +65,7 @@ async function repairAnchor(path: string): Promise<Result<RepairOutcome, RepairE
             if (anchor === null) return err({ type: "no_anchor_row", anchorId });
             const before = anchor.cachedPath;
             if (before === dir) return ok({ outcome: "unchanged", anchorId, before, after: dir });
+            if (opts.dryRun) return ok({ outcome: "repaired", anchorId, before, after: dir });
             return updateAnchorCachedPath(anchorId, dir)
                 .map((): RepairOutcome => ({ outcome: "repaired", anchorId, before, after: dir }))
                 .mapErr((cause): RepairError => ({ type: "db_failed", cause }));

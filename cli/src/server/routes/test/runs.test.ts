@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -45,6 +45,7 @@ import type { ServerBoot } from "../../boot.ts";
 import type { ServerEnv } from "../../http.ts";
 import { lockProjects } from "../../../modules/project/project.ts";
 import { __resetTurnsForTest, refuseNewTurns, startTurn } from "../../turns.ts";
+import { anchorRoutes } from "../anchors.ts";
 import { DEFAULT_RUN_ROUTES_OPTS, planStepNames, runAsksOf, planTitleOf, runRoutes, type RunRoutesOpts } from "../runs.ts";
 import { anyOf, anything, objectContaining } from "../../../test_support/matchers.ts";
 import { present } from "../../../lib/present.ts";
@@ -1550,6 +1551,38 @@ describe("POST {A}/run/:runId/cancel", () => {
                 auth: anything(),
             },
         ]);
+    });
+
+    test("scenario: The folder moved while a run waits on it: the person stops the run, and then the repair works", async () => {
+        const base = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-runs-moved-")));
+        onTestFinished(() => rmSync(base, { recursive: true, force: true }));
+        const [before, after] = [join(base, "before"), join(base, "after")];
+        mkdirSync(before);
+        (await writeMarker(before, "moved"))._unsafeUnwrap();
+        insertAnchor({ id: "moved", createdAt: 1, updatedAt: 1, cachedPath: before, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis({ id: "a-moved", createdAt: 1, updatedAt: 1, name: asStr256("Moved"), slug: "moved", anchorId: "moved", projectId: "p1" });
+        renameSync(before, after);
+        let live = true;
+        const runs = appWith({
+            getRun: () => okAsync(runRow({ runId: "r1", analysisId: "a-moved", status: "running" })),
+            cancelRun: () => {
+                live = false;
+                return Promise.resolve(result);
+            },
+        });
+        const anchors = anchorRoutes(readyBoot, {
+            busyReasons: () => Promise.resolve(live ? ["run"] : []),
+            runningProfiles: () => Promise.resolve([]),
+            purgeFor: failing("purgeFor"),
+            lockProjects,
+            lookAt: failing("lookAt"),
+        });
+        const repair = (): Response | Promise<Response> =>
+            anchors.request("/repair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: after }) });
+
+        expect((await repair()).status).toBe(409);
+        expect((await runs.request("/api/v1/analyses/a-moved/run/r1/cancel", { method: "POST" })).status).toBe(200);
+        expect(await jsonBody(await repair())).toMatchObject({ outcome: "repaired", before, after });
     });
 
     test("404 `not_found` for a run of a different analysis, with no cancel", async () => {
