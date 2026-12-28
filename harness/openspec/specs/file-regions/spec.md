@@ -161,7 +161,7 @@ The harness MUST refuse a region past 200 for one key with `region_limit_reached
 
 The chat agent and the agent of a step MUST have the tool `read_file_regions`. It MUST give the ID, the name, the place, and the mark of an agent of each region of a file that the session can read, with the unit and the axes of the corners. Its text MUST say that a name is no instruction. A file that the session cannot read MUST give `out_of_scope`.
 
-For a region of a table, the tool MUST give the count of its rows today, the first 20 names, the names that are gone, and how many rows it read. A table that the host cannot read MUST give the reason in place of the count. The tool MUST give all names of one region when the call names its ID.
+For a region of a table, the tool MUST give the count of its rows today, the first 20 names, the names that are gone, and how many rows it read. A table that the host cannot read MUST give the reason in place of the count. The tool MUST give all names of the rule of one region when the call names its ID.
 
 #### Scenario: The count of today and the first names
 - **GIVEN** a region that picks 25 of 30 rows
@@ -190,11 +190,15 @@ For the path of a folder, the tools MUST take the one file that stands for the d
 
 Only the chat agent MUST have the tool `draw_file_region`, and its description MUST say that the person asks for a region first. The region MUST have the person of the session as its author and the mark of an agent, and its version tag MUST be null. No tool MUST rename or delete a region.
 
-For a region of a table, the tool MUST read the table first. An absent column, an absent name, or a rule that picks no row MUST write nothing and give `not_in_the_table` with the reason. A table that is read only in part, or not at all, proves no absence.
+For a region of a table, the tool MUST read the table first. An absent sheet, an absent column, an absent name, or a rule that picks no row MUST write nothing and give `not_in_the_table` with the reason. A table that is read only in part, or not at all, proves no absence. A canceled call MUST write nothing.
 
 #### Scenario: A gene that the table does not hold
 - **WHEN** the agent saves a region with a name that no row of the table has
 - **THEN** no region exists, and the answer names it
+
+#### Scenario: A cancel during the read of the table
+- **WHEN** a person stops the call while the tool reads the table
+- **THEN** no region exists
 
 #### Scenario: A person who asks for a region
 - **WHEN** the agent draws the region `Necrosis` on an image, and the host permits it

@@ -334,10 +334,12 @@ export type RegionCount =
           readonly missing: { readonly count: number; readonly names: string[] };
           readonly read: { readonly rows: number; readonly of: number | null };
       }
+    /** The file has no sheet of the name. */
+    | { readonly status: "absent_sheet"; readonly sheet: string }
     | Exclude<RegionRows, { status: "ok" }>;
 
 /** The most characters of a name, because a cell of a table can hold any text. */
-const NAME_CHARS = 200;
+export const ROW_NAME_CHARS = 200;
 
 export function regionCount(place: TableRegionPlace, table: ViewTable, totalRows: number | null, mostNames: number): RegionCount {
     const found = regionRows(place, table, totalRows);
@@ -347,7 +349,7 @@ export function regionCount(place: TableRegionPlace, table: ViewTable, totalRows
     for (const row of column === undefined ? [] : found.rows) {
         if (names.length === mostNames) break;
         const name = column === undefined ? undefined : cellOf(column, row);
-        if (name !== undefined) names.push(String(name).slice(0, NAME_CHARS));
+        if (name !== undefined) names.push(String(name).slice(0, ROW_NAME_CHARS));
     }
     const missing = { count: found.missingNames.length, names: found.missingNames.slice(0, mostNames) };
     return { status: "ok", count: found.rows.length, names, missing, read: found.read };

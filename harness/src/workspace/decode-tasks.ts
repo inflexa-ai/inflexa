@@ -241,7 +241,10 @@ async function regionCounts(task: RegionCountTask): Promise<HostTaskAnswer<Regio
     if (decoded.kind !== "rows") return decoded;
     const { columns, rows, totalRows } = decoded;
     const table = viewTable(columns, rows, format === "parquet" || format === "json");
-    return { kind: "counts", counts: places.map((place) => regionCount(place, table, totalRows, mostNames)) };
+    // No format of this task has sheets.
+    const countOf = (place: TableRegionPlace): RegionCount =>
+        place.sheet === null ? regionCount(place, table, totalRows, mostNames) : { status: "absent_sheet", sheet: place.sheet };
+    return { kind: "counts", counts: places.map(countOf) };
 }
 
 /** Run one decode task. The worker entry calls it, and a test can call it in its own process. */

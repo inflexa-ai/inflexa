@@ -258,11 +258,25 @@ describe("draw_file_region", () => {
         ["a column that the table does not hold", boxOf("lfc", 0, 1), "lfc"],
         ["a column of text", boxOf("gene", 0, 1), "gene"],
         ["no row", boxOf("log2fc", 50, 60), "no row"],
+        ["a sheet that the file does not have", { ...genes("G1"), sheet: "QC" }, "QC"],
     ] as const)("scenario: A region that would pick something else: %s", async (_case, place, said) => {
         const { ctx, emitted } = contextOf("p-wrong");
         const result = (await drawWith(yes).execute({ path: table, name: "Wrong", place }, ctx))._unsafeUnwrap();
         expect(result.status === "not_in_the_table" ? result.message : result.status).toContain(said);
         expect((await listFileRegions(pool, onDrive("p-wrong", "de.csv")))._unsafeUnwrap()).toEqual([]);
+        expect(emitted).toEqual([]);
+    });
+
+    it("scenario: A cancel during the read of the table", async () => {
+        const canceled = new AbortController();
+        const { ctx, emitted } = contextOf("p-canceled");
+        const tool = drawWith(() => {
+            canceled.abort(new DOMException("stop", "AbortError"));
+            return okAsync(true);
+        });
+        const drawing = tool.execute({ path: table, name: "Mine", place: genes("G1") }, { ...ctx, signal: canceled.signal });
+        await expect(drawing).rejects.toMatchObject({ name: "AbortError", message: "stop" });
+        expect((await listFileRegions(pool, onDrive("p-canceled", "de.csv")))._unsafeUnwrap()).toEqual([]);
         expect(emitted).toEqual([]);
     });
 

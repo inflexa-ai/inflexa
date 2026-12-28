@@ -116,12 +116,12 @@ async function countRows(): Promise<number> {
     return rows[0]?.n ?? 0;
 }
 
-function heldAtCommit(): { readonly held: Connectable; readonly reached: Promise<number>; readonly release: () => void } {
+function heldAtCommit(db: Connectable = pool): { readonly held: Connectable; readonly reached: Promise<number>; readonly release: () => void } {
     const reached = Promise.withResolvers<number>();
     const released = Promise.withResolvers<undefined>();
     const held: Connectable = {
         async connect() {
-            const client = await pool.connect();
+            const client = await db.connect();
             const { rows } = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
             return {
                 query: async (text, values) => {
@@ -149,8 +149,8 @@ async function blockedBehind(pid: number): Promise<void> {
 }
 
 /** Run `second` while the commit of `first` waits, and give both answers. */
-async function atOnce<A, B>(first: (db: Connectable) => PromiseLike<A>, second: () => PromiseLike<B>): Promise<[A, B]> {
-    const { held, reached, release } = heldAtCommit();
+async function atOnce<A, B>(first: (db: Connectable) => PromiseLike<A>, second: () => PromiseLike<B>, db: Connectable = pool): Promise<[A, B]> {
+    const { held, reached, release } = heldAtCommit(db);
     const one = Promise.resolve(first(held));
     const pid = await reached;
     const other = Promise.resolve(second());
@@ -536,6 +536,41 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         expect(refused._unsafeUnwrapErr()).toEqual({ type: "region_kind_fixed" });
     });
 
+    it("leaves a region alone when its insert commits after the update's key lookup", async () => {
+        const id = randomUUID();
+        const place = rowsOf("TP53");
+        const write = writeOf({ id, region: drawn({ place }) });
+        const { held, reached, release } = heldAtCommit();
+        const insert = async (): Promise<FileRegion> => (await makeFileRegion(held, FILE, write))._unsafeUnwrap();
+        const inserted = insert();
+        const afterLookup: Connectable = {
+            async connect() {
+                const client = await pool.connect();
+                return {
+                    query: async (text, values) => {
+                        const result = await client.query(text, values);
+                        if (typeof text !== "string" && text.text.startsWith("SELECT file_key FROM cortex_file_regions")) {
+                            release();
+                            await inserted;
+                        }
+                        return result;
+                    },
+                    release: (destroy) => client.release(destroy),
+                };
+            },
+        };
+
+        try {
+            await Promise.race([reached, inserted]);
+            const changed = await change(id, { place: rowsOf("TP53", "BRCA1") }, afterLookup);
+            expect(changed._unsafeUnwrap()).toBeNull();
+        } finally {
+            release();
+            await inserted;
+        }
+        expect(await read()).toEqual([await inserted]);
+    });
+
     it("scenario: two persons save the last one at the same time", async () => {
         await fillParts(PARTS - 1);
         const place = await placeOf(PART);
@@ -543,6 +578,32 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         const answers = await atOnce(
             (held) => outcomeOfMake(held, place),
             () => outcomeOfMake(pool, place),
+        );
+
+        expect(answers).toEqual(["written", "region_size_limit_reached"]);
+        expect(await tableBytes()).toBe(MAX_TABLE_REGION_BYTES);
+    });
+
+    it("makes two concurrent saves count each other with a default of REPEATABLE READ", async () => {
+        await fillParts(PARTS - 1);
+        const place = await placeOf(PART);
+        const repeatableRead: Connectable = {
+            async connect() {
+                const client = await pool.connect();
+                try {
+                    await client.query("SET default_transaction_isolation = 'repeatable read'");
+                    return { query: client.query.bind(client), release: () => client.release(true) };
+                } catch (error) {
+                    client.release(true);
+                    throw error;
+                }
+            },
+        };
+
+        const answers = await atOnce(
+            (held) => outcomeOfMake(held, place),
+            () => outcomeOfMake(repeatableRead, place),
+            repeatableRead,
         );
 
         expect(answers).toEqual(["written", "region_size_limit_reached"]);

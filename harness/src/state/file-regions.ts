@@ -153,8 +153,8 @@ function insertRegion(client: TransactionQuerier, file: RegionFile, write: NewRe
 }
 
 /**
- * Make each write of one key wait for the earlier one, until the commit. It is a statement before the count and the sum,
- * because a statement does not see a row that commits while it waits.
+ * Make each write of one key wait for the earlier one, until the commit. Under READ COMMITTED, the separate statement
+ * for the count and the sum sees rows that committed while the lock waited.
  */
 function lockKey(client: TransactionQuerier, file: RegionFile): ResultAsync<void, DbError> {
     return tryQuery("fileRegions.lock", async () => {
@@ -170,22 +170,24 @@ export function makeFileRegion(pool: Connectable, file: RegionFile, write: NewRe
     const region = admit(DrawnRegionSchema, write.region, "fileRegions.make", "DrawnRegionSchema");
     if (region.isErr()) return errAsync(region.error);
     return withTransaction<FileRegion, MakeRegionError>(pool, "fileRegions.make", (client) =>
-        lockKey(client, file).andThen(() => insertRegion(client, file, { ...write, region: region.value })),
+        tryQuery("fileRegions.make", () => client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+            .andThen(() => lockKey(client, file))
+            .andThen(() => insertRegion(client, file, { ...write, region: region.value })),
     );
 }
 
 /** The kind of a place cannot change. */
 export type UpdateRegionError = DbError | { readonly type: "region_kind_fixed" } | { readonly type: "region_size_limit_reached" };
 
-/** Take the lock of the key of a region. A region that the project does not have takes no lock, and it gets no change. */
-function lockKeyOfRegion(client: TransactionQuerier, projectId: string, regionId: string): ResultAsync<void, DbError> {
+/** Take the lock of the key of a region. Give false when the lookup sees no region of the project. */
+function lockKeyOfRegion(client: TransactionQuerier, projectId: string, regionId: string): ResultAsync<boolean, DbError> {
     return tryQuery("fileRegions.keyOfRegion", async () => {
         const { rows } = await client.query<{ file_key: string }>({
             text: "SELECT file_key FROM cortex_file_regions WHERE id = $1 AND project_id = $2",
             values: [regionId, projectId],
         });
         return rows[0]?.file_key;
-    }).andThen((fileKey) => (fileKey === undefined ? okAsync(undefined) : lockKey(client, { projectId, fileKey })));
+    }).andThen((fileKey) => (fileKey === undefined ? okAsync(false) : lockKey(client, { projectId, fileKey }).map(() => true)));
 }
 
 /**
@@ -227,9 +229,11 @@ export function updateFileRegion(
     if (!isRegionId(regionId)) return okAsync(null);
     const next = change.value;
     return withTransaction<FileRegion | null, UpdateRegionError>(pool, "fileRegions.update", (client) =>
-        (next.place?.kind === "rows" ? lockKeyOfRegion(client, projectId, regionId) : okAsync(undefined))
-            .andThen(() =>
-                tryMutation("fileRegions.update", async () => {
+        tryQuery("fileRegions.update", () => client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+            .andThen(() => (next.place?.kind === "rows" ? lockKeyOfRegion(client, projectId, regionId) : okAsync(true)))
+            .andThen((canUpdate) => {
+                if (!canUpdate) return okAsync(null);
+                return tryMutation("fileRegions.update", async () => {
                     const { rows } = await client.query<ChangedRow>({
                         text: UPDATE_REGION,
                         values: [regionId, projectId, next.name ?? null, next.place === undefined ? null : JSON.stringify(next.place), MAX_TABLE_REGION_BYTES],
@@ -238,8 +242,8 @@ export function updateFileRegion(
                     if (row === undefined) return null;
                     if (row.id !== null) return toRegion(row);
                     return row.other_kind ? ("region_kind_fixed" as const) : ("region_size_limit_reached" as const);
-                }),
-            )
+                });
+            })
             .andThen((region): Result<FileRegion | null, UpdateRegionError> => (typeof region === "string" ? err({ type: region }) : ok(region))),
     );
 }
