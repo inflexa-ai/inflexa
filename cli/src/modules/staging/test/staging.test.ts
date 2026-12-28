@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, linkSync, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -236,16 +236,45 @@ describe("fileIdentityOf", () => {
 });
 
 describe("lastingIdentityOf", () => {
+    const born = 1_798_407_694_970_123_400n;
+
     test("a new file with the inode of a deleted one has another identity", () => {
-        expect(lastingIdentityOf({ ino: 9n, birthtimeNs: 1_798_407_694_970_000_000n })).not.toBe(
-            lastingIdentityOf({ ino: 9n, birthtimeNs: 1_798_407_694_920_000_000n }),
+        expect(lastingIdentityOf({ ino: 9n, birthtimeNs: born, ctimeNs: born }, "darwin")).not.toBe(
+            lastingIdentityOf({ ino: 9n, birthtimeNs: born - 50_000_000n, ctimeNs: born }, "darwin"),
         );
     });
 
     test("a file system with no birth time gives none, and an empty file of exFAT, whose inode is negative, has none", () => {
-        expect([lastingIdentityOf({ ino: 9n, birthtimeNs: 0n }), lastingIdentityOf({ ino: -11n, birthtimeNs: 1_798_407_694_960_000_000n })]).toEqual([
-            null,
-            null,
-        ]);
+        expect([
+            lastingIdentityOf({ ino: 9n, birthtimeNs: 0n, ctimeNs: born }, "darwin"),
+            lastingIdentityOf({ ino: -11n, birthtimeNs: born, ctimeNs: born }, "darwin"),
+        ]).toEqual([null, null]);
+    });
+
+    // Bun gives the change time as the birth time when the system refuses `statx`, and each edit then moves it.
+    test("on Linux, a birth time that is equal to the change time gives none", () => {
+        const equal = { ino: 9n, birthtimeNs: born, ctimeNs: born };
+        expect(lastingIdentityOf(equal, "linux")).toBeNull();
+        expect(lastingIdentityOf({ ...equal, ctimeNs: born + 1n }, "linux")).toBe(lastingIdentityOf(equal, "darwin"));
+    });
+
+    test("a real file with a link never shows two identities, whatever the system gives", async () => {
+        const path = join(dir, "a.csv");
+        const seen: (string | null)[] = [];
+        const look = (at: string): void => void seen.push(lastingIdentityOf(lstatSync(at, { bigint: true })));
+        writeFileSync(path, "one");
+        look(path);
+        linkSync(path, join(dir, "staged"));
+        look(path);
+        await Bun.sleep(20);
+        appendFileSync(path, "two");
+        look(path);
+        await Bun.sleep(20);
+        renameSync(path, join(dir, "b.csv"));
+        look(join(dir, "b.csv"));
+        look(join(dir, "staged"));
+        const given = new Set(seen.slice(1));
+        expect([...given]).toHaveLength(1);
+        expect([null, ...given]).toContain(seen[0] ?? null);
     });
 });

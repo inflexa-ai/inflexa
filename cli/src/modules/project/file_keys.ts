@@ -123,8 +123,9 @@ function placeRows(rows: readonly FileKeyRow[], { shown, away, saves, isWhole }:
         if (!row.isLive) return row;
         const here = shown.get(path);
         if (here === undefined) return isWhole ? lost : row;
+        if (identity !== null && identity === away) return lost;
         if (here === null) return row;
-        if (owned.has(here) || (identity !== null && identity === away)) return lost;
+        if (owned.has(here)) return lost;
         if (saves !== "all" && !saves.has(path)) return row;
         owned.add(here);
         return { ...row, identity: here };
@@ -160,7 +161,7 @@ type Answer = { readonly keys: (string | null)[]; readonly added: FileKeyFact[] 
  * The key of each path that `shown` has, and `null` for each other one. A file with no row has its identity as its key,
  * thus the harness follows a rename also for a file with no region.
  */
-function answer(rows: readonly FileKeyFact[], shown: Shown, paths: readonly string[], make: boolean): Result<Answer, FileKeyError> {
+function answer(rows: readonly FileKeyFact[], { shown, isProven }: Sight, paths: readonly string[], make: boolean): Result<Answer, FileKeyError> {
     const keysTaken = new Set(rows.map((row) => row.key));
     const byIdentity = new Map(rows.flatMap((row) => (row.identity === null ? [] : [[row.identity, row] as const])));
     const byPath = new Map(rows.flatMap((row) => (row.isLive ? [[row.path, row] as const] : [])));
@@ -175,7 +176,7 @@ function answer(rows: readonly FileKeyFact[], shown: Shown, paths: readonly stri
         const atPath = byPath.get(path);
         const row = (identity === null ? undefined : byIdentity.get(identity)) ?? atPath;
         if (row !== undefined) {
-            const isSettled = identity === null || row.identity === null || row.identity === identity;
+            const isSettled = row.identity === null || row.identity === identity || (identity === null && isProven);
             if (!isSettled && make) return err({ type: "not_settled", path });
             keys.push(isSettled ? row.key : null);
             continue;
@@ -196,6 +197,12 @@ function answer(rows: readonly FileKeyFact[], shown: Shown, paths: readonly stri
     return ok({ keys, added });
 }
 
+/**
+ * The files that a call knows. `isProven`: a known file that is not in `shown` is not at another path as far as the call can
+ * tell, thus the path of its row names a file that shows no identity.
+ */
+type Sight = { readonly shown: Shown; readonly isProven: boolean };
+
 /** The files that a call knows, and the paths of the files whose identity no pass read. */
 type Recorded = { readonly shown: Shown; readonly unread: ReadonlySet<string> };
 
@@ -215,8 +222,8 @@ type DiskPart = { readonly root: string; readonly above: string; readonly alone:
 type Looked = { readonly shown: Shown; readonly absent: ReadonlySet<string> };
 
 /**
- * The files at `paths` below the root of `part`. When a live row at a path has another identity, also the files beside
- * it, because its file can have another name now. One failed look fails the call.
+ * The files at `paths` below the root of `part`. When a live row at a path has another identity, or the file there shows
+ * none, also the files beside it, because its file can have another name now. One failed look fails the call.
  */
 async function lookFor({ root, above, alone }: DiskPart, rows: readonly FileKeyRow[], paths: readonly string[]): Promise<Result<Looked, FileKeyError>> {
     const shown = new Map<string, string | null>();
@@ -229,7 +236,7 @@ async function lookFor({ root, above, alone }: DiskPart, rows: readonly FileKeyR
             case "seen": {
                 shown.set(above + below, look.identity);
                 const row = live.get(above + below);
-                const isOther = row !== undefined && row.identity !== null && look.identity !== null && row.identity !== look.identity;
+                const isOther = row !== undefined && row.identity !== null && row.identity !== look.identity;
                 if (isOther && !alone) folders.add(below.slice(0, Math.max(0, below.lastIndexOf("/"))));
                 break;
             }
@@ -326,7 +333,7 @@ function inTurn<T>({ kind, id }: FileKeyOwner, work: () => Promise<T>): Promise<
 }
 
 /** The rows of an owner, what is known about its files, and the rows at their places by it. */
-type Placed = { readonly rows: readonly FileKeyRow[]; readonly shown: Shown; readonly placed: readonly FileKeyFact[] };
+type Placed = Sight & { readonly rows: readonly FileKeyRow[]; readonly placed: readonly FileKeyFact[] };
 
 async function placedOf(files: KeyedFiles, paths: readonly string[]): Promise<Result<Placed & Recorded, FileKeyError>> {
     const rows = listFileKeys(files);
@@ -336,15 +343,19 @@ async function placedOf(files: KeyedFiles, paths: readonly string[]): Promise<Re
         ? recordsFor(files.id, rows.value, paths)
         : (await lookFor({ root: files.directory, above: "", alone: false }, rows.value, paths)).map(({ shown }) => ({ shown, unread: new Set() }));
     if (recorded.isErr()) return err(recorded.error);
+    // The records are whole from the end of a pass that saw each file to the next change of a record.
+    const isProven = isSource ? getSourceState(files.id).map((state) => state?.recordsWhole === true) : ok(true);
+    if (isProven.isErr()) return err(isProven.error);
     // During a pass, the record of a renamed file can come after the one of the new file at its old path.
     const saves: ReadonlySet<string> = new Set(isSource ? [] : paths);
-    return ok({ rows: rows.value, ...recorded.value, placed: placeRows(rows.value, { shown: recorded.value.shown, saves, isWhole: false }) });
+    const placed = placeRows(rows.value, { shown: recorded.value.shown, saves, isWhole: false });
+    return ok({ rows: rows.value, ...recorded.value, isProven: isProven.value, placed });
 }
 
 /** The key of each path of an owner, in the order of the paths, or `null` for a path with no file or with no sure key. It writes nothing. */
 export async function findFileKeys(files: KeyedFiles, paths: readonly string[]): Promise<Result<(string | null)[], FileKeyError>> {
     const find = async (): Promise<Result<(string | null)[], FileKeyError>> =>
-        (await placedOf(files, paths)).andThen(({ placed, shown }) => answer(placed, shown, paths, false)).map(({ keys }) => keys);
+        (await placedOf(files, paths)).andThen(({ placed, ...sight }) => answer(placed, sight, paths, false)).map(({ keys }) => keys);
     // The rows and the records of a source are one read of SQLite, thus a slow disk of a person never holds an agent back.
     return files.kind === "index_root" ? find() : inTurn(files, find);
 }
@@ -352,10 +363,10 @@ export async function findFileKeys(files: KeyedFiles, paths: readonly string[]):
 /** The key of each file that an agent draws on or describes, in the order of the paths, made when it has none. `null`: no file is there. */
 export function makeFileKeys(files: KeyedFiles, paths: readonly string[]): Promise<Result<(string | null)[], FileKeyError>> {
     return inTurn(files, async () =>
-        (await placedOf(files, paths)).andThen(({ rows, shown, unread, placed }) => {
+        (await placedOf(files, paths)).andThen(({ rows, unread, placed, ...sight }) => {
             const path = paths.find((asked) => unread.has(asked));
             if (path !== undefined) return err<(string | null)[], FileKeyError>({ type: "not_settled", path });
-            return answer(placed, shown, paths, true).andThen(({ keys, added }) => {
+            return answer(placed, sight, paths, true).andThen(({ keys, added }) => {
                 const moved = files.kind === "analysis" ? changed(rows, placed) : roomFor(added, rows, placed);
                 return writeFileKeys(files, [...moved, ...added]).map(() => keys);
             });
@@ -385,15 +396,15 @@ async function placedOfOpenFile(owner: FileKeyOwner, place: KeyPlace, stagedDir:
         if (staged.kind === "seen" && staged.identity === older && staged.names > 1n) away = older;
     }
     const view: View = { shown, away, saves: new Set([place.path]), isWhole: false };
-    return ok({ rows: rows.value, shown, absent, placed: placeRows(rows.value, view) });
+    return ok({ rows: rows.value, shown, absent, isProven: true, placed: placeRows(rows.value, view) });
 }
 
 /** The key of the file that a person has open, or `null` when it has no region yet. A file that is gone has the key of the row at its path, and a link has none. It writes nothing. */
 export function keyOfOpenFile(owner: FileKeyOwner, place: KeyPlace, stagedDir: string | null): Promise<Result<string | null, FileKeyError>> {
     return inTurn(owner, async () =>
-        (await placedOfOpenFile(owner, place, stagedDir)).andThen(({ placed, shown, absent }) => {
+        (await placedOfOpenFile(owner, place, stagedDir)).andThen(({ placed, absent, ...sight }) => {
             if (absent.has(place.path)) return ok(placed.find((row) => row.isLive && row.path === place.path)?.key ?? null);
-            return answer(placed, shown, [place.path], false).map(({ keys: [key = null] }) => (placed.some((row) => row.key === key) ? key : null));
+            return answer(placed, sight, [place.path], false).map(({ keys: [key = null] }) => (placed.some((row) => row.key === key) ? key : null));
         }),
     );
 }
@@ -401,8 +412,8 @@ export function keyOfOpenFile(owner: FileKeyOwner, place: KeyPlace, stagedDir: s
 /** The key of the file that a person has open, made when it has none. `null`: there is no file to draw on. */
 export function makeKeyOfOpenFile(owner: FileKeyOwner, place: KeyPlace, stagedDir: string | null): Promise<Result<string | null, FileKeyError>> {
     return inTurn(owner, async () =>
-        (await placedOfOpenFile(owner, place, stagedDir)).andThen(({ rows, shown, placed }) =>
-            answer(placed, shown, [place.path], true).andThen(({ keys: [key = null], added }) => {
+        (await placedOfOpenFile(owner, place, stagedDir)).andThen(({ rows, placed, ...sight }) =>
+            answer(placed, sight, [place.path], true).andThen(({ keys: [key = null], added }) => {
                 // In a source, the pass brings a save into the rows. A row ahead of the record would not be found by the agent.
                 const moved = owner.kind === "analysis" ? changed(rows, placed) : roomFor(added, rows, placed);
                 return writeFileKeys(owner, [...moved, ...added]).map(() => key);

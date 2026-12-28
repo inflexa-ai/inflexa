@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -13,6 +13,7 @@ import { present } from "../../../lib/present.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { buildAnalysis } from "../../../test_support/builders.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { writeOldFile } from "../../../test_support/old_file.ts";
 import { lastingIdentityOf } from "../../staging/staging.ts";
 import { diskFileKeys } from "../disk_file_keys.ts";
 
@@ -43,10 +44,10 @@ afterEach(() => {
 describe("the keys that the harness asks for", () => {
     test("each root has the keys of its owner, and a find makes none", async () => {
         const keys = diskFileKeys(directoryOf);
-        writeFileSync(join(home, "original.png"), "x");
+        writeOldFile(join(home, "original.png"), "x");
         const identity = lastingIdentityOf(statSync(join(home, "original.png"), { bigint: true }));
         writeStagedFiles(sourceId, [{ path: "a.png", versionTag: "1:1:1", sizeBytes: 1, sha256: "a".repeat(64), identity }])._unsafeUnwrap();
-        for (const folder of ["own", "sibling"]) writeFileSync(join(home, folder, "a.png"), folder);
+        for (const folder of ["own", "sibling"]) writeOldFile(join(home, folder, "a.png"), folder);
         const roots = [
             { root: { kind: "own" }, owner: { kind: "analysis", id: "a1" } },
             { root: { kind: "sibling", analysisId: "a2" }, owner: { kind: "analysis", id: "a2" } },
@@ -66,7 +67,7 @@ describe("the keys that the harness asks for", () => {
 
     test("the tree of a profile has no keys", async () => {
         const session: Session = { ...own, scope: { kind: "index_root", indexRootId: sourceId } };
-        writeFileSync(join(home, "own", "a.png"), "x");
+        writeOldFile(join(home, "own", "a.png"), "x");
         const keys = diskFileKeys(directoryOf);
         expect((await keys.findKeys(session, { kind: "own" }, ["a.png"]))._unsafeUnwrap()).toEqual([null]);
         expect((await keys.makeKeys(session, { kind: "own" }, ["a.png"]))._unsafeUnwrap()).toEqual([null]);
@@ -80,7 +81,7 @@ describe("the keys that the harness asks for", () => {
 
     test("an error of SQLite is a failure, and not a file with no key", async () => {
         const keys = diskFileKeys(directoryOf);
-        writeFileSync(join(home, "own", "a.png"), "x");
+        writeOldFile(join(home, "own", "a.png"), "x");
         db()._unsafeUnwrap().run("ALTER TABLE file_keys RENAME TO hidden_keys");
         expect((await keys.findKeys(own, { kind: "own" }, ["a.png"]))._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "fileKeys.find" });
         expect((await keys.makeKeys(own, { kind: "own" }, ["a.png"]))._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "fileKeys.make" });

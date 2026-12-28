@@ -13,7 +13,9 @@ import { asStr256 } from "../../../lib/types.ts";
 import { buildAnalysis } from "../../../test_support/builders.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { keyedSource, type KeyedPassOpts, type KeyedSource, type StageHow } from "../../../test_support/keyed_source.ts";
+import { writeOldFile } from "../../../test_support/old_file.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
+import * as staging from "../../staging/staging.ts";
 import { findFileKeys, keyOfOpenFile, makeFileKeys, makeKeyOfOpenFile, settleKeysOfSource } from "../file_keys.ts";
 
 const { getSourceState: realState, listFileKeys } = query;
@@ -40,7 +42,7 @@ afterEach(async () => {
 
 async function write(path: string, content: string): Promise<void> {
     await mkdir(dirname(join(mine, path)), { recursive: true });
-    await writeFile(join(mine, path), content);
+    writeOldFile(join(mine, path), content);
 }
 
 const inSource = (path: string): string => source.inSource(path);
@@ -211,6 +213,138 @@ describe("a file with a region", () => {
     });
 });
 
+// One refused `statx` stops the birth times of each file until the process ends, and the next process gets them again.
+describe("a system that gives no identity for a while", () => {
+    /** Runs `work` as a process that gets no identity. */
+    async function without(work: () => Promise<void>): Promise<void> {
+        const none = spyOn(staging, "lastingIdentityOf").mockReturnValue(null);
+        try {
+            await work();
+            expect(none).toHaveBeenCalled();
+        } finally {
+            none.mockRestore();
+        }
+    }
+
+    test.each(["link", "copy"] as const)("a file keeps its key when its identity goes and comes back, each staged entry a %s", async (how) => {
+        await write("a.tiff", "one");
+        await write("b.tiff", "two");
+        await pass(how);
+        const [a, b] = [await draw("a.tiff"), await draw("b.tiff")];
+        await without(async () => {
+            expect([await opened("a.tiff"), await read("a.tiff"), await draw("a.tiff")]).toEqual([a, a, a]);
+            await writeFile(join(mine, "a.tiff"), "one more");
+            expect([await everywhere("a.tiff", how), await everywhere("b.tiff", how)]).toEqual([
+                [a, a, a],
+                [b, b, b],
+            ]);
+        });
+        expect(await everywhere("a.tiff", how)).toEqual([a, a, a]);
+        await rename(join(mine, "a.tiff"), join(mine, "c.tiff"));
+        expect([await everywhere("c.tiff", how), await everywhere("b.tiff", how)]).toEqual([
+            [a, a, a],
+            [b, b, b],
+        ]);
+    });
+
+    test.each(["link", "copy"] as const)("a key that a file got with no identity stays when the identity comes, each staged entry a %s", async (how) => {
+        await write("a.tiff", "one");
+        let key = "";
+        await without(async () => {
+            await pass(how);
+            key = await draw("a.tiff");
+            expect(await everywhere("a.tiff", how)).toEqual([key, key, key]);
+        });
+        expect(await everywhere("a.tiff", how)).toEqual([key, key, key]);
+        await rename(join(mine, "a.tiff"), join(mine, "b.tiff"));
+        expect(await everywhere("b.tiff", how)).toEqual([key, key, key]);
+    });
+
+    test.each(["link", "copy"] as const)("a file that a person renames in that time gets its key back, each staged entry a %s", async (how) => {
+        await write("a.tiff", "one");
+        await pass(how);
+        const key = await draw("a.tiff");
+        await without(async () => {
+            await rename(join(mine, "a.tiff"), join(mine, "b.tiff"));
+            await pass(how);
+        });
+        expect(await everywhere("b.tiff", how)).toEqual([key, key, key]);
+    });
+
+    test.each(["link", "copy"] as const)(
+        "a file that moves after that time, and before the next look, gets its key back, each staged entry a %s",
+        async (how) => {
+            await write("a.tiff", "one");
+            await pass(how);
+            const key = await draw("a.tiff");
+            await without(() => pass(how));
+            await rename(join(mine, "a.tiff"), join(mine, "b.tiff"));
+            await write("a.tiff", "new");
+            await pass(how);
+            expect([await opened("b.tiff"), await read("b.tiff"), await opened("a.tiff")]).toEqual([key, key, null]);
+        },
+    );
+
+    // On Linux, a new file shows none until its first change, although the files beside it show theirs.
+    test.each(["link", "copy"] as const)("a new file with none, at the old path of a renamed one, never gets its key, each staged entry a %s", async (how) => {
+        await write("a.tiff", "one");
+        await write("x.tiff", "x");
+        await pass(how);
+        const [a, x] = [await draw("a.tiff"), await draw("x.tiff")];
+        await rename(join(mine, "a.tiff"), join(mine, "b.tiff"));
+        await mkdir(join(mine, "sub"));
+        await rename(join(mine, "x.tiff"), join(mine, "sub/x.tiff"));
+        await write("a.tiff", "new");
+        await write("x.tiff", "new x");
+        const fresh = new Set(["a.tiff", "x.tiff"].map(identityAt));
+        const real = staging.lastingIdentityOf;
+        const none = spyOn(staging, "lastingIdentityOf").mockImplementation((facts) => {
+            const identity = real(facts);
+            return identity !== null && fresh.has(identity) ? null : identity;
+        });
+        onTestFinished(() => none.mockRestore());
+        expect([await opened("a.tiff"), await opened("b.tiff"), await opened("sub/x.tiff")]).toEqual([null, a, x]);
+        // The staged link of a file that left its folder still holds it. A copy does not.
+        if (how === "link") expect(await opened("x.tiff")).toBeNull();
+        await pass(how);
+        expect([await opened("a.tiff"), await opened("b.tiff"), await opened("x.tiff"), await opened("sub/x.tiff")]).toEqual([null, a, null, x]);
+        expect([await read("a.tiff"), await read("b.tiff"), await read("x.tiff"), await read("sub/x.tiff")]).toEqual([null, a, null, x]);
+    });
+
+    test.skipIf(process.platform === "win32")("a new file with none gets no key of the older file when the pass cannot read that one", async () => {
+        await write("a.tiff", "one");
+        await pass("copy");
+        const key = await draw("a.tiff");
+        await rename(join(mine, "a.tiff"), join(mine, "b.tiff"));
+        await write("a.tiff", "new");
+        chmodSync(join(mine, "b.tiff"), 0o000);
+        const [fresh, real] = [identityAt("a.tiff"), staging.lastingIdentityOf];
+        const none = spyOn(staging, "lastingIdentityOf").mockImplementation((facts) => (real(facts) === fresh ? null : real(facts)));
+        onTestFinished(() => none.mockRestore());
+        await pass("copy");
+        expect(await read("a.tiff")).toBeNull();
+        expect((await makeFileKeys(owner, [inSource("a.tiff")]))._unsafeUnwrapErr()).toEqual({ type: "not_settled", path: inSource("a.tiff") });
+        chmodSync(join(mine, "b.tiff"), 0o644);
+        await pass("copy");
+        expect([await read("a.tiff"), await read("b.tiff")]).toEqual([null, key]);
+    });
+
+    test("a file of an analysis keeps its key", async () => {
+        const analysis = { kind: "analysis", id: "a1" } as const;
+        const keyAt = async (path: string): Promise<string | null> => (await makeFileKeys({ ...analysis, directory: mine }, [path]))._unsafeUnwrap()[0] ?? null;
+        await write("a.png", "one");
+        await link(join(mine, "a.png"), join(home, "second-name"));
+        const key = await keyAt("a.png");
+        await without(async () => {
+            await writeFile(join(mine, "a.png"), "one more");
+            expect(await keyAt("a.png")).toBe(key);
+        });
+        expect(await keyAt("a.png")).toBe(key);
+        await rename(join(mine, "a.png"), join(mine, "b.png"));
+        expect(await keyAt("b.png")).toBe(key);
+    });
+});
+
 describe("a source whose files are copies", () => {
     test("a rename keeps the key for the person and the agent", async () => {
         await write("a.tiff", "one");
@@ -226,7 +360,7 @@ describe("a source whose files are copies", () => {
         await utimes(join(mine, "a.tiff"), time, time);
         await pass("copy");
         await draw("a.tiff");
-        await copyFile(join(mine, "a.tiff"), join(mine, "b.tiff"));
+        await write("b.tiff", "one");
         await utimes(join(mine, "b.tiff"), time, time);
         await rm(join(mine, "a.tiff"));
         await pass("copy");

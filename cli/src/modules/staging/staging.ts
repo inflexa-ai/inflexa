@@ -87,9 +87,15 @@ export function fileIdentityOf(stats: Pick<BigIntStats, "dev" | "ino">): string 
  * of its drive, and a copy gets others. Without the device, because an external drive gets a new one when it connects
  * again. `null` when the file system gives no birth time, or no inode of its own: an empty file on exFAT and FAT32 has a
  * negative one, which changes.
+ *
+ * On Linux, a birth time that is equal to the change time is a doubt and gives `null`. When the system refuses `statx`, Bun
+ * gives the change time as the birth time, and each edit and each rename moves it. A new file on a good system shows the
+ * same until its first change, and the hard link of a pass is such a change.
  */
-export function lastingIdentityOf({ ino, birthtimeNs }: Pick<BigIntStats, "ino" | "birthtimeNs">): string | null {
-    return birthtimeNs > 0n && ino > 0n ? `${ino.toString(36)}-${birthtimeNs.toString(36)}` : null;
+export function lastingIdentityOf(stats: Pick<BigIntStats, "ino" | "birthtimeNs" | "ctimeNs">, platform: NodeJS.Platform = process.platform): string | null {
+    const { ino, birthtimeNs, ctimeNs } = stats;
+    if (birthtimeNs <= 0n || ino <= 0n || (platform === "linux" && birthtimeNs === ctimeNs)) return null;
+    return `${ino.toString(36)}-${birthtimeNs.toString(36)}`;
 }
 
 /** What the `lstat` of one entry of a folder showed. */

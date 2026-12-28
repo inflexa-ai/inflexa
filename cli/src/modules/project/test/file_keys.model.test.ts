@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { accessSync, chmodSync, constants, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { listFileKeys } from "../../../db/primary_query.ts";
@@ -7,6 +7,7 @@ import { present } from "../../../lib/present.ts";
 import { freshDb } from "../../../test_support/db.ts";
 import { keyedSource, type KeyedSource } from "../../../test_support/keyed_source.ts";
 import { recordsOf } from "../../../test_support/source_store.ts";
+import { writeOldFile } from "../../../test_support/old_file.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 import { SOURCE_RECORDS, type SourceRecords } from "../../staging/pass.ts";
 import { lastingIdentityOf } from "../../staging/staging.ts";
@@ -62,7 +63,7 @@ beforeEach(() => {
     root = realTempDir("key-model-");
     source = keyedSource(root, join(root, "mine"));
     for (const folder of ["other", "single"]) mkdirSync(join(root, folder));
-    writeFileSync(join(root, "single/one"), "one");
+    writeOldFile(join(root, "single/one"), "one");
     entries = { other: source.add(join(root, "other"), true), single: source.add(join(root, "single/one"), false) };
 });
 
@@ -108,7 +109,7 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
             };
             const write = (path: string): void => {
                 clear(path);
-                writeFileSync(at(path), `${path} ${random(1_000_000)}`);
+                writeOldFile(at(path), `${path} ${random(1_000_000)}`);
             };
             /** A file that the steps can move, or `none`. */
             const anyFile = (): string => pick([...[...disk.keys()].filter((path) => path !== TICK && !STAYS.includes(path)), "none"]);
@@ -167,7 +168,7 @@ describe.each(["link", "copy"] as const)("the keys of a source against a plain l
                 save: () => {
                     const path = anyFile();
                     if (!disk.has(path)) return;
-                    writeFileSync(at("saved"), `a save ${random(1_000_000)}`);
+                    writeOldFile(at("saved"), `a save ${random(1_000_000)}`);
                     renameSync(at("saved"), at(path));
                     disk.set(path, (files += 1));
                 },

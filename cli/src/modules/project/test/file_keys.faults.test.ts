@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import * as promises from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -13,6 +13,7 @@ import { buildAnalysis } from "../../../test_support/builders.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { keyedSource, type KeyedSource, type StageHow } from "../../../test_support/keyed_source.ts";
 import { recordsOf } from "../../../test_support/source_store.ts";
+import { writeOldFile } from "../../../test_support/old_file.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 import { lastingIdentityOf } from "../../staging/staging.ts";
 import { findFileKeys, makeFileKeys, type KeyedFiles } from "../file_keys.ts";
@@ -36,11 +37,12 @@ const faults: { seen: Map<string, number>; calls: string[]; fail: string; code: 
 
 const uuid = z.uuid();
 
-/** The path of a call below the home of the test. The names of the temporary files change in each pass. */
+/** The path of a call below the home of the test. The names of the temporary files and the numbers of the open files change in each pass. */
 function placeOf(path: unknown): string {
     if (typeof path !== "string") return "";
     const segments = path.replace(home, "").split("/");
-    return segments.map((segment) => (uuid.safeParse(segment).success ? "*" : segment)).join("/");
+    const isOfOpenFile = path.startsWith("/proc/self/fd/");
+    return segments.map((segment, at) => (uuid.safeParse(segment).success || (isOfOpenFile && at === 4) ? "*" : segment)).join("/");
 }
 
 function call<T>(name: string, place: string, real: () => Promise<T>): Promise<T> {
@@ -123,7 +125,7 @@ const at = (path: string): string => join(home, path);
 
 function write(path: string): void {
     mkdirSync(dirname(at(path)), { recursive: true });
-    writeFileSync(at(path), path);
+    writeOldFile(at(path), path);
 }
 
 /** One source with two folders and one file of the person, its keys, then the changes, and a pass whose call `fail` fails. It gives the calls of the pass. */
@@ -151,7 +153,7 @@ async function trial(how: StageHow, code: string, fail: string): Promise<string[
     }
     rmSync(at(`moving-${files.indexOf("mine/deleted")}`));
     for (const path of NEWER) {
-        writeFileSync(at("saved"), `new ${path}`);
+        writeOldFile(at("saved"), `new ${path}`);
         renameSync(at("saved"), at(path));
     }
     symlinkSync(at("mine/g"), at("mine/link"));
