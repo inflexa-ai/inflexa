@@ -46,7 +46,7 @@ Outside a transaction, a caller MUST wait while the database is away, while it r
 
 ### Requirement: Each kept fact reaches the log
 
-The recorder MUST send each kept fact to the log of the host, signed, in the order in which the facts were kept. It MUST send again after an answer that got lost, and the entry MUST then be the same one. When the host does not answer, or answers that a later try can pass, the facts MUST wait, and no run, chat, or report sees it. An analysis whose facts wait MUST NOT stop the facts of another one. The other one can wait for the time limit of a request, when more analyses than the recorder sends at one time have a log that hangs. The harness MUST make no request to a host in a transaction. After a signature of a page of facts failed, also because the signer of the host threw, the recorder MUST start no other signature for that page.
+The recorder MUST send each kept fact to the log of the host, signed, in the order in which the facts were kept. It MUST send again after an answer that got lost, and the entry MUST then be the same one. When the host does not answer, or answers that a later try can pass, the facts MUST wait, and no run, chat, or report sees it. An analysis whose facts wait MUST NOT stop the facts of another one. The other one can wait for the time limit of a request, when more analyses than the recorder sends at one time have a log that hangs. The harness MUST make no request to a host in a transaction. After the recorder saw that a signature of a page of facts failed, also because the signer of the host threw, it MUST start no other signature for that page.
 
 #### Scenario: The answer of the log gets lost
 
@@ -66,4 +66,4 @@ The recorder MUST send each kept fact to the log of the host, signed, in the ord
 #### Scenario: The signer of the host throws
 
 - **WHEN** an analysis has 64 waiting facts, and the signer throws at each request
-- **THEN** the signer gets only the requests that started before its first failure, and the facts wait
+- **THEN** the signer gets only the requests that started before the recorder saw its first failure, and the facts wait
