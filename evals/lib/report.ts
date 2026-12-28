@@ -32,6 +32,8 @@ export const ReportSchema = z.object({
     promptDigest: z.string(),
     /** False while the run goes on, and in the report of a run that stopped: the report holds only the trials that finished. */
     complete: z.boolean().optional(),
+    /** What the numbers do not show, for example that the report joins more than one run. */
+    note: z.string().optional(),
     cases: z.array(CaseReportSchema),
 });
 
