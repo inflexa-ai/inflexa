@@ -60,7 +60,7 @@ export function storedProfile({ summary, organism, files }: StudyProfile): DataP
         const pattern = `/project/${SOURCE_ID}/${path}`;
         return {
             id: pattern,
-            target: { kind: "file", path: pattern },
+            target: { kind: "file", path: pattern, fileKey: null },
             facts: { pattern, members: 1, files: 1, bytes: 1_000, formats: [{ format: format.toLowerCase(), count: 1 }], slots: [], companions: null, header: null },
             note: { description, kind, ...(watchOut === undefined ? {} : { watchOut }) },
             within: null,
@@ -94,6 +94,8 @@ export function profiledSourceOf(study: StudyProfile): ProfiledIndexRoot {
         completedAt: result.profiledAt,
         hasResult: true,
         result,
+        withheld: null,
+        withheldItems: new Map(),
         fileCount: result.partition.keptFiles,
     };
 }

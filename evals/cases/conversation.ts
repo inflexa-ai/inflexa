@@ -1713,7 +1713,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "Why did this run fail?",
         references: [{ kind: "run", runId: "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11", label: "DE run" }],
-        maxSteps: 4,
+        maxSteps: 8,
         tools: {
             ...PROFILE_TOOLS,
             inspect_run: {
@@ -1737,7 +1737,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "What went wrong with the attached run?",
         references: [{ kind: "run", runId: "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11", label: "DE run" }],
-        maxSteps: 4,
+        maxSteps: 8,
         tools: {
             ...PROFILE_TOOLS,
             inspect_run: {

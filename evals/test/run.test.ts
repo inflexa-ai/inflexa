@@ -43,6 +43,12 @@ describe("runTrial", () => {
         expect(request?.prompt[0]).toMatchObject({ role: "system", content: agent.systemPrompt });
     });
 
+    test("counts the model that answered each call, and not the model that the request names", async () => {
+        const model = scriptedModel([{ ...reply([text("Done.")], "stop", { inputTokens: 10, outputTokens: 2 }), modelId: "another-model" }]);
+        const result = await runTrial(evalCase({}), { agents, provider: model.provider, trialTimeoutMs: 10_000 });
+        expect(result).toMatchObject({ kind: "graded", servedModels: { "another-model": 1 } });
+    });
+
     test("stops at maxSteps, and an unscripted tool gives an error result", async () => {
         const model = scriptedModel([callTools(toolCall("c1", "inspect_run", {})), callTools(toolCall("c2", "inspect_run", {}))]);
         const result = await runTrial(evalCase({ maxSteps: 1 }), { agents, provider: model.provider, trialTimeoutMs: 10_000 });
