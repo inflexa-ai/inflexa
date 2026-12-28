@@ -35,6 +35,7 @@ import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from
 import { EMPTY_PROJECT_VIEW, type ResolveProjectView } from "../../../../workspace/project-view.js";
 import { createAgentTools, type AgentRole } from "../../../../tools/agents.js";
 import type { Tool, ToolContext } from "../../../../tools/define-tool.js";
+import { createPostgresMemory } from "../../../../memory/postgres-memory.js";
 
 /** A pause whose reads of the host run with no row. */
 const inPlace = <T>(reads: () => Promise<T>): Promise<T> => reads();
@@ -141,6 +142,7 @@ function sendTool(
     const role = createRunAgentRole(
         {
             pool: rig.pool,
+            memory: createPostgresMemory({ pool: rig.pool }),
             kinds,
             watches: createThreadWatches(() => listener),
             instances,

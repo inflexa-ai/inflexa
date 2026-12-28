@@ -278,6 +278,29 @@ export function stepMemoryFromEntries(derived: readonly MemoryEntryWithState[]):
     return { goal, constraints };
 }
 
+/** The goal of an analysis, and its confirmed findings, each on one line, for an agent that says what the analysis is about. */
+export type AnalysisSoFar = { readonly goal: string; readonly findings: readonly string[] };
+
+export const EMPTY_ANALYSIS_SO_FAR: AnalysisSoFar = { goal: "", findings: [] };
+
+const SO_FAR_LIMITS = { goalChars: 500, findingChars: 300, findings: 5 } as const;
+
+/**
+ * The newest active goal and the newest confirmed findings of `entries`, in the order of the log. A medium finding that
+ * a second run supports stays out: an agent writes that link, and nothing proves the run of it.
+ */
+export function analysisSoFarOf(entries: readonly MemoryEntryWithState[]): AnalysisSoFar {
+    // A model wrote each text, thus none of them can open a line or a heading of its own in the seed of an agent.
+    const line = (text: string, max: number): string => cleanFreeText(collapseWhitespace(text), max);
+    const ordered = [...entries].sort((a, b) => a.seq - b.seq);
+    const goal = ordered.filter((entry) => entry.type === "goal" && entry.state === "active" && entry.confidence !== "low").at(-1);
+    const findings = ordered.filter((entry) => entry.confirmed && entry.confidence === "high");
+    return {
+        goal: goal === undefined ? "" : line(goal.text, SO_FAR_LIMITS.goalChars),
+        findings: findings.slice(-SO_FAR_LIMITS.findings).map((finding) => line(finding.title ?? finding.text, SO_FAR_LIMITS.findingChars)),
+    };
+}
+
 const RELEVANCE_STOP_WORDS: ReadonlySet<string> = new Set([
     "the",
     "and",

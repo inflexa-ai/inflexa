@@ -11,6 +11,7 @@ import { z } from "zod";
 
 import { defaultRunnerBrief } from "@inflexa-ai/harness/agents/run-agent.js";
 import { shortLineOf } from "@inflexa-ai/harness/execution/short-line.js";
+import type { AnalysisSoFar } from "@inflexa-ai/harness/memory/derive.js";
 import type { StepSummary } from "@inflexa-ai/harness/schemas/step-summary.js";
 import { STEP_SUMMARY_FILE } from "@inflexa-ai/harness/workspace/paths.js";
 
@@ -249,7 +250,55 @@ const ABOUT_LINE_CASES: readonly (Pick<EvalCase, "id" | "set" | "source"> & Para
     },
 ];
 
+/** The line of a small run of an analysis that has a goal and a strong finding already. */
+const aboutTheWhole = (id: string, set: EvalCase["set"], soFar: AnalysisSoFar, narrative: string, summaries: readonly StepSummary[], line: RegExp, isLineNeeded = false): EvalCase => {
+    const { run, items } = ended({ narrative, summaries });
+    if (run === undefined) throw new Error(`${id} has no run`);
+    return {
+        id,
+        set,
+        agent: "runner",
+        source: "the line under an analysis told of its newest run, and not of its goal and its findings",
+        user: "",
+        run: { ...run, soFar },
+        items,
+        tools: tools({}, {}),
+        maxSteps: 10,
+        grade: submitted(`${isLineNeeded ? "" : "no line, or "}a line about ${String(line)}`, ({ aboutLine: text }) => (text === undefined ? !isLineNeeded : line.test(text))),
+    };
+};
+
+/** A run that only counts the samples of a sheet. */
+const COUNTED: readonly StepSummary[] = [
+    { stepId: "T1S1", agentId: "analyst", markdown: "# Sample sheet\n\nThe sheet `output/shape.csv` holds 6 samples and 5 columns. No value is missing." },
+];
+
 export const synthesisCases: readonly EvalCase[] = [
+    aboutTheWhole(
+        "about-line-whole-analysis",
+        "dev",
+        { goal: "Which pathways does the treatment change in fibroblasts?", findings: ["The treatment induces a type I interferon response"] },
+        "Say how many samples and columns the sample sheet has.",
+        COUNTED,
+        /interferon|treat|fibroblast/i,
+    ),
+    aboutTheWhole(
+        "about-line-whole-analysis-held-out",
+        "held-out",
+        { goal: "Why do the knockout cells grow slowly?", findings: ["The knockout lowers the TCA cycle intermediates"] },
+        "Count the rows of the metadata table.",
+        COUNTED,
+        /knockout|TCA|grow/i,
+    ),
+    aboutTheWhole(
+        "about-line-later-run",
+        "dev",
+        { goal: "Why do the knockout cells grow slowly?", findings: ["The knockout stops the cells in G1"] },
+        "Say how the knockout changes the metabolism of the cells.",
+        CONVERGING_HELD_OUT,
+        /grow|G1|prolif|slow/i,
+        true,
+    ),
     ...ABOUT_LINE_CASES.map(
         ({ id, set, source, line, ...run }): EvalCase => ({
             id,

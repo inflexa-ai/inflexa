@@ -52,6 +52,8 @@ import { AnalysisStepSchema, RunnerBriefSchema } from "../schemas/workflow-state
 import type { RunSynthesis } from "../schemas/run-synthesis.js";
 import { MAX_PROJECTED_INDEX_ROOTS } from "../app/data-profile-orientation.js";
 import { readSessionProfiles } from "../app/session-profiles.js";
+import { analysisSoFarOf, EMPTY_ANALYSIS_SO_FAR, type AnalysisSoFar } from "../memory/derive.js";
+import type { MemoryEntryWithState, MemoryPort } from "../memory/port.js";
 import { readInstance, type AgentInstance } from "../state/agent-instances.js";
 import type { ScriptRuntime } from "../tools/script/run-script.js";
 import type { AgentRole } from "../tools/agents.js";
@@ -119,7 +121,11 @@ const SALVAGE_NUDGE =
 /** The requests of the salvage: one submit, and a fix of a refused submission. */
 const SALVAGE_REQUESTS = 3;
 
+/** The goals and the findings that the seed of a run agent reads, each. */
+const MEMORY_ENTRIES_READ = 50;
+
 export type RunAgentDeps = RunAgentToolDeps & {
+    readonly memory: MemoryPort;
     readonly provider: ChatProvider;
     readonly embedding: EmbeddingProvider;
     readonly model: string;
@@ -357,12 +363,31 @@ export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest):
         return { handle: instance.handle, generation: instance.generation, text: "" };
     }
     const session = forSubAgent(request.session ?? runSession, RUN_AGENT_ID);
+    const readSoFar = async (analysisId: string): Promise<AnalysisSoFar> => {
+        // A read for each type, thus many findings never displace the goal.
+        const reads = await Promise.all(
+            (["goal", "finding"] as const).map((type) =>
+                deps.memory.recall({ scope: { kind: "analysis", analysisId }, query: "", types: [type], includeInactive: false, limit: MEMORY_ENTRIES_READ }),
+            ),
+        );
+        const entries: MemoryEntryWithState[] = [];
+        for (const read of reads) {
+            if (read.isErr()) {
+                logger.warn("the memory read failed, thus the run agent starts with no goal and no earlier finding", { error: read.error.type });
+                return EMPTY_ANALYSIS_SO_FAR;
+            }
+            if (read.value.kind === "analysis") entries.push(...read.value.hits.map((hit) => hit.entry));
+        }
+        return analysisSoFarOf(entries);
+    };
     const seed = await durably("run-agent.seed", async () => {
         const view = await viewWhenHostAnswers(request.pause, () => deps.workspaceFs.readAccess.view(runSession));
         const profiles = unwrapOrThrow(
             await readSessionProfiles({ pool: deps.pool, viewOf: () => okAsync(view) }, runSession, { fullResults: MAX_PROJECTED_INDEX_ROOTS }),
         );
-        return composeRunAgentSeed(run, profiles);
+        // Only the first turn opens with the seed, thus a later turn reads no memory for it.
+        const soFar = turn.history.length > 0 ? EMPTY_ANALYSIS_SO_FAR : await readSoFar(run.analysisId);
+        return composeRunAgentSeed(run, profiles, soFar);
     });
     const opening = turn.openingWith(seed, { keepItems: true });
     // The run agent has no person: an attached credential that needs a sign-in pauses the turn under the run. A call

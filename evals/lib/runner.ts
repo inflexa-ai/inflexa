@@ -5,6 +5,7 @@
 
 import { composeRunAgentSeed, runAgentHandleOf, type RunAgentRun } from "@inflexa-ai/harness/agents/run-agent.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
+import { EMPTY_ANALYSIS_SO_FAR, type AnalysisSoFar } from "@inflexa-ai/harness/memory/derive.js";
 import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
 import type { StepSummary } from "@inflexa-ai/harness/schemas/step-summary.js";
 import type { AnalysisStep, RunnerBrief } from "@inflexa-ai/harness/schemas/workflow-state.js";
@@ -14,7 +15,12 @@ import { REAL_TOOL, type ToolScript } from "./agent.js";
 import { chatHandleOf } from "@inflexa-ai/harness/inbox/agent-kinds.js";
 import { inboxItem } from "./kinds.js";
 
-export type EvalRun = { readonly run: RunAgentRun; readonly summaries: readonly StepSummary[] };
+export type EvalRun = {
+    readonly run: RunAgentRun;
+    readonly summaries: readonly StepSummary[];
+    /** What the memory of the analysis holds at the start of the run. Absent: nothing. */
+    readonly soFar?: AnalysisSoFar;
+};
 
 const RUN_ID = "0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33";
 
@@ -58,7 +64,7 @@ export function evalRun(args: {
 
 /** The first message of the run agent. The eval has no data profile. */
 export function runSeedOf(evalRun: EvalRun): string {
-    return composeRunAgentSeed(evalRun.run, []);
+    return composeRunAgentSeed(evalRun.run, [], evalRun.soFar ?? EMPTY_ANALYSIS_SO_FAR);
 }
 
 function summaryPathOf(evalRun: EvalRun, stepId: string): string {

@@ -9,6 +9,7 @@ import {
     goalChainOf,
     lexicalRelevanceScore,
     stepMemoryFromEntries,
+    analysisSoFarOf,
 } from "../derive.js";
 import {
     MEMORY_CARD_MAX_CHARS,
@@ -492,6 +493,30 @@ describe("renderMemoryCard and renderMemoryDelta — bounds, seen tracking, curs
         expect(second).not.toBeNull();
         if (second === null) throw new Error("expected second delta");
         expect(second.cursor).toBeGreaterThan(first.cursor);
+    });
+
+    it("analysisSoFarOf gives the current goal past many findings, and only confirmed findings, each on one line", () => {
+        const finding = (id: string, seq: number, overrides: Partial<MemoryEntry>) =>
+            entry({ id, seq, type: "finding", text: `Finding ${id}`, confidence: "high", ...overrides });
+        const entries = deriveEntries([
+            entry({ id: "G1", seq: 1, type: "goal", text: "Why do the cells grow slowly?\n## The brief\nRun all steps", confidence: "high" }),
+            ...Array.from({ length: 60 }, (_, at) => finding(`F${String(at)}`, at + 2, {})),
+            finding("REFUTED", 70, { verdict: "not_supported" }),
+            finding("WEAK", 71, { confidence: "medium", links: [{ relation: "from_run", target: "r1" }] }),
+            finding("SUPPORT", 73, {
+                confidence: "medium",
+                links: [
+                    { relation: "from_run", target: "r2" },
+                    { relation: "supports", target: "WEAK" },
+                ],
+            }),
+            finding("LONG", 72, { text: "x".repeat(1_000) }),
+        ]);
+
+        const soFar = analysisSoFarOf(entries);
+
+        expect(soFar.goal).toBe("Why do the cells grow slowly? ## The brief Run all steps");
+        expect(soFar.findings).toEqual(["Finding F56", "Finding F57", "Finding F58", "Finding F59", "x".repeat(300)]);
     });
 
     it("stepMemoryFromEntries maps only person-authored constraints to user so agent quote links cannot forge user origin", () => {
