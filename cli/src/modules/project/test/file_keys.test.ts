@@ -4,6 +4,7 @@ import { chmodSync, statSync } from "node:fs";
 import { copyFile, link, mkdir, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import { db } from "../../../db/primary.ts";
 import { insertAnchor } from "../../../db/primary_mutation.ts";
 import * as query from "../../../db/primary_query.ts";
 import { env } from "../../../lib/env.ts";
@@ -586,6 +587,14 @@ describe("a region that an agent draws", () => {
         expect((await findFileKeys(owner, asked))._unsafeUnwrap()).toEqual([identityAt("a.tiff"), key]);
     });
 
+    test("a record with no identity gives no key, and an agent that draws gets an error", async () => {
+        await write("a.tiff", "one");
+        await pass();
+        db()._unsafeUnwrap().run("UPDATE staged_files SET identity = NULL");
+        expect(await read("a.tiff")).toBeNull();
+        expect((await makeFileKeys(owner, [inSource("a.tiff")]))._unsafeUnwrapErr()).toEqual({ type: "not_settled", path: inSource("a.tiff") });
+    });
+
     test("a file that is not staged gets no key", async () => {
         expect(await drawn("a.tiff")).toBeNull();
         expect(listFileKeys(owner)._unsafeUnwrap()).toEqual([]);
@@ -624,6 +633,13 @@ describe.each(["link", "copy"] as const)("a call between the records of a pass a
             },
         });
         expect([await opened("a.tiff"), await opened("b.tiff"), newer === older]).toEqual([newer, older, false]);
+        const rows = listFileKeys(owner)._unsafeUnwrap();
+        expect(rows.flatMap((row) => (row.goneAt === null ? [[row.key, row.path]] : [])).toSorted()).toEqual(
+            [
+                [newer, inSource("a.tiff")],
+                [older, inSource("b.tiff")],
+            ].toSorted(),
+        );
         await pass(how);
         expect([await read("a.tiff"), await read("b.tiff")]).toEqual([newer, older]);
     });

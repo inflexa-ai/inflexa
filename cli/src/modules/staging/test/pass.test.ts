@@ -886,6 +886,19 @@ describe("what a pass proves", () => {
         },
     );
 
+    test.skipIf(noPosixModes || isRoot)("a folder that is empty now is no proof while its staged files do not read", async () => {
+        const dir = folderWith(files);
+        const { sourceId } = add(dir);
+        await pass(sourceId);
+        const before = recordsOf(sourceId);
+        renameSync(dir, `${dir}-away`);
+        mkdirSync(dir);
+        const stagedEntry = join(sourcesDir, sourceId, "files", "trial");
+        chmodSync(stagedEntry, 0o000);
+        await pass(sourceId).finally(() => chmodSync(stagedEntry, 0o755));
+        expect([isWhole(sourceId), placesOf(sourceId), recordsOf(sourceId)]).toEqual([false, ["trial"], before]);
+    });
+
     test("a refused item is no proof", async () => {
         const dir = folderWith(files);
         const { sourceId } = add(dir);
@@ -906,7 +919,8 @@ describe("what a pass proves", () => {
             },
         ],
     ])("a file that %s after the walk saw it is no proof, because it can be at a place that the walk read before", async (_, change) => {
-        const dir = folderWith({ ...files, "z.csv": "z" });
+        // The files before it fill the stage, thus the stage opens it after the change.
+        const dir = folderWith({ ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`f${i}.csv`, "f"])), "z.csv": "z" });
         const { sourceId } = add(dir);
         const lost = passed(await pass(sourceId, optsWith({ link: afterWalk(() => change(join(dir, "z.csv"))) })));
         expect([isWhole(sourceId), placesOf(sourceId), lost.sight.isLost]).toEqual([false, ["trial/z.csv"], true]);
