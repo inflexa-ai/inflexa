@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,32 +10,44 @@ import type { EvalCase } from "../lib/case.js";
 import {
     buildReport,
     compareReports,
-    failedTrialsPath,
     partialReport,
     regressions,
+    reportText,
     ReportSchema,
+    trialsPath,
     type CaseReport,
     type Report,
     type ReportMeta,
 } from "../lib/report.js";
 import type { TrialResult } from "../lib/run.js";
-import { wilson } from "../lib/stats.js";
 
-function caseReport(id: string, passes: number, trials: number, set: CaseReport["set"] = "dev"): CaseReport {
-    return { id, set, source: "test", trials, passes, errors: 0, rate: passes / trials, interval: wilson(passes, trials), results: [] };
+function caseReport(id: string, passed: number, trials: number): CaseReport {
+    return { id, passed, trials };
 }
 
-function report(digest: string, cases: readonly CaseReport[]): Report {
+function report(promptDigest: string, cases: readonly CaseReport[]): Report {
+    return { model: "m", date: "2026-10-27", promptDigest, cases: [...cases] };
+}
+
+function graded(pass: boolean, detail: string): TrialResult {
     return {
-        version: 1,
-        startedAt: "2026-10-27T00:00:00.000Z",
-        promptDigest: digest,
-        provider: { kind: "anthropic", model: "m" },
-        trialsPerCase: 10,
-        k: 3,
-        cases: [...cases],
+        kind: "graded",
+        pass,
+        detail,
+        calls: [{ step: 1, tool: "read_table", input: { path: "a.csv" }, refused: false, ok: true, value: { rows: ["VALUE"] } }],
+        asks: [],
+        text: "the reply",
+        usage: { inputTokens: 1_000, outputTokens: pass ? 100 : 300 },
+        servedModels: { "claude-opus-5-5": 2 },
+        durationMs: 1200,
+        finishReason: "stop",
+        stepFinishes: ["stop"],
+        capped: false,
     };
 }
+
+const META: ReportMeta = { model: "m", commit: "abc", date: "2026-12-28", promptDigest: "d" };
+const CASE: EvalCase = { id: "c", set: "dev", source: "test", user: "hi", maxSteps: 1, grade: () => ({ pass: true, detail: "ok" }) };
 
 describe("compareReports", () => {
     test("pairs the cases by id, and marks only a difference whose interval leaves zero", () => {
@@ -81,7 +93,7 @@ describe("compareReports", () => {
     test("the gate fails a candidate whose trials failed with an error, and a case that only one report grades", () => {
         const baseline = report("a", [caseReport("kept", 5, 5), caseReport("lost", 5, 5)]);
         const errored: CaseReport = { ...caseReport("kept", 1, 1), errors: 4 };
-        const candidate = report("b", [errored, { ...caseReport("lost", 0, 1), trials: 0, passes: 0, rate: 0, errors: 5 }]);
+        const candidate = report("b", [errored, { ...caseReport("lost", 0, 0), errors: 5 }]);
 
         expect(regressions(compareReports(baseline, candidate))).toEqual([
             "case lost is not graded in both reports",
@@ -92,132 +104,63 @@ describe("compareReports", () => {
 });
 
 describe("the cost of a comparison", () => {
-    /** A case whose graded trials each used `input` input tokens and `output` output tokens. */
-    function costed(id: string, input: number, output: number): CaseReport {
-        const trial = { kind: "graded", pass: true, usage: { inputTokens: input, outputTokens: output } };
-        return { ...caseReport(id, 3, 3), results: [trial, trial, trial] };
-    }
-
-    test("gives each case its mean token volume, and gates a set whose cost rises across the cases", () => {
-        const ids = ["a", "b", "c", "d"];
-        const baseline = report(
-            "a",
-            ids.map((id) => costed(id, 90_000, 2_000)),
-        );
-        const dearer = compareReports(
-            baseline,
-            report(
-                "b",
-                ids.map((id, i) => costed(id, 120_000 + i * 1_000, 2_000)),
-            ),
-        );
+    test("gates a set whose token volume rises across the cases", () => {
+        const costed = (from: number) => report("a", ["a", "b", "c", "d"].map((id, i) => ({ ...caseReport(id, 3, 3), tokens: from + i * 1_000 })));
+        const dearer = compareReports(costed(100_000), costed(130_000));
         expect(dearer.cases[0]?.cost).toEqual({ baseline: 100_000, candidate: 130_000 });
         expect(regressions(dearer)).toEqual(["set dev cost rose"]);
-
-        const cheaper = compareReports(
-            baseline,
-            report(
-                "b",
-                ids.map((id, i) => costed(id, 60_000 + i * 1_000, 2_000)),
-            ),
-        );
-        expect(regressions(cheaper)).toEqual([]);
-        expect(cheaper.costs.dev?.estimate).toBeLessThan(0);
+        expect(regressions(compareReports(costed(100_000), costed(70_000)))).toEqual([]);
     });
 });
 
-describe("buildReport", () => {
-    test("keeps the grade, the names of the calls, and the short error of each failed call, and no input, value, or text", () => {
-        const trial = (pass: boolean): TrialResult => ({
-            kind: "graded",
-            pass,
-            detail: pass ? "ok" : "no export",
-            calls: [
-                { step: 1, tool: "read_table", input: { path: "a.csv" }, refused: false, ok: true, value: { rows: ["VALUE"] } },
-                { step: 2, tool: "grep", input: { pattern: "x" }, refused: false, ok: false, error: "e".repeat(5_000) },
-                { step: 3, tool: "skill_read", input: { skill: "enrichment", path: "SKILL.md" }, refused: false, ok: true },
-            ],
-            asks: [],
-            text: "the reply",
-            servedModels: { "claude-opus-5-5": 2 },
-            durationMs: 1200,
-            finishReason: "stop",
-            stepFinishes: ["tool-calls", "stop"],
-            capped: false,
-        });
-        const report = buildReport(
-            { startedAt: "2026-10-29T00:00:00Z", promptDigest: "d", provider: { kind: "anthropic", model: "m" }, trialsPerCase: 2, k: 1 },
-            [{ id: "c", set: "dev", source: "test", user: "hi", maxSteps: 1, grade: () => ({ pass: true, detail: "ok" }) }],
-            new Map([["c", [trial(true), trial(false), { kind: "error", error: "stalled" }]]]),
-        );
+describe("the report file", () => {
+    test("holds the header and one line for each case: the count, the token volume, and one sentence for a failure", () => {
+        const other: EvalCase = { ...CASE, id: "c-held-out", set: "held-out" };
+        const results = new Map([
+            ["c", [graded(true, "ok"), graded(false, "no export\nof h.all.v2024 found (calls: read_file, grep). More text."), { kind: "error" as const, error: "stalled" }]],
+            ["c-held-out", [graded(true, "ok")]],
+        ]);
+        const text = reportText(buildReport(META, [CASE, other], results));
 
-        const kept = (pass: boolean) => ({
-            kind: "graded",
-            pass,
-            detail: pass ? "ok" : "no export",
-            finishReason: "stop",
-            capped: false,
-            servedModels: { "claude-opus-5-5": 2 },
-            durationMs: 1200,
-            tools: ["read_table", "grep!", "skill_read(enrichment/SKILL.md)"],
-            failedCalls: [{ tool: "grep", error: "e".repeat(300) }],
-        });
-        expect(report.cases[0]?.results).toEqual([kept(true), kept(false), { kind: "error", error: "stalled" }]);
+        expect(text.split("\n").filter((line) => line.includes('"id"'))).toEqual([
+            '    {"id":"c","passed":1,"trials":2,"errors":1,"tokens":2000,"reason":"no export of h.all.v2024 found."},',
+            '    {"id":"c-held-out","passed":1,"trials":1,"tokens":1500}',
+        ]);
+        expect(parseJsonAs(text, ReportSchema)).toMatchObject(META);
+    });
+
+    test("cuts a long reason", () => {
+        const [line] = buildReport(META, [CASE], new Map([["c", [graded(false, "e".repeat(5_000))]]])).cases;
+        expect(line?.reason).toHaveLength(201);
+    });
+
+    test("the kept result of the repository is one file, and it has the form of a report", () => {
+        const kept = spawnSync("git", ["ls-files", "../results"], { cwd: import.meta.dir, encoding: "utf8" }).stdout.trim().split("\n");
+        expect(kept).toEqual(["../results/latest.json"]);
+        expect(parseJsonAs(readFileSync(join(import.meta.dir, "..", "results", "latest.json"), "utf8"), ReportSchema).cases.length).toBeGreaterThan(0);
     });
 });
 
 describe("partialReport", () => {
-    test("writes the trials that finished after each trial, thus a run that stops keeps them", async () => {
+    test("writes the report and the full record of each trial as the trials end, and drops the record of an earlier run", async () => {
         const out = join(mkdtempSync(join(tmpdir(), "evals-partial-")), "report.json");
-        const evalCase: EvalCase = { id: "c", set: "dev", source: "test", user: "hi", maxSteps: 1, grade: () => ({ pass: true, detail: "ok" }) };
-        const meta: ReportMeta = {
-            startedAt: "2026-12-09T00:00:00Z",
-            promptDigest: "d",
-            provider: { kind: "anthropic", model: "m" },
-            trialsPerCase: 3,
-            k: 1,
-            complete: false,
-        };
-        const partial = partialReport(out, (finished) => buildReport(meta, [evalCase], finished));
+        writeFileSync(trialsPath(out), "an earlier run\n");
+        const partial = partialReport(out, (finished) => buildReport({ ...META, complete: false }, [CASE], finished));
 
-        partial.add(evalCase, { kind: "error", error: "stalled" });
-        partial.add(evalCase, { kind: "error", error: "stalled" });
+        partial.add(CASE, graded(true, "ok"));
+        partial.add(CASE, { kind: "error", error: "stalled" });
         await partial.settled();
 
-        const written = parseJsonAs(readFileSync(out, "utf8"), ReportSchema);
-        expect(written.complete).toBe(false);
-        expect(written.cases[0]?.errors).toBe(2);
+        expect(parseJsonAs(readFileSync(out, "utf8"), ReportSchema)).toMatchObject({ complete: false, cases: [{ id: "c", passed: 1, trials: 1, errors: 1 }] });
+        expect(readFileSync(out, "utf8")).not.toContain("VALUE");
+        expect(readFileSync(trialsPath(out), "utf8").trim().split("\n").map((line) => JSON.parse(line) as unknown)).toEqual([
+            { id: "c", index: 0, trial: graded(true, "ok") },
+            { id: "c", index: 1, trial: { kind: "error", error: "stalled" } },
+        ]);
     });
 
-    test("writes the full record of each failed trial to the local file beside the report, which git ignores", async () => {
-        const out = join(mkdtempSync(join(tmpdir(), "evals-failed-")), "report.json");
-        const evalCase: EvalCase = { id: "c", set: "dev", source: "test", user: "hi", maxSteps: 1, grade: () => ({ pass: true, detail: "ok" }) };
-        const trial = (pass: boolean): TrialResult => ({
-            kind: "graded",
-            pass,
-            detail: "d",
-            calls: [{ step: 1, tool: "read_table", input: { path: "a.csv" }, refused: false, ok: true, value: { rows: ["VALUE"] } }],
-            asks: [],
-            text: "the reply",
-            servedModels: { "claude-opus-5-5": 2 },
-            durationMs: 1200,
-            finishReason: "stop",
-            stepFinishes: ["stop"],
-            capped: false,
-        });
-        const meta: ReportMeta = { startedAt: "2026-12-22T00:00:00Z", promptDigest: "d", provider: { kind: "anthropic", model: "m" }, trialsPerCase: 2, k: 1 };
-        const partial = partialReport(out, (finished) => buildReport(meta, [evalCase], finished));
-
-        partial.add(evalCase, trial(true));
-        await partial.settled();
-        expect(existsSync(failedTrialsPath(out))).toBe(false);
-        partial.add(evalCase, trial(false));
-        await partial.settled();
-
-        expect(readFileSync(out, "utf8")).not.toContain("VALUE");
-        expect(JSON.parse(readFileSync(failedTrialsPath(out), "utf8"))).toEqual([{ id: "c", index: 1, trial: trial(false) }]);
-        const committed = join(import.meta.dir, "..", "results", "a.json");
-        expect(spawnSync("git", ["check-ignore", "-q", failedTrialsPath(committed)]).status).toBe(0);
-        expect(spawnSync("git", ["check-ignore", "-q", committed]).status).toBe(1);
+    test("git keeps only the latest full result", () => {
+        const ignored = (name: string) => spawnSync("git", ["check-ignore", "-q", join(import.meta.dir, "..", "results", name)]).status === 0;
+        expect(["latest.json", "latest.trials.jsonl", "2026-12-28T10-00-00.000Z.json"].map(ignored)).toEqual([false, true, true]);
     });
 });

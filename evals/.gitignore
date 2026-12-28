@@ -1,3 +1,4 @@
 node_modules
-# The full record of each failed trial of a run, beside its report.
-*.failed.json
+# Only the latest full result is kept. A part of the cases and the full record of the trials stay local.
+results/*
+!results/latest.json

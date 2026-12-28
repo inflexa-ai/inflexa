@@ -100,8 +100,8 @@ into `tee`. Use scripted mode only in these conditions:
 A case with `scriptedOnly` runs scripted in each mode, because its rules answer
 a link or make a command fail. A case with `generate` writes binary inputs that
 only a real run reads, thus give its result only from a docker run. Compare two
-reports only when they ran in the same mode. The `exec` field of a report names
-the mode. A report with no `exec` field ran scripted.
+reports only when they ran in the same mode. A report does not name the
+mode, and a scripted run never replaces `results/latest.json`.
 
 ### Reports
 
@@ -110,43 +110,33 @@ run that you stop, or a run that stops because the provider quota ends, keeps
 the trials that finished. The final write removes `complete`. `compare` names a
 partial report. A partial report is not a baseline.
 
-A report is a JSON file, and it holds only what a reader of a commit needs. For
-each trial, it holds the grade with the reason of the grader, the token usage,
-the time, the size of the answer, and the names of the calls in `tools`. A name
-ends with `!` when its call gave an error result, and `failedCalls` gives the
-start of that error. A report holds no input, no return value, and no reply
-text. The prompt digest of a report identifies the prompt variant that ran.
+A report holds the model, the commit, the date, the prompt digest, and one line
+for each case. The line gives the passed trials, the graded trials, the mean
+token volume, and one sentence for a failure. The prompt digest identifies the
+prompt variant that ran. A run reads its commit at its start. A report of a
+commit with uncommitted changes carries `-dirty`, thus it is no baseline.
 
-A run writes the full record of each failed trial to a local file beside its
-report, with the ending `.failed.json`. The record holds the calls with their
-inputs and values, and the text. Git ignores this file. Never commit it.
+The full record of each trial goes to a local file beside the report, with the
+ending `.trials.jsonl`. It holds the calls with their inputs and values, the
+text, the usage, and the models that answered. Never commit it.
 
-A run writes its report to `results/`, under the commit that ran, the start time,
-the prompt digest, and a random id. The id keeps apart two runs that start at
-the same time. Commit the report with the change that it measures. A run reads
-its commit at its start. A report of a commit with uncommitted changes carries
-`-dirty`, thus it is not a baseline that a later run can trust.
-
-`results/` holds only the latest report of each case set, as the baseline of the
-next change. When a run replaces a report, delete the old report. Git keeps the
-history.
+`results/latest.json` is the only result that the repository keeps.
+A new run of each case replaces it, and Git ignores each other file in `results/`.
 
 ## Measure a change
 
 Do these steps for each change of a prompt or of a tool description:
 
-1. Find the baseline in `results/`: a report with the prompt digest of the code
-   before the change, and the same provider, exec mode, cases, and trial count. Match on the
-   digest, not on the commit: a rebase merge gives each commit a new id, and the
-   digest names what the model saw. If none exists, run the baseline on the code
-   before the change, for example in a worktree.
+1. Run the baseline on the code before the change, for example in a worktree.
+   For a run of each case, `results/latest.json` is the baseline when its prompt
+   digest is the digest of that code. Match on the digest, not on the commit: a
+   rebase merge gives each commit a new id, and the digest names what the model saw.
 2. Make one change.
 3. Run the candidate with the same provider, exec mode, cases, and trial count.
 4. Run `compare` on the two reports. A regression of a case, a regression of a
    set, a case that only one report holds, or a trial error fails the gate.
-5. Read each failed trial before you change a prompt. The report gives its
-   detail. Find the cause in its calls and its text, in the `.failed.json` file
-   of the run on your machine.
+5. Read each failed trial before you change a prompt. Find the cause in its calls
+   and its text, in the `.trials.jsonl` file of the run on your machine.
 6. Compare the cost, not only the pass rate. `compare` gives the token volume
    of each case. A set whose cost rises fails the gate.
 
