@@ -555,3 +555,155 @@ describe("the stream gap bound", () => {
         }
     });
 });
+
+/** An event of the Anthropic Messages wire. */
+function anthropicEvent(type: string, data: object = {}): string {
+    return `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+}
+
+const ANTHROPIC_PING = anthropicEvent("ping");
+const ANTHROPIC_START = anthropicEvent("message_start", {
+    message: { id: "msg_1", type: "message", role: "assistant", model: "claude-test", content: [], usage: { input_tokens: 1, output_tokens: 1 } },
+});
+const ANTHROPIC_ANSWER = [
+    anthropicEvent("content_block_start", { index: 0, content_block: { type: "text", text: "" } }),
+    anthropicEvent("content_block_delta", { index: 0, delta: { type: "text_delta", text: "ok" } }),
+    anthropicEvent("content_block_stop", { index: 0 }),
+    anthropicEvent("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } }),
+    anthropicEvent("message_stop"),
+].join("");
+const PINGS = Array.from({ length: 200 }, () => ANTHROPIC_PING);
+
+describe("the bound before the first event of a reply", () => {
+    // The Anthropic client and the OpenAI client give the stream only after its first event.
+    const arms = [
+        { kind: "anthropic", silence: PINGS },
+        { kind: "openai", silence: Array.from({ length: 200 }, () => SSE_KEEP_ALIVE) },
+    ] as const;
+
+    for (const { kind, silence } of arms) {
+        it(`cuts a reply of the ${kind} arm that has headers and no event`, async () => {
+            const { promise: closed, resolve: close } = Promise.withResolvers<undefined>();
+            const endpoint = await startFakeStreamEndpoint((res) => {
+                res.on("close", () => close(undefined));
+                emitEvery(silence, 40, false)(res);
+            });
+            try {
+                const provider = createConfiguredAiSdkProvider({
+                    config: { kind, baseURL: endpoint.baseURL, apiKey: "test-key", model: "test-model", requestTimeoutMs: 150, maxRetries: 0 },
+                });
+
+                const failure = providerErrorOf(await drive(provider, { live: true }));
+
+                expect(failure).toMatchObject({ type: "provider", retryable: true });
+                expect(failure.message).toContain("request timeout of 150 ms");
+                await closed;
+            } finally {
+                await endpoint.close();
+            }
+        }, 3_000);
+    }
+
+    it("sends the request again after the cut", async () => {
+        let requests = 0;
+        const endpoint = await startFakeStreamEndpoint((res) => {
+            requests += 1;
+            emitEvery(requests === 1 ? PINGS : [ANTHROPIC_START + ANTHROPIC_ANSWER], 40, requests > 1)(res);
+        });
+        try {
+            const provider = createConfiguredAiSdkProvider({
+                config: { kind: "anthropic", baseURL: endpoint.baseURL, apiKey: "test-key", model: "claude-test", requestTimeoutMs: 150 },
+            });
+
+            const outcome = await drive(provider, { live: true });
+
+            expect(outcome.failure).toBeUndefined();
+            expect(outcome.text).toBe("ok");
+            expect(requests).toBe(2);
+        } finally {
+            await endpoint.close();
+        }
+    }, 5_000);
+
+    it("cuts a reply over a transport that ignores the signal", async () => {
+        const provider = createConfiguredAiSdkProvider({
+            config: openAiConfig(
+                fetchDouble(() => new Promise<Response>(() => {})),
+                { requestTimeoutMs: 50, maxRetries: 0 },
+            ),
+        });
+
+        expect(providerErrorOf(await drive(provider)).message).toContain("request timeout of 50 ms");
+    }, 3_000);
+
+    it("does not cut an OpenAI reply whose first events come late", async () => {
+        // The client holds the stream until 50 ms after `response.in_progress`, thus past the window of 300 ms.
+        const response = { id: "resp_1", object: "response", created_at: 0, model: "test-model", output: [], usage: null };
+        const openAiEvent = (type: string, data: object): string => `data: ${JSON.stringify({ type, ...data })}\n\n`;
+        const endpoint = await startFakeStreamEndpoint((res) => {
+            emitEvery(
+                [
+                    openAiEvent("response.in_progress", { response }),
+                    openAiEvent("response.output_item.added", { output_index: 0, item: { type: "message", id: "msg_1" } }) +
+                        openAiEvent("response.output_text.delta", { item_id: "msg_1", output_index: 0, content_index: 0, delta: "ok" }) +
+                        openAiEvent("response.output_item.done", { output_index: 0, item: { type: "message", id: "msg_1" } }) +
+                        openAiEvent("response.completed", { response: { ...response, usage: { input_tokens: 1, output_tokens: 1 } } }),
+                ],
+                270,
+                true,
+            )(res);
+        });
+        try {
+            const provider = createConfiguredAiSdkProvider({
+                config: { kind: "openai", baseURL: endpoint.baseURL, apiKey: "test-key", model: "test-model", requestTimeoutMs: 300, maxRetries: 0 },
+            });
+
+            const outcome = await drive(provider, { live: true });
+
+            expect(outcome.failure).toBeUndefined();
+            expect(outcome.text).toBe("ok");
+        } finally {
+            await endpoint.close();
+        }
+    });
+
+    it("does not cut a reply under the largest limit that a timer takes", async () => {
+        const endpoint = await startFakeStreamEndpoint(emitEvery([ANTHROPIC_START + ANTHROPIC_ANSWER], 50, true));
+        try {
+            const provider = createConfiguredAiSdkProvider({
+                config: {
+                    kind: "anthropic",
+                    baseURL: endpoint.baseURL,
+                    apiKey: "test-key",
+                    model: "claude-test",
+                    requestTimeoutMs: 2 ** 31 - 1,
+                    maxRetries: 0,
+                },
+            });
+
+            const outcome = await drive(provider);
+
+            expect(outcome.failure).toBeUndefined();
+            expect(outcome.text).toBe("ok");
+        } finally {
+            await endpoint.close();
+        }
+    });
+
+    it("gives the first content its own full window after the first event", async () => {
+        // The first event comes after 200 ms, and the content 200 ms later. Each wait is under the bound, and the sum is not.
+        const endpoint = await startFakeStreamEndpoint(emitEvery([ANTHROPIC_START, ANTHROPIC_ANSWER], 200, true));
+        try {
+            const provider = createConfiguredAiSdkProvider({
+                config: { kind: "anthropic", baseURL: endpoint.baseURL, apiKey: "test-key", model: "claude-test", requestTimeoutMs: 300, maxRetries: 0 },
+            });
+
+            const outcome = await drive(provider);
+
+            expect(outcome.failure).toBeUndefined();
+            expect(outcome.text).toBe("ok");
+        } finally {
+            await endpoint.close();
+        }
+    });
+});

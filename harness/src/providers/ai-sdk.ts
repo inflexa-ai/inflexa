@@ -703,6 +703,42 @@ function boundedReader(stream: ReadableStream<LanguageModelV4StreamPart>, timeou
     };
 }
 
+/** A longer delay makes a timer fire after 1 ms. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * Open the stream of one attempt. The Anthropic client and the OpenAI client give the stream only after an early event
+ * of the reply, thus neither the guard of the fetch nor {@link boundedReader} covers the wait between the headers and
+ * that event. The bound is two windows from the start, one for the headers and one for the event, because the headers do
+ * not show here. The race ends the wait also for a transport that ignores the signal.
+ */
+async function openWithin<T extends { readonly stream: ReadableStream<unknown> }>(
+    open: (signal: AbortSignal | undefined) => PromiseLike<T>,
+    caller: AbortSignal | undefined,
+    timeoutMs: number | undefined,
+): Promise<T> {
+    if (timeoutMs === undefined) return await open(caller);
+    const cut = new AbortController();
+    const opening = Promise.resolve(open(caller === undefined ? cut.signal : AbortSignal.any([caller, cut.signal])));
+    const { promise: expired, reject } = Promise.withResolvers<never>();
+    // oxlint-disable-next-line eslint-js/no-restricted-syntax -- a guard, not a wait: it ends an attempt that does not open at the bound, unrefs so an armed guard never holds a short-lived process, and the finally clears it.
+    const timer = setTimeout(
+        () => {
+            const timeout = new RequestTimeoutError(timeoutMs);
+            reject(timeout);
+            cut.abort(timeout);
+            void opening.then(({ stream }) => stream.cancel(timeout)).catch(() => undefined);
+        },
+        Math.min(2 * timeoutMs, MAX_TIMER_MS),
+    );
+    timer.unref();
+    try {
+        return await Promise.race([opening, expired]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 /** The retry envelope of one run, and the facts that its log lines carry. */
 type EnvelopeOptions = {
     readonly session: AgentSession;
@@ -767,7 +803,11 @@ function retryEnvelope(options: EnvelopeOptions): LanguageModelMiddleware {
             try {
                 opened = await retry(async () => {
                     const headers = await headersForAttempt(options.resolveRequestHeaders, session, hookCall);
-                    const { stream, ...rest } = await model.doStream({ ...params, headers: { ...params.headers, ...headers } });
+                    const { stream, ...rest } = await openWithin(
+                        (abortSignal) => model.doStream({ ...params, headers: { ...params.headers, ...headers }, abortSignal }),
+                        signal,
+                        requestTimeoutMs,
+                    );
                     const reader = boundedReader(stream, requestTimeoutMs);
                     const head: LanguageModelV4StreamPart[] = [];
                     for (let next = await reader.read(); !next.done; next = await reader.read()) {
@@ -889,8 +929,8 @@ export function createAiSdkProvider(deps: AiSdkProviderDeps): ChatProvider {
  * signal through `AbortSignal.any`. Thus the caller signal keeps its normal
  * effect, and a caller abort stays a cancellation.
  *
- * The guard bounds the response start only. The retry envelope bounds each later
- * gap of a streamed body, thus no timer of the wrapper survives the headers. One
+ * The guard bounds the response start only. The retry envelope bounds the wait for
+ * the stream and each later gap, thus no timer of the wrapper survives the headers. One
  * fetch call is one attempt, because the SDK retries are off, thus the window is
  * per attempt.
  *
