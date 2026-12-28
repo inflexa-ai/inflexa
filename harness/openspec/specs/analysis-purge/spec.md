@@ -177,6 +177,10 @@ coverage for a delivered coverage. It MUST NOT touch these items:
   attribution, and by construction nothing can reach them.
 - the workspace files on disk, with the exec records of the sandboxes. The
   embedder owns their disposal.
+- the provenance facts (`cortex_prov_events`). The log of the host is permanent,
+  and these rows are the only memory of the numbers and of the event ids that it
+  has. A fact that waits for the log keeps its content until the log has it. A
+  fact that became a gap keeps its content for all time.
 - the sandbox machines. The purge can run in a process with no sandbox
   backend. Thus it MUST mark each lease `released` and keep its row,
   and the sandbox reconciler removes the machine and then the row.
@@ -204,6 +208,12 @@ coverage for a delivered coverage. It MUST NOT touch these items:
 - **GIVEN** an analysis whose step holds a lease with a live machine
 - **WHEN** `purgeAnalysis` completes, and the sandbox reconciler then runs
 - **THEN** the machine goes away, and then the lease has no row
+
+#### Scenario: The provenance facts survive a purge
+
+- **GIVEN** an analysis with facts that the log has, and a fact that waits
+- **WHEN** `purgeAnalysis` completes for that analysis
+- **THEN** each row stays with its number, and the numbers of later facts continue from the highest one
 
 ### Requirement: The message delete runs ahead of the thread delete that can cascade
 
