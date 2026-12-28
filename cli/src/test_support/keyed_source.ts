@@ -116,7 +116,9 @@ export function keyedSource(root: string, mine: string): KeyedSource {
             );
             const bytes = readFileSync(join(mine, path));
             const file = { below: path, sizeBytes: bytes.length, sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") };
-            return (await stageArrived(sourceId, item, [file], { ...opts(how), records: SOURCE_RECORDS }))._unsafeUnwrap();
+            return (
+                await stageArrived(sourceId, item, [file], { ...opts(how), protectedFolders: () => readProtectedFolders(), records: SOURCE_RECORDS })
+            )._unsafeUnwrap();
         },
     };
 }

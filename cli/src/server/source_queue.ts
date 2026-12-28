@@ -551,7 +551,13 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             current.staging += 1;
             for (const file of files) current.paths.add(`${item.entry}/${file.below}`);
             try {
-                const staged = await stageArrived(sourceId, item, files, { sourcesDir: opts.sourcesDir, link: opts.link, publish, records: opts.records });
+                const staged = await stageArrived(sourceId, item, files, {
+                    sourcesDir: opts.sourcesDir,
+                    link: opts.link,
+                    publish,
+                    protectedFolders: opts.protectedFolders,
+                    records: opts.records,
+                });
                 // The pass counts the new files in the state of the source, and it refreshes the facts. No person opened a chat, thus it starts no model.
                 if (staged.isOk() && staged.value.some((outcome) => outcome.kind === "staged")) void queuePass(sourceId, "chat_open", false);
                 return staged;

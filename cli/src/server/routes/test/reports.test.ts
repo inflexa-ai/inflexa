@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
+import * as helpers from "@inflexa-ai/harness/lib/fs-helpers.js";
 import type { ReportView } from "@inflexa-ai/harness/contracts/report-view.js";
 import { createReportFiles } from "@inflexa-ai/harness/report-render/export-files.js";
 import { Hono } from "hono";
@@ -213,6 +214,27 @@ describe("POST /:threadId/export", () => {
 
         expect((await exportOf("t1", { format: "html", output: join(alias, "report.html") })).status).toBe(200);
         expect(existsSync(join(root, "report.html"))).toBe(true);
+    });
+
+    test("a folder of the workspace that is another one after its check gets no report", async () => {
+        const [run, before] = [join(root, "run"), join(root, "before")];
+        mkdirSync(run, { recursive: true });
+        const victim = join(outside, "report.html");
+        writeFileSync(victim, "original");
+        const alias = join(outside, "alias");
+        symlinkSync(run, alias);
+        const { writeFileWithinRoot } = helpers;
+        const write = spyOn(helpers, "writeFileWithinRoot").mockImplementation((...args) => {
+            renameSync(run, before);
+            symlinkSync(outside, run);
+            return writeFileWithinRoot(...args);
+        });
+        onTestFinished(() => write.mockRestore());
+
+        expect((await exportOf("t1", { format: "html", output: join(alias, "report.html") })).status).toBe(500);
+
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(readFileSync(victim, "utf8")).toBe("original");
     });
 
     test("an `output` is refused when the workspace is not available, because no check of its place is possible", async () => {

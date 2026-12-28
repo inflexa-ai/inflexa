@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 
 import { reportSessionDir, type AgentSession, type CoreRuntime } from "@inflexa-ai/harness";
 import { writeFileWithinRoot } from "@inflexa-ai/harness/lib/fs-helpers.js";
@@ -87,7 +87,7 @@ export function reportRoutes<R extends ReportRuntime>(boot: ServerBoot<R>): Hono
                 : internalError(c, root.error, "locate the workspace");
         }
         const path = resolve(output ?? join(root.value, reportSessionDir(threadId), name));
-        const write = confinementOf(path, root.value).then((confinement) => writeFileWithinRoot(confinement, path, file.value));
+        const write = targetOf(path, root.value).then((target) => writeFileWithinRoot(target.confinement, target.path, file.value));
         return (await ResultAsync.fromPromise(write, (cause) => cause)).match(
             () => c.json({ path, current } satisfies ExportReportResult),
             (cause) => internalError(c, cause, `write the report to ${path}`),
@@ -98,23 +98,25 @@ export function reportRoutes<R extends ReportRuntime>(boot: ServerBoot<R>): Hono
 }
 
 /**
- * The folder that a write of `path` must stay in. An agent writes in the workspace, thus a write there refuses each link
- * below it. The person names each other folder. A folder can have a second name (a link, or a different case), thus the
- * real path decides: the confinement is the highest folder of `path` that is in the workspace.
+ * The path that a write of `path` opens, and the folder that it must stay in. An agent writes in the workspace, thus a write
+ * there stays in the real workspace and refuses each link below it. The person names each other folder. A folder can have a
+ * second name (a link, or a different case), thus the real path decides: the write goes below the real path of the highest
+ * folder of `path` that is in the workspace.
  */
-async function confinementOf(path: string, root: string): Promise<string> {
-    let confinement = dirname(path);
+async function targetOf(path: string, root: string): Promise<{ readonly confinement: string; readonly path: string }> {
+    let target = { confinement: dirname(path), path };
     const workspace = await realpath(root).catch((cause: unknown) => {
         if (isAbsent(cause)) return null;
         throw cause;
     });
     // No agent wrote in a workspace that does not exist yet, thus it holds no link.
-    if (workspace === null) return confinement;
-    for (let folder = confinement; folder !== dirname(folder); folder = dirname(folder)) {
+    if (workspace === null) return target;
+    for (let folder = dirname(path); folder !== dirname(folder); folder = dirname(folder)) {
         const real = await realpath(folder).catch(() => null);
-        if (real !== null && (real === workspace || real.startsWith(workspace + sep))) confinement = folder;
+        if (real !== null && (real === workspace || real.startsWith(workspace + sep)))
+            target = { confinement: workspace, path: join(real, relative(folder, path)) };
     }
-    return confinement;
+    return target;
 }
 
 type Read<T> = Promise<Result<T, Response>>;

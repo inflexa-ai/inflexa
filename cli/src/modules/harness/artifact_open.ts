@@ -314,6 +314,8 @@ async function projectFileOf(sourceId: string, relative: string): Promise<AgentP
     const display = join(original.base, original.relative);
     if (opened.isErr() || opened.value.kind !== "ok") return { type: "degraded", path: display, reason: "not_found" };
     const { realPath, isFile, isFolder } = opened.value.value;
+    // The open resolves the folder again, thus another real path is one that the rules did not see.
+    if (realPath !== display) return { type: "degraded", path: display, reason: "not_found" };
     return { type: "ready", path: realPath, open: openActionOf(realPath, { isFile, isFolder }) };
 }
 

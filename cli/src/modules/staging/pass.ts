@@ -1,6 +1,6 @@
 import { randomUUIDv7 } from "bun";
 import { appendFileSync, closeSync, existsSync, openSync, readSync, type BigIntStats } from "node:fs";
-import { chmod, lstat, mkdir, readdir, readlink, realpath, rename, rm, rmdir, stat, type FileHandle } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, readlink, rename, rm, rmdir, stat, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
@@ -8,7 +8,15 @@ import { quarantineReason } from "@inflexa-ai/harness/input-scan/quarantine.js";
 import type { DbError as HarnessDbError } from "@inflexa-ai/harness/lib/db-result.js";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { readIndexRootProfiles, type IndexRootProfileLifecycleStatus } from "@inflexa-ai/harness/state/index-root-profiles.js";
-import { CONFINEMENT_RULE, diskVersionOf, openBelow, type OpenedBelow } from "@inflexa-ai/harness/workspace/confined-open.js";
+import type { FsError } from "@inflexa-ai/harness/lib/fs-result.js";
+import {
+    CONFINEMENT_RULE,
+    diskVersionOf,
+    openBelow,
+    type ConfinedKind,
+    type ConfinedOutcome,
+    type OpenedBelow,
+} from "@inflexa-ai/harness/workspace/confined-open.js";
 import { err, ok, type Result } from "neverthrow";
 import type { ResultAsync } from "neverthrow";
 import PQueue from "p-queue";
@@ -158,6 +166,18 @@ function provesNoFile(reason: PassReason): boolean {
 
 /** Platforms where `openBelow` has no `O_NOFOLLOW` and would follow an internal junction or symlink without an `lstat` check first. */
 export const NO_O_NOFOLLOW = CONFINEMENT_RULE === "win32" || CONFINEMENT_RULE === "realpath";
+
+/**
+ * {@link openBelow} at the real folder of an item that passed the source rules. The open resolves that folder again, thus a
+ * file or a folder at another real path fails the open: the rules did not see its folder.
+ */
+function openInItem<T>(root: string, relative: string, kind: ConfinedKind, use: (opened: OpenedBelow) => Promise<T>): ResultAsync<ConfinedOutcome<T>, FsError> {
+    const checked = join(root, relative);
+    return openBelow(root, relative, kind, async (opened) => {
+        if (opened.realPath !== checked) throw new Error("the folder of the item changed after its check");
+        return use(opened);
+    });
+}
 
 /** Schema of one spooled {@link ItemPassOutcome} line written by {@link ReportBuilder.evictCompleted}. */
 const itemPassOutcomeSchema = z.object({
@@ -385,7 +405,7 @@ async function listFolder(ctx: WalkContext, rel: string): Promise<Listing> {
         const entryFacts = await lstat(join(ctx.root, rel)).catch(() => null);
         if (entryFacts?.isSymbolicLink()) return { kind: "unreadable" };
     }
-    const listed = await openBelow(ctx.root, rel, "directory", async ({ handle, realPath }) => {
+    const listed = await openInItem(ctx.root, rel, "directory", async ({ handle, realPath }) => {
         if (isProtected(await handle.stat({ bigint: true }), ctx.folders)) return null;
         const at = CONFINEMENT_RULE === "linux" ? `/proc/self/fd/${handle.fd}` : realPath;
         // Bun gives no type of an entry with `encoding: "buffer"`: the confined open of each child gives it.
@@ -447,7 +467,7 @@ async function childOf(ctx: WalkContext, rel: string, name: Buffer, listedAt: st
         if (!entryFacts.ok) return entryFacts.code === "ENOENT" ? { kind: "went", path: record } : keep;
         if (entryFacts.facts.isSymbolicLink()) return linkAt(entryPath);
     }
-    const opened = await openBelow(ctx.root, childRel, "any", async ({ handle }) => {
+    const opened = await openInItem(ctx.root, childRel, "any", async ({ handle }) => {
         const facts = await handle.stat({ bigint: true });
         return facts.isDirectory() ? null : facts;
     });
@@ -890,7 +910,7 @@ async function openItemFile<T extends StageResult | PrepareResult>(entry: StageE
         const entryFacts = await lstat(join(entry.item.openRoot, entry.item.openRel(entry.rel))).catch(() => null);
         if (entryFacts?.isSymbolicLink()) return { kind: "link" };
     }
-    const opened = await openBelow(entry.item.openRoot, entry.item.openRel(entry.rel), "file", use);
+    const opened = await openInItem(entry.item.openRoot, entry.item.openRel(entry.rel), "file", use);
     if (opened.isErr()) return { kind: "unreadable" };
     switch (opened.value.kind) {
         case "ok":
@@ -1688,7 +1708,7 @@ export type ArrivedOutcome =
     { readonly kind: "staged"; readonly rel: string; readonly version: string } | { readonly kind: "left_out" | "failed"; readonly reason: string };
 
 /** What {@link stageArrived} reads and writes beyond SQLite. */
-export type ArrivedOpts = Pick<PassOpts, "sourcesDir" | "link" | "publish"> & { readonly records: Pick<SourceRecords, "writeArrived"> };
+export type ArrivedOpts = Pick<PassOpts, "sourcesDir" | "link" | "publish" | "protectedFolders"> & { readonly records: Pick<SourceRecords, "writeArrived"> };
 
 /** The folder in the root of a source for the temp files of the arrived files. A pass empties `.staging/` at its start, thus they stay out of it. */
 export function arrivedDirOf(sourcesDir: string, sourceId: string): string {
@@ -1753,15 +1773,17 @@ export async function stageArrived(
     const stagingDir = join(arrivedDirOf(opts.sourcesDir, sourceId), randomUUIDv7());
     const place = await prepareRoot(opts.sourcesDir, join(opts.sourcesDir, sourceId), stagingDir);
     if (place.isErr()) return err(place.error);
-    const run: StageRun = { sourceId, opts, filesDir: place.value.filesDir, stagingDir };
-    const itemRun: ItemRun = {
-        item,
-        outcome: emptyOutcome(item.id),
-        owed: 0,
-        openRoot: await realpath(item.path).catch(() => item.path),
-        openRel: (rel) => rel.slice(item.entry.length + 1),
-    };
     try {
+        const reach = await reachOf(item, await opts.protectedFolders());
+        if (reach.kind !== "folder") return ok(files.map(() => arrivedFailure({ kind: "unreadable" })));
+        const run: StageRun = { sourceId, opts, filesDir: place.value.filesDir, stagingDir };
+        const itemRun: ItemRun = {
+            item,
+            outcome: emptyOutcome(item.id),
+            owed: 0,
+            openRoot: reach.root,
+            openRel: (rel) => rel.slice(item.entry.length + 1),
+        };
         const outcomes: ArrivedOutcome[] = [];
         for (let start = 0; start < files.length; start += STAGED_FILE_PAGE) {
             const page = files.slice(start, start + STAGED_FILE_PAGE);
