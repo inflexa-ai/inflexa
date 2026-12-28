@@ -3,17 +3,19 @@ import type { Pool } from "pg";
 
 import { newDatabase, type OwnDatabase } from "../../__tests__/setup/own-database.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import type { AnsweredBy } from "../../provenance/answered-by.js";
 import { initCortexState } from "../init.js";
 import type { Querier } from "../db.js";
 import { insertRun } from "../runs.js";
-import * as stepExecutions from "../step-executions.js";
 import {
     cancelRunningStepExecutions,
     countStepsByRuns,
     insertStepExecution,
     queryFilesNotStored,
     queryReusedStepRuns,
+    queryStepModels,
     queryStepsByRun,
+    recordStepModels,
     seedStepExecutions,
     updateStepExecution,
     type FileNotStored,
@@ -645,8 +647,8 @@ describe("step-executions: the models of a step", () => {
         await drop();
     });
 
-    async function record(runId: string, by: { model: string | null; askedModel?: string }, on: Querier = pool, stepId = "s1"): Promise<void> {
-        (await stepExecutions.recordStepModel(on, { runId, stepId, by }))._unsafeUnwrap();
+    async function record(runId: string, models: readonly AnsweredBy[], on: Querier = pool, stepId = "s1"): Promise<void> {
+        (await recordStepModels(on, { runId, stepId, models }))._unsafeUnwrap();
     }
 
     async function modelsOf(runId: string, stepId = "s1", from: Pool = pool) {
@@ -687,16 +689,16 @@ describe("step-executions: the models of a step", () => {
 
     it("keeps the models in the order of their first reply", async () => {
         await seedRunning(pool, "run-order", "s1");
-        await record("run-order", SONNET);
-        await record("run-order", OPUS);
-        await record("run-order", { model: null });
+        await record("run-order", [SONNET]);
+        await record("run-order", [OPUS]);
+        await record("run-order", [{ model: null }]);
 
         expect(await modelsOf("run-order")).toEqual([SONNET, OPUS, { model: null }]);
     });
 
     it("keeps one entry for a model that answers again, and its first position", async () => {
         await seedRunning(pool, "run-repeat", "s1");
-        for (const by of [OPUS, OPUS, SONNET_FOR_OPUS, OPUS, SONNET_FOR_OPUS]) await record("run-repeat", by);
+        for (const by of [OPUS, OPUS, SONNET_FOR_OPUS, OPUS, SONNET_FOR_OPUS]) await record("run-repeat", [by]);
 
         expect(await modelsOf("run-repeat")).toEqual([OPUS, SONNET_FOR_OPUS]);
     });
@@ -704,8 +706,8 @@ describe("step-executions: the models of a step", () => {
     // JSONB containment finds `{model}` inside `{model, askedModel}`, thus only an exact comparison keeps the plain entry.
     it("records the plain model after the same model answered as a fallback", async () => {
         await seedRunning(pool, "run-fallback-first", "s1");
-        await record("run-fallback-first", SONNET_FOR_OPUS);
-        await record("run-fallback-first", SONNET);
+        await record("run-fallback-first", [SONNET_FOR_OPUS]);
+        await record("run-fallback-first", [SONNET]);
 
         expect(await modelsOf("run-fallback-first")).toEqual([SONNET_FOR_OPUS, SONNET]);
     });
@@ -713,15 +715,15 @@ describe("step-executions: the models of a step", () => {
     it("records the fallback after the plain model, and one entry for each asked model", async () => {
         const sonnetForHaiku = { ...SONNET, askedModel: "claude-haiku-5-5" };
         await seedRunning(pool, "run-plain-first", "s1");
-        for (const by of [SONNET, SONNET_FOR_OPUS, sonnetForHaiku]) await record("run-plain-first", by);
+        for (const by of [SONNET, SONNET_FOR_OPUS, sonnetForHaiku]) await record("run-plain-first", [by]);
 
         expect(await modelsOf("run-plain-first")).toEqual([SONNET, SONNET_FOR_OPUS, sonnetForHaiku]);
     });
 
     it("keeps the models when mark-running or the seed runs again", async () => {
         await seedRunning(pool, "run-marked", "s1");
-        await record("run-marked", OPUS);
-        await record("run-marked", SONNET_FOR_OPUS);
+        await record("run-marked", [OPUS]);
+        await record("run-marked", [SONNET_FOR_OPUS]);
 
         await seedRunning(pool, "run-marked", "s1");
         (await seedStepExecutions(pool, [{ runId: "run-marked", stepId: "s1", analysisId: "analysis-1", wave: 0, agentId: "analyst" }]))._unsafeUnwrap();
@@ -729,11 +731,56 @@ describe("step-executions: the models of a step", () => {
         expect(await modelsOf("run-marked")).toEqual([OPUS, SONNET_FOR_OPUS]);
     });
 
+    it("adds the new entries of a batch in the order of their first reply, and each entry one time", async () => {
+        await seedRunning(pool, "run-batch", "s1");
+        await record("run-batch", [OPUS]);
+        await record("run-batch", [SONNET_FOR_OPUS, OPUS, SONNET, SONNET_FOR_OPUS, { model: null }, SONNET]);
+
+        expect(await modelsOf("run-batch")).toEqual([OPUS, SONNET_FOR_OPUS, SONNET, { model: null }]);
+    });
+
+    it("sends no query for an empty batch", async () => {
+        let queries = 0;
+        const counting: Querier = {
+            query: () => {
+                queries += 1;
+                return Promise.resolve({ rows: [], rowCount: 0 });
+            },
+        };
+        await record("run-empty", [], counting);
+        expect(queries).toBe(0);
+
+        await record("run-empty", [OPUS, SONNET, OPUS], counting);
+        expect(queries).toBe(1);
+    });
+
+    it("reads the models of one step by its key, and null for a step that is absent", async () => {
+        for (const [runId, stepId] of [
+            ["run-keyed", "s1"],
+            ["run-keyed", "s2"],
+            ["run-keyed", "s3"],
+            ["run-keyed-other", "s1"],
+        ] as const) {
+            await seedRunning(pool, runId, stepId);
+        }
+        await record("run-keyed", [SONNET_FOR_OPUS, OPUS]);
+        await record("run-keyed", [SONNET], pool, "s2");
+        await record("run-keyed-other", [{ model: null }]);
+
+        const read = async (runId: string, stepId: string) => (await queryStepModels(pool, runId, stepId))._unsafeUnwrap();
+        expect(await read("run-keyed", "s1")).toEqual([SONNET_FOR_OPUS, OPUS]);
+        expect(await read("run-keyed", "s2")).toEqual([SONNET]);
+        expect(await read("run-keyed", "s3")).toEqual([]);
+        expect(await read("run-keyed-other", "s1")).toEqual([{ model: null }]);
+        expect(await read("run-keyed", "s-absent")).toBeNull();
+        expect(await read("run-keyed-absent", "s1")).toBeNull();
+    });
+
     it("changes only the row of the run and the step", async () => {
         await seedRunning(pool, "run-target", "s1");
         await seedRunning(pool, "run-target", "s2");
         await seedRunning(pool, "run-neighbor", "s1");
-        await record("run-target", OPUS);
+        await record("run-target", [OPUS]);
 
         expect(await modelsOf("run-target")).toEqual([OPUS]);
         expect(await modelsOf("run-target", "s2")).toEqual([]);
@@ -742,24 +789,23 @@ describe("step-executions: the models of a step", () => {
 
     it("changes nothing for a row that is absent", async () => {
         await seedRunning(pool, "run-absent", "s1");
-        await record("run-absent", OPUS, pool, "s-absent");
+        await record("run-absent", [OPUS], pool, "s-absent");
 
         const rows = (await queryStepsByRun(pool, "run-absent"))._unsafeUnwrap();
         expect(rows.map((row) => [row.stepId, row.models])).toEqual([["s1", []]]);
     });
 
-    it("keeps each entry one time when a write waits for another write of the row", async () => {
+    it("adds only the new entries of a batch that waits for another batch of the row", async () => {
         await seedRunning(pool, "run-concurrent", "s1");
         const first = await pool.connect();
         let waiting: Promise<unknown> = Promise.resolve();
         try {
             await first.query("BEGIN");
             const { rows: self } = await first.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
-            await record("run-concurrent", OPUS, first);
-            await record("run-concurrent", SONNET, first);
+            await record("run-concurrent", [OPUS, SONNET], first);
 
             // The second write starts before the commit, thus its snapshot holds the empty list.
-            waiting = Promise.allSettled([record("run-concurrent", OPUS)]);
+            waiting = Promise.allSettled([record("run-concurrent", [SONNET, SONNET_FOR_OPUS, OPUS])]);
             const deadline = Date.now() + 3_000;
             let blocked = false;
             while (!blocked && Date.now() < deadline) {
@@ -781,7 +827,7 @@ describe("step-executions: the models of a step", () => {
             await waiting;
         }
 
-        expect(await modelsOf("run-concurrent")).toEqual([OPUS, SONNET]);
+        expect(await modelsOf("run-concurrent")).toEqual([OPUS, SONNET, SONNET_FOR_OPUS]);
     });
 
     describe("on a row from before the migration", () => {
@@ -825,13 +871,37 @@ describe("step-executions: the models of a step", () => {
             });
         });
 
+        it("reads the same models by the key of the step", async () => {
+            const read = async (stepId: string) => (await queryStepModels(earlier.pool, "run-1", stepId))._unsafeUnwrap();
+
+            expect(await read("running")).toEqual([{ model: null }]);
+            expect(await read("completed")).toEqual([{ model: null }]);
+            expect(await read("pending")).toEqual([]);
+            expect(await read("skipped")).toEqual([]);
+        });
+
+        it("adds a batch after the model that nobody recorded, and keeps that entry one time", async () => {
+            await record("run-1", [OPUS, { model: null }, SONNET, OPUS], earlier.pool, "running");
+
+            expect(await modelsOf("run-1", "running", earlier.pool)).toEqual([{ model: null }, OPUS, SONNET]);
+        });
+
         it("adds a new model after the one that nobody recorded, one time", async () => {
-            await record("run-1", OPUS, earlier.pool, "running");
+            await record("run-1", [OPUS], earlier.pool, "running");
             expect(await modelsOf("run-1", "running", earlier.pool)).toEqual([{ model: null }, OPUS]);
 
-            await record("run-1", OPUS, earlier.pool, "running");
-            await record("run-1", SONNET_FOR_OPUS, earlier.pool, "running");
+            await record("run-1", [OPUS], earlier.pool, "running");
+            await record("run-1", [SONNET_FOR_OPUS], earlier.pool, "running");
             expect(await modelsOf("run-1", "running", earlier.pool)).toEqual([{ model: null }, OPUS, SONNET_FOR_OPUS]);
+        });
+
+        it("stores one entry when the first recorded reply names no model", async () => {
+            expect(await storedModels("run-1", "running", earlier.pool)).toBeNull();
+
+            await record("run-1", [{ model: null }], earlier.pool, "running");
+
+            expect(await storedModels("run-1", "running", earlier.pool)).toBe('[{"model": null}]');
+            expect(await modelsOf("run-1", "running", earlier.pool)).toEqual([{ model: null }]);
         });
 
         it("records a complete model list when a seeded step starts for the first time", async () => {
@@ -843,7 +913,7 @@ describe("step-executions: the models of a step", () => {
             expect(await modelsOf("run-1", "pending", earlier.pool)).toEqual([]);
             expect(await storedModels("run-1", "pending", earlier.pool)).toBe("[]");
 
-            await record("run-1", OPUS, earlier.pool, "pending");
+            await record("run-1", [OPUS], earlier.pool, "pending");
             expect(await modelsOf("run-1", "pending", earlier.pool)).toEqual([OPUS]);
         });
 

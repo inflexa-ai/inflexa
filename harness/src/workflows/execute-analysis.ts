@@ -118,6 +118,7 @@ import {
     insertStepExecution,
     queryFilesNotStored,
     queryStepArtifactPaths,
+    queryStepModels,
     queryStepsByRun,
     seedStepExecutions,
     setRunSynthesisOutcome,
@@ -438,8 +439,8 @@ function emitProvenanceGuarded(deps: ExecuteAnalysisDeps, event: RunProvenanceEv
 /** The models that answered in an ended step. A failed read gives the entry of a model that nobody recorded, because a run must not fail on it. */
 async function modelsOfStep(deps: ExecuteAnalysisDeps, runId: string, stepId: string): Promise<readonly AnsweredBy[]> {
     const unknown: readonly AnsweredBy[] = [{ model: null }];
-    return (await queryStepsByRun(deps.pool, runId)).match(
-        (rows) => rows.find((row) => row.stepId === stepId)?.models ?? unknown,
+    return (await queryStepModels(deps.pool, runId, stepId)).match(
+        (models) => models ?? unknown,
         (error) => {
             const logger = (deps.logger ?? createNoopLogger()).named("executeAnalysis");
             logger.error("the read of the models of a step failed", { runId, stepId, ...logger.errorFields(error) });
