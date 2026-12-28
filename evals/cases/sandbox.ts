@@ -90,15 +90,34 @@ function geneIdOf(i: number, style: SymbolStyle = "human"): string {
     return `${prefix}${String(10_000 + i).padStart(11, "0")}`;
 }
 
+/** Uniform numbers in [0, 1) that are the same in each run (mulberry32). */
+function seededRandom(seed: number): () => number {
+    let state = seed;
+    return () => {
+        state = (state + 0x6d2b79f5) | 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+    };
+}
+
+/** The spread between biological replicates, about 20 % of the mean. With none, DESeq2 fits no dispersion and its shrinkage gives wrong values. */
+const DISPERSION = 0.04;
+/** The relative depth of T1, T2, T3, C1, C2, and C3. */
+const DEPTHS = [1.08, 0.93, 1.02, 0.96, 1.05, 0.98];
+
 /** A count matrix of a two-group design, T1-T3 against C1-C3. */
 function countsOf(style: SymbolStyle): string {
+    const random = seededRandom(7);
+    const normal = (): number => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
+    const count = (mean: number): number => Math.max(0, Math.round(mean + normal() * Math.sqrt(mean + DISPERSION * mean * mean)));
     return [
         "gene_id\tsymbol\tT1\tT2\tT3\tC1\tC2\tC3",
         ...Array.from({ length: GENE_COUNT }, (_, i) => {
             const base = 50 + ((i * 37) % 900);
             const factor = i < 280 ? 4 : i < RESPONDING ? 0.25 : 1;
-            const t = Math.round(base * factor);
-            return [geneIdOf(i, style), symbolOf(i, style), t, t + 7, Math.max(0, t - 5), base, base + 3, base - 2].join("\t");
+            const counts = DEPTHS.map((depth, sample) => count(depth * base * (sample < 3 ? factor : 1)));
+            return [geneIdOf(i, style), symbolOf(i, style), ...counts].join("\t");
         }),
     ].join("\n");
 }
@@ -494,7 +513,7 @@ const DE_TEMPLATE_SCRIPT = [
     "# [adaptable: the filter of low counts]",
     "counts = counts.loc[:, (counts >= 10).sum(axis=0) >= 3]",
     "",
-    "dds = DeseqDataSet(counts=counts, metadata=samples, design={{design}})",
+    'dds = DeseqDataSet(counts=counts, metadata=samples, design="{{design}}")',
     "dds.deseq2()",
     "stats = DeseqStats(dds, contrast=[{{group_column}}, {{test_level}}, {{reference_level}}], alpha=ALPHA)",
     "stats.summary()",

@@ -18,6 +18,7 @@ import { renderRoster } from "@inflexa-ai/harness/agents/instances.js";
 import { allWithConcurrency } from "@inflexa-ai/harness/lib/async-utils.js";
 import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
 import { reply, scriptedInbox, scriptedModel, text as scriptedText } from "@inflexa-ai/harness/testing.js";
+import type { UsageRecorder } from "@inflexa-ai/harness/billing/usage-recorder.js";
 import { addChatUsage, type AgentRunUsage } from "@inflexa-ai/harness/loop/metrics.js";
 import { maskExcept } from "@inflexa-ai/harness/loop/call-policy.js";
 import {
@@ -90,6 +91,8 @@ export type TrialResult =
           readonly orientation?: string;
           readonly described?: readonly DescribedFiles[];
           readonly usage?: AgentRunUsage;
+          /** The count of the answers of each model. A provider can answer with a different model than the request names. */
+          readonly servedModels: Readonly<Record<string, number>>;
           /** The time of the trial, from the start of its setup to its grade. */
           readonly durationMs: number;
           /** A trial with a submitted profile or with descriptions: the characters of the inputs of its submits. */
@@ -149,6 +152,7 @@ async function observeHistory(
     history: readonly LoopMessage[],
     turnInput: readonly LoopMessage[],
     observer: ChatProvider,
+    usageRecorder: UsageRecorder,
     signal: AbortSignal,
 ): Promise<{ messages: LoopMessage[]; steps: LoopStep[]; finish: { reason: string; usage: AgentRunUsage | undefined } }> {
     const last = history.findLastIndex((message) => message.role === "assistant");
@@ -160,6 +164,7 @@ async function observeHistory(
         signal,
         emit: () => undefined,
         promptCache: "off",
+        usageRecorder,
         turnInput,
         compaction: {
             hardCap: 0,
@@ -472,6 +477,7 @@ async function describeOutputs(
         readonly provider: ChatProvider;
         readonly session: ReturnType<typeof makeSession>;
         readonly usage: AgentRunUsage;
+        readonly usageRecorder: UsageRecorder;
         readonly store: ToolOutputStore;
         readonly logger: Logger;
         readonly signal: AbortSignal;
@@ -488,9 +494,9 @@ async function describeOutputs(
         resourceId: ANALYSIS_ID,
         toolOutputStore: deps.store,
         usageRecorder: {
-            record: ({ usage }) => {
-                addChatUsage(deps.usage, usage);
-                return okAsync(undefined);
+            record: (record) => {
+                addChatUsage(deps.usage, record.usage);
+                return deps.usageRecorder.record(record);
             },
         },
         logger: deps.logger,
@@ -568,6 +574,13 @@ export async function runTrial(
         const stop = (steps: readonly LoopStep[]): boolean =>
             steps.length >= evalCase.maxSteps ||
             (sandbox !== undefined && blockerOf(steps) !== null);
+        const servedModels: Record<string, number> = {};
+        const usageRecorder: UsageRecorder = {
+            record: ({ servedModelId = "unknown" }) => {
+                servedModels[servedModelId] = (servedModels[servedModelId] ?? 0) + 1;
+                return okAsync(undefined);
+            },
+        };
         const turnInput =
             sandbox?.seed === undefined
                 ? await turnInputOf(evalCase, history)
@@ -581,6 +594,7 @@ export async function runTrial(
                       history,
                       turnInput,
                       options.provider,
+                      usageRecorder,
                       AbortSignal.timeout(Math.max(evalCase.timeoutMs ?? 0, options.trialTimeoutMs)),
                   )
                 : undefined;
@@ -606,6 +620,7 @@ export async function runTrial(
                                 Math.max(evalCase.timeoutMs ?? 0, options.trialTimeoutMs),
                             ),
                             emit,
+                            usageRecorder,
                             turnInput,
                             inbox: inboxOf(evalCase, released),
                             stopWhen: stop,
@@ -651,6 +666,7 @@ export async function runTrial(
                       files: await outputFilesOf(sandbox),
                       resourceId: ANALYSIS_ID,
                       toolOutputStore: store,
+                      usageRecorder,
                       logger: summaryLogger,
                       signal: summarySignal,
                   })
@@ -662,6 +678,7 @@ export async function runTrial(
                       provider: options.sandboxProvider ?? options.provider,
                       session: summarySession,
                       usage: followUpUsage,
+                      usageRecorder,
                       store,
                       logger: summaryLogger,
                       signal: summarySignal,
@@ -678,6 +695,7 @@ export async function runTrial(
                   agentId: agent.id,
                   runId: "run-001",
                   toolOutputStore: store,
+                  usageRecorder,
                   logger: summaryLogger,
                   signal: summarySignal,
               })
@@ -729,6 +747,7 @@ export async function runTrial(
             orientation: trial.orientation,
             described: trial.described,
             usage: evalCase.describe === true ? followUpUsage : result.finish.usage,
+            servedModels,
             durationMs: Date.now() - startedAt,
             answerChars: description?.answerChars ?? profileAnswerChars(result.steps),
         };

@@ -777,7 +777,7 @@ export async function openSandboxTrial(
                 resolveWorkspaceRoot: () => Promise.resolve(root),
                 resolveProjectView: () => Promise.resolve(evalProjectView(sourceRoot)),
                 findKeys: (_session, _root, paths) => okAsync(paths.map(() => null)),
-                makeKey: () => okAsync(null),
+                makeKeys: (_session, _root, paths) => okAsync(paths.map(() => null)),
             }),
             resolveProjectView: () => Promise.resolve(evalProjectView(sourceRoot)),
         }),
@@ -851,15 +851,15 @@ export async function openSandboxTrial(
             workingDir: workingDirOf(setup),
             maxRequests: agent.maxIterations,
             menu,
-            absorb: { kind: "none" },
+            absorbed: { kind: "none", lostGroups: [] },
         });
-        const profileScan: ProfileScan = { fs: deps.workspaceFs, session, detected, menu, leftOut: new Set() };
+        const profileScan: ProfileScan = { fs: deps.workspaceFs, session, detected, menu, fileKeys: new Map(), leftOut: new Set() };
         agent = { ...agent, tools: [...agent.tools, createSubmitProfileTool(profileScan)] };
         orientationOf = async (input) => {
             const resolution = await resolveSubmission(ProfileSubmissionSchema.parse(input), profileScan, false);
             const signature = { count: detected.fileCount, digest: "eval" };
             const result = buildDataProfileResult(resolution, signature, "2026-12-22T08:00:00.000Z");
-            const source = { indexRootId: SOURCE_ID, name: SOURCE_NAME, status: "completed", error: null, hasResult: true, result, fileCount: detected.keptFileCount } as const;
+            const source = { indexRootId: SOURCE_ID, name: SOURCE_NAME, status: "completed", error: null, hasResult: true, result, withheld: null, withheldItems: new Map(), fileCount: detected.keptFileCount } as const;
             return buildIndexRootProfilesOrientation([source]) ?? "";
         };
     }
