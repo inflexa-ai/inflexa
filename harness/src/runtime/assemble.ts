@@ -284,10 +284,11 @@ export type CoreRuntimeDeps = {
      */
     readonly provenance?: ProvenanceSeam;
     /**
-     * The host copy of each file that a chat thread or a report session writes outside a run. A host that keeps the
-     * files of an analysis in its own store binds it, and each write reaches it with its bytes and its owner: the
-     * thread for the scratch files of a session, and the analysis for a `write_file` or `edit_file` write. Absent,
-     * the files stay in the workspace tree, with a row of the artifact ledger, which is the whole local path.
+     * The host copy of each file that a session writes outside a step. A host that keeps the files of an analysis in
+     * its own store binds it, and each write reaches it with its bytes and its owner: the thread for a file of a chat or
+     * of a report session, and the run for its synthesis. The run can end directly after the call for its synthesis, thus
+     * the host takes in the call each right that it needs later. Absent, the files stay in the workspace tree, with a row
+     * of the artifact ledger, which is the whole local path.
      */
     readonly syncSessionFile?: SyncSessionFile;
     /**
@@ -636,6 +637,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         toolOutputStore,
         scriptRuntime: conversation.scriptRuntime,
         usageRecorder,
+        syncSessionFile,
         logger: conversation.logger,
         pauseOf: (run, emit) =>
             workPause({

@@ -28,6 +28,7 @@ import { agentSnapshotOf, pinnedCatalog, RunSetupSnapshotSchema, type RunSetupSn
 import { ownerOf } from "../catalog/owner.js";
 import type { AgentBuild } from "../catalog/sign-in.js";
 import { buildPausing, viewWhenHostAnswers, type BuildPause } from "../workflows/pause.js";
+import { computeSha256 } from "../lib/fs-helpers.js";
 import { shortLineOf } from "../execution/short-line.js";
 import { loadStepSummaries, persistSynthesis, formatSynthesisEmbeddingText } from "../execution/run-synthesis.js";
 import { putItem } from "../inbox/items.js";
@@ -62,6 +63,7 @@ import { pathsOfRuns, upsertSynthesisOutput } from "../state/outputs.js";
 import { analysisOwnerOf } from "../workspace/item-owner.js";
 import { fileFormatOf } from "../workspace/table-columns.js";
 import { runDir, type ResolveWorkspaceRoot } from "../workspace/paths.js";
+import { syncWrittenFile, type SyncSessionFile } from "../workspace/session-files.js";
 import { beginInstanceTurn, MAX_LATE_ROUNDS } from "./instances.js";
 import {
     acceptedRunSynthesisOf,
@@ -127,6 +129,8 @@ export type RunAgentDeps = RunAgentToolDeps & {
     readonly toolOutputStore?: ToolOutputStore;
     readonly scriptRuntime?: ScriptRuntime;
     readonly usageRecorder?: UsageRecorder;
+    /** The host copy of the synthesis. */
+    readonly syncSessionFile?: SyncSessionFile;
     readonly logger?: Logger;
     /** The pause of a wake turn of the run agent, under the work of its run. */
     readonly pauseOf: (
@@ -222,22 +226,35 @@ async function sendOutcome(deps: RunAgentDeps, runThreadId: string, runId: strin
     await deliverOutcome(runId, outcome);
 }
 
-/** Keep an accepted synthesis: `synthesis.json` in the run directory with its item, and its text as a note that a search finds. */
+/**
+ * Keep an accepted synthesis: `synthesis.json` in the run directory with its item and its copy at the host, and its text
+ * as a note that a search finds. The host gets the file before the embedding call: a cancel can end the run during that
+ * call, and after the end the session of the run has no rights at the host.
+ */
 async function keepSynthesis(deps: RunAgentDeps, run: RunAgentRun, synthesis: RunSynthesis, session: AgentSession): Promise<string> {
     const workspaceRoot = await deps.resolveWorkspaceRoot(run.analysisId);
-    const { sizeBytes } = await persistSynthesis({ workspaceRoot, runId: run.runId, synthesis });
+    const { content } = await persistSynthesis({ workspaceRoot, runId: run.runId, synthesis });
     const path = `${runDir(run.runId)}/synthesis.json`;
     const owner = analysisOwnerOf(session.scope);
     unwrapOrThrow(
         await upsertSynthesisOutput(deps.pool, owner, {
             path,
-            sizeBytes,
+            sizeBytes: content.length,
             format: fileFormatOf(path),
             columns: null,
             origin: { by: "run", runId: run.runId, role: "synthesis" },
         }),
     );
-    const logger = (deps.logger ?? createNoopLogger()).named("run-agent").named("notes").with({ runId: run.runId });
+    const runLogger = (deps.logger ?? createNoopLogger()).named("run-agent").with({ runId: run.runId });
+    await syncWrittenFile(deps.syncSessionFile, runLogger, {
+        session,
+        owner: { kind: "run", runId: run.runId },
+        path,
+        hash: computeSha256(content),
+        size: content.length,
+        content,
+    });
+    const logger = runLogger.named("notes");
     const words = formatSynthesisEmbeddingText(synthesis);
     const note = { note: { target: "text", path, words }, text: embeddedText([path, fileFormatOf(path), words]) } as const;
     for await (const page of embedNotes({ embedding: deps.embedding, logger }, session, [note])) {

@@ -30,6 +30,7 @@ import { putItem } from "../../../../inbox/items.js";
 import { defaultKindRegistry } from "../../../../inbox/kinds.js";
 import { createSignalListener, type SignalListener } from "../../../../inbox/signals.js";
 import { withTransaction } from "../../../../lib/db-result.js";
+import { computeSha256 } from "../../../../lib/fs-helpers.js";
 import { parseJsonAs } from "../../../../lib/parse-json.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
 import { createCallLock } from "../../../../loop/call-lock.js";
@@ -48,6 +49,7 @@ import { chatHandleOf } from "../../../../inbox/agent-kinds.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
 import { stepSummaryPaths } from "../../../../workspace/paths.js";
 import { readAccessOver } from "../../../../workspace/__fixtures__/read-access.js";
+import type { SessionFileWrite } from "../../../../workspace/session-files.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView, type ProjectViewFailure } from "../../../../workspace/project-view.js";
 import { completeProfileOfSource, sourceProfileResult, viewOfSources } from "../../../../app/__fixtures__/session-profiles.js";
 
@@ -111,6 +113,10 @@ let pause: LoopOptions["pause"];
 /** Present while the host refuses the credential of the run. */
 let suspension: { readonly renewed: Promise<void>; readonly onRefusal: () => void } | undefined;
 
+/** Each file that the host got, and how many it had at each embedding call. */
+const hostWrites: SessionFileWrite[] = [];
+const hostWritesAtEmbed: number[] = [];
+
 const services = testCatalogServices(createInMemoryCatalog());
 
 /** The project view of the host, which refuses the credential of the run while it is suspended. */
@@ -135,7 +141,17 @@ const turns = registerRunAgentTurns({
     wake,
     askFallbackSeconds: FALLBACK_SECONDS,
     provider,
-    embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
+    embedding: {
+        dimensions: 3,
+        embed: (texts) => {
+            hostWritesAtEmbed.push(hostWrites.length);
+            return okAsync(texts.map(() => [0, 0, 0]));
+        },
+    },
+    syncSessionFile: (write) => {
+        hostWrites.push(write);
+        return okAsync(undefined);
+    },
     model: "claude-test",
     services: {
         ...services,
@@ -703,6 +719,8 @@ describe("the outcome of a run agent", () => {
             findings: [],
             limitations: ["One batch."],
         };
+        hostWrites.length = 0;
+        hostWritesAtEmbed.length = 0;
 
         await DBOS.retrieveWorkflow(await wakeTurn(run, [callTools(toolCall("s1", "submit", { synthesis }))])).getResult();
 
@@ -719,6 +737,19 @@ describe("the outcome of a run agent", () => {
         const { size } = await stat(join(workspaceRoot, `runs/${run.runId}/synthesis.json`));
         expect(rows).toMatchObject([{ origin: "run", run_id: run.runId, size, project_id: "p1" }]);
         expect(rows[0]?.words).toContain("One batch.");
+        // The host has the file before the embedding call, thus a cancel in that call loses no synthesis.
+        const content = await readFile(join(workspaceRoot, `runs/${run.runId}/synthesis.json`));
+        expect(hostWrites).toMatchObject([
+            {
+                owner: { kind: "run", runId: run.runId },
+                path: `runs/${run.runId}/synthesis.json`,
+                hash: computeSha256(content),
+                size,
+                session: { runFrame: { runId: run.runId } },
+            },
+        ]);
+        expect(Buffer.from(hostWrites[0]?.content ?? [])).toEqual(content);
+        expect(hostWritesAtEmbed).toEqual([1]);
     });
 
     it("gives a turn with no outcome after the steps ended its salvage, then sends failed", async () => {

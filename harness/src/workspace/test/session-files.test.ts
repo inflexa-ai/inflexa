@@ -78,6 +78,30 @@ async function writeFile(syncSessionFile: SyncSessionFile, path: string, content
     if (result.status === "ok") mutator.recordWrite(result.record, { model: "test-model" });
 }
 
+describe("the synthesis of a run", () => {
+    it("reaches the host with its run, and gets no item of a session", async () => {
+        const received: SessionFileWrite[] = [];
+        const sync = withSessionItems({ pool, logger: createCapturingLogger() }, (write) => {
+            received.push(write);
+            return okAsync(undefined);
+        });
+        const content = Buffer.from("{}");
+        const write: SessionFileWrite = {
+            session: makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" } }),
+            owner: { kind: "run", runId: "r1" },
+            path: "runs/r1/synthesis.json",
+            hash: computeSha256(content),
+            size: content.length,
+            content,
+        };
+
+        (await sync(write))._unsafeUnwrap();
+
+        expect(received).toEqual([write]);
+        expect(await items()).toEqual([]);
+    });
+});
+
 describe("each session file is one item", () => {
     it("records a script and its derived file with no bound notice, owned by the thread of the scratch directory", async () => {
         const scratch = scratchWith(withSessionItems({ pool, logger: createCapturingLogger() }, undefined));

@@ -1,7 +1,7 @@
 # session-file-sync Specification
 
 ## Purpose
-A chat thread and a report session write files outside a run. A host that keeps the files of an analysis in its own store gets each such file, with its bytes and its owner, through one optional notice.
+A chat thread and a report session write files outside a run, and the run agent writes the synthesis of its run. A host that keeps the files of an analysis in its own store gets each such file, with its bytes and its owner, through one optional notice.
 
 ## Requirements
 
@@ -13,6 +13,16 @@ The harness MUST declare an optional notice `syncSessionFile` on `CoreRuntimeDep
 
 - **WHEN** no `syncSessionFile` is bound
 - **THEN** each write lands in the workspace tree, each session write but a clone copy lands in the artifact ledger, and nothing else changes
+
+### Requirement: The synthesis of a run reaches the file sync of the host
+
+The `synthesis.json` that the run agent keeps MUST reach `syncSessionFile`, with the session of the run, its path, its hash, its size, its exact bytes, and the run as its owner. The call MUST come directly after the file and its item land, and before the embedding call of its note. Thus a cancel in the embedding call loses no synthesis at the host. The notice MUST NOT write an item of a session for the file.
+
+#### Scenario: The host has the synthesis before the embedding call
+
+- **GIVEN** a bound `syncSessionFile`
+- **WHEN** the run agent of the run `r1` submits an accepted synthesis
+- **THEN** the hook receives `runs/r1/synthesis.json` owned by the run `r1`, with its bytes, before the embedding call starts
 
 ### Requirement: The owner of a session file is its thread
 

@@ -410,12 +410,13 @@ Each hook is optional, except `canMakeRegion`. `syncSessionFile` is a notice, an
   runs goes on. Its events and its result wait until the host confirms, and no next
   command starts. If the hook is absent, each command runs to its end.
 - **`syncSessionFile`** (`workspace/session-files.ts`) — a notice for each file
-  that a chat thread or a report session writes outside a run, with its bytes and
-  its owner: the thread for a scratch file of the session, and the analysis for a
-  `write_file` or `edit_file` write. The call runs inside the tool step of the
-  write. A host that keeps the files of an analysis in its own store binds it.
+  that a session writes outside a step, with its bytes and its owner: the thread
+  for a file of a chat or of a report session, and the run for its synthesis. The
+  call runs inside the durable step of the write. The run can end directly after the
+  call for its synthesis, thus the host takes in the call each right that it needs
+  later. A host that keeps the files of an analysis in its own store binds it.
   The runtime of `assembleCoreRuntime` also writes a row of the artifact ledger
-  for each such file, with the same owner, also when the hook is absent. A GitHub clone copy reaches the hook and gets no row.
+  for each file of a thread, with the same owner, also when the hook is absent. A GitHub clone copy reaches the hook and gets no row.
 
 ### Embedder and composition roots
 
