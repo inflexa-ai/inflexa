@@ -23,7 +23,8 @@
  *      must attach before DBOS launch re-emits events (scheduled sweeps, an
  *      legacy-workflow reap, an agent-switch install). Runs after registration
  *      so it may close over the registered callables.
- *   6. `launchDbos(...)` — the last registration-dependent step.
+ *   6. `launchDbos(...)` — the last registration-dependent step. The recorder of the provenance log starts after it. At the
+ *      shutdown it stops after the drain of the background calls, which report facts, and before the pool ends.
  *
  * No step reads the agent catalog or checks a skill: a defect of the built-in content fails a CI test, and the
  * content of a host never stops the boot. The citation resolver reads its two keys from the catalog one time here.
@@ -44,6 +45,7 @@ import type { Pool } from "pg";
 
 import type { Querier } from "../state/db.js";
 import type { Logger } from "../lib/logger.js";
+import { createProvRecorder, type ProvenanceLogOpts } from "../provenance/recorder.js";
 import { initCortexState } from "../state/init.js";
 import { assembleCoreRuntime, type CoreRuntime, type CoreRuntimeDeps } from "./assemble.js";
 import { assertConnectionBudget, type ConnectionBudgetConfig } from "./connection-budget.js";
@@ -68,6 +70,8 @@ export type BootHarnessDeps = {
     /** Connection-budget guard config. */
     readonly connectionBudget: ConnectionBudgetConfig;
     readonly logger: Logger;
+    /** The provenance log of the host. Absent: the harness keeps no fact and sends nothing. */
+    readonly provenanceLog?: ProvenanceLogOpts;
     /** The owner of a thread that no source names, for a host with one person. Absent: such a thread stops the boot. */
     readonly ownerOfOwnerlessThreads?: string;
     /**
@@ -117,6 +121,9 @@ export async function bootHarness(deps: BootHarnessDeps): Promise<BootedHarness>
 
     await launchDbos({ config: deps.dbos, logger });
 
+    const recorder = deps.provenanceLog && createProvRecorder({ pool, logger, log: deps.provenanceLog });
+    recorder?.start();
+
     const bootLog = logger.named("boot");
 
     // A call of an earlier incarnation of this executor has no process. A call of a process that never comes back
@@ -153,6 +160,7 @@ export async function bootHarness(deps: BootHarnessDeps): Promise<BootedHarness>
             closePool: async () => {
                 sweeps.abort();
                 await runtime.backgroundCalls.drain(deps.backgroundDrainMs ?? DEFAULT_BACKGROUND_DRAIN_MS);
+                await recorder?.stop();
                 await runtime.closeMcpConnections();
                 await runtime.closeSignals();
                 await pool.end();

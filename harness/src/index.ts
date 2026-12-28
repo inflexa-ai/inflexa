@@ -197,6 +197,10 @@ export { bindSessionEmit } from "./provenance/seam.js";
 export type { AnsweredBy } from "./provenance/answered-by.js";
 export type { ActSession, ProvenanceSeam, RunProvenanceEvent, SessionProvenanceEvent } from "./provenance/seam.js";
 
+// The provenance log of a host (`BootHarnessDeps.provenanceLog`): its store, the signer of the entries, and who acts.
+export type { ProvenanceLogOpts, ProvLogError, ProvLogRetry, ProvLogStore } from "./provenance/recorder.js";
+export type { ProvActors } from "./provenance/event-map.js";
+
 // Run launching.
 export { createDbosRunLauncher } from "./execution/dbos-run-launcher.js";
 export type { RunLauncher, LaunchOptions } from "./execution/run-launcher.js";

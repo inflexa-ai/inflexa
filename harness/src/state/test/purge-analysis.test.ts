@@ -40,6 +40,7 @@ import { runEndIdOf } from "../../execution/run-launcher.js";
 import type { WorkflowPurger } from "../../execution/workflow-purger.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { isSafeId } from "../../workspace/paths.js";
+import { insertProvEvents, markProvEventsAppended, numberProvEvents } from "../prov-events.js";
 import { createAnalysisPurge, type AnalysisPurge } from "../purge-analysis.js";
 import { presentAt } from "../../lib/present.js";
 
@@ -83,8 +84,8 @@ const ANALYSIS_KEYED_TABLES = [
 /** Tables that name their analysis as the owner of a row (`owner_kind`, `owner_id`). */
 const OWNER_KEYED: ReadonlySet<string> = new Set(["cortex_group_notes"]);
 
-/** Tables whose `analysis_id` names the maker of a row that something else owns. The purge keeps their rows. */
-const KEPT_TABLES = ["cortex_downloads"] as const;
+/** Tables whose rows stay after the purge of their analysis. The header of `purge-analysis.ts` gives the reason for each one. */
+const KEPT_TABLES = ["cortex_downloads", "cortex_prov_events"] as const;
 
 const NOTHING_LEFT: Record<string, number> = {
     cortex_analysis_state: 0,
@@ -525,6 +526,45 @@ describe("createAnalysisPurge", () => {
         expect(rows).toEqual([
             { analysis_id: bystander.analysisId, ref: "to_0" },
             { analysis_id: bystander.analysisId, ref: "to_1" },
+        ]);
+    });
+
+    it("keeps the provenance facts, thus the numbers continue and a fact that comes again adds no row", async () => {
+        const analysisId = randomUUID();
+        await seedAnalysis(analysisId);
+        const keep = async (...eventIds: string[]): Promise<number> =>
+            (
+                await insertProvEvents(
+                    rig.pool,
+                    eventIds.map((eventId) => ({ analysisId, eventId, scope: "s", delta: "{}", gap: null })),
+                )
+            )._unsafeUnwrap();
+        const facts = async (): Promise<unknown[]> =>
+            (
+                await rig.pool.query<Record<string, unknown>>(
+                    "SELECT event_id, ord, delta, appended_at IS NOT NULL AS sent FROM cortex_prov_events WHERE analysis_id = $1 ORDER BY seq",
+                    [analysisId],
+                )
+            ).rows;
+        await keep("a", "b", "c");
+        (await numberProvEvents(rig.pool, analysisId))._unsafeUnwrap();
+        (await markProvEventsAppended(rig.pool, analysisId, ["a", "b", "c"]))._unsafeUnwrap();
+        await keep("waits");
+        const before = await facts();
+
+        (await purge.purgeAnalysis(analysisId))._unsafeUnwrap();
+
+        expect(await countsByAnalysis(analysisId)).toEqual(PURGED);
+        expect(before).toHaveLength(4);
+        expect(await facts()).toEqual(before);
+        expect(await keep("a", "new")).toBe(1);
+        (await numberProvEvents(rig.pool, analysisId))._unsafeUnwrap();
+        expect(await facts()).toEqual([
+            { event_id: "a", ord: 0, delta: null, sent: true },
+            { event_id: "b", ord: 1, delta: null, sent: true },
+            { event_id: "c", ord: 2, delta: null, sent: true },
+            { event_id: "waits", ord: 3, delta: "{}", sent: false },
+            { event_id: "new", ord: 4, delta: "{}", sent: false },
         ]);
     });
 
