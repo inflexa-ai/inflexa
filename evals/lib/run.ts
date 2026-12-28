@@ -20,6 +20,7 @@ import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.
 import { reply, scriptedInbox, scriptedModel, text as scriptedText } from "@inflexa-ai/harness/testing.js";
 import type { UsageRecorder } from "@inflexa-ai/harness/billing/usage-recorder.js";
 import { addChatUsage, type AgentRunUsage } from "@inflexa-ai/harness/loop/metrics.js";
+import { recordedInputOf } from "@inflexa-ai/harness/loop/tool-adapter.js";
 import { maskExcept } from "@inflexa-ai/harness/loop/call-policy.js";
 import {
     runLoop,
@@ -715,7 +716,13 @@ export async function runTrial(
                 pending.splice(at, 1);
             }
         }
+        const schemas = new Map(agent.tools.map((tool) => [tool.id, tool.inputSchema]));
         const trial = trialOf(result.steps, asks, text, result.finish.reason, {
+            // The harness reads an object, an array, or a number that the model sent as a string. A grader reads the same value.
+            inputOf: (toolName, raw) => {
+                const schema = schemas.get(toolName);
+                return schema === undefined || schema.safeParse(raw).success ? raw : recordedInputOf(schema, raw);
+            },
             summary: summary?.markdown,
             resultLine: summary?.resultLine,
             summaryError: summaryRecords.length === 0 ? undefined : summaryRecords.join("; "),

@@ -278,6 +278,8 @@ export function trialOf(
     extra: Pick<Trial, "files" | "unscripted" | "summary" | "resultLine" | "summaryError" | "orientation" | "described"> & {
         readonly maxSteps?: number;
         readonly scriptCalls?: ScriptCallInputs;
+        /** The input as the tool read it. Absent: the input as the model sent it. */
+        readonly inputOf?: (toolName: string, raw: unknown) => unknown;
     } = {},
 ): Trial {
     const calls = steps.flatMap((step, index) =>
@@ -286,7 +288,7 @@ export function trialOf(
             const own: TrialCall = {
                 step: index,
                 tool: call.toolName,
-                input: call.input,
+                input: extra.inputOf?.(call.toolName, call.input) ?? call.input,
                 refused: call.refused,
                 ok,
                 error: ok ? undefined : callError(call),
