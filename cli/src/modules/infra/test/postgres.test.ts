@@ -299,8 +299,8 @@ describe("waitForReady", () => {
     });
 
     type Script = {
-        /** Whether `pg_isready` passes on this poll (1-based). */
-        ready: (poll: number) => boolean;
+        /** Whether `pg_isready` passes on this poll (1-based), with the arguments of the call. */
+        ready: (poll: number, args: readonly string[]) => boolean;
         /** The restart count the engine reports on this poll, or `null` for an engine that reports none. */
         restarts: (poll: number) => number | null;
         /** The answer of the `logs` call. */
@@ -326,7 +326,7 @@ describe("waitForReady", () => {
                 Promise.try(() => {
                     if (args[0] === "exec") {
                         poll += 1;
-                        return { code: script.ready(poll) ? 0 : 2, stdout: "", stderr: "no response" };
+                        return { code: script.ready(poll, args) ? 0 : 2, stdout: "", stderr: "no response" };
                     }
                     if (args[0] === "container" && args[1] === "inspect") {
                         const count = script.restarts(poll);
@@ -362,6 +362,12 @@ describe("waitForReady", () => {
         const run = drive({ ready: (poll) => poll === 4, restarts: (poll) => (poll === 1 ? 0 : 1), logs: initdbLog });
         (await waitForReady(runtimes.docker, conn))._unsafeUnwrap();
         expect(run.polls()).toBe(4);
+    });
+
+    test("the temporary server of a first start, which answers only on the socket, is not ready", async () => {
+        const run = drive({ ready: (poll, args) => poll >= 3 || !args.join(" ").includes("-h 127.0.0.1"), restarts: () => 0, logs: initdbLog });
+        (await waitForReady(runtimes.docker, conn))._unsafeUnwrap();
+        expect(run.polls()).toBe(3);
     });
 
     test("a restart count from before the wait gives no error", async () => {
