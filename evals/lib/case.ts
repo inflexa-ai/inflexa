@@ -295,6 +295,7 @@ export function trialOf(
                 value:
                     ok &&
                     (isSubmitTool(call.toolName) ||
+                        call.toolName === "run_script" ||
                         call.toolName === RUN_TEMPLATE_TOOL_ID ||
                         call.toolName === DRAW_CHART_TOOL_ID) &&
                     call.output?.outcome === "ok"
@@ -677,11 +678,11 @@ export function numbersGrounded(
 ): Grader {
     const normal = (value: string): string => String(Number(value.replaceAll(",", "")));
     return (trial) => {
-        // The inputs of the calls of the trial, for example the scripts that the agent wrote, are a source too.
+        // The calls of the trial are a source too: a script that the agent wrote, and what it printed.
         const own =
             opts.fromCalls === true
                 ? trial.calls.flatMap((call) =>
-                      [...JSON.stringify(call.input ?? "").matchAll(REPLY_NUMBER)].map((hit) =>
+                      [...JSON.stringify([call.input ?? "", call.value ?? ""]).matchAll(REPLY_NUMBER)].map((hit) =>
                           normal(hit[0]),
                       ),
                   )

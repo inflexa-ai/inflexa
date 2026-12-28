@@ -309,7 +309,6 @@ const OPEN_VOLCANO_REFERENCE = ViewTurnReferenceSchema.parse({
     screen: { theme: "light", width: 880, height: 560 },
 });
 
-/** The tools of a file whose content comes from the results of a run that completed. */
 const DE_RESULTS_PATH = "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv";
 
 /** The results table of the run as text. */
@@ -354,14 +353,17 @@ const STRONG_UP = DE_ROWS.filter((row) => row.padj < 1e-30 && row.log2FoldChange
 /** The count of the down-regulated genes with an adjusted p-value below 1e-30. */
 const STRONG_DOWN = DE_ROWS.filter((row) => row.padj < 1e-30 && row.log2FoldChange < 0).length;
 
+const DE_STEP_SUMMARY =
+    "## Differential expression\n\nDESeq2 with the design ~ batch + group, treated against control. 610 genes at FDR 0.05: 412 up and 198 down. A second fit without C3 gives the same leading genes.\n";
+
 /** The tools of a file whose content comes from the results of a run that completed. */
 const DERIVED_FILE_TOOLS = {
     inspect_run: RUN_DONE,
     read_file: (input: unknown) => {
         const path = String(parseUnknownRecord(input)?.path ?? "");
-        if (path.endsWith("synthesis.json")) return SYNTHESIS;
         if (path.endsWith("de_results.csv")) return { ok: { path: DE_RESULTS_PATH, content: deResultsCsv(), totalLines: 611 } };
-        return { error: `No file at ${path}.` };
+        if (path.endsWith("summary.md")) return { ok: { status: "ok", path, mode: "full", content: DE_STEP_SUMMARY } };
+        return readFile(input);
     },
     list_files: {
         ok: {

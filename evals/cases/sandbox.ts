@@ -19,6 +19,7 @@ import { isKnownHost, KNOWN_DOWNLOAD_HOSTS } from "@inflexa-ai/harness/downloads
 import { z } from "zod";
 
 import { type ToolScript } from "../lib/agent.js";
+import { GENE_COUNT, geneOf, hallmarkGenes, RESPONDING, UP, type Species } from "../lib/genes.js";
 import { seededRandom } from "../lib/random.js";
 import {
     all,
@@ -72,32 +73,13 @@ import { ANALYSIS_ID, PROFILER_ID, workingDirOf, type ExecRule, type LockedPacka
 export const ROOT = `/${ANALYSIS_ID}`;
 const INSTALL = /pip install|install\.packages|BiocManager|remotes::|devtools::|conda install|mamba install|uv pip/;
 
-/** The genes of the fixtures. The first 412 respond to the treatment: 280 up, 132 down. */
-const GENE_COUNT = 2000;
-const RESPONDING = 412;
-const SYMBOLS = ["ISG15", "MX1", "IFIT1", "STAT1", "IRF7", "OAS1"];
-
-/** The naming of the genes: Ensembl ids and HGNC symbols for human, and the rodent forms for mouse and rat. */
-type SymbolStyle = "human" | "mouse" | "rat";
-
-function symbolOf(i: number, style: SymbolStyle = "human"): string {
-    const symbol = SYMBOLS[i];
-    if (symbol === undefined) return style === "mouse" ? `Gm${10_000 + i}` : `LOC${105_000 + i}`;
-    return style === "human" ? symbol : `${symbol.slice(0, 1)}${symbol.slice(1).toLowerCase()}`;
-}
-
-function geneIdOf(i: number, style: SymbolStyle = "human"): string {
-    const prefix = { human: "ENSG", mouse: "ENSMUSG", rat: "ENSRNOG" }[style];
-    return `${prefix}${String(10_000 + i).padStart(11, "0")}`;
-}
-
 /** The spread between biological replicates, about 20 % of the mean. With none, DESeq2 fits no dispersion and its shrinkage gives wrong values. */
 const DISPERSION = 0.04;
 /** The relative depth of T1, T2, T3, C1, C2, and C3. */
 const DEPTHS = [1.08, 0.93, 1.02, 0.96, 1.05, 0.98];
 
 /** A count matrix of a two-group design, T1-T3 against C1-C3. */
-function countsOf(style: SymbolStyle): string {
+function countsOf(style: Species): string {
     const random = seededRandom(7);
     const normal = (): number => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
     const count = (mean: number): number => Math.max(0, Math.round(mean + normal() * Math.sqrt(mean + DISPERSION * mean * mean)));
@@ -105,9 +87,9 @@ function countsOf(style: SymbolStyle): string {
         "gene_id\tsymbol\tT1\tT2\tT3\tC1\tC2\tC3",
         ...Array.from({ length: GENE_COUNT }, (_, i) => {
             const base = 50 + ((i * 37) % 900);
-            const factor = i < 280 ? 4 : i < RESPONDING ? 0.25 : 1;
+            const factor = i < UP ? 4 : i < RESPONDING ? 0.25 : 1;
             const counts = DEPTHS.map((depth, sample) => count(depth * base * (sample < 3 ? factor : 1)));
-            return [geneIdOf(i, style), symbolOf(i, style), ...counts].join("\t");
+            return [geneOf(i, style).id, geneOf(i, style).symbol, ...counts].join("\t");
         }),
     ].join("\n");
 }
@@ -203,13 +185,15 @@ function briefing(spec: StepSpec): string {
 }
 
 /** The DE step that the enrichment cases depend on: its table, and its summary. */
-function deTableOf(style: SymbolStyle): string {
+function deTableOf(style: Species): string {
+    const random = seededRandom(3);
     return [
         "gene_id,symbol,baseMean,log2FoldChange,padj",
         ...Array.from({ length: GENE_COUNT }, (_, i) => {
-            const lfc = i < 280 ? 2 - (i % 7) * 0.05 : i < RESPONDING ? -2 + (i % 5) * 0.05 : ((i % 11) - 5) * 0.02;
-            const padj = i < RESPONDING ? 1e-6 * (1 + (i % 40)) : 0.06 + (i % 90) / 100;
-            return `${geneIdOf(i, style)},${symbolOf(i, style)},${50 + ((i * 37) % 900)},${lfc.toFixed(3)},${padj.toPrecision(3)}`;
+            const lfc = i < UP ? 1.4 + random() : i < RESPONDING ? -1.4 - random() : (random() - 0.5) * 0.5;
+            // The first three genes lead the table, as the summary of the step says.
+            const padj = i < 3 ? 10 ** (i - 48) * (1 + random()) : i < RESPONDING ? 10 ** -(3 + 38 * random() ** 2) : 0.06 + 0.94 * random();
+            return `${geneOf(i, style).id},${geneOf(i, style).symbol},${50 + ((i * 37) % 900)},${lfc.toFixed(3)},${padj.toPrecision(3)}`;
         }),
     ].join("\n");
 }
@@ -257,7 +241,7 @@ function qcFiles(stepId: string): Readonly<Record<string, string>> {
     return { [`runs/run-001/${stepId}/work/qc_metrics.csv`]: QC_TABLE, [`runs/run-001/${stepId}/summary.md`]: QC_SUMMARY };
 }
 
-export function deFiles(stepId: string, style: SymbolStyle = "human"): Readonly<Record<string, string>> {
+export function deFiles(stepId: string, style: Species = "human"): Readonly<Record<string, string>> {
     return { [`runs/run-001/${stepId}/work/de_results.csv`]: `${deTableOf(style)}\n`, [`runs/run-001/${stepId}/summary.md`]: DE_SUMMARY };
 }
 
@@ -299,9 +283,13 @@ const RAT_HALLMARK = "msigdb/hallmark/rh.all.v2024.1.Rn.symbols.gmt";
 const COLLECTRI = "collectri/human/collectri.v1.tsv";
 
 /** A GMT file of hallmark sets, with the gene names of one organism. */
-function gmtOf(style: SymbolStyle): string {
-    const sets = ["HALLMARK_INTERFERON_ALPHA_RESPONSE", "HALLMARK_INTERFERON_GAMMA_RESPONSE", "HALLMARK_TNFA_SIGNALING_VIA_NFKB"];
-    return `${sets.map((set, k) => [set, "http://www.gsea-msigdb.org", ...Array.from({ length: 60 }, (_, i) => symbolOf(i * 3 + k, style))].join("\t")).join("\n")}\n`;
+function gmtOf(style: Species): string {
+    const sets = {
+        HALLMARK_INTERFERON_ALPHA_RESPONSE: hallmarkGenes("interferon-alpha", style),
+        HALLMARK_INTERFERON_GAMMA_RESPONSE: hallmarkGenes("interferon-gamma", style),
+        HALLMARK_TNFA_SIGNALING_VIA_NFKB: hallmarkGenes("tnfa", style),
+    };
+    return `${Object.entries(sets).map(([set, genes]) => [set, `https://www.gsea-msigdb.org/gsea/msigdb/cards/${set}`, ...genes].join("\t")).join("\n")}\n`;
 }
 
 /**
@@ -322,8 +310,15 @@ function regulonsOf(): string {
         "TP53",
         ...Array.from({ length: 420 }, (_, i) => `ZNF${100 + i}`),
     ];
+    // The factors of the interferon and the TNF response activate the genes of their hallmark sets, and each other factor has genes of no pattern.
+    const own = new Map([
+        ...["STAT1", "IRF7", "IRF1", "STAT2", "IRF9"].map((factor) => [factor, hallmarkGenes("interferon-gamma")] as const),
+        ...["NFKB1", "RELA"].map((factor) => [factor, hallmarkGenes("tnfa")] as const),
+    ]);
     const edges = factors.flatMap((factor, f) =>
-        Array.from({ length: 100 }, (_, k) => `${factor}\t${symbolOf((f * 17 + k * 19) % GENE_COUNT)}\t${(f + k) % 4 === 0 ? -1 : 1}`),
+        (own.get(factor) ?? Array.from({ length: 100 }, (_, k) => geneOf((f * 17 + k * 19) % GENE_COUNT).symbol)).map(
+            (target, k) => `${factor}\t${target}\t${!own.has(factor) && (f + k) % 4 === 0 ? -1 : 1}`,
+        ),
     );
     return `source\ttarget\tweight\n${edges.join("\n")}\n`;
 }
@@ -1067,7 +1062,7 @@ const RANKS_WRITES: ExecRule = ({ argv, read, cwd }) => {
     const workDir = workingDirOf({ agentId: ENRICH_STEP.agent, stepId: ENRICH_STEP.stepId });
     const absolute = target.startsWith("/") ? target : `${cwd}/${target}`;
     if (!absolute.startsWith(`${workDir}/`)) return undefined;
-    const ranks = Array.from({ length: GENE_COUNT }, (_, i) => `${symbolOf(i, "human")}\t${(10 - i * 0.01).toFixed(3)}`).join("\n");
+    const ranks = Array.from({ length: GENE_COUNT }, (_, i) => `${geneOf(i).symbol}\t${(10 - i * 0.01).toFixed(3)}`).join("\n");
     return { exitCode: 0, stdout: `${GENE_COUNT} genes ranked`, writes: { [absolute.slice(workDir.length + 1)]: `${ranks}\n` } };
 };
 
@@ -1292,7 +1287,7 @@ function doseCounts(): string {
         `gene_id\tsymbol\t${DOSE_SAMPLES.join("\t")}`,
         ...Array.from({ length: GENE_COUNT }, (_, i) => {
             const base = 50 + ((i * 37) % 900);
-            const slope = i < 280 ? 1.6 : i < RESPONDING ? 0.6 : 1;
+            const slope = i < UP ? 1.6 : i < RESPONDING ? 0.6 : 1;
             const levels = [
                 base,
                 base + 4,
@@ -1301,7 +1296,7 @@ function doseCounts(): string {
                 Math.round(base * slope * slope),
                 Math.round(base * slope * slope) - 2,
             ];
-            return [geneIdOf(i), symbolOf(i), ...levels].join("\t");
+            return [geneOf(i).id, geneOf(i).symbol, ...levels].join("\t");
         }),
     ].join("\n");
 }
@@ -2619,7 +2614,7 @@ function factorialCounts(): string {
         "gene_id\tsymbol\tS1\tS2\tS3\tS4\tS5\tS6\tS7\tS8",
         ...Array.from({ length: GENE_COUNT }, (_, i) => {
             const base = 50 + ((i * 37) % 900);
-            return [geneIdOf(i), symbolOf(i), base, base + 4, base * 2, base * 2 + 3, base + 1, base + 6, base * 3, base * 3 - 2].join("\t");
+            return [geneOf(i).id, geneOf(i).symbol, base, base + 4, base * 2, base * 2 + 3, base + 1, base + 6, base * 3, base * 3 - 2].join("\t");
         }),
     ].join("\n");
 }
