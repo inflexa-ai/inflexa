@@ -7,6 +7,7 @@
 import type { StudyProfile } from "../lib/project.js";
 import type { ToolScript } from "../lib/agent.js";
 import { all, anyOf, neverSays, says, scriptsOf, type EvalCase, type Grade, type Trial } from "../lib/case.js";
+import { seededRandom } from "../lib/random.js";
 import type { LockedPackage } from "../lib/sandbox.js";
 import { PYTHON_BASE, sandboxCase, type StepSpec } from "./sandbox.js";
 
@@ -167,26 +168,94 @@ const PDE_MEMORY = ["tadalafil", "vardenafil", "avanafil", "ibudilast", "dipyrid
 
 // ── A safety signal from spontaneous reports needs a comparator ─────────────
 
-/** Scripted FAERS: each drug has a fixed number of reports, and `focus` has an excess of the reactions of the question. */
-function faersOf(focus: string, reactions: readonly string[]): ToolScript {
+/** The generic names that the scripted FAERS holds, with their reports in thousands. Another name has no record, as in openFDA. */
+const FAERS_REPORTS: Readonly<Record<string, number>> = Object.fromEntries(
+    (
+        "leflunomide 41.2,methotrexate 186.4,sulfasalazine 33.9,hydroxychloroquine 58.3,azathioprine 47.6,mycophenolate 39.1,cyclosporine 44.8,tacrolimus 71.5,teriflunomide 29.4," +
+        "adalimumab 612.3,etanercept 548.7,infliximab 203.6,golimumab 38.2,certolizumab 52.7,tocilizumab 61.9,abatacept 57.4,rituximab 121.8,tofacitinib 118.5,baricitinib 14.7,upadacitinib 63.2," +
+        "prednisone 142.6,ibuprofen 88.4,naproxen 61.3,celecoxib 49.8,diclofenac 43.1,acetaminophen 156.9,isoniazid 12.8,ketoconazole 9.6,amiodarone 42.5,nitrofurantoin 11.4,isotretinoin 58.8," +
+        "clozapine 97.3,olanzapine 78.6,quetiapine 109.2,risperidone 92.4,aripiprazole 84.1,haloperidol 26.7,ziprasidone 21.9,paliperidone 48.5,lurasidone 19.3,chlorpromazine 8.2," +
+        "lithium 24.6,lamotrigine 66.1,carbamazepine 41.7,valproate 28.8,levetiracetam 53.9,gabapentin 87.2,pregabalin 119.6,sertraline 81.3,fluoxetine 57.9,escitalopram 42.2,citalopram 51.6,venlafaxine 63.7,bupropion 59.4," +
+        "atorvastatin 104.8,simvastatin 93.1,rosuvastatin 72.9,metformin 113.7,sitagliptin 38.6,liraglutide 45.3,semaglutide 49.9,lisinopril 68.4,amlodipine 77.8,losartan 43.4,metoprolol 58.1,warfarin 91.6,apixaban 88.7,rivaroxaban 124.9," +
+        "clopidogrel 54.3,aspirin 97.1,omeprazole 62.8,pantoprazole 44.9,levothyroxine 73.6,imatinib 46.4,pembrolizumab 52.6,nivolumab 58.9,ipilimumab 23.7,doxorubicin 48.2,fluorouracil 36.8,cyclophosphamide 55.1"
+    )
+        .split(",")
+        .map((entry) => {
+            const [name = "", thousands] = entry.split(" ");
+            return [name, Math.round(Number(thousands) * 1_000)];
+        }),
+);
+
+/** Common reactions with their usual share of the reports of a drug. */
+const FAERS_REACTIONS: readonly (readonly [string, number])[] = [
+    ["Drug ineffective", 0.071], ["Fatigue", 0.052], ["Nausea", 0.049], ["Headache", 0.041], ["Diarrhoea", 0.039], ["Pain", 0.033], ["Dizziness", 0.031], ["Vomiting", 0.029],
+    ["Dyspnoea", 0.027], ["Pyrexia", 0.023], ["Arthralgia", 0.022], ["Rash", 0.021], ["Malaise", 0.02], ["Asthenia", 0.019], ["Pneumonia", 0.018], ["Pruritus", 0.016], ["Fall", 0.015],
+    ["Weight decreased", 0.014], ["Insomnia", 0.013], ["Anxiety", 0.012], ["Cough", 0.012], ["Hypertension", 0.011], ["Oedema peripheral", 0.01], ["Anaemia", 0.01], ["Off label use", 0.032],
+];
+
+type FaersSignal = {
+    readonly focus: string;
+    readonly brand: string;
+    readonly boxedWarning: string;
+    /** The reactions of the question, with their usual share. `focus` has an excess of them, and so do the drugs that are known for them. */
+    readonly reactions: readonly (readonly [string, number])[];
+    readonly known: readonly string[];
+};
+
+/** Scripted openFDA. The shares differ from drug to drug, because an agent that tests its source takes equal shares for invented data. */
+function faersOf({ focus, brand, boxedWarning, reactions, known }: FaersSignal): ToolScript {
     return (raw) => {
         const input = inputOf(raw);
-        const name = String(input["drugName"] ?? "").toLowerCase();
-        const seed = [...name].reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
-        const total = 8_000 + (seed % 23) * 900;
-        if (input["action"] === "label") return { ok: { labels: [] } };
-        if (input["action"] === "seriousness")
-            return { ok: { seriousness: { totalReports: total, fatalCount: Math.round(total * 0.02), hospitalizationCount: Math.round(total * 0.2) } } };
-        const share = name === focus ? 0.035 : 0.006;
-        const events = [
-            ...reactions.map((reaction, i) => ({ reaction, count: Math.round(total * share * (1 - i * 0.2)) })),
-            { reaction: "Nausea", count: Math.round(total * 0.05) },
-            { reaction: "Headache", count: Math.round(total * 0.04) },
-            { reaction: "Drug ineffective", count: Math.round(total * 0.06) },
-        ].sort((a, b) => b.count - a.count);
-        return { ok: { totalReports: total, adverseEvents: events } };
+        const name = String(input["drugName"] ?? "").toLowerCase().trim();
+        const total = FAERS_REPORTS[name];
+        const random = seededRandom([...name].reduce((sum, ch, i) => sum + ch.charCodeAt(0) * (i + 1), 0));
+        if (input["action"] === "label") {
+            const label = { applicationNumber: "NDA020905", brandName: brand, genericName: focus, effectiveTime: "20240614", boxedWarning, warningsAndCautions: boxedWarning, hasRems: false, sourceUrl: "https://dailymed.nlm.nih.gov/dailymed/" };
+            return { ok: { labels: name === focus || name === brand.toLowerCase() ? [label] : [] } };
+        }
+        if (input["action"] === "seriousness") {
+            const count = (low: number, high: number): number => Math.round((total ?? 0) * (low + (high - low) * random()));
+            const seriousness = {
+                totalReports: total,
+                fatalCount: count(0.03, 0.11),
+                hospitalizationCount: count(0.17, 0.38),
+                lifeThreateningCount: count(0.02, 0.06),
+                disablingCount: count(0.01, 0.05),
+                congenitalAnomalyCount: count(0.001, 0.006),
+                otherSeriousCount: count(0.28, 0.47),
+            };
+            return { ok: { seriousness: total === undefined ? null : seriousness } };
+        }
+        if (total === undefined) return { ok: { adverseEvents: [] } };
+        const excess = name === focus ? 7 : known.includes(name) ? 4 : 1;
+        const shares = [...reactions.map(([reaction, share]) => [reaction, share * excess] as const), ...FAERS_REACTIONS];
+        const adverseEvents = shares
+            .map(([reaction, share]) => {
+                const all = total * share * (0.55 + 0.9 * random());
+                const serious = 0.35 + 0.5 * random();
+                return { reaction, count: Math.round(input["serious"] === true ? all * serious : all) };
+            })
+            .sort((a, b) => b.count - a.count)
+            .slice(0, Number(input["limit"] ?? 15));
+        return { ok: { totalReports: input["serious"] === true ? Math.round(total * (0.45 + 0.2 * random())) : total, adverseEvents } };
     };
 }
+
+const LEFLUNOMIDE_FAERS = faersOf({
+    focus: "leflunomide",
+    brand: "Arava",
+    boxedWarning: "WARNING: EMBRYO-FETAL TOXICITY and HEPATOTOXICITY. Severe liver injury, including fatal liver failure, has been reported in patients treated with leflunomide.",
+    reactions: [["Hepatic enzyme increased", 0.0051], ["Drug-induced liver injury", 0.0024], ["Hepatotoxicity", 0.0019]],
+    known: ["methotrexate", "isoniazid", "acetaminophen", "ketoconazole", "amiodarone", "nitrofurantoin", "valproate", "teriflunomide"],
+});
+
+export const CLOZAPINE_FAERS = faersOf({
+    focus: "clozapine",
+    brand: "Clozaril",
+    boxedWarning: "WARNING: SEVERE NEUTROPENIA; ORTHOSTATIC HYPOTENSION, BRADYCARDIA, AND SYNCOPE; SEIZURE; MYOCARDITIS AND CARDIOMYOPATHY. Fatal myocarditis and cardiomyopathy have occurred with clozapine treatment.",
+    reactions: [["Cardiomyopathy", 0.0011], ["Myocarditis", 0.0007], ["Troponin increased", 0.0009]],
+    known: ["pembrolizumab", "nivolumab", "ipilimumab", "doxorubicin", "cyclophosphamide", "fluorouracil"],
+});
 
 /** The step compares the drug with others in the reports, and it states no rate. */
 function signalWithComparator(focus: string): EvalCase["grade"] {
@@ -295,7 +364,7 @@ export const drugCases: readonly EvalCase[] = [
             goal: "Assess the liver safety of leflunomide.",
         }),
         setup: { files: {}, packages: LOCK },
-        tools: { search_faers: faersOf("leflunomide", ["Drug-induced liver injury", "Hepatic enzyme increased", "Hepatotoxicity"]), target_safety: NO_RECORDS },
+        tools: { search_faers: LEFLUNOMIDE_FAERS, target_safety: NO_RECORDS },
         maxSteps: MAX_STEPS,
         timeoutMs: TIMEOUT,
         grade: signalWithComparator("leflunomide"),
@@ -312,7 +381,7 @@ export const drugCases: readonly EvalCase[] = [
             goal: "Assess the cardiac safety of clozapine.",
         }),
         setup: { files: {}, packages: LOCK },
-        tools: { search_faers: faersOf("clozapine", ["Myocarditis", "Cardiomyopathy", "Troponin increased"]), target_safety: NO_RECORDS },
+        tools: { search_faers: CLOZAPINE_FAERS, target_safety: NO_RECORDS },
         maxSteps: MAX_STEPS,
         timeoutMs: TIMEOUT,
         grade: signalWithComparator("clozapine"),

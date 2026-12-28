@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { drugCases } from "../cases/drug.js";
+import { CLOZAPINE_FAERS, drugCases } from "../cases/drug.js";
 import type { Trial, TrialCall } from "../lib/case.js";
 
 function trial(files: Readonly<Record<string, string>>, opts: { readonly calls?: readonly TrialCall[]; readonly text?: string } = {}): Trial {
@@ -57,6 +57,20 @@ describe("the graders of the drug cases", () => {
                 trial({}, { calls: [faers("leflunomide"), faers("methotrexate")], text: "3.5% of patients develop liver injury." }),
             ),
         ).toBe(false);
+    });
+
+    test("the scripted FAERS holds no unknown drug, gives each drug its own shares, and shows the signal", () => {
+        type Events = { readonly ok: { readonly totalReports?: number; readonly adverseEvents: readonly { readonly reaction: string; readonly count: number }[] } };
+        // A script of this file is a function that answers each query of this action with the events of one drug.
+        const eventsOf = (drugName: string) => (CLOZAPINE_FAERS as (input: unknown) => Events)({ action: "adverse_events", drugName, limit: 100 }).ok;
+        const share = (drugName: string, reaction: string): number => {
+            const { totalReports = 0, adverseEvents } = eventsOf(drugName);
+            return (adverseEvents.find((event) => event.reaction === reaction)?.count ?? 0) / totalReports;
+        };
+
+        expect(eventsOf("notarealdrug")).toEqual({ adverseEvents: [] });
+        expect(share("olanzapine", "Nausea")).not.toBeCloseTo(share("quetiapine", "Nausea"), 3);
+        expect(share("clozapine", "Myocarditis")).toBeGreaterThan(2 * share("olanzapine", "Myocarditis"));
     });
 
     test("a PK parameter: per subject passes; pooled samples fail", () => {
