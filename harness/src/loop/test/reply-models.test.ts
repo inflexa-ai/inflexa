@@ -88,6 +88,32 @@ describe("the model that wrote a call", () => {
         expect(called).toEqual({ a: askedModel === undefined ? { model: modelId } : { model: modelId, askedModel } });
     });
 
+    it.each([
+        ["vendor/big-5", "big-5", { model: "big-5" }],
+        ["vendor/big-5", "vendor/big-5", { model: "big-5" }],
+        ["big-5", "vendor/big-5", { model: "big-5" }],
+        ["vendor/big-5", "big-5-20260101", { model: "big-5-20260101" }],
+        ["gateway/vendor/big-5", "vendor/big-5", { model: "big-5" }],
+        ["vendor/big-5", "small-4", { model: "small-4", askedModel: "big-5" }],
+        ["vendor/big-5", "vendor/small-4", { model: "small-4", askedModel: "big-5" }],
+    ])("asked as %s and answered as %s names no vendor", async (asked, modelId, by) => {
+        const { called, replies } = await modelsOf(
+            [
+                { ...callTools(act("a")), modelId },
+                { ...done, modelId },
+            ],
+            asked,
+        );
+        expect(called).toEqual({ a: by });
+        expect(replies).toEqual([[by], [by]]);
+    });
+
+    it("names no vendor after the mark of a move", async () => {
+        const moved = { ...callTools(fallback("vendor/big-5", "vendor/small-4"), act("a")), providerMetadata: hop("vendor/small-4") };
+        const { called } = await modelsOf([moved, done], "vendor/big-5");
+        expect(called).toEqual({ a: { model: "small-4", askedModel: "big-5" } });
+    });
+
     it("keeps the asked model of the work that the run continues", async () => {
         const { called } = await modelsOf([callTools(act("a")), done], "huge-6");
         expect(called).toEqual({ a: { model: "big-5", askedModel: "huge-6" } });

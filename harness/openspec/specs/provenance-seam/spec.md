@@ -262,7 +262,7 @@ The harness MUST emit one `download` session event for each `download` call that
 
 ### Requirement: Each act names the model that wrote its call
 
-Each session event of a tool call MUST carry `by`, with the model that wrote that call. `askedModel` MUST stand beside it when the run started with another model, and a dated id of the asked model is no other model. A call of a script MUST have the model that wrote the script. A provider can move a reply to another model in the middle. Then a call before the move and a call after it MUST each name their own model.
+Each session event of a tool call MUST carry `by`, with the model that wrote that call. `askedModel` MUST stand beside it when the run started with another model, and a dated id of the asked model is no other model. `model` and `askedModel` MUST be ids with no vendor, also when the host configures `vendor/model`: a vendor on one side only is no other model. A call of a script MUST have the model that wrote the script. A provider can move a reply to another model in the middle. Then a call before the move and a call after it MUST each name their own model.
 
 The harness MUST read the model from the reply, which the step cache holds, thus a replay names the same model. A reply that names no model MUST give `model: null`. The harness MUST NOT put the configured model or the model of another reply there.
 

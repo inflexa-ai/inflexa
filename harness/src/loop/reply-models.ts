@@ -16,8 +16,16 @@ function isModel(asked: string, answered: string): boolean {
     return digits.length === 8 && isAllDigits(digits);
 }
 
-function answeredBy(model: string | null, asked: string): AnsweredBy {
-    return model === null || isModel(asked, model) ? { model } : { model, askedModel: asked };
+/** A host can configure `vendor/model`, and a provider can answer with either form. */
+function withoutVendor(id: string): string {
+    return id.slice(id.lastIndexOf("/") + 1);
+}
+
+function answeredBy(answeredId: string | null, askedId: string): AnsweredBy {
+    if (answeredId === null) return { model: null };
+    const model = withoutVendor(answeredId);
+    const askedModel = withoutVendor(askedId);
+    return isModel(askedModel, model) ? { model } : { model, askedModel };
 }
 
 export type ReplyModelsOpts = {
