@@ -182,7 +182,10 @@ export type RemoveItemResponse = {
 export function linkNoticeOf(counts: Readonly<Record<string, number>> | null): string | null {
     const links = counts?.link ?? 0;
     if (links === 0) return null;
-    return `${links} ${links === 1 ? "link" : "links"} left out. To use the files of a link, add the folder or file that it leads to.`;
+    return (
+        `${links} ${links === 1 ? "link" : "links"} left out. If a link leads outside its folder, add the folder or file that it leads to. ` +
+        "If it leads inside, its files are already there, under their own folder."
+    );
 }
 
 /** The reason of a refusal by `rule`, for a person, as the end of a sentence about the path. */
@@ -231,7 +234,7 @@ export function describePassReason(reason: PassReason): string {
         case "dot":
             return "The name starts with a dot.";
         case "link":
-            return "A symbolic link is not staged. Add the target of the link as an item to stage it.";
+            return "A symbolic link is not staged. If it leads outside its folder, add its target. If it leads inside, its files are already there, under their own folder.";
         case "noise":
             return "A folder of tools and caches, for example node_modules or the work folder of Nextflow.";
         case "quarantined":

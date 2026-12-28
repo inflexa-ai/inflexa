@@ -1,6 +1,8 @@
 import { testRender } from "@opentui/solid";
 import type { RGBA } from "@opentui/core";
 
+import { isWhitespace } from "../lib/text.ts";
+
 /** The render handle `testRender` gives back, with the frame, span, and input members tests drive. */
 export type RenderSetup = Awaited<ReturnType<typeof testRender>>;
 
@@ -122,4 +124,14 @@ export async function renderFrame(node: Parameters<typeof testRender>[0], size: 
     } finally {
         setup.renderer.destroy();
     }
+}
+
+/**
+ * The frame with every space, newline, and box-drawing glyph removed. A long text wraps inside its panel, also in the
+ * middle of a path, thus a literal `toContain` on the frame can miss it. Compare it with a text with no spaces.
+ */
+export function flatFrame(frame: string): string {
+    return Array.from(frame)
+        .filter((char) => !isWhitespace(char) && !(char >= "\u2500" && char <= "\u257f"))
+        .join("");
 }

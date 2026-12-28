@@ -297,7 +297,7 @@ describe("manage_sources: the agent attaches a source only after the approval of
         expect(call.result._unsafeUnwrap()).toMatchObject({
             status: "listed",
             total: 1,
-            notice: "1 link left out. To use the files of a link, add the folder or file that it leads to.",
+            notice: "1 link left out. If a link leads outside its folder, add the folder or file that it leads to. If it leads inside, its files are already there, under their own folder.",
         });
     });
 
