@@ -98,7 +98,7 @@ import type { ContentError } from "./content_extract.ts";
 import { createRunInflexaTool } from "./inflexa_tool.ts";
 import { createLaunchDirTool } from "./launch_dir_tool.ts";
 import { createManageSourcesTool, DEFAULT_MANAGE_SOURCES_TOOL_OPTS } from "./sources_tool.ts";
-import { createBusArtifactRegistry, createProvenanceSeam, installProvenanceSeam } from "./prov_bridge.ts";
+import { createBusArtifactRegistry, createProvenanceSeam, createReplyProvider, installProvenanceSeam } from "./prov_bridge.ts";
 import { buildExecuteAnalysisDeps, buildSandboxStepDeps, type RunEngineComposition, type AgentBackend } from "./run_deps.ts";
 import { createUsageRecorder } from "./usage_recorder.ts";
 // The QuickJS VM of `run_script`. A compiled binary has no node_modules on disk, thus it embeds this wasm, and the build
@@ -1218,7 +1218,9 @@ async function bootHarnessRuntimeOnce(
 
         // The ONE provenance seam of this boot. Each act names the model that answered it, thus the seam takes only the
         // vendor of the connection, and a live model switch changes nothing here.
-        const provenance = createProvenanceSeam(connection.provider);
+        const replyProvider = createReplyProvider(connection.provider);
+        const provenance = createProvenanceSeam(replyProvider);
+        const nameFromGoal = nameFromGoalAfterTurn(assembled.promise);
         // Install it before the cohort assembles. The run-engine deps read the installed seam as they
         // are built, and the chat turn reads it at each turn, thus one object answers each surface and
         // a created session carries one claim whichever surface drives it.
@@ -1258,7 +1260,7 @@ async function bootHarnessRuntimeOnce(
             // model param).
             conversation: conversationBackend,
             sandbox: sandboxBackend,
-            artifactRegistry: { ...createDiskStepFiles(diskRoots), ...createBusArtifactRegistry(connection.provider) },
+            artifactRegistry: { ...createDiskStepFiles(diskRoots), ...createBusArtifactRegistry(replyProvider) },
             farmLockFile,
             imagePackagesFile,
             // The farm-extension seam, which gives each sandbox agent the `link_packages`
@@ -1489,7 +1491,10 @@ async function bootHarnessRuntimeOnce(
                 // One person owns a local install, and the local credential holds no secret, thus a turn
                 // that a recovery runs after a restart gets the same credential as a new turn.
                 credentialFor: () => ({ auth: makeLocalAuth(), identity: { user: "local", org: "local" } }),
-                onTurnStarted: nameFromGoalAfterTurn(assembled.promise),
+                onTurnStarted: (turn) => {
+                    replyProvider.workStarted(turn.threadId, turn.startedAtMs);
+                    return nameFromGoal(turn);
+                },
                 // The conversation agent and each step agent get `download`. Its files land in the download folder of the project.
                 projectDownloads:
                     sourceStage === undefined

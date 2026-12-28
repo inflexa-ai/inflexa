@@ -1456,7 +1456,7 @@ describe("bootHarnessRuntime — the usage-recorder seam", () => {
                 seams: {
                     ...seams,
                     boot: async (deps) => {
-                        await deps.core.onTurnStarted?.({ analysisId: "a1", threadId: "t1", turnId: "turn-1", origin: "user" });
+                        await deps.core.onTurnStarted?.({ analysisId: "a1", threadId: "t1", turnId: "turn-1", origin: "user", startedAtMs: 1 });
                         const booted = await seams.boot(deps);
                         const outcome = (turnId: string): Promise<null> => {
                             calls.push(`outcome ${turnId}`);
@@ -1488,7 +1488,7 @@ describe("bootHarnessRuntime — the usage-recorder seam", () => {
         seedUnnamedAnalysis();
         const cause = new Error("dbos exploded");
         const boot: BootSeams["boot"] = async (deps) => {
-            await deps.core.onTurnStarted?.({ analysisId: "a1", threadId: "t1", turnId: "turn-1", origin: "user" });
+            await deps.core.onTurnStarted?.({ analysisId: "a1", threadId: "t1", turnId: "turn-1", origin: "user", startedAtMs: 1 });
             throw cause;
         };
 

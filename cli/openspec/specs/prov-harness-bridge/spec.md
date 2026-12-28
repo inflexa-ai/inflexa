@@ -146,7 +146,13 @@ stamped with the existing system actor (cli version + commit). The realization S
 be constructed with one CONFIGURED fact: the model connection's `provider` slug (see
 `model-connection` — setup-recorded in `cliproxy` mode, user-stated in `direct` mode),
 never a credential, and never a provider derived from the model id. The harness gives
-the model id of each reply, and the realization SHALL put the slug before it. The
+the model id of each reply, and the realization SHALL put the slug before it. No reply
+records its provider, and a change of the connection starts a new process. Thus the
+realization SHALL put the slug only before the replies of work that started in this
+process: a run by the time of its `run_started`, and a chat turn by the first start time
+that the turn hook gives. For work that a recovery resumes, it SHALL give a null model,
+and it MUST NOT guess the provider. A pause, an approval, and a change of the model of an
+agent start no new process, thus they change nothing. The
 realization MUST NOT read the configured model. The mapping SHALL use
 the harness-supplied `analysisId` unchanged and SHALL pass timestamps through without
 re-reading any clock.
@@ -170,6 +176,23 @@ re-reading any clock.
 
 - **WHEN** the harness gives a null model for a reply, for example a reply that an earlier release stored
 - **THEN** the event carries a null model, the signed document says `inflexa:modelRecorded = false`, and no configured model takes its place
+
+#### Scenario: The connection changes between two steps
+
+- **GIVEN** a run whose first step ended over `anthropic`
+- **WHEN** the connection changes to `openai`, and the recovery of the run ends the second step
+- **THEN** the first step names its `anthropic` model only, and the second step names no model and says `inflexa:modelRecorded = false`
+
+#### Scenario: The connection changes during a chat turn
+
+- **GIVEN** a chat turn that wrote a file over `anthropic`
+- **WHEN** the connection changes to `openai`, and the recovery of the turn writes a second file
+- **THEN** the first write keeps its `anthropic` model, the second write names no model, and the next turn of the thread names its `openai` model
+
+#### Scenario: A run waits for a person
+
+- **WHEN** a run waits for an approval or for a resume, and its process does not end
+- **THEN** the steps after the wait name their model
 
 #### Scenario: A direct connection is recorded with its stated provider
 

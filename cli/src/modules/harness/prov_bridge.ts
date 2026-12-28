@@ -1,5 +1,6 @@
 import { okAsync, ResultAsync } from "neverthrow";
 import type {
+    ActSession,
     AnsweredBy,
     ArtifactRegistrationInput,
     ArtifactRegistry,
@@ -67,12 +68,40 @@ import { messageOf } from "../../lib/cause.ts";
 // across events. Files, command-scoped inputs, and command activities all originate here; step
 // lifecycle stays at the scheduler.
 
+/** Which provider answered the replies of a piece of work: a run by its run id, and a chat by its thread id. */
+export type ReplyProvider = {
+    /** Note the start of a run or of a chat turn, with the time of its FIRST start. */
+    readonly workStarted: (id: string, startedAtMs: number) => void;
+    /** The provider slug for work that started in this process, else `null`. */
+    readonly ofWork: (id: string | undefined) => string | null;
+};
+
+/**
+ * One connection answers each reply of a process, because a change of the connection starts a new process. No reply
+ * records its provider. Thus only work that started in this process has a known provider: work that goes on after a
+ * restart can hold replies of the earlier connection. The time of the first start tells the two apart, because a
+ * recovery gives it again. A pause or an approval waits in its process, thus it changes nothing.
+ */
+export function createReplyProvider(slug: string, now: () => number = Date.now): ReplyProvider {
+    const processStartedAtMs = now();
+    const known = new Set<string>();
+    return {
+        workStarted: (id, startedAtMs) => {
+            if (startedAtMs >= processStartedAtMs) known.add(id);
+            else known.delete(id);
+        },
+        ofWork: (id) => (id !== undefined && known.has(id) ? slug : null),
+    };
+}
+
 /**
  * The model of one act as the document names it. The harness gives ids with no vendor, and `provider` is the slug of the
  * connection, which is a configured fact and never comes from the id. A null model stays null: nobody recorded it, and
- * the configured model would be a guess.
+ * the configured model would be a guess. The document has no name for a model without its provider, thus an unknown
+ * provider also gives a null model.
  */
-function actModel(provider: string, by: AnsweredBy): ProvActModel {
+function actModel(provider: string | null, by: AnsweredBy): ProvActModel {
+    if (provider === null) return { model: null };
     const named = (model: string): ProvModelId => `${provider}/${model}`;
     const act: ProvActModel = { model: by.model === null ? null : named(by.model) };
     if (by.askedModel !== undefined) act.askedModel = named(by.askedModel);
@@ -263,12 +292,13 @@ function callOf(producer: Extract<CollectorProducer, { type: "file_tool" }>): Pr
  *     `source: "artifact"` read then keys onto the SAME file QName the producing run emitted, chaining
  *     lineage across runs for free.
  */
-export function createBusArtifactRegistry(provider: string): Pick<ArtifactRegistry, "register" | "sync"> {
+export function createBusArtifactRegistry(replies: ReplyProvider): Pick<ArtifactRegistry, "register" | "sync"> {
     const registerOnBus = (input: ArtifactRegistrationInput): ExternalRegistrationResult => {
         // One actor stamp for the whole step — `systemActor()` is pure over pkg version + build
         // commit, so a single value across the step's events is identical to re-reading per event.
         const actor = systemActor();
         const step: ProvStepRef = { runId: input.runId, stepId: input.stepId };
+        const provider = replies.ofWork(input.runId);
         // Manifest entries + collector output records both key on the STEP-relative path; scope to the
         // analysis-scoped form for the event, the QName seed, and the ledger write-back key (fact #2).
         const scopePath = (relativePath: string): string => `runs/${input.runId}/${input.stepId}/${relativePath}`;
@@ -444,10 +474,11 @@ export function createBusArtifactRegistry(provider: string): Pick<ArtifactRegist
  * This mapping NEVER reads a clock; doing so would diverge across replays and defeat the merge. The
  * mapping is fire-and-forget; the harness guards the call site so a throw here never fails the run.
  */
-export function createRunProvenanceEmitter(provider: string): (event: RunProvenanceEvent) => void {
+export function createRunProvenanceEmitter(replies: ReplyProvider): (event: RunProvenanceEvent) => void {
     return (event: RunProvenanceEvent): void => {
         switch (event.type) {
             case "run_started":
+                replies.workStarted(event.runId, event.atMs);
                 Bus.emit("inflexa", {
                     type: "prov.run_started",
                     analysisId: event.analysisId,
@@ -458,6 +489,7 @@ export function createRunProvenanceEmitter(provider: string): (event: RunProvena
             case "step_completed": {
                 const outcome: ProvStepOutcome = { runId: event.runId, stepId: event.stepId, status: event.status, completedAtMs: event.atMs };
                 if (event.durationMs !== undefined) outcome.durationMs = event.durationMs;
+                const provider = replies.ofWork(event.runId);
                 const models = event.models.map((by) => actModel(provider, by));
                 Bus.emit("inflexa", {
                     type: "prov.step_completed",
@@ -500,9 +532,13 @@ type ReportBlockAct = Extract<SessionProvenanceEvent, { blockId: string }>;
  * The mapping restates each payload into the cli's own ref names instead of forwarding the harness
  * object. Thus a widened seam shape fails to compile here, and it never reaches a subscriber
  * unannounced.
+ *
+ * The session of the act names its run or its thread. Only an act with no model can come without a session.
  */
-export function createSessionEmit(provider: string): (event: SessionProvenanceEvent) => void {
-    return (event: SessionProvenanceEvent): void => {
+export function createSessionEmit(replies: ReplyProvider): (event: SessionProvenanceEvent, session?: ActSession) => void {
+    return (event, session): void => {
+        const thread = session?.scope.kind === "analysis" ? session.scope.threadId : undefined;
+        const provider = replies.ofWork(session?.runFrame?.runId ?? thread);
         const actor = systemActor();
         const analysisId = event.analysisId;
 
@@ -638,23 +674,29 @@ export function createSessionEmit(provider: string): (event: SessionProvenanceEv
     };
 }
 
-/** The whole {@link ProvenanceSeam} for the composition root. `provider` is the vendor slug of the model connection. */
-export function createProvenanceSeam(provider: string): ProvenanceSeam {
-    return { emitRunEvent: createRunProvenanceEmitter(provider), emitSessionEvent: createSessionEmit(provider) };
+/** The {@link ProvenanceSeam} of the cli, with each member bound. */
+export type CliProvenanceSeam = {
+    readonly emitRunEvent: ReturnType<typeof createRunProvenanceEmitter>;
+    readonly emitSessionEvent: ReturnType<typeof createSessionEmit>;
+};
+
+/** The whole {@link ProvenanceSeam} for the composition root. */
+export function createProvenanceSeam(replies: ReplyProvider): CliProvenanceSeam {
+    return { emitRunEvent: createRunProvenanceEmitter(replies), emitSessionEvent: createSessionEmit(replies) } satisfies ProvenanceSeam;
 }
 
 // The one installed seam. A process runs one embedded runtime, thus one seam. It is a module
 // singleton and not a parameter, because the core bag, the run-engine deps, and the chat-turn engine
 // must reach ONE object: a second binding would be a second, and possibly different, claim about a
 // created session.
-let installedSeam: ProvenanceSeam | null = null;
+let installedSeam: CliProvenanceSeam | null = null;
 
 /**
  * Install the seam of the boot, or clear it with `null`.
  *
  * A second install replaces the first, thus a re-boot needs no teardown of its own.
  */
-export function installProvenanceSeam(seam: ProvenanceSeam | null): void {
+export function installProvenanceSeam(seam: CliProvenanceSeam | null): void {
     installedSeam = seam;
 }
 
@@ -664,6 +706,6 @@ export function installProvenanceSeam(seam: ProvenanceSeam | null): void {
  * Absence is a normal condition and never an error: the harness reads an absent seam as absence, thus
  * a surface that runs before a boot records nothing and still works.
  */
-export function provenanceSeam(): ProvenanceSeam | undefined {
+export function provenanceSeam(): CliProvenanceSeam | undefined {
     return installedSeam ?? undefined;
 }

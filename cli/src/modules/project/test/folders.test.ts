@@ -38,6 +38,7 @@ import { realTempDir } from "../../../test_support/temp_dir.ts";
 import type { ProjectId } from "../../../types/project.ts";
 import { createAnalysis } from "../../analysis/analysis.ts";
 import { getOrCreateAnchorForCwd } from "../../anchor/anchor.ts";
+import { repliesOf } from "../../../test_support/prov_events.ts";
 import { createBusArtifactRegistry, createSessionEmit } from "../../harness/prov_bridge.ts";
 import { walkAnalysisLineage } from "../../prov/lineage.ts";
 import { flushProvenanceAsync, initProvenanceRecording, resetProvenanceRecorderForTests, resolveAnalysisForProv } from "../../prov/prov.ts";
@@ -497,7 +498,7 @@ describe("the lineage of a download", () => {
                 resolveProjectView,
                 readAccess,
                 githubToken: () => Promise.resolve(undefined),
-                provenance: { emitSessionEvent: createSessionEmit("anthropic") },
+                provenance: { emitSessionEvent: createSessionEmit(repliesOf("anthropic")) },
                 network: {
                     resolveHost: () => Promise.resolve([{ address: "93.184.216.34", family: 4 }]),
                     request: () => Promise.resolve({ status: 200, headers: {}, body: Readable.from([Buffer.from("gene")]) }),
@@ -540,7 +541,9 @@ describe("the lineage of a download", () => {
                     { ...ofStep, workspaceRoot: tree, step: { resourceId: analysisId, ...step }, session, view: viewNow(), startedAtFsMs: Date.now() },
                 ),
             );
-            await awaitOk(createBusArtifactRegistry("anthropic").register({ resourceId: analysisId, ...step, artifacts: manifest, collector }, session));
+            await awaitOk(
+                createBusArtifactRegistry(repliesOf("anthropic")).register({ resourceId: analysisId, ...step, artifacts: manifest, collector }, session),
+            );
             await flushProvenanceAsync();
 
             const analysis = resolveAnalysisForProv(analysisId)._unsafeUnwrap();

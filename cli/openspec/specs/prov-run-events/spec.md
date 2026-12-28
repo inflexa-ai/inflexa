@@ -58,7 +58,7 @@ cancels, because no replay fires them again:
 convention model ecosystems use — e.g. `anthropic/claude-opus-4-8`,
 `openai/gpt-5`), enforced as a template-literal string type. The model part is
 the id of the model that answered, as the harness names it (never the configured one);
-a model that nobody recorded is `null`; the provider part is the model
+a model that nobody recorded, or whose provider is not known, is `null`; the provider part is the model
 connection's CONFIGURED provider slug (see `model-connection`) — an OPEN
 vocabulary with no closed union to keep in step with any provider list, and
 never derived from the model id: an unattestable provider is a configuration
