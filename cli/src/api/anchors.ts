@@ -44,6 +44,12 @@ export type RelocatedAnchorView = {
     after: string;
 };
 
+/**
+ * Why a repair or a relocate must wait, in `details.reasons` of its 409 `busy`: a {@link BusyReason}, or `profile`, a profile
+ * of the files of a project that runs.
+ */
+export type FolderBusyReason = BusyReason | "profile";
+
 /** The body of a `POST /api/v1/anchors/relocate` response. */
 export type RelocateAnchorResponse = {
     dryRun: boolean;

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { okAsync, ResultAsync } from "neverthrow";
@@ -14,6 +14,7 @@ import { lookAtPath, type PathLook } from "../../../lib/fs.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { repairAnchorAt } from "../../../modules/anchor/backstop.ts";
 import { readMarker, writeMarker } from "../../../modules/anchor/marker.ts";
+import { resolveWorkspaceRootPort } from "../../../modules/project/legacy_inputs.ts";
 import { lockProjectOfAnalysis, lockProjects } from "../../../modules/project/project.ts";
 import { attachTestSource, freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
@@ -48,7 +49,8 @@ function opts(busy: (analysisId: string) => BusyReason[] = () => []): { opts: An
     return {
         purged,
         opts: {
-            busyReasons: (analysisId) => Promise.try(busy, analysisId),
+            busyReasons: (analysisIds) => Promise.try(() => analysisIds.flatMap(busy)),
+            runningProfiles: () => Promise.resolve([]),
             purgeFor: () => (analysisId) => {
                 purged.push(analysisId);
                 return okAsync<AnalysisPurgeOutcome, PgError>(PURGED);
@@ -293,6 +295,180 @@ describe("POST /api/v1/anchors/relocate", () => {
     });
 });
 
+describe("a change of the folder of an analysis that works", () => {
+    /** An anchor `A1` at `before` with the analysis `QC`, whose project has no file and no download folder there, and a copy of the folder at `after`. */
+    async function folderWithCopy(): Promise<{ before: string; after: string }> {
+        const [before, after] = [tmp(), tmp()];
+        for (const dir of [before, after]) (await writeMarker(dir, "A1"))._unsafeUnwrap();
+        insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: before, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis({ id: "a-qc", createdAt: 1, updatedAt: 1, name: asStr256("QC"), slug: "qc", anchorId: "A1", projectId: "p1" });
+        insertTestAnalysis({ id: "a-old", createdAt: 1, updatedAt: 1, name: asStr256("Old"), slug: "old", anchorId: "A1", projectId: "p1" });
+        return { before, after };
+    }
+
+    test("scenario: Work that runs during a relocate: the results of a step stay in the folder that the later reads use", async () => {
+        const { before, after } = await folderWithCopy();
+        const routes = anchorRoutes(readyBoot, opts((id) => (id === "a-qc" ? ["run"] : [])).opts);
+        const atStart = join(await resolveWorkspaceRootPort("a-qc"), "runs", "r1", "s1", "work");
+
+        await post(routes, "/relocate", { fromPath: before, toPath: after });
+        mkdirSync(atStart, { recursive: true });
+        writeFileSync(join(atStart, "de.csv"), "gene\n");
+
+        expect(existsSync(join(await resolveWorkspaceRootPort("a-qc"), "runs", "r1", "s1", "work", "de.csv"))).toBe(true);
+    });
+
+    test("scenario: Work that runs during a relocate: each form is refused, and the refusal names the work and the way out", async () => {
+        const { before, after } = await folderWithCopy();
+        const routes = anchorRoutes(readyBoot, opts((id) => (id === "a-qc" ? ["run"] : [])).opts);
+
+        for (const body of [
+            { fromPath: before, toPath: after },
+            { from: before, to: after },
+        ]) {
+            const refused = await post(routes, "/relocate", body);
+            expect(refused.status).toBe(409);
+            expect(await errorBody(refused)).toMatchObject({
+                error: "busy",
+                message: 'Cannot relocate the folder: a run is in flight in the analysis "QC". Wait until it ends, or stop it. Then try again.',
+                details: { reasons: ["run"] },
+            });
+        }
+        expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(before);
+        expect((await post(routes, "/relocate", { fromPath: before, toPath: after, dryRun: true })).status).toBe(200);
+    });
+
+    test("scenario: Work that runs during a repair: the repair is refused, and it works after the work ended", async () => {
+        const { before, after } = await folderWithCopy();
+        rmSync(before, { recursive: true });
+        let runs = true;
+        const routes = anchorRoutes(readyBoot, opts((id) => (runs && id === "a-qc" ? ["chat_turn"] : [])).opts);
+
+        const refused = await post(routes, "/repair", { path: after });
+        expect(refused.status).toBe(409);
+        expect(await errorBody(refused)).toMatchObject({
+            error: "busy",
+            message: 'Cannot repair the folder: a chat turn is running or paused in the analysis "QC". Wait until it ends, or stop it. Then try again.',
+            details: { reasons: ["chat_turn"] },
+        });
+        expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(before);
+
+        runs = false;
+        expect(await jsonBody(post(routes, "/repair", { path: after }))).toMatchObject({ outcome: "repaired", after });
+        runs = true;
+        expect(await jsonBody(post(routes, "/repair", { path: after }))).toMatchObject({ outcome: "unchanged" });
+    });
+
+    test("scenario: A profile that runs refuses a relocate and a repair", async () => {
+        const { before, after } = await folderWithCopy();
+        const base = opts().opts;
+        const routes = anchorRoutes(readyBoot, { ...base, runningProfiles: (projectIds) => Promise.resolve(projectIds.filter((id) => id === "p1")) });
+        const relocate = await post(routes, "/relocate", { fromPath: before, toPath: after });
+        // The earlier folder stays without its marker, thus the repair takes the new one.
+        rmSync(join(before, ".inflexa"), { recursive: true });
+        const repair = await post(routes, "/repair", { path: after });
+
+        for (const refused of [relocate, repair]) {
+            expect(refused.status).toBe(409);
+            const { error, message, details } = await errorBody(refused);
+            expect({ error, details }).toEqual({ error: "busy", details: { reasons: ["profile"] } });
+            expect(message).toContain("a profile of the files of the project");
+            expect(message).toContain("Wait until it ends. Then try again.");
+        }
+        expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(before);
+    });
+});
+
+describe("a repair during a profile that does not end", () => {
+    /** The routes with a profile of `p1` that runs, over the anchor `A1` at `before` and its marker at `after`. */
+    async function duringProfile(
+        before: string,
+        lookAt: AnchorRouteOpts<Handle>["lookAt"],
+        busy: BusyReason[] = [],
+    ): Promise<{ after: string; repair: () => Promise<Response> }> {
+        const after = tmp();
+        (await writeMarker(after, "A1"))._unsafeUnwrap();
+        insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: before, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis({ id: "a-qc", createdAt: 1, updatedAt: 1, name: asStr256("QC"), slug: "qc", anchorId: "A1", projectId: "p1" });
+        const routes = anchorRoutes(readyBoot, { ...opts(() => busy).opts, runningProfiles: () => Promise.resolve(["p1"]), lookAt });
+        return { after, repair: () => post(routes, "/repair", { path: after }) };
+    }
+
+    test("scenario: The earlier folder is gone during a profile: the repair works", async () => {
+        const { after, repair } = await duringProfile(join(tmp(), "gone"), (path) => lookAtPath(path));
+
+        expect(await jsonBody(repair())).toMatchObject({ outcome: "repaired", after });
+        expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(after);
+    });
+
+    test("an earlier folder that does not answer is not gone, thus the repair waits for the profile", async () => {
+        const { repair } = await duringProfile(join(tmp(), "gone"), () => Promise.resolve("unreadable"));
+
+        expect((await repair()).status).toBe(409);
+    });
+
+    test("a run refuses the repair also when the earlier folder is gone", async () => {
+        const { repair } = await duringProfile(join(tmp(), "gone"), (path) => lookAtPath(path), ["run"]);
+
+        const refused = await repair();
+        expect(refused.status).toBe(409);
+        expect(await errorBody(refused)).toMatchObject({ details: { reasons: ["run"] } });
+    });
+});
+
+describe("a relocate during a profile that does not end", () => {
+    /** The routes with a profile of `p1` that runs, over the anchors `A1` at `{old}/one` and `A2` at `{old}/two`, which is a tree that does not exist yet. */
+    function duringProfile(lookAt: AnchorRouteOpts<Handle>["lookAt"], busy: BusyReason[] = []): { old: string; relocate: (body: object) => Promise<Response> } {
+        const old = join(tmp(), "old");
+        for (const [id, folder] of [
+            ["A1", "one"],
+            ["A2", "two"],
+        ] as const) {
+            insertAnchor({ id, createdAt: 1, updatedAt: 1, cachedPath: join(old, folder), markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+            insertTestAnalysis({ id: `a-${folder}`, createdAt: 1, updatedAt: 1, name: asStr256(folder), slug: folder, anchorId: id, projectId: "p1" });
+        }
+        attachTestSource("a-one", join(old, "one", "raw.csv"), false);
+        const routes = anchorRoutes(readyBoot, { ...opts(() => busy).opts, runningProfiles: () => Promise.resolve(["p1"]), lookAt });
+        return { old, relocate: (body) => post(routes, "/relocate", body) };
+    }
+
+    test("scenario: Each earlier folder is gone during a profile: each form of the relocate works, and moves the paths of the files", async () => {
+        const { old, relocate } = duringProfile((path) => lookAtPath(path));
+
+        expect((await relocate({ fromPath: join(old, "one"), toPath: "/new/one" })).status).toBe(200);
+        expect(itemsOf("p1").map((item) => item.path)).toEqual(["/new/one/raw.csv"]);
+        expect((await relocate({ from: old, to: "/new" })).status).toBe(200);
+        expect(getAnchor("A2")._unsafeUnwrap()?.cachedPath).toBe("/new/two");
+    });
+
+    test("one earlier folder that is there refuses the relocate of the tree", async () => {
+        const { old, relocate } = duringProfile((path) => lookAtPath(path));
+        mkdirSync(join(old, "two"), { recursive: true });
+
+        const refused = await relocate({ from: old, to: "/new" });
+
+        expect(refused.status).toBe(409);
+        const { message, details } = await errorBody(refused);
+        expect(details).toEqual({ reasons: ["profile"] });
+        expect(message).toEndWith("Wait until it ends. Then try again.");
+        expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(join(old, "one"));
+    });
+
+    test("a tree that does not answer in time is not gone", async () => {
+        const { old, relocate } = duringProfile(() => new Promise<PathLook>(() => undefined));
+
+        expect((await relocate({ from: old, to: "/new" })).status).toBe(409);
+    }, 10_000);
+
+    test("a run refuses the relocate also when each earlier folder is gone", async () => {
+        const { old, relocate } = duringProfile((path) => lookAtPath(path), ["run"]);
+
+        const refused = await relocate({ from: old, to: "/new" });
+        expect(refused.status).toBe(409);
+        expect(await errorBody(refused)).toMatchObject({ details: { reasons: ["run"] } });
+    });
+});
+
 describe("POST /api/v1/anchors/relocate with a download folder", () => {
     test("refuses with 409 busy when a project has only its download folder under the prefix", async () => {
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: "/elsewhere", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
@@ -355,7 +531,7 @@ describe("POST /api/v1/anchors/prune", () => {
         const purged: string[] = [];
         const raceOpts: AnchorRouteOpts<Handle> = {
             ...opts().opts,
-            busyReasons: (analysisId) => Promise.resolve(busyNow.has(analysisId) ? ["chat_turn"] : []),
+            busyReasons: (analysisIds) => Promise.resolve(analysisIds.some((id) => busyNow.has(id)) ? ["chat_turn"] : []),
             purgeFor: () => (analysisId) => {
                 purged.push(analysisId);
                 for (const other of ["a1", "a2"]) if (other !== analysisId) busyNow.add(other);
@@ -411,7 +587,7 @@ describe("POST /api/v1/anchors/prune", () => {
         await waits.asked;
         const back = tmp();
         (await writeMarker(back, "D1"))._unsafeUnwrap();
-        (await repairAnchorAt(back))._unsafeUnwrap();
+        (await repairAnchorAt(back, { dryRun: false }))._unsafeUnwrap();
         held.release();
 
         expect(await jsonBody(prune)).toMatchObject({ dead: [], pruned: [], purged: 0 });

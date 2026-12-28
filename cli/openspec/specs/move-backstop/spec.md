@@ -67,6 +67,50 @@ The system SHALL register `inflexa relocate [<fromPath> <toPath>]` re-pointing t
 - **WHEN** `inflexa relocate --from /data --to D:\data` runs
 - **THEN** the command exits non-zero, and no anchor and no item changes
 
+### Requirement: No change of a folder while its work runs
+
+A step keeps the folder of its start, and the harness reads the root of the analysis again after it. Thus a change of the folder in between puts the results of the step in one folder and the later reads in the other. The routes of `repair` and of `relocate` (each form) SHALL refuse with 409 `busy` while a chat turn or a run of an analysis works or waits in a pause, or while a profile of the files of a project runs. They SHALL look at each project with an analysis that lives in a folder of the change, and `relocate` also at each project with an item or a download folder below the old path. Each analysis of such a project counts, because a sandbox mounts the folders of the siblings. An unreadable state of the runs or of the profiles SHALL refuse too. A profile SHALL NOT refuse a repair whose earlier folder is gone, or a relocate whose old path is gone, because then each folder below that path is gone too: a profile waits with no end for a model that does not answer, and a restart of the server continues it. A folder that does not answer in 2 seconds, or that gives another error than an absence, is not gone. The routes SHALL hold the locks of these projects from the check to the write. A dry run, and a repair that changes nothing, SHALL not be refused.
+
+The message SHALL name the work and its analysis, or the project of the profile. It SHALL tell the person to wait, or to stop the work. No client can stop a profile, thus for a profile it SHALL only tell the person to wait. `details.reasons` SHALL hold the reasons, with `profile` for a profile.
+
+A folder that a person moves with another program changes with no request. Its run can be stopped, because a stop reads no folder, and then the repair works.
+
+#### Scenario: Work that runs during a relocate
+
+- **GIVEN** the analysis `QC` in the folder `/work/a`, with a run in flight, and no file of its project below `/work/a`
+- **WHEN** `inflexa relocate /work/a /data/a` runs
+- **THEN** the route gives 409 `busy` with `Cannot relocate the folder: a run is in flight in the analysis "QC". Wait until it ends, or stop it. Then try again.`, and the results of the run stay in the folder that the later reads use
+
+#### Scenario: Work that runs during a repair
+
+- **GIVEN** the analysis `QC` whose folder moved, with a chat turn that waits in a pause
+- **WHEN** `inflexa repair` runs in the new folder
+- **THEN** the route gives 409 `busy`, and after the turn ended the repair works
+
+#### Scenario: A profile that runs
+
+- **GIVEN** a project with an analysis in `/work/a`, and a profile of its files that runs
+- **WHEN** `inflexa relocate /work/a /data/a` runs
+- **THEN** the route gives 409 `busy` with the reason `profile`, and tells the person to wait
+
+#### Scenario: The earlier folder is gone during a profile
+
+- **GIVEN** an analysis whose folder a person moved with the file manager, and a profile of the files of its project that waits for a model
+- **WHEN** `inflexa repair` runs in the new folder
+- **THEN** the repair works, and the profile goes on
+
+#### Scenario: Each earlier folder is gone during a profile
+
+- **GIVEN** a tree that a person moved with the file manager, and a profile of the files of a project in it that waits for a model
+- **WHEN** `inflexa relocate --from <old tree> --to <new tree>` runs
+- **THEN** the anchors and the items get their new paths. When a folder of the old tree is still there, the route gives 409 `busy`
+
+#### Scenario: The folder moved while a run waits on it
+
+- **GIVEN** a run of an analysis whose folder a person moved with the file manager
+- **WHEN** the person stops the run, and then runs `inflexa repair` in the new folder
+- **THEN** the stop works with the old folder gone, and the anchor points at the new folder
+
 ### Requirement: Prune dead anchors
 
 The system SHALL register `inflexa prune` as a client of `POST /api/v1/anchors/prune`. The server SHALL select each anchor with `markerWritten: true` whose `cachedPath` no longer exists and which `resolveAnchor` cannot re-find. The command SHALL send the absolute folder of the client as `cwd`, and the search for a moved folder SHALL start there, never in the folder of the server. It SHALL NOT select an anchor that the search finds again. The command SHALL first send a dry run, list each selected anchor with its analysis count, and ask for confirmation. On confirmation it SHALL send the ids of the listed anchors, so an anchor whose folder goes after the preview is not taken.
