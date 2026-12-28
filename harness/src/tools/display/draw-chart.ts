@@ -17,6 +17,7 @@ import { unwrapOrThrow } from "../../lib/result.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { TOOL_OUTPUT_KEEP_MAX, type ToolOutputStore } from "../../loop/tool-output.js";
+import type { ResolveReportAsset } from "../../report-render/assets.js";
 import { chartPageSize } from "../../report-render/design.js";
 import type { ViewFacts } from "../../report-render/view-facts.js";
 import { createDrawCard, createDrawView } from "../../report-render/picture.js";
@@ -77,7 +78,12 @@ export type DrawChartResult =
           facts: ViewFacts | undefined;
       };
 
-export type DrawChartToolDeps = { readonly workspaceFs: WorkspaceFilesystem; readonly toolOutputStore: ToolOutputStore };
+export type DrawChartToolDeps = {
+    readonly workspaceFs: WorkspaceFilesystem;
+    readonly toolOutputStore: ToolOutputStore;
+    /** Finds the files of the picture library. */
+    readonly resolveAsset: ResolveReportAsset;
+};
 
 /** The chart that `draw_chart` kept under `chartId`, or `undefined` for an id that names no chart of this analysis that this build reads. */
 export async function readDrawnChart(store: ToolOutputStore, analysisId: string, chartId: string): Promise<DrawnChart | undefined> {
@@ -88,8 +94,8 @@ export async function readDrawnChart(store: ToolOutputStore, analysisId: string,
 }
 
 export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawChartInput, DrawChartResult> {
-    const draw = createDrawCard();
-    const drawTable = createDrawView();
+    const draw = createDrawCard(deps.resolveAsset);
+    const drawTable = createDrawView(deps.resolveAsset);
     return defineTool({
         id: DRAW_CHART_TOOL_ID,
         description:

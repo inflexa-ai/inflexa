@@ -21,6 +21,7 @@ import { TOOL_OUTPUT_KEEP_MAX, TOOL_RESULT_CAP } from "../../../loop/tool-output
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { decodeTable } from "../../../report-model/production-resolver.js";
 import { deriveChartOption, type ChartRow } from "../../../report-render/chart.js";
+import { resolveReportAssetFromInstallation } from "../../../report-render/asset-lookup.js";
 import { createDrawView, type DrawView } from "../../../report-render/picture.js";
 import { createToolOutputStore } from "../../../state/tool-outputs.js";
 import type { HostTaskAnswer, ViewCardTask } from "../../../workspace/decode-tasks.js";
@@ -64,7 +65,7 @@ function tools() {
     const workspaceFs = createWorkspaceFilesystem(
         diskReads({ resolveWorkspaceRoot: () => Promise.resolve(root), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }),
     );
-    const drawChart = createDrawChartTool({ workspaceFs, toolOutputStore });
+    const drawChart = createDrawChartTool({ workspaceFs, toolOutputStore, resolveAsset: resolveReportAssetFromInstallation });
     const showUser = createShowUserTool({ toolOutputStore, readAccess: workspaceFs.readAccess });
     return {
         drawChart,
@@ -569,7 +570,7 @@ describe("a view that does not draw", () => {
 
         const drawn = await drawView(tableView.parse(viewOf("genes.csv", VOLCANO)), undefined, {
             ...tools().files,
-            draw: createDrawView(undefined, 1),
+            draw: createDrawView(resolveReportAssetFromInstallation, 1),
             signal: undefined,
         });
 
@@ -809,7 +810,7 @@ describe("a view has a bounded draw", () => {
 
     it("a picture that fits in no form gives a reason", async () => {
         await writeFile(join(root, "small.csv"), csvOf(heatmapRows(4, 4)));
-        const draw = createDrawView();
+        const draw = createDrawView(resolveReportAssetFromInstallation);
 
         const drawn = await drawView(tableView.parse(viewOf("small.csv", HEATMAP)), undefined, {
             ...tools().files,
@@ -983,7 +984,7 @@ describe("the live view of a drawn chart", () => {
         await writeFile(join(root, "live.csv"), "gene,x,y\nISG15,1,2\nMYC,2,3\n");
         const { files, toolOutputStore, ctx } = tools();
         const workspaceFs = { ...files.workspaceFs, readAccess: lostAccess(files.workspaceFs.readAccess) };
-        const drawChart = createDrawChartTool({ workspaceFs, toolOutputStore });
+        const drawChart = createDrawChartTool({ workspaceFs, toolOutputStore, resolveAsset: resolveReportAssetFromInstallation });
 
         expect((await drawChart.execute(drawChart.inputSchema.parse({ view }), ctx))._unsafeUnwrap()).toEqual({
             outcome: "refused",

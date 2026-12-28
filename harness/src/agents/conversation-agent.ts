@@ -82,6 +82,7 @@ import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import { createListAvailablePackagesTool } from "../tools/sandbox/list-available-packages.js";
 import { createDownloadTool, type DownloadToolBase } from "../tools/downloads/download.js";
 import { createExecuteAnalysisTool } from "../tools/execute-analysis.js";
+import type { ResolveReportAsset } from "../report-render/assets.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import type { EndDeadRun } from "../execution/run-canceler.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
@@ -141,6 +142,8 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
     readonly usageRecorder?: UsageRecorder;
     /** Holds the drawn charts and the long tool results. Each loop-driving tool gives the same store to its sub-agent. */
     readonly toolOutputStore: ToolOutputStore;
+    /** Finds the files of the picture library for `draw_chart`. It has no default, because only the host knows if its process has an installation. */
+    readonly resolveReportAsset: ResolveReportAsset;
     /**
      * The agent catalog. Each turn reads it: the connectors, the skills, and the MCP servers of the agent, the
      * executors of `execute_analysis`, and whether the analogy reasoner is on.
@@ -453,7 +456,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
                 logger: deps.logger,
             }),
             // Display.
-            createDrawChartTool({ workspaceFs, toolOutputStore }),
+            createDrawChartTool({ workspaceFs, toolOutputStore, resolveAsset: deps.resolveReportAsset }),
             createShowUserTool({ toolOutputStore, readAccess: workspaceFs.readAccess }),
             createShowPlanTool(pool),
             createReadPlanTool(pool),

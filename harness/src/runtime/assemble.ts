@@ -82,6 +82,7 @@ import { createToolOutputStore } from "../state/tool-outputs.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
 import { withSessionItems, type SyncSessionFile } from "../workspace/session-files.js";
 import { createAskGateway, type AskGateway } from "../tools/approval/gateway.js";
+import { resolveReportAssetFromInstallation } from "../report-render/asset-lookup.js";
 import type { ResolveReportAsset } from "../report-render/assets.js";
 import { createReportReads, type ReportReads } from "../app/report-reads.js";
 import type { CatalogServices, McpServerFailure } from "../catalog/equip.js";
@@ -163,6 +164,7 @@ export type ConversationAssemblyDeps = Omit<
     | "services"
     | "anchorReportSession"
     | "toolOutputStore"
+    | "resolveReportAsset"
     | "registerSubAgent"
     | "syncSessionFile"
     | "downloads"
@@ -257,7 +259,7 @@ export type CoreRuntimeDeps = {
      */
     readonly makeReportReferenceResolver?: MakeReportReferenceResolver;
     /**
-     * The lookup of the files that the report pictures and the report files read (`REPORT_ASSETS`): the picture library
+     * The lookup of the files that the pictures of a chat, the report pictures, and the report files read (`REPORT_ASSETS`): the picture library
      * and the fonts. Absent, the harness resolves each specifier against its own installation. An embedder that ships the
      * bytes packed, for example a compiled single-file binary with no `node_modules` tree, materializes them to disk and
      * binds its own lookup here.
@@ -672,6 +674,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         logger: conversation.logger,
     });
 
+    const resolveReportAsset = deps.resolveReportAsset ?? resolveReportAssetFromInstallation;
     const conversationAgent = createConversationAgent({
         ...conversation,
         executeAnalysisWorkflow: executeAnalysis,
@@ -679,6 +682,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         anchorReportSession: reportSession.ensureSessionState.bind(reportSession),
         usageRecorder,
         toolOutputStore,
+        resolveReportAsset,
         services,
         runModels,
         // The start tool passes it to the spawn, which emits the creation of a
@@ -731,7 +735,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         derivations: reportSession.derivations,
         threads: reportThreads,
         makeResolver: makeReportResolver,
-        resolveAsset: deps.resolveReportAsset,
+        resolveAsset: resolveReportAsset,
         provenance: deps.provenance,
         syncSessionFile,
         logger: conversation.logger,
@@ -819,7 +823,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             versions: reportVersionStore,
             makeResolver: makeReportResolver,
             readAccess: conversation.workspaceFs.readAccess,
-            resolveAsset: deps.resolveReportAsset,
+            resolveAsset: resolveReportAsset,
             logger: conversation.logger,
         }),
         workflows: {

@@ -13,6 +13,7 @@ import { normalizeDetail } from "../../loop/tool-detail.js";
 import { createExecuteAnalysisTool } from "../execute-analysis.js";
 import { createPubMedTool } from "../bio/pubmed.js";
 import { searchGeneTool } from "../bio/search-gene.js";
+import { resolveReportAssetFromInstallation } from "../../report-render/asset-lookup.js";
 import { createDrawChartTool } from "../display/draw-chart.js";
 import { createShowUserTool } from "../display/show-user.js";
 import { EMPTY_TOOL_OUTPUT_STORE } from "../__fixtures__/tool-outputs.js";
@@ -330,7 +331,11 @@ describe("describeCall — conversation roster", () => {
     });
 
     it("draw_chart names the title, or says that it is a chart", () => {
-        const tool = createDrawChartTool({ workspaceFs: makeFakeWorkspaceFs(), toolOutputStore: EMPTY_TOOL_OUTPUT_STORE });
+        const tool = createDrawChartTool({
+            workspaceFs: makeFakeWorkspaceFs(),
+            toolOutputStore: EMPTY_TOOL_OUTPUT_STORE,
+            resolveAsset: resolveReportAssetFromInstallation,
+        });
         expect(describeCall(tool, { title: "PCA by batch", spec: {} })).toBe("PCA by batch");
         expect(describeCall(tool, { spec: {} })).toBe("chart");
     });
