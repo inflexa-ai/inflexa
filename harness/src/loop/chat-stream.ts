@@ -264,11 +264,11 @@ export type ReadChatTurnOptions = {
 const READ_WINDOW_SECONDS = 4;
 
 /**
- * The source that a read gives to the library reader. A live read waits one window for each value and then asks
- * again from the next offset, until the signal aborts. After the abort no read of the stream starts, and the read in
- * progress ends within one window.
+ * A source whose live reads a signal can stop. A live read waits one window for each value and then asks again from
+ * the next offset, until the signal aborts. After the abort no read of the stream starts, and the read in progress
+ * ends within one window.
  */
-function stoppableSource(inner: ChatStreamSource, signal: AbortSignal): DurableStreamSource {
+export function stoppableSource(inner: ChatStreamSource, signal: AbortSignal): DurableStreamSource {
     async function* readStream<T>(workflowID: string, key: string, options?: { offset?: number }): AsyncGenerator<T, void, unknown> {
         let offset = options?.offset ?? 0;
         while (!signal.aborted) {

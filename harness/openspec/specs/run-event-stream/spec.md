@@ -38,6 +38,12 @@ The delivered values SHALL be the harness's existing chat data-part types. No ty
 - **WHEN** the caller aborts the supplied signal while the run is still active
 - **THEN** the subscription stops delivering parts and the returned promise settles
 
+#### Scenario: An aborted subscription leaves no reader
+
+- **GIVEN** a run that writes nothing more, and a database that answers
+- **WHEN** the caller aborts the supplied signal
+- **THEN** each read of the stream of the run and of its children ends within 5 seconds, and no new read starts
+
 #### Scenario: The signature is engine-agnostic
 
 - **WHEN** an embedder imports the subscription
