@@ -1,4 +1,4 @@
-import { DEFAULT_NETWORK_OPTS, guardedFetch, type NetworkOpts } from "../downloads/request.js";
+import { DEFAULT_NETWORK_OPTS, type NetworkOpts } from "../downloads/request.js";
 import { errorMessageOf, errorOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
 import { aggregateCitationResolution } from "./aggregate.js";
@@ -6,6 +6,7 @@ import { BoundedTtlCache } from "../lib/cache.js";
 import { createArxivCitationClient } from "./clients/arxiv.js";
 import { notApplicableOutcome, sourceOutcome } from "./clients/common.js";
 import { createCrossrefClient } from "./clients/crossref.js";
+import { doiFetch } from "./clients/doi-fetch.js";
 import { createDoiRegistryClient } from "./clients/doi-registry.js";
 import { createPubmedCitationClient } from "./clients/pubmed.js";
 import { createSemanticScholarCitationClient } from "./clients/semantic-scholar.js";
@@ -93,10 +94,9 @@ function createDefaultClients(config: CitationResolverConfig, deps: CitationReso
     };
     const crossref = http("crossref");
     return [
-        // The owner of a DOI selects where doi.org redirects to.
         createDoiRegistryClient({
             ...http("doi_registry"),
-            fetch: deps.fetch ?? guardedFetch(deps.network ?? DEFAULT_NETWORK_OPTS),
+            fetch: deps.fetch ?? doiFetch(deps.network ?? DEFAULT_NETWORK_OPTS),
             metadataSchedule: crossref.schedule,
         }),
         createCrossrefClient({

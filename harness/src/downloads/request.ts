@@ -175,7 +175,7 @@ export type RequestHeaders = Readonly<Record<string, string>>;
  * One request with its redirects. The headers of `headersOf` depend on the host of the hop, thus a credential never
  * follows a redirect to another host. A connection that fails rejects.
  */
-async function openResponse(
+export async function openResponse(
     start: URL,
     headersOf: (host: string) => RequestHeaders,
     network: NetworkOpts,
@@ -268,29 +268,6 @@ export function readText(
         const text = Buffer.concat(chunks).subarray(0, maxBytes).toString("utf8");
         return { kind: "settled", result: ok({ url: response.url, text, whole: size <= maxBytes }) };
     });
-}
-
-const FETCH_MAX_BYTES = 5 * 1024 * 1024;
-
-/**
- * A `fetch` for GET requests with the rules of a download: HTTPS and a public address at each hop. A refusal rejects, and
- * it opens no connection. A body past {@link FETCH_MAX_BYTES} rejects too.
- */
-export function guardedFetch(network: NetworkOpts): (url: string, init: RequestInit) => Promise<Response> {
-    return async (url, { headers, signal }) => {
-        const opened = await openResponse(new URL(url), () => Object.fromEntries(new Headers(headers)), network, signal ?? new AbortController().signal);
-        if (opened.isErr()) throw new Error(opened.error.reason);
-        const { status, body } = opened.value;
-        const chunks: Buffer[] = [];
-        let size = 0;
-        for await (const raw of body) {
-            const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw));
-            size += chunk.length;
-            if (size > FETCH_MAX_BYTES) throw new Error(`the answer is over ${formatBytes(FETCH_MAX_BYTES)}`);
-            chunks.push(chunk);
-        }
-        return new Response(Buffer.concat(chunks), { status });
-    };
 }
 
 /** The size that the server declares for a URL, or `undefined` when it declares none or does not answer. */

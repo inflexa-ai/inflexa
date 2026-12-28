@@ -168,7 +168,7 @@ A per-request timeout SHALL measure the network attempt alone. Time an attempt s
 
 The resolver SHALL send at most one request at a time to Crossref by default. The metadata request of a DOI SHALL count as a request to Crossref, because doi.org redirects it there for a DOI that Crossref registered.
 
-Each request to doi.org and each redirect of it SHALL use HTTPS and a public address. The resolver SHALL open no connection for another redirect, and the source is then `unavailable` for the metadata. An answer over 5 MiB SHALL count as unavailable.
+Each request to doi.org and each redirect of it SHALL use HTTPS and a public address. The resolver SHALL open no connection for another redirect, and the source is then `unavailable` for the metadata. An answer over 5 MiB SHALL count as unavailable. The resolver SHALL NOT send such a request again.
 
 Coalescing and caching SHALL be keyed on the lookups an input provokes rather than on the input as a whole, so citations that ask the authorities the same question share one round of source outcomes. Field comparisons and the verdict they drive SHALL be computed per caller from that caller's own supplied metadata.
 

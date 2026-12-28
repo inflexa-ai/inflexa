@@ -25,6 +25,9 @@ export type SourceHttpResult<T> =
     | { readonly status: "no_data"; readonly detail: string }
     | { readonly status: "unavailable"; readonly detail: string };
 
+/** A `fetch` throws it for a request that no other try can repair. */
+export class RefusedRequestError extends Error {}
+
 const RETRYABLE_STATUSES = new Set([429, 503]);
 
 function cancellationReason(signal: AbortSignal): Error {
@@ -87,7 +90,7 @@ async function request(url: string, options: SourceHttpOptions, signal: AbortSig
         } catch (error) {
             if (signal?.aborted) throw cancellationReason(signal);
             if (timeout?.aborted) return { status: "unavailable", detail: `request timed out after ${timeoutMs}ms` };
-            if (attempt < maxRetries) {
+            if (attempt < maxRetries && !(error instanceof RefusedRequestError)) {
                 await sleep(backoff(attempt), signal);
                 continue;
             }

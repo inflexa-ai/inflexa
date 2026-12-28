@@ -446,51 +446,67 @@ describe("the requests that reach Crossref", () => {
     });
 });
 
-describe("the redirects of doi.org", () => {
-    const answer = (status: number, body: string, location?: string): DownloadResponse => ({
-        status,
-        headers: location === undefined ? {} : { location },
-        body: Readable.from([body]),
-    });
+describe("the requests to doi.org", () => {
+    type Answer = { readonly status: number; readonly body?: string; readonly headers?: Record<string, string> };
+    const answerOf = ({ status, body = "", headers = {} }: Answer): DownloadResponse => ({ status, headers, body: Readable.from([body]) });
     const only = { crossref: { enabled: false }, pubmed: { enabled: false }, arxiv: { enabled: false }, semantic_scholar: { enabled: false } };
+    const to = (location: string): Answer => ({ status: 302, headers: { location } });
+    const study: Answer = { status: 200, body: JSON.stringify({ title: "Example study" }) };
 
-    /** Resolve one DOI whose metadata request goes to `target`, and give the evidence with each host that got a connection. */
-    async function resolveVia(target: string) {
+    /** Resolve one DOI whose metadata requests get the answers in order, and give each connection for the metadata and each wait. */
+    async function resolveWith(...answers: readonly Answer[]) {
         const connected: string[] = [];
+        const waits: number[] = [];
         const network: NetworkOpts = {
             resolveHost: (host) => Promise.resolve([{ address: host === "intranet.example" ? "10.0.0.7" : "93.184.216.34", family: 4 }]),
             request: (url) => {
+                if (url.pathname.startsWith("/api/handles/")) return Promise.resolve(answerOf({ status: 200, body: JSON.stringify({ responseCode: 1 }) }));
+                if (url.pathname.startsWith("/doiRA/")) return Promise.resolve(answerOf({ status: 200, body: JSON.stringify([{ RA: "Crossref" }]) }));
                 connected.push(url.host);
-                if (url.pathname.startsWith("/api/handles/")) return Promise.resolve(answer(200, JSON.stringify({ responseCode: 1 })));
-                if (url.pathname.startsWith("/doiRA/")) return Promise.resolve(answer(200, JSON.stringify([{ RA: "Crossref" }])));
-                if (url.host === "doi.org") return Promise.resolve(answer(302, "", target));
-                const padding = url.pathname === "/large" ? "x".repeat(6 * 1024 * 1024) : "";
-                return Promise.resolve(answer(200, JSON.stringify({ title: "Example study", padding })));
+                return Promise.resolve(answerOf(presentAt(answers, connected.length - 1, "the next answer")));
             },
             pause: () => Promise.resolve(),
         };
-        const resolver = createCitationResolver({ sources: only }, { network, sleep: () => Promise.resolve() });
+        const sleep = (ms: number): Promise<void> => {
+            waits.push(ms);
+            return Promise.resolve();
+        };
+        const resolver = createCitationResolver({ sources: only }, { network, sleep });
         const [result] = await resolver.resolveMany([{ citation: "10.1000/one" }]);
-        return { result: JSON.stringify(result), connected: new Set(connected) };
+        return { outcome: result?.sourceOutcomes[0], connected, waits };
     }
 
-    it("reads the metadata at a public address", async () => {
-        const { result, connected } = await resolveVia("https://api.crossref.org/v1/works/one");
-        expect(connected).toEqual(new Set(["doi.org", "api.crossref.org"]));
-        expect(result).toContain("Example study");
+    it("read the metadata at a public address", async () => {
+        const { outcome, connected } = await resolveWith(to("https://api.crossref.org/v1/works/one"), study);
+        expect(connected).toEqual(["doi.org", "api.crossref.org"]);
+        expect(outcome).toMatchObject({ status: "ok", records: [{ title: "Example study" }] });
     });
 
     it.each(["https://intranet.example/x", "https://api.crossref.org:80@intranet.example/x", "http://api.crossref.org/x"])(
-        "opens no connection for a redirect to %s",
+        "open no connection for a redirect to %s, and do not try again",
         async (target) => {
-            const { result, connected } = await resolveVia(target);
-            expect(connected).toEqual(new Set(["doi.org"]));
-            expect(result).not.toContain("Example study");
+            const { outcome, connected } = await resolveWith(to(target));
+            expect(connected).toEqual(["doi.org"]);
+            expect(outcome).toMatchObject({ status: "unavailable", identifierEvidence: { exists: true, metadataAvailable: false } });
         },
     );
 
-    it("reads no metadata from an answer over the size limit", async () => {
-        const { result } = await resolveVia("https://api.crossref.org/large");
-        expect(result).not.toContain("Example study");
+    it("read no answer over the size limit, and do not ask for it again", async () => {
+        const large = { status: 200, body: JSON.stringify({ title: "Example study", padding: "x".repeat(6 * 1024 * 1024) }) };
+        const { outcome, connected } = await resolveWith(large);
+        expect(connected).toEqual(["doi.org"]);
+        expect(outcome).toMatchObject({ status: "unavailable", detail: expect.stringContaining("5") });
+    });
+
+    it("wait as long as a busy server asks", async () => {
+        const { outcome, connected, waits } = await resolveWith({ status: 429, headers: { "retry-after": "3" } }, study);
+        expect(connected).toEqual(["doi.org", "doi.org"]);
+        expect(waits).toContain(3_000);
+        expect(outcome).toMatchObject({ status: "ok" });
+    });
+
+    it("take an answer with no content as no metadata", async () => {
+        const { outcome } = await resolveWith({ status: 204 });
+        expect(outcome).toMatchObject({ status: "unavailable", identifierEvidence: { metadataAvailable: false } });
     });
 });
