@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 import { describe, expect, it } from "bun:test";
 import { z } from "zod";
 
@@ -106,5 +108,31 @@ describe("shared source HTTP request policy", () => {
 
         expect(result).toMatchObject({ status: "ok" });
         expect(admitted).toBe(2);
+    });
+
+    it("holds its place in the queue until the body has arrived", async () => {
+        let open = 0;
+        let most = 0;
+        const options = {
+            schedule: createRateLimitSchedule({ maxConcurrency: 1, requestsPerSecond: 1_000, maxRetries: 0, maxRetryDelayMs: 0 }),
+            fetch: fetchDouble(() => {
+                open += 1;
+                most = Math.max(most, open);
+                const body = new ReadableStream<Uint8Array>({
+                    async pull(controller) {
+                        await sleep(5);
+                        controller.enqueue(new TextEncoder().encode('{"ok":true}'));
+                        open -= 1;
+                        controller.close();
+                    },
+                });
+                return Promise.resolve(new Response(body));
+            }),
+        };
+
+        const results = await Promise.all(Array.from({ length: 3 }, () => requestJson("https://example.test", BodySchema, options)));
+
+        expect(results.map(({ status }) => status)).toEqual(["ok", "ok", "ok"]);
+        expect(most).toBe(1);
     });
 });

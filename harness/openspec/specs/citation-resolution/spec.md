@@ -164,7 +164,7 @@ The resolver SHALL return exactly one verdict from `verified`, `metadata_mismatc
 
 `resolveMany` SHALL preserve input order in its returned results while deduplicating identical normalized identifiers and raw citations. It SHALL coalesce in-flight duplicates, use applicable batch endpoints only when results map unambiguously to inputs, enforce per-source concurrency and request-rate limits, bound retries and retry delay, honor `Retry-After` within that bound, and maintain a bounded in-memory cache. It SHALL NOT persist citation data.
 
-A per-request timeout SHALL measure the network attempt alone. Time an attempt spends waiting for a concurrency slot or for its paced turn SHALL NOT count against it, and a retry SHALL be paced as a fresh attempt with its own timeout.
+A per-request timeout SHALL measure the network attempt alone. Time an attempt spends waiting for a concurrency slot or for its paced turn SHALL NOT count against it, and a retry SHALL be paced as a fresh attempt with its own timeout. An attempt SHALL hold its slot until its body arrived or was cancelled.
 
 The resolver SHALL send at most one request at a time to Crossref by default. The metadata request of a DOI SHALL count as a request to Crossref, because doi.org redirects it there for a DOI that Crossref registered.
 

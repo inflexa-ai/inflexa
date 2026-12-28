@@ -7,8 +7,8 @@ import { z } from "zod";
 export type SourceHttpOptions = {
     readonly fetch?: typeof globalThis.fetch;
     /**
-     * Admission gate wrapped around each network attempt — a rate limiter, a
-     * concurrency semaphore, or both. The request timeout is armed *inside* it,
+     * Admission gate wrapped around each network attempt, the body included — a
+     * rate limiter, a concurrency semaphore, or both. The request timeout is armed *inside* it,
      * so time an attempt spends queueing is never charged against the timeout.
      */
     readonly schedule?: <T>(operation: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
@@ -53,7 +53,7 @@ function retryAfterMilliseconds(response: Response): number | undefined {
     return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;
 }
 
-async function request(url: string, options: SourceHttpOptions, signal: AbortSignal | undefined, init: RequestInit): Promise<SourceHttpResult<Response>> {
+async function request(url: string, options: SourceHttpOptions, signal: AbortSignal | undefined, init: RequestInit): Promise<SourceHttpResult<string>> {
     if (signal?.aborted) throw cancellationReason(signal);
     const timeoutMs = options.timeoutMs ?? 15_000;
     const maxRetries = options.maxRetries ?? 0;
@@ -67,10 +67,13 @@ async function request(url: string, options: SourceHttpOptions, signal: AbortSig
     for (let attempt = 0; ; attempt += 1) {
         let timeout: AbortSignal | undefined;
         try {
-            const response = await schedule(async () => {
+            const { response, body } = await schedule(async () => {
                 timeout = AbortSignal.timeout(timeoutMs);
                 const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
-                return await fetcher(url, { ...init, signal: combined });
+                const fetched = await fetcher(url, { ...init, signal: combined });
+                if (fetched.ok) return { response: fetched, body: await fetched.text() };
+                await fetched.body?.cancel();
+                return { response: fetched, body: "" };
             }, signal);
             if (RETRYABLE_STATUSES.has(response.status) && attempt < maxRetries) {
                 await sleep(Math.min(maxRetryDelayMs, retryAfterMilliseconds(response) ?? backoff(attempt)), signal);
@@ -80,7 +83,7 @@ async function request(url: string, options: SourceHttpOptions, signal: AbortSig
                 return { status: "no_data", detail: `HTTP ${response.status}` };
             }
             if (!response.ok) return { status: "unavailable", detail: `HTTP ${response.status}` };
-            return { status: "ok", value: response };
+            return { status: "ok", value: body };
         } catch (error) {
             if (signal?.aborted) throw cancellationReason(signal);
             if (timeout?.aborted) return { status: "unavailable", detail: `request timed out after ${timeoutMs}ms` };
@@ -103,7 +106,8 @@ export async function requestJson<S extends z.ZodType>(
     const response = await request(url, options, signal, init);
     if (response.status !== "ok") return response;
     try {
-        const parsed = schema.safeParse(await response.value.json());
+        // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the schema of the source parses the value at once.
+        const parsed = schema.safeParse(JSON.parse(response.value));
         if (!parsed.success) return { status: "unavailable", detail: `response schema mismatch: ${parsed.error.issues[0]?.message ?? "unknown"}` };
         return { status: "ok", value: parsed.data };
     } catch (error) {
@@ -111,12 +115,6 @@ export async function requestJson<S extends z.ZodType>(
     }
 }
 
-export async function requestText(url: string, options: SourceHttpOptions, signal?: AbortSignal, init: RequestInit = {}): Promise<SourceHttpResult<string>> {
-    const response = await request(url, options, signal, init);
-    if (response.status !== "ok") return response;
-    try {
-        return { status: "ok", value: await response.value.text() };
-    } catch (error) {
-        return { status: "unavailable", detail: `invalid text response: ${errorMessageOf(error) ?? textOf(error)}` };
-    }
+export function requestText(url: string, options: SourceHttpOptions, signal?: AbortSignal, init: RequestInit = {}): Promise<SourceHttpResult<string>> {
+    return request(url, options, signal, init);
 }
