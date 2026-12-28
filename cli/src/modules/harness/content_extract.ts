@@ -4,10 +4,12 @@
 // as parameters. Thus a test drives the extract over a temporary directory and over an archive that the
 // test builds.
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { type Result, err, ok } from "neverthrow";
 
+import { describeCause } from "../../lib/cause.ts";
+import { errnoCode } from "../../lib/fs.ts";
 import { unpackTo } from "./content-pack.ts";
 
 /** Why bundled content could not be materialized — each variant maps to one actionable boot message. */
@@ -15,7 +17,35 @@ export type ContentError =
     | { type: "no_content_hash" }
     | { type: "archive_read_failed"; cause: unknown }
     | { type: "extract_failed"; detail: string }
-    | { type: "unwritable"; path: string; cause: unknown };
+    | { type: "unwritable"; path: string; cause: unknown }
+    | { type: "missing"; path: string; cause: unknown };
+
+/** The sentence of a content error for the person at the computer. */
+export function describeContentError(error: ContentError): string {
+    switch (error.type) {
+        case "no_content_hash":
+            return "This build of Inflexa holds no bundled files. Install Inflexa again.";
+        case "archive_read_failed":
+            return `Could not read the bundled files of Inflexa: ${describeCause(error.cause)}. Install Inflexa again.`;
+        case "extract_failed":
+            return `The bundled files of Inflexa are damaged (${error.detail}). Install Inflexa again.`;
+        case "unwritable":
+            return `${error.path} is not writable, thus Inflexa cannot unpack its bundled files. Make the folder writable, then start the server again.`;
+        case "missing":
+            return `${error.path} is missing, and Inflexa could not write it: ${describeCause(error.cause)}.`;
+        default: {
+            const exhaustive: never = error;
+            throw new Error(`unhandled content error: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
+
+const NO_ACCESS: ReadonlySet<string | undefined> = new Set(["EACCES", "EPERM", "EROFS"]);
+
+/** The error of a write that failed: `folder` refused it, or `path` stays missing for a different reason. */
+function writeError(folder: string, path: string, cause: unknown): ContentError {
+    return NO_ACCESS.has(errnoCode(cause)) ? { type: "unwritable", path: folder, cause } : { type: "missing", path, cause };
+}
 
 /**
  * The two directory paths of the materialized content.
@@ -78,7 +108,7 @@ export function extractContent(input: ContentExtractInput): Result<ContentDirs, 
     try {
         mkdirSync(input.contentDir, { recursive: true });
     } catch (cause) {
-        return err({ type: "unwritable", path: input.contentDir, cause });
+        return err(writeError(input.contentDir, input.contentDir, cause));
     }
 
     const tmp = join(input.contentDir, `.tmp-${hash}-${process.pid}`);
@@ -87,17 +117,21 @@ export function extractContent(input: ContentExtractInput): Result<ContentDirs, 
     const unpacked = unpackTo(archive, tmp);
     if (unpacked.isErr()) {
         rmQuiet(tmp);
-        return err({ type: "extract_failed", detail: unpacked.error.type });
+        const { error } = unpacked;
+        return err(error.type === "write_failed" ? writeError(input.contentDir, target, error.cause) : { type: "extract_failed", detail: error.type });
     }
 
-    try {
-        renameSync(tmp, target);
-    } catch (cause) {
-        // Lost the extraction race, or a rename-onto-existing rejection (Windows): if the target is now
-        // present and complete, treat it as success; otherwise the failure is real.
+    const whole = move(tmp, target);
+    if (whole !== null) {
+        // The target is there: a second process finished first, or the target lost one of its trees. Each tree moves on its
+        // own, and a move onto a tree with files fails. Thus no process loses a tree that it reads.
+        const refused = [dirs.skillsDir, dirs.assetsDir].map((tree) => ({ tree, failure: move(join(tmp, basename(tree)), tree) }));
         rmQuiet(tmp);
-        if (!isComplete(dirs)) {
-            return err({ type: "unwritable", path: target, cause });
+        const absent = refused.find(({ tree }) => !existsSync(tree));
+        if (absent !== undefined) {
+            return err(
+                existsSync(target) ? writeError(target, absent.tree, (absent.failure ?? whole).cause) : writeError(input.contentDir, target, whole.cause),
+            );
         }
     }
 
@@ -109,8 +143,7 @@ export function extractContent(input: ContentExtractInput): Result<ContentDirs, 
  * Is each directory of the materialized content present on disk?
  *
  * One archive carries the two trees, thus a hash dir that holds a subset comes from a partial extract or
- * from a deletion by hand. Such a dir is not reusable: the warm path must extract again, and the recovery
- * after a lost rename race must report the failure.
+ * from a deletion by hand. Such a dir is not reusable: the extract runs again and adds the absent tree.
  */
 function isComplete(dirs: ContentDirs): boolean {
     return existsSync(dirs.skillsDir) && existsSync(dirs.assetsDir);
@@ -131,6 +164,15 @@ function pruneStale(contentDir: string, currentHash: string): void {
     for (const name of names) {
         if (name === currentHash || name.startsWith(".tmp-")) continue;
         rmQuiet(join(contentDir, name));
+    }
+}
+
+function move(from: string, to: string): { readonly cause: unknown } | null {
+    try {
+        renameSync(from, to);
+        return null;
+    } catch (cause) {
+        return { cause };
     }
 }
 
