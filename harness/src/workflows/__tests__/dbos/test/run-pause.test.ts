@@ -711,6 +711,8 @@ describe("the pause of a run", () => {
 
         expect(result.status).toBe("completed");
         expect([...result.completedSteps].sort()).toEqual(["S1", "S2"]);
+        // The wait and the resume stay in one execution of the body. A host tells a recovery by a second start event.
+        expect(current.events.filter((event) => event.type === "run_started")).toHaveLength(1);
         // The resumed step sent the failed request again with the same messages, thus it made one request more than its sibling.
         const calls = current.scripts.get("S1")?.calls ?? [];
         expect(calls).toHaveLength((current.scripts.get("S2")?.calls.length ?? 0) + 1);
@@ -889,6 +891,9 @@ describe("the pause of a run", () => {
         expect(result.status).toBe("completed");
         expect([...result.completedSteps].sort()).toEqual(["S1", "S2"]);
         expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
+        const starts = current.events.flatMap((event) => (event.type === "run_started" ? [event.atMs] : []));
+        expect(starts.length).toBeGreaterThanOrEqual(2);
+        expect(new Set(starts).size).toBe(1);
     }, 60_000);
 
     it("a cancel ends the wait of a recovered step with no more build, alone and with its run", async () => {

@@ -117,7 +117,13 @@ let refuseTurnStart = false;
 let turnStarted: (() => Promise<void>) | undefined;
 let dropCredentialBeforeChild = false;
 let credentialDelayMs = 10;
-const startedTurns: { readonly analysisId: string; readonly threadId: string; readonly turnId: string; readonly origin: string }[] = [];
+const startedTurns: {
+    readonly analysisId: string;
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly origin: string;
+    readonly startedAtMs: number;
+}[] = [];
 let signalListener: SignalListener | undefined;
 let askWaitSeconds = 60;
 let guardedRuns = 0;
@@ -4112,7 +4118,7 @@ describe("the hooks of the host at the start of a turn", () => {
             const turnId = wakeTurnIdOf(`call.done:${callId}`);
 
             expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(turnId).getResult()).toMatchObject({ status: "done" });
-            expect(startedTurns.filter((turn) => turn.turnId === turnId)).toEqual([{ analysisId: ANALYSIS, threadId, turnId, origin: "notification" }]);
+            expect(startedTurns.filter((turn) => turn.turnId === turnId)).toMatchObject([{ analysisId: ANALYSIS, threadId, turnId, origin: "notification" }]);
         } finally {
             credentialAsync = false;
         }
@@ -4600,7 +4606,9 @@ describe("the hooks of the host at the start of a turn", () => {
 
         expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
         // The hook runs at least once for each process that runs the turn.
-        expect(startedTurns.filter((turn) => turn.turnId === turnId).length).toBeGreaterThanOrEqual(2);
+        const starts = startedTurns.filter((turn) => turn.turnId === turnId);
+        expect(starts.length).toBeGreaterThanOrEqual(2);
+        expect(new Set(starts.map((turn) => turn.startedAtMs)).size).toBe(1);
     });
 
     it("fails a turn that the start hook refuses, before its open, and takes its message out of the inbox", async () => {
