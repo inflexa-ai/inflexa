@@ -43,7 +43,7 @@ After an error of the insert that is not in the list of the errors that can pass
 
 - A listener in each place that holds a session is the rejected alternative. Each new place can forget it, and a session that ends in the same read as its login ends before that place gets it.
 - The event is `acquire` and not `connect`, because a host can open a session before the boot.
-- `createReadPool` and the listener for the signals keep their own listener, because it does more than this one: it closes or replaces the session.
+- `createReadPool` keeps its own listener, because a host can give it a pool that nothing listens to. The listener for the signals keeps its own one, because it replaces the session.
 
 ### A signer that throws
 
