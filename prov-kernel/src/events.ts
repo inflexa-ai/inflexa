@@ -9,6 +9,7 @@ import type {
     ProvCallRef,
     ProvCommandRef,
     ProvFileRef,
+    ProvActModel,
     ProvModelId,
     ProvPlanApprovalRef,
     ProvReportBlockRef,
@@ -31,7 +32,7 @@ import type {
  * The core provenance event union — the facts every Inflexa producer records, in three families:
  * the analysis lifecycle, the execution, and the session and report acts. Each event carries the
  * owning `analysisId` and the responsible {@link ProvActor}; a model-driven event also carries the
- * {@link ProvModelId} that reasoned about it. A host records its own extension event kinds through
+ * {@link ProvActModel} that names the model of the act. A host records its own extension event kinds through
  * `appendLifecycleAction` and the QName derivations, outside this union.
  */
 export type ProvEvent =
@@ -44,8 +45,13 @@ export type ProvEvent =
           analysisId: string;
           actor: ProvActor;
           outcome: ProvStepOutcome;
-          /** The model that worked, or each of them. Empty for a step that ended before the first reply of a model. */
-          model: ProvModelId | readonly ProvModelId[];
+          /**
+           * The model that answered, or each of them. `null` is a reply whose model nobody recorded. Empty for a step that ended
+           * before the first reply of a model.
+           */
+          model: ProvModelId | readonly (ProvModelId | null)[];
+          /** The model that the requests asked for, or each of them: a step can go on after a change of the configured model. */
+          askedModel?: ProvModelId | readonly ProvModelId[] | undefined;
       }
     | {
           type: "step_reads";
@@ -55,19 +61,17 @@ export type ProvEvent =
           /** `complete` when the log holds each read of the step, else the reason: a word of lowercase letters, hyphens, and underscores. */
           reads: string;
       }
-    | {
+    | ({
           type: "command_executed";
           analysisId: string;
           actor: ProvActor;
           step: ProvStepRef;
           command: ProvCommandRef;
-          model: ProvModelId;
-      }
-    | {
+      } & ProvActModel)
+    | ({
           type: "file_written";
           analysisId: string;
           actor: ProvActor;
-          model: ProvModelId;
           file: ProvFileRef;
           /** Which activity owns the file's generation edge: a producing command, the bare step, or a file-tool call. */
           generation: "command" | "step" | "call";
@@ -75,22 +79,25 @@ export type ProvEvent =
           call?: ProvCallRef;
           /** The owning step — required when `generation` is `"step"`; scopes a step-side call QName when present. */
           step?: ProvStepRef;
-      }
+      } & ProvActModel)
     | { type: "input_used"; analysisId: string; actor: ProvActor; step: ProvStepRef; input: ProvUsedInputRef }
     /** A file that an agent read with a file tool outside a step. */
-    | { type: "file_read"; analysisId: string; actor: ProvActor; model: ProvModelId; call: ProvCallRef; input: ProvUsedInputRef }
-    | { type: "script_run"; analysisId: string; actor: ProvActor; model: ProvModelId; script: ProvScriptRunRef }
-    | { type: "files_downloaded"; analysisId: string; actor: ProvActor; model: ProvModelId; download: ProvDownloadRef }
+    | ({ type: "file_read"; analysisId: string; actor: ProvActor; call: ProvCallRef; input: ProvUsedInputRef } & ProvActModel)
+    | ({ type: "script_run"; analysisId: string; actor: ProvActor; script: ProvScriptRunRef } & ProvActModel)
+    | ({ type: "files_downloaded"; analysisId: string; actor: ProvActor; download: ProvDownloadRef } & ProvActModel)
     /** `model` is absent for a session that a person opened. */
-    | { type: "session_created"; analysisId: string; actor: ProvActor; model?: ProvModelId; session: ProvSessionRef }
-    | { type: "report_block_added"; analysisId: string; actor: ProvActor; model: ProvModelId; block: ProvReportBlockRef }
-    | { type: "report_block_changed"; analysisId: string; actor: ProvActor; model: ProvModelId; block: ProvReportBlockRef }
-    | { type: "report_block_removed"; analysisId: string; actor: ProvActor; model: ProvModelId; block: ProvReportBlockRef }
-    | { type: "report_block_moved"; analysisId: string; actor: ProvActor; model: ProvModelId; block: ProvReportBlockRef }
-    | { type: "report_title_set"; analysisId: string; actor: ProvActor; model: ProvModelId; title: ProvReportTitleRef }
-    | { type: "report_derivation_run"; analysisId: string; actor: ProvActor; model: ProvModelId; derivation: ProvReportDerivationRef }
-    | { type: "report_previewed"; analysisId: string; actor: ProvActor; model: ProvModelId; preview: ProvReportPreviewRef }
-    | { type: "report_version_recorded"; analysisId: string; actor: ProvActor; model: ProvModelId; version: ProvReportVersionRef };
+    | ({ type: "session_created"; analysisId: string; actor: ProvActor; session: ProvSessionRef } & (
+          | ProvActModel
+          | { model?: undefined; askedModel?: undefined }
+      ))
+    | ({ type: "report_block_added"; analysisId: string; actor: ProvActor; block: ProvReportBlockRef } & ProvActModel)
+    | ({ type: "report_block_changed"; analysisId: string; actor: ProvActor; block: ProvReportBlockRef } & ProvActModel)
+    | ({ type: "report_block_removed"; analysisId: string; actor: ProvActor; block: ProvReportBlockRef } & ProvActModel)
+    | ({ type: "report_block_moved"; analysisId: string; actor: ProvActor; block: ProvReportBlockRef } & ProvActModel)
+    | ({ type: "report_title_set"; analysisId: string; actor: ProvActor; title: ProvReportTitleRef } & ProvActModel)
+    | ({ type: "report_derivation_run"; analysisId: string; actor: ProvActor; derivation: ProvReportDerivationRef } & ProvActModel)
+    | ({ type: "report_previewed"; analysisId: string; actor: ProvActor; preview: ProvReportPreviewRef } & ProvActModel)
+    | ({ type: "report_version_recorded"; analysisId: string; actor: ProvActor; version: ProvReportVersionRef } & ProvActModel);
 
 /**
  * Apply one core event to `doc` through the model's builders — the sole supported producer of
@@ -127,13 +134,20 @@ export function applyProvEvent(model: ProvDocumentModel, doc: ProvDocument, even
             m.appendPlanApproved(doc, event.analysisId, event.actor, event.approval);
             return;
         case "step_completed":
-            m.appendStepCompleted(doc, event.analysisId, event.actor, event.outcome, typeof event.model === "string" ? [event.model] : event.model);
+            m.appendStepCompleted(
+                doc,
+                event.analysisId,
+                event.actor,
+                event.outcome,
+                typeof event.model === "string" ? [event.model] : event.model,
+                typeof event.askedModel === "string" ? [event.askedModel] : event.askedModel,
+            );
             return;
         case "step_reads":
             m.appendStepReads(doc, event.analysisId, event.actor, event.step, event.reads);
             return;
         case "command_executed":
-            m.appendCommandExecuted(doc, event.analysisId, event.actor, event.step, event.command, event.model);
+            m.appendCommandExecuted(doc, event.analysisId, event.actor, event.step, event.command, event);
             return;
         case "file_written":
             // The optionality of `call` and `step` is per-generation, not global: a step-anchored
@@ -145,46 +159,52 @@ export function applyProvEvent(model: ProvDocumentModel, doc: ProvDocument, even
             if (event.generation === "call" && event.call === undefined) {
                 throw new Error('file_written with generation "call" requires a call ref');
             }
-            m.appendFileWritten(doc, event.analysisId, event.actor, event.file, event.generation, event.model, event.call, event.step);
+            m.appendFileWritten(doc, event.analysisId, event.actor, event.file, event.generation, event, event.call, event.step);
             return;
         case "input_used":
             m.appendInputUsed(doc, event.analysisId, event.actor, event.step, event.input);
             return;
         case "file_read":
-            m.appendFileRead(doc, event.analysisId, event.actor, event.call, event.input, event.model);
+            m.appendFileRead(doc, event.analysisId, event.actor, event.call, event.input, event);
             return;
         case "script_run":
-            m.appendScriptRun(doc, event.analysisId, event.actor, event.script, event.model);
+            m.appendScriptRun(doc, event.analysisId, event.actor, event.script, event);
             return;
         case "files_downloaded":
-            m.appendFilesDownloaded(doc, event.analysisId, event.actor, event.download, event.model);
+            m.appendFilesDownloaded(doc, event.analysisId, event.actor, event.download, event);
             return;
         case "session_created":
-            m.appendSessionCreated(doc, event.analysisId, event.actor, event.session, event.model);
+            m.appendSessionCreated(
+                doc,
+                event.analysisId,
+                event.actor,
+                event.session,
+                event.model === undefined ? undefined : { model: event.model, askedModel: event.askedModel },
+            );
             return;
         case "report_block_added":
-            m.appendReportBlockAdded(doc, event.analysisId, event.actor, event.block, event.model);
+            m.appendReportBlockAdded(doc, event.analysisId, event.actor, event.block, event);
             return;
         case "report_block_changed":
-            m.appendReportBlockChanged(doc, event.analysisId, event.actor, event.block, event.model);
+            m.appendReportBlockChanged(doc, event.analysisId, event.actor, event.block, event);
             return;
         case "report_block_removed":
-            m.appendReportBlockRemoved(doc, event.analysisId, event.actor, event.block, event.model);
+            m.appendReportBlockRemoved(doc, event.analysisId, event.actor, event.block, event);
             return;
         case "report_block_moved":
-            m.appendReportBlockMoved(doc, event.analysisId, event.actor, event.block, event.model);
+            m.appendReportBlockMoved(doc, event.analysisId, event.actor, event.block, event);
             return;
         case "report_title_set":
-            m.appendReportTitleSet(doc, event.analysisId, event.actor, event.title, event.model);
+            m.appendReportTitleSet(doc, event.analysisId, event.actor, event.title, event);
             return;
         case "report_derivation_run":
-            m.appendReportDerivationRun(doc, event.analysisId, event.actor, event.derivation, event.model);
+            m.appendReportDerivationRun(doc, event.analysisId, event.actor, event.derivation, event);
             return;
         case "report_previewed":
-            m.appendReportPreviewed(doc, event.analysisId, event.actor, event.preview, event.model);
+            m.appendReportPreviewed(doc, event.analysisId, event.actor, event.preview, event);
             return;
         case "report_version_recorded":
-            m.appendReportVersionRecorded(doc, event.analysisId, event.actor, event.version, event.model);
+            m.appendReportVersionRecorded(doc, event.analysisId, event.actor, event.version, event);
             return;
         default: {
             const never: never = event;

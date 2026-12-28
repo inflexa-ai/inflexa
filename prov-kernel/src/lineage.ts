@@ -78,6 +78,10 @@ export type LineageActivityNode = {
     /** The tool-call id of a file-tool call action — present on a `file_tool` activity written as a call. */
     invocationId?: string;
     unresolvedScript?: string;
+    /** Each model that the requests asked for, sorted, when another model answered. */
+    askedModels?: string[];
+    /** Nobody recorded the model of the activity, or of one reply of a step. */
+    modelRecorded?: false;
     planSummary?: string;
     /** The render of a template, from any template source — present on the call activity that wrote a rendered script. */
     template?: ProvTemplateRender;
@@ -117,13 +121,12 @@ export type LineageEdge = { id: string; kind: LineageEdgeKind; from: string; to:
 
 export type LineageModel = { nodes: LineageNode[]; edges: LineageEdge[] };
 
-/** The first value of an `inflexa:*` attribute, unwrapped from its literal. */
-function attr(record: ProvRecord, name: string): unknown {
-    const values = record.getAttribute(`inflexa:${name}`);
-    if (values.length === 0) return undefined;
-    const v = values[0];
-    return v instanceof Literal ? v.value : v;
+/** Each value of an `inflexa:*` attribute, unwrapped from its literal. */
+function attrs(record: ProvRecord, name: string): unknown[] {
+    return record.getAttribute(`inflexa:${name}`).map((value) => (value instanceof Literal ? value.value : value));
 }
+
+const attr = (record: ProvRecord, name: string): unknown => attrs(record, name)[0];
 
 function attrString(record: ProvRecord, name: string): string | undefined {
     const v = attr(record, name);
@@ -283,6 +286,9 @@ function toActivityNode(record: ProvActivity): LineageActivityNode {
     const exitCode = attrNumber(record, "exitCode");
     const invocationId = attrString(record, "invocationId");
     const unresolvedScript = attrString(record, "unresolvedScript");
+    const askedModels = attrs(record, "askedModel")
+        .filter((value) => typeof value === "string")
+        .sort();
     const planSummary = attrString(record, "planSummary");
     const template = templateOf(record);
     const node: LineageActivityNode = { kind: "activity", qn, activity, label };
@@ -299,6 +305,8 @@ function toActivityNode(record: ProvActivity): LineageActivityNode {
     if (tool !== undefined) node.tool = tool;
     if (invocationId !== undefined) node.invocationId = invocationId;
     if (unresolvedScript !== undefined) node.unresolvedScript = unresolvedScript;
+    if (askedModels.length > 0) node.askedModels = askedModels;
+    if (attrs(record, "modelRecorded").includes(false)) node.modelRecorded = false;
     if (planSummary !== undefined) node.planSummary = planSummary;
     if (template !== undefined) node.template = template;
     return node;

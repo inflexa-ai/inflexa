@@ -13,6 +13,7 @@
 
 export type {
     ProvActor,
+    ProvActModel,
     ProvModelId,
     ProvSubject,
     ProvRunRef,
