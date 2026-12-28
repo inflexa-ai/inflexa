@@ -486,7 +486,11 @@ describe("the content of an entry", () => {
         const actOf = (by: AnsweredBy) => {
             const delta = deltaOf(entryOf({ ...fact, ...by }, accounts));
             const [, activity] = presentAt(recordsOf(delta, "activity"), 0, "the activity of the act");
-            return { agents: kernelNameOf(delta, "agent", "inflexa:agent-model-").length, asked: activity["inflexa:askedModel"], recorded: activity["inflexa:modelRecorded"] };
+            return {
+                agents: kernelNameOf(delta, "agent", "inflexa:agent-model-").length,
+                asked: activity["inflexa:askedModel"],
+                recorded: activity["inflexa:modelRecorded"],
+            };
         };
 
         expect(actOf({ model: "claude-y", askedModel: "claude-x" })).toEqual({ agents: 1, asked: "anthropic/claude-x", recorded: undefined });

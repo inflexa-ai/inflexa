@@ -101,11 +101,7 @@ function makePostCtx(
 
 const ROOTS = { resolveWorkspaceRoot: (id: string) => Promise.resolve(id), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) };
 
-function makeDeps(
-    pool: Pool,
-    embedding: EmbeddingProvider,
-    logger: Logger,
-): PostStepPipelineDeps & { readonly pool: Pool } {
+function makeDeps(pool: Pool, embedding: EmbeddingProvider, logger: Logger): PostStepPipelineDeps & { readonly pool: Pool } {
     return {
         pool,
         logger,
