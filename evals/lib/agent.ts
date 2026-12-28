@@ -579,6 +579,7 @@ const SANDBOX_REAL_TOOLS = new Set([
 export function withSandboxScripts(
     agent: AgentDefinition,
     scripts: Readonly<Record<string, ToolScript>>,
+    record: ScriptToolCall[] = [],
 ): AgentDefinition {
     const scriptTools = agent.scriptTools ?? [];
     const ids = new Set([...agent.tools, ...scriptTools].map((tool) => tool.id));
@@ -592,7 +593,7 @@ export function withSandboxScripts(
     return {
         ...agent,
         tools: agent.tools.map(sandboxed),
-        scriptTools: scriptTools.map(sandboxed),
+        scriptTools: scriptTools.map((tool) => recorded(sandboxed(tool), record)),
     };
 }
 

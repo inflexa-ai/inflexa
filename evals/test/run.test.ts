@@ -135,7 +135,8 @@ describe("the agent of a case", () => {
             execute: () => Promise.resolve(ok({ chemblId: "CHEMBL779" })),
         };
         const table: Tool = { ...live, id: "read_table", description: "Reads a table of the tree of the trial." };
-        const scripted = withSandboxScripts({ ...agent, scriptTools: [live, table] }, {});
+        const record: Parameters<typeof withSandboxScripts>[2] = [];
+        const scripted = withSandboxScripts({ ...agent, scriptTools: [live, table] }, {}, record);
         const run = (id: string) =>
             // The scripted tool reads no context, thus an empty one is enough.
             scripted.scriptTools?.find((tool) => tool.id === id)?.execute({}, {} as ToolContext);
@@ -143,6 +144,7 @@ describe("the agent of a case", () => {
         const connector = await run("pubchem");
         expect(connector?.match((value: unknown) => value, (error) => error)).toEqual({ error: UNSCRIPTED_ERROR, retryable: false });
         expect((await run("read_table"))?.isOk()).toBe(true);
+        expect(record?.map((call) => [call.tool, call.input])).toEqual([["pubchem", {}], ["read_table", {}]]);
     });
 
     test("the planner holds the terminal tools, and a case keeps the real check of submit", () => {
