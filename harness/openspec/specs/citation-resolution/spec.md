@@ -166,6 +166,8 @@ The resolver SHALL return exactly one verdict from `verified`, `metadata_mismatc
 
 A per-request timeout SHALL measure the network attempt alone. Time an attempt spends waiting for a concurrency slot or for its paced turn SHALL NOT count against it, and a retry SHALL be paced as a fresh attempt with its own timeout.
 
+The resolver SHALL send at most one request at a time to Crossref by default. The metadata request of a DOI SHALL count as a request to Crossref, because doi.org redirects it there for a DOI that Crossref registered.
+
 Coalescing and caching SHALL be keyed on the lookups an input provokes rather than on the input as a whole, so citations that ask the authorities the same question share one round of source outcomes. Field comparisons and the verdict they drive SHALL be computed per caller from that caller's own supplied metadata.
 
 #### Scenario: A queued request is not reported as timed out
@@ -191,6 +193,11 @@ Coalescing and caching SHALL be keyed on the lookups an input provokes rather th
 - **WHEN** a batch contains more entries than a source's concurrency and rate limits
 - **THEN** source requests remain within both configured limits
 - **AND** the resolver does not launch one simultaneous request per entry
+
+#### Scenario: Two sources that reach Crossref share one slot
+
+- **WHEN** a batch of DOIs and a batch of raw citations resolve at the same time with the default limits
+- **THEN** no two requests that reach Crossref are in flight together
 
 #### Scenario: Unavailable outcomes are not retained as negative cache entries
 

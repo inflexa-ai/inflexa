@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 import { describe, expect, it } from "bun:test";
 
 import { createCrossrefClient } from "../clients/crossref.js";
@@ -405,5 +407,38 @@ describe("the keys of a call", () => {
         expect(keys).toContain("k1");
         expect(keys).toContain("k2");
         expect(keys.indexOf("k1")).toBeLessThan(keys.indexOf("k2"));
+    });
+});
+
+describe("the requests that reach Crossref", () => {
+    it("runs one at a time, also when doi.org redirects the metadata request of a DOI to Crossref", async () => {
+        let active = 0;
+        let maximum = 0;
+        const reached = new Set<string>();
+        const resolver = createCitationResolver(
+            { sources: { pubmed: { enabled: false }, arxiv: { enabled: false }, semantic_scholar: { enabled: false } } },
+            {
+                sleep: () => Promise.resolve(),
+                fetch: fetchDouble(async (input) => {
+                    const url = new URL(input instanceof Request ? input.url : input.toString());
+                    if (url.pathname.startsWith("/api/handles/")) return Response.json({ responseCode: 1 });
+                    if (url.pathname.startsWith("/doiRA/")) return Response.json([{ RA: "Crossref" }]);
+                    reached.add(url.host);
+                    active += 1;
+                    maximum = Math.max(maximum, active);
+                    await sleep(2);
+                    active -= 1;
+                    return Response.json(url.host === "doi.org" ? { title: "Example study" } : { message: { title: ["Example study"], items: [] } });
+                }),
+            },
+        );
+
+        await Promise.all([
+            resolver.resolveMany([{ citation: "10.1000/one" }, { citation: "10.1000/two" }, { citation: "10.1000/three" }]),
+            resolver.resolveMany([{ citation: "A work with no identifier" }, { citation: "Another work with no identifier" }]),
+        ]);
+
+        expect([...reached].sort()).toEqual(["api.crossref.org", "doi.org"]);
+        expect(maximum).toBe(1);
     });
 });

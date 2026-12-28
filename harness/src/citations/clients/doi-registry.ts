@@ -46,7 +46,12 @@ function cslRecord(doi: string, registrationAgency: string | undefined, metadata
     };
 }
 
-export function createDoiRegistryClient(options: SourceHttpOptions = {}): CitationSourceClient {
+export type DoiRegistryClientOptions = SourceHttpOptions & {
+    /** The gate of the metadata request. doi.org redirects that request to Crossref for a DOI of Crossref, thus it takes the slot of Crossref. */
+    readonly metadataSchedule?: SourceHttpOptions["schedule"];
+};
+
+export function createDoiRegistryClient(options: DoiRegistryClientOptions = {}): CitationSourceClient {
     return {
         source: "doi_registry",
         async resolve(request: CitationSourceRequest, signal?: AbortSignal): Promise<CitationSourceOutcome> {
@@ -77,9 +82,13 @@ export function createDoiRegistryClient(options: SourceHttpOptions = {}): Citati
             const registrationAgency = agencyResult.status === "ok" ? agencyResult.value[0]?.RA : undefined;
 
             requestCount += 1;
-            const metadataResult = await requestJson(`https://doi.org/${encodeDoiPath(doi)}`, CslMetadataSchema, options, signal, {
-                headers: { Accept: "application/vnd.citationstyles.csl+json" },
-            });
+            const metadataResult = await requestJson(
+                `https://doi.org/${encodeDoiPath(doi)}`,
+                CslMetadataSchema,
+                { ...options, schedule: options.metadataSchedule ?? options.schedule },
+                signal,
+                { headers: { Accept: "application/vnd.citationstyles.csl+json" } },
+            );
             const metadata = metadataResult.status === "ok" ? metadataResult.value : undefined;
             const incomplete = agencyResult.status === "unavailable" || metadataResult.status === "unavailable";
             const detail = [

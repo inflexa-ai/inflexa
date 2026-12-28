@@ -33,7 +33,8 @@ const SOURCE_ORDER: readonly CitationSource[] = ["doi_registry", "crossref", "pu
 
 const DEFAULT_RATE_LIMITS: Record<CitationSource, RateLimitConfig> = {
     doi_registry: { maxConcurrency: 2, requestsPerSecond: 5, maxRetries: 2, maxRetryDelayMs: 5_000 },
-    crossref: { maxConcurrency: 2, requestsPerSecond: 5, maxRetries: 2, maxRetryDelayMs: 5_000 },
+    // Crossref permits one request at a time to a caller that gives no contact address.
+    crossref: { maxConcurrency: 1, requestsPerSecond: 5, maxRetries: 2, maxRetryDelayMs: 5_000 },
     pubmed: { maxConcurrency: 3, requestsPerSecond: 3, maxRetries: 2, maxRetryDelayMs: 5_000 },
     arxiv: { maxConcurrency: 1, requestsPerSecond: 1, maxRetries: 2, maxRetryDelayMs: 10_000 },
     semantic_scholar: { maxConcurrency: 1, requestsPerSecond: 1, maxRetries: 2, maxRetryDelayMs: 10_000 },
@@ -87,10 +88,11 @@ function createDefaultClients(config: CitationResolverConfig, deps: CitationReso
             maxRetryDelayMs: limits.maxRetryDelayMs,
         };
     };
+    const crossref = http("crossref");
     return [
-        createDoiRegistryClient(http("doi_registry")),
+        createDoiRegistryClient({ ...http("doi_registry"), metadataSchedule: crossref.schedule }),
         createCrossrefClient({
-            ...http("crossref"),
+            ...crossref,
             mailto: config.crossref?.mailto,
             userAgent: config.crossref?.userAgent,
         }),
