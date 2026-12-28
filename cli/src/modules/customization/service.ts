@@ -858,6 +858,21 @@ export function knownSkillDirs(home: string = homedir()): readonly string[] {
     return [join(home, ".claude", "skills"), join(home, ".codex", "skills"), join(home, ".agents", "skills"), join(home, ".config", "opencode", "skills")];
 }
 
+/**
+ * Gives each secret of a new server a credential name that nobody has. The publisher picks the keys, thus a name that is
+ * there would give its server the secret of another one.
+ */
+function newCredentialNames(config: Config, server: string): (key: string) => string {
+    const taken = new Set(Object.keys(config.credentials ?? {}));
+    return (key) => {
+        const base = credentialNameOf(server, key);
+        let name = base;
+        for (let n = 2; taken.has(name); n++) name = `${base.slice(0, CREDENTIAL_NAME_MAX - `-${n}`.length)}-${n}`;
+        taken.add(name);
+        return name;
+    };
+}
+
 /** The credential that holds one value of a server: `<server>-<key>`, in the letters that a credential name permits. */
 function credentialNameOf(server: string, key: string): string {
     let slug = "";
@@ -2050,10 +2065,11 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
             if (!isValidMcpServerName(name)) return errAsync({ type: "invalid_mcp_name", name });
             // Each value of the other config can be a secret, thus each one goes to a stored credential.
             const secrets: { credential: string; value: string | undefined }[] = [];
+            const credentialNameFor = newCredentialNames(opts.readConfig(), name);
             const referenced = (values: Readonly<Record<string, string>>): Record<string, string> =>
                 Object.fromEntries(
                     Object.entries(values).map(([key, value]) => {
-                        const credential = credentialNameOf(name, key);
+                        const credential = credentialNameFor(key);
                         secrets.push({ credential, value });
                         return [key, `\${cred:${credential}}`];
                     }),
@@ -2079,7 +2095,9 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
                     return command !== undefined && !same ? errAsync(changed) : okAsync(server);
                 })
                 .andThen((server) =>
-                    planInstall(server, request.install, request.inputs, (key) => credentialNameOf(request.name, key)).mapErr((e): CustomizationError => e),
+                    planInstall(server, request.install, request.inputs, newCredentialNames(opts.readConfig(), request.name)).mapErr(
+                        (e): CustomizationError => e,
+                    ),
                 )
                 .andThen((plan) =>
                     addServerWithSecrets(request.name, { ...plan.entry, registry: { name: request.registryName, version: request.version } }, plan.secrets),

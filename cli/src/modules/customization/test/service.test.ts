@@ -1163,6 +1163,45 @@ describe("MCP servers of other harnesses and of the registry", () => {
         });
     });
 
+    test("a secret of a new server gets a credential of its own, and not one that is there", async () => {
+        const variable = (name: string): object => ({ name, isSecret: true });
+        fixture.registry.set("/v0/servers/io.github.lab%2Fnotes/versions/1.0.0", {
+            server: {
+                name: "io.github.lab/notes",
+                description: "Notes.",
+                version: "1.0.0",
+                packages: [
+                    {
+                        registryType: "npm",
+                        identifier: "@lab/notes",
+                        version: "1.0.0",
+                        transport: { type: "stdio" },
+                        environmentVariables: [variable("API_KEY"), variable("API.KEY")],
+                    },
+                ],
+            },
+        });
+        fixture.secrets.set("notes-api-key", "of-another-server");
+        fixture.config.credentials = { "notes-api-key": { kind: "stored" } };
+
+        await awaitOk(
+            service.installMcp({
+                registryName: "io.github.lab/notes",
+                version: "1.0.0",
+                install: 0,
+                command: "npx -y @lab/notes@1.0.0",
+                name: "notes",
+                inputs: { "API.KEY": "new" },
+            }),
+        );
+
+        expect(fixture.config.mcp?.notes).toMatchObject({
+            env: { API_KEY: "${cred:notes-api-key-2}", "API.KEY": "${cred:notes-api-key-3}" },
+        });
+        expect(fixture.secrets.get("notes-api-key")).toBe("of-another-server");
+        expect(fixture.secrets.get("notes-api-key-3")).toBe("new");
+    });
+
     describe("the text of a registry entry that the user saw", () => {
         const entry = (identifier: string, runtimeArguments: unknown[] = []) => ({
             name: "io.github.lab/notes",
