@@ -102,11 +102,11 @@
         "p-queue": "^9.3.3",
         "pg": "^8.22.0",
         "turndown": "^7.2.4",
-        "unpdf": "^1.9.1",
-        "zod": "^4.4.3"
+        "unpdf": "^1.9.1"
     },
     "peerDependencies": {
-        "@inflexa-ai/prov-kernel": "^0.14.0"
+        "@inflexa-ai/prov-kernel": "^0.14.0",
+        "zod": "^4.4.3"
     },
     "overrides": {
         "ip-address": "^10.3.1",
@@ -131,7 +131,8 @@
         "oxlint": "1.85.0",
         "oxlint-tsgolint": "7.0.2003",
         "testcontainers": "^10.28.0",
-        "typescript": "^6.0.3"
+        "typescript": "^6.0.3",
+        "zod": "^4.4.3"
     },
     "publishConfig": {
         "access": "public",
