@@ -1443,6 +1443,7 @@ describe("bootHarnessRuntime — the usage-recorder seam", () => {
         onTestFinished(() => void Bus.off("inflexa", listen));
 
         for (const turnId of ["turn-old", "turn-new"]) {
+            await lastCore?.onTurnStarted?.({ analysisId: "a1", threadId: "t1", turnId, origin: "user" });
             lastCore?.provenance?.emitSessionEvent?.(
                 { type: "preview", analysisId: "a1", threadId: "t1", documentHash: "h", by: { model: "m" } },
                 { ...buildChatSession("a1", "p1", "t1"), turnId },

@@ -1225,6 +1225,7 @@ async function bootHarnessRuntimeOnce(
         let resumedWork: ReadonlySet<string> | null = null;
         const replyProvider = createReplyProvider(connection.provider, () => resumedWork);
         const provenance = createProvenanceSeam(replyProvider);
+        const nameFromGoal = nameFromGoalAfterTurn(assembled.promise);
         // Install it before the cohort assembles. The run-engine deps read the installed seam as they
         // are built, and the chat turn reads it at each turn, thus one object answers each surface and
         // a created session carries one claim whichever surface drives it.
@@ -1502,7 +1503,10 @@ async function bootHarnessRuntimeOnce(
                 // One person owns a local install, and the local credential holds no secret, thus a turn
                 // that a recovery runs after a restart gets the same credential as a new turn.
                 credentialFor: () => ({ auth: makeLocalAuth(), identity: { user: "local", org: "local" } }),
-                onTurnStarted: nameFromGoalAfterTurn(assembled.promise),
+                onTurnStarted: (turn) => {
+                    replyProvider.workStarted(turn.turnId);
+                    return nameFromGoal(turn);
+                },
                 // The conversation agent and each step agent get `download`. Its files land in the download folder of the project.
                 projectDownloads:
                     sourceStage === undefined
