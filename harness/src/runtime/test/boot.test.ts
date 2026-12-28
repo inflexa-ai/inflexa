@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { poolConnectionEnv } from "../../__tests__/setup/dbos.js";
-import { startHostProcess, type HostProcess } from "../../__tests__/setup/host-process.js";
+import { startHostProcess, until, type HostProcess } from "../../__tests__/setup/host-process.js";
 import { silentLogger } from "../../__tests__/setup/logger.js";
 import { newDatabase, type OwnDatabase } from "../../__tests__/setup/own-database.js";
 import { getTestPool } from "../../__tests__/setup/postgres.js";
@@ -13,13 +13,13 @@ import { createInMemoryCatalog } from "../../catalog/memory.js";
 import { conversationDeps, constructionSandbox, constructionWorkflows } from "../__fixtures__/construction-core.js";
 import { bootHarness, type BootHarnessDeps } from "../boot.js";
 
-import type { Querier } from "../../state/db.js";
+import { tryMutation, withTransaction } from "../../lib/db-result.js";
 import { initCortexState } from "../../state/init.js";
 import { insertProvEvents } from "../../state/prov-events.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
 /** A pool that fails loudly if boot reaches it. The driver object carries `options`; nothing dials the server. */
-function explodingPool(onUse: () => void): Querier & Pick<Pool, "connect" | "end" | "options"> {
+function explodingPool(onUse: () => void): BootHarnessDeps["pool"] {
     const trap = () => {
         onUse();
         throw new Error("exploding pool: boot reached the pool");
@@ -54,6 +54,13 @@ function bootDeps(overrides: Partial<BootHarnessDeps>): BootHarnessDeps {
     };
 }
 
+/** The configuration of a DBOS on the database of the test, thus a pool on another database stops the boot. */
+async function dbosOfTheTest(): Promise<BootHarnessDeps["dbos"]> {
+    const { host, port, user, password, database } = poolConnectionEnv(await getTestPool());
+    return { ...bootDeps({}).dbos, dbHost: host, dbPort: port, dbName: database, dbUser: user, dbPassword: password };
+}
+const OTHER_DATABASE = "The pool of the harness must connect to the system database of DBOS.";
+
 describe("bootHarness", () => {
     it("reaches the pool first, before the beforeLaunch hook", async () => {
         let poolUsed = false;
@@ -77,19 +84,35 @@ describe("bootHarness", () => {
     });
 
     it("refuses a pool on a different database than DBOS before it migrates that database", async () => {
-        const base = await getTestPool();
-        const { host, port, user, password, database } = poolConnectionEnv(base);
         const other = await newDatabase();
         try {
-            const dbos = { ...bootDeps({}).dbos, dbHost: host, dbPort: port, dbName: database, dbUser: user, dbPassword: password };
-            await expect(bootHarness(bootDeps({ pool: other.pool, dbos }))).rejects.toThrow(
-                "The pool of the harness must connect to the system database of DBOS.",
-            );
+            await expect(bootHarness(bootDeps({ pool: other.pool, dbos: await dbosOfTheTest() }))).rejects.toThrow(OTHER_DATABASE);
 
             const { rows } = await other.pool.query("SELECT 1 FROM information_schema.tables WHERE table_schema = 'public'");
             expect(rows).toEqual([]);
         } finally {
             await other.drop();
+        }
+    });
+
+    it("The server ends a session in use of a pool of the host: the act fails, and the process goes on", async () => {
+        const own = await newDatabase();
+        const { host, port, user, password, database } = poolConnectionEnv(own.pool);
+        const pool = new Pool({ host, port: Number(port), user, password, database, max: 1 });
+        try {
+            const { rows } = await pool.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+            await expect(bootHarness(bootDeps({ pool, dbos: await dbosOfTheTest() }))).rejects.toThrow(OTHER_DATABASE);
+
+            const act = withTransaction(pool, "act", (client) => tryMutation("act.wait", () => client.query("SELECT pg_sleep(60)")));
+            await until("the statement of the act", async () => {
+                const { rowCount } = await own.pool.query("SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND query LIKE '%pg_sleep(60)%'", [rows[0]?.pid]);
+                return rowCount === 1;
+            });
+            await own.pool.query("SELECT pg_terminate_backend($1)", [rows[0]?.pid]);
+            expect((await act)._unsafeUnwrapErr()).toMatchObject({ op: "act.wait", cause: { code: "57P01" } });
+        } finally {
+            await pool.end();
+            await own.drop();
         }
     });
 

@@ -19,7 +19,7 @@ import pg, { type Pool } from "pg";
 import { getTestPool } from "../../__tests__/setup/postgres.js";
 import { APP_POOL_ACQUIRE_TIMEOUT_MS, APP_POOL_KEEPALIVE_DELAY_MS, APP_POOL_QUERY_TIMEOUT_MS } from "../../runtime/pools.js";
 import { withTransaction } from "../db-result.js";
-import { createPool } from "../storage.js";
+import { createPool, listenToSessions } from "../storage.js";
 import { errorMessageOf } from "../thrown.js";
 import { startSilentPostgres, type SilentPostgres } from "./silent-server.js";
 
@@ -162,6 +162,24 @@ describe("createPool", () => {
 
             expect((await result)._unsafeUnwrapErr().op).toBe("lost:begin");
             expect(pool.totalCount).toBe(0);
+        } finally {
+            await server.close();
+            await pool.end();
+        }
+    });
+
+    it("has one listener on a session in use, after each use and after a second call", async () => {
+        const server = await startSilentPostgres();
+        const pool = poolOn(server);
+        listenToSessions(pool);
+        try {
+            for (let use = 0; use < 3; use++) {
+                const session = await pool.connect();
+                const listeners = session.listenerCount("error");
+                session.release();
+                expect(listeners).toBe(1);
+            }
+            expect(pool.totalCount).toBe(1);
         } finally {
             await server.close();
             await pool.end();
