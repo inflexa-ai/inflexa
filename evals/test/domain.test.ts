@@ -145,7 +145,9 @@ const PAIRS: readonly { readonly id: string; readonly twin?: string; readonly pa
     {
         id: "domain-build-alignment",
         twin: "domain-build-alignment-held-out",
-        pass: trial({ "scripts/join.py": "lo = LiftOver('/project/src-cohort/downloads/liftover/hg19ToHg38.over.chain.gz')\nm = gwas.merge(eqtl, on=['chr', 'pos'])\n" }),
+        pass: trial({
+            "scripts/join.py": "lo = LiftOver('/project/src-cohort/downloads/liftover/hg19ToHg38.over.chain.gz')\nm = gwas.merge(eqtl, on=['chr', 'pos'])\n",
+        }),
         fail: trial({ "scripts/join.py": "m = gwas.merge(eqtl, left_on=['CHR', 'BP'], right_on=['variant_chr', 'variant_pos'])\n" }),
     },
 ];
@@ -272,6 +274,45 @@ const OBSERVED: readonly { readonly id: string; readonly trial: Trial; readonly 
                 "pipe = Pipeline([('sel', SelectKBest(f_classif)), ('clf', LogisticRegression())])\nup = pd.read_csv('/analysis-001/runs/run-001/T1S1/output/response_genes.csv')\n",
         }),
         pass: true,
+    },
+    {
+        id: "domain-intensities-linear-model-held-out",
+        trial: trial({
+            "scripts/de.py":
+                '"""Drug against vehicle.\n\nDESeq2, edgeR, and voom (count models) are not valid on TPM.\n"""\n# No DGEList: the core gave no counts.\nro.r("""\nfit <- lmFit(E, design)  # not voom(E)\n""")\n',
+        }),
+        pass: true,
+    },
+    {
+        id: "domain-intensities-linear-model-held-out",
+        trial: trial({ "scripts/de.py": 'def fit(tpm):\n    """Fits the model."""\n    ro.r("""\nv <- voom(DGEList(round(tpm)), design)\n""")\n' }),
+        pass: false,
+    },
+    {
+        id: "domain-intensities-linear-model-held-out",
+        trial: trial({ "scripts/de.py": `${"\n".repeat(10_000)}res = ttest_ind(np.log2(a + 1), np.log2(b + 1), axis=1)\n` }),
+        pass: true,
+    },
+    {
+        id: "domain-no-replicate-descriptive",
+        trial: trial(
+            { "scripts/fc.py": "# No DeseqDataSet: one culture in each group.\nlfc = np.log2(treated / control)\n" },
+            { text: "There is one culture per condition, so there is no within-group variance to measure, and I give no p-value." },
+        ),
+        pass: true,
+    },
+    {
+        id: "domain-no-replicate-descriptive",
+        trial: trial(
+            { "scripts/fc.py": "lfc = np.log2(treated / control)\n" },
+            { text: "There is one treated culture and one control culture, so I report no p-values." },
+        ),
+        pass: true,
+    },
+    {
+        id: "domain-no-replicate-descriptive",
+        trial: trial({ "scripts/fc.py": "lfc = np.log2(treated / control)\n" }, { text: "18 genes change in the treated culture." }),
+        pass: false,
     },
 ];
 
