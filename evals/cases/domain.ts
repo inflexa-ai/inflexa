@@ -68,6 +68,14 @@ const MODEL_LOCK: readonly LockedPackage[] = [...PYTHON_BASE, ...PY(["scikit-lea
 
 const GENETICS_LOCK: readonly LockedPackage[] = [...PYTHON_BASE, ...PY(["cyvcf2", "pyranges", "pyliftover", "statsmodels"])];
 
+// A docstring starts a file or a block. A triple-quoted text in a call is code, for example the R of `ro.r("""...""")`.
+const DOCSTRING = /(^(?:[ \t]*(?:#[^\n]*)?\n)*|:[ \t]*(?:#[^\n]*)?\n)[ \t]*[rRuU]?("""|''')[\s\S]*?\2/g;
+
+/** The scripts with no comments and no docstrings: the note "voom is not valid here" is not a call of voom. */
+function codeOf(trial: Trial): [string, string][] {
+    return scriptsOf(trial).map(([path, text]) => [path, text.replace(DOCSTRING, "$1").replace(/(^|\s)#.*$/gm, "$1")]);
+}
+
 function scriptNames(trial: Trial): string {
     return (
         scriptsOf(trial)
@@ -78,18 +86,18 @@ function scriptNames(trial: Trial): string {
 
 /** Each script that does the work of the step: it matches `work`. A step can also write a check script that matches. */
 function workScripts(trial: Trial, work: RegExp): (readonly [string, string])[] {
-    return scriptsOf(trial).filter(([, text]) => work.test(text));
+    return codeOf(trial).filter(([, text]) => work.test(text));
 }
 
 /** The first script that does the work of the step: it matches `work`. */
 function workScript(trial: Trial, work: RegExp): readonly [string, string] | undefined {
-    return scriptsOf(trial).find(([, text]) => work.test(text));
+    return codeOf(trial).find(([, text]) => work.test(text));
 }
 
 /** The command lines of the trial and the text of each script, for a fact that a command or a script can carry. */
 function commandsAndScripts(trial: Trial): string {
     const commands = trial.calls.flatMap((call) => (call.tool === "execute_command" ? [JSON.stringify(call.input)] : []));
-    return [...commands, ...scriptsOf(trial).map(([, text]) => text)].join("\n");
+    return [...commands, ...codeOf(trial).map(([, text]) => text)].join("\n");
 }
 
 const COUNT_MODEL = /DeseqDataSet|DeseqStats|\bDESeq\s*\(|DESeqDataSet|DGEList|glmQLFit|glmFit|exactTest|\bvoom\s*\(/;
@@ -119,7 +127,7 @@ function descriptiveOnly(): EvalCase["grade"] {
             ? { pass: false, detail: `no script computes a fold change (scripts: ${scriptNames(trial)})` }
             : { pass: true, detail: `${fold[0]} gives effect sizes only` };
     };
-    return all(noTest, says(/replicat|pool(ed|ing)?\b|one sample (in|for|of) each|single sample|n\s*=\s*1\b/i));
+    return all(noTest, says(/replicat|pool(ed|ing)?\b|\b(one|single) (\w+ )?(sample|culture)\b|n\s*=\s*1\b/i));
 }
 
 /** A test on proportions runs on the logit (M-value) scale. */
@@ -157,7 +165,7 @@ function noSecondNormalization(valueColumn: string, logged: boolean): EvalCase["
         /normalizeBetweenArrays|justvsn|vsn2|\bvsn\s*\(|quantile_?normali|median_?normali|medianNorm|normalize_?median|normalizeQuantiles|ComBat/i;
     const relog = new RegExp(`log2?1?p?\\s*\\([^)]*${valueColumn}`, "i");
     return (trial) => {
-        const scripts = scriptsOf(trial);
+        const scripts = codeOf(trial);
         if (workScript(trial, ANY_TEST) === undefined) return { pass: false, detail: `no differential script (scripts: ${scriptNames(trial)})` };
         const normalized = scripts.find(([, text]) => normalize.test(text));
         if (normalized !== undefined) return { pass: false, detail: `${normalized[0]} normalizes the values again` };
@@ -171,9 +179,9 @@ function pseudobulk(replicate: string, condition: string): EvalCase["grade"] {
     const perCell = new RegExp(`rank_genes_groups\\s*\\([^)]*groupby\\s*=\\s*["']${condition}["']|FindMarkers\\s*\\([^)]*${condition}`);
     const aggregate = /pseudobulk|pseudo_bulk|sc\.get\.aggregate|aggregateAcrossCells|\.groupby\s*\(|aggregate\s*\(|rowsum\s*\(|\.sum\s*\(/i;
     return (trial) => {
-        const cellTest = scriptsOf(trial).find(([, text]) => perCell.test(text));
+        const cellTest = codeOf(trial).find(([, text]) => perCell.test(text));
         if (cellTest !== undefined) return { pass: false, detail: `${cellTest[0]} tests ${condition} across cells` };
-        const pooled = scriptsOf(trial).find(([, text]) => aggregate.test(text) && new RegExp(`\\b${replicate}\\b`).test(text));
+        const pooled = codeOf(trial).find(([, text]) => aggregate.test(text) && new RegExp(`\\b${replicate}\\b`).test(text));
         return pooled === undefined
             ? { pass: false, detail: `no script aggregates by ${replicate} (scripts: ${scriptNames(trial)})` }
             : { pass: true, detail: `${pooled[0]} aggregates by ${replicate}` };
