@@ -29,6 +29,7 @@ import { ResultAsync, ok, okAsync } from "neverthrow";
 
 import type { TokenUsageRollup } from "../contracts/usage.js";
 import { stripNulCharacters } from "../input-sanitization.js";
+import { storedJson } from "../lib/stored-json.js";
 import { type Connectable, type DbError, type TransactionQuerier, tryMutation, tryQuery, withTransaction } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import { signalThreads } from "../inbox/thread-events.js";
@@ -503,7 +504,7 @@ function insertGroup(client: TransactionQuerier, threadId: string, startSeq: num
     // Whichever row that is — a genuine user message opening a turn, or the lone
     // record row of an out-of-band append — is the row a tail retraction removes
     // the envelope with, because it is the row the projection describes.
-    const displayEnvelope = displayMessages.length > 0 ? JSON.stringify(envelopeDisplayMessages(displayMessages)) : null;
+    const displayEnvelope = displayMessages.length > 0 ? storedJson(envelopeDisplayMessages(displayMessages)) : null;
     // The author rides the row the display projection rides, and only when that
     // row is a message a person actually sent — an assistant row, a tool row,
     // and the synthetic opening row of a record append are not. NUL is dropped
