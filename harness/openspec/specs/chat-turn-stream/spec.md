@@ -96,6 +96,8 @@ After the stop, the read MUST NOT start a new read of the stream of the turn, or
 
 A sub-agent of a turn writes to the stream of its own workflow. The stream of the caller MUST name the child workflow when the child starts. The reader of a turn MUST merge the frames of each child that the turn names, and each frame keeps its source. When a child is promoted, the reader of the turn MUST stop its merge of that child at the promote. The read of the turn MUST end with the turn, and not wait for a promoted child.
 
+A read from an offset MUST give the frames of each child whose call was open at the offset, from the start of the child, also when the child ended before the read. A child whose call ended before the offset gives no frame. The read MUST NOT wait for a child that a record before the offset named and that has no workflow.
+
 #### Scenario: The planner streams under the conversation agent
 
 - **WHEN** the conversation agent starts a planner with `start_agent`, and the planner calls tools
@@ -106,6 +108,12 @@ A sub-agent of a turn writes to the stream of its own workflow. The stream of th
 - **GIVEN** a turn whose planner call was promoted
 - **WHEN** the turn ends and the planner still runs
 - **THEN** the read of the turn ends with the `finish` frame of the turn, and the later frames of the planner are not in it
+
+#### Scenario: A planner ends while the client is away
+
+- **GIVEN** a client that lost its connection while a planner of the turn ran
+- **WHEN** the planner ends, and the client then reads the turn from its offset
+- **THEN** the read gives the frames of the planner, the last ones included, before the turn ends
 
 ### Requirement: The stream of a turn carries the user message
 

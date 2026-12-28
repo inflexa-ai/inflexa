@@ -28,7 +28,7 @@ import { DATA_PROFILE_RUN_LITERAL } from "../contracts/data-profile.js";
 import { createSubAgentActivityTracker } from "../contracts/subagent-activity.js";
 import type { ToolContext } from "../tools/define-tool.js";
 import { createCallLock } from "./call-lock.js";
-import { CHAT_STREAM_KEY, createTurnStreamWriter, SUB_AGENT_DETACHED_PART, SUB_AGENT_STREAM_PART } from "./chat-stream.js";
+import { CHAT_STREAM_KEY, createTurnStreamWriter, SUB_AGENT_DETACHED_PART, SUB_AGENT_STREAM_PART, subAgentWorkflowId } from "./chat-stream.js";
 import {
     BackgroundedCallSignal,
     callTopicOf,
@@ -309,7 +309,7 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
         if (!DBOS.isInWorkflow() || DBOS.isInStep()) return inProcess(payload, ctx);
         const parentId = DBOS.workflowID;
         if (parentId === undefined) throw new Error("A workflow body runs with no workflow id.");
-        const childId = `${parentId}-${ctx.invocationId}`;
+        const childId = subAgentWorkflowId(parentId, ctx.invocationId);
         const { auth, ...session } = ctx.session;
         const input: SubAgentInput<P> = {
             payload,
