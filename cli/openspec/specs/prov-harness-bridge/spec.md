@@ -154,8 +154,8 @@ DBOS launches: a run or a chat turn with such an id is resumed work. Only a run 
 turn that started in this process names its models, thus the late cancel of an earlier run
 names none. Background work belongs to the turn that started it. After a failed read, the process SHALL name no
 model. Resumed work emits its earlier acts again: when the document holds an act, a repeat with
-no model SHALL add only the records that the document does not hold, and it MUST NOT
-change what the document says of the model. A pause, an approval, and a change of the model of an
+no model SHALL add its files and its reads, and it MUST NOT change what the document says
+of the model. A pause, an approval, and a change of the model of an
 agent start no new process, thus they change nothing. The
 realization MUST NOT read the configured model. The mapping SHALL use
 the harness-supplied `analysisId` unchanged and SHALL pass timestamps through without

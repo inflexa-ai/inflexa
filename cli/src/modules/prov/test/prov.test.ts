@@ -1427,6 +1427,32 @@ describe("provenance recorder handles execution events (bus → flush → signed
             expect(provn).not.toContain("modelRecorded");
         });
 
+        test("a repeated write of a file that a step read already keeps its size and its producer", async () => {
+            const session = { ...buildChatSession("a1", "p1", "t1"), turnId: "turn-1" };
+            const write = (path: string) =>
+                ({
+                    type: "write-file",
+                    analysisId: "a1",
+                    by,
+                    threadId: "t1",
+                    path,
+                    hash: `hash-${path}`,
+                    size: 7,
+                    tool: "run_template",
+                    invocationId: "c1",
+                }) as const;
+            const resumed = processOf("openai", ["turn-1"]);
+            resumed.emitSessionEvent(write("volcano.py"), session);
+            const read = { path: "helpers.py", hash: "hash-helpers.py", source: "artifact" as const };
+            Bus.emit("inflexa", { type: "prov.input_used", analysisId: "a1", actor: system, step: { runId: "r0", stepId: "s0" }, input: read });
+            resumed.emitSessionEvent(write("helpers.py"), session);
+
+            const { provn } = await statementsOf();
+            const entity = present(provn.split("\n").find((line) => line.includes(`entity(${fileQName(read)}`)));
+            expect(entity).toContain("inflexa:size");
+            expect(entity).toContain("inflexa:producer");
+        });
+
         test("each file of one call of a resumed turn is recorded, and an act with no id of its work names no model", async () => {
             const session = { ...buildChatSession("a1", "p1", "t1"), turnId: "turn-1" };
             const write = (path: string) =>
