@@ -3,7 +3,7 @@
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import type { LanguageModelMiddleware } from "ai";
 
-import { isAllDigits } from "../lib/text.js";
+import { cleanFreeText, isAllDigits } from "../lib/text.js";
 import type { AnsweredBy } from "../provenance/answered-by.js";
 import { fallbackModelOf, fallbackTargetOf, isFallbackPart } from "../providers/ai-sdk.js";
 
@@ -16,15 +16,17 @@ function isModel(asked: string, answered: string): boolean {
     return digits.length === 8 && isAllDigits(digits);
 }
 
-/** A host can configure `vendor/model`, and a provider can answer with either form. */
-function withoutVendor(id: string): string {
-    return id.slice(id.lastIndexOf("/") + 1);
+const MAX_MODEL_ID_CHARS = 200;
+
+/** A host can configure `vendor/model`, and a provider can answer with either form and with each character. */
+function recordedId(id: string): string {
+    return cleanFreeText(id.slice(id.lastIndexOf("/") + 1), MAX_MODEL_ID_CHARS);
 }
 
 function answeredBy(answeredId: string | null, askedId: string): AnsweredBy {
-    if (answeredId === null) return { model: null };
-    const model = withoutVendor(answeredId);
-    const askedModel = withoutVendor(askedId);
+    const model = answeredId === null ? "" : recordedId(answeredId);
+    if (model === "") return { model: null };
+    const askedModel = recordedId(askedId);
     return isModel(askedModel, model) ? { model } : { model, askedModel };
 }
 

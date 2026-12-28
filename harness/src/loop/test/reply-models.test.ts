@@ -108,6 +108,15 @@ describe("the model that wrote a call", () => {
         expect(replies).toEqual([[by], [by]]);
     });
 
+    it("holds only an id that the database can store", async () => {
+        const nameOf = async (modelId: string) => (await modelsOf([{ ...callTools(act("a")), modelId }, done])).replies[0];
+        expect(await nameOf("small\u0000-4\ud800")).toEqual([{ model: "small-4", askedModel: "big-5" }]);
+        expect(await nameOf("big-5\n")).toEqual([{ model: "big-5" }]);
+        expect(await nameOf("m".repeat(5_000))).toEqual([{ model: "m".repeat(200), askedModel: "big-5" }]);
+        expect(await nameOf("\u0000")).toEqual([{ model: null }]);
+        expect(await nameOf("vendor/")).toEqual([{ model: null }]);
+    });
+
     it("names no vendor after the mark of a move", async () => {
         const moved = { ...callTools(fallback("vendor/big-5", "vendor/small-4"), act("a")), providerMetadata: hop("vendor/small-4") };
         const { called } = await modelsOf([moved, done], "vendor/big-5");
