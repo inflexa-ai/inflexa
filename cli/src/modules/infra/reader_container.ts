@@ -23,7 +23,7 @@ import { sleepUntilAbort } from "../../lib/timer.ts";
 export const READER_CONTAINER_NAME = `${env.stackName}-reader`;
 
 // The digest is of the multi-platform index. A new image must know the setting HOST, which {@link readerRunArgs} gives for the host network.
-const DATA_READER_IMAGE = "ghcr.io/inflexa-ai/data-reader:20261226-dbf8715@sha256:f593d3a16536bdfc2e7dbada7957a5f4bb7ae0f1afcd77bda0ebab01c8e7a6c2";
+const DATA_READER_IMAGE = "ghcr.io/inflexa-ai/data-reader:20261228-9420ad0@sha256:5786c7eb643b2211f0b6149507400322e0a17c9cfa9e8875a4b64cc41e4919ef";
 
 const READER_PORT = 8080;
 const READER_MEMORY_GB = 4;
