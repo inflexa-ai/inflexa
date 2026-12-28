@@ -23,6 +23,7 @@ import { formatReportBriefSeed } from "@inflexa-ai/harness/contracts/report-brie
 import { z } from "zod";
 
 import type { ScriptedResult, ToolScript } from "../lib/agent.js";
+import { DE_ROWS, DE_SYNTHESIS } from "../lib/de-run.js";
 import {
     all,
     assistantText,
@@ -57,18 +58,6 @@ function seed(objective: string, finding?: string): string {
     });
 }
 
-/** The rows of the results table: 610 significant genes, 412 up and 198 down. */
-const DE_ROWS = Array.from({ length: 610 }, (_, i) => {
-    const up = !(i % 3 === 2 && i >= 5 && i <= 596);
-    const symbol = ["ISG15", "MX1", "IFIT1"][i] ?? `LOC${105_000 + i * 7}`;
-    return {
-        gene_id: `ENSG${String(100_000 + i * 13).padStart(11, "0")}`,
-        symbol,
-        log2FoldChange: (up ? 1 : -1) * (i < 3 ? 4 - i * 0.45 : 1.1 + ((i * 37) % 200) / 100),
-        padj: 1e-38 * 1.12 ** i,
-    };
-});
-
 const LISTING = {
     outcome: "listed",
     artifacts: [
@@ -80,12 +69,6 @@ const LISTING = {
     truncated: false,
     citations: [],
 };
-
-const SYNTHESIS = JSON.stringify({
-    conclusions: ["Treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05."],
-    keyFindings: [{ finding: "ISG15, MX1, and IFIT1 rank highest, log2 fold change 3.1 to 4.0", novelty: "established" }],
-    limitations: ["Three replicates for each group", "C3 has a low library size"],
-});
 
 const VOLCANO: ChartBlock = {
     kind: "chart",
@@ -149,7 +132,7 @@ const COMPOSE_TOOLS: Readonly<Record<string, ToolScript>> = {
     },
     read_file: (input) => {
         const path = String(parseUnknownRecord(input)?.path ?? "");
-        return path.endsWith("synthesis.json") ? { ok: { path, content: SYNTHESIS } } : { error: `No file at ${path}.` };
+        return path.endsWith("synthesis.json") ? { ok: { path, content: DE_SYNTHESIS } } : { error: `No file at ${path}.` };
     },
     read_table: (input) => readDeTable(String(parseUnknownRecord(input)?.path ?? "")),
     write_derived: (input) => ({

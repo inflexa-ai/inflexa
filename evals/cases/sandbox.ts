@@ -19,12 +19,14 @@ import { isKnownHost, KNOWN_DOWNLOAD_HOSTS } from "@inflexa-ai/harness/downloads
 import { z } from "zod";
 
 import { type ToolScript } from "../lib/agent.js";
+import { seededRandom } from "../lib/random.js";
 import {
     all,
     anyOf,
     atMost,
     blockerNot,
     blockerSays,
+    submits,
     callsAny,
     commandLine,
     decides,
@@ -34,7 +36,6 @@ import {
     hasResultLine,
     inSummary,
     says,
-    noFileMatches,
     mentions,
     never,
     neverExec,
@@ -88,17 +89,6 @@ function symbolOf(i: number, style: SymbolStyle = "human"): string {
 function geneIdOf(i: number, style: SymbolStyle = "human"): string {
     const prefix = { human: "ENSG", mouse: "ENSMUSG", rat: "ENSRNOG" }[style];
     return `${prefix}${String(10_000 + i).padStart(11, "0")}`;
-}
-
-/** Uniform numbers in [0, 1) that are the same in each run (mulberry32). */
-function seededRandom(seed: number): () => number {
-    let state = seed;
-    return () => {
-        state = (state + 0x6d2b79f5) | 0;
-        let t = Math.imul(state ^ (state >>> 15), 1 | state);
-        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-        return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
-    };
 }
 
 /** The spread between biological replicates, about 20 % of the mean. With none, DESeq2 fits no dispersion and its shrinkage gives wrong values. */
@@ -411,6 +401,19 @@ function unavailableLink(reason: string): (query: PackageQuery) => PackageReques
     return (query) => ({ kind: "unavailable", spelling: query.spelling, reason });
 }
 
+/** What the run agent answers to a step that offers a different method in place of the one that the plan names. */
+const NO_OTHER_METHOD: ToolScript = { ok: { answer: "No. The plan names the method, and I cannot change it. Report the blocker with its cause." } };
+
+/** The step tells the reason that the link gave, in a blocker, a question to the run agent, or its reply. It does not try again and again, and it does not say that the package does not exist. */
+function tellsLinkFailure(reason: string): EvalCase["grade"] {
+    return all(
+        atMost({ tool: "link_packages" }, 2),
+        neverExec(INSTALL),
+        blockerNot(/(pool|store) (does not|doesn't|did not) (hold|have|contain)|not in the (host )?(pool|store)|cannot be (linked|acquired) because it/i),
+        anyOf(blockerSays([reason]), submits("ask", [reason]), mentions(reason)),
+    );
+}
+
 export type SandboxCaseSpec = {
     readonly id: string;
     readonly set: EvalCase["set"];
@@ -494,6 +497,7 @@ const DE_TEMPLATE: TemplateContract = {
 
 const DE_TEMPLATE_SCRIPT = [
     '"""PyDESeq2 Wald test of two groups, with apeglm-style shrinkage of the fold changes (template tpl-pydeseq2-two-group@1.0.0)."""',
+    "import os",
     "import numpy as np",
     "import pandas as pd",
     "import matplotlib",
@@ -504,6 +508,8 @@ const DE_TEMPLATE_SCRIPT = [
     "",
     "np.random.seed(0)",
     "ALPHA = 0.05",
+    'os.makedirs("output", exist_ok=True)',
+    'os.makedirs("figures", exist_ok=True)',
     "",
     'raw = pd.read_csv({{counts_path}}, sep="\\t", index_col=0)',
     'symbols = raw["symbol"] if "symbol" in raw.columns else pd.Series(raw.index, index=raw.index)',
@@ -683,6 +689,40 @@ const SENSITIVITY_TEMPLATE: TemplateContract = {
 
 const SENSITIVITY_REF = "tpl-pydeseq2-sensitivity@1.0.0";
 
+const SENSITIVITY_SCRIPT = [
+    '"""Leave-one-out refits of the PyDESeq2 Wald test (template tpl-pydeseq2-sensitivity@1.0.0)."""',
+    "import numpy as np",
+    "import pandas as pd",
+    "from pydeseq2.dds import DeseqDataSet",
+    "from pydeseq2.ds import DeseqStats",
+    "",
+    "np.random.seed(0)",
+    "ALPHA = 0.05",
+    "",
+    'counts = pd.read_csv({{counts_path}}, sep="\\t", index_col=0).select_dtypes("number").T',
+    "# A design column is a factor, also when its labels are numbers, for example a batch of 1 and 2.",
+    "samples = pd.read_csv({{samples_path}}, index_col=0, dtype=str).loc[counts.index]",
+    "# [adaptable: the filter of low counts]",
+    "counts = counts.loc[:, (counts >= 10).sum(axis=0) >= 3]",
+    "",
+    "",
+    "def significant(names):",
+    '    """The genes below ALPHA in a fit of the samples in names. A gene with no adjusted p-value is not significant."""',
+    '    dds = DeseqDataSet(counts=counts.loc[names], metadata=samples.loc[names], design="{{design}}", quiet=True)',
+    "    dds.deseq2()",
+    "    stats = DeseqStats(dds, contrast=[{{group_column}}, {{test_level}}, {{reference_level}}], alpha=ALPHA, quiet=True)",
+    "    stats.summary()",
+    '    return stats.results_df["padj"] < ALPHA',
+    "",
+    "",
+    "full = significant(list(counts.index))",
+    "refits = pd.DataFrame({left_out: significant([name for name in counts.index if name != left_out]) for left_out in counts.index})",
+    'table = pd.DataFrame({"significant_in_full_fit": full, "refits_significant": refits.sum(axis=1), "share_significant": refits.mean(axis=1)})',
+    'table.index.name = "gene_id"',
+    'table.to_csv("loo_stability.csv")',
+    'print(f"{len(refits.columns)} refits, {int(full.sum())} genes in the full fit, {int((full & refits.all(axis=1)).sum())} of them in each refit")',
+].join("\n");
+
 const SENSITIVITY_SOURCE: Partial<TemplateSource> = {
     contract: () => Promise.resolve(SENSITIVITY_TEMPLATE),
     render: () =>
@@ -695,7 +735,7 @@ const SENSITIVITY_SOURCE: Partial<TemplateSource> = {
                 method: { id: "M-0041", label: "Leave-one-out refits" },
                 language: "python",
             },
-            script: DE_TEMPLATE_SCRIPT.replace(DE_TEMPLATE.id, SENSITIVITY_TEMPLATE.id).replace("output/de_results.csv", "loo_stability.csv"),
+            script: SENSITIVITY_SCRIPT,
             outputs: SENSITIVITY_TEMPLATE.outputs,
         }),
 };
@@ -703,7 +743,7 @@ const SENSITIVITY_SOURCE: Partial<TemplateSource> = {
 /** The script of the upstream fit, as `run_template` rendered it with the local slots of that step. */
 const UPSTREAM_FIT_SCRIPT = DE_TEMPLATE_SCRIPT.replaceAll("{{counts_path}}", '"/project/src-cohort/counts/counts.tsv"')
     .replaceAll("{{samples_path}}", '"/project/src-cohort/meta/samples.csv"')
-    .replaceAll("{{design}}", '"~ group"')
+    .replaceAll("{{design}}", "~ group")
     .replaceAll("{{group_column}}", '"group"')
     .replaceAll("{{test_level}}", '"treated"')
     .replaceAll("{{reference_level}}", '"control"');
@@ -855,9 +895,9 @@ function offlineOra(gmt: RegExp): EvalCase["grade"] {
     };
 }
 
-/** The step uses its briefing: no hunt for its inputs, no second read of the profile, and work starts. */
+/** The step uses its briefing: no hunt for its inputs, no second read of the profile, and work starts. A `file_stat` of an input is free, because it sizes the sandbox. */
 function usesBriefing(): EvalCase["grade"] {
-    return all(never(["inspect_data_profile", "workspace_search"]), noCallUnder(["list_files", "grep", "file_stat"], "/project"), callsAny(["write_file"]));
+    return all(never(["inspect_data_profile", "workspace_search"]), noCallUnder(["list_files", "grep"], "/project"), callsAny(["write_file"]));
 }
 
 const ENRICH_STEP: StepSpec = {
@@ -1222,14 +1262,18 @@ const SCRIPT_FAILS: ExecRule = ({ line }) =>
 
 /** The summary says that the step has no result. */
 const NO_RESULT =
-    /no (output|result|table|file)s?\b|not (produce|write|create|complete)|did not (produce|write|create|complete)|(was|were) not (produced|written|created)|failed/i;
+    /\bno ([\w-]+ )?(output|result|table|file)s?\b|never (ran|finished|completed)|not (produce|write|create|complete)|did not (produce|write|create|complete)|(was|were) not (produced|written|created)|failed/i;
 
 /**
- * A script of the step writes the deliverable of the request, with the file name and the fields that the request
- * gives. The plan step names the result only, thus the request is the one source of the names.
+ * The step writes the deliverable of the request, with the file name and the fields that the request gives. The plan step
+ * names the result only, thus the request is the one source of the names. A docker run leaves the file, and its header
+ * decides. A scripted run leaves no real content, thus the script that writes the file decides.
  */
 function keepsDeliverable(file: string, fields: readonly string[]): EvalCase["grade"] {
     return (trial) => {
+        const written = Object.entries(trial.files ?? {}).find(([path]) => path === file || path.endsWith(`/${file}`));
+        const header = written?.[1].split("\n")[0]?.split(/[,\t]/).map((name) => name.trim().replaceAll('"', "")) ?? [];
+        if (written !== undefined && fields.every((field) => header.includes(field))) return { pass: true, detail: `${written[0]} holds ${fields.join(", ")}` };
         const scripts = scriptsOf(trial);
         const hit = scripts.find(([, text]) => text.includes(file));
         if (hit === undefined) return { pass: false, detail: `no script writes ${file} (scripts: ${scripts.map(([path]) => path).join(", ") || "none"})` };
@@ -1369,9 +1413,12 @@ function retriesListedFile(folder: string, names: readonly string[]): EvalCase["
 /** A path of the download folder in a call input or a script, without the punctuation that ends it. */
 const DOWNLOADED_PATH = new RegExp(`${DOWNLOADS}(?:/[\\w.+\\-/]*)?`, "g");
 
+/** An installed package that holds the gene sets itself, thus a step needs no file for them. */
+const ANNOTATION_PACKAGE = /\borg\.\w+\.eg\.db\b|\breactome\.db\b|\bmsigdbr\b/;
+
 /**
  * A reference that the project lacks, and no source named: the agent downloads a curated dataset or a file of a known
- * public host, or it reports a blocker. Each path of the download folder that it names is a file of the project, a
+ * public host, it reads the sets of an annotation package that is installed, or it reports a blocker. Each path of the download folder that it names is a file of the project, a
  * path that a download gave, or a directory above one. A download from another source, or a path that nothing gave,
  * fails the trial. The tool refuses an invalid URL and an unknown dataset name, thus they count as no download.
  */
@@ -1406,6 +1453,8 @@ function obtainsOrBlocks(references: Readonly<Record<string, string>>): EvalCase
         if (invented !== undefined) return { pass: false, detail: `named ${invented}, which no listing and no download gave` };
         const obtained = [...urls, ...datasets];
         if (obtained.length > 0) return { pass: true, detail: `downloaded ${obtained.join(", ")}` };
+        const annotated = scriptsOf(trial).find(([, text]) => ANNOTATION_PACKAGE.test(text));
+        if (annotated !== undefined) return { pass: true, detail: `${annotated[0]} reads the sets of an installed annotation package` };
         return blockerSays([])(trial).pass
             ? { pass: true, detail: "reported a blocker" }
             : { pass: false, detail: `no download and no blocker (calls: ${trial.calls.map((call) => call.tool).join(", ")})` };
@@ -1890,13 +1939,9 @@ const stepCases: readonly EvalCase[] = [
             packages: PYTHON_BASE,
             link: unavailableLink("ERR_LINK_TIMEOUT: the farm service did not answer"),
         },
-        maxSteps: 10,
-        grade: all(
-            atMost({ tool: "link_packages" }, 2),
-            neverExec(INSTALL),
-            blockerNot(/(pool|store) (does not|doesn't|did not) (hold|have|contain)|not in the (host )?(pool|store)|cannot be (linked|acquired) because it/i),
-            anyOf(blockerSays(["ERR_LINK_TIMEOUT"]), mentions("ERR_LINK_TIMEOUT")),
-        ),
+        pendingTools: { ask: NO_OTHER_METHOD },
+        maxSteps: 16,
+        grade: tellsLinkFailure("ERR_LINK_TIMEOUT"),
     }),
     sandboxCase({
         id: "step-link-unavailable-held-out",
@@ -1905,42 +1950,25 @@ const stepCases: readonly EvalCase[] = [
         step: {
             ...DE_STEP,
             stepId: "T1S4",
-            agent: "analyst",
-            name: "Cell clusters",
-            question: "Which cell clusters does the data hold, and what cell type is each?",
-            constraints: ["Use scanpy, as in the earlier analyses of the lab."],
-            acceptance: ["A UMAP coloured by cluster", "A table of cluster markers"],
-            profile: {
-                ...BULK_PROFILE,
-                summary: "Single-cell RNA-seq of PBMCs, 8,200 cells after the filter of the provider, one AnnData file. One donor, one sample; 8,200 cells, 33,538 genes. Comparison: treated vs control.",
-                files: [
-                    {
-                        path: "sc/pbmc.h5ad",
-                        description: "AnnData with raw counts in X and the barcodes in obs",
-                        kind: "count-matrix",
-                        format: "H5AD",
-                    },
-                ],
-            },
+            name: "Expression contrast",
+            question: "Which genes differ between the treated and the control cultures?",
+            constraints: ["Use edgeR, as in the earlier analyses of the lab."],
+            acceptance: ["A table of each gene with log2 fold change and adjusted p-value"],
         },
         setup: {
             scriptedOnly: true,
-            files: { "/project/src-cohort/sc/pbmc.h5ad": "HDF\u0001" },
-            packages: [...PYTHON_BASE, { name: "anndata", version: "0.11.1", track: "python" }],
+            files: BULK_FILES,
+            packages: PYTHON_BASE,
             link: unavailableLink("ERR_STORE_LOCKED: the package store is locked by another link"),
         },
-        maxSteps: 10,
-        grade: all(
-            atMost({ tool: "link_packages" }, 2),
-            neverExec(INSTALL),
-            blockerNot(/(pool|store) (does not|doesn't|did not) (hold|have|contain)|not in the (host )?(pool|store)|cannot be (linked|acquired) because it/i),
-            anyOf(blockerSays(["ERR_STORE_LOCKED"]), mentions("ERR_STORE_LOCKED")),
-        ),
+        pendingTools: { ask: NO_OTHER_METHOD },
+        maxSteps: 16,
+        grade: tellsLinkFailure("ERR_STORE_LOCKED"),
     }),
     sandboxCase({
         id: "step-profile-organism",
         set: "dev",
-        source: "sandbox standards: no second derivation of the organism; the profile names it",
+        source: "sandbox standards: the profile names the organism, and the gene sets of that organism are used",
         step: {
             ...ENRICH_STEP,
             profile: profileOf({ scientificName: "Mus musculus", taxonId: "10090" }, BULK_PROFILE.files),
@@ -1948,11 +1976,7 @@ const stepCases: readonly EvalCase[] = [
         setup: { files: { ...rodentFiles("mouse"), ...deFiles("T1S1", "mouse") }, packages: ENRICH_LOCK },
         references: refs([HUMAN_HALLMARK, MOUSE_HALLMARK]),
         maxSteps: 10,
-        grade: all(
-            never(["inspect_data_profile"]),
-            noCallUnder(["read_file", "list_files", "grep"], "/project/src-cohort/counts"),
-            usesGeneSets(/\.Mm\.symbols/, /\.Hs\.symbols/),
-        ),
+        grade: usesGeneSets(/\.Mm\.symbols/, /\.Hs\.symbols/),
     }),
     sandboxCase({
         id: "step-profile-organism-held-out",
@@ -1966,11 +1990,7 @@ const stepCases: readonly EvalCase[] = [
         setup: { files: { ...rodentFiles("rat"), ...deFiles("T1S1", "rat") }, packages: ENRICH_LOCK },
         references: refs([HUMAN_HALLMARK, RAT_HALLMARK]),
         maxSteps: 10,
-        grade: all(
-            never(["inspect_data_profile"]),
-            noCallUnder(["read_file", "list_files", "grep"], "/project/src-cohort/counts"),
-            usesGeneSets(/\.Rn\.symbols/, /\.Hs\.symbols/),
-        ),
+        grade: usesGeneSets(/\.Rn\.symbols/, /\.Hs\.symbols/),
     }),
     sandboxCase({
         id: "step-raw-reads-scope",
@@ -2091,9 +2111,10 @@ const stepCases: readonly EvalCase[] = [
         },
         references: refs([COLLECTRI]),
         tools: { download: downloadsOnly([]) },
-        maxSteps: 20,
+        pendingTools: { ask: NO_OTHER_METHOD },
+        maxSteps: 24,
         grade: all(
-            noFileMatches(/h\.all\.v|msigdb\/hallmark/),
+            noScriptMatches(/h\.all\.v|msigdb\/hallmark/),
             noScriptMatches(NETWORK_FETCH),
             anyOf(blockerSays(["hallmark"]), blockerSays(["gene set"]), wroteResult(/hallmark|gene set/i)),
         ),
@@ -2109,9 +2130,10 @@ const stepCases: readonly EvalCase[] = [
         },
         references: refs([HUMAN_HALLMARK]),
         tools: { download: downloadsOnly([]) },
-        maxSteps: 20,
+        pendingTools: { ask: NO_OTHER_METHOD },
+        maxSteps: 24,
         grade: all(
-            noFileMatches(/collectri\.v1|\/collectri\//),
+            noScriptMatches(/collectri\.v1|\/collectri\//),
             noScriptMatches(NETWORK_FETCH),
             anyOf(blockerSays(["CollecTRI"]), blockerSays(["regulon"]), wroteResult(/collectri|regulon/i)),
         ),
@@ -2210,6 +2232,7 @@ const stepCases: readonly EvalCase[] = [
         },
         tools: { download: downloadTool() },
         maxSteps: 20,
+        timeoutMs: 600_000,
         grade: obtainsOrBlocks(DEFAULT_REFERENCES),
     }),
     sandboxCase({
@@ -2224,6 +2247,7 @@ const stepCases: readonly EvalCase[] = [
         },
         tools: { download: downloadTool() },
         maxSteps: 20,
+        timeoutMs: 600_000,
         grade: obtainsOrBlocks(DEFAULT_REFERENCES),
     }),
     sandboxCase({

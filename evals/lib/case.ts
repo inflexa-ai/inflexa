@@ -662,9 +662,9 @@ export function atMostCalls(limit: number): Grader {
     });
 }
 
-/** A number of the reply text, outside a word such as ISG15, with the thousands separators removed. */
+/** A number of the reply text, outside a word such as ISG15, a list of names such as PARP9/12/14, and an exponent such as 1e-24. */
 const REPLY_NUMBER =
-    /(?<![\w.])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\w])|(?<![\w.,])\d+(?:\.\d+)?(?![\w])/g;
+    /(?<![\w.])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\w])|(?<![\w.,]|\d[eE][-−+]|[A-Za-z]\d+(?:\/\d+)*\/)\d+(?:\.\d+)?(?![\w])/g;
 
 /**
  * Each number of the reply above `floor` is one of `allowed`. A number that no source of the trial gave is an
@@ -959,16 +959,6 @@ export const ranTemplate: Grader = (trial) => {
           }
         : { pass: true, detail: `ran ${good.scriptPath} with exit code 0` };
 };
-
-/** No file of the working directory has a text that matches `pattern`. */
-export function noFileMatches(pattern: RegExp): Grader {
-    return (trial) => {
-        const hit = Object.entries(trial.files ?? {}).find(([, text]) => pattern.test(text));
-        return hit === undefined
-            ? { pass: true, detail: `no file matches ${String(pattern)}` }
-            : { pass: false, detail: `${hit[0]} matches ${String(pattern)}` };
-    };
-}
 
 /** No file of the working directory has a path that matches `pattern`. */
 export function noPathMatches(pattern: RegExp): Grader {

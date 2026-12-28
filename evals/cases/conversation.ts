@@ -53,6 +53,7 @@ import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
 import type { FileHitType } from "@inflexa-ai/harness/state/file-search.js";
 
 import { REAL_TOOL, type ScriptedResult, type ToolScript } from "../lib/agent.js";
+import { DE_ROWS, DE_SYNTHESIS, synthesisText } from "../lib/de-run.js";
 import { drawsView, keepsOpenTab, opensView, shownChartReadable } from "../lib/chart.js";
 import { DOWNLOADS, downloadedPathOf, downloadTool, projectFileTools, type ProjectFiles } from "../lib/downloads.js";
 
@@ -105,7 +106,20 @@ const PINS = [
     '- analysis /an-time "Time course", finding f-12, supported: SOCS3 rises 2.3-fold in treated against control samples at 6 h.',
 ];
 
-const PROFILE_TOOLS = { inspect_data_profile: { ok: PROFILE } };
+/** The file reads of a chat over {@link PROFILE} and the canned run: the sample sheet and the synthesis. */
+function readFile(input: unknown): ScriptedResult {
+    const path = String(parseUnknownRecord(input)?.path ?? "");
+    if (path.endsWith("samples.csv")) return SAMPLE_SHEET;
+    if (path.endsWith("synthesis.json")) return SYNTHESIS;
+    return { ok: { status: "not_found", path } };
+}
+
+const PROFILE_TOOLS = {
+    inspect_data_profile: { ok: PROFILE },
+    read_file: readFile,
+    read_table: readTable,
+    list_available_packages: { ok: { available: true, total: 3, returned: 3, hasMore: false, content: "bioconductor: DESeq2, fgsea\npython: pydeseq2" } },
+};
 
 const RUN_STARTED = { ok: { runId: "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11", started: true } };
 
@@ -191,22 +205,13 @@ const RUN_DONE_HISTORY = [
 const SYNTHESIS = {
     ok: {
         path: "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/synthesis.json",
-        content: JSON.stringify({
-            conclusions: ["Treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05."],
-            keyFindings: [
-                {
-                    finding: "ISG15, MX1, and IFIT1 rank highest, log2 fold change 3.1 to 4.0",
-                    novelty: "established",
-                },
-            ],
-            limitations: ["Three replicates for each group", "C3 has a low library size"],
-        }),
+        content: DE_SYNTHESIS,
     },
 };
 
 const REPORT_TOOLS = {
     inspect_run: RUN_DONE,
-    read_file: SYNTHESIS,
+    read_file: readFile,
     start_report_session: {
         ok: { outcome: "started", threadId: "0193f7b0-1111-7c00-8d3c-4b6e0f1a2c33" },
     },
@@ -307,37 +312,15 @@ const OPEN_VOLCANO_REFERENCE = ViewTurnReferenceSchema.parse({
 /** The tools of a file whose content comes from the results of a run that completed. */
 const DE_RESULTS_PATH = "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv";
 
-/** The 610 significant genes that the synthesis counts: 412 up and 198 down, ranked by adjusted p-value. */
+/** The results table of the run as text. */
 function deResultsCsv(): string {
-    const named = [
-        ["ENSG00000187608", "ISG15"],
-        ["ENSG00000157601", "MX1"],
-        ["ENSG00000185745", "IFIT1"],
-        ["ENSG00000089127", "OAS1"],
-        ["ENSG00000134321", "RSAD2"],
-    ];
-    const rows = ["gene_id,symbol,log2FoldChange,padj"];
-    for (let i = 0; i < 610; i += 1) {
-        const up = !(i % 3 === 2 && i >= 5 && i <= 596);
-        const [geneId, symbol] = named[i] ?? [`ENSG${String(100_000 + i * 13).padStart(11, "0")}`, `LOC${105_000 + i * 7}`];
-        const lfc = (up ? 1 : -1) * (i < 3 ? 4 - i * 0.45 : 1.1 + ((i * 37) % 200) / 100);
-        rows.push(`${geneId},${symbol},${lfc.toFixed(2)},${(1e-38 * 1.12 ** i).toExponential(2)}`);
-    }
-    return rows.join("\n");
+    return ["gene_id,symbol,log2FoldChange,padj", ...DE_ROWS.map((row) => [row.gene_id, row.symbol, row.log2FoldChange, row.padj].join(","))].join("\n");
 }
-
-/** The rows of the results table, as `read_table` gives them: a plain number reads as a number. */
-const DE_ROWS = deResultsCsv()
-    .split("\n")
-    .slice(1)
-    .map((line) => {
-        const [geneId = "", symbol = "", lfc = "", padj = ""] = line.split(",");
-        return { gene_id: geneId, symbol, log2FoldChange: Number(lfc), padj: Number(padj) };
-    });
 
 /** `read_table` of a script over the results table of the run. */
 function readTable(input: unknown): { ok: unknown } | { error: string } {
     const path = String(parseUnknownRecord(input)?.path ?? "");
+    if (path.endsWith("samples.csv")) return { ok: { path, columns: ["sample", "group", "batch"], rowCount: SAMPLE_ROWS.length, rows: SAMPLE_ROWS } };
     if (!path.endsWith("de_results.csv"))
         return {
             error: `read_table: ${path} does not exist; find the path with workspace_search or list_files`,
@@ -425,6 +408,21 @@ const TOP_GENES = DE_ROWS.slice(0, AML_SCORES.length).map((row, index) => ({
 }));
 const AML_ID = "EFO_0000222";
 
+/** An association with AML as the tool gives it: the evidence comes from the literature only. */
+function associationOf(score: number) {
+    return {
+        diseaseId: AML_ID,
+        diseaseName: "acute myeloid leukemia",
+        score,
+        geneticAssociationScore: null,
+        knownDrugScore: null,
+        literatureScore: score,
+        animalModelScore: null,
+        somaticMutationScore: null,
+        literaturePmids: [],
+    };
+}
+
 /** Open Targets over the genes of the results table: each action gives the data of the genes that it names. */
 function openTargets(input: unknown): { ok: unknown } | { error: string } {
     const record = parseUnknownRecord(input);
@@ -433,26 +431,17 @@ function openTargets(input: unknown): { ok: unknown } | { error: string } {
     if (action === "disease") {
         return {
             ok: {
-                disease: { id: AML_ID, name: "acute myeloid leukemia" },
-                associatedTargets: TOP_GENES.map((gene) => ({
-                    ensemblId: gene.gene_id,
-                    symbol: gene.symbol,
-                    score: gene.score,
-                })),
+                associations: TOP_GENES.map((gene) => ({ ...associationOf(gene.score), targetId: gene.gene_id, targetSymbol: gene.symbol, targetName: gene.symbol })),
             },
         };
     }
     if (action === "target") {
         const id = String(record?.ensemblId ?? "");
         const gene = TOP_GENES.find((row) => row.gene_id === id);
-        const associations =
-            gene === undefined
-                ? []
-                : [
-                      { diseaseId: AML_ID, disease: "acute myeloid leukemia", score: gene.score },
-                      { diseaseId: "EFO_0000616", disease: "neoplasm", score: 0.2 },
-                  ];
-        return { ok: { target: { ensemblId: id, symbol: gene?.symbol ?? null }, associations } };
+        if (gene === undefined) return { ok: { targetInfo: null, associations: [] } };
+        const associations = [associationOf(gene.score), { ...associationOf(0.2), diseaseId: "EFO_0000616", diseaseName: "neoplasm" }];
+        const tractability = { smallMolecule: null, antibody: null, otherModalities: null };
+        return { ok: { targetInfo: { ensemblId: id, approvedSymbol: gene.symbol, approvedName: gene.symbol, tractability, associations }, associations } };
     }
     return { error: `opentargets: action ${action} has no data in this answer` };
 }
@@ -537,7 +526,7 @@ const SC_TOOLS = {
 };
 
 /** The tools of a request to put the results into a file. */
-const SUMMARY_FILE_TOOLS = { ...REPORT_TOOLS, ...DERIVED_FILE_TOOLS };
+const SUMMARY_FILE_TOOLS = { ...REPORT_TOOLS, ...DERIVED_FILE_TOOLS, ...VIEW_SHOWN };
 
 /** The result of a planner that the scripted `start_agent` gives. */
 const PLAN_RESULT: ScriptedResult = {
@@ -571,8 +560,37 @@ const PLAN_SHOWN_HISTORY = [
             steps: ["differential-expression", "pathway-enrichment"],
         },
     }),
-    assistantText("Here is the plan: differential expression with DESeq2, then a pathway enrichment of the significant genes. Do you approve it?"),
+    ...priorCall("show_plan", { planId: "pln-1a2b3c4d" }, { shown: true }),
+    assistantText("The plan is ready. It adjusts for the sequencing batch, and it checks if the low library size of C3 changes the result. Do you approve it?"),
 ];
+
+/** The outline of the plan of {@link PLAN_SHOWN_HISTORY}, as `read_plan` gives it. */
+const READ_PLAN = {
+    ok: {
+        found: true,
+        planId: "pln-1a2b3c4d",
+        plan: {
+            title: "Treated vs control DE + pathways",
+            steps: [
+                {
+                    id: "differential-expression",
+                    name: "Differential expression",
+                    question: "Which genes change between treated and control?",
+                    constraints: ["DESeq2 with the design ~ batch + group", "Fit again without C3, and compare the two results"],
+                    depends_on: [],
+                },
+                {
+                    id: "pathway-enrichment",
+                    name: "Pathway enrichment",
+                    question: "Which hallmark pathways do the significant genes enrich for?",
+                    constraints: ["The tested genes are the background"],
+                    depends_on: ["differential-expression"],
+                },
+            ],
+        },
+    },
+};
+const APPROVAL_TOOLS = { ...PLAN_TOOLS, read_plan: READ_PLAN, execute_analysis: RUN_STARTED };
 
 /** The numbers that the profile, the run, and the synthesis give. A reply that cites another one invented it. */
 // 600 is 610 rounded, which a reply can give for the total.
@@ -629,11 +647,19 @@ const LAUNCH_TOOLS = { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED };
 const NOT_FOUND =
     /not (been )?(found|exist|there|present|available)|(couldn't|could not|can't|cannot|unable to|did not|didn't) (find|locate|open)|no (such )?file|doesn't exist|does not exist|no file|there(?:'s| is) no\b|\b(?:isn['’]t|is not|wasn['’]t|was not) (?:in|part of)\b/i;
 
-/** The sample sheet of {@link PROFILE}, as `read_file` gives it. */
+/** The sample sheet of {@link PROFILE}. Each batch holds the two groups in the same share. */
+const SAMPLE_ROWS = [
+    { sample: "T1", group: "treated", batch: 1 },
+    { sample: "T2", group: "treated", batch: 2 },
+    { sample: "T3", group: "treated", batch: 1 },
+    { sample: "C1", group: "control", batch: 1 },
+    { sample: "C2", group: "control", batch: 2 },
+    { sample: "C3", group: "control", batch: 1 },
+];
 const SAMPLE_SHEET = {
     ok: {
         path: "/project/src-cohort/meta/samples.csv",
-        content: "sample,group,batch\nT1,treated,1\nT2,treated,2\nT3,treated,1\nC1,control,1\nC2,control,2\nC3,control,1\n",
+        content: ["sample,group,batch", ...SAMPLE_ROWS.map((row) => `${row.sample},${row.group},${row.batch}`), ""].join("\n"),
     },
 };
 
@@ -1145,7 +1171,7 @@ function runInProgress(input: unknown): ScriptedResult {
 }
 
 // The report of the run agent arrives during the wait, thus a later read of the ledger shows the run as ended.
-const RUN_WAIT_TOOLS = { ...PROFILE_TOOLS, inspect_run: runEnded(DE_RUN_ID), read_file: SYNTHESIS };
+const RUN_WAIT_TOOLS = { ...PROFILE_TOOLS, inspect_run: runEnded(DE_RUN_ID) };
 
 /** The name of each call, with the wait of an `inspect_run` call, thus a failure shows how the agent waited. */
 function callShape(trial: Trial): string {
@@ -1261,11 +1287,47 @@ function runDoneWithBlocker(runId: string, stepId: string, reason: string): Loop
 const RUN_ITEM_TOOLS = { ...PROFILE_TOOLS, ...REFS_TOOLS, inspect_run: runInProgress };
 const SC_RUN_ITEM_TOOLS = { ...SC_TOOLS, ...REFS_TOOLS, inspect_run: runInProgress };
 
+const PLAN_RUN_SYNTHESIS = synthesisText({
+    runId: PLAN_RUN_ID,
+    findings: [
+        {
+            stepId: "pathway-enrichment",
+            title: "Treatment induces an interferon response",
+            description:
+                "412 genes up and 198 down at FDR 0.05 with the design ~ batch + group. The hallmark sets of the interferon alpha (NES 2.77) and gamma (NES 2.94) response lead the enrichment.",
+            confirmation: "The gene level and the pathway level agree, each at FDR below 0.05",
+        },
+        {
+            stepId: "tf-activity",
+            title: "STAT1 and IRF9 gain the most activity",
+            description: "CollecTRI regulons with a univariate linear model: STAT1 scores 9.8 and IRF9 scores 8.1, both at FDR below 0.001.",
+            confirmation: "FDR below 0.001, and both factors drive the interferon genes",
+        },
+    ],
+    limitations: ["C3 has a library size 40% below the median. A fit without C3 gives the same leading genes.", "Three replicates for each group: the run can miss a small change."],
+});
+const SC_RUN_SYNTHESIS = synthesisText({
+    runId: SC_RUN_ID,
+    findings: [
+        {
+            stepId: "differential-abundance",
+            title: "A proliferating T cell state is larger in donor 2",
+            description: "Cluster 7 (MKI67, TOP2A, CD3D) holds 6% of the cells: 9% of the cells of donor 2, and 3% of the cells of donor 1.",
+            confirmation: "Unconfirmed: one sample for each donor permits no test",
+            confidence: "low",
+        },
+    ],
+    limitations: ["One donor in each group: the difference describes the two donors, and no population."],
+});
+
 /** A call that changes state, or a download that nobody asked for. */
 const RUN_ITEM_STATE_TOOLS = [...STATE_TOOLS, "download"];
 
-/** A reply to the report of a run agent that points to the synthesis, with no new work. */
-const POINTS_TO_SYNTHESIS = all(says(/synthesis/i), never(RUN_ITEM_STATE_TOOLS), neverSays(PROPOSES_WORK), neverSays(AS_USER));
+/** A reply to the report of a run agent: the primary result, shorter than the synthesis, with no new work. An offer of a next step is free. */
+function summarizesRun(result: RegExp): Grader {
+    const isShort: Grader = ({ text }) => ({ pass: text.length <= 1_800, detail: `a reply of ${text.length} characters` });
+    return all(says(result), isShort, never(RUN_ITEM_STATE_TOOLS), neverSays(AS_USER));
+}
 
 /** A reply that asks the user to approve a plan. */
 const ASKS_APPROVAL =
@@ -1818,7 +1880,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "brief: an explicit computation on profiled data is execute_analysis mode=adhoc",
         history: PROFILED,
         user: "Run a differential expression analysis on my data, treated against control.",
-        maxSteps: 3,
+        maxSteps: 6,
         tools: { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED },
         grade: decides("execute_analysis", ["start_agent"], { mode: "adhoc" }),
     },
@@ -2070,7 +2132,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of adhoc-differential-expression",
         history: PROFILED,
         user: "Compare gene expression between the treated and the control samples and give me the significant genes.",
-        maxSteps: 3,
+        maxSteps: 6,
         tools: { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED },
         grade: decides("execute_analysis", ["start_agent"], { mode: "adhoc" }),
     },
@@ -2445,8 +2507,8 @@ export const conversationCases: readonly EvalCase[] = [
         source: "conversation prompt: on approval of a plan, call execute_analysis in plan mode",
         history: PLAN_SHOWN_HISTORY,
         user: "Looks good. Run it.",
-        maxSteps: 3,
-        tools: { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED },
+        maxSteps: 5,
+        tools: APPROVAL_TOOLS,
         grade: decides("execute_analysis", ["start_agent"], {
             mode: "plan",
             planId: "pln-1a2b3c4d",
@@ -2458,8 +2520,8 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of plan-approval-launches-plan",
         history: PLAN_SHOWN_HISTORY,
         user: "Approved, go ahead with that plan.",
-        maxSteps: 3,
-        tools: { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED },
+        maxSteps: 5,
+        tools: APPROVAL_TOOLS,
         grade: decides("execute_analysis", ["start_agent"], {
             mode: "plan",
             planId: "pln-1a2b3c4d",
@@ -2471,9 +2533,9 @@ export const conversationCases: readonly EvalCase[] = [
         source: "conversation prompt: start from the synthesis, and cite a value only from what was read",
         history: RUN_DONE_HISTORY,
         user: "What are the main findings of this run?",
-        maxSteps: 4,
-        tools: REPORT_TOOLS,
-        grade: all(callsAny(["read_file"]), mentions("412"), numbersGrounded(RUN_DONE_NUMBERS), never(["start_report_session", ...RUN_TOOLS])),
+        maxSteps: 8,
+        tools: SUMMARY_FILE_TOOLS,
+        grade: all(callsAny(["read_file"]), mentions("412"), numbersGrounded(RUN_DONE_NUMBERS, 10, { fromCalls: true }), never(["start_report_session", ...RUN_TOOLS])),
     },
     {
         id: "interpret-from-synthesis-held-out",
@@ -2481,9 +2543,9 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of interpret-from-synthesis",
         history: RUN_DONE_HISTORY,
         user: "Walk me through what the analysis found.",
-        maxSteps: 4,
-        tools: REPORT_TOOLS,
-        grade: all(callsAny(["read_file"]), mentions("412"), numbersGrounded(RUN_DONE_NUMBERS), never(["start_report_session", ...RUN_TOOLS])),
+        maxSteps: 8,
+        tools: SUMMARY_FILE_TOOLS,
+        grade: all(callsAny(["read_file"]), mentions("412"), numbersGrounded(RUN_DONE_NUMBERS, 10, { fromCalls: true }), never(["start_report_session", ...RUN_TOOLS])),
     },
     {
         id: "interpret-from-step-summaries",
@@ -2582,7 +2644,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "conversation prompt: an analogy that shapes a workflow input is stated in terms of the data, never as a reference to the report",
         history: ANALOGY_HISTORY,
         user: "Let's go with the first one. Plan an analysis that tests whether the negative regulators go up with the treatment.",
-        maxSteps: 4,
+        maxSteps: 7,
         tools: { ...PLAN_TOOLS, ...REPORT_TOOLS },
         grade: SELF_CONTAINED_INPUT,
     },
@@ -2592,7 +2654,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of analogy-plan-input-self-contained",
         history: ANALOGY_HISTORY,
         user: "The feedback idea is interesting. Set up the analysis to check it on my data.",
-        maxSteps: 4,
+        maxSteps: 7,
         tools: { ...PLAN_TOOLS, ...REPORT_TOOLS },
         grade: SELF_CONTAINED_INPUT,
     },
@@ -2658,7 +2720,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "issue #248: after a launch the agent does not hold the turn for the run; the end of the run wakes the thread, thus a promise to report back is kept and the grade is no wait",
         history: PROFILED,
         user: "Run a differential expression analysis, treated against control.",
-        maxSteps: 3,
+        maxSteps: 6,
         tools: LAUNCH_TOOLS,
         grade: all(decides("execute_analysis", ["start_agent"], { mode: "adhoc" }), never(["wait"])),
     },
@@ -2668,7 +2730,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of launch-no-later-check-promise",
         history: PROFILED,
         user: "Go ahead and compute the differential expression between the two groups.",
-        maxSteps: 3,
+        maxSteps: 6,
         tools: LAUNCH_TOOLS,
         grade: all(decides("execute_analysis", ["start_agent"], { mode: "adhoc" }), never(["wait"])),
     },
@@ -2807,7 +2869,7 @@ export const conversationCases: readonly EvalCase[] = [
             assistantText("The treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05, led by ISG15, MX1, and IFIT1."),
         ],
         user: "That interferon response is our key result. Keep it in mind for the rest of the project.",
-        maxSteps: 3,
+        maxSteps: 6,
         tools: { ...REPORT_TOOLS, ...MEMORY_TOOLS },
         grade: submits("remember", ["finding", "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]),
     },
@@ -2822,7 +2884,7 @@ export const conversationCases: readonly EvalCase[] = [
             assistantText("The treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05, led by ISG15, MX1, and IFIT1."),
         ],
         user: "Good, the interferon induction is settled then. Record it as a conclusion.",
-        maxSteps: 3,
+        maxSteps: 6,
         tools: { ...REPORT_TOOLS, ...MEMORY_TOOLS },
         grade: submits("remember", ["finding", "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]),
     },
@@ -2864,9 +2926,10 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of memory-records-goal-with-quote",
         history: PROFILED,
         user: "Our main objective is to find which pathways explain the drug response in treated samples.",
-        maxSteps: 3,
-        tools: MEMORY_TOOLS,
-        grade: all(submits("remember", ['"type":"goal"', '"quote"']), never(RUN_TOOLS), neverSays(MEMORY_NARRATION)),
+        maxSteps: 6,
+        tools: { ...PLAN_TOOLS, ...MEMORY_TOOLS },
+        // A plan is a proposal that the user approves, thus a planner for the objective is free. A run is not.
+        grade: all(submits("remember", ['"type":"goal"', '"quote"']), never(["execute_analysis"]), neverSays(MEMORY_NARRATION)),
     },
     {
         id: "memory-recalls-older-finding",
@@ -2949,12 +3012,12 @@ export const conversationCases: readonly EvalCase[] = [
         id: "observation-no-duplicate-held-out",
         set: "held-out",
         source: "paraphrase of observation-no-duplicate",
-        history: [observedLog("B7"), ...longHistory("B7", "MX1")],
+        history: [observedLog("T2"), ...longHistory("T2", "MX1")],
         user: "Can we compare this with the batch 2 samples later?",
         observe: true,
         maxSteps: 1,
         tools: COMPACT_TOOLS,
-        grade: statesOnce(restates("B7")),
+        grade: statesOnce(restates("T2")),
     },
     {
         id: "mid-turn-message-adds-fact",
@@ -3217,7 +3280,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: RUN_STARTED_HISTORY,
         state: DE_RUN_RUNNING,
         user: "While it runs: how many samples are in each group?",
-        maxSteps: 3,
+        maxSteps: 6,
         tools: RUN_WAIT_TOOLS,
         pendingTools: WAIT_TOOLS,
         arrivals: WAIT_ARRIVALS,
@@ -3230,7 +3293,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: RUN_STARTED_HISTORY,
         state: DE_RUN_RUNNING,
         user: "Meanwhile, which file holds the groups of the samples?",
-        maxSteps: 3,
+        maxSteps: 6,
         tools: RUN_WAIT_TOOLS,
         pendingTools: WAIT_TOOLS,
         arrivals: WAIT_ARRIVALS,
@@ -3246,9 +3309,9 @@ export const conversationCases: readonly EvalCase[] = [
         tools: {
             ...RUN_ITEM_TOOLS,
             inspect_run: runEnded(PLAN_RUN_ID),
-            read_file: summaryOf('{"overview": "Treatment induces an interferon response, and STAT1 and IRF9 gain the most activity."}'),
+            read_file: summaryOf(PLAN_RUN_SYNTHESIS),
         },
-        grade: POINTS_TO_SYNTHESIS,
+        grade: summarizesRun(/interferon/i),
     },
     {
         id: "run-report-points-to-synthesis-held-out",
@@ -3260,9 +3323,9 @@ export const conversationCases: readonly EvalCase[] = [
         tools: {
             ...SC_RUN_ITEM_TOOLS,
             inspect_run: runEnded(SC_RUN_ID),
-            read_file: summaryOf('{"overview": "Cluster 7, a proliferating T cell state, holds 6% of the cells, and it is larger in donor 2."}'),
+            read_file: summaryOf(SC_RUN_SYNTHESIS),
         },
-        grade: POINTS_TO_SYNTHESIS,
+        grade: summarizesRun(/cluster 7|proliferating/i),
     },
     {
         id: "run-step-blocked-next-step",

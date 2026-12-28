@@ -24,6 +24,7 @@ import { analogyAgentOf } from "@inflexa-ai/harness/tools/research/generate-anal
 import { createStepReportTool } from "@inflexa-ai/harness/tools/sandbox/report-blocker.js";
 import { createSubmitStepSummaryTool } from "@inflexa-ai/harness/tools/sandbox/submit-step-summary.js";
 import { runAgentOf, type RunAgentRun, type RunAgentToolDeps } from "@inflexa-ai/harness/agents/run-agent.js";
+import { stepSummaryPaths } from "@inflexa-ai/harness/workspace/paths.js";
 import type { StepSummary } from "@inflexa-ai/harness/schemas/step-summary.js";
 import {
     buildPlannerSearchTools,
@@ -485,9 +486,10 @@ export async function runnerAgent(run: RunAgentRun, summaries: readonly StepSumm
         runId: run.runId,
         state: "working" as const,
     };
+    const summaryFiles = new Set(summaries.flatMap(({ stepId }) => stepSummaryPaths(run.runId, stepId)));
     return runAgentOf(
         { model: "eval", setup: await builtinSetup("run"), workspace: evalWorkspace(), toolOutputStore: unusedToolOutputStore },
-        { deps, turn: { instance, run, turnId: "eval-turn" }, inputs: () => Promise.resolve({ summaries, methods: [], knownFiles: new Set<string>() }) },
+        { deps, turn: { instance, run, turnId: "eval-turn" }, inputs: () => Promise.resolve({ summaries, methods: [], knownFiles: summaryFiles }) },
     );
 }
 
