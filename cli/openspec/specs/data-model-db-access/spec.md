@@ -398,7 +398,7 @@ The DB layer MUST give `listProjectSiblings(projectId, analysisId, limit)`: at m
 
 ### Requirement: The reads of the legacy move
 
-The DB layer MUST give `listLegacyInputMoves(afterAnalysisId, limit)`: the marks after the given analysis id, in the order of the analysis id, at most `limit`, each with the slug and the anchor id of its analysis and the cached path of that anchor, in one statement on the primary key of `legacy_input_moves`. It MUST give `listLegacyInputMovesOfProject(projectId)` with the same fields for the marks of one project, in one statement. Both MUST leave out a mark whose anchor row is gone. It MUST give `deleteLegacyInputMove(analysisId)`.
+The DB layer MUST give `listLegacyInputMoves(afterAnalysisId, limit)`: the marks after the given analysis id, in the order of the analysis id, at most `limit`, each with the slug and the anchor id of its analysis and the cached path of that anchor, in one statement on the primary key of `legacy_input_moves`. It MUST give `listLegacyInputMovesOfProject(projectId)` with the same fields for the marks of one project, in one statement. Each MUST leave out a mark whose anchor row is gone. It MUST give `getAnalysisPlace(analysisId)`: the current folder of one analysis, as the same fields and `isMarked`, whether `legacy_input_moves` holds it, or `null` when the analysis row or its anchor row is gone, in one statement that searches `analyses`, `anchors`, and `legacy_input_moves` by their keys and reads no range. It MUST give `deleteLegacyInputMove(analysisId)`.
 
 #### Scenario: The marks in pages
 
@@ -411,6 +411,12 @@ The DB layer MUST give `listLegacyInputMoves(afterAnalysisId, limit)`: the marks
 - **GIVEN** project `p1` with the marked analysis `a1` and the analysis `a2` with no mark, and project `p2` with the marked analysis `a3`
 - **WHEN** `listLegacyInputMovesOfProject(p1)` runs
 - **THEN** it gives `a1` only, with its slug, its anchor id, and the cached path of its anchor
+
+#### Scenario: The place of one analysis
+
+- **GIVEN** the marked analysis `a1`, the analysis `a2` with no mark, and the marked analysis `a3` whose anchor row is gone
+- **WHEN** `getAnalysisPlace` runs for `a1`, `a2`, `a3`, and an id that no analysis has
+- **THEN** `a1` and `a2` give their slug, their anchor id, and the cached path of their anchor, with `isMarked` true for `a1` and false for `a2`, and `a3` and the unknown id give `null`
 
 ### Requirement: Usage totals for a set of scope ids
 

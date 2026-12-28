@@ -29,6 +29,7 @@ import {
     updateProject,
 } from "../primary_mutation.ts";
 import {
+    getAnalysisPlace,
     getProjectOfAnchor,
     listAnchorHomes,
     listAnchorPathsOfProject,
@@ -724,6 +725,33 @@ describe("the reads of the legacy move", () => {
                 ._unsafeUnwrap()
                 .map((m) => m.analysisId),
         ).toEqual(["a1", "a3"]);
+    });
+
+    test("the place of one analysis says whether it has a mark, and is null with no analysis row or no anchor row", () => {
+        anchor("gone", "/data/gone");
+        const p1 = newProject("P1");
+        seed("a1", "anc", p1.id);
+        seed("a2", "anc", p1.id);
+        seed("a3", "gone", p1.id);
+        conn.run("INSERT INTO legacy_input_moves (analysis_id) VALUES ('a1'), ('a3')");
+        dropAnchorRow("gone");
+
+        const place = { anchorId: "anc", anchorPath: "/data/trial" };
+        expect(getAnalysisPlace("a1")._unsafeUnwrap()).toEqual({ ...place, analysisId: "a1", slug: "a1", isMarked: true });
+        expect(getAnalysisPlace("a2")._unsafeUnwrap()).toEqual({ ...place, analysisId: "a2", slug: "a2", isMarked: false });
+        expect(getAnalysisPlace("a3")._unsafeUnwrap()).toBeNull();
+        expect(getAnalysisPlace("unknown")._unsafeUnwrap()).toBeNull();
+    });
+
+    test("the place of one analysis is one statement of key searches", () => {
+        const statements = statementsOf(() => getAnalysisPlace("a1")._unsafeUnwrap());
+
+        expect(statements).toHaveLength(1);
+        expect(planOf(statements[0] ?? "", "a1")).toEqual([
+            "SEARCH a USING INDEX sqlite_autoindex_analyses_1 (id=?)",
+            "SEARCH n USING INDEX sqlite_autoindex_anchors_1 (id=?)",
+            "SEARCH m USING PRIMARY KEY (analysis_id=?) LEFT-JOIN",
+        ]);
     });
 
     test("a mark goes with its delete, and with the delete of its analysis", () => {

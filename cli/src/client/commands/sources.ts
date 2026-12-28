@@ -5,6 +5,7 @@ import {
     describePassReason,
     describeSourceRule,
     describeUnreachable,
+    linkNoticeOf,
     PASS_REASONS,
     type ItemStateView,
     type ItemView,
@@ -103,6 +104,8 @@ export async function sourceLs(flags: { project?: string; json?: boolean }, opts
         console.log(`    ${item.isDir ? "dir " : "file"}  ${displayPath(item.entry)}  ${displayPath(item.path)}  (${describeItemState(item.state)})`);
     }
     if (source.copyWarning !== null) console.log(`  Warning: ${source.copyWarning}`);
+    const linkNotice = linkNoticeOf(source.lastPassCounts);
+    if (linkNotice !== null) console.log(`  Warning: ${linkNotice}`);
 }
 
 /** `inflexa source add <paths...> [--project <p>]` — add folders or files to the Local files of the project. */

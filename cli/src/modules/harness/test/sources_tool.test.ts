@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import { DETAIL_MAX_LENGTH, type AskRequest, type ToolContext } from "@inflexa-ai/harness";
 
+import { db } from "../../../db/primary.ts";
 import { getAnalysis, getProjectSource, listItemsOfSource } from "../../../db/primary_query.ts";
 import { str256 } from "../../../lib/types.ts";
 import { buildAgentSession, buildToolContext } from "../../../test_support/builders.ts";
@@ -277,6 +278,26 @@ describe("manage_sources: the agent attaches a source only after the approval of
                 { path: join(analysis.dir, "meta.tsv"), entry: `${dirName}/meta.tsv`, isDir: false },
             ],
             total: 2,
+        });
+    });
+
+    test("list tells how many links the last pass left out", async () => {
+        writeFileSync(join(analysis.dir, "meta.tsv"), "x\n");
+        (await runCall(tool, { action: "add", paths: ["meta.tsv"] }, analysis.analysisId)).result._unsafeUnwrap();
+        const projectId = getAnalysis(analysis.analysisId)._unsafeUnwrap()?.projectId ?? "";
+        const sourceId = getProjectSource(projectId)._unsafeUnwrap()?.source.id ?? "";
+        db()._unsafeUnwrap().query("INSERT INTO source_states (source_id) VALUES (?)").run(sourceId);
+        db()
+            ._unsafeUnwrap()
+            .query("INSERT INTO source_reports (source_id, report) VALUES (?, ?)")
+            .run(sourceId, JSON.stringify({ counts: { files: 1, link: 1 } }));
+
+        const call = await runCall(tool, { action: "list" }, analysis.analysisId);
+
+        expect(call.result._unsafeUnwrap()).toMatchObject({
+            status: "listed",
+            total: 1,
+            notice: "1 link left out. To use the files of a link, add the folder or file that it leads to.",
         });
     });
 

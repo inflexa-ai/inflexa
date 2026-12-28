@@ -1171,6 +1171,9 @@ async function reachOf(item: WalkItem, folders: ProtectedFolders): Promise<Reach
     return item.isDir ? { kind: "folder", root: realPath } : { kind: "file", parent: dirname(realPath), name: basename(realPath) };
 }
 
+/** The counts of a report, read back. Another build of the data root can name a count that this build does not know. */
+export const passCountsSchema = z.record(z.string(), z.number());
+
 /** The part of a report that the next pass reads: the file count, its total. */
 const fileCountSchema = z.object({ counts: z.object({ files: z.number() }) });
 
