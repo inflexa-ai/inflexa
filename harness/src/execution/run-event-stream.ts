@@ -14,14 +14,10 @@
  * workflows: the delivered values are the harness's own `contracts/` part types,
  * and no engine type appears in the exported signature.
  *
- * It is a push subscription rather than a snapshot reader because the engine's
- * read primitive is an async generator with no offset parameter — "give me what
- * is new since X" is not expressible on the public API, and expressing it would
- * mean reaching into the SDK internals this seam exists to remove. A merged async
- * iterator was the other candidate and was rejected because the set of sources
- * grows during iteration (children join mid-run), which costs materially more
- * code than invoking a handler; a callback also matches the `EmitFn` idiom the
- * producers already speak.
+ * It is a push subscription rather than a merged async iterator because the set
+ * of sources grows during iteration (children join mid-run), which costs
+ * materially more code than invoking a handler; a callback also matches the
+ * `EmitFn` idiom the producers already speak.
  *
  * `subscribe` resolves rather than returning a `Result` because it has no failure
  * to report. Observation is a diagnostic channel: a throwing handler and a
@@ -39,6 +35,7 @@ import { sleep } from "../lib/async-utils.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { describeDbError, type DbError } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
+import { stoppableSource } from "../loop/chat-stream.js";
 import type { Querier } from "../state/db.js";
 import { queryRun } from "../state/runs.js";
 import type { RunStatus } from "../state/schema.js";
@@ -185,28 +182,16 @@ export function createRunEventStream(deps: RunEventStreamDeps): RunEventStream {
         async subscribe({ runId, onPart, signal }: RunEventSubscribeOptions): Promise<void> {
             const logger = baseLogger.with({ runId });
 
-            // Open generators, so an abort can ask each to wind down. The engine's
-            // reader exposes no cancellation: while it waits on a quiet-but-active
-            // workflow it is suspended inside an await, where a queued `return()` is
-            // only honoured once it next reaches a yield. Teardown is therefore
-            // best-effort by construction, and the subscription's own promise is
-            // raced against the signal rather than waiting on it.
-            const open = new Set<AsyncGenerator<unknown, void, unknown>>();
+            // A read in progress at the abort ends only after its window, thus the
+            // subscription's own promise is raced against the signal.
+            const source = stoppableSource(DBOS, signal);
 
             let resolveAbort!: () => void;
             const aborted = new Promise<void>((resolve) => {
                 resolveAbort = resolve;
             });
-            const onAbort = (): void => {
-                resolveAbort();
-                for (const generator of open) {
-                    void generator.return(undefined).catch(() => {
-                        /* the read is already being abandoned */
-                    });
-                }
-            };
-            if (signal.aborted) onAbort();
-            else signal.addEventListener("abort", onAbort, { once: true });
+            if (signal.aborted) resolveAbort();
+            else signal.addEventListener("abort", resolveAbort, { once: true });
 
             // Delivery is serialized through one queue across every stream. That
             // gives the fold a batch to collapse — whatever accumulated while the
@@ -249,16 +234,11 @@ export function createRunEventStream(deps: RunEventStreamDeps): RunEventStream {
 
             const readWorkflowStream = async (workflowId: string): Promise<void> => {
                 const streamLogger = logger.with({ workflowId });
-                const generator = DBOS.readStream<unknown>(workflowId, RUN_EVENT_STREAM_KEY);
-                open.add(generator);
                 try {
-                    for (;;) {
-                        const next = await generator.next();
-                        // Checked after the read, not before: `next()` is what notices
-                        // the workflow going inactive, and an aborted subscription
-                        // must not enqueue anything the drain will never take.
-                        if (next.done === true || signal.aborted) return;
-                        const part = parseRunEventPart(next.value);
+                    for await (const value of source.readStream<unknown>(workflowId, RUN_EVENT_STREAM_KEY)) {
+                        // An aborted subscription must not enqueue anything the drain will never take.
+                        if (signal.aborted) return;
+                        const part = parseRunEventPart(value);
                         if (part === null) {
                             streamLogger.debug("dropped a stream value outside the chat-part contract");
                             continue;
@@ -271,11 +251,6 @@ export function createRunEventStream(deps: RunEventStreamDeps): RunEventStream {
                     // One stream's failure is contained here so the parent and every
                     // other child keep arriving.
                     streamLogger.error("run-event stream read failed", streamLogger.errorFields(err));
-                } finally {
-                    open.delete(generator);
-                    void generator.return(undefined).catch(() => {
-                        /* already finished, or abandoned under abort */
-                    });
                 }
             };
 
@@ -389,7 +364,7 @@ export function createRunEventStream(deps: RunEventStreamDeps): RunEventStream {
             try {
                 await Promise.race([settled, aborted]);
             } finally {
-                signal.removeEventListener("abort", onAbort);
+                signal.removeEventListener("abort", resolveAbort);
             }
         },
     };

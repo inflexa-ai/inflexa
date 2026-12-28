@@ -12,7 +12,7 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { errAsync, okAsync } from "neverthrow";
 
@@ -394,6 +394,69 @@ describe("run-event stream — lifecycle", () => {
         expect(seen).toHaveLength(atAbort);
         expect(typesOf(seen)).not.toContain("data-run-completed");
     });
+
+    it("ends each read of the streams after 20 callers left a run that writes nothing more", async () => {
+        const runId = rig.nextWorkflowId("run-left-");
+        const childId = `${runId}-child-quiet`;
+        const parent = await startEmitter(runId, { before: [dagState(runId, ["running"])], after: [runCompleted(runId)], gate: true });
+        const child = await startEmitter(childId, { before: [summary(runId, "T1S1", "child")], after: [], gate: true });
+        await Promise.all([DBOS.getEvent<boolean>(runId, "gated", 30), DBOS.getEvent<boolean>(childId, "gated", 30)]);
+        await recordChild(rig.pool, runId, "T1S1", childId);
+
+        let readers = 0;
+        const readStream = DBOS.readStream.bind(DBOS);
+        const counted = spyOn(DBOS, "readStream").mockImplementation(async function* <T>(...args: Parameters<typeof DBOS.readStream>) {
+            readers += 1;
+            try {
+                yield* readStream<T>(...args);
+            } finally {
+                readers -= 1;
+            }
+        });
+        try {
+            const controller = new AbortController();
+            const stream = createRunEventStream({ pool: rig.pool, logger: createCapturingLogger() });
+            const callers = Array.from({ length: 20 }, () => {
+                const seen: ChatPart[] = [];
+                return { seen, subscription: stream.subscribe({ runId, onPart: (p) => void seen.push(p), signal: controller.signal }) };
+            });
+            await waitUntil(() => callers.every(({ seen }) => seen.length === 2), "the parts of the run and its child at each caller");
+            expect(readers).toBe(40);
+
+            controller.abort();
+            await settlesWithin(Promise.all(callers.map(({ subscription }) => subscription)), 1_000, "the aborted subscriptions");
+            await waitUntil(() => readers === 0, "the end of each read of the streams", 5_000);
+
+            const reads = counted.mock.calls.length;
+            await sleep(1_500);
+            expect(counted.mock.calls).toHaveLength(reads);
+        } finally {
+            counted.mockRestore();
+            await Promise.all([DBOS.send(runId, "go", "release"), DBOS.send(childId, "go", "release")]);
+            await Promise.all([parent.getResult(), child.getResult()]);
+        }
+    }, 40_000);
+
+    it("delivers each part one time to a caller that stays while the run is quiet for longer than one read", async () => {
+        const runId = rig.nextWorkflowId("run-quiet-");
+        const parent = await startEmitter(runId, {
+            before: [summary(runId, "T1S1", "before")],
+            after: [summary(runId, "T1S2", "after"), runCompleted(runId)],
+            gate: true,
+        });
+        const seen: ChatPart[] = [];
+        const stream = createRunEventStream({ pool: rig.pool, logger: createCapturingLogger() });
+        const subscription = stream.subscribe({ runId, onPart: (p) => void seen.push(p), signal: new AbortController().signal });
+        await waitUntil(() => seen.length === 1, "the part before the quiet time");
+
+        await sleep(6_000);
+        await DBOS.send(runId, "go", "release");
+        await parent.getResult();
+        await settlesWithin(subscription, 20_000, "subscription over a quiet time");
+
+        expect(typesOf(seen)).toEqual(["data-step-summary", "data-step-summary", "data-run-completed"]);
+        expect(seen.flatMap((p) => (p.type === "data-step-summary" ? [p.markdown] : []))).toEqual(["before", "after"]);
+    }, 40_000);
 
     it("replays what a mid-run subscriber missed and converges on current state", async () => {
         const runId = rig.nextWorkflowId("run-midrun-");
