@@ -256,7 +256,7 @@ The system SHALL wire the harness's `resolveWorkspaceRoot` port with a realizati
 
 The realization is injective among live rows by the `UNIQUE (anchor_id, slug)` constraint. That constraint alone does NOT make it injective across a deletion, because deleting a row frees its slug: injectivity across deletion is upheld by the delete flow retiring the workspace tree out of `analyses/` before the slug can be re-issued (see analysis-service).
 
-The realization SHALL be memoized through `workspaceRootForAnalysisId` (see path-resolution), whose memo is process-local and starts empty. This preserves the recovery contract of the port while keeping an agent's file reads off the database.
+The realization SHALL derive the root at each call through `workspaceRootForAnalysisId` (see path-resolution), and it SHALL remember none.
 
 #### Scenario: One tree across all consumers
 

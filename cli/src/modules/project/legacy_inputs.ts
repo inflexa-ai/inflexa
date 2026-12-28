@@ -9,7 +9,7 @@ import { getAnalysisPlace, listLegacyInputMoves, listLegacyInputMovesOfProject, 
 import { errnoCode, mkdirResultAsync, renameResultAsync } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { withinDeadline, type DeadlineResult } from "../../lib/timer.ts";
-import { defaultOutputSubdir, invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../analysis/output.ts";
+import { defaultOutputSubdir, workspaceRootForAnalysisId } from "../analysis/output.ts";
 import { readMarker } from "../anchor/marker.ts";
 
 // The legacy move (project-view, "The CLI realizes ResolveProjectView from SQLite"): the old `data/inputs` tree of an
@@ -27,8 +27,11 @@ export type LegacyMoveOpts = {
 /** The production {@link LegacyMoveOpts}. */
 export const DEFAULT_LEGACY_MOVE_OPTS: LegacyMoveOpts = { deadlineMs: 5_000 };
 
-/** What one attempt did: the tree moved, the root had no tree, or the mark stays for a later attempt. */
-export type LegacyMoveOutcome = "moved" | "none" | "kept";
+/**
+ * What one attempt did: the tree moved, the root had no tree, or the mark stays for a later attempt. `elsewhere`: no folder of
+ * the analysis is at the path of SQLite, thus a file there can belong to something else.
+ */
+export type LegacyMoveOutcome = "moved" | "none" | "kept" | "elsewhere";
 
 /** The marks of one page of the start sweep. */
 const SWEEP_PAGE = 100;
@@ -93,17 +96,29 @@ function workspaceOf(place: LegacyInputMove): string {
 }
 
 /**
- * End the legacy move of the own analysis. It rejects while the mark stays, also when no tree is there: a later move would
- * take a `data/inputs` folder that the agent makes in the meantime.
+ * End the legacy move of the own analysis. It rejects while the tree cannot move, also when no tree is there: a later move
+ * would take a `data/inputs` folder that the agent makes in the meantime. Only a folder that the marker proved gets the advice
+ * to delete.
  */
-async function settleOwnMove(analysisId: string, root: string): Promise<void> {
+async function settleOwnMove(analysisId: string): Promise<void> {
     const attempt = attemptOf(analysisId);
     // Not in the queue: attempts for other analyses can wait there on a disk that does not answer.
     const ended = await (attempt.wait ??= withinDeadline(attempt.run(), DEFAULT_LEGACY_MOVE_OPTS.deadlineMs, { unref: true }));
-    if (ended.kind === "settled" && ended.value !== "kept") return;
+    if (ended.kind === "timeout") {
+        throw new Error(
+            `The move of the input files of an earlier version of Inflexa waits for the folder ${folderNow(analysisId)}, which does not answer. Try again later.`,
+        );
+    }
+    if (ended.value !== "kept") return;
     throw new Error(
-        `The input files of an earlier version of Inflexa could not be moved out of the analysis. Move or delete the folder ${join(root, "data", "inputs")} if it is there, then try again.`,
+        `The input files of an earlier version of Inflexa could not be moved out of the analysis. Move or delete the folder ${join(folderNow(analysisId), "data", "inputs")} if it is there, then try again.`,
     );
+}
+
+/** The workspace that SQLite names now, for a message. */
+function folderNow(analysisId: string): string {
+    const place = currentPlace(analysisId);
+    return place === null ? "of the analysis" : workspaceOf(place);
 }
 
 /**
@@ -114,23 +129,22 @@ async function settleOwnMove(analysisId: string, root: string): Promise<void> {
  * as a rejection, because a resolved err would be cached as a step success. This is a sanctioned boundary throw,
  * the same bridge role as `unwrapOrThrow` of the harness.
  *
- * It gives only the root that SQLite names after the legacy move of the analysis ended: the root of the first read can be a
- * remembered one, and the folder of the analysis can change during the move.
+ * The legacy move of the analysis ends before the first read of its folder, thus a disk that does not answer costs one wait
+ * for all reads. The first read can find a moved folder by its marker, and the second one then moves the tree there.
  */
 export const resolveWorkspaceRootPort: ResolveWorkspaceRoot = async (analysisId) => {
     for (let read = 1; read <= 2; read++) {
+        if (currentPlace(analysisId)?.isMarked === true) await settleOwnMove(analysisId);
         const root = await workspaceRootForAnalysisId(analysisId).match(
             (value) => value,
             (e) => {
                 throw new Error(e.type === "workspace_unavailable" ? e.message : `workspace root for ${analysisId}: ${e.type}`);
             },
         );
-        if (currentPlace(analysisId)?.isMarked === true) await settleOwnMove(analysisId, root);
         const place = currentPlace(analysisId);
         if (place !== null && !place.isMarked && workspaceOf(place) === root) return root;
-        invalidateWorkspaceRoot(analysisId);
     }
-    throw new Error(`The folder of the analysis ${analysisId} changed during the read of its workspace. Try again.`);
+    throw new Error(`The folder of the analysis changed during the read of its workspace. It is now ${folderNow(analysisId)}. Try again.`);
 };
 
 /** The legacy move of each marked analysis of a project: the chat open of an analysis of the project runs it. */
@@ -166,10 +180,10 @@ export async function sweepLegacyInputs(opts: LegacyMoveOpts = DEFAULT_LEGACY_MO
  */
 async function moveOne(analysisId: string): Promise<LegacyMoveOutcome> {
     const mark = currentPlace(analysisId);
-    if (mark === null) return "kept";
+    if (mark === null) return "elsewhere";
     if (!mark.isMarked) return "none";
     const marker = await readMarker(mark.anchorPath).unwrapOr(null);
-    if (marker?.anchorId !== mark.anchorId) return "kept";
+    if (marker?.anchorId !== mark.anchorId) return "elsewhere";
     const tree = join(workspaceOf(mark), "data", "inputs");
     const present = await presence(tree);
     if (present === null) return kept(mark, "could not read the old input tree");
@@ -184,10 +198,11 @@ async function moveOne(analysisId: string): Promise<LegacyMoveOutcome> {
         const moved = await renameResultAsync(tree, target, "legacy move: rename");
         if (moved.isErr()) return kept(mark, "could not move the old input tree", moved.error.cause);
     }
-    const now = currentPlace(analysisId);
-    if (now === null || workspaceOf(now) !== workspaceOf(mark)) return kept(mark, "the folder of the analysis changed during the legacy move");
-    return deleteLegacyInputMove(analysisId).match(
-        () => (present ? "moved" : "none"),
+    return deleteLegacyInputMove(mark).match(
+        (deleted) => {
+            if (deleted === 0) return "elsewhere";
+            return present ? "moved" : "none";
+        },
         (e) => kept(mark, "could not delete a legacy mark", e),
     );
 }

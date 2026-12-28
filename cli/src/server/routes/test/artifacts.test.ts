@@ -29,7 +29,7 @@ import type { ServerBootState } from "../../../api/server.ts";
 import { addItems, createProject, insertAnchor, updateAnalysisProject, writeSourceState } from "../../../db/primary_mutation.ts";
 import { env } from "../../../lib/env.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
+import { workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { SPEC_FILE_TYPES } from "../../../test_support/file_types.ts";
@@ -146,9 +146,6 @@ async function resolve(analysisId: string, entries: unknown[], materialize: bool
 
 beforeEach(() => {
     freshDb();
-    // The workspace-root memo is process state that outlives freshDb(); each test makes its own anchor
-    // under a new tmpdir, so a carried-over entry would resolve onto the home of an earlier test.
-    invalidateWorkspaceRoot();
 });
 
 afterEach(() => {
@@ -672,7 +669,6 @@ describe("GET {A}/artifacts", () => {
     test("gives a null absolute path when the anchor folder is gone", async () => {
         const root = await seedAnalysis("ana-1");
         rmSync(join(root, "..", "..", ".."), { recursive: true, force: true });
-        invalidateWorkspaceRoot();
         const { app: routes } = listing();
 
         const response = await routes.request("/api/v1/analyses/ana-1/artifacts");

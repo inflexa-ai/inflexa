@@ -9,7 +9,6 @@ import { asStr256 } from "../../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { writeMarker } from "../../anchor/marker.ts";
 import { classifyRealPath, workspaceReadRoot, type ReadRoot } from "../boundary.ts";
-import { invalidateWorkspaceRoot } from "../output.ts";
 import { stringContaining } from "../../../test_support/matchers.ts";
 
 describe("classifyRealPath", () => {
@@ -129,7 +128,6 @@ describe("the workspace root of a read", () => {
 
     beforeEach(() => {
         freshDb();
-        invalidateWorkspaceRoot();
     });
 
     afterEach(() => {

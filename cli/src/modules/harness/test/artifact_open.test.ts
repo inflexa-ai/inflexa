@@ -8,7 +8,7 @@ import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { writeMarker } from "../../anchor/marker.ts";
-import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../analysis/output.ts";
+import { workspaceRootForAnalysisId } from "../../analysis/output.ts";
 import type { OpenTarget } from "../../../types/session.ts";
 
 describe("echartHtml", () => {
@@ -64,9 +64,6 @@ describe("materializeTarget — the workspace presentations directory", () => {
 
     beforeEach(() => {
         freshDb();
-        // The workspace-root memo is process state that outlives freshDb(); each test rebuilds its own
-        // anchor under a fresh tmpdir, so a carried-over entry would resolve onto a prior test's home.
-        invalidateWorkspaceRoot();
     });
 
     afterEach(() => {

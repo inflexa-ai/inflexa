@@ -12,7 +12,7 @@ import { getAnalysisIntegrity, getAnalysisProvenance } from "../../../db/primary
 import { Bus } from "../../../lib/bus.ts";
 import { present } from "../../../lib/present.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { defaultOutputSubdir, invalidateWorkspaceRoot } from "../../../modules/analysis/output.ts";
+import { defaultOutputSubdir } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { provModel, provSubject } from "../../../modules/prov/document.ts";
 import { flushProvenanceAsync, initProvenanceRecording, resetProvenanceRecorderForTests } from "../../../modules/prov/prov.ts";
@@ -94,7 +94,6 @@ function get(path: string): Promise<Response> {
 
 beforeEach(async () => {
     freshDb();
-    invalidateWorkspaceRoot();
     home = mkdtempSync(join(tmpdir(), "inflexa-prov-route-"));
     // A signing key of this test only: the export signs with the key of this machine.
     resetSigningForTests(join(home, "prov_key.json"));

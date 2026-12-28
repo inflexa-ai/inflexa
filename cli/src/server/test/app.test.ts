@@ -11,7 +11,7 @@ import { insertAnchor } from "../../db/primary_mutation.ts";
 import type { FsError } from "../../lib/fs.ts";
 import { releaseInstanceLock } from "../../lib/lock.ts";
 import { asStr256 } from "../../lib/types.ts";
-import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../modules/analysis/output.ts";
+import { workspaceRootForAnalysisId } from "../../modules/analysis/output.ts";
 import { writeMarker } from "../../modules/anchor/marker.ts";
 import { signIn } from "../../test_support/browser_session.ts";
 import { freshDb, insertTestAnalysis, resetDb } from "../../test_support/db.ts";
@@ -198,7 +198,6 @@ describe("the read route", () => {
 
     beforeEach(async () => {
         freshDb();
-        invalidateWorkspaceRoot();
         home = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-app-files-")));
         (await writeMarker(home, "A1"))._unsafeUnwrap();
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();

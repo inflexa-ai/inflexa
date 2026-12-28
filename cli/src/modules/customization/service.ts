@@ -106,7 +106,8 @@ import { sha256Of } from "../../lib/hash.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
 import { getLogger } from "../../lib/log.ts";
 import { runAfter } from "../../lib/timer.ts";
-import { workspaceRootForAnalysisId } from "../analysis/output.ts";
+import { findAnalysesByRef } from "../../db/primary_query.ts";
+import { resolveOutputDir, type WorkspaceError } from "../analysis/output.ts";
 import { modelRoleOf, resolveHarnessConfig } from "../harness/config.ts";
 import type { StoredAgentFile } from "./agent_files.ts";
 import { cloneDefinition } from "./agent_import.ts";
@@ -402,7 +403,13 @@ export function defaultCustomizationOpts(mcpFailures: CustomizationOpts["mcpFail
         skillDirs: knownSkillDirs(),
         agentDirs: knownAgentDirs(),
         mcpFailures,
-        workspaceRoot: (analysis) => workspaceRootForAnalysisId(analysis).mapErr((e) => ("message" in e ? e.message : e.type)),
+        workspaceRoot: (ref) =>
+            findAnalysesByRef(ref)
+                .asyncAndThen((rows): ResultAsync<string, WorkspaceError> => {
+                    const analysis = rows[0];
+                    return analysis === undefined ? errAsync({ type: "workspace_unavailable", message: `no analysis ${ref}` }) : resolveOutputDir(analysis);
+                })
+                .mapErr((e) => ("message" in e ? e.message : e.type)),
         signIn: signInToMcpServer,
         revoke: revokeMcpSignIn,
         authTimeoutMs: AUTH_TIMEOUT_MS,

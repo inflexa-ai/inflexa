@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { makeBaseSlug, createAnalysis } from "../analysis.ts";
 import { readMarker } from "../../anchor/marker.ts";
-import { archivedOutputSubdir, defaultOutputSubdir, disposeWorkspace, invalidateWorkspaceRoot, resolveOutputDir } from "../output.ts";
+import { archivedOutputSubdir, defaultOutputSubdir, disposeWorkspace, resolveOutputDir } from "../output.ts";
 import { env } from "../../../lib/env.ts";
 import { freshDb, itemsOf } from "../../../test_support/db.ts";
 import { createProject, deleteAnalysis, deleteProject } from "../../../db/primary_mutation.ts";
@@ -173,7 +173,6 @@ describe("delete → recreate does not inherit the previous analysis's artifacts
 
     beforeEach(() => {
         freshDb();
-        invalidateWorkspaceRoot();
         dir = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-recreate-")));
     });
 

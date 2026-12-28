@@ -2,7 +2,7 @@ import { dirname, join } from "node:path";
 import { err, errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow";
 import type { Analysis } from "../../types/analysis.ts";
 import type { DbError } from "../../db/errors.ts";
-import { findAnalysesByRef } from "../../db/primary_query.ts";
+import { getAnalysis } from "../../db/primary_query.ts";
 import { isDirWritable, mkdirResultAsync, pathExistsAsync, renameResultAsync, rmResultAsync, type FsError } from "../../lib/fs.ts";
 import { resolveAnchor } from "../anchor/anchor.ts";
 
@@ -76,10 +76,9 @@ function locateAnchorPath(analysis: Analysis): ResultAsync<string, WorkspaceErro
  * collapses into the same `null` instead of failing a command that would otherwise have run.
  */
 export function anchorPathForAnalysisId(analysisId: string): Promise<string | null> {
-    return findAnalysesByRef(analysisId)
-        .asyncAndThen((rows) => {
-            const analysis = rows[0];
-            if (analysis === undefined) return okAsync<string | null, DbError>(null);
+    return getAnalysis(analysisId)
+        .asyncAndThen((analysis) => {
+            if (analysis === null) return okAsync<string | null, DbError>(null);
             // `touch: false` — picking a working directory is not a folder sighting.
             return resolveAnchor(analysis.anchorId, { touch: false }).map((resolved) => resolved?.path ?? null);
         })
@@ -137,12 +136,11 @@ function locateOutputDir(analysis: Analysis): ResultAsync<string, WorkspaceError
 }
 
 /**
- * {@link locateOutputDir} from a bare analysis id. It reads no memo and writes nothing, because a read of a file
+ * {@link locateOutputDir} from a bare analysis id. It writes nothing, because a read of a file
  * must not require a write permission. A deleted row is a `workspace_unavailable`, as in {@link workspaceRootForAnalysisId}.
  */
 export function readableWorkspaceRootForAnalysisId(analysisId: string): ResultAsync<string, WorkspaceError> {
-    return findAnalysesByRef(analysisId).asyncAndThen((rows) => {
-        const analysis = rows[0] ?? null;
+    return getAnalysis(analysisId).asyncAndThen((analysis) => {
         if (analysis === null) {
             return errAsync<string, WorkspaceError>({ type: "workspace_unavailable", message: `analysis ${analysisId} no longer exists` });
         }
@@ -160,72 +158,16 @@ export function workspaceDataDir(analysis: Analysis): ResultAsync<string, Worksp
 }
 
 /**
- * How long a resolved root may be reused before it is derived again. Bounds the staleness of an
- * anchor move made by another process (`inflexa relocate`, a folder moved between commands) —
- * moves made by THIS process invalidate the entry outright, so the window only covers the case
- * the derivation cannot observe.
- */
-const ROOT_CACHE_TTL_MS = 5_000;
-
-/** Successful resolutions only: an error must re-derive at once, since the user may be fixing it. */
-const rootCache = new Map<string, { root: string; resolvedAt: number }>();
-
-/**
- * The derivation in flight for each analysis. Each caller that arrives during it shares it, thus a burst of
- * agent reads costs one derivation. The entry goes when the derivation ends, so an error reaches only the
- * callers that waited on it, and the next caller derives again.
- */
-const rootInFlight = new Map<string, Promise<Result<string, WorkspaceError>>>();
-
-/**
- * Forget a cached root — after a rename moves the tree, or a delete retires it. Pass no id to
- * clear the whole cache (tests, which reset the database beneath it). A derivation in flight is
- * dropped too: its root can name the tree from before the move, thus it must not reach the cache.
- */
-export function invalidateWorkspaceRoot(analysisId?: string): void {
-    if (analysisId === undefined) {
-        rootCache.clear();
-        rootInFlight.clear();
-    } else {
-        rootCache.delete(analysisId);
-        rootInFlight.delete(analysisId);
-    }
-}
-
-/**
  * {@link resolveOutputDir} from a bare analysis id — the lookup the harness's
- * `resolveWorkspaceRoot` seam realization and the TUI's card resolver need,
+ * `resolveWorkspaceRoot` realization and the TUI's card resolver need,
  * where only the id is in hand. A deleted row is a `workspace_unavailable`
  * (the workspace cannot exist for an analysis that doesn't), not a `DbError`.
  *
- * Memoized: the harness calls this once per `read_file` / `grep` / `stat` the agent issues, and
- * each derivation costs a row lookup, an anchor lookup, a marker read, and an `access(2)`. The
- * cache is process memory and starts empty, so a workflow recovered on a fresh process still
- * resolves from durable state — the property the workspace-root-resolution spec requires of the
- * seam, and the reason the memo may not be seeded from anywhere but this function.
+ * It keeps no root between two calls: a remembered root would open the earlier folder after the folder of the
+ * analysis changed.
  */
 export function workspaceRootForAnalysisId(analysisId: string): ResultAsync<string, WorkspaceError> {
-    const cached = rootCache.get(analysisId);
-    if (cached !== undefined && Date.now() - cached.resolvedAt < ROOT_CACHE_TTL_MS) return okAsync(cached.root);
-
-    const inFlight = rootInFlight.get(analysisId);
-    if (inFlight !== undefined) return new ResultAsync(inFlight);
-
-    const started: Promise<Result<string, WorkspaceError>> = deriveWorkspaceRoot(analysisId).then((result) => {
-        // An invalidation during the derivation removed this entry, and its root then must not be cached.
-        if (rootInFlight.get(analysisId) === started) {
-            rootInFlight.delete(analysisId);
-            if (result.isOk()) rootCache.set(analysisId, { root: result.value, resolvedAt: Date.now() });
-        }
-        return result;
-    });
-    rootInFlight.set(analysisId, started);
-    return new ResultAsync(started);
-}
-
-async function deriveWorkspaceRoot(analysisId: string): Promise<Result<string, WorkspaceError>> {
-    return await findAnalysesByRef(analysisId).asyncAndThen((rows) => {
-        const analysis = rows[0] ?? null;
+    return getAnalysis(analysisId).asyncAndThen((analysis) => {
         if (analysis === null) {
             return errAsync<string, WorkspaceError>({ type: "workspace_unavailable", message: `analysis ${analysisId} no longer exists` });
         }
@@ -266,9 +208,6 @@ export function disposeWorkspace(
 ): ResultAsync<WorkspaceDisposal, WorkspaceError> {
     return resolveAnchor(analysis.anchorId, { touch: false }).andThen((resolved): ResultAsync<WorkspaceDisposal, WorkspaceError> => {
         const anchorPath = resolved?.path ?? null;
-        // Drop any cached root up front so the disposal is never shadowed by a stale
-        // memo, regardless of which branch we return through below.
-        invalidateWorkspaceRoot(analysis.id);
         // The tree lived inside the anchor folder, so an unlocatable folder took it along.
         if (anchorPath === null) return okAsync({ kind: "absent" });
 

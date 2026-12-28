@@ -7,7 +7,7 @@ import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { openWithNoLink } from "../../../server/routes/files.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
-import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../analysis/output.ts";
+import { workspaceRootForAnalysisId } from "../../analysis/output.ts";
 import { writeMarker } from "../../anchor/marker.ts";
 import { analysisPathOf, DEFAULT_LINK_READS, type LinkReads } from "../analysis_links.ts";
 
@@ -19,8 +19,6 @@ let workspace = "";
 
 beforeEach(async () => {
     freshDb();
-    // The workspace-root memo is process state that outlives freshDb().
-    invalidateWorkspaceRoot();
     base = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-analysis-links-")));
     outside = join(base, "outside");
     const home = join(base, "home");
@@ -35,7 +33,6 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-    invalidateWorkspaceRoot();
     rmSync(base, { recursive: true, force: true });
 });
 

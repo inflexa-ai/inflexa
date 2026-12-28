@@ -51,33 +51,25 @@ The system SHALL provide `ensureOutputDir(analysis)` returning `ResultAsync<stri
 - **WHEN** the workspace root cannot be resolved
 - **THEN** `ensureOutputDir` returns that err and creates nothing
 
-### Requirement: Resolve a workspace root by analysis id, memoized
+### Requirement: Resolve a workspace root by analysis id
 
-The system SHALL provide `workspaceRootForAnalysisId(analysisId)` returning `ResultAsync<string, WorkspaceError>` in `src/modules/analysis/output.ts` — the id-only lookup the harness's `resolveWorkspaceRoot` realization and the artifact resolution of the local server need. An id with no analysis row SHALL be `workspace_unavailable` (an analysis that does not exist has no workspace), never a `DbError`.
+The system SHALL provide `workspaceRootForAnalysisId(analysisId)` returning `ResultAsync<string, WorkspaceError>` in `src/modules/analysis/output.ts` — the id-only lookup the harness's `resolveWorkspaceRoot` realization and the artifact resolution of the local server need. It SHALL look the analysis up by its exact id, and never by a name or a slug. An id with no analysis row SHALL be `workspace_unavailable` (an analysis that does not exist has no workspace), never a `DbError`.
 
-The harness calls this once per `read_file`, `grep`, and `stat` the agent issues, and each derivation costs an analysis lookup, an anchor lookup, a marker read, and an `access(2)`. Successful resolutions SHALL therefore be memoized. The memo SHALL be process-local and start empty, so a DBOS-recovered workflow on a fresh process still derives from durable state. The process is the local server: the routes that retire a workspace run in the same process as the harness, thus their invalidation reaches the memo that the harness reads. A rename keeps the workspace root (`analysis-service`, "A rename keeps the analysis workspace"), thus it needs no invalidation. Failures SHALL NOT be memoized: the user may be fixing the folder between calls. Callers that arrive while a derivation for the same analysis is in flight SHALL share that derivation, so a burst of agent reads costs one; its failure reaches only the callers that waited on it. The memo SHALL be invalidated for an analysis by any in-process action that retires its root (disposal), and SHALL additionally expire on a short TTL so an out-of-process anchor move cannot pin a stale root for the session's lifetime.
+Each call SHALL derive the root from the database and the marker on the disk, and the process SHALL remember no root between two calls. Thus each reader (a read of an agent, the export of a report, the file of a chart, the import of a prompt) uses the folder of the analysis at that time. A derivation costs an analysis lookup, an anchor lookup, a marker read, and an `access(2)`.
 
-The system SHALL expose `invalidateWorkspaceRoot(analysisId?)` — clearing one entry, or the whole memo when the id is omitted. An invalidation SHALL also drop a derivation in flight, so a root derived before a move never reaches the memo.
+#### Scenario: The folder changes between two reads
 
-#### Scenario: A resolved root is served from the memo
+- **GIVEN** an analysis whose root was resolved one time in folder `A`
+- **WHEN** the anchor of the analysis moves to folder `B`, and the root is resolved again
+- **THEN** the root is in `B`
 
-- **GIVEN** an analysis whose root has been resolved once
-- **WHEN** the row is deleted and the root is resolved again within the TTL
-- **THEN** the memoized root is returned
+#### Scenario: A deleted analysis has no root
 
-#### Scenario: Invalidation forces a re-derivation
+- **GIVEN** an analysis whose root was resolved one time
+- **WHEN** the row is deleted and the root is resolved again
+- **THEN** the result is `workspace_unavailable`
 
-- **GIVEN** a memoized root for an analysis
-- **WHEN** `invalidateWorkspaceRoot(analysisId)` runs and the root is resolved again
-- **THEN** resolution goes back to the database
-
-#### Scenario: Concurrent callers share one derivation
-
-- **GIVEN** no memoized root for an analysis
-- **WHEN** two callers resolve its root before the first derivation ends
-- **THEN** both receive the result of one derivation
-
-#### Scenario: A failure is never memoized
+#### Scenario: A repaired folder gives its root
 
 - **GIVEN** an analysis whose anchor folder is not writable, and a failed resolution
 - **WHEN** the folder is made writable and the root is resolved again

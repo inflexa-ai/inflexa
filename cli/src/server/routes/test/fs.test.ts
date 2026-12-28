@@ -15,7 +15,7 @@ import { entryDetails } from "../../../lib/folder_listing.ts";
 import { subsequenceScore } from "../../../lib/fuzzy.ts";
 import type { LockOutcome } from "../../../lib/lock.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
+import { workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { DEFAULT_SEARCH_LIMITS, spawnWalkChildWith, type SearchIndexCache, type SearchLimits, type WalkSpawner } from "../../../modules/fs/search_index.ts";
 import { readFolderEntries } from "../../../modules/fs/walk_child.ts";
@@ -560,8 +560,6 @@ describe("GET /api/v1/fs/list isSource and origin", () => {
 
     beforeEach(async () => {
         freshDb();
-        // The workspace-root memo is process state that outlives freshDb().
-        invalidateWorkspaceRoot();
         calls = [];
         rows = [];
         failing = false;
@@ -575,7 +573,6 @@ describe("GET /api/v1/fs/list isSource and origin", () => {
     });
 
     afterEach(() => {
-        invalidateWorkspaceRoot();
         rmSync(home, { recursive: true, force: true });
         rmSync(outside, { recursive: true, force: true });
     });
@@ -2168,7 +2165,6 @@ describe("GET /api/v1/fs/recents isSource and origin", () => {
 
     beforeEach(async () => {
         freshDb();
-        invalidateWorkspaceRoot();
         originCalls = 0;
         home = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-fs-recents-")));
         (await writeMarker(home, "A1"))._unsafeUnwrap();
@@ -2178,7 +2174,6 @@ describe("GET /api/v1/fs/recents isSource and origin", () => {
     });
 
     afterEach(() => {
-        invalidateWorkspaceRoot();
         rmSync(home, { recursive: true, force: true });
     });
 
@@ -2271,7 +2266,6 @@ describe("GET /api/v1/fs/places", () => {
 
     beforeEach(async () => {
         freshDb();
-        invalidateWorkspaceRoot();
         runIds = [];
         runCalls = 0;
         originCalls = 0;
@@ -2289,7 +2283,6 @@ describe("GET /api/v1/fs/places", () => {
     });
 
     afterEach(() => {
-        invalidateWorkspaceRoot();
         for (const folder of [home, machine, volumes]) rmSync(folder, { recursive: true, force: true });
     });
 

@@ -36,7 +36,7 @@ import { insertAnchor, upsertLlmUsage } from "../../../db/primary_mutation.ts";
 import { db } from "../../../db/primary.ts";
 import { listAnalysisPage, listSeenRunIds } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
+import { workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { readRuntime } from "../../../test_support/fake_pool.ts";
@@ -1347,7 +1347,6 @@ describe("GET {A}/run/:runId/synthesis", () => {
                 rmSync(home, { recursive: true, force: true });
             }
             homes.length = 0;
-            invalidateWorkspaceRoot();
         });
 
         /** An analysis with a marker in a new folder, and a record under its workspace root. Returns the folder. */
@@ -1357,13 +1356,10 @@ describe("GET {A}/run/:runId/synthesis", () => {
             (await writeMarker(home, "A1"))._unsafeUnwrap();
             insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
             insertTestAnalysis({ id: analysisId, createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: "p1" });
-            // The memo is process state: a test file that ran before this one can hold a root of the same id for a deleted folder.
-            invalidateWorkspaceRoot();
             const root = (await workspaceRootForAnalysisId(analysisId))._unsafeUnwrap();
             mkdirSync(join(root, "runs", "r1"), { recursive: true });
             const { type: _type, id: _id, ...stored } = part;
             writeFileSync(join(root, "runs", "r1", "synthesis.json"), JSON.stringify(stored));
-            invalidateWorkspaceRoot();
             return home;
         }
 
@@ -1381,7 +1377,6 @@ describe("GET {A}/run/:runId/synthesis", () => {
             chmodSync(home, 0o555);
             // The premise: the write-oriented locator refuses this folder.
             expect((await workspaceRootForAnalysisId("ana-2")).isErr()).toBe(true);
-            invalidateWorkspaceRoot();
 
             const read = await DEFAULT_RUN_ROUTES_OPTS.readSynthesis("ana-2", "r1");
 

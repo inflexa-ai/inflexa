@@ -14,7 +14,7 @@ import { insertAnchor } from "../../db/primary_mutation.ts";
 import { env } from "../../lib/env.ts";
 import { present } from "../../lib/present.ts";
 import { asStr256 } from "../../lib/types.ts";
-import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../modules/analysis/output.ts";
+import { workspaceRootForAnalysisId } from "../../modules/analysis/output.ts";
 import { writeMarker } from "../../modules/anchor/marker.ts";
 import { readerRunArgs, type OnReaderStep, type ReaderFault, type RunningReader } from "../../modules/infra/reader_container.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../test_support/db.ts";
@@ -143,7 +143,6 @@ beforeEach(() => {
 afterEach(async () => {
     for (const cleanup of cleanups.toReversed()) await cleanup();
     cleanups = [];
-    invalidateWorkspaceRoot();
     rmSync(folder, { recursive: true, force: true });
 });
 
