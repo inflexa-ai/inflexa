@@ -11,7 +11,7 @@ import PQueue from "p-queue";
 import { z } from "zod";
 
 import { allWithConcurrency } from "../lib/async-utils.js";
-import { type DbError, tryMutation, type TransactionQuerier } from "../lib/db-result.js";
+import { type Connectable, type DbError, tryMutation, type TransactionQuerier } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import { parseJsonAs } from "../lib/parse-json.js";
 import { errorNameOf } from "../lib/thrown.js";
@@ -119,23 +119,35 @@ async function within<T>(ms: number, work: PromiseLike<T>, end: AbortSignal): Pr
     }
 }
 
-const ServerErrorSchema = z.object({ code: z.string(), severity: z.string() });
-/** Serialization, deadlock, a lock that did not come in time, and a server that is a read-only copy for now. */
-const RETRY_CODES: ReadonlySet<string> = new Set(["40001", "40P01", "55P03", "25006"]);
-/** Connection, login, a database that does not exist, resources, operator intervention, a fault of the system under the server. */
+/** The code of an error of the server. An error of the network has a `code` too, but no `severity`. */
+const ServerErrorSchema = z.object({ code: z.string(), severity: z.string() }).transform(({ code }) => code);
+/**
+ * Serialization, deadlock, a lock that did not come in time, a server that is a read-only copy for now, and a transaction that was
+ * idle or open for too long.
+ */
+const RETRY_CODES: ReadonlySet<string> = new Set(["40001", "40P01", "55P03", "25006", "25P03", "25P04"]);
+/**
+ * Connection, login, a database that does not exist, resources, operator intervention, a fault of the system under the server. A
+ * pooler can give the error of its own login or session, and then answer the next statement with another session.
+ */
 const RETRY_CLASSES: ReadonlySet<string> = new Set(["08", "28", "3D", "53", "57", "58"]);
-/** The server ended the session or refused it, for example because of a new password. Thus the error says nothing about a row. */
-const SESSION_ENDS: ReadonlySet<string> = new Set(["FATAL", "PANIC"]);
 
 /** Whether the same statement can pass later. An error with no answer of the server is a lost connection, except for a value that the driver cannot send. */
 function isTransient({ cause }: DbError): boolean {
-    const answer = ServerErrorSchema.safeParse(cause);
-    if (answer.success) {
-        const { code, severity } = answer.data;
-        // The severity is in the language of the server, thus the codes decide too.
-        return SESSION_ENDS.has(severity) || RETRY_CODES.has(code) || RETRY_CLASSES.has(code.slice(0, 2));
-    }
+    const code = ServerErrorSchema.safeParse(cause).data;
+    if (code !== undefined) return RETRY_CODES.has(code) || RETRY_CLASSES.has(code.slice(0, 2));
     return !["TypeError", "RangeError"].includes(errorNameOf(cause) ?? "");
+}
+
+/**
+ * The refusal of the rows, or an `err` when a later try can pass. A server that ends a session gives an error that looks like a
+ * refusal, and only its severity says so, in the language of the server. Thus the session must answer the statement `after`.
+ */
+function refusalOf(session: TransactionQuerier, error: DbError, after: string): ResultAsync<DbError, DbError> {
+    if (isTransient(error)) return errAsync(error);
+    return tryMutation("provRecorder.afterRefusal", () => session.query(after))
+        .map(() => error)
+        .mapErr(() => error);
 }
 
 /** Try to insert rows. `ok` holds the reason why the table refused them, and `err` says that the rows are not kept and no later try can run. */
@@ -149,7 +161,7 @@ type Part = { readonly row: WaitingProvEvent; readonly envelope: string };
 type Page = { readonly origin: string; failure: { readonly error: unknown } | null };
 
 export function createProvRecorder(deps: {
-    readonly pool: Querier;
+    readonly pool: Querier & Connectable;
     readonly logger: Logger;
     readonly log: ProvenanceLogOpts;
     readonly times?: ProvRecorderTimes;
@@ -198,20 +210,31 @@ export function createProvRecorder(deps: {
             run("SAVEPOINT prov_events").andThen(() =>
                 insertInto(client, rows)
                     .andThen(() => run("RELEASE SAVEPOINT prov_events"))
-                    .orElse((refusal) =>
-                        // The transaction stays aborted, thus the act cannot commit without a fact that a later try can keep.
-                        isTransient(refusal) ? errAsync(refusal) : run("ROLLBACK TO SAVEPOINT prov_events; RELEASE SAVEPOINT prov_events").map(() => refusal),
-                    ),
+                    // After an `err` the transaction stays aborted, thus the act cannot commit without a fact that a later try can keep.
+                    .orElse((error) => refusalOf(client, error, "ROLLBACK TO SAVEPOINT prov_events; RELEASE SAVEPOINT prov_events")),
             );
+    }
+
+    /** One try on a session of its own. An error of the login says nothing about the rows, thus it is an `err`. */
+    async function insertOnce(rows: readonly ProvEventRow[]): Promise<Result<DbError | undefined, DbError>> {
+        const session = await tryMutation("provRecorder.connect", () => pool.connect());
+        if (session.isErr()) return err(session.error);
+        let destroy = true;
+        try {
+            const inserted = await insertInto(session.value, rows).orElse((error) => refusalOf(session.value, error, "SELECT 1"));
+            destroy = inserted.isErr();
+            return inserted;
+        } finally {
+            session.value.release(destroy);
+        }
     }
 
     const insertOrWait: Insert = (rows) =>
         new ResultAsync(
             (async () => {
                 for (let wait = times.retryMs[0]; ; wait = Math.min(wait * 2, times.retryMs[1])) {
-                    const inserted = await insertInto(pool, rows);
-                    if (inserted.isOk()) return ok(undefined);
-                    if (!isTransient(inserted.error)) return ok(inserted.error);
+                    const inserted = await insertOnce(rows);
+                    if (inserted.isOk()) return inserted;
                     if (stopping.signal.aborted) return err(inserted.error);
                     logger.warn("the database does not keep the facts yet, thus the work waits", {
                         facts: rows.length,
@@ -289,7 +312,8 @@ export function createProvRecorder(deps: {
         // origin, and a gap for it would destroy each fact of the analysis.
         const envelope = await signatures.add(async () => {
             if (page.failure !== null) return err(page.failure.error);
-            const answer = await answerOf(() => signStatement(signer, statement));
+            // A signer of a host can throw.
+            const answer = await answerOf(() => signStatement(signer, statement)).catch((error: unknown) => err(error));
             if (answer.isErr()) page.failure = { error: answer.error };
             return answer;
         });

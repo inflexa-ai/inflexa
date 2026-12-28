@@ -11,7 +11,7 @@ import {
 import { createMemoryLog, type MemoryLog } from "@inflexa-ai/prov-kernel/memory_log";
 import { afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
-import { Pool } from "pg";
+import { DatabaseError, Pool, type PoolClient } from "pg";
 import { z } from "zod";
 
 import { poolConnectionEnv } from "../../__tests__/setup/dbos.js";
@@ -19,8 +19,9 @@ import { createCapturingLogger, type CapturingLogger } from "../../__tests__/set
 import { newDatabase } from "../../__tests__/setup/own-database.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import type { WorkflowPurger } from "../../execution/workflow-purger.js";
-import { withTransaction } from "../../lib/db-result.js";
+import { type Connectable, withTransaction } from "../../lib/db-result.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
+import { listenToSessions } from "../../lib/storage.js";
 import type { Querier } from "../../state/db.js";
 import { initCortexState } from "../../state/init.js";
 import { createAnalysisPurge } from "../../state/purge-analysis.js";
@@ -104,10 +105,35 @@ function storeOf(memory: MemoryLog, over: Partial<ProvLogStore> = {}): ProvLogSt
     };
 }
 
-type Over = { store?: ProvLogStore; signer?: ProvSigner; digest?: ProvDigest; querier?: Querier; times?: Partial<ProvRecorderTimes> };
+type Database = Querier & Connectable;
+
+/** The session of `client`, with other statements. */
+const sessionWith = (client: PoolClient, statements: Querier): Awaited<ReturnType<Connectable["connect"]>> => ({
+    ...statements,
+    release: (destroy) => client.release(destroy),
+});
+
+/** The database of the test. `before` gets each statement first, and it can refuse the statement. */
+function databaseWith(before: (statement: string) => void): Database {
+    const over = (q: Querier): Querier => ({
+        query: async (statement, values) => {
+            before(typeof statement === "string" ? statement : statement.text);
+            return q.query(statement, values);
+        },
+    });
+    return {
+        ...over(pool),
+        connect: async () => {
+            const client = await pool.connect();
+            return sessionWith(client, over(client));
+        },
+    };
+}
+
+type Over = { store?: ProvLogStore; signer?: ProvSigner; digest?: ProvDigest; database?: Database; times?: Partial<ProvRecorderTimes> };
 function recorderOf(over: Over = {}): ProvRecorder {
     const recorder = createProvRecorder({
-        pool: over.querier ?? pool,
+        pool: over.database ?? pool,
         logger,
         log: { store: over.store ?? storeOf(log), signer: over.signer ?? signer, actors, digest: over.digest },
         times: { ...times, ...over.times },
@@ -250,18 +276,50 @@ describe("a defect of a fact", () => {
     });
 });
 
-/** A database whose first inserts fail. */
-function failing(error: Error, count: number): Querier {
+/** A database whose first inserts fail. The session still answers. */
+function failing(error: Error, count: number): Database {
     let left = count;
+    return databaseWith((statement) => {
+        if (statement.includes("INSERT INTO cortex_prov_events") && left-- > 0) throw error;
+    });
+}
+const sqlError = (code: string): Error => Object.assign(new Error(code), { code, severity: "ERROR" });
+
+/**
+ * A server with no English messages: the driver gives the severity in the language of the server. With `endCode`, the end of a session has this code
+ * in place of its own.
+ */
+function translated(database: Pool, endCode?: string): Database {
+    const translate = (error: unknown): never => {
+        if (error instanceof DatabaseError) {
+            const ends = error.severity === "FATAL";
+            error.severity = ends ? "ВАЖНО" : "ОШИБКА";
+            if (ends) error.code = endCode ?? error.code;
+        }
+        throw error;
+    };
+    const over = (q: Querier): Querier => ({
+        query: async (statement, values) => {
+            try {
+                return await q.query(statement, values);
+            } catch (error) {
+                return translate(error);
+            }
+        },
+    });
     return {
-        query: (statement, values) => {
-            const text = typeof statement === "string" ? statement : statement.text;
-            if (text.includes("INSERT INTO cortex_prov_events") && left-- > 0) return Promise.reject(error);
-            return pool.query(statement, values);
+        ...over(database),
+        connect: async () => {
+            const client = await database.connect().catch(translate);
+            return sessionWith(client, over(client));
         },
     };
 }
-const sqlError = (code: string, severity = "ERROR"): Error => Object.assign(new Error(code), { code, severity });
+
+async function storedRows(database: Pool): Promise<{ event_id: string; gap: string | null }[]> {
+    const { rows } = await database.query<{ event_id: string; gap: string | null }>("SELECT event_id, gap FROM cortex_prov_events");
+    return rows;
+}
 
 describe("a wait", () => {
     test.each([
@@ -272,15 +330,17 @@ describe("a wait", () => {
         ["too many connections", sqlError("53300")],
         ["a stop of the server", sqlError("57P01")],
         ["a fault of the disk", sqlError("58030")],
-        ["a session that the server ended", sqlError("42501", "FATAL")],
-        ["a refused password, on a server with no English messages", sqlError("28P01", "ВАЖНО")],
-        ["a database that is away, on a server with no English messages", sqlError("3D000", "ВАЖНО")],
         ["a deadlock", sqlError("40P01")],
         ["a serialization failure", sqlError("40001")],
         ["a lock that did not come in time", sqlError("55P03")],
         ["a server that is read-only during a failover", sqlError("25006")],
+        // A pooler can keep the session of its client when its own one to the server fails.
+        ["a login of a pooler that the server refuses", sqlError("28P01")],
+        ["a database that a pooler does not find", sqlError("3D000")],
+        ["a session of a pooler that was idle for too long", sqlError("25P03")],
+        ["a session of a pooler whose transaction was too long", sqlError("25P04")],
     ])("The database is away for a moment: %s", async (_name, error) => {
-        (await recorderOf({ querier: failing(error, 3) }).record([started()]))._unsafeUnwrap();
+        (await recorderOf({ database: failing(error, 3) }).record([started()]))._unsafeUnwrap();
         expect(errorsOf()).toEqual([]);
         await sendAll();
         expect(await leavesOf()).toEqual([`0 ${idOf(started())}`]);
@@ -291,46 +351,146 @@ describe("a wait", () => {
         ["a statement with no permission", sqlError("42501")],
         ["a value that the driver cannot send", new RangeError("Invalid string length")],
         ["a wrong type", new TypeError("wrong type")],
-    ])("no wait, and a gap: %s", async (_name, error) => {
-        (await recorderOf({ querier: failing(error, 2) }).record([started()]))._unsafeUnwrap();
+    ])("The server refuses a row, or the driver a value: no wait, and a gap: %s", async (_name, error) => {
+        (await recorderOf({ database: failing(error, 2) }).record([started()]))._unsafeUnwrap();
         await sendAll();
         expect(await leavesOf()).toEqual([`[0] ${idOf(started())} gap refused`]);
     });
 
-    test.each([
-        ["a role with no login", "ALTER ROLE app NOLOGIN", "ALTER ROLE app LOGIN"],
-        ["a role with no right to connect", "REVOKE CONNECT ON DATABASE db FROM PUBLIC", "GRANT CONNECT ON DATABASE db TO PUBLIC"],
-    ])("The server refuses the connection for a moment: %s", async (_name, refuse, permit) => {
+    /** The identifiers for a statement: a database, its role `app`, the group `writer` that gives the role its rights, and another name for the group. */
+    type Names = { readonly db: string; readonly app: string; readonly writer: string; readonly away: string };
+    /** Run `work` with the sessions of a role on a database of its own. */
+    async function withRole(options: (group: string) => string, work: (app: Pool, names: Names, admin: Pool) => Promise<void>): Promise<void> {
         const db = await newDatabase();
         const { host, port, database } = poolConnectionEnv(db.pool);
         const role = `prov_app_${crypto.randomUUID()}`;
-        const change = (statement: string) => db.pool.query(statement.replace("ROLE app", `ROLE "${role}"`).replace("DATABASE db", `DATABASE "${database}"`));
-        const app = new Pool({ host, port: Number(port), database, user: role, password: "app" });
+        const group = `${role}_writer`;
+        const names: Names = { db: `"${database}"`, app: `"${role}"`, writer: `"${group}"`, away: `"${group}_away"` };
+        const app = new Pool({ host, port: Number(port), database, user: role, password: "secret", options: options(group) });
         try {
             await initCortexState(db.pool);
-            await change("CREATE ROLE app LOGIN PASSWORD 'app'");
-            await db.pool.query(`GRANT SELECT, INSERT ON cortex_prov_events TO "${role}"`);
-            await change(refuse);
-            const recorded = recorderOf({ querier: app }).record([started()]);
-            while (logger.records.length === 0) await Bun.sleep(1);
-            await change(permit);
-            (await recorded)._unsafeUnwrap();
-            expect(errorsOf()).toEqual([]);
-            expect((await db.pool.query("SELECT event_id, gap FROM cortex_prov_events")).rows).toEqual([{ event_id: idOf(started()), gap: null }]);
+            await db.pool.query(`CREATE ROLE ${names.writer}; GRANT SELECT, INSERT ON cortex_prov_events TO ${names.writer};
+                CREATE ROLE ${names.app} LOGIN PASSWORD 'secret' IN ROLE ${names.writer}`);
+            await work(app, names, db.pool);
         } finally {
             await app.end();
             await db.drop();
-            await pool.query(`DROP ROLE IF EXISTS "${role}"`);
+            await pool.query(`DROP ROLE IF EXISTS ${names.app}, ${names.writer}, ${names.away}`);
         }
+    }
+
+    type Change = (names: Names) => string;
+    test.each<[string, string, Change, Change]>([
+        ["a role with no login", "28000", ({ app }) => `ALTER ROLE ${app} NOLOGIN`, ({ app }) => `ALTER ROLE ${app} LOGIN`],
+        [
+            "a role with no right to connect",
+            "42501",
+            ({ db }) => `REVOKE CONNECT ON DATABASE ${db} FROM PUBLIC`,
+            ({ db }) => `GRANT CONNECT ON DATABASE ${db} TO PUBLIC`,
+        ],
+        [
+            "a database that takes no connections",
+            "55000",
+            ({ db }) => `ALTER DATABASE ${db} ALLOW_CONNECTIONS false`,
+            ({ db }) => `ALTER DATABASE ${db} ALLOW_CONNECTIONS true`,
+        ],
+        [
+            "a setting with a role that is away",
+            "22023",
+            ({ writer, away }) => `ALTER ROLE ${writer} RENAME TO ${away}`,
+            ({ writer, away }) => `ALTER ROLE ${away} RENAME TO ${writer}`,
+        ],
+    ])("The server refuses the login for a moment: %s", async (_name, code, refuse, permit) => {
+        await withRole(
+            (group) => `-c role=${group}`,
+            async (app, names, admin) => {
+                await pool.query(refuse(names));
+                await expect(app.query("SELECT 1")).rejects.toMatchObject({ code });
+                const recorded = recorderOf({ database: translated(app) }).record([started()]);
+                while (logger.records.length === 0) await Bun.sleep(1);
+                await pool.query(permit(names));
+                (await recorded)._unsafeUnwrap();
+                expect(errorsOf()).toEqual([]);
+                expect(await storedRows(admin)).toEqual([{ event_id: idOf(started()), gap: null }]);
+            },
+        );
+    });
+
+    /** Run `work` while another transaction holds the fact, thus an insert of it waits, and the server ends its session at the limit of a transaction. */
+    async function withHeldFact(limit: string, work: (app: Pool, letGo: () => Promise<unknown>, admin: Pool) => Promise<void>): Promise<void> {
+        await withRole(
+            () => `-c transaction_timeout=${limit}`,
+            async (app, _names, admin) => {
+                listenToSessions(app);
+                const holder = await admin.connect();
+                try {
+                    await holder.query("BEGIN");
+                    (await recorderOf().recordIn(holder, [started()]))._unsafeUnwrap();
+                    await work(app, () => holder.query("ROLLBACK"), admin);
+                } finally {
+                    holder.release(true);
+                }
+            },
+        );
+    }
+
+    test.each([
+        ["its own code", undefined],
+        ["a code that no list has", "XX000"],
+    ])("The server ends the session of an insert: %s", async (_name, endCode) => {
+        await withHeldFact("100ms", async (app, letGo, admin) => {
+            const recorded = recorderOf({ database: translated(app, endCode) }).record([started()]);
+            while (logger.records.length === 0) await Bun.sleep(1);
+            await letGo();
+            (await recorded)._unsafeUnwrap();
+            // The diagnostics have the error of the server, and not the one of the driver about the end.
+            expect(logger.records[0]?.fields.err).not.toContain("Connection terminated");
+            expect(errorsOf()).toEqual([]);
+            expect(await storedRows(admin)).toEqual([{ event_id: idOf(started()), gap: null }]);
+        });
+    });
+
+    test("The server ends the session of an act during its insert: the act fails with the error of the server", async () => {
+        // The limit starts at `BEGIN`, thus a slow machine needs the time to get to the insert.
+        await withHeldFact("1s", async (app, letGo, admin) => {
+            const act = await withTransaction(translated(app, "XX000"), "test", (client) => recorderOf().recordIn(client, [started()]));
+            expect(act._unsafeUnwrapErr()).toMatchObject({ cause: { code: "XX000" } });
+            await letGo();
+            expect(await storedRows(admin)).toEqual([]);
+            expect(errorsOf()).toEqual([]);
+        });
+    });
+
+    test("the session of a kept fact and of a refused row goes back to the pool, and the one of a wait does not", async () => {
+        const closed: boolean[] = [];
+        // The pool emits `remove` only after the end of the connection, thus a test that counts it depends on the time.
+        pool.on("release", (destroy) => closed.push(Boolean(destroy)));
+        (await recorderOf().record([started()]))._unsafeUnwrap();
+        expect(closed).toEqual([false]);
+        (await recorderOf({ database: failing(new Error("Query read timeout"), 1) }).record([ended]))._unsafeUnwrap();
+        expect(closed.splice(0)).toEqual([false, true, false]);
+        (await recorderOf({ database: failing(sqlError("23514"), 1) }).record([reads("s1")]))._unsafeUnwrap();
+        expect(closed).toEqual([false, false]);
+        expect(await waitingRows()).toBe(3);
     });
 
     test("A stop of the harness ends the wait", async () => {
-        const recorder = recorderOf({ querier: failing(new Error("away"), Infinity), times: { retryMs: [60_000, 60_000] } });
+        const recorder = recorderOf({ database: failing(new Error("away"), Infinity), times: { retryMs: [60_000, 60_000] } });
         const recorded = recorder.record([started()]);
         while (logger.records.length === 0) await Bun.sleep(1);
         await recorder.stop();
         expect((await recorded)._unsafeUnwrapErr()).toMatchObject({ op: "provEvents.insert" });
         expect(await waitingRows()).toBe(0);
+    });
+
+    test("A stop ends the wait, and the last try keeps the fact", async () => {
+        const recorder = recorderOf({ database: failing(new Error("away"), 1), times: { retryMs: [60_000, 60_000] } });
+        const recorded = recorder.record([started()]);
+        while (logger.records.length === 0) await Bun.sleep(1);
+        await recorder.stop();
+        (await recorded)._unsafeUnwrap();
+        // The last pass of the stop can send the fact already.
+        expect(await storedRows(pool)).toEqual([{ event_id: idOf(started()), gap: null }]);
     });
 
     test("A lock does not come in time in the transaction of an act: the act cannot commit, and the fact is not a gap", async () => {
@@ -476,24 +636,30 @@ describe("the log", () => {
 
     test("a pass that the database refuses does not delay the facts of this process", async () => {
         let refused = 0;
-        const querier: Querier = {
-            query: (statement, values) => {
-                const text = typeof statement === "string" ? statement : statement.text;
-                return text.includes("SELECT DISTINCT analysis_id") && refused++ === 0 ? Promise.reject(new Error("away")) : pool.query(statement, values);
-            },
-        };
-        const recorder = recorderOf({ querier, times: { passMs: Infinity } });
+        const database = databaseWith((statement) => {
+            if (statement.includes("SELECT DISTINCT analysis_id") && refused++ === 0) throw new Error("away");
+        });
+        const recorder = recorderOf({ database, times: { passMs: Infinity } });
         (await recorder.record([started()]))._unsafeUnwrap();
         recorder.start();
         while (log.size() === 0) await Bun.sleep(2);
         expect(refused).toBe(1);
     });
 
-    test("a signer that hangs gets no other request for the page: each analysis of a group costs one limit", async () => {
+    test.each<[string, () => ReturnType<ProvSigner["sign"]>]>([
+        ["hangs", never],
+        [
+            "throws",
+            () => {
+                throw new Error("a defect of the host");
+            },
+        ],
+        ["rejects", () => new ResultAsync(Promise.reject(new Error("a defect of the host")))],
+    ])("The signer of the host %s: it gets no other request for the page, and the facts wait", async (_name, answer) => {
         let requests = 0;
-        const sign = (): ReturnType<ProvSigner["sign"]> => {
+        const sign: ProvSigner["sign"] = () => {
             requests++;
-            return never();
+            return answer();
         };
         const steps = Array.from({ length: 64 }, (_, index) => `s${String(index)}`);
         const recorder = recorderOf({ signer: { ...signer, sign }, times: { answerMs: 50, passMs: Infinity } });
@@ -501,6 +667,8 @@ describe("the log", () => {
         recorder.start();
         while (logger.records.length === 0) await Bun.sleep(2);
         expect(requests).toBe(16);
+        expect(await waitingRows()).toBe(128);
+        expect((await storedRows(pool)).filter(({ gap }) => gap !== null)).toEqual([]);
     });
 
     test("the signer gets 8 requests at one time, for all analyses together", async () => {
@@ -605,13 +773,10 @@ describe("the log", () => {
             },
         });
         const late: string[] = [];
-        const querier: Querier = {
-            query: (statement, values) => {
-                if (requests === 4) late.push(typeof statement === "string" ? statement : statement.text);
-                return pool.query(statement, values);
-            },
-        };
-        const recorder = recorderOf({ store, querier, times: { answerMs: 60_000, stopMs: 50 } });
+        const database = databaseWith((statement) => {
+            if (requests === 4) late.push(statement);
+        });
+        const recorder = recorderOf({ store, database, times: { answerMs: 60_000, stopMs: 50 } });
         // One analysis more than the recorder sends at one time.
         const facts = [1, 2, 3, 4, 5].map((index) => started({ analysisId: A.replace("0001", `001${String(index)}`) }));
         (await recorder.record(facts))._unsafeUnwrap();
