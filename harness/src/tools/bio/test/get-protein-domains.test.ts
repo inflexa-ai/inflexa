@@ -189,6 +189,7 @@ describe("get_protein_domains — the result type in a script", () => {
         const out = (
             await runScript.execute(
                 {
+                    description: "A script.",
                     code: `
                         const res = await tools.get_protein_domains({ uniprotAccession: "${BRCA1}" });
                         return res.domains.filter((d) => d.type === "domain" && d.locations.some((r) => r.start <= 1700 && 1700 <= r.end)).map((d) => d.accession);

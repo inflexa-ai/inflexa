@@ -40,7 +40,7 @@ import { CredentialRefused, HostOutage, hostFailureOf, type HostFailure } from "
 import { errorMessageOf, errorNameOf } from "../../lib/thrown.js";
 import type { Logger } from "../../lib/logger.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
-import { computeDetail, computeResultDetail } from "../../loop/tool-detail.js";
+import { computeDetail, computeResultDetail, normalizeDetail } from "../../loop/tool-detail.js";
 import { buildFileReferenceCardData, MAX_FILES } from "../../memory/card-builders.js";
 import {
     defineTool,
@@ -91,7 +91,14 @@ const MAX_RESULT_CHARS = 24_000;
 const LIVE_ACTIVITY_INTERVAL_MS = 500;
 
 const inputSchema = z.object({
-    description: z.string().max(200).optional().describe("One short line that tells the user what the script does, for example 'Top 20 genes by padj'."),
+    description: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .describe(
+            "One short line that says what the script makes or finds, for example 'Top 20 genes by padj'. A person reads it as the name of the script and of its files.",
+        ),
     code: z
         .string()
         .min(1)
@@ -175,7 +182,7 @@ function issuesOf(error: z.ZodError): string {
 /** What the nested calls of one script collect: the calls, and the files that the calls read and wrote. */
 type ScriptState = {
     readonly code: string;
-    readonly description: string | undefined;
+    readonly description: string;
     readonly reserveCall: () => { readonly index: number; readonly invocationId: string };
     readonly recordCall: (index: number, call: ScriptCall) => void;
     readonly recordEffect: (index: number, reads: readonly ScriptRead[], writes: readonly ScratchFile[]) => void;
@@ -659,16 +666,12 @@ function failureOf(error: CodemodeError): ScriptFailure {
 }
 
 /** The card of the files that a script derived, with the script beside them. A card holds at most ten files. */
-function filesCard(
-    description: string | undefined,
-    writes: readonly ScratchFile[],
-    script: ScratchFile | undefined,
-): ReturnType<typeof buildFileReferenceCardData> {
+function filesCard(title: string, writes: readonly ScratchFile[], script: ScratchFile | undefined): ReturnType<typeof buildFileReferenceCardData> {
     const files: { path: string; caption?: string }[] = [...new Map(writes.map((write) => [write.path, { path: write.path }])).values()];
     const room = script === undefined ? MAX_FILES : MAX_FILES - 1;
     const shown = files.slice(0, room);
     if (script !== undefined) shown.push({ path: script.path, caption: "The script that derived these files." });
-    return buildFileReferenceCardData({ title: description ?? "Derived files", files: shown });
+    return buildFileReferenceCardData({ title, files: shown });
 }
 
 /**
@@ -739,7 +742,7 @@ function buildRunScriptTool(
         describeCall: ({ description }) => description,
         describeResult: ({ description }, result) => {
             const tools = result.calls.length === 0 ? undefined : result.calls.map((call) => call.tool).join(", ");
-            return description === undefined ? tools : tools === undefined ? description : `${description} (${tools})`;
+            return tools === undefined ? description : `${description} (${tools})`;
         },
         foldCallRecord: (record, by, session) => {
             if (record.run !== undefined) scratch?.recordRun(record.run, by, session);
@@ -753,6 +756,8 @@ function buildRunScriptTool(
         },
         execute: async ({ description, code }, ctx): Promise<Result<RunScriptResult, ToolError>> => {
             const startedAt = performance.now();
+            // A list, a search, and the record of a derivation show the title, thus it has the redaction of the detail of the call.
+            const title = normalizeDetail(description) ?? "Script";
             const script = await scratch?.saveScript({ session: ctx.session, invocationId: ctx.invocationId, code });
             const caller = ctx.session.provenance;
             const tracker = createSubAgentActivityTracker();
@@ -791,7 +796,7 @@ function buildRunScriptTool(
             let hostFailure: HostFailure | undefined;
             const state: ScriptState = {
                 code,
-                description,
+                description: title,
                 reserveCall: () => {
                     const index = started;
                     started += 1;
@@ -959,9 +964,13 @@ function buildRunScriptTool(
                 await unlessHostFailed("the activity part of a script", async () => {
                     if (tracked.part !== null) await ctx.emit({ type: tracked.part.type, data: tracked.part });
                 });
+                await unlessHostFailed("the name of the files of a script", async () => {
+                    const files = [...(script === undefined ? [] : [script]), ...writes.filter((write) => write.isRepeat !== true)];
+                    await scratch?.nameFiles({ session: ctx.session, paths: files.map((file) => file.path), title });
+                });
                 await unlessHostFailed("the file card of a script", async () => {
                     if (writes.length > 0) {
-                        const card = filesCard(description, writes, script);
+                        const card = filesCard(title, writes, script);
                         if (card !== null) await ctx.emit({ type: "data-file-reference", source: caller, data: card });
                     }
                 });

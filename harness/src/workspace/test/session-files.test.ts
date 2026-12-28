@@ -1,6 +1,6 @@
 /**
  * The item of each session file (session-file-sync spec), through the real writers of a session: the scratch
- * directory of `run_script` and the session mutator of `write_file`. Each writer receives `withSessionItems`, as in the
+ * directory of `run_script` and the session mutator of `write_file`. Each writer receives `createNameSessionFiles, withSessionItems`, as in the
  * assembly. The test of the assembly (`runtime/test/assemble.test.ts`) drives one write through the assembled
  * conversation agent.
  */
@@ -22,7 +22,7 @@ import { searchFiles } from "../../state/file-search.js";
 import { createScriptScratch } from "../../tools/script/scratch.js";
 import { createSessionWorkspaceMutator } from "../../tools/workspace/mutator.js";
 import { conversationSessionDir } from "../paths.js";
-import { withSessionItems, type SessionFileWrite, type SyncSessionFile } from "../session-files.js";
+import { createNameSessionFiles, type NameSessionFiles, withSessionItems, type SessionFileWrite, type SyncSessionFile } from "../session-files.js";
 
 const ANALYSIS = "analysis-001";
 const THREAD = "thread-1";
@@ -66,8 +66,8 @@ function mutatorWith(syncSessionFile: SyncSessionFile) {
     return createSessionWorkspaceMutator({ resolveWorkspaceRoot: () => Promise.resolve(root), syncSessionFile });
 }
 
-function scratchWith(syncSessionFile: SyncSessionFile) {
-    return createScriptScratch({ resolveWorkspaceRoot: () => Promise.resolve(root), sessionDir: conversationSessionDir, syncSessionFile });
+function scratchWith(syncSessionFile: SyncSessionFile, nameSessionFiles?: NameSessionFiles) {
+    return createScriptScratch({ resolveWorkspaceRoot: () => Promise.resolve(root), sessionDir: conversationSessionDir, syncSessionFile, nameSessionFiles });
 }
 
 async function writeFile(syncSessionFile: SyncSessionFile, path: string, content: string, threadId = THREAD): Promise<void> {
@@ -103,6 +103,26 @@ describe("the synthesis of a run", () => {
 });
 
 describe("each session file is one item", () => {
+    it("keeps the line of a script as the title of the script and of its derived file", async () => {
+        const deps = { pool, logger: createCapturingLogger() };
+        const scratch = scratchWith(withSessionItems(deps, undefined), createNameSessionFiles(deps));
+        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });
+        const script = await scratch.saveScript({ session, invocationId: "call-9", code: "return 1;" });
+        const written = await scratch.writeDerived({ session, invocationId: "call-9", name: "top.csv", content: "gene,padj\nTP53,1\n" });
+        if (script === undefined || written.status !== "written") throw new Error("the scratch directory wrote no file");
+
+        await scratch.nameFiles({ session, paths: [script.path, written.file.path], title: "Top genes by padj" });
+
+        const { rows } = await pool.query<{ path: string; title: string; kind: string }>(
+            "SELECT path, title, kind FROM cortex_file_notes WHERE analysis_id = $1 ORDER BY path",
+            [ANALYSIS],
+        );
+        expect(rows).toEqual([
+            { path: written.file.path, title: "Top genes by padj", kind: "result-table" },
+            { path: script.path, title: "Top genes by padj", kind: "code" },
+        ]);
+    });
+
     it("records a script and its derived file with no bound notice, owned by the thread of the scratch directory", async () => {
         const scratch = scratchWith(withSessionItems({ pool, logger: createCapturingLogger() }, undefined));
         const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });

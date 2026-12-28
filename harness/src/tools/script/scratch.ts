@@ -23,7 +23,7 @@ import type { Logger } from "../../lib/logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { bindSessionEmit, type ProvenanceSeam, type SessionProvenanceEvent } from "../../provenance/seam.js";
 import { isSafeId, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
-import { syncWrittenFile, type SyncSessionFile } from "../../workspace/session-files.js";
+import { nameWrittenFiles, syncWrittenFile, type NameSessionFiles, type SyncSessionFile } from "../../workspace/session-files.js";
 import { confinedWrite } from "../workspace/mutator.js";
 
 /** The cap of one derived file. It matches the cap of a table read, thus a script can read back what it wrote. */
@@ -37,6 +37,8 @@ export type ScratchFile = {
     readonly path: string;
     readonly hash: string;
     readonly size: number;
+    /** The session held these bytes under this name before the write, thus the file keeps the words that it has. */
+    readonly isRepeat?: boolean;
 };
 
 /** A file that a script read: the analysis-relative path, or the canonical path of a file outside the own tree, and the hash and the size of the bytes that it read. */
@@ -77,6 +79,8 @@ export type ScriptScratch = {
         /** Text lands as UTF-8. */
         readonly content: string | Uint8Array;
     }): Promise<DerivedWrite>;
+    /** Give a script and the files that it made the line that says what the script does. */
+    nameFiles(args: { readonly session: AgentSession; readonly paths: readonly string[]; readonly title: string }): Promise<void>;
     /** Record what one script did to files. A script that read and wrote nothing records nothing. */
     recordRun(record: ScriptRunRecord, by: AnsweredBy, session: AgentSession): void;
 };
@@ -89,6 +93,8 @@ export type ScriptScratchDeps = {
     readonly provenance?: ProvenanceSeam;
     /** The notice of each file that lands, owned by the thread of the session: the host copy, and in the assembled runtime the ledger row. */
     readonly syncSessionFile?: SyncSessionFile;
+    /** The store of the names of the files. Unbound: a list shows the name of each file only. */
+    readonly nameSessionFiles?: NameSessionFiles;
     readonly logger?: Logger;
 };
 
@@ -159,6 +165,8 @@ export function createScriptScratch(deps: ScriptScratchDeps): ScriptScratch {
     }
 
     return {
+        nameFiles: (names) => nameWrittenFiles(deps.nameSessionFiles, logger, names),
+
         async saveScript({ session, invocationId, code }) {
             const { threadId } = analysisScopeOf(session.scope);
             if (threadId === undefined) return undefined;
@@ -194,7 +202,7 @@ export function createScriptScratch(deps: ScriptScratchDeps): ScriptScratch {
                     // A step that runs again after a crash finds its own bytes, and the record of the first write can be missing.
                     const file = { path: `${dir}/${name}`, hash, size: bytes };
                     await syncWrittenFile(deps.syncSessionFile, logger, { session, owner: { kind: "thread", threadId }, ...file, content: data });
-                    return { status: "written", file };
+                    return { status: "written", file: { ...file, isRepeat: true } };
                 }
                 return { status: "refused", reason: `this session already holds a different ${name}, thus this file takes a new name` };
             }

@@ -109,7 +109,8 @@ export type NoticeName =
     | "RunCharge.close"
     | "ArtifactRegistry.sync"
     | "UsageRecorder.record"
-    | "syncSessionFile";
+    | "syncSessionFile"
+    | "nameSessionFiles";
 
 export type GateRefusal =
     | { readonly kind: "failed"; readonly gate: GateName; readonly reason: string; readonly transient: false }

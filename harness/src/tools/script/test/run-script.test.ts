@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { Error as DBOSErrors } from "@dbos-inc/dbos-sdk";
-import { err, errAsync, ok } from "neverthrow";
+import { err, errAsync, ok, okAsync } from "neverthrow";
 import { z } from "zod";
 
 import { CredentialRefused, HostOutage } from "../../../catalog/sign-in.js";
@@ -31,6 +31,7 @@ import { createScriptScratch } from "../scratch.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 import { diskReads, memoryHost } from "../../../workspace/__fixtures__/read-access.js";
 import type { HostFiles } from "../../../workspace/host-files.js";
+import type { NameSessionFiles, SessionFileNames } from "../../../workspace/session-files.js";
 import { createReadFileTool } from "../../workspace/read-file.js";
 
 const searchGene = defineTool({
@@ -55,7 +56,7 @@ const pubmed = defineTool({
 });
 
 async function run(code: string, tools: readonly Tool[] = [searchGene, pubmed]): Promise<RunScriptOutput> {
-    return (await createRunScriptTool(tools).execute({ code }, makeToolContext().ctx))._unsafeUnwrap();
+    return (await createRunScriptTool(tools).execute({ description: "A script.", code }, makeToolContext().ctx))._unsafeUnwrap();
 }
 
 describe("run_script", () => {
@@ -129,7 +130,10 @@ describe("run_script", () => {
             },
         };
         const code = "void tools.slow({}).catch(() => {}); try { await tools.vault({}); } catch {} return 1;";
-        await expect(createRunScriptTool([vault, slow]).execute({ code }, ctx)).rejects.toMatchObject({ name: "HostOutage", cause: outage });
+        await expect(createRunScriptTool([vault, slow]).execute({ description: "A script.", code }, ctx)).rejects.toMatchObject({
+            name: "HostOutage",
+            cause: outage,
+        });
     });
 
     test("runs tools in parallel, and only what the script prints and returns comes back", async () => {
@@ -169,7 +173,7 @@ describe("run_script", () => {
         const tool = createRunScriptTool([lookup]);
 
         const result = (
-            await tool.execute({ code: 'await tools.lookup({ id: "a" }); await tools.lookup({ id: "b" });' }, makeToolContext().ctx)
+            await tool.execute({ description: "A script.", code: 'await tools.lookup({ id: "a" }); await tools.lookup({ id: "b" });' }, makeToolContext().ctx)
         )._unsafeUnwrap();
         tool.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" }, makeSession());
 
@@ -383,7 +387,7 @@ describe("run_script", () => {
 
         (
             await createRunScriptTool([pubmed, slow]).execute(
-                { code: `await tools.pubmed({ query: "x" }); await tools.slow_lookup({});` },
+                { description: "A script.", code: `await tools.pubmed({ query: "x" }); await tools.slow_lookup({});` },
                 { ...ctx, invocationId: "toolu_1" },
             )
         )._unsafeUnwrap();
@@ -462,7 +466,7 @@ describe("run_script", () => {
         const ctx = { ...makeToolContext().ctx, signal: controller.signal };
 
         const rejected = await createRunScriptTool([pubmed])
-            .execute({ code: `return 1;` }, ctx)
+            .execute({ description: "A script.", code: `return 1;` }, ctx)
             .then(
                 () => undefined,
                 (error: unknown) => error,
@@ -475,7 +479,7 @@ describe("run_script", () => {
     test("a script runtime with a wasm path loads the VM from that path", async () => {
         const tool = createRunScriptTool([pubmed], { wasmPath: "/no/such/dir/quickjs.wasm" });
 
-        const result = (await tool.execute({ code: "return 1;" }, makeToolContext().ctx))._unsafeUnwrap();
+        const result = (await tool.execute({ description: "A script.", code: "return 1;" }, makeToolContext().ctx))._unsafeUnwrap();
 
         expect(result.ok).toBe(false);
         expect(result.error).toContain("/no/such/dir/quickjs.wasm");
@@ -533,12 +537,13 @@ describe("run_script with a scratch directory", () => {
         rmSync(root, { recursive: true, force: true });
     });
 
-    function setup(): { tool: Tool; ctx: ToolContext; emitted: unknown[] } {
+    function setup(nameSessionFiles?: NameSessionFiles): { tool: Tool; ctx: ToolContext; emitted: unknown[] } {
         const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
         const scratch = createScriptScratch({
             resolveWorkspaceRoot,
             sessionDir: conversationSessionDir,
             provenance: { emitSessionEvent: (event) => events.push(event) },
+            nameSessionFiles,
         });
         const fileTools = createScriptFileTools({
             workspaceFs: createWorkspaceFilesystem(diskReads({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot })),
@@ -579,6 +584,32 @@ describe("run_script with a scratch directory", () => {
         expect(result).toMatchObject({ ok: true, value: 2, script: `${dir}/scripts/toolu_1.js`, files: [`${dir}/derived/top.csv`] });
         expect(readFileSync(join(root, dir, "scripts/toolu_1.js"), "utf8")).toBe(code);
         expect(readFileSync(join(root, dir, "derived/top.csv"), "utf8")).toBe("gene,padj\nTP53,0.001\nKIT,0.03\n");
+    });
+
+    test("names the script and its file with the line of the agent, and keeps the words of a file that it only writes again", async () => {
+        const named: SessionFileNames[] = [];
+        // The key is in two parts, thus the secret scan of the repository does not read it as a key.
+        const splitKey = ["ghp_", "x7Kq2ZmR9tLw4VbN 8cYh3JpGd6TsXe1UaWo5"].join("");
+        const { tool, ctx } = setup((names) => {
+            named.push(names);
+            return okAsync(undefined);
+        });
+        const dir = conversationSessionDir(THREAD);
+
+        (await tool.execute({ description: "Significant genes", code }, ctx))._unsafeUnwrap();
+        (await tool.execute({ description: `The same genes, api_key=hunter2hunter2, ${splitKey}`, code }, { ...ctx, invocationId: "toolu_2" }))._unsafeUnwrap();
+
+        expect(named.map(({ paths }) => paths)).toEqual([[`${dir}/scripts/toolu_1.js`, `${dir}/derived/top.csv`], [`${dir}/scripts/toolu_2.js`]]);
+        expect(named[0]?.title).toBe("Significant genes");
+        expect(named[1]?.title).toStartWith("The same genes");
+        expect(named[1]?.title).not.toContain("hunter2");
+        expect(named[1]?.title).not.toContain("x7Kq2ZmR9tLw4VbN");
+    });
+
+    test("gives its result when the store of the names fails", async () => {
+        const { tool, ctx } = setup(() => errAsync({ reason: "the store does not answer" }));
+
+        expect((await tool.execute({ description: "Significant genes", code }, ctx))._unsafeUnwrap()).toMatchObject({ ok: true, value: 2 });
     });
 
     test("gives no value for a nested call, in an event or in a frame", async () => {
@@ -628,7 +659,7 @@ describe("run_script with a scratch directory", () => {
     test("a live copy of the nested calls goes at the first call, and the stored part goes at the end", async () => {
         const { tool, ctx, emitted } = setup();
 
-        (await tool.execute({ code }, ctx))._unsafeUnwrap();
+        (await tool.execute({ description: "Derives a table", code }, ctx))._unsafeUnwrap();
 
         const Activity = z.object({ type: z.literal("data-subagent-activity"), transient: z.boolean().optional() });
         const copies = emitted.flatMap((event) => {
@@ -645,7 +676,7 @@ describe("run_script with a scratch directory", () => {
     test("the fold of the call record gives provenance the script, the table it read, and the file it derived", async () => {
         const { tool, ctx } = setup();
 
-        const result = (await tool.execute({ code }, ctx))._unsafeUnwrap();
+        const result = (await tool.execute({ description: "Derives a table", code }, ctx))._unsafeUnwrap();
         tool.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" }, makeSession());
 
         const dir = conversationSessionDir(THREAD);
@@ -700,7 +731,7 @@ describe("run_script with a scratch directory", () => {
         const before = vaultFailure;
         vaultFailure = new CredentialRefused("the mandate is closed");
         try {
-            const failed: unknown = await tool.execute({ code: refusedCode }, ctx).then(
+            const failed: unknown = await tool.execute({ description: "Derives a table", code: refusedCode }, ctx).then(
                 () => undefined,
                 (failure: unknown) => failure,
             );
@@ -726,7 +757,7 @@ describe("run_script with a scratch directory", () => {
             if (frame.type === "data-file-reference") throw new Error("the stream does not answer");
         };
 
-        const failed: unknown = await tool.execute({ code: outageCode }, { ...ctx, emit }).then(
+        const failed: unknown = await tool.execute({ description: "Derives a table", code: outageCode }, { ...ctx, emit }).then(
             () => undefined,
             (failure: unknown) => failure,
         );
@@ -744,7 +775,7 @@ describe("run_script with a scratch directory", () => {
             shown.push(frame.type);
         };
 
-        await expect(tool.execute({ code: outageCode }, { ...ctx, emit })).rejects.toMatchObject({ name: "HostOutage" });
+        await expect(tool.execute({ description: "Derives a table", code: outageCode }, { ...ctx, emit })).rejects.toMatchObject({ name: "HostOutage" });
 
         expect(shown).toContain("data-file-reference");
     });
@@ -759,7 +790,7 @@ describe("run_script with a scratch directory", () => {
             if (frame.type === "data-file-reference") throw fatal;
         };
 
-        await expect(tool.execute({ code: outageCode }, { ...ctx, emit })).rejects.toBe(fatal);
+        await expect(tool.execute({ description: "Derives a table", code: outageCode }, { ...ctx, emit })).rejects.toBe(fatal);
     });
 
     test("a script that catches an outage reads no reason of the host", async () => {
@@ -770,7 +801,7 @@ describe("run_script with a scratch directory", () => {
             }
         `;
 
-        await expect(tool.execute({ code: outageCode }, ctx)).rejects.toMatchObject({ message: "the vault does not answer" });
+        await expect(tool.execute({ description: "Derives a table", code: outageCode }, ctx)).rejects.toMatchObject({ message: "the vault does not answer" });
 
         const written = readFileSync(join(root, conversationSessionDir(THREAD), "derived/why.csv"), "utf8");
         expect(written).toContain("a service of the host does not answer");
@@ -833,7 +864,12 @@ describe("withRunScript", () => {
 describe("run_script in the loop", () => {
     test("a request declares run_script and not the script tools, and the script result reaches the next request", async () => {
         const model = scriptedModel([
-            callTools(toolCall("c1", RUN_SCRIPT_TOOL_ID, { code: 'const r = await tools.pubmed({ query: "FOXP3" }); return r.totalFound;' })),
+            callTools(
+                toolCall("c1", RUN_SCRIPT_TOOL_ID, {
+                    description: "A script.",
+                    code: 'const r = await tools.pubmed({ query: "FOXP3" }); return r.totalFound;',
+                }),
+            ),
             reply([text("Three papers.")]),
         ]);
         const agent: AgentDefinition = { id: "a", systemPrompt: "s", model: "m", tools: [searchGene], scriptTools: [pubmed], maxIterations: 3 };
@@ -874,13 +910,13 @@ describe("run_script — the values of a call", () => {
     }
 
     test("shows the code of the script as javascript code", async () => {
-        const { started } = await callOf({ code: "return 1 + 1" });
+        const { started } = await callOf({ description: "A script.", code: "return 1 + 1" });
 
         expect(started.input).toEqual({ kind: "code", language: "javascript", text: "return 1 + 1", cut: false });
     });
 
     test("shows the output, then the value of a script that succeeded", async () => {
-        const { finished } = await callOf({ code: 'text("hello"); return { n: 2 };' });
+        const { finished } = await callOf({ description: "A script.", code: 'text("hello"); return { n: 2 };' });
 
         expect(finished.outcome).toBe("ok");
         expect(finished.result).toEqual({
@@ -893,22 +929,22 @@ describe("run_script — the values of a call", () => {
     });
 
     test("leaves out the output of a script that printed nothing, and the value of a script that returned nothing", async () => {
-        const returned = await callOf({ code: "return 5" });
-        const printed = await callOf({ code: 'text("only")' });
+        const returned = await callOf({ description: "A script.", code: "return 5" });
+        const printed = await callOf({ description: "A script.", code: 'text("only")' });
 
         expect(returned.finished.result).toEqual({ kind: "fields", fields: [{ name: "value", kind: "json", text: "5", cut: false }] });
         expect(printed.finished.result).toEqual({ kind: "fields", fields: [{ name: "output", kind: "text", text: "only", cut: false }] });
     });
 
     test("gives no result for a script that printed nothing and returned nothing", async () => {
-        const { finished } = await callOf({ code: "const x = 1;" });
+        const { finished } = await callOf({ description: "A script.", code: "const x = 1;" });
 
         expect(finished.outcome).toBe("ok");
         expect(finished.result).toBeUndefined();
     });
 
     test("shows the failure first, then the output, of a failed script that is an ok outcome", async () => {
-        const { finished } = await callOf({ code: 'text("start"); throw new Error("boom");' });
+        const { finished } = await callOf({ description: "A script.", code: 'text("start"); throw new Error("boom");' });
 
         expect(finished.outcome).toBe("ok");
         expect(finished.result).toMatchObject({
@@ -923,7 +959,7 @@ describe("run_script — the values of a call", () => {
     });
 
     test("names no nested call in the result", async () => {
-        const { finished } = await callOf({ code: 'await tools.pubmed({ query: "FOXP3" }); return 1;' });
+        const { finished } = await callOf({ description: "A script.", code: 'await tools.pubmed({ query: "FOXP3" }); return 1;' });
 
         expect(finished.result).toEqual({ kind: "fields", fields: [{ name: "value", kind: "json", text: "1", cut: false }] });
         expect(JSON.stringify(finished.result)).not.toContain("pubmed");

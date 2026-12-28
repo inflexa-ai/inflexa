@@ -136,7 +136,7 @@ describe("read_pdf", () => {
         ]);
 
         const code = 'return (await tools.read_pdf({ path: "data/inputs/f1/paper.pdf" })).totalPages;';
-        const result = (await script.execute({ code }, ctx()))._unsafeUnwrap();
+        const result = (await script.execute({ description: "A script.", code }, ctx()))._unsafeUnwrap();
         script.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" }, ctx().session);
 
         expect(result).toMatchObject({ ok: true, value: 1 });
@@ -277,7 +277,7 @@ describe("read_table", () => {
         const script = createRunScriptTool([tool("read_table")]);
 
         const code = 'const t = await tools.read_table({ path: "runs/r1/s1/output/wide.csv" }); return t.rowCount;';
-        const result = (await script.execute({ code }, ctx()))._unsafeUnwrap();
+        const result = (await script.execute({ description: "A script.", code }, ctx()))._unsafeUnwrap();
 
         expect(result).toMatchObject({ ok: true, value: 100_000 });
         expect(result.calls.map((call) => ({ tool: call.tool, ok: call.ok }))).toEqual([{ tool: "read_table", ok: true }]);

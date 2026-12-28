@@ -81,7 +81,7 @@ import type { ReferenceResolver, ReportResolverScope } from "../report-model/ref
 import { createReportVersionStore } from "../state/report-versions.js";
 import { createToolOutputStore } from "../state/tool-outputs.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
-import { withSessionItems, type SyncSessionFile } from "../workspace/session-files.js";
+import { createNameSessionFiles, withSessionItems, type SyncSessionFile } from "../workspace/session-files.js";
 import { createAskGateway, type AskGateway } from "../tools/approval/gateway.js";
 import { resolveReportAssetFromInstallation } from "../report-render/asset-lookup.js";
 import type { ResolveReportAsset } from "../report-render/assets.js";
@@ -168,6 +168,7 @@ export type ConversationAssemblyDeps = Omit<
     | "resolveReportAsset"
     | "registerSubAgent"
     | "syncSessionFile"
+    | "nameSessionFiles"
     | "downloads"
     | "inbox"
     | "instances"
@@ -508,7 +509,9 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     }
 
     const toolOutputStore = createToolOutputStore(conversation.pool);
-    const syncSessionFile = withSessionItems({ pool: conversation.pool, logger: conversation.logger ?? createNoopLogger() }, deps.syncSessionFile);
+    const sessionItems = { pool: conversation.pool, logger: conversation.logger ?? createNoopLogger() };
+    const syncSessionFile = withSessionItems(sessionItems, deps.syncSessionFile);
+    const nameSessionFiles = createNameSessionFiles(sessionItems);
     // One view of the catalog for each agent of the runtime: the same connectors, credentials, and MCP servers.
     const mcp = createMcpConnections({ logger: conversation.logger, maxConnections: deps.mcp.maxConnections });
     const services: CatalogServices = {
@@ -694,6 +697,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         // report session. The same seam reaches the report agent below.
         provenance: deps.provenance,
         syncSessionFile,
+        nameSessionFiles,
         registerSubAgent: registerPausingSubAgent,
         downloads,
         inbox: { kinds: inboxKinds, watches: threadWatches },
@@ -743,6 +747,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         resolveAsset: resolveReportAsset,
         provenance: deps.provenance,
         syncSessionFile,
+        nameSessionFiles,
         logger: conversation.logger,
         toolOutputStore,
         scriptRuntime: conversation.scriptRuntime,
