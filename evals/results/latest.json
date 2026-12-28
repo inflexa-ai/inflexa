@@ -3,6 +3,7 @@
   "commit": "77b6f3d92..961400819",
   "date": "2026-12-28",
   "promptDigest": "8c2f45cb5b7d0d3c..6a17612715c0af39",
+  "note": "This is not one full run. It joins the newest result of each case from the runs of 2026-12-28, thus the commit and the prompt digest are ranges, and older results had older prompts and graders.",
   "cases": [
     {"id":"adhoc-run-titled","passed":5,"trials":5,"tokens":160392},
     {"id":"adhoc-run-titled-held-out","passed":5,"trials":5,"tokens":160926},
