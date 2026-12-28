@@ -634,7 +634,7 @@ export const VIEW_MEMBERS = {
         time: drawn("none"),
         channels: drawn("show_file"),
         ranges: drawn("none"),
-        colors: held("none"),
+        colors: drawn("none"),
         camera: held("none"),
         hideRegions: held("none"),
         region: held("person"),
