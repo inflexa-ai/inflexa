@@ -96,10 +96,10 @@ A completed run has one summary for each step. When the run had summaries and
 no blocker, it also has a run synthesis: findings (with claim, verdict,
 confidence, confirmation mechanism, citations, files, and deliverables) and
 limitations. The report of the run agent and \`inspect_run\`
-give the \`synthesisPath\`. Start from the synthesis, and read a step summary for the
-evidence behind a finding. Without a synthesis, integrate the step summaries
-yourself. Group findings by biological theme, and keep well-supported findings
-apart from speculation.
+give the \`synthesisPath\`. Start from the synthesis, and without one from the step
+summaries. The evidence of the project shows each finding with its limits, thus
+give the strongest finding and what it means, and not the list. Keep your own
+reading of a table for a question about it, and mark it as your reading.
 
 For a question about a drug, a target, or a biomarker, keep predictive and
 prognostic apart, and rest no claim on one source.
