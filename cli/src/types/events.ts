@@ -40,7 +40,7 @@ export type RunObservedSnapshot = {
         /** The plan author's phrase for the step; falls back to its id when the plan has none. */
         name: string;
         agent: string;
-        status: "pending" | "queued" | "running" | "completed" | "failed" | "skipped";
+        status: "pending" | "running" | "completed" | "failed" | "skipped" | "canceled" | "blocked";
         durationMs?: number;
         error?: string;
     }[];

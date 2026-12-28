@@ -133,7 +133,7 @@ export type ConversationRouteOpts<P = ReadPool> = {
     /** The sweep of the queued package adds at the end of each turn. Real: `startPendingFlushChild`. */
     readonly flushPendingAdds: () => void;
     /** Emit a signed session provenance event when a canonical conversation row is created. */
-    readonly emitSessionEvent?: (event: SessionProvenanceEvent) => void;
+    readonly emitSessionEvent: (event: SessionProvenanceEvent) => void;
     readonly sse: SseOpts;
 };
 
@@ -151,7 +151,7 @@ export const DEFAULT_CONVERSATION_ROUTE_OPTS: ConversationRouteOpts = {
     connection: resolveModelConnection,
     readCredentialVerdict,
     flushPendingAdds: () => void startPendingFlushChild(),
-    emitSessionEvent: (event) => provenanceSeam()?.emitSessionEvent?.(event),
+    emitSessionEvent: (event) => provenanceSeam()?.emitSessionEvent(event),
     sse: DEFAULT_SSE_OPTS,
 };
 
@@ -200,48 +200,20 @@ const askReplyBody = z.discriminatedUnion("kind", [
 export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, opts: ConversationRouteOpts<P>): Hono<ServerEnv<ConversationRuntime<P>>> {
     const routes = new Hono<ServerEnv<ConversationRuntime<P>>>();
     const runtime = requireRuntime(boot);
-    const resolvingByAnalysis = new Map<string, Promise<void>>();
-    const recordedCreatedThreads = new Set<string>();
-    const emitSession = opts.emitSessionEvent ?? ((event: SessionProvenanceEvent) => provenanceSeam()?.emitSessionEvent?.(event));
 
-    async function withConversationResolveLock<T>(analysisId: string, fn: () => Promise<T>): Promise<T> {
-        const previous = resolvingByAnalysis.get(analysisId) ?? Promise.resolve();
-        let release!: () => void;
-        const next = new Promise<void>((resolve) => {
-            release = resolve;
-        });
-        const tail = previous.then(() => next);
-        resolvingByAnalysis.set(analysisId, tail);
-        await previous;
-        try {
-            return await fn();
-        } finally {
-            release();
-            if (resolvingByAnalysis.get(analysisId) === tail) resolvingByAnalysis.delete(analysisId);
-        }
-    }
+    /** The conversation of the analysis. The one call that makes it records the start of the session. */
+    const conversationOf = (pool: P, analysisId: string): ResultAsync<Thread, DbError> =>
+        opts
+            .threads(pool)
+            .resolveConversationThread(analysisId, "local")
+            .map(({ thread, created }) => {
+                if (created) opts.emitSessionEvent({ type: "create-session", analysisId, threadId: thread.threadId, sessionKind: "conversation" });
+                return thread;
+            });
 
     routes.get("/:analysisId/conversation", runtime, async (c) => {
         const analysisId = c.req.param("analysisId");
-        const { pool, reads } = c.get("runtime");
-        const resolved = await withConversationResolveLock(analysisId, async () => {
-            const existing = await opts.threads(reads).listThreads({ analysisId, type: "conversation", page: 1, perPage: 1 });
-            // Never insert blindly if we cannot determine whether a conversation row already exists:
-            // otherwise a newly created session could escape signed create-session provenance.
-            if (existing.isErr()) return existing;
-            const existedBefore = existing.value.total > 0;
-            const threadResult = await opts.threads(pool).resolveConversationThread(analysisId, "local");
-            if (threadResult.isOk() && !existedBefore && !recordedCreatedThreads.has(threadResult.value.threadId)) {
-                recordedCreatedThreads.add(threadResult.value.threadId);
-                emitSession({
-                    type: "create-session",
-                    analysisId,
-                    threadId: threadResult.value.threadId,
-                    sessionKind: "conversation",
-                });
-            }
-            return threadResult;
-        });
+        const resolved = await conversationOf(c.get("runtime").pool, analysisId);
         if (resolved.isErr()) return internalError(c, resolved.error, "resolve the conversation");
         const thread = resolved.value;
         // Conversation binding must succeed even if auxiliary activity reads fail transiently.
@@ -497,7 +469,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
             return apiError(c, "agent_thread", "The thread belongs to an agent instance. Only the chat agent of its conversation sends to it.");
         }
         if (thread.value.threadType === "conversation") {
-            const canonical = await opts.threads(pool).resolveConversationThread(analysisId, "local");
+            const canonical = await conversationOf(pool, analysisId);
             if (canonical.isErr()) return internalError(c, canonical.error, "resolve the conversation");
             if (canonical.value.threadId !== threadId) return threadNotFound(c);
         }

@@ -4009,6 +4009,12 @@ A raise MUST keep the later of the stored time and the new time, thus a raise ne
 - **WHEN** a client requests `GET /api/v1/analyses/a1/conversation` twice
 - **THEN** both requests return `200` with the same `ThreadSummary` id and live activity
 
+#### Scenario: One record of the start of the conversation
+
+- **GIVEN** an analysis with no conversation
+- **WHEN** two clients request the conversation at the same time, or a chat resolves it
+- **THEN** only the call that makes the thread records its `create-session` event
+
 ### Requirement: Thread routes refuse unknown thread ids and omit multi-session mutations
 
 `POST {T}/chat`, `GET {T}/stream`, `GET {T}/agents`, `DELETE {T}/inbox/:messageId`, and `GET {T}/background` MUST return `404 not_found` when `threadId` does not name a live thread of `analysisId`. Multi-session mutation routes (`PATCH {T}`, `DELETE {T}`, `POST {T}/restore`, `POST {T}/purge`) MUST NOT be mounted.
