@@ -29,8 +29,8 @@ case "${1:-}" in
   image)
     docker build --quiet --target runtime --tag data-reader . >/dev/null
     docker build --quiet --target function --tag data-reader-function . >/dev/null
-    # <port> <path> <body> <expected answer> <arguments of docker run>. The service listens only after its first decoder ran in the lock.
-    # A request with no grant then gets the refusal of the contract.
+    # <port> <path> <body> <expected answer> <arguments of docker run>. The service listens only after its first decoder ran.
+    # A request with no grant then gets the refusal of the contract. A container permits the lock, thus the log says nothing of it.
     refuses() (
       reader="$(docker run --detach --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
         --env GRANT_KEYS_URL=http://127.0.0.1:1/keys --publish "127.0.0.1::$1" "${@:5}")"
@@ -40,7 +40,7 @@ case "${1:-}" in
         "http://$port$2" | tr '\0' '|')" || true
       echo "$answer"
       # shellcheck disable=SC2053 # The expected answer is a pattern.
-      if [[ $answer != $4 ]]; then
+      if [[ $answer != $4 || $(docker logs "$reader" 2>&1) == *"without the lock"* ]]; then
         docker logs "$reader"
         exit 1
       fi

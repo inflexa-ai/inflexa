@@ -248,4 +248,6 @@ A host signs the grant after it checked the right of the person. It is a JWT, si
 
 A range must give 206 with a `Content-Range` that is exactly the asked range of `size` bytes. A 404 or a 412, or another full size, is `file_changed`. Each other answer is `storage_failed`.
 
+A platform can refuse the lock of the decoders. A hostile file can then see the other grants that this reader gets. [`README.md`](./README.md), "A platform without the lock", says what still holds. The host decides if that is enough for its files.
+
 [`tests/fixtures`](./tests/fixtures) holds one grant that a test key signed, and its key set. A host can use the same two files in its own tests.

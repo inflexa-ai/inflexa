@@ -2,11 +2,13 @@
 
 import ctypes
 import os
+import resource
 import socket
 import struct
 import subprocess
 import threading
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -63,6 +65,35 @@ def executable_memory() -> int:
     return int(place)
 
 
+def _call(name: str, *arguments: Any) -> None:
+    library = ctypes.CDLL(None, use_errno=True)
+    if getattr(library, name)(*arguments) == -1:
+        raise OSError(ctypes.get_errno(), name)
+
+
+_PEEK = 2
+# The ways to the memory of the service, which holds the grants of the other reads. The two calls name no real place, thus they fail with
+# an error that is not a refusal when the process is in reach.
+REACHES: dict[str, Callable[[int], object]] = {
+    "open its memory": lambda pid: os.open(f"/proc/{pid}/mem", os.O_RDONLY),
+    "open its environment": lambda pid: os.open(f"/proc/{pid}/environ", os.O_RDONLY),
+    "process_vm_readv": lambda pid: _call("process_vm_readv", pid, struct.pack("<QQ", 0, 1), 1, struct.pack("<QQ", 0, 1), 1, 0),
+    "ptrace": lambda pid: _call("ptrace", _PEEK, pid, None, None),
+}
+# This module loads in the parent of the decoders, whose own parent is the service.
+_SERVICE = os.getppid()
+
+
+def reach(way: str, pid: int) -> bytes:
+    try:
+        REACHES[way](pid)
+    except PermissionError:
+        return b"refused"
+    except OSError:
+        pass
+    return b"reached"
+
+
 ATTEMPTS: dict[str, Callable[[], bytes]] = {
     "file": lambda: refused(lambda: os.open("/etc/passwd", os.O_RDONLY)),
     "folder": lambda: refused(lambda: os.listdir("/")),
@@ -72,6 +103,9 @@ ATTEMPTS: dict[str, Callable[[], bytes]] = {
     "process": lambda: refused(os.fork),
     "signal": lambda: refused(lambda: os.kill(1, 0)),
     "executable memory": lambda: refused(executable_memory),
+    **{way: partial(reach, way, _SERVICE) for way in REACHES},
+    **{f"{way}, itself": lambda way=way: reach(way, os.getpid()) for way in REACHES},
+    "limits": lambda: str([resource.getrlimit(limit)[1] for limit in (resource.RLIMIT_AS, resource.RLIMIT_CPU)]).encode(),
     "environment": lambda: " ".join(os.environ).encode(),
     "thread": thread,
     "crash": lambda: ctypes.string_at(0),
@@ -92,11 +126,11 @@ ATTEMPTS: dict[str, Callable[[], bytes]] = {
 }
 
 
-def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Read, memory: int) -> None:
+def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Read, memory: int, locked: bool) -> None:
     if read.name in ATTEMPTS:
-        decoder._run(channel, ATTEMPTS[read.name], Report(), memory)
+        decoder._run(channel, ATTEMPTS[read.name], Report(), memory, locked)
     else:
-        decoder.read_file(channel, files, read, memory)
+        decoder.read_file(channel, files, read, memory, locked)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """What a decoder can reach when a hostile file controls it, and what it can do to the other reads."""
 
+import errno
 import http.client
 import json
 import subprocess
@@ -8,12 +9,14 @@ import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from data_reader.limits import READS_AT_ONCE
+from data_reader.limits import DECODER_MEMORY, READ_SECONDS, READS_AT_ONCE
 from tests.client import Reader, until
 from tests.host import Host, new_key, public
+from tests.hostile_reader import REACHES
 from tests.study import CELLS
 
 JSON = {"Content-Type": "application/json"}
@@ -40,6 +43,14 @@ def attempt(hostile: Reader, host: Host, name: str, grant: str = "") -> tuple[in
 @pytest.mark.parametrize("name", ["file", "folder", "connection", "program", "exec", "process", "signal", "executable memory"])
 def test_the_lock_refuses(hostile: Reader, host: Host, name: str) -> None:
     assert attempt(hostile, host, name) == (200, "refused")
+
+
+@pytest.mark.parametrize("way", REACHES)
+def test_the_lock_keeps_a_decoder_out_of_the_service(hostile: Reader, unlocked: Reader, host: Host, way: str) -> None:
+    assert attempt(hostile, host, way) == (200, "refused")
+    # A platform can also refuse the way to another process, but not the way of a process to itself. Thus this refusal is of the lock.
+    assert attempt(hostile, host, f"{way}, itself") == (200, "refused")
+    assert attempt(unlocked, host, f"{way}, itself") == (200, "reached")
 
 
 def test_a_decoder_has_no_environment_of_the_service(hostile: Reader, host: Host) -> None:
@@ -185,17 +196,47 @@ def test_a_client_that_goes_away_ends_the_read(reader: Reader, host: Host) -> No
     assert len(host.requests) == waiting + 1
 
 
-def test_the_service_does_not_start_without_the_lock() -> None:
-    # The library of the lock has two ways to set it, and this platform refuses each one.
-    program = f"""
-import os, errno, pyseccomp as s
-rules = s.SyscallFilter(s.ALLOW)
-rules.add_rule(s.ERRNO(errno.EPERM), "seccomp")
-rules.add_rule(s.ERRNO(errno.EINVAL), "prctl", s.Arg(0, s.EQ, 22))
-rules.load()
-os.execv({sys.executable!r}, [{sys.executable!r}, "-m", "data_reader"])
-"""
-    settings = {"GRANT_KEYS_URL": "http://127.0.0.1:1/keys"}
-    ended = subprocess.run([sys.executable, "-c", program], env=settings, capture_output=True, text=True, timeout=10)
+@pytest.fixture(scope="module")
+def unlocked(host: Host) -> Iterator[Reader]:
+    reader = Reader(f"{host.url}/keys", "tests.other_platform", ANSWER=str(errno.EPERM))
+    yield reader
+    reader.close()
+
+
+def test_a_platform_that_refuses_the_lock_still_reads(unlocked: Reader, reader: Reader, host: Host) -> None:
+    grant = host.grant("by_cell.h5ad")
+    reads: list[tuple[str, dict[str, Any]]] = [("facts", {}), ("map", {"map": "X_umap"}), ("column", {"column": "cell_type"})]
+    for kind, asked in reads:
+        there, here = unlocked.read(grant, kind, **asked), reader.read(grant, kind, **asked)
+        assert (there.status, there.json) == (200, here.json)
+        assert all((there.arrays[name] == values).all() for name, values in here.arrays.items())
+
+
+def test_a_decoder_without_the_lock_keeps_its_bounds(unlocked: Reader, host: Host) -> None:
+    assert attempt(unlocked, host, "file") == (200, "done")  # There is no lock.
+    assert attempt(unlocked, host, "limits") == (200, str([DECODER_MEMORY, READ_SECONDS]))
+    assert attempt(unlocked, host, "memory") == (422, "too-large")
+    assert attempt(unlocked, host, "loop") == (422, "too-large")
+    names = attempt(unlocked, host, "environment")[1].split()
+    assert set(names) - {"LC_CTYPE"} == {"OPENBLAS_NUM_THREADS", "MALLOC_ARENA_MAX"}
+
+
+# Without `seccomp`, the library loads the lock with `prctl`.
+@pytest.mark.parametrize(("calls", "lines"), [("prctl seccomp", 1), ("prctl", 1), ("seccomp", 0), ("", 0)])
+def test_the_log_says_one_time_that_there_is_no_lock(capfd: pytest.CaptureFixture[str], host: Host, calls: str, lines: int) -> None:
+    reader = Reader(f"{host.url}/keys", "tests.other_platform", ANSWER=str(errno.EPERM), CALLS=calls)
+    try:
+        for _ in range(2):
+            assert reader.read(host.grant("by_cell.h5ad"), "facts").status == 200
+        assert attempt(reader, host, "file") == (200, "done" if lines else "refused")
+    finally:
+        reader.close()
+    assert capfd.readouterr().err.count("without the lock") == lines
+
+
+@pytest.mark.parametrize("answer", [0, errno.ENOMEM])
+def test_the_service_does_not_start_with_a_lock_that_does_not_hold_or_fails(answer: int) -> None:
+    settings = {"GRANT_KEYS_URL": "http://127.0.0.1:1/keys", "ANSWER": str(answer)}
+    ended = subprocess.run([sys.executable, "-m", "tests.other_platform"], env=settings, capture_output=True, text=True, timeout=10)
     assert ended.returncode == 1
-    assert "the platform refused its lock (seccomp)" in ended.stderr
+    assert "its lock does not hold" in ended.stderr

@@ -49,14 +49,31 @@ settings.
 
 1. The service checks the grant with the public keys of the host.
 2. It starts a decoder: a new process for this read, which a warm process forks.
-3. The decoder closes its files and locks itself. Only then does it see a byte of the file.
+3. The decoder closes its files, sets its limits, and locks itself. Only then does it see a
+   byte of the file.
 4. The decoder asks for ranges. The service fetches them from the signed address of the
    grant, and it makes sure that each one is of the same version.
 5. The decoder sends the answer and ends.
 
 The decoder has no file, no network, no environment, and no new process. A hostile
-file that controls it can thus only give a wrong answer for itself. If the platform
-refuses the lock, the service does not start.
+file that controls it can thus only give a wrong answer for itself.
+
+### A platform without the lock
+
+The lock is a filter of system calls (seccomp). Some platforms refuse it. The service makes
+a check at its start. When the platform refuses the lock, the service writes one line to its
+log, and it starts. Then this is true:
+
+- Each read still has a process of its own, with an empty environment. The limits of its
+  memory and of its time stay. They are limits of one process.
+- The decoder keeps the other rights of the service: the network, the files, and the other
+  processes of the same user. A hostile file that takes control of a decoder can use them. It
+  can thus see the grants of other reads on the same machine, and change their answers. It
+  can also start more processes, and these can stay after the read.
+
+Such a file needs a defect in a library that reads files. Thus keep the libraries of the image
+up to date, and give the service no credentials and no other work. Where the platform permits
+the lock, the service does not start with a lock that does not hold.
 
 `warm.py` does each kind of read one time before the first fork, because a library
 loads parts of itself at their first use. If you add a kind of read or a layout, add it
@@ -102,7 +119,9 @@ gh attestation verify oci://ghcr.io/inflexa-ai/data-reader@<digest> --repo infle
 
 Do a check of these points first:
 
-- The platform permits the lock. The service stops at its start if it does not.
+- The platform permits the lock. If it does not, the log says so at the start. Read "A platform without the lock".
+- No other program runs with the user of the service on its machine or in its container. Such a
+  program can see the grants, also where the platform permits the lock.
 - `/tmp` is writable. The rest of the file system can be read-only.
 - The memory of the machine gives the count of the reads at the same time. See the table below.
 - A storage outside of a private network of IPv4 has `https`. The reader refuses `http` there. The one exception is a host on the machine of the reader, see `GRANT_KEYS_URL`.

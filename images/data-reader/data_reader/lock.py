@@ -1,5 +1,6 @@
-"""The lock of the process that decodes a file."""
+"""The bounds and the lock of the process that decodes a file."""
 
+import ctypes
 import errno
 import os
 import resource
@@ -42,6 +43,8 @@ _PERMITTED = (
 
 _CLONE_THREAD = 0x10000
 _PROT_EXEC = 4
+_NO_NEW_PRIVILEGES = 38
+_SET_FILTER = 1
 
 
 def keep_only(descriptor: int) -> None:
@@ -50,12 +53,25 @@ def keep_only(descriptor: int) -> None:
     os.closerange(1, os.sysconf("SC_OPEN_MAX"))
 
 
-def lock(memory: int) -> None:
-    """Take the rights of this process away, for good. An OSError or a RuntimeError means that the platform refused."""
+def bound(memory: int) -> None:
     resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
     resource.setrlimit(resource.RLIMIT_CPU, (READ_SECONDS, READ_SECONDS))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
+
+def refused() -> bool:
+    """Whether the platform forbids one of the two calls that load a lock. The library has one error for each failure of the system."""
+    library = ctypes.CDLL(None, use_errno=True)
+    seccomp = pyseccomp.resolve_syscall(pyseccomp.system_arch(), "seccomp")
+    # Without a filter, the second call always fails. EFAULT then means that the platform permits it.
+    for call, *arguments in ((library.prctl, _NO_NEW_PRIVILEGES, 1, 0, 0, 0), (library.syscall, seccomp, _SET_FILTER, 0, None)):
+        if call(*arguments) == -1 and ctypes.get_errno() == errno.EPERM:
+            return True
+    return False
+
+
+def lock() -> pyseccomp.SyscallFilter:
+    """The lock. Its `load` takes the rights of this process away, for good."""
     rules = pyseccomp.SyscallFilter(defaction=pyseccomp.ERRNO(errno.EACCES))
     for name in _PERMITTED:
         rules.add_rule(pyseccomp.ALLOW, name)
@@ -65,4 +81,4 @@ def lock(memory: int) -> None:
     rules.add_rule(pyseccomp.ERRNO(errno.ENOSYS), "clone3")
     for name in ("mmap", "mprotect"):
         rules.add_rule(pyseccomp.ALLOW, name, pyseccomp.Arg(2, pyseccomp.MASKED_EQ, _PROT_EXEC, 0))
-    rules.load()
+    return rules
