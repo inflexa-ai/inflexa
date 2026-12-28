@@ -22,7 +22,7 @@
  * schema without a deliberate decision about whether the agent needs to see it.
  */
 
-import { buildIndexRootProfilesOrientation } from "../app/data-profile-orientation.js";
+import { buildIndexRootProfilesOrientation, isWholeOrientation } from "../app/data-profile-orientation.js";
 import type { ProfiledIndexRoot } from "../app/session-profiles.js";
 import type { ResourceSpec } from "../config/resource-limits.js";
 import { MAX_FILES_NOT_STORED } from "../execution/artifact-registry.js";
@@ -529,7 +529,11 @@ export function renderOrientation(profiles: readonly ProfiledIndexRoot[]): strin
     if (orientation === undefined || orientation.trim().length === 0) return "";
     return section(
         "Data orientation",
-        `${orientation}\n\nThis is a bounded projection. \`inspect_data_profile\` gives the full profile when this section does not answer a question about the data.`,
+        `${orientation}\n\n${
+            isWholeOrientation(orientation)
+                ? "This section gives each item of the profile, and `inspect_data_profile` gives the same facts."
+                : "This is a bounded projection. `inspect_data_profile` gives the full profile when this section does not answer a question about the data."
+        }`,
     );
 }
 
