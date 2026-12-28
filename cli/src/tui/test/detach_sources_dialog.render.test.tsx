@@ -10,12 +10,11 @@ import { asStr256 } from "../../lib/types.ts";
 import { fakeClient } from "../../test_support/fake_client.ts";
 import { buildWorkspace } from "../../test_support/builders.ts";
 import { dialogHostNode } from "../../test_support/dialog_harness.tsx";
-import { settleFrame } from "../../test_support/tui.ts";
+import { flatFrame, settleFrame } from "../../test_support/tui.ts";
 import { dialogClear, dialogPush } from "../components/dialog/dialog_host.tsx";
 import type { Workspace } from "../contexts/workspace.ts";
 import { openDetachSources } from "../commands.tsx";
 import type { Analysis } from "../../types/analysis.ts";
-import { isWhitespace } from "../../lib/text.ts";
 
 // The flat list of the Local files drives the REAL `analysis.remove-input` flow, which removes items of the project,
 // against a fake client of the server, which lists the source and its items and records each remove. The server's own
@@ -104,17 +103,6 @@ async function settle(setup: Setup): Promise<string> {
     return settleFrame(setup, 20);
 }
 
-/**
- * The frame with every space, newline, and box-drawing glyph removed. An absolute path is longer
- * than the panel, so the list wraps it mid-string and a literal `toContain` on the path can never
- * match. These paths hold no spaces, so collapsing the frame reassembles them exactly.
- */
-function flat(frame: string): string {
-    return Array.from(frame)
-        .filter((char) => !isWhitespace(char) && !(char >= "\u2500" && char <= "\u257f"))
-        .join("");
-}
-
 /** Run the real `analysis.remove-input` flow against the fake server and push the dialog it opens onto the host. */
 async function openList(workspace: Workspace, opts: ClientOpts): Promise<void> {
     await openDetachSources({ ...workspace, openDialog: (render) => dialogPush(render) }, opts);
@@ -128,8 +116,8 @@ describe("the flat list of the Local files", () => {
             await settle(setup);
             await openList(ws(), s.opts);
             const frame = await settle(setup);
-            expect(flat(frame)).toContain(join(anchorDir, "counts.tsv"));
-            expect(flat(frame)).toContain(`${join(anchorDir, "data")}${sep}`);
+            expect(flatFrame(frame)).toContain(join(anchorDir, "counts.tsv"));
+            expect(flatFrame(frame)).toContain(`${join(anchorDir, "data")}${sep}`);
             expect(frame).toContain("directory");
         } finally {
             setup.renderer.destroy();
@@ -143,7 +131,7 @@ describe("the flat list of the Local files", () => {
             await settle(setup);
             await openList(ws(), s.opts);
             const frame = await settle(setup);
-            expect(flat(frame)).toContain(join(outsideDir, "matrix.mtx"));
+            expect(flatFrame(frame)).toContain(join(outsideDir, "matrix.mtx"));
         } finally {
             setup.renderer.destroy();
         }
@@ -194,7 +182,7 @@ describe("the flat list of the Local files", () => {
             await settle(setup);
             await openList(ws(), s.opts);
             const frame = await settle(setup);
-            expect(flat(frame)).toContain(join(outsideDir, "matrix.mtx"));
+            expect(flatFrame(frame)).toContain(join(outsideDir, "matrix.mtx"));
 
             setup.mockInput.pressArrow("down");
             setup.mockInput.pressArrow("down");

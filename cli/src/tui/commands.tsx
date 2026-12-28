@@ -1445,7 +1445,7 @@ function ConfirmDeleteDialog(props: {
  * either branch, so copy that spoke only of what the archive preserves would read as a promise to
  * keep the whole analysis — and the user would discover otherwise only after the irreversible step.
  */
-function DeleteAnalysisFilesDialog(props: { analysis: Analysis; onDecided: (disposal: "archive" | "delete") => void }): JSX.Element {
+export function DeleteAnalysisFilesDialog(props: { analysis: Analysis; onDecided: (disposal: "archive" | "delete") => void }): JSX.Element {
     const ws = useWorkspace();
     return (
         <SelectDialog
@@ -1459,7 +1459,9 @@ function DeleteAnalysisFilesDialog(props: { analysis: Analysis; onDecided: (disp
                 {
                     value: "delete" as const,
                     title: "Delete the files permanently",
-                    description: "Remove the workspace directory and everything in it, along with the conversations and run history. This cannot be undone",
+                    description:
+                        "Remove the workspace directory and everything in it, along with the conversations and run history. This cannot be undone. " +
+                        "If an earlier version of Inflexa copied input files, the copies in .inflexa/legacy-inputs/ stay",
                 },
             ]}
             emptyText="No options"

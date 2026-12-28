@@ -4,7 +4,7 @@ import { testRender } from "@opentui/solid";
 
 import type { ItemView, SourceView } from "../../../api/sources.ts";
 import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
-import { spanFg } from "../../../test_support/tui.ts";
+import { flatFrame, spanFg } from "../../../test_support/tui.ts";
 import { setTheme } from "../../theme.ts";
 import { LocalFilesRows, type LocalFilesView } from "../local_files.tsx";
 
@@ -52,6 +52,7 @@ describe("LocalFilesRows", () => {
             expect(frame).toContain("more than 500 GB staged");
             expect(frame).toContain("cannot link them");
             expect(frame).toContain("3 links left out.");
+            expect(flatFrame(frame)).toContain("itsfilesarealreadythere,undertheirownfolder.");
             expect(frame).toContain(`${GLYPHS.check} counts/ 12 files`);
             expect(frame).toContain(`${GLYPHS.warning} raw/ absent`);
             expect(frame).toContain(`${GLYPHS.cross} meta.tsv refused: dot segment`);
