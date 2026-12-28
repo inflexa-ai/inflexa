@@ -15,6 +15,7 @@ import type { Pool } from "pg";
 
 import { createDbosLedgerSeeder, type DbosLedgerSeeder } from "../../__tests__/setup/dbos-ledger.js";
 import { newDatabase, workflowStatuses, type OwnDatabase } from "../../__tests__/setup/own-database.js";
+import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { searchedText } from "../../__tests__/setup/search-query.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { errorOf } from "../../lib/thrown.js";
@@ -322,6 +323,77 @@ describe("the migration that keeps one item for each file", () => {
             "lease-a1": "SUCCESS",
             "profile-child": "CANCELLED",
             "other-kind": "PENDING",
+        });
+    });
+
+    describe("with outputs that no item can hold", () => {
+        type LedgerRow = readonly [analysisId: string, path: string, step: string | null, run: string | null];
+
+        async function writeLedgerRows(rows: readonly LedgerRow[]): Promise<void> {
+            await pool.query(
+                `INSERT INTO cortex_artifacts (analysis_id, path, hash, size, role, source_step, source_run, owner_kind, created_at)
+                 SELECT r.id, r.path, 'sha256:x', 1, 'step_output', r.step, r.run, CASE WHEN r.run IS NULL THEN 'analysis' ELSE 'run' END, '2026-12-01T10:00:00.000Z'
+                 FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS r(id, path, step, run)`,
+                [0, 1, 2, 3].map((column) => rows.map((row) => row[column])),
+            );
+        }
+
+        const LEFT_OUT =
+            "[cortex-state] the migration leaves out the records of outputs whose path or id this release refuses, and their files stay on the disk";
+
+        async function warningsOfTheUpgrade(): Promise<Record<string, unknown>[]> {
+            const logger = createCapturingLogger();
+            await initCortexState(pool, logger);
+            return logger.records.filter(({ level }) => level === "warn").map(({ msg, fields }) => ({ msg, ...fields }));
+        }
+
+        it("names the analysis, the run, the step, and the escaped paths, and keeps each other output", async () => {
+            const many = Array.from({ length: 11 }, (_, at) => `runs/r1/qc/a\\b${String(at).padStart(2, "0")}.csv`);
+            await writeLedgerRows([
+                ...many.map((path): LedgerRow => ["a1", path, "qc", "r1"]),
+                ["a1", "runs/r1/de/output/top\u202egenes.csv", "de", "r1"],
+                ["a1", `runs/r1/de/${"d/".repeat(600)}deep.csv`, "de", "r1"],
+                ["a1", "notes/a\tb\nc\u001b[2Jd\u009be.md", null, null],
+                // The synthesis has an item at this path, and this row has none.
+                ["a1", "runs/r1/synthesis.json", null, "r1"],
+                ["a2", "notes/a\\b.md", null, null],
+                ["a2", "runs/r2/s/ok.csv", "s\n1", "r2"],
+            ]);
+
+            expect(await warningsOfTheUpgrade()).toEqual([
+                {
+                    msg: LEFT_OUT,
+                    analysisId: "a1",
+                    runId: "r1",
+                    stepId: "de",
+                    rows: 2,
+                    paths: [`runs/r1/de/${"d/".repeat(94)}d…`, String.raw`runs/r1/de/output/top\u202egenes.csv`],
+                },
+                {
+                    msg: LEFT_OUT,
+                    analysisId: "a1",
+                    runId: "r1",
+                    stepId: "qc",
+                    rows: 11,
+                    paths: many.slice(0, 10).map((path) => path.replace("\\", "\\\\")),
+                },
+                { msg: LEFT_OUT, analysisId: "a1", runId: "r1", stepId: null, rows: 1, paths: ["runs/r1/synthesis.json"] },
+                { msg: LEFT_OUT, analysisId: "a1", runId: null, stepId: null, rows: 1, paths: [String.raw`notes/a\tb\nc\u001b[2Jd\u009be.md`] },
+                { msg: LEFT_OUT, analysisId: "a2", runId: "r2", stepId: String.raw`s\n1`, rows: 1, paths: ["runs/r2/s/ok.csv"] },
+                { msg: LEFT_OUT, analysisId: "a2", runId: null, stepId: null, rows: 1, paths: [String.raw`notes/a\\b.md`] },
+            ]);
+            expect((await pool.query("SELECT count(*)::int AS n FROM cortex_outputs")).rows).toEqual([{ n: 8 }]);
+        });
+
+        it("names the first 100 steps, and counts the rest in one more warning", async () => {
+            const steps = Array.from({ length: 103 }, (_, at) => `s${String(at).padStart(3, "0")}`);
+            await writeLedgerRows(steps.flatMap((step): LedgerRow[] => ["x", "y"].map((name) => ["a1", `runs/r1/${step}/${name}\\.csv`, step, "r1"])));
+
+            const warnings = await warningsOfTheUpgrade();
+
+            expect(warnings).toHaveLength(101);
+            expect(warnings[99]).toMatchObject({ stepId: "s099", rows: 2 });
+            expect(warnings[100]).toEqual({ msg: LEFT_OUT, moreSteps: 3, moreRows: 6 });
         });
     });
 

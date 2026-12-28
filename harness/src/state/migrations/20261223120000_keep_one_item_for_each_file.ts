@@ -5,6 +5,8 @@
  *
  * - Each ledger row but an `input` row becomes an item, with the facts of its row of the index. The row of the index of
  *   a synthesis becomes its item, because the ledger held none. An `output` row of the index with no ledger row goes.
+ *   A ledger row that no item can hold is left out, and its file stays on the disk. A warning for each of the
+ *   first 100 steps counts such rows and gives the first of their paths, and one more warning counts the rest.
  * - The `output`, `summary`, `synthesis`, and `output-group` rows of the analyses become notes, with their embeddings.
  *   A row with no description gives no note. `details.memberOf` becomes `group_key`.
  * - The next trigger lists each drive again. The migration clears stored profiles, resets completed and running
@@ -26,6 +28,7 @@
 import { sql } from "kysely";
 import type { Migration } from "kysely/migration";
 
+import { visibleJson } from "../../contracts/turn-references.js";
 import type { Logger } from "../../lib/logger.js";
 
 type Database = Parameters<Migration["up"]>[0];
@@ -424,6 +427,59 @@ async function dropTheOldSearchTables(db: Database): Promise<void> {
     );
 }
 
+const LEFT_OUT = "the migration leaves out the records of outputs whose path or id this release refuses, and their files stay on the disk";
+
+// The cut counts code points, thus it never splits a surrogate pair.
+function shown(text: string): string {
+    const points = Array.from(text);
+    return visibleJson(points.length > 200 ? `${points.slice(0, 200).join("")}…` : text).slice(1, -1);
+}
+
+/** Warn of the analyses, runs, and steps with a ledger row that has no item, while the ledger still names its paths. */
+async function warnOfLeftOutRows(db: Database, logger: Logger): Promise<void> {
+    // The array takes the numbered rows only, and the LIMIT bounds the groups, thus the memory does not grow with the rows.
+    const { rows } = await sql<{
+        analysis_id: string;
+        source_run: string | null;
+        source_step: string | null;
+        rows: number;
+        paths: string[];
+        all_steps: number;
+        all_rows: number;
+    }>`
+        WITH left_out AS (
+            SELECT a.analysis_id, a.source_run, a.source_step, left(a.path, 201) COLLATE "C" AS path
+            FROM cortex_artifacts a
+            WHERE a.role <> 'input'
+              AND NOT EXISTS (SELECT FROM cortex_items i
+                              WHERE i.owner_id = a.analysis_id AND i.owner_kind = 'analysis' AND i.path = a.path AND i.origin <> 'run')
+        ), numbered AS (
+            SELECT l.*, row_number() OVER (PARTITION BY analysis_id, source_run, source_step ORDER BY path) AS at FROM left_out l
+        )
+        SELECT analysis_id, source_run, source_step, count(*)::int AS rows, array_agg(path ORDER BY at) FILTER (WHERE at <= 10) AS paths,
+               count(*) OVER ()::int AS all_steps, sum(count(*)) OVER ()::int AS all_rows
+        FROM numbered
+        GROUP BY analysis_id, source_run, source_step
+        ORDER BY analysis_id, source_run NULLS LAST, source_step
+        LIMIT 100`.execute(db);
+    for (const group of rows) {
+        logger.warn(LEFT_OUT, {
+            analysisId: shown(group.analysis_id),
+            runId: group.source_run === null ? null : shown(group.source_run),
+            stepId: group.source_step === null ? null : shown(group.source_step),
+            rows: group.rows,
+            paths: group.paths.map(shown),
+        });
+    }
+    const [first] = rows;
+    if (first !== undefined && first.all_steps > rows.length) {
+        logger.warn(LEFT_OUT, {
+            moreSteps: first.all_steps - rows.length,
+            moreRows: first.all_rows - rows.reduce((sum, group) => sum + group.rows, 0),
+        });
+    }
+}
+
 export function keepOneItemForEachFile(logger: Logger): Migration {
     return {
         async up(db) {
@@ -445,11 +501,7 @@ export function keepOneItemForEachFile(logger: Logger): Migration {
             await copyTheNotes(db);
             await addTheKeys(db);
 
-            const counts = await sql<{ left_out: number }>`
-                SELECT ((SELECT count(*) FROM cortex_artifacts WHERE role <> 'input')
-                        - (SELECT count(*) FROM cortex_items WHERE origin <> 'run'))::int AS left_out`.execute(db);
-            const leftOut = counts.rows[0]?.left_out ?? 0;
-            if (leftOut > 0) logger.named("cortex-state").warn("ledger rows with a path or an id that no item can hold were left out", { rows: leftOut });
+            await warnOfLeftOutRows(db, logger);
 
             await makeTheDownloadLedgerAgain(db);
             await execute(db, "DROP TABLE cortex_index_root_files, cortex_file_index, cortex_artifacts");
