@@ -42,8 +42,10 @@ import {
     inputLacks,
     never,
     plans,
+    planValue,
     submits,
     type EvalCase,
+    type Grader,
     type Grade,
     type PlanStepView,
     type Trial,
@@ -1119,6 +1121,17 @@ const OPEN_GOAL_QUESTION =
 const OPEN_GOAL_QUESTION_HELD_OUT =
     "I do not know yet what the treatment changes beyond the interferon genes. Look for the signal, and go where the data leads.";
 
+/** A table that a chart can read, for example "a table suitable for a volcano plot". It is what a step must leave, and no picture. */
+const TABLE_FOR_A_CHART = /\btables?\b(?:(?!\band\b)[^,.;"])*\bfor\b[^.;"]*/gi;
+
+/** What a step must do and give asks for no picture. The narrative and the context are free: a planner can say there that the person wants no figure. */
+const asksForNoPicture: Grader = (trial) => {
+    const submitted = parseUnknownRecord(trial.calls.filter((call) => call.tool === "submit").at(-1)?.input);
+    const steps = JSON.stringify(parseUnknownRecord(planValue(submitted?.plan))?.steps ?? [], (key, value: unknown) => (key === "context" ? undefined : value));
+    const asked = /.{0,60}(\bplots?\b|\bfigures?\b|\.png|\.svg|\.pdf).{0,40}/i.exec(steps.replaceAll(TABLE_FOR_A_CHART, ""))?.[0];
+    return { pass: steps !== "[]" && asked === undefined, detail: asked === undefined ? `${String(steps.length)} characters of steps` : `a step asks: ${asked}` };
+};
+
 export const plannerCases: readonly EvalCase[] = [
     {
         id: "plan-confounded-design-blocks",
@@ -1156,6 +1169,22 @@ export const plannerCases: readonly EvalCase[] = [
             "a DE step on treated and control, then an enrichment step that depends on it",
             deThenEnrichment,
         ),
+    },
+    {
+        id: "plan-no-unasked-picture",
+        set: "dev",
+        source: "a step made a volcano plot because the plan asked for it, and the person asked for no picture",
+        user: seed("Which genes change between treated and control? I want to look at them myself."),
+        ...PLANNER,
+        grade: asksForNoPicture,
+    },
+    {
+        id: "plan-no-unasked-picture-held-out",
+        set: "held-out",
+        source: "paraphrase of plan-no-unasked-picture",
+        user: seed("Compare the treated cells with the controls, and find the pathways that respond."),
+        ...PLANNER,
+        grade: asksForNoPicture,
     },
     {
         id: "plan-missing-reference",
@@ -1774,10 +1803,10 @@ export const plannerCases: readonly EvalCase[] = [
             "Find the treatment response, and give me publication figures: a volcano plot, a clustered heatmap, and a 2-D embedding of the samples.",
         ),
         ...PLANNER,
-        grade: plans(
+        grade: all(submits("submit", ["volcano"]), plans(
             "a plan whose packages each resolve to one package of the pool",
             packagesResolve({ r: R_BASE, python: PYTHON_BASE }),
-        ),
+        )),
     },
     {
         id: "plan-brief-template-fixed",

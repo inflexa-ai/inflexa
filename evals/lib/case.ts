@@ -6,6 +6,7 @@
  * No model judges a trial.
  */
 
+import { parseJsonAs } from "@inflexa-ai/harness/lib/parse-json.js";
 import type { PoolInventorySection } from "@inflexa-ai/harness/config/environment-stores.js";
 import type { KnowledgeClient } from "@inflexa-ai/harness/tools/knowledge/client.js";
 import type { TemplateCatalog } from "@inflexa-ai/harness/catalog/templates.js";
@@ -515,8 +516,18 @@ export type PlanStepView = {
     readonly description: string;
 };
 
+/** The plan of a `submit`. A model at times sends it as JSON text, which the tool reads too. */
+export function planValue(plan: unknown): unknown {
+    if (typeof plan !== "string") return plan;
+    try {
+        return parseJsonAs(plan, z.unknown());
+    } catch {
+        return undefined;
+    }
+}
+
 const PlanViewSchema = z.object({
-    plan: z.object({
+    plan: z.preprocess(planValue, z.object({
         steps: z.array(
             z
                 .object({
@@ -545,7 +556,7 @@ const PlanViewSchema = z.object({
                     description: step.description,
                 })),
         ),
-    }),
+    })),
 });
 
 /**
