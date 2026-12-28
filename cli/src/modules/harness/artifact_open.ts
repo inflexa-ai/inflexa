@@ -15,7 +15,8 @@ import { mkdirResultAsync, pathExistsAsync, writeFileResultAsync } from "../../l
 import { getLogger, harnessLogger } from "../../lib/log.ts";
 import { pinnedFolder } from "../../lib/paths.ts";
 import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE } from "../../lib/text.ts";
-import { resolveWorkspaceRootPort, workspaceRootForAnalysisId } from "../analysis/output.ts";
+import { workspaceRootForAnalysisId } from "../analysis/output.ts";
+import { resolveWorkspaceRootPort } from "../project/legacy_inputs.ts";
 import { resolveProjectViewPort } from "../project/project.ts";
 import { keyedDiskFiles } from "./disk_file_keys.ts";
 import { copyFromDescriptor } from "../staging/link.ts";

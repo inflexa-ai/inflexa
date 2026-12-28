@@ -43,7 +43,7 @@ import { getLogger } from "../../lib/log.ts";
 import { farmIdOf } from "../../modules/harness/runtime.ts";
 import { lockProjects, openViewRoot } from "../../modules/project/project.ts";
 import { copyConsented, copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts, type CopyWarning } from "../../modules/staging/link.ts";
-import type { PassProgress } from "../../modules/staging/pass.ts";
+import { passCountsSchema, type PassProgress } from "../../modules/staging/pass.ts";
 import { checkSourcePaths, readProtectedFolders, stringRuleOf, type ProtectedFolders } from "../../modules/staging/rules.ts";
 import { SOURCE_KIND_NAMES, type ItemRef, type SourceRule } from "../../types/source.ts";
 import type { ServerBoot } from "../boot.ts";
@@ -62,9 +62,6 @@ import {
     type PoolRuntime,
     type ServerEnv,
 } from "../http.ts";
-
-/** The counts of a report of a pass. The pass owns the names. */
-const countsSchema = z.record(z.string(), z.number());
 
 /**
  * The report of a pass, as the pass writes it. A count or a path of a reason that this build does not name, from
@@ -335,7 +332,7 @@ function copyWarningOfCounts(copied: number, uncopied: number): string | null {
 
 function sourceView(source: StoredSource, usage: LlmUsageTotals | undefined, progress: PassProgress | null, workPending: boolean): SourceView {
     const stagedBytes = source.state?.stagedBytes ?? 0;
-    const lastPassCounts = source.countsJson === null ? null : JSON.parseWith(source.countsJson, countsSchema);
+    const lastPassCounts = source.countsJson === null ? null : JSON.parseWith(source.countsJson, passCountsSchema);
     const copied = lastPassCounts?.copied ?? 0;
     const stagedFiles = (lastPassCounts?.staged ?? 0) + (lastPassCounts?.unchanged ?? 0) + (lastPassCounts?.kept ?? 0);
     const state: SourceStateView =

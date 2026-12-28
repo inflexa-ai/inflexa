@@ -1,7 +1,7 @@
 import { createSignal, For, Match, Show, Switch } from "solid-js";
 import type { JSX } from "solid-js";
 
-import type { ItemStateView, ItemView, SourceView } from "../../api/sources.ts";
+import { linkNoticeOf, type ItemStateView, type ItemView, type SourceView } from "../../api/sources.ts";
 import { formatIecBytes } from "../../lib/bytes.ts";
 import { GLYPHS } from "../../lib/design_system.ts";
 import { displayPath } from "../../lib/project_name.ts";
@@ -93,6 +93,13 @@ export function LocalFilesRows(props: { view: LocalFilesView }): JSX.Element {
                         {(warning: string) => (
                             <text fg={theme().fgMuted}>
                                 <Fg role="warning">{GLYPHS.warning}</Fg> {warning}
+                            </text>
+                        )}
+                    </Show>
+                    <Show when={linkNoticeOf(source.lastPassCounts)} keyed>
+                        {(notice: string) => (
+                            <text fg={theme().fgMuted}>
+                                <Fg role="warning">{GLYPHS.warning}</Fg> {notice}
                             </text>
                         )}
                     </Show>

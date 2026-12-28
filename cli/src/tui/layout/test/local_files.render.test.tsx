@@ -18,7 +18,7 @@ const SOURCE: SourceView = {
     stagedBytes: 2048,
     sizeAlert: true,
     copyWarning: "Staging will copy the files, because the disk cannot link them.",
-    lastPassCounts: null,
+    lastPassCounts: { files: 12, link: 3 },
     workPending: false,
 };
 
@@ -36,7 +36,7 @@ const ITEMS: ItemView[] = [
     { id: "i4", entry: "new.csv", path: "/data/trial/new.csv", isDir: false, standing: false, state: { kind: "new" } },
 ];
 
-const SIZE = { width: 90, height: 12 };
+const SIZE = { width: 90, height: 14 };
 
 describe("LocalFilesRows", () => {
     afterEach(() => setTheme(DEFAULT_THEME_ID));
@@ -51,6 +51,7 @@ describe("LocalFilesRows", () => {
             expect(frame).toContain("12 files");
             expect(frame).toContain("more than 500 GB staged");
             expect(frame).toContain("cannot link them");
+            expect(frame).toContain("3 links left out.");
             expect(frame).toContain(`${GLYPHS.check} counts/ 12 files`);
             expect(frame).toContain(`${GLYPHS.warning} raw/ absent`);
             expect(frame).toContain(`${GLYPHS.cross} meta.tsv refused: dot segment`);

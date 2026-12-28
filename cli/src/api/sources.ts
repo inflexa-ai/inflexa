@@ -178,6 +178,13 @@ export type RemoveItemResponse = {
     removed: true;
 };
 
+/** The notice of the symbolic links that the last pass left out, or `null` when it left out none. */
+export function linkNoticeOf(counts: Readonly<Record<string, number>> | null): string | null {
+    const links = counts?.link ?? 0;
+    if (links === 0) return null;
+    return `${links} ${links === 1 ? "link" : "links"} left out. To use the files of a link, add the folder or file that it leads to.`;
+}
+
 /** The reason of a refusal by `rule`, for a person, as the end of a sentence about the path. */
 export function describeSourceRule(rule: SourceRule): string {
     switch (rule) {

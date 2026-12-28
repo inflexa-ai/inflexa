@@ -1,16 +1,18 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { db } from "../../../db/primary.ts";
-import { insertAnchor } from "../../../db/primary_mutation.ts";
+import { insertAnchor, updateAnchorCachedPath } from "../../../db/primary_mutation.ts";
 import { listLegacyInputMoves, type LegacyInputMove } from "../../../db/primary_query.ts";
+import { messageOf } from "../../../lib/cause.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
+import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../analysis/output.ts";
 import { writeMarker } from "../../anchor/marker.ts";
-import { moveLegacyInputs, moveLegacySiblings, sweepLegacyInputs, type LegacyMoveOpts } from "../legacy_inputs.ts";
+import { moveLegacyInputs, moveLegacySiblings, resolveWorkspaceRootPort, sweepLegacyInputs, type LegacyMoveOpts } from "../legacy_inputs.ts";
 
 // The legacy move over a real database and real folders: each analysis has a marked row, and its folder holds or lacks
 // the marker of its anchor and the old `data/inputs` tree.
@@ -49,12 +51,195 @@ function marks(): string[] {
 }
 
 beforeEach(() => {
+    invalidateWorkspaceRoot();
     freshDb();
 });
 
 afterEach(() => {
     for (const dir of created) rmSync(dir, { recursive: true, force: true });
     created.length = 0;
+});
+
+describe("the workspace root of the harness", () => {
+    test("scenario: the own analysis reads no old input tree: the tree moves before the harness gets the root", async () => {
+        const dir = tmp();
+        const mark = await markedAnalysis(dir, "anc", "qc");
+        const tree = oldTree(dir, "qc");
+
+        const roots = await Promise.all([resolveWorkspaceRootPort(mark.analysisId), resolveWorkspaceRootPort(mark.analysisId)]);
+
+        expect(roots).toEqual([join(dir, ".inflexa", "analyses", "qc"), join(dir, ".inflexa", "analyses", "qc")]);
+        expect(existsSync(tree)).toBe(false);
+        expect(readFileSync(join(dir, ".inflexa", "legacy-inputs", "qc", "counts.csv"), "utf8")).toBe("x,y\n");
+        expect(marks()).toEqual([]);
+    });
+
+    test("scenario: an old input tree that cannot move gives no root, and the next read after the repair gives it", async () => {
+        const dir = tmp();
+        const mark = await markedAnalysis(dir, "anc", "qc");
+        const tree = oldTree(dir, "qc");
+        const blocker = join(dir, ".inflexa", "legacy-inputs");
+        writeFileSync(blocker, "a file at the name of the folder");
+
+        const refusal = await Promise.resolve(resolveWorkspaceRootPort(mark.analysisId)).then(
+            () => "a root",
+            (cause: unknown) => messageOf(cause),
+        );
+
+        expect(refusal).toContain(`Move or delete the folder ${tree}`);
+        expect(existsSync(join(tree, "counts.csv"))).toBe(true);
+        rmSync(blocker);
+        expect(await resolveWorkspaceRootPort(mark.analysisId)).toBe(join(dir, ".inflexa", "analyses", "qc"));
+        expect(existsSync(tree)).toBe(false);
+    });
+
+    test("scenario: attempts that wait on a disk do not hold back the own analysis", async () => {
+        const hung = ["h1", "h2", "h3", "h4"].map((slug) => ({ dir: tmp(), slug }));
+        const waiting = await Promise.all(hung.map(({ dir, slug }) => markedAnalysis(dir, `anc-${slug}`, slug, false)));
+        const pipes = hung.map(({ dir }) => hungMarker(dir));
+        const dir = tmp();
+        const mark = await markedAnalysis(dir, "anc", "qc");
+        const tree = oldTree(dir, "qc");
+        const sweep = moveLegacyInputs([...waiting, mark], { deadlineMs: 60_000 });
+        try {
+            const root = await Promise.race([resolveWorkspaceRootPort(mark.analysisId), Promise.sleep(2_000).then(() => "no root in time")]);
+
+            expect(root).toBe(join(dir, ".inflexa", "analyses", "qc"));
+            expect(existsSync(tree)).toBe(false);
+        } finally {
+            for (const pipe of pipes) releaseHungMarker(pipe);
+            await sweep;
+        }
+    });
+
+    test("scenario: a folder that the agent makes after it got the root stays, also when the sweep comes to the analysis later", async () => {
+        const hung = ["h1", "h2", "h3", "h4"].map((slug) => ({ dir: tmp(), slug }));
+        const waiting = await Promise.all(hung.map(({ dir, slug }) => markedAnalysis(dir, `anc-${slug}`, slug, false)));
+        const pipes = hung.map(({ dir }) => hungMarker(dir));
+        const dir = tmp();
+        const mark = await markedAnalysis(dir, "anc", "qc");
+        const sweep = moveLegacyInputs([...waiting, mark], { deadlineMs: 60_000 });
+        let made = "";
+        try {
+            await resolveWorkspaceRootPort(mark.analysisId);
+            made = oldTree(dir, "qc");
+        } finally {
+            for (const pipe of pipes) releaseHungMarker(pipe);
+            await sweep;
+        }
+
+        expect(existsSync(join(made, "counts.csv"))).toBe(true);
+        expect(existsSync(join(dir, ".inflexa", "legacy-inputs"))).toBe(false);
+    });
+
+    test("scenario: a move of the own analysis that has not ended gives no root, also with no old input tree", async () => {
+        const dir = tmp();
+        const mark = await markedAnalysis(dir, "anc", "qc", false);
+        const pipe = hungMarker(dir);
+        await moveLegacyInputs([mark], { deadlineMs: 50 });
+        // The read of the attempt waits on the pipe under its new name, and each later read finds the marker.
+        const waiting = join(dir, "waiting-read");
+        renameSync(pipe, waiting);
+        (await writeMarker(dir, "anc"))._unsafeUnwrap();
+        try {
+            const refusal = await Promise.resolve(resolveWorkspaceRootPort(mark.analysisId)).then(
+                () => "a root",
+                (cause: unknown) => messageOf(cause),
+            );
+            expect(refusal).toContain(join(dir, ".inflexa", "analyses", "qc", "data", "inputs"));
+
+            const again = Date.now();
+            await expect(resolveWorkspaceRootPort(mark.analysisId)).rejects.toThrow("could not be moved out of the analysis");
+            expect(Date.now() - again).toBeLessThan(1_000);
+        } finally {
+            releaseHungMarker(waiting);
+        }
+    }, 15_000);
+
+    test("scenario: the folder of the analysis changes to a copy: the harness gets the new folder, with no old input tree", async () => {
+        const [before, after] = [tmp(), tmp()];
+        const mark = await markedAnalysis(before, "anc", "qc");
+        oldTree(before, "qc");
+        expect((await workspaceRootForAnalysisId(mark.analysisId))._unsafeUnwrap()).toBe(join(before, ".inflexa", "analyses", "qc"));
+        (await writeMarker(after, "anc"))._unsafeUnwrap();
+        const tree = oldTree(after, "qc");
+        updateAnchorCachedPath("anc", after)._unsafeUnwrap();
+
+        expect(await resolveWorkspaceRootPort(mark.analysisId)).toBe(join(after, ".inflexa", "analyses", "qc"));
+        expect(existsSync(tree)).toBe(false);
+    });
+
+    test("scenario: a move in the earlier folder of the analysis does not end the mark of its new folder", async () => {
+        const [before, after] = [tmp(), tmp()];
+        const mark = await markedAnalysis(before, "anc", "qc");
+        const earlier = oldTree(before, "qc");
+        (await writeMarker(after, "anc"))._unsafeUnwrap();
+        const tree = oldTree(after, "qc");
+        // The attempt starts in this call, thus the folder changes while the attempt reads the earlier one.
+        const move = moveLegacyInputs([mark], OPTS);
+        updateAnchorCachedPath("anc", after)._unsafeUnwrap();
+        await move;
+
+        expect(existsSync(earlier)).toBe(false);
+        expect(marks()).toEqual([mark.analysisId]);
+        expect(await resolveWorkspaceRootPort(mark.analysisId)).toBe(join(after, ".inflexa", "analyses", "qc"));
+        expect(existsSync(tree)).toBe(false);
+    });
+
+    test("an analysis whose anchor row is gone gives no root, also a root that was read before", async () => {
+        const dir = tmp();
+        const mark = await markedAnalysis(dir, "anc", "qc");
+        (await workspaceRootForAnalysisId(mark.analysisId))._unsafeUnwrap();
+        const conn = db()._unsafeUnwrap();
+        conn.run("PRAGMA foreign_keys = OFF");
+        conn.run("DELETE FROM anchors");
+        conn.run("PRAGMA foreign_keys = ON");
+
+        await expect(resolveWorkspaceRootPort(mark.analysisId)).rejects.toThrow("its home folder cannot be located");
+    });
+
+    test("a mark that the database keeps gives no root", async () => {
+        const dir = tmp();
+        const mark = await markedAnalysis(dir, "anc", "qc");
+        db()._unsafeUnwrap().query("CREATE TRIGGER keep_marks BEFORE DELETE ON legacy_input_moves BEGIN SELECT RAISE(ABORT, 'kept'); END").run();
+
+        const refusal = await Promise.resolve(resolveWorkspaceRootPort(mark.analysisId)).then(
+            () => "a root",
+            (cause: unknown) => messageOf(cause),
+        );
+
+        expect(refusal).toContain(join(dir, ".inflexa", "analyses", "qc", "data", "inputs"));
+        expect(marks()).toEqual([mark.analysisId]);
+    });
+
+    test("scenario: a legacy folder that is a link gets no tree", async () => {
+        const dir = tmp();
+        const mark = await markedAnalysis(dir, "anc", "qc");
+        const tree = oldTree(dir, "qc");
+        const inside = join(dir, ".inflexa", "analyses", "qc", "notes");
+        mkdirSync(inside, { recursive: true });
+        symlinkSync(inside, join(dir, ".inflexa", "legacy-inputs"));
+
+        const refusal = await Promise.resolve(resolveWorkspaceRootPort(mark.analysisId)).then(
+            () => "a root",
+            (cause: unknown) => messageOf(cause),
+        );
+
+        expect(refusal).toContain(`Move or delete the folder ${tree}`);
+        expect(readdirSync(inside)).toEqual([]);
+        expect(marks()).toEqual([mark.analysisId]);
+    });
+
+    test("a data/inputs folder of an analysis with no mark stays", async () => {
+        const dir = tmp();
+        const mark = await markedAnalysis(dir, "anc", "qc");
+        db()._unsafeUnwrap().query("DELETE FROM legacy_input_moves").run();
+        const tree = oldTree(dir, "qc");
+
+        await resolveWorkspaceRootPort(mark.analysisId);
+
+        expect(existsSync(join(tree, "counts.csv"))).toBe(true);
+    });
 });
 
 describe("the legacy move", () => {
@@ -134,6 +319,27 @@ describe("the legacy move", () => {
         expect(existsSync(join(second, ".inflexa", "legacy-inputs", "de", "counts.csv"))).toBe(true);
     });
 
+    test("scenario: each open of a chat adds no work for a move that waits on a disk", async () => {
+        const away = tmp();
+        const waiting = await markedAnalysis(away, "anc-away", "away", false);
+        const pipe = hungMarker(away);
+        const dir = tmp();
+        const mark = await markedAnalysis(dir, "anc", "qc");
+        const opens = Array.from({ length: 4 }, () => moveLegacyInputs([waiting], { deadlineMs: 60_000 }));
+        try {
+            const outcome = await Promise.race([
+                moveLegacyInputs([mark], { deadlineMs: 60_000 }).then(() => "ended"),
+                Promise.sleep(2_000).then(() => "no place in the queue"),
+            ]);
+
+            expect(outcome).toBe("ended");
+            expect(marks()).toEqual([waiting.analysisId]);
+        } finally {
+            releaseHungMarker(pipe);
+            await Promise.all(opens);
+        }
+    });
+
     test("a marker read that does not answer frees its slot at the deadline, and a second call starts no second attempt", async () => {
         const dir = tmp();
         const mark = await markedAnalysis(dir, "anc", "qc", false);
@@ -141,8 +347,8 @@ describe("the legacy move", () => {
         try {
             const started = Date.now();
             await moveLegacyInputs([mark], { deadlineMs: 50 });
-            // The attempt still waits on the pipe, thus the second call adds nothing and settles at once.
-            await moveLegacyInputs([mark], { deadlineMs: 60_000 });
+            // The attempt still waits on the pipe.
+            await moveLegacyInputs([mark], { deadlineMs: 50 });
             expect(Date.now() - started).toBeLessThan(5_000);
             expect(marks()).toEqual([mark.analysisId]);
         } finally {

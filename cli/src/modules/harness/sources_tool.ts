@@ -17,11 +17,12 @@ import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { addItems } from "../../db/primary_mutation.ts";
-import { listItems, listUncopiedItemPaths } from "../../db/primary_query.ts";
+import { getProjectSource, listItems, listUncopiedItemPaths } from "../../db/primary_query.ts";
 import { resolveAnchor, resolvedPathOrCached } from "../anchor/anchor.ts";
 import { findAnalysis } from "../analysis/analysis.ts";
 import { copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts } from "../staging/link.ts";
-import { describeSourceRule } from "../../api/sources.ts";
+import { describeSourceRule, linkNoticeOf } from "../../api/sources.ts";
+import { passCountsSchema } from "../staging/pass.ts";
 import { displayPath } from "../../lib/project_name.ts";
 import { checkSourcePaths, type RefusedSource } from "../staging/rules.ts";
 import type { Analysis } from "../../types/analysis.ts";
@@ -49,7 +50,7 @@ type ManageSourcesResult =
     /** The real paths of the add are not the paths that the person approved for this call: ask again. */
     | { readonly status: "not_approved" }
     | { readonly status: "added"; readonly sourceId: string; readonly items: readonly ItemEntry[] }
-    | { readonly status: "listed"; readonly items: readonly ItemEntry[]; readonly total: number }
+    | { readonly status: "listed"; readonly items: readonly ItemEntry[]; readonly total: number; readonly notice?: string }
     | { readonly status: "error"; readonly message: string };
 
 /** What the `manage_sources` tool reads and starts beyond SQLite. Tests replace each one. */
@@ -183,10 +184,15 @@ export function createManageSourcesTool(
                 if ("status" in scope) return ok(scope);
                 const page = listItems(scope.analysis.projectId, { limit: LIST_CAP, offset: 0 });
                 if (page.isErr()) return ok({ status: "error" as const, message: `could not read the items: ${page.error.type}` });
+                const source = getProjectSource(scope.analysis.projectId);
+                if (source.isErr()) return ok({ status: "error" as const, message: `could not read the source: ${source.error.type}` });
+                const countsJson = source.value?.countsJson ?? null;
+                const notice = linkNoticeOf(countsJson === null ? null : JSON.parseWith(countsJson, passCountsSchema));
                 return ok({
                     status: "listed" as const,
                     items: page.value.items.map((row) => ({ path: row.item.path, entry: row.item.entry, isDir: row.item.isDir })),
                     total: page.value.total,
+                    notice: notice ?? undefined,
                 });
             }
 

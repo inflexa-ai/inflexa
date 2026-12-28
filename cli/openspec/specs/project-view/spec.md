@@ -19,7 +19,9 @@ Each `Scope` of an analysis that the CLI builds MUST carry `projectId`, read fro
 
 The CLI MUST give `resolveProjectView` to the harness, and the port MUST read only SQLite, with no file system call, because the harness resolves the view at each host read. Each read of the port MUST be bounded by the bounds of the harness, and MUST NOT read each sibling of the project. For an analysis scope, the view MUST hold the Local files index root of the project with its root and the name `Local files`, and each other index root of the project with its root and its name. It MUST list the 50 other analyses of the project with the newest `last_activity_at`, with their names, and each analysis that the call asks for when it is another analysis of the project. It MUST give an index root only when the source has a pass (`project-sources`). A refused item stages nothing, thus it is absent from the staged tree of the index root, and the other items of the index root are readable. It MUST leave out of the list each sibling that has a row in `legacy_input_moves`, and MUST hide no other sibling. It MUST reject a session whose `projectId` is not `analyses.project_id` of its analysis. For an analysis that SQLite does not hold, the view MUST be the empty view of the harness: empty `project.indexRoots` and no sibling. For an index root scope, the view MUST hold that index root and its root, and no sibling, when SQLite holds the source and the same test of its pass passes. Else the port MUST reject.
 
-The server MUST run the legacy move of each marked analysis in the background at its start, and of each marked sibling of the project at each open of an analysis chat, with one attempt in flight for each analysis and at most 4 at a time. The move MUST read the marker `.inflexa/id` at the folder of the analysis, and MUST act only when the marker names the anchor of the analysis. It MUST rename `data/inputs` of the workspace to `.inflexa/legacy-inputs/<slug>` of that folder, or find none, and then delete the row. A missing or different marker, or a failed rename, MUST keep the row.
+The server MUST run the legacy move of each marked analysis in the background at its start, and of each marked sibling of the project at each open of an analysis chat, with one attempt in flight for each analysis and at most 4 at a time. An attempt MUST have at most one place in the queue, also when it waits on a disk and the person opens more chats. The move MUST read the marker `.inflexa/id` at the folder of the analysis, and MUST act only when the marker names the anchor of the analysis. It MUST rename `data/inputs` of the workspace to `.inflexa/legacy-inputs/<slug>` of that folder, or find none, and then delete the row. A missing or different marker, a failed rename, or a new folder of the analysis during the move MUST keep the row.
+
+The harness MUST get the workspace root of an analysis only when the analysis has no row: the port of the workspace root MUST run the legacy move of the own analysis first, or join the attempt that is in flight, for at most 5 seconds, also when the root holds no `data/inputs`. While the row stays, the port MUST reject with a message that names the folder, and each read after the 5 seconds MUST reject at once until the attempt settles. The port MUST give only the root that SQLite names at that time, and not a remembered root of an earlier folder or of an analysis whose anchor row is gone. Thus no move takes a folder that the agent made after it got the root. A `data/inputs` folder of an analysis with no row MUST stay.
 
 #### Scenario: The view of an analysis
 
@@ -44,6 +46,42 @@ The server MUST run the legacy move of each marked analysis in the background at
 - **GIVEN** the sibling `a2` of the scenario above, whose disk the person connects again
 - **WHEN** the person opens a chat of an analysis of the project, and the harness then resolves the view of a session of `a1`
 - **THEN** `data/inputs` of `a2` is at `.inflexa/legacy-inputs/` of its folder, the row of `a2` is gone, and the view has the sibling `a2`
+
+#### Scenario: The own analysis reads no old input tree
+
+- **GIVEN** analysis `a1` with a row in `legacy_input_moves`, whose workspace holds `data/inputs`
+- **WHEN** the harness asks for the workspace root of `a1`
+- **THEN** the tree is at `.inflexa/legacy-inputs/` of its folder before the port gives the root
+
+#### Scenario: A folder that the agent makes stays
+
+- **GIVEN** analysis `a1` with a row in `legacy_input_moves` and no `data/inputs`, and a start sweep that waits on the disks of other analyses before it comes to `a1`
+- **WHEN** the harness gets the workspace root of `a1`, its agent makes `data/inputs`, and the sweep then comes to `a1`
+- **THEN** the folder stays in the workspace of `a1`
+
+#### Scenario: A move that has not ended gives no root
+
+- **GIVEN** analysis `a1` with a row in `legacy_input_moves` and no `data/inputs`, whose attempt waits on its disk
+- **WHEN** the harness asks for the workspace root of `a1`
+- **THEN** the port rejects after at most 5 seconds with a message that names the folder
+
+#### Scenario: The folder of the analysis changes to a copy
+
+- **GIVEN** the marked analysis `a1` whose root in folder `A` is remembered, and folder `B` with the same marker, where both folders hold `data/inputs` of `a1`
+- **WHEN** the folder of `a1` in SQLite becomes `B`, and the harness asks for the workspace root of `a1`
+- **THEN** the port gives the root in `B`, and `data/inputs` is out of that root
+
+#### Scenario: Opens of a chat while a disk does not answer
+
+- **GIVEN** the marked sibling `a2`, whose attempt waits on its disk, and the marked analysis `a3`
+- **WHEN** the person opens a chat of the project 4 times, and the legacy move of `a3` starts
+- **THEN** the attempt of `a2` has one of the 4 places, and the tree of `a3` moves
+
+#### Scenario: An old input tree that cannot move
+
+- **GIVEN** the analysis `a1` of the scenario above, where the rename fails
+- **WHEN** the harness asks for the workspace root of `a1`
+- **THEN** the port rejects with the path of the tree, and the tree stays
 
 #### Scenario: Another folder at the old path keeps the mark
 

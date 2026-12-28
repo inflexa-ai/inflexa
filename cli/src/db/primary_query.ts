@@ -2200,6 +2200,28 @@ export function listLegacyInputMovesOfProject(projectId: string): Result<LegacyI
     });
 }
 
+/** The current folder of an analysis, and whether `legacy_input_moves` holds it. */
+export type AnalysisPlace = LegacyInputMove & {
+    /** `true` while the analysis has a legacy mark. */
+    isMarked: boolean;
+};
+
+/** The {@link AnalysisPlace} of one analysis, or `null` when its analysis row or its anchor row is gone. */
+export function getAnalysisPlace(analysisId: string): Result<AnalysisPlace | null, DbError> {
+    return tryQuery("getAnalysisPlace", (conn) => {
+        const row = conn
+            .query<LegacyInputMoveRow & { is_marked: number }, [string]>(
+                `SELECT a.id AS analysis_id, a.slug, a.anchor_id, n.cached_path, m.analysis_id IS NOT NULL AS is_marked
+                 FROM analyses a
+                 JOIN anchors n ON n.id = a.anchor_id
+                 LEFT JOIN legacy_input_moves m ON m.analysis_id = a.id
+                 WHERE a.id = ?1`,
+            )
+            .get(analysisId);
+        return row === null ? null : { ...legacyInputMoveFromRow(row), isMarked: row.is_marked === 1 };
+    });
+}
+
 /** The ids of at most `limit` deleted projects whose data in Postgres can still exist, the oldest delete first. */
 export function listDeletedProjects(limit: number): Result<string[], DbError> {
     return tryQuery("listDeletedProjects", (conn) =>
