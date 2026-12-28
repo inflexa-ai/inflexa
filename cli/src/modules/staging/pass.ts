@@ -157,7 +157,7 @@ function provesNoFile(reason: PassReason): boolean {
 }
 
 /** Platforms where `openBelow` has no `O_NOFOLLOW` and would follow an internal junction or symlink without an `lstat` check first. */
-const NO_O_NOFOLLOW = CONFINEMENT_RULE === "win32" || CONFINEMENT_RULE === "realpath";
+export const NO_O_NOFOLLOW = CONFINEMENT_RULE === "win32" || CONFINEMENT_RULE === "realpath";
 
 /** Schema of one spooled {@link ItemPassOutcome} line written by {@link ReportBuilder.evictCompleted}. */
 const itemPassOutcomeSchema = z.object({

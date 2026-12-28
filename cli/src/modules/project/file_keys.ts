@@ -12,7 +12,7 @@ import { writeFileKeys } from "../../db/primary_mutation.ts";
 import { getSourceState, listFileKeys, listStagedIdentities } from "../../db/primary_query.ts";
 import { withTransaction } from "../../db/util.ts";
 import type { FileKeyFact, FileKeyOwner, FileKeyRow } from "../../types/file_key.ts";
-import type { PassSight } from "../staging/pass.ts";
+import { NO_O_NOFOLLOW, type PassSight } from "../staging/pass.ts";
 import { lastingIdentityOf } from "../staging/staging.ts";
 
 /** How many files one call looks at together. */
@@ -62,6 +62,13 @@ export function stagedDirIn(sourcesDir: string, sourceId: string): string {
 }
 
 async function lookAt(root: string, below: string): Promise<Look> {
+    if (NO_O_NOFOLLOW) {
+        const isLink = await lstat(join(root, below)).then(
+            (facts) => facts.isSymbolicLink(),
+            () => false,
+        );
+        if (isLink) return { kind: "link" };
+    }
     const opened = await openBelow(root, below, "file", ({ handle }) => handle.stat({ bigint: true }));
     if (opened.isErr()) return { kind: "failed", error: opened.error };
     switch (opened.value.kind) {

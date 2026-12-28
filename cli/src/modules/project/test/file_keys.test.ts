@@ -63,10 +63,7 @@ async function everywhere(path: string, how: StageHow = "link"): Promise<(string
     return [before, await opened(path), await read(path)];
 }
 
-const identityAt = (path: string): string => {
-    const { ino, birthtimeNs } = statSync(join(mine, path), { bigint: true });
-    return `${ino.toString(36)}-${birthtimeNs.toString(36)}`;
-};
+const identityAt = (path: string): string => present(staging.lastingIdentityOf(statSync(join(mine, path), { bigint: true })), "the identity");
 
 describe("a file with a region", () => {
     test("the person and the agent get one key, and a second draw makes no other one", async () => {

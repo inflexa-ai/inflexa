@@ -3,6 +3,7 @@ import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { errnoCode } from "../../lib/fs.ts";
 import { foldEntry } from "../../lib/source_entry.ts";
+import { localFileSystemOf } from "../../lib/win32_volume.ts";
 
 /**
  * Directory names a walk of a folder of the person never descends into. The first group
@@ -82,36 +83,43 @@ export function fileIdentityOf(stats: Pick<BigIntStats, "dev" | "ino">): string 
     return `${stats.dev}:${stats.ino}`;
 }
 
+/** The id of a file that has no unique 64-bit id, as ReFS can give it. */
+const NO_FILE_ID = 0xffff_ffff_ffff_ffffn;
+
 /**
- * Whether Windows gives a file of NTFS. Of the file systems of Windows, the ids of FAT, FAT32, and exFAT are not stable and
- * not unique (MS-FSCC, 2.1.9), and a server can give any number. An id of NTFS has a sequence number above its low 48 bits,
- * which is never 0 and which a new file at the same place raises. The byte offset of FAT and the usual inode of a server
- * stay below it. FAT and exFAT count the creation time in steps of 10 ms, and NTFS in steps of 100 ns. A file system
- * with no creation time gives 0, which is a step of 10 ms too: libuv and Bun keep only the low 32 bits of its seconds, thus
- * it is a date of 2009 and not a negative number. A file of NTFS whose creation time a program set to a full step counts as none.
+ * The file id and the serial number of the volume, on NTFS only. NTFS raises a sequence number in the id of each new file at
+ * the same place, and the serial number stays with the volume. The ids of FAT, FAT32, and exFAT are not stable and not
+ * unique (MS-FSCC, 2.1.9). No creation time: a file that takes a name that was free for less than 15 seconds also takes
+ * over the creation time of the older file.
  */
-function isOfNtfs(ino: bigint, birthtimeNs: bigint): boolean {
-    return ino >> 48n > 0n && birthtimeNs % 10_000_000n !== 0n;
+function identityOnWindows(dev: bigint, ino: bigint, fileSystemOf: typeof localFileSystemOf): string | null {
+    // A high sequence number sets the first bit, which a runtime can give as a sign.
+    const id = BigInt.asUintN(64, ino);
+    if (dev === 0n || id === 0n || id === NO_FILE_ID || fileSystemOf(dev) !== "NTFS") return null;
+    return `${id.toString(36)}-${dev.toString(36)}`;
 }
 
 /**
  * The inode and the birth time of a file: they stay through a rename, an edit in place, a hard link, and a new connection
  * of its drive, and a copy gets others. Without the device, because an external drive gets a new one when it connects
  * again. `null` when the file system gives no birth time, or no lasting inode of its own: an empty file on exFAT and FAT32
- * has a negative one on macOS, which changes, and on Windows only NTFS has one for certain.
+ * has a negative one on macOS, which changes. Windows has a rule of its own: {@link identityOnWindows}.
  *
  * On Linux, a birth time that is equal to the change time is a doubt and gives `null`. When the system refuses `statx`, Bun
  * gives the change time as the birth time, and each edit and each rename moves it. A new file on a good system shows the
  * same until its first change, and the hard link of a pass is such a change.
  */
-export function lastingIdentityOf(stats: Pick<BigIntStats, "ino" | "birthtimeNs" | "ctimeNs">, platform: NodeJS.Platform = process.platform): string | null {
-    const { birthtimeNs, ctimeNs } = stats;
-    // Windows gives 0xFFFFFFFFFFFFFFFF for a file with no unique id, and a runtime can give the 64 bits with or without a sign.
-    const ino = BigInt.asIntN(64, stats.ino);
-    if (birthtimeNs <= 0n || ino <= 0n) return null;
+export function lastingIdentityOf(
+    { dev, ino, birthtimeNs, ctimeNs }: Pick<BigIntStats, "dev" | "ino" | "birthtimeNs" | "ctimeNs">,
+    platform: NodeJS.Platform = process.platform,
+    fileSystemOf: typeof localFileSystemOf = localFileSystemOf,
+): string | null {
+    if (platform === "win32") return identityOnWindows(dev, ino, fileSystemOf);
+    // A runtime can give the 64 bits with or without a sign.
+    const inode = BigInt.asIntN(64, ino);
+    if (birthtimeNs <= 0n || inode <= 0n) return null;
     if (platform === "linux" && birthtimeNs === ctimeNs) return null;
-    if (platform === "win32" && !isOfNtfs(ino, birthtimeNs)) return null;
-    return `${ino.toString(36)}-${birthtimeNs.toString(36)}`;
+    return `${inode.toString(36)}-${birthtimeNs.toString(36)}`;
 }
 
 /** What the `lstat` of one entry of a folder showed. */

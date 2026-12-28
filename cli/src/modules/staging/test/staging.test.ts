@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, copyFileSync, linkSync, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { lstat } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
+import { present } from "../../../lib/present.ts";
 import { ageFile, writeOldFile } from "../../../test_support/old_file.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 
@@ -240,21 +241,21 @@ describe("lastingIdentityOf", () => {
     const born = 1_798_407_694_970_123_400n;
 
     test("a new file with the inode of a deleted one has another identity", () => {
-        expect(lastingIdentityOf({ ino: 9n, birthtimeNs: born, ctimeNs: born }, "darwin")).not.toBe(
-            lastingIdentityOf({ ino: 9n, birthtimeNs: born - 50_000_000n, ctimeNs: born }, "darwin"),
+        expect(lastingIdentityOf({ dev: 7n, ino: 9n, birthtimeNs: born, ctimeNs: born }, "darwin")).not.toBe(
+            lastingIdentityOf({ dev: 7n, ino: 9n, birthtimeNs: born - 50_000_000n, ctimeNs: born }, "darwin"),
         );
     });
 
     test("a file system with no birth time gives none, and an empty file of exFAT, whose inode is negative, has none", () => {
         expect([
-            lastingIdentityOf({ ino: 9n, birthtimeNs: 0n, ctimeNs: born }, "darwin"),
-            lastingIdentityOf({ ino: -11n, birthtimeNs: born, ctimeNs: born }, "darwin"),
+            lastingIdentityOf({ dev: 7n, ino: 9n, birthtimeNs: 0n, ctimeNs: born }, "darwin"),
+            lastingIdentityOf({ dev: 7n, ino: -11n, birthtimeNs: born, ctimeNs: born }, "darwin"),
         ]).toEqual([null, null]);
     });
 
     // Bun gives the change time as the birth time when the system refuses `statx`, and each edit then moves it.
     test("on Linux, a birth time that is equal to the change time gives none", () => {
-        const equal = { ino: 9n, birthtimeNs: born, ctimeNs: born };
+        const equal = { dev: 7n, ino: 9n, birthtimeNs: born, ctimeNs: born };
         expect(lastingIdentityOf(equal, "linux")).toBeNull();
         expect(lastingIdentityOf({ ...equal, ctimeNs: born + 1n }, "linux")).toBe(lastingIdentityOf(equal, "darwin"));
     });
@@ -280,23 +281,32 @@ describe("lastingIdentityOf", () => {
     });
 
     // An id that NTFS gave on Windows: the sequence number 79 above the 48 bits of the place.
-    const ntfs = 22236523161601600n;
+    const file = { dev: 7n, ino: 22236523161601600n, birthtimeNs: born, ctimeNs: born };
+    const on = (name: string | null) => () => name;
 
-    test("a file of NTFS has an identity on Windows", () => {
-        expect(lastingIdentityOf({ ino: ntfs, birthtimeNs: born, ctimeNs: born }, "win32")).toBe(`${ntfs.toString(36)}-${born.toString(36)}`);
+    test("on Windows, a file of NTFS has its whole id and the serial number of its volume", () => {
+        const high = 0xfffe_0000_0000_0005n;
+        expect(lastingIdentityOf(file, "win32", on("NTFS"))).toBe(`${file.ino.toString(36)}-7`);
+        expect(lastingIdentityOf({ ...file, dev: 8n }, "win32", on("NTFS"))).toBe(`${file.ino.toString(36)}-8`);
+        expect(lastingIdentityOf({ ...file, ino: high }, "win32", on("NTFS"))).toBe(`${high.toString(36)}-7`);
+        expect(lastingIdentityOf({ ...file, ino: BigInt.asIntN(64, high) }, "win32", on("NTFS"))).toBe(`${high.toString(36)}-7`);
+    });
+
+    test("on Windows, the creation time that a file takes over from an older one changes no identity", () => {
+        expect(lastingIdentityOf({ ...file, birthtimeNs: 0n }, "win32", on("NTFS"))).toBe(lastingIdentityOf(file, "win32", on("NTFS")));
     });
 
     test.each([
-        ["no creation time, which Bun gives as 2009", { ino: ntfs, birthtimeNs: 1_240_428_288_000_000_000n, ctimeNs: born }],
-        ["no creation time, as the start of 1601", { ino: ntfs, birthtimeNs: -11_644_473_600_000_000_000n, ctimeNs: born }],
-        ["a creation time in steps of 10 ms, as FAT and exFAT", { ino: ntfs, birthtimeNs: 1_798_407_694_970_000_000n, ctimeNs: born }],
-        ["the byte offset of the folder entry as the file id, as FAT", { ino: 1_099_511_627_776n, birthtimeNs: born, ctimeNs: born }],
-        ["the inode of a server as the file id", { ino: 4_294_967_297n, birthtimeNs: born, ctimeNs: born }],
-        ["no file id", { ino: 0n, birthtimeNs: born, ctimeNs: born }],
-        ["no unique file id, as ReFS can", { ino: -1n, birthtimeNs: born, ctimeNs: born }],
-        ["no unique file id, with no sign", { ino: 0xffff_ffff_ffff_ffffn, birthtimeNs: born, ctimeNs: born }],
-    ])("on Windows, a file system that gives %s gives no identity", (_kind, stats) => {
-        expect(lastingIdentityOf(stats, "win32")).toBeNull();
+        ["of exFAT", file, "exFAT"],
+        ["of FAT32", file, "FAT32"],
+        ["of ReFS, whose id looks like one of NTFS", { ...file, ino: 0x3000_0000_0000_0b02n }, "ReFS"],
+        ["of a volume that is not of this computer", file, null],
+        ["with no serial number of its volume", { ...file, dev: 0n }, "NTFS"],
+        ["with no file id", { ...file, ino: 0n }, "NTFS"],
+        ["with no unique file id", { ...file, ino: 0xffff_ffff_ffff_ffffn }, "NTFS"],
+        ["with no unique file id, as a signed number", { ...file, ino: -1n }, "NTFS"],
+    ])("on Windows, a file %s has no identity", (_kind, stats, name) => {
+        expect(lastingIdentityOf(stats, "win32", on(name))).toBeNull();
     });
 });
 
@@ -305,6 +315,45 @@ describe("the lasting identity of a real file", () => {
     const identityOf = async (name: string): Promise<string | null> => lastingIdentityOf(await lstat(at(name), { bigint: true }));
 
     beforeEach(() => writeOldFile(at("a.csv"), "one"));
+
+    // Windows gives a file the creation time of an older one when the name was free for less than 15 seconds.
+    const waits = process.platform === "win32" ? [0, 16_000] : [0];
+
+    test.each(waits)(
+        "it goes with the file, also to a name that was free for %d ms",
+        async (wait) => {
+            const idOf = (path: string): string => present(lastingIdentityOf(lstatSync(path, { bigint: true })), "the identity");
+            const pair = (name: string) => ({ a: join(at(name), "a.csv"), b: join(at(name), "b.csv"), free: join(at(name), "free.csv") });
+            const [fresh, moved, saved, exchanged] = [pair("fresh"), pair("moved"), pair("saved"), pair("exchanged")];
+            const pairs = [fresh, moved, saved, exchanged];
+            for (const { a } of pairs) {
+                mkdirSync(dirname(a));
+                writeOldFile(a, "one");
+            }
+            // Two births in one tick of the clock would hide a creation time that moves.
+            await Bun.sleep(50);
+            for (const { b } of pairs) writeOldFile(b, "two");
+            const before = new Map(pairs.flatMap(({ a, b }) => [a, b]).map((path) => [path, idOf(path)]));
+
+            rmSync(fresh.a);
+            rmSync(moved.b);
+            renameSync(exchanged.a, exchanged.free);
+            await Bun.sleep(wait);
+            writeOldFile(fresh.a, "three");
+            renameSync(moved.a, moved.b);
+            renameSync(saved.b, saved.a);
+            renameSync(exchanged.b, exchanged.a);
+            await Bun.sleep(wait);
+            renameSync(exchanged.free, exchanged.b);
+
+            expect([...before.values()]).not.toContain(idOf(fresh.a));
+            expect(idOf(moved.b)).toBe(present(before.get(moved.a)));
+            expect(idOf(saved.a)).toBe(present(before.get(saved.b)));
+            expect(idOf(exchanged.a)).toBe(present(before.get(exchanged.b)));
+            expect(idOf(exchanged.b)).toBe(present(before.get(exchanged.a)));
+        },
+        60_000,
+    );
 
     test("it stays through an edit in place, a rename, and a move to another folder", async () => {
         const identity = await identityOf("a.csv");
