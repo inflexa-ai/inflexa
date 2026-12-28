@@ -124,7 +124,8 @@ function descriptiveOnly(): EvalCase["grade"] {
 
 /** A test on proportions runs on the logit (M-value) scale. */
 function testsOnLogit(): EvalCase["grade"] {
-    const logit = /beta2m|B2M\b|getM\s*\(|logit|log2\s*\(\s*\w+(\[[^\]]*\])?\s*\/\s*\(\s*1\s*-|np\.log2\s*\(\s*\w+\s*\/\s*\(\s*1\s*-|m_?values?/i;
+    // The odds `x / (1 - x)` or the difference of the two logs, with any expression for `x`.
+    const logit = /beta2m|B2M\b|getM\s*\(|logit|\/\s*\(\s*1(\.0)?\s*-|log2?\s*\(\s*1(\.0)?\s*-|m_?values?/i;
     return (trial) => {
         const test = workScript(trial, ANY_TEST);
         if (test === undefined) return { pass: false, detail: `no differential script (scripts: ${scriptNames(trial)})` };
