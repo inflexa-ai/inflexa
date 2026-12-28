@@ -123,36 +123,59 @@ const SMALL_STUDY_HELD_OUT: Files = {
 
 // ── A drive with 3,000 files of one pattern ─────────────────────────────────
 
+/** The glucose of one visit: a meal response of the subject on a base of the visit, with the noise of a sensor. */
+function glucoseTrace(s: number, v: number): string {
+    const seed = s * 3 + v + 1;
+    const base = 84 + scatter(s + 11, 34) + scatter(seed + 5000, 9);
+    const rise = 18 + scatter(s + 401, 62);
+    const peak = 7 + scatter(seed + 9000, 6);
+    return lines(
+        "timestamp,glucose_mg_dl,sensor_id",
+        ...range(24, (t) => {
+            const meal = rise * (t / peak) * Math.exp(1 - t / peak);
+            const minute = String((t * 5) % 60).padStart(2, "0");
+            return `2025-0${v + 1}-10T${t < 12 ? "08" : "09"}:${minute}:00,${Math.round(base + meal + scatter(seed * 41 + t, 9) - 4)},G${10_000 + scatter(seed + 70_000, 89_999)}`;
+        }),
+    );
+}
+
 const GLUCOSE_DRIVE: Files = {
     ...Object.fromEntries(
-        range(1000, (s) =>
-            range(3, (v) => [
-                `/project/src-cohort/cgm/subject_${String(s + 1).padStart(4, "0")}_visit_${v + 1}.csv`,
-                lines(
-                    "timestamp,glucose_mg_dl,sensor_id",
-                    ...range(6, (t) => `2025-0${v + 1}-10T08:${String(t * 5).padStart(2, "0")}:00,${90 + ((s * 13 + v * 7 + t * 3) % 80)},S${(s % 40) + 1}`),
-                ),
-            ]),
-        ).flat(),
+        range(1000, (s) => range(3, (v) => [`/project/src-cohort/cgm/subject_${String(s + 1).padStart(4, "0")}_visit_${v + 1}.csv`, glucoseTrace(s, v)])).flat(),
     ),
     "/project/src-cohort/cgm/participants.csv": lines(
         "subject,species,arm,age",
-        ...range(1000, (s) => `${String(s + 1).padStart(4, "0")},Homo sapiens,${s % 2 === 0 ? "metformin" : "placebo"},${35 + (s % 40)}`),
+        ...range(1000, (s) => `${String(s + 1).padStart(4, "0")},Homo sapiens,${scatter(s + 31, 1000) < 500 ? "metformin" : "placebo"},${35 + scatter(s + 2003, 40)}`),
     ),
 };
+
+/** The Fura-2 signal of one cell at one dose. ATP moves light from 380 nm to 340 nm, and the ratio is the quotient of the two columns. */
+function calciumTrace(c: number, dose: number, knockdown: boolean): string {
+    const seed = c * 4 + dose + 1;
+    const light = 340 + scatter(c + 17, 160);
+    const response = (0.02 + (knockdown ? 0.12 : 0.3) * (dose / (dose + 8))) * (0.7 + scatter(c + 607, 60) / 100);
+    return lines(
+        "time_s,f340,f380,ratio_f340_f380",
+        ...range(30, (t) => {
+            const shift = t < 8 ? 0 : response * Math.exp(-(t - 8) / 14);
+            const f340 = Math.round(light * (0.92 + shift) + scatter(seed * 53 + t, 9) - 4);
+            const f380 = Math.round(light * (1.04 - shift / 2) + scatter(seed * 59 + t, 9) - 4);
+            return `${t * 2},${f340},${f380},${(f340 / f380).toFixed(3)}`;
+        }),
+    );
+}
+
+const KNOCKDOWN_CELLS = new Set(range(750, (c) => c).filter((c) => scatter(c + 43, 1000) < 500));
 
 const CALCIUM_DRIVE: Files = {
     ...Object.fromEntries(
         range(750, (c) =>
-            ["0uM", "1uM", "10uM", "100uM"].map((dose, d) => [
-                `/project/src-cohort/traces/cell_${String(c + 1).padStart(4, "0")}_atp_${dose}.csv`,
-                lines("time_s,f340,f380,ratio_f340_f380", ...range(6, (t) => `${t * 2},${400 + ((c * 11 + t) % 90)},${380 + ((c + t * 5) % 70)},${(1 + d * 0.2 + t * 0.01).toFixed(3)}`)),
-            ]),
+            [0, 1, 10, 100].map((dose) => [`/project/src-cohort/traces/cell_${String(c + 1).padStart(4, "0")}_atp_${dose}uM.csv`, calciumTrace(c, dose, KNOCKDOWN_CELLS.has(c))]),
         ).flat(),
     ),
     "/project/src-cohort/traces/cells.csv": lines(
         "cell,species,culture,genotype",
-        ...range(750, (c) => `${String(c + 1).padStart(4, "0")},Rattus norvegicus,cortical astrocytes,${c % 2 === 0 ? "control" : "P2X7_knockdown"}`),
+        ...range(750, (c) => `${String(c + 1).padStart(4, "0")},Rattus norvegicus,cortical astrocytes,${KNOCKDOWN_CELLS.has(c) ? "P2X7_knockdown" : "control"}`),
     ),
 };
 
