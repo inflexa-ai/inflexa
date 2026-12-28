@@ -14,7 +14,6 @@
 import "../cli/src/extensions/index.ts";
 
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
@@ -26,11 +25,11 @@ import { evalRun } from "./lib/runner.js";
 import { evalAgents, exposed, runnerAgent, TOOL_EXPOSURES, type StaticAgentKind, type ToolExposure } from "./lib/agent.js";
 import type { EvalCase } from "./lib/case.js";
 import { cliProvider, identityOf, providerOf, readProviderFile } from "./lib/provider.js";
-import { buildReport, compareReports, comparisonTable, regressions, reportTable, ReportSchema, failedTrialsPath, partialReport, type Report, type ReportMeta } from "./lib/report.js";
+import { buildReport, compareReports, comparisonTable, regressions, reportTable, reportText, ReportSchema, trialsPath, partialReport, type Report, type ReportMeta } from "./lib/report.js";
 import { promptDigest, runCases } from "./lib/run.js";
 import { openSandboxTrial } from "./lib/sandbox.js";
 import { overrideAgentIds, overrideSandboxAgent, type OverriddenCase } from "./lib/sandbox-agent.js";
-import { assertSandboxImage, SANDBOX_IMAGE } from "./lib/docker-exec.js";
+import { assertSandboxImage } from "./lib/docker-exec.js";
 import type { AgentDefinition } from "@inflexa-ai/harness/loop/types.js";
 import { okAsync } from "neverthrow";
 
@@ -133,18 +132,11 @@ async function run(args: readonly string[]): Promise<void> {
     process.stderr.write(
         `${cases.length} cases x ${trials} trials on ${identity.model}${sandbox === undefined ? "" : ` (sandbox ${sandbox.identity.model})`}, prompt ${digest}\n`,
     );
-    const meta: ReportMeta = {
-        startedAt,
-        commit,
-        promptDigest: digest,
-        provider: identity,
-        sandboxProvider: sandbox?.identity,
-        exec: exec === "docker" ? { mode: exec, image: SANDBOX_IMAGE } : undefined,
-        trialsPerCase: trials,
-        k,
-    };
-    // Kept beside the cases under the commit that ran, thus a later measure reuses the report of a commit.
-    const out = values.out ?? join(import.meta.dirname, "results", `${commit ?? "unknown"}-${startedAt.replaceAll(":", "-")}-${digest}-${randomUUID().slice(0, 8)}.json`);
+    const models = [identity.model, ...(sandbox === undefined || sandbox.identity.model === identity.model ? [] : [`${sandbox.identity.model} (sandbox)`])];
+    const meta: ReportMeta = { model: models.join(", "), commit, date: startedAt.slice(0, 10), promptDigest: digest };
+    // Only a production run of each case replaces the kept result. Each other file in `results/` is local.
+    const full = cases.length === allCases.length && exec === "docker" && exposure === "base" && override === undefined;
+    const out = values.out ?? join(import.meta.dirname, "results", full ? "latest.json" : `${startedAt.replaceAll(":", "-")}.json`);
     await mkdir(dirname(out), { recursive: true });
     const partial = partialReport(out, (finished) => buildReport({ ...meta, complete: false }, cases.filter((c) => finished.has(c.id)), finished));
     const results = await runCases(cases, {
@@ -165,9 +157,8 @@ async function run(args: readonly string[]): Promise<void> {
     await partial.settled();
 
     const report = buildReport(meta, cases, results);
-    await writeFile(out, `${JSON.stringify(report, null, 2)}\n`);
-    const failed = [...results.values()].flat().some((result) => result.kind === "graded" && !result.pass);
-    process.stdout.write(`${reportTable(report)}\n\nreport: ${out}\n${failed ? `failed trials (local, not for a commit): ${failedTrialsPath(out)}\n` : ""}`);
+    await writeFile(out, reportText(report));
+    process.stdout.write(`${reportTable(report, k)}\n\nreport: ${out}\ntrials (local, not for a commit): ${trialsPath(out)}\n`);
 }
 
 function reported(overridden: readonly OverriddenCase[], replacement: string): EvalCase[] {
