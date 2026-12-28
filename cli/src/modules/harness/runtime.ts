@@ -94,7 +94,7 @@ import { probeContextWindow, probedContextWindow, type ContextWindow } from "./m
 // The error type comes from the module that holds the extract, and never from the module that binds the
 // embedded pack. That binding is the release-gated dynamic `import("./content.ts")` in the boot body
 // below, thus a dev run keeps the pack out of its module graph.
-import type { ContentError } from "./content_extract.ts";
+import { describeContentError, type ContentError } from "./content_extract.ts";
 import { listLiveWorkflowIds } from "../../server/durable_work.ts";
 import { createRunInflexaTool } from "./inflexa_tool.ts";
 import { createLaunchDirTool } from "./launch_dir_tool.ts";
@@ -285,10 +285,7 @@ export function describeBootError(e: HarnessBootError): string {
         case "skills_dir_missing":
             return `Skills directory not found${e.path ? ` at ${e.path}` : ""}. Set \`harness.skillsDir\` in config.json (a checkout's \`skills/\` tree).`;
         case "content_materialize_failed":
-            return [
-                `Could not unpack the bundled skills and report page assets into ${env.contentDir} (${e.cause.type}).`,
-                "Ensure the data directory is writable, or point `harness.skillsDir` at your own tree in config.json.",
-            ].join("\n");
+            return describeContentError(e.cause);
         case "proxy_key_missing":
             return "Proxy client key not found — run `inflexa setup` to provision the proxy first.";
         case "model_api_key_missing":

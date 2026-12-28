@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { contentHashOf, packContent, type PackEntry } from "../content-pack.ts";
-import { extractContent } from "../content_extract.ts";
+import { describeContentError, extractContent } from "../content_extract.ts";
 
 const FILES: PackEntry[] = [
     { path: "skills/report-html/SKILL.md", bytes: Buffer.from("# Report HTML\n", "utf8") },
@@ -54,16 +54,83 @@ describe("extractContent", () => {
         }
     });
 
-    test("a hash directory without the assets tree is not reused, and the extract cannot repair it", () => {
-        mkdirSync(join(root, HASH, "skills"), { recursive: true });
+    test.each(["skills", "assets"])("a hash directory that lost its %s tree gets each file again", (lost) => {
+        extractContent({ archivePath: writeArchive(), contentDir: root, contentHash: HASH })._unsafeUnwrap();
+        rmSync(join(root, HASH, lost), { recursive: true });
+        // A server that runs reads the other tree, thus that tree must stay the same one.
+        const kept = join(root, HASH, lost === "skills" ? "assets" : "skills");
+        const inode = statSync(kept).ino;
 
-        // The partial directory fails the completeness gate, thus the cold path runs, and the error proves
-        // that it ran. But `rename` wants a target that is absent or empty, and this target holds one tree.
-        // As a result the commit of the extract fails with ENOTEMPTY, and the assets tree stays absent.
+        extractContent({ archivePath: writeArchive(), contentDir: root, contentHash: HASH })._unsafeUnwrap();
+
+        for (const file of FILES) expect(readFileSync(join(root, HASH, file.path)).equals(file.bytes)).toBe(true);
+        expect(statSync(kept).ino).toBe(inode);
+        expect(readdirSync(root)).toEqual([HASH]);
+    });
+
+    test.each([
+        ["no hash directory", []],
+        ["a hash directory that lost one tree", ["skills"]],
+    ])("a second process that finishes between the check and the move keeps its tree: %s", (_name, trees) => {
+        for (const tree of trees) mkdirSync(join(root, HASH, tree), { recursive: true });
+        const archivePath = writeArchive();
+        const input = { archivePath, contentDir: root, contentHash: HASH };
+        const witness = join(root, HASH, "skills", "witness.txt");
+
+        // The extract reads the path of the archive after its check of the directory and before its rename.
+        const dirs = extractContent({
+            ...input,
+            get archivePath() {
+                extractContent(input)._unsafeUnwrap();
+                writeFileSync(witness, "of the second process");
+                writeArchive();
+                return archivePath;
+            },
+        })._unsafeUnwrap();
+
+        expect(dirs.skillsDir).toBe(join(root, HASH, "skills"));
+        expect(readFileSync(witness, "utf8")).toBe("of the second process");
+        expect(readdirSync(root)).toEqual([HASH]);
+    });
+
+    test.skipIf(process.platform === "win32").each([
+        ["the content directory", () => root],
+        ["an incomplete hash directory", () => join(root, HASH)],
+    ])("%s that is not writable gives a sentence that says so, and leaves no staging directory", (_name, locked) => {
+        mkdirSync(join(root, HASH, "skills"), { recursive: true });
+        const archivePath = writeArchive();
+        chmodSync(locked(), 0o555);
+        try {
+            const error = extractContent({ archivePath, contentDir: root, contentHash: HASH })._unsafeUnwrapErr();
+
+            expect(error).toMatchObject({ type: "unwritable", path: locked() });
+            expect(describeContentError(error)).toContain(`${locked()} is not writable`);
+            expect(readdirSync(root).toSorted()).toEqual([HASH, "content.pack"].toSorted());
+        } finally {
+            chmodSync(locked(), 0o755);
+        }
+    });
+
+    test("a tree that cannot come back for a different reason gives a sentence that names it", () => {
+        const target = join(root, HASH);
+        mkdirSync(join(target, "skills"), { recursive: true });
+        // A link to nothing is no tree, and no directory can move onto it.
+        symlinkSync(join(root, "nowhere"), join(target, "assets"));
+
         const error = extractContent({ archivePath: writeArchive(), contentDir: root, contentHash: HASH })._unsafeUnwrapErr();
 
-        expect(error).toMatchObject({ type: "unwritable", path: join(root, HASH) });
-        expect(existsSync(join(root, HASH, "assets"))).toBe(false);
+        expect(error).toMatchObject({ type: "missing", path: join(target, "assets") });
+        expect(describeContentError(error)).toStartWith(`${join(target, "assets")} is missing`);
+        expect(describeContentError(error)).not.toContain("writable");
+    });
+
+    test("a hash directory that cannot come into place gives the cause of its own move", () => {
+        // A link to nothing: the whole tree cannot replace it, and a tree on its own cannot move below it.
+        symlinkSync(join(root, "nowhere"), join(root, HASH));
+
+        const error = extractContent({ archivePath: writeArchive(), contentDir: root, contentHash: HASH })._unsafeUnwrapErr();
+
+        expect(error).toMatchObject({ type: "missing", path: join(root, HASH), cause: { code: "ENOTDIR" } });
     });
 
     test("a complete hash directory is reused, thus no extract runs", () => {
