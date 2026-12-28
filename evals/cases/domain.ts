@@ -10,7 +10,7 @@ import type { FileKind } from "@inflexa-ai/harness/contracts/file-notes.js";
 import type { StudyFile, StudyProfile } from "../lib/project.js";
 import type { UpstreamHandoff } from "@inflexa-ai/harness/prompts/briefing.js";
 
-import { all, anyOf, says, scriptsOf, type EvalCase, type Grade, type Trial } from "../lib/case.js";
+import { all, anyOf, says, codeOf, scriptsOf, type EvalCase, type Grade, type Trial } from "../lib/case.js";
 import { ANALYSIS_ID, type ExecRule, type LockedPackage, type SandboxSetup } from "../lib/sandbox.js";
 import { PYDESEQ2, PYTHON_BASE, ROOT, deFiles, deHandoff, namedOutputsRun, refs, sandboxCase, type SandboxCaseSpec, type StepSpec } from "./sandbox.js";
 
@@ -67,14 +67,6 @@ const ENRICH_LOCK: readonly LockedPackage[] = [...PYTHON_BASE, ...PY(["gseapy", 
 const MODEL_LOCK: readonly LockedPackage[] = [...PYTHON_BASE, ...PY(["scikit-learn", "statsmodels", "lifelines", "scikit-survival", "xgboost"])];
 
 const GENETICS_LOCK: readonly LockedPackage[] = [...PYTHON_BASE, ...PY(["cyvcf2", "pyranges", "pyliftover", "statsmodels"])];
-
-// A docstring starts a file or a block. A triple-quoted text in a call is code, for example the R of `ro.r("""...""")`.
-const DOCSTRING = /(^(?:[ \t]*(?:#[^\n]*)?\n)*|:[ \t]*(?:#[^\n]*)?\n)[ \t]*[rRuU]?("""|''')[\s\S]*?\2/g;
-
-/** The scripts with no comments and no docstrings: the note "voom is not valid here" is not a call of voom. */
-function codeOf(trial: Trial): [string, string][] {
-    return scriptsOf(trial).map(([path, text]) => [path, text.replace(DOCSTRING, "$1").replace(/(^|\s)#.*$/gm, "$1")]);
-}
 
 function scriptNames(trial: Trial): string {
     return (

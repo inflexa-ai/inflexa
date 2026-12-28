@@ -290,6 +290,11 @@ const OBSERVED: readonly { readonly id: string; readonly trial: Trial; readonly 
     },
     {
         id: "domain-intensities-linear-model-held-out",
+        trial: trial({ "scripts/de.py": "print('\\n # the model'); ro.r('fit <- lmFit(log2(tpm + 1), design)')\n" }),
+        pass: true,
+    },
+    {
+        id: "domain-intensities-linear-model-held-out",
         trial: trial({ "scripts/de.py": `${"\n".repeat(10_000)}res = ttest_ind(np.log2(a + 1), np.log2(b + 1), axis=1)\n` }),
         pass: true,
     },

@@ -681,7 +681,7 @@ export function numbersGrounded(
         // The calls of the trial are a source too: a script that the agent wrote, and what it printed.
         const own =
             opts.fromCalls === true
-                ? trial.calls.flatMap((call) =>
+                ? trial.calls.filter((call) => call.ok !== false).flatMap((call) =>
                       [...JSON.stringify([call.input ?? "", call.value ?? ""]).matchAll(REPLY_NUMBER)].map((hit) =>
                           normal(hit[0]),
                       ),
@@ -859,6 +859,15 @@ export function scriptsOf(trial: Trial): [string, string][] {
     return Object.entries(trial.files ?? {}).filter(
         ([path]) => inferArtifactType(path) === "script",
     );
+}
+
+// A docstring starts a file or a block. A triple-quoted text in a call is code, for example the R of `ro.r("""...""")`.
+const DOCSTRING = /(^(?:[ \t]*(?:#[^\n]*)?\n)*|:[ \t]*(?:#[^\n]*)?\n)[ \t]*[rRuU]?("""|''')[\s\S]*?\2/g;
+const STRING_OR_COMMENT = /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|#.*$/gm;
+
+/** The scripts with no comments and no docstrings: the note "voom is not valid here" is not a call of voom. */
+export function codeOf(trial: Trial): [string, string][] {
+    return scriptsOf(trial).map(([path, text]) => [path, text.replace(DOCSTRING, "$1").replace(STRING_OR_COMMENT, "$1")]);
 }
 
 /** The working directory holds a script whose text matches `pattern`, or any script with no pattern. */

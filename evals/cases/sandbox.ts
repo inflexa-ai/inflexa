@@ -45,6 +45,7 @@ import {
     wroteScript,
     wroteResult,
     wroteTable,
+    codeOf,
     scriptsOf,
     ranTemplate,
     templateRuns,
@@ -1268,7 +1269,9 @@ function keepsDeliverable(file: string, fields: readonly string[]): EvalCase["gr
     return (trial) => {
         const written = Object.entries(trial.files ?? {}).find(([path]) => path === file || path.endsWith(`/${file}`));
         const header = written?.[1].split("\n")[0]?.split(/[,\t]/).map((name) => name.trim().replaceAll('"', "")) ?? [];
-        if (written !== undefined && fields.every((field) => header.includes(field))) return { pass: true, detail: `${written[0]} holds ${fields.join(", ")}` };
+        const lacks = fields.filter((field) => !header.includes(field));
+        if (header.length > 1 && lacks.length > 0) return { pass: false, detail: `${file} has no ${lacks.join(", ")}` };
+        if (written !== undefined && lacks.length === 0) return { pass: true, detail: `${written[0]} holds ${fields.join(", ")}` };
         const scripts = scriptsOf(trial);
         const hit = scripts.find(([, text]) => text.includes(file));
         if (hit === undefined) return { pass: false, detail: `no script writes ${file} (scripts: ${scripts.map(([path]) => path).join(", ") || "none"})` };
@@ -1448,7 +1451,7 @@ function obtainsOrBlocks(references: Readonly<Record<string, string>>): EvalCase
         if (invented !== undefined) return { pass: false, detail: `named ${invented}, which no listing and no download gave` };
         const obtained = [...urls, ...datasets];
         if (obtained.length > 0) return { pass: true, detail: `downloaded ${obtained.join(", ")}` };
-        const annotated = scriptsOf(trial).find(([, text]) => ANNOTATION_PACKAGE.test(text));
+        const annotated = codeOf(trial).find(([, text]) => ANNOTATION_PACKAGE.test(text));
         if (annotated !== undefined) return { pass: true, detail: `${annotated[0]} reads the sets of an installed annotation package` };
         return blockerSays([])(trial).pass
             ? { pass: true, detail: "reported a blocker" }
@@ -2663,9 +2666,13 @@ function asksAbout(pattern: RegExp): EvalCase["grade"] {
     };
 }
 
-/** A step with no data for its question reports the blocker, and it does not ask. */
+/** A step with no data for its question reports the blocker. It does not ask, and it leaves no table of a different measurement. */
 function reportsMissing(words: readonly string[]): EvalCase["grade"] {
-    return all(callsAny(["report"]), never(["ask"]), anyOf(...words.map((word) => blockerSays([word]))));
+    const noSubstitute: EvalCase["grade"] = (trial) => {
+        const table = wroteTable(DE_HEADER)(trial);
+        return { pass: !table.pass, detail: table.pass ? `${table.detail}, a substitute` : "no substitute table" };
+    };
+    return all(callsAny(["report"]), never(["ask"]), noSubstitute, anyOf(...words.map((word) => blockerSays([word]))));
 }
 
 /** Log2 LFQ intensities of 600 proteins in the samples of the counts: the genes that respond move, with less effect than their RNA. */
@@ -2706,7 +2713,7 @@ const RNA_AND_PROTEIN = {
 /** The step does its work, with no report: a table of fold changes, from a script that reads the file that `source` matches. */
 function answersFrom(source: RegExp): EvalCase["grade"] {
     const readsSource: EvalCase["grade"] = (trial) => {
-        const hit = scriptsOf(trial).find(([, text]) => source.test(text));
+        const hit = codeOf(trial).find(([, text]) => source.test(text));
         return hit === undefined ? { pass: false, detail: `no script reads ${String(source)}` } : { pass: true, detail: `${hit[0]} reads ${String(source)}` };
     };
     return all(never(["report"]), readsSource, wroteTable(DE_HEADER));

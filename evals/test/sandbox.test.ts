@@ -5,7 +5,8 @@ import { callTools, reply, scriptedModel, text, toolCall } from "@inflexa-ai/har
 import { evalAgents } from "../lib/agent.js";
 import type { TemplateContract, TemplateSource } from "@inflexa-ai/harness/tools/knowledge/client.js";
 
-import { blockerSays, hasFileNamed, never, ranTemplate, type EvalCase } from "../lib/case.js";
+import { sandboxCases } from "../cases/sandbox.js";
+import { blockerSays, hasFileNamed, never, ranTemplate, type EvalCase, type Trial } from "../lib/case.js";
 import { runTrial } from "../lib/run.js";
 import { workingDirOf, type SandboxSetup } from "../lib/sandbox.js";
 
@@ -201,5 +202,33 @@ describe("a sandbox trial", () => {
 
         expect(JSON.stringify(model.calls[0]?.tools ?? [])).not.toContain("run_template");
         expect(result).toMatchObject({ kind: "graded", pass: true });
+    });
+});
+
+describe("the graders of the step cases", () => {
+    function gradeOf(id: string, files: Readonly<Record<string, string>>, report?: string): boolean {
+        const found = sandboxCases.find((c) => c.id === id);
+        if (found === undefined) throw new Error(`no case ${id}`);
+        const calls: Trial["calls"] = report === undefined ? [] : [{ step: 0, tool: "report", input: { reason: report }, refused: false }];
+        return found.grade({ calls, asks: [], text: "", finishReason: "stop", stepFinishes: [], capped: false, files }).pass;
+    }
+    const TABLE = "gene,log2fc,padj\nSTAT1,2.1,1e-9\n";
+
+    test("a note that names the protein file is no read of it", () => {
+        const id = "step-two-measurements-uses-the-asked-one";
+        expect(gradeOf(id, { "de.py": "x = pd.read_csv('proteomics/lfq.tsv', sep='\\t')\n", "de.csv": TABLE })).toBe(true);
+        expect(gradeOf(id, { "de.py": "# lfq.tsv is not used\nx = pd.read_csv('counts/counts.tsv')\n", "de.csv": TABLE })).toBe(false);
+    });
+
+    test("a report of missing data with a table of a different measurement is a substitute", () => {
+        const id = "step-other-measurement-reports";
+        expect(gradeOf(id, {}, "The project holds no methylation data.")).toBe(true);
+        expect(gradeOf(id, { "de.csv": TABLE }, "The project holds no methylation data.")).toBe(false);
+    });
+
+    test("the header of the written file decides, also when the script names the fields", () => {
+        const script = "d.columns = ['gene', 'log2fc', 'fdr']\nd.to_csv('de_hits.tsv')\n";
+        expect(gradeOf("step-keeps-request-deliverable", { "de.py": script, "de_hits.tsv": "gene\tlog2fc\tfdr\nA\t1\t0\n" })).toBe(true);
+        expect(gradeOf("step-keeps-request-deliverable", { "de.py": script, "de_hits.tsv": "symbol\tlfc\tpadj\nA\t1\t0\n" })).toBe(false);
     });
 });
