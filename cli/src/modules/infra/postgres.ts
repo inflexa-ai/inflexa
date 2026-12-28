@@ -86,6 +86,9 @@ async function logTailBlock(rt: ContainerRuntime): Promise<string> {
  * Poll `pg_isready` inside the container until it succeeds, the container proves to be in a restart loop,
  * or the timeout expires. 30s is generous for first-boot init (the image runs `initdb` on a fresh data dir).
  *
+ * The poll asks over TCP. A first start runs a temporary server for the init scripts, and stops it before the real one.
+ * That server answers only on the socket, thus a poll of the socket passes just before the database shuts down.
+ *
  * A restart loop is detected from the engine's restart COUNT, read after every failed poll:
  * - The count, not the status. In a loop the status moves between `running`, `exited`, and `restarting`,
  *   and a 500ms poll can read `running` every time. The count only rises.
@@ -105,7 +108,7 @@ export async function waitForReady(rt: ContainerRuntime, conn: PostgresAddress):
     let lastStderr = "";
     let baselineRestarts: number | null = null;
     while (Date.now() < deadline) {
-        const { code, stderr } = await capture(rt, ["exec", POSTGRES_CONTAINER_NAME, "pg_isready", "-U", conn.user, "-d", conn.database]);
+        const { code, stderr } = await capture(rt, ["exec", POSTGRES_CONTAINER_NAME, "pg_isready", "-h", "127.0.0.1", "-U", conn.user, "-d", conn.database]);
         if (code === 0) return ok(undefined);
         lastStderr = stderr.trim();
 
@@ -145,8 +148,8 @@ const MAINTENANCE_DATABASE = "postgres";
  * on an empty data dir, thus a config that names a new database on a cluster with data gets no database from the image.
  * Both statements run in the maintenance database, through the same `psql` of the container as the vector install.
  *
- * The `pg_isready` poll can pass in the first phase of a first start, before the entrypoint makes `POSTGRES_DB`. Thus
- * a lost connection is retried, and "already exists" from a `CREATE DATABASE` that came second is a success.
+ * A server that restarts can lose the connection, thus a lost connection is retried, and "already exists" from the
+ * `CREATE DATABASE` of the next try is a success.
  */
 export async function ensureDatabase(rt: ContainerRuntime, conn: PostgresAddress): Promise<Result<void, PostgresError>> {
     const literal = conn.database.replaceAll("'", "''");
@@ -178,12 +181,9 @@ export async function ensureDatabase(rt: ContainerRuntime, conn: PostgresAddress
  * Run `CREATE EXTENSION IF NOT EXISTS vector` via the image's bundled `psql`.
  * This single idempotent statement is both the probe and the install.
  *
- * Retries on transient connection failures: the PG Docker entrypoint runs a
- * two-phase startup (temp init server → fast shutdown → real server). Our
- * `pg_isready` poll can succeed during phase 1, so `CREATE EXTENSION` may
- * hit the fast-shutdown window and get `FATAL: terminating connection due to
- * administrator command`. The retry absorbs this — once the real server is
- * up, the next attempt succeeds.
+ * Retries on transient connection failures: a server that restarts between the
+ * readiness wait and this statement ends the connection, and the next attempt
+ * succeeds once it is up.
  */
 export async function ensureVectorExtension(rt: ContainerRuntime, conn: PostgresAddress): Promise<Result<void, PostgresError>> {
     const deadline = Date.now() + VECTOR_RETRY_TIMEOUT_MS;
@@ -196,8 +196,8 @@ export async function ensureVectorExtension(rt: ContainerRuntime, conn: Postgres
         lastResult = result;
         const stderr = result.stderr.trim();
 
-        // Transient: the init-phase fast shutdown killed our connection, or the
-        // server isn't accepting connections yet after restart. Retry.
+        // Transient: a restart of the server ended our connection, or the server
+        // isn't accepting connections yet after it. Retry.
         if (mentionsAny(stderr, TRANSIENT_CONNECTION_STDERR)) {
             await Promise.sleep(VECTOR_RETRY_INTERVAL_MS);
             continue;
