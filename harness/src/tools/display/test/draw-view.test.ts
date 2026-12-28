@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import { withSchema } from "../../../__tests__/setup/postgres.js";
 import { referenceRecords } from "../../../app/open-view.js";
+import { formatOpenView, sanitizeTurnReferences } from "../../../app/turn-references.js";
 import type { PresentationPart } from "../../../contracts/chat-parts.js";
 import { ChartBlockSchema } from "../../../contracts/report-blocks.js";
 import { PresentationPartSchema } from "../../../contracts/schemas/chat-parts.js";
@@ -393,6 +394,25 @@ describe("the rows and the facts of a view", () => {
 
         expect(figure?.type).toBe("volcano");
         expect(facts.rows).toEqual({ file: 11, shown: 7 });
+    });
+
+    it("scenario: The agent sets a column whose name starts with a byte order mark", async () => {
+        await writeFile(join(root, "marked.csv"), `\ufeff${csvOf(GENE_ROWS)}`);
+        const chart = { ...VOLCANO, label: "\ufeffgene" };
+        const sent = {
+            kind: "view",
+            version: 1,
+            active: { tab: "tab-1", view: viewOf("marked.csv", chart) },
+            screen: { theme: "dark", width: 900, height: 600 },
+        };
+        const [reference] = sanitizeTurnReferences([sent])._unsafeUnwrap() ?? [];
+        if (reference?.kind !== "view") throw new Error("the message has no view");
+        const line = formatOpenView(reference).split("\n").at(-1) ?? "";
+        const read = parseJsonAs(line, z.object({ active: z.object({ view: z.object({ chart: z.object({ label: z.string() }) }) }) }));
+
+        expect(line).toContain('"label":"\\ufeffgene"');
+        const filter = { kind: "set", column: read.active.view.chart.label, values: ["UP1"] };
+        expect((await drawnCard(viewOf("marked.csv", chart, { filters: [filter] }))).facts.rows).toEqual({ file: 11, shown: 1 });
     });
 
     describe("a map of a Parquet file from pandas", () => {

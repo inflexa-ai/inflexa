@@ -134,7 +134,7 @@ The text of the view for the agent MUST have at most 8,000 characters, apart fro
 
 ### Requirement: An unsafe text leaves the view
 
-The check MUST remove each text that holds a credential, a control character, or an unpaired surrogate, with the smallest part of the view that can go with it. An unsafe text in one part MUST NOT remove a clean text of a different part. It MUST say so in `cut`.
+The check MUST remove each text that holds a credential, also one with gaps, a NUL, or an unpaired surrogate, with the smallest part of the view that can go with it. An unsafe text in one part MUST NOT remove a clean text of a different part. It MUST say so in `cut`.
 
 #### Scenario: A filter with a credential
 
@@ -147,6 +147,34 @@ The check MUST remove each text that holds a credential, a control character, or
 - **GIVEN** a view with a credential in a filter, and a credential among the names of a selection
 - **WHEN** the host checks it
 - **THEN** the filter and that name are gone, and the other names stay
+
+#### Scenario: A credential with a gap
+
+- **GIVEN** a view whose search text holds a credential with a line end or an invisible character in it
+- **WHEN** the host checks it
+- **THEN** the search text is gone, and `cut` says so
+
+### Requirement: The agent sees each character of a name
+
+The view and each attached reference MUST reach the agent as one line of JSON. Each control character, format character, line or paragraph separator, blank symbol, and other invisible character MUST stand in it as a JSON escape, thus the parse gives back the exact text that the check left. The one exception is the selector in an emoji. The check MUST NOT strip such a character from a text of a view, and it MUST NOT remove the text because of it, unless the database refuses the character.
+
+#### Scenario: The agent sets a column whose name starts with a byte order mark
+
+- **GIVEN** an open table whose first column starts with a byte order mark
+- **WHEN** the agent copies the name of the column from the view into a filter
+- **THEN** the filter finds the column
+
+#### Scenario: A value with a line end and a false member
+
+- **GIVEN** a view with a value that holds a line end and a text in the form of a member of the view
+- **WHEN** the agent reads the view
+- **THEN** the value is one string on the line of the view, and the view has no member from it
+
+#### Scenario: A name with a direction override
+
+- **GIVEN** a view with a name that holds U+202E
+- **WHEN** the agent reads the view
+- **THEN** the name shows `\u202e` at that place
 
 ### Requirement: The agent reads the view as context
 

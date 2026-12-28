@@ -261,6 +261,29 @@ export const TurnReferencesSchema = z.preprocess(
 /** The references of a frame or a transcript, with no view. See {@link attachedOf}. */
 export const AttachedReferencesSchema = TurnReferencesSchema.transform(attachedOf);
 
+/**
+ * Each character that ends a line or that a person does not see, with the two blank symbols that Unicode calls visible.
+ * The selector U+FE0F stays in an emoji, where it only selects the colored form.
+ */
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- only a Unicode property names each of these characters.
+const UNSEEN = /(?<!(?![0-9#*])\p{Emoji})\uFE0F(?!\u20E3)|(?!\uFE0F)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\u{1D159}]/gu;
+
+/** The JSON escape of each UTF-16 unit of `char`. */
+const escaped = (char: string): string =>
+    char
+        .split("")
+        .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)
+        .join("");
+
+/**
+ * `value` as one line of JSON for the agent, with an escape in place of each character that a person does not see. The
+ * parse of the text gives the exact name back, thus the agent can find a column by it.
+ */
+export function visibleJson(value: unknown): string {
+    // Such a character is always inside a string of the JSON, where the escape is a legal form of it.
+    return JSON.stringify(value).replace(UNSEEN, escaped);
+}
+
 const MembersSchema = z.looseObject({});
 const EmptySchema = z.strictObject({});
 
@@ -283,14 +306,15 @@ const isEmptyList = (member: unknown): boolean => Array.isArray(member) && membe
 /**
  * The view as the agent reads it: JSON with no member that holds its default. An empty list is the default of most lists,
  * and it has its own meaning where the default is null, for example an image with no shown channel. Thus the text leaves
- * the empty lists out only when the parse gives the same view back.
+ * the empty lists out only when the parse gives the same view back. See {@link visibleJson} for a character that a person
+ * does not see.
  */
 export function viewText({ active, screen, cut }: ViewTurnReference): string {
     const shown = { active, screen, cut };
     const short = withoutMembers(shown, (member) => isEmptyRecord(member) || isEmptyList(member));
     const parsed = ViewTurnReferenceSchema.omit({ kind: true, version: true }).safeParse(short);
     const isSame = parsed.success && JSON.stringify(parsed.data.active) === JSON.stringify(active);
-    return JSON.stringify(isSame ? short : withoutMembers(shown, isEmptyRecord));
+    return visibleJson(isSame ? short : withoutMembers(shown, isEmptyRecord));
 }
 
 type Cut = { readonly view: ViewTurnReference; readonly what: string };

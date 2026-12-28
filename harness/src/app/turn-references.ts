@@ -28,6 +28,7 @@ import {
     fitView,
     MAX_REFERENCE_ENTRIES,
     viewText,
+    visibleJson,
     withCuts,
     type AttachedReference,
     type FileSelection,
@@ -36,7 +37,7 @@ import {
 } from "../contracts/turn-references.js";
 import type { RegionPlace } from "../contracts/file-regions.js";
 import type { View } from "../contracts/view.js";
-import { normalizeUnicode, redactSecrets } from "../input-sanitization.js";
+import { holdsSecret, normalizeUnicode, redactSecrets } from "../input-sanitization.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { REGION_UNITS } from "../prompts/region-units.js";
@@ -183,9 +184,9 @@ function sanitizeSelection(selection: FileSelection, index: number): Result<File
     return ok(out);
 }
 
-/** Whether a text of a view cannot stay: a credential, or a character that the database refuses or that breaks a line. */
+/** Whether a text of a view cannot stay: a credential, or a character that the database refuses. */
 function isUnsafe(text: string): boolean {
-    return hasLoneSurrogate(text) || hasControlChar(text) || redactSecrets(text) !== text;
+    return hasLoneSurrogate(text) || text.includes("\0") || holdsSecret(text);
 }
 
 type Path = readonly PropertyKey[];
@@ -401,7 +402,7 @@ export function parseStoredTurnReferences(value: unknown): TurnReference[] | und
  */
 export function formatTurnReferences(references: readonly AttachedReference[]): string {
     const quotes = references.some((ref) => ref.kind === "quote");
-    const lines = [TURN_REFERENCES_HEADER, TURN_REFERENCES_LEAD, ...(quotes ? [QUOTE_LEAD] : []), ...references.map((ref) => JSON.stringify(ref))];
+    const lines = [TURN_REFERENCES_HEADER, TURN_REFERENCES_LEAD, ...(quotes ? [QUOTE_LEAD] : []), ...references.map(visibleJson)];
     return lines.join("\n");
 }
 
