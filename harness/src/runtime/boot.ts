@@ -45,6 +45,7 @@ import type { Pool } from "pg";
 
 import type { Querier } from "../state/db.js";
 import type { Logger } from "../lib/logger.js";
+import { listenToSessions } from "../lib/storage.js";
 import { createProvRecorder, type ProvenanceLogOpts } from "../provenance/recorder.js";
 import { initCortexState } from "../state/init.js";
 import { assembleCoreRuntime, type CoreRuntime, type CoreRuntimeDeps } from "./assemble.js";
@@ -64,7 +65,7 @@ export type BootHarnessDeps = {
     /** Everything `assembleCoreRuntime` needs (workflow + conversation deps, resource policy). */
     readonly core: CoreRuntimeDeps;
     /** The ledger pool — used for state init, the connection-budget guard, and closed on shutdown. */
-    readonly pool: Querier & Pick<Pool, "connect" | "end" | "options">;
+    readonly pool: Querier & Pick<Pool, "connect" | "end" | "on" | "options">;
     /** DBOS launch config (carries the stable `executorId`). */
     readonly dbos: DbosConfig;
     /** Connection-budget guard config. */
@@ -109,6 +110,7 @@ export type BootedHarness = {
 export async function bootHarness(deps: BootHarnessDeps): Promise<BootedHarness> {
     const { pool, logger } = deps;
 
+    listenToSessions(pool);
     (deps.initTelemetry ?? noop)();
 
     await assertPoolOnDbosDatabase({ pool, config: deps.dbos });

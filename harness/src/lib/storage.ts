@@ -69,6 +69,18 @@ function dropTheRowOfEachError(): void {
     }
 }
 
+const quiet = (): void => undefined;
+
+/**
+ * An `error` event with no listener ends the process. The statement of a lost connection fails by itself, and the pool
+ * drops an idle one. pg-pool listens to a client only while it is idle, thus a client in use needs its own listener.
+ * The event is `acquire` and not `connect`, because a host can open a session before the harness gets the pool.
+ */
+export function listenToSessions(pool: Pick<Pool, "on">): void {
+    pool.on("error", quiet);
+    pool.on("acquire", (client) => client.off("error", quiet).on("error", quiet));
+}
+
 /**
  * Construct the application `pg.Pool`. Called exactly once, at the process
  * composition root (`server.ts:main()`), and threaded as a constructor dep
@@ -77,10 +89,7 @@ function dropTheRowOfEachError(): void {
 export function createPool(config: PoolConfig): Pool {
     dropTheRowOfEachError();
     const pool = new pg.Pool(poolOptions(config));
-    // An `error` event with no listener ends the process. The statement of a lost connection fails by itself, and the
-    // pool drops an idle one. pg-pool listens to a client only while it is idle, thus a client in use needs its own.
-    pool.on("error", () => undefined);
-    pool.on("connect", (client) => client.on("error", () => undefined));
+    listenToSessions(pool);
     return pool;
 }
 
