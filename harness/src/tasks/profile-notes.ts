@@ -5,7 +5,7 @@
  * one. A variation has a note too, because a person asks for "the visits" and not for a file.
  */
 
-import { ok } from "neverthrow";
+import { ok, type ResultAsync } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
 import type { DataProfileItem, DataProfileResult, DataProfileVariation, DataProfileVariationPlace } from "../contracts/data-profile.js";
@@ -16,17 +16,26 @@ import { freeKey, slugify } from "../lib/slug.js";
 import { embeddedText, embedNotes, noteText, type NoteToEmbed } from "../notes/embed-notes.js";
 import type { EmbeddingProvider } from "../providers/types.js";
 import type { Querier } from "../state/db.js";
-import { hasUnembeddedNote, queryEmbeddedDigests, replaceProfileNotes, setItemGroups } from "../state/file-notes.js";
-import { isItemPath, writeItemColumns, type WriteOwner } from "../state/items.js";
+import { hasUnembeddedNote, queryEmbeddedDigests, readProfileWords, replaceProfileNotes, setListedGroups, type ProfileNote } from "../state/file-notes.js";
+import { isItemPath } from "../state/file-rows.js";
+import { writeListedColumns, writeListedKeys } from "../state/listed-files.js";
 import { isTableFile, readColumnsOf, type ReadColumns } from "../workspace/table-columns.js";
 import type { ReadAccess } from "../workspace/read-access.js";
+import type { WordsOnFile } from "./data-profile-absorb.js";
+import type { KeyedFile } from "./index-root-items.js";
+import { belowRoot, canonicalRootOf } from "./listed-items.js";
+
+/** A key that the host made for a listed file. `path` is canonical, and `version` is that of the listing. */
+export type MadeKey = { readonly path: string; readonly version: string; readonly fileKey: string };
 
 /** A completed profile, with the files of each of its items by the id of the item. `"empty"`: it covers no file. */
-export type NotedProfile = { readonly result: DataProfileResult; readonly memberPaths: ReadonlyMap<string, readonly string[]> } | "empty";
+export type NotedProfile =
+    | { readonly result: DataProfileResult; readonly memberPaths: ReadonlyMap<string, readonly string[]>; readonly madeKeys: readonly MadeKey[] }
+    | "empty";
 
 type Columns = ReadonlyMap<string, ReadColumns>;
 
-/** Gives the path of a file below the root of its owner, or `undefined` for a path outside it. */
+/** Gives the path of a file below its index root, or `undefined` for a path outside it. */
 type Below = (path: string) => string | undefined;
 
 /**
@@ -47,7 +56,7 @@ function placeText(place: DataProfileVariationPlace): string {
     return `file names ${place.template}: ${distinct} values (${sample.join(", ")}${distinct > sample.length ? ", …" : ""})`;
 }
 
-function dimensionNote({ name, seenIn }: DataProfileVariation, used: Set<string>): NoteToEmbed {
+function dimensionNote({ name, seenIn }: DataProfileVariation, used: Set<string>): NoteToEmbed<ProfileNote> {
     const key = `dimension/${freeKey(slugify(name, { maxLength: 60, fallback: "unnamed" }), used)}`;
     return {
         note: { target: "dimension", key, name, seenIn: seenIn.map(withoutCells) },
@@ -63,8 +72,16 @@ function groupKeyOf({ id, target, note }: DataProfileItem, members: readonly str
     if (target.kind === "group") return id;
     if (target.kind !== "dataset" || note === null || members.includes(target.path)) return undefined;
     const path = below(target.path);
-    const key = path === undefined ? "" : `dataset/${path}`;
+    const key = path === undefined ? "" : `${FOLDER_GROUP}${path}`;
     return isItemPath(key) ? key : undefined;
+}
+
+/** What the group key of a folder that an agent calls a dataset starts with. The rest is its path below the root. */
+const FOLDER_GROUP = "dataset/";
+
+/** The id of the item whose files have the group `key`. */
+export function itemIdOf(indexRootId: string, key: string): string {
+    return key.startsWith(FOLDER_GROUP) ? `${FOLDER_GROUP}${canonicalRootOf(indexRootId)}/${key.slice(FOLDER_GROUP.length)}` : key;
 }
 
 /** The one file of a group whose header speaks for the group: the file that the scan read, else the first table. */
@@ -73,7 +90,7 @@ function headerPathOf(item: DataProfileItem, members: readonly string[]): string
     return read !== undefined && isTableFile(read) ? read : members.find(isTableFile);
 }
 
-function itemNotes(item: DataProfileItem, members: readonly string[], below: Below, columns: Columns): NoteToEmbed[] {
+function itemNotes(item: DataProfileItem, members: readonly string[], below: Below, columns: Columns): NoteToEmbed<ProfileNote>[] {
     const { target, note, facts } = item;
     const groupKey = groupKeyOf(item, members, below);
     const format = facts.formats.length === 1 ? presentFirst(facts.formats, "the one format").format : null;
@@ -92,10 +109,11 @@ function itemNotes(item: DataProfileItem, members: readonly string[], below: Bel
         case "file":
         case "dataset": {
             const path = below(target.path);
-            if (path === undefined || note === null) return [];
+            const { fileKey } = target;
+            if (path === undefined || note === null || fileKey === null) return [];
             return [
                 {
-                    note: { target: "item", path, note },
+                    note: { target: "item", fileKey, note },
                     text: embeddedText([path, note.kind, format, note.title, noteText(note), columns.get(target.path)?.columns.join(", ")]),
                 },
             ];
@@ -124,7 +142,7 @@ export function profileNotes(
     profile: NotedProfile,
     below: Below,
     columns: Columns,
-): { readonly notes: NoteToEmbed[]; readonly groups: { readonly path: string; readonly key: string }[] } {
+): { readonly notes: NoteToEmbed<ProfileNote>[]; readonly groups: { readonly path: string; readonly key: string }[] } {
     if (profile === "empty") return { notes: [], groups: [] };
     const { result, memberPaths } = profile;
     const used = new Set<string>();
@@ -145,10 +163,68 @@ export function profileNotes(
     };
 }
 
+/** The words that a profile wrote on the files that the index root lists, also the profile of another drive. */
+export function readWordsOnFiles(q: Querier, indexRootId: string): ResultAsync<WordsOnFile[], DbError> {
+    const root = canonicalRootOf(indexRootId);
+    return readProfileWords(q, indexRootId).map((words) => words.map(({ path, isDataset, note }) => ({ path: `${root}/${path}`, isDataset, note })));
+}
+
 /**
- * Replace the notes of the profile of one owner, and write the columns that the harness read and the group of each item.
+ * The result with a key for each described file and dataset that had none, because their words hang on it. `madeKeys` holds
+ * these keys, for the listed rows. A folder that no
+ * metadata proves has no key, and its words are a group note. `isWhole` is false when a later attempt can give a key
+ * that this one did not: a file that the host does not have is no such case.
+ */
+export async function withKeysOfNotedFiles(args: {
+    readonly readAccess: ReadAccess;
+    readonly session: AgentSession;
+    readonly result: DataProfileResult;
+    /** The files of the listing by path. */
+    readonly files: ReadonlyMap<string, KeyedFile>;
+    readonly logger: Logger;
+}): Promise<{ readonly result: DataProfileResult; readonly madeKeys: readonly MadeKey[]; readonly isWhole: boolean }> {
+    const { readAccess, session, result, files, logger } = args;
+    const noted = result.items.flatMap(({ target, note }) => {
+        if (note === null || target.kind === "group" || target.kind === "unclassified" || target.fileKey !== null) return [];
+        const file = files.get(target.path);
+        return file === undefined ? [] : [{ path: target.path, entryPath: file.entryPath, version: file.version }];
+    });
+    const asked = noted.flatMap(({ path, entryPath, version }) => (entryPath === null ? [] : [{ path, entryPath, version }]));
+    if (noted.length === 0) return { result, madeKeys: [], isWhole: true };
+    const answered = await readAccess.fileKeysOf(
+        session,
+        asked.map(({ entryPath }) => entryPath),
+        { make: true },
+    );
+    if (answered.isErr()) {
+        logger.warn("the host gave no key for the described files, thus their words are in the stored profile only", {
+            files: noted.map(({ path }) => path),
+            ...logger.errorFields(answered.error.cause),
+        });
+        return { result, madeKeys: [], isWhole: false };
+    }
+    const madeKeys: MadeKey[] = [];
+    const absent = new Set<string>();
+    for (const [index, { path, version }] of asked.entries()) {
+        const answer = answered.value[index];
+        if (answer?.status === "key") madeKeys.push({ path, version, fileKey: answer.fileKey });
+        else if (answer?.status === "none") absent.add(path);
+    }
+    const keys = new Map(madeKeys.map(({ path, fileKey }) => [path, fileKey] as const));
+    const missing = noted.map(({ path }) => path).filter((path) => !keys.has(path));
+    if (missing.length > 0) logger.warn("described files have no key, thus their words are in the stored profile only", { files: missing });
+    const items = result.items.map((item) => {
+        const { target } = item;
+        if (target.kind === "group" || target.kind === "unclassified") return item;
+        return { ...item, target: { ...target, fileKey: keys.get(target.path) ?? target.fileKey } };
+    });
+    return { result: { ...result, items }, madeKeys, isWhole: missing.every((path) => absent.has(path)) };
+}
+
+/**
+ * Replace the notes of the profile of one index root, and write the columns that the harness read and the group of each item.
  * Best-effort: a failure goes to the log and never fails the profile. After a failure, the notes of the earlier profile
- * stay next to those that landed, until the next profile of the owner deletes them. A replace that failed writes no
+ * stay next to those that landed, until the next profile of the index root deletes them. A replace that failed writes no
  * group.
  *
  * Only a text that the store has no vector of goes to the embedding provider. Gives `true` when each part landed and the
@@ -158,37 +234,42 @@ export async function writeProfileNotes(args: {
     readonly pool: Querier;
     readonly embedding: EmbeddingProvider;
     readonly readAccess: ReadAccess;
-    readonly owner: WriteOwner;
-    /** The root that each path of the profile starts with: `""` for an analysis, `/project/{indexRootId}` for an index root. */
-    readonly root: string;
+    readonly indexRootId: string;
     readonly session: AgentSession;
     readonly profile: NotedProfile;
     /** The listing behind the profile does not prove that the files of the other notes are gone. */
     readonly keepsOlder: boolean;
+    /** The folders of the known analyses, below the root. No profile describes a file there, thus its words stay. */
+    readonly outputFolders: readonly string[];
     readonly logger: Logger;
 }): Promise<boolean> {
-    const { pool, embedding, readAccess, owner, root, session, profile, keepsOlder, logger } = args;
+    const { pool, embedding, readAccess, indexRootId, session, profile, keepsOlder, outputFolders, logger } = args;
+    const root = canonicalRootOf(indexRootId);
     const lost: string[] = [];
     const failed = (part: string) => (error: DbError) => {
         lost.push(part);
         logger.warn("a part of the notes of the profile did not land", { part, reason: describeDbError(error), ...logger.errorFields(error.cause) });
     };
-    const below: Below = (path) => {
-        if (root === "") return path;
-        return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : undefined;
-    };
+    const below: Below = (path) => (path.startsWith(`${root}/`) ? belowRoot(root, path) : undefined);
     const columns: Columns = profile === "empty" ? new Map() : await readColumnsOf(readAccess, session, tablesOf(profile, below), logger);
     const { notes, groups } = profileNotes(profile, below, columns);
 
     const ignore = (): void => undefined;
-    (await writeItemColumns(pool, owner, [...columns.values()])).match(ignore, failed("columns"));
+    // A search finds the words of a file by the key of its listed row.
+    const madeKeys = (profile === "empty" ? [] : profile.madeKeys).flatMap((made) => {
+        const path = below(made.path);
+        return path === undefined ? [] : [{ ...made, path }];
+    });
+    (await writeListedKeys(pool, indexRootId, madeKeys)).match(ignore, failed("keys"));
+    (await writeListedColumns(pool, indexRootId, [...columns.values()])).match(ignore, failed("columns"));
     // With no digests, each note would go to the embedding provider again. The next attempt writes the notes.
-    const digests = notes.length === 0 ? ok(new Map<string, string>()) : await queryEmbeddedDigests(pool, owner);
+    const digests = notes.length === 0 ? ok(new Map<string, string>()) : await queryEmbeddedDigests(pool, indexRootId);
     if (digests.isErr()) {
         failed("digests")(digests.error);
         return false;
     }
-    const generation = (await replaceProfileNotes(pool, owner, embedNotes({ embedding, logger }, session, notes, digests.value), { keepsOlder })).match(
+    const pages = embedNotes({ embedding, logger }, session, notes, digests.value);
+    const generation = (await replaceProfileNotes(pool, indexRootId, pages, { keepsOlder, outputFolders })).match(
         ({ written, refused, deleted, generation }) => {
             logger.info("the notes of the profile landed", { written, refused, deleted });
             return generation;
@@ -199,8 +280,8 @@ export async function writeProfileNotes(args: {
         },
     );
     if (generation === undefined) return false;
-    (await setItemGroups(pool, owner, groups, { kind: "listed", generation })).match(ignore, failed("groups"));
-    const unembedded = await hasUnembeddedNote(pool, owner, generation);
+    (await setListedGroups(pool, indexRootId, groups, generation)).match(ignore, failed("groups"));
+    const unembedded = await hasUnembeddedNote(pool, indexRootId, generation);
     if (unembedded.isErr()) failed("embeddings")(unembedded.error);
     return lost.length === 0 && unembedded.isOk() && !unembedded.value;
 }

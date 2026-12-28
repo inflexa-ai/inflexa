@@ -16,9 +16,10 @@
  * reads the call record.
  */
 
+import type { AnsweredBy } from "../provenance/answered-by.js";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { durableTools } from "@dbos-inc/vercel-ai";
-import { jsonSchema, tool as aiTool, type ToolSet, type UIMessageStreamWriter } from "ai";
+import { jsonSchema, tool as aiTool, type ModelMessage, type ToolSet, type UIMessageStreamWriter } from "ai";
 import type { ToolResultOutput } from "@ai-sdk/provider-utils";
 import { err } from "neverthrow";
 import { z } from "zod";
@@ -138,6 +139,8 @@ export type ToolRunContext = {
     readonly source: EventSource;
     readonly emit: EmitFn;
     readonly turnUsage: AgentRunUsage;
+    /** The model that wrote a call of the run. */
+    readonly answeredByOf: (toolCallId: string) => AnsweredBy;
     readonly capabilities: ProviderCapabilities;
     /** Keeps the text of each cut result. Absent: the run cuts, and it keeps nothing. */
     readonly store?: ToolOutputStore;
@@ -153,6 +156,8 @@ export type ToolRunContext = {
     readonly started: (toolCallId: string) => void;
     /** Takes what the step of a call recorded, on the first run and on each replay. */
     readonly settled: (toolCallId: string, step: SettledStep) => void;
+    /** The messages that a preempt took for the request of the running reply. The SDK gives a tool the messages before them. */
+    readonly preempted: () => readonly ModelMessage[];
     /**
      * Receives the chunks that a tool step writes through `toolWriter()` of the library. A chunk that is not
      * transient is checkpointed with the step, and a replay of the step gives it again.
@@ -265,10 +270,7 @@ function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: Cal
             inputSchema: jsonSchema(
                 harnessTool.backgroundable === true && run.background !== undefined ? withBackgroundField(harnessTool.jsonSchema) : harnessTool.jsonSchema,
             ),
-            execute: (
-                input: unknown,
-                options: { readonly toolCallId: string; readonly abortSignal?: AbortSignal },
-            ): Promise<ToolCallOutput | HostFailedCall | NotStartedCall> =>
+            execute: (input: unknown, options: ToolCallOptions): Promise<ToolCallOutput | HostFailedCall | NotStartedCall> =>
                 runToolCall(harnessTool, input, options, run, callLock, tickets.get(options.toolCallId)),
             toModelOutput: ({ output }: { readonly output: ToolCallOutput | HostFailedCall | NotStartedCall }): ToolResultOutput => {
                 if ("kind" in output) throw new Error("a call of a cut reply gives the model no output");
@@ -350,7 +352,8 @@ export function outcomeOf(output: ToolCallOutput): ToolOutcome {
 /** Hand each call record to its tool, in the order of the calls. A throw is logged, because the call has settled already. */
 export function foldCallRecords(
     tools: readonly Tool[],
-    calls: readonly { readonly toolName: string; readonly toolCallId: string; readonly record: unknown }[],
+    calls: readonly { readonly toolName: string; readonly toolCallId: string; readonly by: AnsweredBy; readonly record: unknown }[],
+    session: AgentSession,
     log: Logger,
 ): void {
     const byId = new Map(tools.map((t) => [t.id, t]));
@@ -359,7 +362,7 @@ export function foldCallRecords(
         const tool = byId.get(call.toolName);
         if (tool?.foldCallRecord === undefined) continue;
         try {
-            tool.foldCallRecord(call.record);
+            tool.foldCallRecord(call.record, call.by, session);
         } catch (err) {
             log.error("a tool call record did not fold", { tool: tool.id, toolCallId: call.toolCallId, ...log.errorFields(err) });
         }
@@ -392,10 +395,12 @@ function splitBackground(raw: unknown): { readonly input: unknown; readonly back
     return { input, background: background === true };
 }
 
+type ToolCallOptions = { readonly toolCallId: string; readonly abortSignal?: AbortSignal; readonly messages: readonly ModelMessage[] };
+
 async function runToolCall(
     tool: Tool,
     rawInput: unknown,
-    options: { readonly toolCallId: string; readonly abortSignal?: AbortSignal },
+    options: ToolCallOptions,
     run: ToolRunContext,
     callLock: CallLock,
     ticket: CallTicket | undefined,
@@ -420,9 +425,11 @@ async function runToolCall(
     });
     const ctx: ToolContext = {
         invocationId: toolCallId,
+        by: run.answeredByOf(toolCallId),
         session: run.session,
         signal: options.abortSignal ?? new AbortController().signal,
         emit: run.emit,
+        messages: [...options.messages, ...run.preempted()],
         callLock,
         turnUsage: run.turnUsage,
         childReplies: run.childReplies,

@@ -1,10 +1,10 @@
 /**
- * Artifact registration: the items of the files of a step (`cortex_items`), and
+ * Artifact registration: the outputs of a step (`cortex_outputs`), and
  * their registration with an injected provenance-agnostic `ArtifactRegistry`.
  *
- * The harness writes the items first, with the facts of each file, then calls
+ * The harness writes the outputs first, with the facts of each file, then calls
  * `registry.register(...)` for external provenance and writes the returned
- * external ids back onto the items. Which registry is wired (an external
+ * external ids back onto the outputs. Which registry is wired (an external
  * provenance ledger, or none) is a composition-root decision, thus this module
  * never names one.
  */
@@ -16,7 +16,7 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import type { Connectable, DbError } from "../lib/db-result.js";
 import { passGate, type GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
-import { replaceStepItems, setArtifactIds, type ItemOf } from "../state/items.js";
+import { replaceStepOutputs, setArtifactIds, type OutputOf } from "../state/outputs.js";
 import type { ArtifactTemplate } from "../state/schema.js";
 import type { FileNotStored } from "../state/step-executions.js";
 import { analysisOwnerOf } from "../workspace/item-owner.js";
@@ -145,7 +145,7 @@ export async function registerStepArtifacts(
         }),
     );
     const emptyHash = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    const itemOf = (entry: StepEntry, columns: TableColumns): ItemOf<"step"> => {
+    const itemOf = (entry: StepEntry, columns: TableColumns): OutputOf<"step"> => {
         const path = `${dbPathPrefix}${entry.path}`;
         const ofStep = { by: "step", runId, stepId, stepTitle: step.title } as const;
         if (entry.kind === "dataset") {
@@ -191,7 +191,7 @@ export async function registerStepArtifacts(
     const { entries, columns } = await readStepFiles(step.dir, artifacts, log);
     const items = entries.map((entry) => itemOf(entry, columns));
 
-    const replaced = await replaceStepItems(db, owner, { runId, stepId }, items);
+    const replaced = await replaceStepOutputs(db, owner, { runId, stepId }, items);
     if (replaced.isErr()) return err({ kind: "ledger_failed", error: replaced.error });
     if (replaced.value.refused > 0) log.warn("files with a path that no item can hold", { refused: replaced.value.refused });
 

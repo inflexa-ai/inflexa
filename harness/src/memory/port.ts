@@ -16,6 +16,9 @@ import type { RunSynthesis } from "../schemas/run-synthesis.js";
 /** The most characters of the title of an entry. */
 export const MAX_MEMORY_TITLE_CHARS = 240;
 
+/** The most refs of one `findings` view. */
+export const MAX_FINDING_REFS = 200;
+
 export const MEMORY_ENTRY_TYPES = ["goal", "decision", "constraint", "hypothesis", "question", "finding", "caveat", "deliverable"] as const;
 export type MemoryEntryType = (typeof MEMORY_ENTRY_TYPES)[number];
 
@@ -282,11 +285,22 @@ export type AboutMeView = {
     readonly nextCursor: string | null;
 };
 
-export type MemoryView = EvidenceView | CatchingUpView | AboutMeView;
+export type FindingRef = {
+    readonly analysisId: string;
+    readonly findingId: string;
+};
+
+export type FindingsView = {
+    readonly view: "findings";
+    /** The named findings that are confirmed or contested, in the order of the refs. */
+    readonly findings: readonly (MemoryEntryWithState & { readonly analysisId: string })[];
+};
+
+export type MemoryView = EvidenceView | CatchingUpView | AboutMeView | FindingsView;
 
 /**
  * Read-view inputs. Host routes authorize analysis access before requesting
- * `evidence` or `catching-up`; `about-me` additionally enforces viewer `(orgId, userId)`
+ * `evidence`, `catching-up`, or `findings`; `about-me` additionally enforces viewer `(orgId, userId)`
  * equality inside the memory port, and all views refuse an empty `viewer.userId`.
  */
 export type MemoryReadViewInput =
@@ -309,6 +323,12 @@ export type MemoryReadViewInput =
           /** The most preferences of the page, clamped to 1 to 200. */
           readonly limit: number;
           readonly cursor?: string;
+      }
+    | {
+          readonly view: "findings";
+          /** At most `MAX_FINDING_REFS`, of one or more analyses. */
+          readonly refs: readonly FindingRef[];
+          readonly viewer: { readonly userId: string; readonly orgId?: string };
       };
 
 export type MemoryPortError =
@@ -317,6 +337,17 @@ export type MemoryPortError =
           readonly type: "memory_access_denied";
           readonly reason: string;
       };
+
+export type TooManyFindingRefs = {
+    readonly type: "too_many_finding_refs";
+    readonly limit: number;
+};
+
+/** The findings of one `findings` view need more than `limit` entries or state links. The view gives no part of them. */
+export type FindingNeighborhoodsTooLarge = {
+    readonly type: "finding_neighborhoods_too_large";
+    readonly limit: number;
+};
 
 /**
  * The single swappable memory interface of the harness.
@@ -328,7 +359,10 @@ export type MemoryPort = {
     readView(input: Extract<MemoryReadViewInput, { readonly view: "evidence" }>): ResultAsync<EvidenceView, MemoryPortError>;
     readView(input: Extract<MemoryReadViewInput, { readonly view: "catching-up" }>): ResultAsync<CatchingUpView, MemoryPortError>;
     readView(input: Extract<MemoryReadViewInput, { readonly view: "about-me" }>): ResultAsync<AboutMeView, MemoryPortError | InvalidCursor>;
-    readView(input: MemoryReadViewInput): ResultAsync<MemoryView, MemoryPortError | InvalidCursor>;
+    readView(
+        input: Extract<MemoryReadViewInput, { readonly view: "findings" }>,
+    ): ResultAsync<FindingsView, MemoryPortError | TooManyFindingRefs | FindingNeighborhoodsTooLarge>;
+    readView(input: MemoryReadViewInput): ResultAsync<MemoryView, MemoryPortError | InvalidCursor | TooManyFindingRefs | FindingNeighborhoodsTooLarge>;
     /** Optional analysis reclamation hook for non-Postgres adapters invoked by `createAnalysisPurge`. */
     purgeAnalysis?(analysisId: string): ResultAsync<void, MemoryPortError>;
 };

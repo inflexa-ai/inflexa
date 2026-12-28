@@ -140,14 +140,14 @@ function memoryStore(rows: Thread[], pages: ReadonlyMap<string, ReportPageState>
         },
         resolveConversationThread: (analysisId, userId) => {
             const existing = rows.find((r) => r.analysisId === analysisId && r.threadType === "conversation" && r.deletedAt === null);
-            if (existing !== undefined) return okAsync(existing);
+            if (existing !== undefined) return okAsync({ thread: existing, created: false });
             const created = conversationThread({
                 threadId: `canon-${analysisId}-${userId}`,
                 analysisId,
                 title: null,
             });
             rows.push(created);
-            return okAsync(created);
+            return okAsync({ thread: created, created: true });
         },
         listRecentThreads: () => errAsync(UNUSED),
     };
@@ -376,7 +376,7 @@ describe("the Postgres handle of each conversation route", () => {
 
     test("only the resolve of the conversation thread takes the pool", async () => {
         seedAnalysisRow();
-        expect(await handlesOf(`/${A}/conversation`)).toEqual(new Set(["listThreads: reads", "resolveConversationThread: pool", "liveTurns: reads"]));
+        expect(await handlesOf(`/${A}/conversation`)).toEqual(new Set(["resolveConversationThread: pool", "liveTurns: reads"]));
         expect(await handlesOf(`${THREAD}/chat`, json("POST", { messageId: "m-1", message: "hello" }))).toEqual(
             new Set(["getThread: reads", "resolveConversationThread: pool"]),
         );
@@ -523,19 +523,29 @@ describe("the thread routes", () => {
         expect(again.id).toBe(created.id);
         expect(createdEvents).toEqual([{ type: "create-session", analysisId: A, threadId: created.id, sessionKind: "conversation" }]);
 
-        // A failed listThreads pre-read must return 500 and never insert without provenance.
-        let resolvedCalls = 0;
-        const brokenListStore: ThreadStore = {
-            ...memoryStore([]),
-            listThreads: () => errAsync(UNUSED),
-            resolveConversationThread: () => {
-                resolvedCalls += 1;
-                return okAsync(conversationThread());
-            },
-        };
-        const failed = routesWith({ store: brokenListStore, emitSessionEvent: () => undefined });
+        const failed = routesWith({
+            store: { ...memoryStore([]), resolveConversationThread: () => errAsync(UNUSED) },
+            emitSessionEvent: (event) => createdEvents.push(event),
+        });
         expect((await failed.request(`/${A}/conversation`)).status).toBe(500);
-        expect(resolvedCalls).toBe(0);
+        expect(createdEvents).toHaveLength(1);
+    });
+
+    test("a chat records the start of the conversation that its resolve makes", async () => {
+        seedAnalysisRow();
+        const events: unknown[] = [];
+        const store = memoryStore([]);
+        const thread = conversationThread({ threadId: `canon-${A}-local` });
+        const routes = routesWith({
+            store: { ...store, getThread: () => okAsync(thread) },
+            runTurn: () => Promise.resolve({ kind: "queued", turnId: "turn-live", itemId: "m-1" }),
+            emitSessionEvent: (event) => events.push(event),
+        });
+
+        const response = await routes.request(`/${A}/threads/${thread.threadId}/chat`, json("POST", { messageId: "m-1", message: "hello" }));
+
+        expect(response.ok).toBe(true);
+        expect(events).toEqual([{ type: "create-session", analysisId: A, threadId: thread.threadId, sessionKind: "conversation" }]);
     });
 
     test("GET {A}/conversation still resolves the canonical thread if auxiliary ask lookup fails", async () => {

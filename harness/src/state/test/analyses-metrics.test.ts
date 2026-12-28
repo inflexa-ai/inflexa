@@ -4,6 +4,7 @@ import type { Pool } from "pg";
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import {
+    queryAboutLinesByAnalyses,
     queryDatasetTotalsByAnalyses,
     queryLatestRunsByAnalyses,
     queryRunProgressByRuns,
@@ -11,7 +12,8 @@ import {
     queryRunsInFlightByAnalyses,
 } from "../analyses-metrics.js";
 import type { FolderDatasetKind } from "../../input-scan/datasets.js";
-import { upsertListedItems, upsertStepItems, type ItemOf, type WriteOwner } from "../items.js";
+import { upsertListedFiles } from "../listed-files.js";
+import { upsertStepOutputs, type OutputOf } from "../outputs.js";
 import { presentAt } from "../../lib/present.js";
 
 async function seedAnalysis(pool: Pool, analysisId: string): Promise<void> {
@@ -41,11 +43,12 @@ async function seedRun(
         completedAt?: string | null;
         threadId?: string | null;
         userId?: string | null;
+        aboutLine?: string | null;
     },
 ): Promise<void> {
     await pool.query({
-        text: `INSERT INTO cortex_runs (run_id, analysis_id, workflow_name, status, started_at, completed_at, plan_id, thread_id, user_id)
-               VALUES ($1, $2, 'executeAnalysis', $3, $4, $5, $6, $7, $8)`,
+        text: `INSERT INTO cortex_runs (run_id, analysis_id, workflow_name, status, started_at, completed_at, plan_id, thread_id, user_id, about_line)
+               VALUES ($1, $2, 'executeAnalysis', $3, $4, $5, $6, $7, $8, $9)`,
         values: [
             run.runId,
             run.analysisId,
@@ -55,6 +58,7 @@ async function seedRun(
             run.planId ?? null,
             run.threadId ?? null,
             run.userId ?? null,
+            run.aboutLine ?? null,
         ],
     });
 }
@@ -95,6 +99,14 @@ describe("the indexes on the runs", () => {
         );
         expect(rows).toHaveLength(1);
         expect(presentAt(rows, 0).indexdef).toContain("(analysis_id, started_at DESC, run_id DESC)");
+    });
+
+    it("has an index on the runs with a line after the migrations, in the order of the newest run", async () => {
+        const { rows } = await pool.query<{ indexdef: string }>(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_cortex_runs_about_line'",
+        );
+        expect(rows).toHaveLength(1);
+        expect(presentAt(rows, 0).indexdef).toContain("(analysis_id, started_at DESC, run_id DESC) WHERE (about_line IS NOT NULL)");
     });
 
     it("has an index on the completion time and the run id after the migrations", async () => {
@@ -234,6 +246,70 @@ describe("queryLatestRunsByAnalyses", () => {
         expect(counted.calls()).toBe(1);
 
         expect((await queryLatestRunsByAnalyses(counted.querier, []))._unsafeUnwrap()).toEqual([]);
+        expect(counted.calls()).toBe(1);
+    });
+});
+
+describe("queryAboutLinesByAnalyses", () => {
+    let pool: Pool;
+    let drop: () => Promise<void>;
+
+    beforeAll(async () => {
+        ({ pool, drop } = await withSchema("about_lines_by_analyses"));
+    });
+    afterAll(async () => {
+        await drop();
+    });
+
+    it("A newer run with no line: the entry has the line of the first run", async () => {
+        await seedRun(pool, { runId: "older-r1", analysisId: "older-a", startedAt: "2026-10-01T10:00:00.000Z", aboutLine: "The first run" });
+        await seedRun(pool, { runId: "older-r2", analysisId: "older-a", startedAt: "2026-10-02T10:00:00.000Z" });
+
+        const entries = (await queryAboutLinesByAnalyses(pool, ["older-a"]))._unsafeUnwrap();
+
+        expect(entries).toEqual([{ analysisId: "older-a", aboutLine: "The first run" }]);
+    });
+
+    it("A newer line: the entry has the line of the newer run", async () => {
+        // The run ids sort against the start times, thus an order by the run id alone fails.
+        await seedRun(pool, { runId: "newer-r2", analysisId: "newer-a", startedAt: "2026-10-01T10:00:00.000Z", aboutLine: "The older line" });
+        await seedRun(pool, { runId: "newer-r1", analysisId: "newer-a", startedAt: "2026-10-02T10:00:00.000Z", aboutLine: "The newer line" });
+
+        const entries = (await queryAboutLinesByAnalyses(pool, ["newer-a"]))._unsafeUnwrap();
+
+        expect(entries).toEqual([{ analysisId: "newer-a", aboutLine: "The newer line" }]);
+    });
+
+    it("breaks a tie of the start time with the run id, descending", async () => {
+        await seedRun(pool, { runId: "line-tie-r1", analysisId: "line-tie-a", startedAt: "2026-10-03T10:00:00.000Z", aboutLine: "Lower id" });
+        await seedRun(pool, { runId: "line-tie-r2", analysisId: "line-tie-a", startedAt: "2026-10-03T10:00:00.000Z", aboutLine: "Higher id" });
+
+        const entries = (await queryAboutLinesByAnalyses(pool, ["line-tie-a"]))._unsafeUnwrap();
+
+        expect(entries).toEqual([{ analysisId: "line-tie-a", aboutLine: "Higher id" }]);
+    });
+
+    it("An analysis with no line: the answer has no entry for it", async () => {
+        await seedRun(pool, { runId: "silent-r", analysisId: "silent-a", startedAt: "2026-10-01T10:00:00.000Z" });
+        await seedRun(pool, { runId: "spoken-r", analysisId: "spoken-a", startedAt: "2026-10-01T10:00:00.000Z", aboutLine: "A line" });
+
+        const entries = (await queryAboutLinesByAnalyses(pool, ["no-run-a", "silent-a", "spoken-a"]))._unsafeUnwrap();
+
+        expect(entries).toEqual([{ analysisId: "spoken-a", aboutLine: "A line" }]);
+    });
+
+    it("sends one query for a long list, and none for an empty list", async () => {
+        const ids = Array.from({ length: 20 }, (_, index) => `lines-${index}`);
+        for (const id of ids) {
+            await seedRun(pool, { runId: `${id}-r`, analysisId: id, startedAt: "2026-10-01T10:00:00.000Z", aboutLine: `Line of ${id}` });
+        }
+        const counted = countingQuerier(pool);
+
+        const entries = (await queryAboutLinesByAnalyses(counted.querier, ids))._unsafeUnwrap();
+        expect(entries).toHaveLength(20);
+        expect(counted.calls()).toBe(1);
+
+        expect((await queryAboutLinesByAnalyses(counted.querier, []))._unsafeUnwrap()).toEqual([]);
         expect(counted.calls()).toBe(1);
     });
 });
@@ -629,7 +705,7 @@ describe("queryDatasetTotalsByAnalyses", () => {
     let pool: Pool;
     let drop: () => Promise<void>;
 
-    function stepItem(path: string, dataset: FolderDatasetKind | null, members = 0): ItemOf<"step"> {
+    function stepItem(path: string, dataset: FolderDatasetKind | null, members = 0): OutputOf<"step"> {
         const origin = {
             by: "step",
             runId: "r1",
@@ -647,13 +723,13 @@ describe("queryDatasetTotalsByAnalyses", () => {
         return { ...facts, ...shape, kind: "dataset", members };
     }
 
-    async function stepItems(analysisId: string, items: readonly ItemOf<"step">[]): Promise<void> {
-        (await upsertStepItems(pool, { kind: "analysis", analysisId, projectId: "P" }, items))._unsafeUnwrap();
+    async function stepItems(analysisId: string, items: readonly OutputOf<"step">[]): Promise<void> {
+        (await upsertStepOutputs(pool, { kind: "analysis", analysisId, projectId: "P" }, items))._unsafeUnwrap();
     }
 
-    async function listedStore(owner: WriteOwner, path: string): Promise<void> {
+    async function listedStore(indexRootId: string, path: string): Promise<void> {
         (
-            await upsertListedItems(pool, owner, [
+            await upsertListedFiles(pool, indexRootId, [
                 {
                     path,
                     sizeBytes: 1,
@@ -661,6 +737,7 @@ describe("queryDatasetTotalsByAnalyses", () => {
                     columns: null,
                     version: "v1",
                     modifiedAt: "2026-12-01T00:00:00.000Z",
+                    fileKey: null,
                     kind: "dataset",
                     dataset: "zarr",
                     members: 500,
@@ -675,8 +752,7 @@ describe("queryDatasetTotalsByAnalyses", () => {
         await stepItems("one-store", [stepItem("cells.zarr", "zarr", 1000), ...["a.csv", "b.csv", "c.csv"].map((path) => stepItem(path, null))]);
         await stepItems("two-kinds", [stepItem("matrix", "10x", 3), stepItem("series", "dicom", 40)]);
         await stepItems("tables", [stepItem("a.csv", null)]);
-        await listedStore({ kind: "analysis", analysisId: "tables", projectId: "P" }, "data/inputs/in.zarr");
-        await listedStore({ kind: "index_root", indexRootId: "d1" }, "drive.zarr");
+        await listedStore("d1", "drive.zarr");
     });
 
     afterAll(async () => {

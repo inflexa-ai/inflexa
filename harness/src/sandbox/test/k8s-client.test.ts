@@ -20,6 +20,7 @@ import { errAsync, okAsync } from "neverthrow";
 import { createK8sSandboxOps, waitForPodReady, type BatchJobApi, type CorePodApi, type K8sClientConfig } from "../k8s-client.js";
 import { waitUntilMachineGone } from "../machine-gone.js";
 import { keyedSandboxIdentity } from "../identity.js";
+import { PROBE_AFTER_UNAVAILABLE_POLLS } from "../liveness.js";
 import type { ConfirmStart, FarmSource, SandboxReadMounts } from "../types.js";
 import { splitSpawn, type TestSpawn } from "../__fixtures__/spawn.js";
 import { passGate } from "../../lib/hooks.js";
@@ -124,6 +125,7 @@ async function spawnSandbox(
         image: "sandbox-base:latest",
         namespace: "sandbox",
         farmSource: FIXED_FARM,
+        disk: { requestGb: 10, limitGb: 50 },
         sessionPvcRoot: SESSION_PVC_ROOT,
         sessionPvc: "cortex-sessions",
         batchApi: stub.batchApi,
@@ -134,6 +136,25 @@ async function spawnSandbox(
     const result = await ops.createSandbox(...splitSpawn(spawn), keyedSandboxIdentity(spawn.runId, "lease#1"), {});
     return { stub, ops, result };
 }
+
+describe("the disk of a sandbox", () => {
+    const running: V1Pod = { status: { phase: "Running", podIP: "10.0.0.1", conditions: [{ type: "Ready", status: "True" }] }, metadata: { name: "p" } };
+
+    test("has the limit of the config, and the node reserves the request", async () => {
+        const { stub } = await spawnSandbox([running], { ops: { disk: { requestGb: 12, limitGb: 70 } } });
+
+        const { resources } = presentAt(presentAt(stub.createdJobs, 0).spec?.template.spec?.containers ?? [], 0);
+        expect(resources?.limits?.["ephemeral-storage"]).toBe("70Gi");
+        expect(resources?.requests?.["ephemeral-storage"]).toBe("12Gi");
+    });
+
+    test("the ended pod stays until the exec can read its cause", async () => {
+        const { stub } = await spawnSandbox([running]);
+        const slowestProbeSeconds = PROBE_AFTER_UNAVAILABLE_POLLS * (10 + 10);
+
+        expect(presentAt(stub.createdJobs, 0).spec?.ttlSecondsAfterFinished).toBeGreaterThan(2 * slowestProbeSeconds);
+    });
+});
 
 describe("k8s createSandbox", () => {
     test("creates a Job with no egress target", async () => {
@@ -409,7 +430,7 @@ describe("k8s createSandbox — the sources and the sibling analyses", () => {
     const RUNNING: V1Pod[] = [{ status: { phase: "Running", podIP: "10.0.0.5" }, metadata: { name: "sbx-project" } }];
     const OWN_ROOT = `${SESSION_PVC_ROOT}/an-1`;
     const SOURCE = { indexRootId: "src-1", hostPath: `${SESSION_PVC_ROOT}/sources/src-1` };
-    const SIBLING = { analysisId: "an-2", hostPath: `${SESSION_PVC_ROOT}/an-2`, hasPrivateDir: true };
+    const SIBLING = { analysisId: "an-2", hostPath: `${SESSION_PVC_ROOT}/an-2` };
 
     async function podSpecOf(readMounts: SandboxReadMounts) {
         const { stub, result } = await spawnSandbox(RUNNING, { spawn: { readMounts } });
@@ -431,7 +452,7 @@ describe("k8s createSandbox — the sources and the sibling analyses", () => {
         });
         expect(presentFind(mounts, (m) => m.mountPath === "/an-2")).toEqual({ name: "session", mountPath: "/an-2", subPath: "an-2", readOnly: true });
         expect(presentFind(mounts, (m) => m.mountPath === "/an-2/.sandbox")).toEqual({ name: "shadow", mountPath: "/an-2/.sandbox", readOnly: true });
-        expect(presentFind(volumes, (v) => v.name === "shadow").emptyDir).toEqual({ sizeLimit: "1Ki" });
+        expect(presentFind(volumes, (v) => v.name === "shadow").emptyDir).toEqual({ medium: "Memory", sizeLimit: "4Ki" });
         // The session claim takes a write only inside the own tree and at the exec records of the lease.
         expect(mounts.filter((m) => m.name === "session" && m.readOnly === false).map((m) => ({ mountPath: m.mountPath, subPath: m.subPath }))).toEqual([
             { mountPath: "/an-1/runs/run-1/step-a/work", subPath: "an-1/runs/run-1/step-a/work" },
@@ -445,18 +466,6 @@ describe("k8s createSandbox — the sources and the sibling analyses", () => {
                 spawn: { readMounts: { ownRoot: OWN_ROOT, indexRoots: [{ indexRootId: "src-1", hostPath: "/elsewhere/src-1" }], siblings: [] } },
             });
         await expect(attempt()).rejects.toThrow("k8s sandbox: the index root src-1 does not live under sessionPvcRoot (/sessions)");
-    });
-
-    test("a sibling with no .sandbox mounts read-only with no shadow, because its read-only tree has no mountpoint for one", async () => {
-        const { volumes, mounts } = await podSpecOf({
-            ownRoot: OWN_ROOT,
-            indexRoots: [],
-            siblings: [{ analysisId: "an-3", hostPath: `${SESSION_PVC_ROOT}/an-3`, hasPrivateDir: false }],
-        });
-
-        expect(presentFind(mounts, (m) => m.mountPath === "/an-3")).toEqual({ name: "session", mountPath: "/an-3", subPath: "an-3", readOnly: true });
-        expect(mounts.some((m) => m.name === "shadow")).toBe(false);
-        expect(volumes.map((v) => v.name)).toEqual(["session"]);
     });
 
     test("a read volume of the host lies over the own tree, and under the local folders and the writable folder", async () => {
@@ -509,6 +518,7 @@ describe("k8s host-side lock gate (libStorePvcRoot)", () => {
             image: "sandbox-base:latest",
             namespace: "sandbox",
             farmSource: FIXED_FARM,
+            disk: { requestGb: 10, limitGb: 50 },
             sessionPvcRoot: SESSION_PVC_ROOT,
             sessionPvc: "cortex-sessions",
             libStorePvc: "cortex-libs",
@@ -768,6 +778,7 @@ describe("k8s job ownership labels", () => {
             image: "sandbox-base:latest",
             namespace: "sandbox",
             farmSource: FIXED_FARM,
+            disk: { requestGb: 10, limitGb: 50 },
             sessionPvcRoot: SESSION_PVC_ROOT,
             sessionPvc: "cortex-sessions",
             batchApi: stub.batchApi,
@@ -792,6 +803,7 @@ describe("k8s label set", () => {
             image: "sandbox-base:latest",
             namespace: "sandbox",
             farmSource: FIXED_FARM,
+            disk: { requestGb: 10, limitGb: 50 },
             sessionPvcRoot: SESSION_PVC_ROOT,
             sessionPvc: "cortex-sessions",
             batchApi: stub.batchApi,
@@ -893,6 +905,7 @@ describe("k8s teardown", () => {
             image: "sandbox-base:latest",
             namespace: "sandbox",
             farmSource: FIXED_FARM,
+            disk: { requestGb: 10, limitGb: 50 },
             sessionPvcRoot: SESSION_PVC_ROOT,
             batchApi: stub.batchApi,
             coreApi: stub.coreApi,
@@ -913,6 +926,7 @@ describe("k8s teardown", () => {
             image: "sandbox-base:latest",
             namespace: "sandbox",
             farmSource: FIXED_FARM,
+            disk: { requestGb: 10, limitGb: 50 },
             sessionPvcRoot: SESSION_PVC_ROOT,
             batchApi: stub.batchApi,
             coreApi: stub.coreApi,
@@ -981,6 +995,7 @@ describe("k8s isAlive", () => {
                 image: "sandbox-base:latest",
                 namespace: "sandbox",
                 farmSource: FIXED_FARM,
+                disk: { requestGb: 10, limitGb: 50 },
                 sessionPvcRoot: SESSION_PVC_ROOT,
                 batchApi: stub.batchApi,
                 coreApi: stub.coreApi,
@@ -994,8 +1009,25 @@ describe("k8s isAlive", () => {
                 })
             )._unsafeUnwrap();
             expect(liveness.alive).toBe(expected);
-            expect(liveness.oomKilled).toBe(false);
+            expect(liveness.passedLimit).toBeUndefined();
         }
+    });
+
+    // The texts of the kubelet (`pkg/kubelet/eviction/helpers.go`).
+    test.each([
+        ["Pod ephemeral local storage usage exceeds the total limit of containers 50Gi. ", "disk"],
+        ['Container sandbox exceeded its local ephemeral storage limit "50Gi". ', "disk"],
+        ["The node was low on resource: ephemeral-storage. Threshold quantity: 2146223340, available: 1Gi. ", undefined],
+    ] as const)("an evicted pod with the message %p gives the limit %p", async (message, passedLimit) => {
+        const { ops } = await spawnSandbox([
+            { status: { phase: "Running", podIP: "10.0.0.1", conditions: [{ type: "Ready", status: "True" }] }, metadata: { name: "p" } },
+            { status: { phase: "Failed", reason: "Evicted", message }, metadata: { name: "p" } },
+        ]);
+
+        const liveness = (await ops.isAlive({ sandboxId: "sbx-disk", host: "h", port: 1, backend: "k8s" }))._unsafeUnwrap();
+
+        expect(liveness.alive).toBe(false);
+        expect(liveness.passedLimit).toBe(passedLimit);
     });
 
     test("Failed pod with an OOMKilled container reports the OOM cause", async () => {
@@ -1021,6 +1053,7 @@ describe("k8s isAlive", () => {
             image: "sandbox-base:latest",
             namespace: "sandbox",
             farmSource: FIXED_FARM,
+            disk: { requestGb: 10, limitGb: 50 },
             sessionPvcRoot: SESSION_PVC_ROOT,
             batchApi: stub.batchApi,
             coreApi: stub.coreApi,
@@ -1033,7 +1066,7 @@ describe("k8s isAlive", () => {
                 backend: "k8s",
             })
         )._unsafeUnwrap();
-        expect(liveness).toEqual({ alive: false, oomKilled: true });
+        expect(liveness).toEqual({ alive: false, passedLimit: "memory" });
     });
 });
 
@@ -1052,6 +1085,7 @@ describe("k8s createSandbox — the farm mounts", () => {
             image: "sandbox-base:latest",
             namespace: "sandbox",
             farmSource,
+            disk: { requestGb: 10, limitGb: 50 },
             toolchainSource,
             sessionPvcRoot: SESSION_PVC_ROOT,
             sessionPvc: "cortex-sessions",

@@ -52,6 +52,7 @@
  * the spawn.
  */
 
+import type { AnsweredBy } from "../provenance/answered-by.js";
 import { randomUUID } from "node:crypto";
 
 import { ResultAsync, errAsync, okAsync } from "neverthrow";
@@ -187,13 +188,14 @@ export type ReportSessionSpawn = {
      * second spawn gives it back and writes no second seed.
      *
      * `session` is the session that spawns. The child takes its person as its
-     * owner, and the pin reads the files of the analysis with it.
+     * owner, and the pin reads the files of the analysis with it. `by` is the model of the agent that spawns.
      */
     spawnReportSession(
         parentThreadId: string,
         brief: ReportBrief,
         childThreadId: string | undefined,
         session: AgentSession,
+        by?: AnsweredBy,
     ): ResultAsync<Thread, SpawnRefusal | DbError | ThreadInputError>;
     /**
      * The report sessions of one analysis, through the thread listing narrowed
@@ -347,6 +349,7 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
         brief: ReportBrief,
         givenChildThreadId: string | undefined,
         session: AgentSession,
+        by?: AnsweredBy,
     ): ResultAsync<Thread, SpawnRefusal | DbError | ThreadInputError> {
         const childThreadId = givenChildThreadId ?? randomUUID();
         const userId = session.identity.user;
@@ -401,7 +404,7 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
                         )
                         // The pin follows the seed. `pinSessionSnapshot` never
                         // rejects, thus the safe bridge adds no error variant.
-                        .andThen((child) => ResultAsync.fromSafePromise(pinSessionSnapshot(child, session)))
+                        .andThen(({ thread }) => ResultAsync.fromSafePromise(pinSessionSnapshot(thread, session)))
                 );
             });
         });
@@ -409,18 +412,23 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
         // embedder nothing. The child row is on disk at this point, and no
         // authoring act of the session ran yet.
         //
-        // The kind comes from the row and not from the input, because the insert
-        // is idempotent and the store tells a caller to read the type back.
+        // `created` does not gate the emit. The id of the child belongs to this one
+        // call, thus a row that exists is the row of its earlier run, which can have
+        // stopped before its emit. The kind comes from the row for the same reason.
         return spawned.map((child) => {
             // A provenance session is a conversation or a report. An agent instance is no session of a person.
             if (child.threadType === "conversation" || child.threadType === "report") {
-                observe({
-                    type: "create-session",
-                    analysisId: child.analysisId,
-                    threadId: child.threadId,
-                    sessionKind: child.threadType,
-                    parentThreadId,
-                });
+                observe(
+                    {
+                        type: "create-session",
+                        analysisId: child.analysisId,
+                        threadId: child.threadId,
+                        sessionKind: child.threadType,
+                        parentThreadId,
+                        by,
+                    },
+                    session,
+                );
             }
             return child;
         });

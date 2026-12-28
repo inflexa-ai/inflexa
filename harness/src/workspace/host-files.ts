@@ -32,6 +32,12 @@ export const MAX_RANGES = 100;
 /** The most bytes that the ranges of one `read` ask for together. The host can hold them all in memory. */
 export const MAX_READ_BYTES = 64 * 1024 * 1024;
 
+/** The most paths of one `fileKeysOf`. */
+export const MAX_KEY_PATHS = 100;
+
+/** The most keys of one `findGoneKeys`. */
+export const MAX_GONE_KEYS = 1000;
+
 /** A file at one version. The path is below its root. */
 export type FileAtVersion = {
     readonly path: string;
@@ -43,6 +49,11 @@ export type FileAtVersion = {
 export type ListedFile = FileAtVersion & {
     /** ISO 8601. A writer can set it, for example a copy that keeps the time of its source. */
     readonly modifiedAt: string;
+    /**
+     * Which file the path holds: an opaque text of 1 to 200 characters that stays when the host moves the file to another
+     * path, also in another index root. `null` says nothing.
+     */
+    readonly fileKey: string | null;
 };
 
 export type FolderQuery = {
@@ -96,6 +107,11 @@ export type RangeOutcome =
     | Refused
     | { readonly kind: "failed"; readonly error: FsError };
 
+/** `none`: the host has no key of the file, and when it was asked to make one, it has no such file. `busy`: another operation holds the path now. */
+export type FileKeyAnswer = { readonly status: "key"; readonly fileKey: string } | { readonly status: "none" } | { readonly status: "busy" };
+
+export type FileKeysOutcome = { readonly kind: "ok"; readonly files: readonly FileKeyAnswer[] } | Refused;
+
 export type HostFiles = {
     readonly list: (session: ViewSession, query: FolderQuery) => ResultAsync<FolderPage | Refused, FsError>;
     /**
@@ -103,12 +119,33 @@ export type HostFiles = {
      * the whole call, for example a refused signature.
      */
     readonly read: (session: ViewSession, root: ReadRoot, ranges: readonly FileRange[]) => ResultAsync<readonly RangeOutcome[], FsError>;
+    /**
+     * The keys of at most {@link MAX_KEY_PATHS} files of one root, in the order of the paths. With `make: true` the host
+     * makes a key for a file that has none. With `make: false` it makes none. An outage is an `err`, and never `none`.
+     */
+    readonly fileKeysOf: (
+        session: ViewSession,
+        root: ReadRoot,
+        paths: readonly string[],
+        options: { readonly make: boolean },
+    ) => ResultAsync<FileKeysOutcome, FsError>;
 };
+
+/**
+ * Those of at most {@link MAX_GONE_KEYS} keys whose file the host no longer has. A key of another organization is not
+ * gone. A failure is an `err`, and never an empty or a full list. The harness deletes what it knows about a gone file.
+ */
+export type FindGoneKeys = (scope: { readonly organizationId: string }, fileKeys: readonly string[]) => ResultAsync<readonly string[], FsError>;
 
 /** Why a query is outside the bounds of the port, or `undefined`. */
 export function queryFault({ pageSize }: FolderQuery): Error | undefined {
     if (Number.isInteger(pageSize) && pageSize >= 1 && pageSize <= MAX_LIST_PAGE) return undefined;
     return new Error(`a page of ${pageSize} entries is not from 1 to ${MAX_LIST_PAGE}`);
+}
+
+/** Why the paths of one question are outside the bounds of the port, or `undefined`. */
+export function keyPathsFault(paths: readonly string[]): Error | undefined {
+    return paths.length <= MAX_KEY_PATHS ? undefined : new Error(`${paths.length} paths are more than ${MAX_KEY_PATHS}`);
 }
 
 /** Why the ranges of one read are outside the bounds of the port, or `undefined`. */

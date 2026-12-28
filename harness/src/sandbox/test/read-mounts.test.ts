@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { chmod, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { chmod, lstat, readdir, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -63,11 +63,11 @@ describe("readMountsOf", () => {
                 { indexRootId: "s1", hostPath: join(base, "sources", "s1", "files") },
                 { indexRootId: "s0", hostPath: join(base, "sources", "s0", "files") },
             ],
-            siblings: [{ analysisId: "B", hostPath: join(base, "analyses", "B"), hasPrivateDir: true }],
+            siblings: [{ analysisId: "B", hostPath: join(base, "analyses", "B") }],
         });
     });
 
-    it("mounts no sibling whose tree is absent or whose .sandbox is a symlink, and names each tree with no .sandbox", async () => {
+    it("mounts no sibling whose tree is absent or whose .sandbox is a symlink, and makes an absent .sandbox before the mount", async () => {
         const view: ProjectView = {
             project: { indexRoots: [] },
             output: null,
@@ -76,9 +76,11 @@ describe("readMountsOf", () => {
         };
         const mounts = (await readMountsOf(depsFor(view), session, "/own/A"))._unsafeUnwrap();
         expect(mounts.siblings).toEqual([
-            { analysisId: "B", hostPath: join(base, "analyses", "B"), hasPrivateDir: true },
-            { analysisId: "C", hostPath: join(base, "analyses", "C"), hasPrivateDir: false },
+            { analysisId: "B", hostPath: join(base, "analyses", "B") },
+            { analysisId: "C", hostPath: join(base, "analyses", "C") },
         ]);
+        expect((await lstat(join(base, "analyses", "C", ".sandbox"))).isDirectory()).toBe(true);
+        expect(await readdir(join(base, "analyses"))).not.toContain("D");
     });
 
     it("mounts the first 64 staged index roots in the order of the view", async () => {

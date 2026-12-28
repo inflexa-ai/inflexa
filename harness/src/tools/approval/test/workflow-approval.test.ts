@@ -55,7 +55,7 @@ const stepWorkflow = DBOS.registerWorkflow(
                 approve: workflowApproval({
                     gateway: createAskGateway({ pool: rig.pool }),
                     workflowId,
-                    scope: { analysisId: ANALYSIS, userId: "user-1" },
+                    scopeNow: () => ({ analysisId: ANALYSIS, orgId: "org-1", userId: "user-1" }),
                     stepPrefix: "test-step",
                     emitPart: (part) => DBOS.writeStream("events", part),
                     waitSeconds,

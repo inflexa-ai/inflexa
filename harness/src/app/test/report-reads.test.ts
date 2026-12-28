@@ -16,10 +16,13 @@ import type { ReportSnapshot } from "../../report-model/reference-resolver.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { createReportSessionStateStore } from "../../state/report-session-state.js";
 import { createReportVersionStore } from "../../state/report-versions.js";
+import { createReportAuthoringTools } from "../../tools/report-authoring/authoring-tools.js";
 import { sessionContext, SESSION_ANALYSIS_ID } from "../../tools/report-session/__fixtures__/session.js";
 import { createPreviewReportTool } from "../../tools/report-session/preview-report.js";
 import { createRecordVersionTool } from "../../tools/report-session/record-version.js";
+import { createStartReportSessionTool } from "../../tools/start-report-session.js";
 import { readAccessOver } from "../../workspace/__fixtures__/read-access.js";
+import { reportSessionSeeds } from "../__fixtures__/report-session-seeds.js";
 import { createReportReads, type ReportReads } from "../report-reads.js";
 import { createReportSessionRuntime, type ReportSessionRuntime } from "../report-session-runtime.js";
 import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
@@ -91,13 +94,13 @@ async function edit(threadId: string, from: DraftDocument, to: DraftDocument): P
     expect(await runtime.gateway.persist(threadId, to, from)).toEqual({ outcome: "persisted" });
 }
 
-async function preview(threadId: string): Promise<void> {
+async function preview(threadId: string, analysisId?: string): Promise<void> {
     const tool = createPreviewReportTool({ gateway: runtime.gateway, makeResolver, readAccess: readAccessOver(root) });
-    expect((await tool.execute({}, sessionContext(threadId).ctx))._unsafeUnwrap().outcome).toBe("rendered");
+    expect((await tool.execute({}, sessionContext(threadId, analysisId).ctx))._unsafeUnwrap().outcome).toBe("rendered");
 }
 
 /** Record the draft, and give the parts that the call emitted. */
-async function record(threadId: string): Promise<unknown[]> {
+async function record(threadId: string, analysisId?: string): Promise<unknown[]> {
     const tool = createRecordVersionTool({
         gateway: runtime.gateway,
         store: createReportVersionStore({ pool }),
@@ -107,10 +110,40 @@ async function record(threadId: string): Promise<unknown[]> {
         makeResolver,
         readAccess: readAccessOver(root),
     });
-    const { ctx, emitted } = sessionContext(threadId);
+    const { ctx, emitted } = sessionContext(threadId, analysisId);
     expect((await tool.execute({}, ctx))._unsafeUnwrap().outcome).toBe("recorded");
     return emitted;
 }
+
+describe("the report of an analysis that has only a chat", () => {
+    it("starts, takes an edit, saves, opens again, and records a version", async () => {
+        const analysisId = "analysis-chat-only";
+        await reportSessionSeeds(pool, createThreadStore(pool)).seedConversation("chat-only", analysisId, "Chat");
+        const start = createStartReportSessionTool({ pool, anchorSession: (threadId, session) => runtime.ensureSessionState(threadId, session) });
+        const brief = { title: "The report", objective: "Tell the plan", audience: [], findings: [], exclusions: [], openQuestions: [] };
+        const started = (await start.execute(brief, sessionContext("chat-only", analysisId).ctx))._unsafeUnwrap();
+        if (started.outcome !== "started") throw new Error(started.outcome);
+        const { threadId } = started;
+        expect((await runtime.state.readState(threadId))._unsafeUnwrap()).toMatchObject({ analysisId, document: null });
+
+        const { ctx } = sessionContext(threadId, analysisId);
+        const { set_title, add_block } = createReportAuthoringTools(runtime.gateway);
+        expect((await set_title.execute({ title: "The report" }, ctx))._unsafeUnwrap()).toMatchObject({ applied: true });
+        const section = { kind: "section" as const, id: "s1", title: "Plan", blocks: [{ kind: "text" as const, id: "t1", content: { prose: "One." } }] };
+        expect((await add_block.execute({ block: section }, ctx))._unsafeUnwrap()).toMatchObject({ applied: true });
+        await preview(threadId, analysisId);
+
+        const reopened = await createReportSessionRuntime({ pool, readAccess: refusingReadAccess }).gateway.load(threadId, sessionOf(threadId, analysisId));
+        expect(reopened).toMatchObject({ outcome: "found", state: { document: { title: "The report", sections: [section] } } });
+        expect((await reads.draftView(sessionOf(threadId, analysisId)))._unsafeUnwrap()).toMatchObject({
+            current: true,
+            view: { document: { title: "The report" } },
+        });
+
+        await record(threadId, analysisId);
+        expect((await reads.versionView(sessionOf(threadId, analysisId)))._unsafeUnwrap()).toMatchObject({ view: { document: { title: "The report" } } });
+    });
+});
 
 describe("the draft of a report", () => {
     it("keeps the last finished view while the agent edits, and says that it is not current", async () => {

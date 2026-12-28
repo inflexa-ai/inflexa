@@ -3,7 +3,8 @@
  *
  * Each reader of a profile (the planner, the step seed, the run agent, and `inspect_data_profile`) reads through here. One
  * statement gives the rows, in the order of the view. An index root outside the view is never read: the ids of the
- * statement come from the view, also when a caller names an index root.
+ * statement come from the view, also when a caller names an index root. A file of a protected index root of the view has
+ * its name only.
  */
 
 import type { ResultAsync } from "neverthrow";
@@ -50,6 +51,7 @@ export function readSessionProfiles(
                 deps.pool,
                 asked.map((indexRoot) => indexRoot.indexRootId),
                 options.fullResults,
+                view.project.indexRoots,
             )
                 .map((rows) => rows.map((row) => ({ ...row, name: names.get(row.indexRootId) ?? row.indexRootId })))
                 .mapErr((error): SessionProfilesFailure => ({ kind: "db", error }));

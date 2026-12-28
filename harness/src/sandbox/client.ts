@@ -83,8 +83,8 @@ export type SandboxClient = {
 
     /**
      * Per-sandbox-machine liveness. `alive: false` only when observably dead
-     * (terminal pod phase, missing container); `oomKilled` marks a death the
-     * backend attributes to the machine's memory limit. Transient API errors
+     * (terminal pod phase, missing container); `passedLimit` marks a death the
+     * backend attributes to a limit of the machine. Transient API errors
      * throw, so callers can decide whether to retry — a false `dead` verdict
      * would fail an exec that still runs.
      */

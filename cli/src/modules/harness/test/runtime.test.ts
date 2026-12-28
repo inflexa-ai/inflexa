@@ -1430,7 +1430,10 @@ describe("bootHarnessRuntime — the usage-recorder seam", () => {
     test("a turn that a recovery runs after a restart gets the local credential", async () => {
         await awaitOk(bootHarnessRuntime({ seams: recordingSeams([]), config: testConfig() }));
 
-        expect(lastCore?.credentialFor?.({ threadId: "thread-after-a-restart", turnId: "turn-after-a-restart" })).toEqual(makeLocalAuth());
+        expect(lastCore?.credentialFor?.({ threadId: "thread-after-a-restart", turnId: "turn-after-a-restart" })).toEqual({
+            auth: makeLocalAuth(),
+            identity: { user: "local", org: "local" },
+        });
     });
 
     /** The analysis `a1` with no name of its own, thus a turn in it waits for the runtime to read its goal. */
@@ -1453,7 +1456,7 @@ describe("bootHarnessRuntime — the usage-recorder seam", () => {
                 seams: {
                     ...seams,
                     boot: async (deps) => {
-                        await deps.core.onTurnStarted?.({ analysisId: "a1", threadId: "t1", turnId: "turn-1", origin: "user" });
+                        await deps.core.onTurnStarted?.({ analysisId: "a1", threadId: "t1", turnId: "turn-1", origin: "user", startedAtMs: 1 });
                         const booted = await seams.boot(deps);
                         const outcome = (turnId: string): Promise<null> => {
                             calls.push(`outcome ${turnId}`);
@@ -1485,7 +1488,7 @@ describe("bootHarnessRuntime — the usage-recorder seam", () => {
         seedUnnamedAnalysis();
         const cause = new Error("dbos exploded");
         const boot: BootSeams["boot"] = async (deps) => {
-            await deps.core.onTurnStarted?.({ analysisId: "a1", threadId: "t1", turnId: "turn-1", origin: "user" });
+            await deps.core.onTurnStarted?.({ analysisId: "a1", threadId: "t1", turnId: "turn-1", origin: "user", startedAtMs: 1 });
             throw cause;
         };
 

@@ -10,6 +10,7 @@ import { getAnalysis, getProjectSource, listItemsOfSource } from "../../db/prima
 import { runCliAsync } from "../../test_support/cli.ts";
 import { freshDb } from "../../test_support/db.ts";
 import { startTestServer, type TestServer } from "../../test_support/server.ts";
+import { NO_PROOF } from "../../test_support/source_store.ts";
 
 // `inflexa source add` through the routes of a test server in this process. The state of the item comes from the
 // database of this process, because no route writes the state of a pass.
@@ -52,6 +53,7 @@ describe("inflexa source add (e2e)", () => {
         expect(copyAllowed).toEqual([probe.copyWarning !== null]);
         const itemId = listItemsOfSource(sourceId, "", 10)._unsafeUnwrap()[0]?.id ?? "";
         writeSourceState(sourceId, {
+            ...NO_PROOF,
             stagedBytes: 0,
             reportJson: "{}",
             items: [{ itemId, state: "staged", rule: null, reason: null, stagedFiles: 0, stagedBytes: 0, skippedFiles: 1, refusedFiles: 0, uncopiedFiles: 1 }],

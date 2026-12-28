@@ -28,7 +28,7 @@ describe("the exports of the artifact reads", () => {
         const entry: ArtifactPageEntry | undefined = undefined;
         const extensionCount: ArtifactExtensionCount | undefined = undefined;
         const page: ArtifactPage | undefined = undefined;
-        const count: RunArtifactCount | undefined = (await countArtifactsByRuns(unusedQuerier, "a1", []))._unsafeUnwrap()[0];
+        const count: RunArtifactCount | undefined = (await countArtifactsByRuns(unusedQuerier, "a1", [], undefined))._unsafeUnwrap()[0];
         const origin: ArtifactOrigin | undefined = (await queryArtifactOrigins(unusedQuerier, "a1", []))._unsafeUnwrap()[0];
 
         expect([entry, extensionCount, page, count, origin]).toEqual([undefined, undefined, undefined, undefined, undefined]);

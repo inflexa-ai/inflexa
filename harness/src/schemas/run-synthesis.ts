@@ -92,6 +92,12 @@ export const RunSynthesisSchema = z.object({
     limitations: z
         .array(z.string())
         .describe("Concrete methodological caveats and unresolved gaps from which open questions can be extracted — not generic disclaimers."),
+    aboutLine: z
+        .string()
+        .optional()
+        .describe(
+            "What the analysis is about, for a person who reads a list of analyses, in at most 12 words and 100 characters, for example `Interferon response of treated fibroblasts, 6 samples`. Leave it out when the run says nothing about the subject.",
+        ),
 });
 
 /**

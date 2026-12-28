@@ -741,11 +741,11 @@ function buildRunScriptTool(
             const tools = result.calls.length === 0 ? undefined : result.calls.map((call) => call.tool).join(", ");
             return description === undefined ? tools : tools === undefined ? description : `${description} (${tools})`;
         },
-        foldCallRecord: (record) => {
-            if (record.run !== undefined) scratch?.recordRun(record.run);
+        foldCallRecord: (record, by, session) => {
+            if (record.run !== undefined) scratch?.recordRun(record.run, by, session);
             for (const entry of record.nested) {
                 try {
-                    byId.get(entry.tool)?.tool.foldCallRecord?.(entry.record);
+                    byId.get(entry.tool)?.tool.foldCallRecord?.(entry.record, by, session);
                 } catch (err) {
                     log.error("the call record of a nested call did not fold", { tool: entry.tool, ...log.errorFields(err) });
                 }

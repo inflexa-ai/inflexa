@@ -54,6 +54,7 @@ import { nullProtoRecord } from "../lib/null-proto.js";
 import type { DomainError } from "../lib/result.js";
 import { DraftDocumentSchema, type DraftDocument } from "../report-model/draft.js";
 import type { ReportSnapshot } from "../report-model/reference-resolver.js";
+import { withAnalysisRow } from "./analyses.js";
 import { parseReportView, serializeReportView } from "./report-versions.js";
 import { parseSnapshot, reduceIssues, type SchemaIssue } from "./snapshot-parse.js";
 
@@ -381,12 +382,14 @@ export function createReportSessionStateStore({ pool }: ReportSessionStateStoreD
     }
 
     function writeSnapshot(input: WriteSnapshotInput): ResultAsync<ReportSessionState, DbError | SessionStateReadError> {
-        return tryMutation("report-session-state.writeSnapshot", async () => {
-            await pool.query({
-                text: INSERT_SQL,
-                values: [input.threadId, input.analysisId, JSON.stringify(input.snapshot)],
-            });
-        })
+        return withAnalysisRow(pool, "report-session-state.writeSnapshot", input.analysisId, (client) =>
+            tryMutation("report-session-state.writeSnapshot", () =>
+                client.query({
+                    text: INSERT_SQL,
+                    values: [input.threadId, input.analysisId, JSON.stringify(input.snapshot)],
+                }),
+            ),
+        )
             .andThen(() => selectRow("report-session-state.writeSnapshot.readBack", input.threadId))
             .andThen((row): Result<ReportSessionState, DbError | SessionStateReadError> => {
                 if (!row) {

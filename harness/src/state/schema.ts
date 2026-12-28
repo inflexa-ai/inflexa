@@ -7,6 +7,9 @@
 
 import { z } from "zod";
 
+import { StepExecutionStatusSchema } from "../contracts/schemas/chat-parts.js";
+import { AnsweredBySchema } from "../provenance/answered-by.js";
+
 // ── Table Row Types ──────────────────────────────────────────────────
 
 export const AnalysisStateRowSchema = z.object({
@@ -18,7 +21,7 @@ export const AnalysisStateRowSchema = z.object({
 });
 export type AnalysisStateRow = z.infer<typeof AnalysisStateRowSchema>;
 
-export const ArtifactRole = z.enum(["input", "step_output", "step_summary"]);
+export const ArtifactRole = z.enum(["step_output", "step_summary", "synthesis"]);
 export type ArtifactRole = z.infer<typeof ArtifactRole>;
 
 /** The owner of an artifact row: the run that wrote it, the thread of the session that wrote it, or the analysis. */
@@ -36,22 +39,6 @@ export const ArtifactTemplateSchema = z.object({
 });
 export type ArtifactTemplate = z.infer<typeof ArtifactTemplateSchema>;
 
-export const ArtifactRowSchema = z.object({
-    resourceId: z.string(),
-    path: z.string(),
-    artifactId: z.string().nullable(),
-    fileId: z.string().nullable(),
-    hash: z.string(),
-    size: z.number(),
-    role: ArtifactRole,
-    sourceStep: z.string().nullable(),
-    sourceRun: z.string().nullable(),
-    createdAt: z.string(),
-    fileType: z.string().nullable(),
-    template: ArtifactTemplateSchema.nullable(),
-});
-export type ArtifactRow = z.infer<typeof ArtifactRowSchema>;
-
 // ── Run & Step Execution Schemas ─────────────────────────────────────
 
 export const RunStatus = z.enum(["running", "completed", "partial", "failed", "canceled"]);
@@ -62,9 +49,6 @@ export type TerminalRunStatus = Exclude<RunStatus, "running">;
 
 /** The statuses of an ended run that a retry accepts. A retry also accepts a paused run, whose status is `running`. */
 export const RETRYABLE_RUN_STATUSES: readonly RunStatus[] = ["failed", "partial", "canceled"];
-
-export const StepExecutionStatus = z.enum(["pending", "running", "completed", "failed", "skipped", "canceled", "blocked"]);
-export type StepExecutionStatus = z.infer<typeof StepExecutionStatus>;
 
 // Run-level synthesis outcome, distinct from RunStatus: a run can reach
 // status="completed" while synthesis produced nothing. "produced" is the only
@@ -116,7 +100,7 @@ export const StepExecutionRowSchema = z.object({
     analysisId: z.string(),
     wave: z.number(),
     agentId: z.string(),
-    status: StepExecutionStatus,
+    status: StepExecutionStatusSchema,
     startedAt: z.string().nullable(),
     completedAt: z.string().nullable(),
     durationMs: z.number().nullable(),
@@ -139,6 +123,7 @@ export const StepExecutionRowSchema = z.object({
     promptHash: z.string().nullable().default(null),
     /** The run that ran the step, when this run reused its result instead of running it; null for a step that this run ran. */
     reusedFromRunId: z.string().nullable().default(null),
+    models: z.array(AnsweredBySchema),
 });
 export type StepExecutionRow = z.infer<typeof StepExecutionRowSchema>;
 

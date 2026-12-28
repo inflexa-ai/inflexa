@@ -7,7 +7,7 @@ import { posix } from "node:path";
 
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
-import { createDiskFiles } from "./disk-files.js";
+import { createDiskFiles, type DiskFileKeys } from "./disk-files.js";
 import type { HostFiles, ReadRoot } from "./host-files.js";
 import type { ResolveWorkspaceRoot } from "./paths.js";
 import { resolveProjectViewOf, type ProjectIndexRoot, type ProjectView, type ResolveProjectView, type ViewSession } from "./project-view.js";
@@ -81,6 +81,7 @@ export async function hostDirectoryOf(deps: DiskRootsDeps, session: ViewSession,
 }
 
 /** `HostFiles` of an embedder that holds each root on a disk. */
-export function createWorkspaceDiskFiles(deps: DiskRootsDeps): HostFiles {
-    return createDiskFiles({ logger: deps.logger, directoryOf: (session, root) => hostDirectoryOf(deps, session, root) });
+export function createWorkspaceDiskFiles(deps: DiskRootsDeps & DiskFileKeys): HostFiles {
+    const { logger, findKeys, makeKeys } = deps;
+    return createDiskFiles({ logger, findKeys, makeKeys, directoryOf: (session, root) => hostDirectoryOf(deps, session, root) });
 }

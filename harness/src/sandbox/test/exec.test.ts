@@ -97,6 +97,116 @@ function tickingClock(stepMs = 1000) {
 
 const completed = { status: "completed", events: [], cursor: 0, result: okResult };
 
+const MIB = 1024 * 1024;
+
+/** A sandbox whose poll streams `head`, then `entry` up to `entries` times, then `tail`. It counts the bytes that the host took. */
+function streamingSandbox(head: string, entry: string, entries: number, tail: string): { fetch: typeof fetch; taken: () => number } {
+    let taken = 0;
+    const perChunk = 5_000;
+    const double = (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        if (init?.method === "POST") return Promise.resolve(new Response("{}", { status: 202 }));
+        let sent = -1;
+        const encoder = new TextEncoder();
+        const body = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                const text = sent === -1 ? head : `${entry},`.repeat(Math.max(0, Math.min(perChunk, entries - 1 - sent)));
+                if (text !== "") {
+                    const bytes = encoder.encode(text);
+                    taken += bytes.length;
+                    controller.enqueue(bytes);
+                    sent = sent === -1 ? 0 : sent + perChunk;
+                    return;
+                }
+                controller.enqueue(encoder.encode(`${entry}${tail}`));
+                controller.close();
+            },
+        });
+        return Promise.resolve(new Response(body, { status: 200 }));
+    };
+    return { fetch: Object.assign(double, { preconnect: fetch.preconnect }), taken: () => taken };
+}
+
+/** The answer of a finished command up to its list of writes, as the Go server orders its fields. The output holds the name of the field. */
+const HEAD =
+    `{"status":"completed","events":[],"cursor":0,"result":{"execId":"${EXEC_ID}","exitCode":3,"stdout":${JSON.stringify('a ,"provenance":{ in the output')},` +
+    `"stderr":"","durationMs":12,"provenance":{"writes":[`;
+const ENTRY = `{"path":"/an-1/runs/run-1/T1S1/output/sample_of_a_long_enough_name/counts_table.tsv","layers":["inotify","ldpreload","python_audit"]}`;
+
+describe("the size of an answer", () => {
+    test("gives the whole list of a command that wrote 100,000 files", async () => {
+        const { fetch } = streamingSandbox(HEAD, ENTRY, 100_000, "]}}}");
+        const result = await runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, { ...BASE, fetch });
+
+        expect(result.provenance?.writes).toHaveLength(100_000);
+        expect(result.provenance?.truncated).toBeUndefined();
+    });
+
+    test("reads at most 64 MiB, and keeps the exit code and the output without the list of files", async () => {
+        const warnings: string[] = [];
+        const { fetch, taken } = streamingSandbox(HEAD, ENTRY, 1_000_000, "]}}}");
+        const result = await runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, { ...BASE, fetch, warn: (message) => warnings.push(message) });
+
+        // The second poll asks for no event.
+        expect(taken()).toBeLessThan(2 * 66 * MIB);
+        expect(result).toMatchObject({ exitCode: 3, stdout: 'a ,"provenance":{ in the output', provenance: { truncated: true, reads: [], writes: [] } });
+        expect(warnings.at(-1)).toBe(`exec[${EXEC_ID}]: the list of the files of the command passed 64 MiB and is dropped`);
+    });
+
+    test("skips the events that pass 64 MiB, and gives the result and the later events", async () => {
+        const asked: string[] = [];
+        const answers = [
+            `{"status":"running","events":[{"seq":1,"payload":"${"a".repeat(65 * MIB)}"}],"cursor":300}`,
+            JSON.stringify({ status: "running", events: [], cursor: 300 }),
+            JSON.stringify({ status: "completed", events: [{ seq: 301, payload: "late" }], cursor: 301, result: okResult }),
+        ];
+        const double = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+            if (init?.method === "POST") return Promise.resolve(new Response("{}", { status: 202 }));
+            asked.push(new URL(input instanceof Request ? input.url : input).searchParams.get("since") ?? "");
+            return Promise.resolve(new Response(presentAt(answers, asked.length - 1)));
+        };
+        const warnings: string[] = [];
+        const events: unknown[] = [];
+        const result = await runExec(REF, EXEC_ID, REQUEST, (event) => void events.push(event), DEADLINE, {
+            ...BASE,
+            fetch: Object.assign(double, { preconnect: fetch.preconnect }),
+            warn: (message) => warnings.push(message),
+        });
+
+        expect(result.exitCode).toBe(okResult.exitCode);
+        expect(events).toEqual(["late"]);
+        expect(asked).toEqual(["0", String(Number.MAX_SAFE_INTEGER), "300"]);
+        expect(warnings).toEqual([`exec[${EXEC_ID}]: 300 progress event(s) (seq 1-300) lost before delivery; the terminal result is unaffected`]);
+    });
+
+    test("keeps a list of files that passes 64 MiB only together with the events, also at the deadline", async () => {
+        const frame = `{"writes":[{"path":"${"b".repeat(40 * MIB)}"}]}`;
+        const result = `${JSON.stringify(okResult).slice(0, -1)},"provenance":${frame}}`;
+        const double = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+            if (init?.method === "POST") return Promise.resolve(new Response("{}", { status: 202 }));
+            const isFirst = new URL(input instanceof Request ? input.url : input).searchParams.get("since") === "0";
+            const events = isFirst ? `{"seq":1,"payload":"${"a".repeat(40 * MIB)}"}` : "";
+            return Promise.resolve(new Response(`{"status":"completed","events":[${events}],"cursor":1,"result":${result}}`));
+        };
+
+        const ended = await runExec(REF, EXEC_ID, REQUEST, () => {}, NOW_MS - 1, {
+            ...BASE,
+            warn: () => {},
+            fetch: Object.assign(double, { preconnect: fetch.preconnect }),
+        });
+
+        expect(ended.provenance?.truncated).toBeUndefined();
+        expect(ended.provenance?.writes).toHaveLength(1);
+    });
+
+    test("fails the command when an answer passes 64 MiB before its result", async () => {
+        const { fetch, taken } = streamingSandbox('{"status":"running","events":[', ENTRY, 1_000_000, "]}");
+
+        await expect(runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, { ...BASE, fetch })).rejects.toThrow("passed 64 MiB");
+        // The second poll asks for no event.
+        expect(taken()).toBeLessThan(2 * 66 * MIB);
+    });
+});
+
 describe("the submit", () => {
     test("POSTs the request with the exec id and the default retention budget", async () => {
         const seen: SeenRequest[] = [];
@@ -153,7 +263,7 @@ describe("the submit", () => {
         const result = await runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, {
             ...BASE,
             fetch: refusing,
-            isAlive: () => Promise.resolve({ alive: false, oomKilled: false }),
+            isAlive: () => Promise.resolve({ alive: false }),
         });
 
         expect(result.syntheticFailure?.reason).toBe("sandbox-dead");
@@ -164,7 +274,7 @@ describe("the submit", () => {
         const result = await runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, {
             ...BASE,
             fetch: refusing,
-            isAlive: () => Promise.resolve({ alive: false, oomKilled: true }),
+            isAlive: () => Promise.resolve({ alive: false, passedLimit: "memory" }),
         });
 
         expect(result.syntheticFailure?.reason).toBe("sandbox-dead");
@@ -174,7 +284,7 @@ describe("the submit", () => {
         const run = runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, {
             ...BASE,
             fetch: refusing,
-            isAlive: () => Promise.resolve({ alive: true, oomKilled: false }),
+            isAlive: () => Promise.resolve({ alive: true }),
         });
 
         await expect(run).rejects.toThrow("fetch failed");
@@ -410,7 +520,7 @@ describe("the liveness escalation", () => {
             fetch: sandbox(["unavailable"]),
             isAlive: () => {
                 probes++;
-                return Promise.resolve({ alive: false, oomKilled: false });
+                return Promise.resolve({ alive: false });
             },
         });
         expect(result.syntheticFailure?.reason).toBe("sandbox-dead");
@@ -425,7 +535,7 @@ describe("the liveness escalation", () => {
             ...BASE,
             ...execDeps,
             fetch: sandbox(["unavailable"]),
-            isAlive: () => Promise.resolve({ alive: false, oomKilled: true }),
+            isAlive: () => Promise.resolve({ alive: false, passedLimit: "memory" }),
         });
         expect(result.syntheticFailure?.reason).toBe("sandbox-oom-killed");
     });
@@ -440,7 +550,7 @@ describe("the liveness escalation", () => {
                 fetch: sandbox(["unavailable"]),
                 isAlive: () => {
                     probes++;
-                    return Promise.resolve({ alive: true, oomKilled: false });
+                    return Promise.resolve({ alive: true });
                 },
             }),
         ).rejects.toBeInstanceOf(ExecTimeoutError);
@@ -459,7 +569,7 @@ describe("the liveness escalation", () => {
             ]),
             isAlive: () => {
                 probes++;
-                return Promise.resolve({ alive: true, oomKilled: false });
+                return Promise.resolve({ alive: true });
             },
         });
         expect(result.exitCode).toBe(0);
@@ -485,10 +595,7 @@ describe("the liveness escalation", () => {
 
     test("a probe that finds the machine alive re-arms, and a later dead verdict ends the exec", async () => {
         const { execDeps } = tickingClock();
-        const verdicts: SandboxLiveness[] = [
-            { alive: true, oomKilled: false },
-            { alive: false, oomKilled: false },
-        ];
+        const verdicts: SandboxLiveness[] = [{ alive: true }, { alive: false }];
         let probe = 0;
         const result = await runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, {
             ...BASE,
@@ -738,7 +845,7 @@ describe("the access of the host", () => {
     ];
     for (const { name, deadlineMs, poll, seen } of ends) {
         const end = (elapsed: number) => (elapsed < 40_000 || poll === "running" ? running() : poll);
-        const deps: ExecDeps = { isAlive: () => Promise.resolve({ alive: false, oomKilled: false }) };
+        const deps: ExecDeps = { isAlive: () => Promise.resolve({ alive: false }) };
 
         test(`holds ${name} until the host confirms`, async () => {
             const { outcome, endedAtMs } = await execUnder((elapsed) => (elapsed < 400_000 ? "outage" : "confirms"), end, { deadlineMs, deps });

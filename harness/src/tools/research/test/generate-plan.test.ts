@@ -41,6 +41,7 @@ import {
 import { planPartOf } from "../../../memory/card-builders.js";
 import { fileItem, overview, profileResult } from "../../../contracts/__fixtures__/data-profile.js";
 import { loadPlan, loadPlanRecord, upsertAnalysis } from "../../../state/index.js";
+import { upsertListedFiles } from "../../../state/listed-files.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptedModel, type ScriptStep } from "../../../testing.js";
 import type { Tool, ToolContext } from "../../define-tool.js";
 import { fakeKnowledgeClient, SNAPSHOT } from "../../knowledge/__fixtures__/fake-client.js";
@@ -67,6 +68,7 @@ const TERMINAL_TOOLS = ["submit", "report"];
 /** A ToolContext whose session scopes the tool to `analysisId` — where it reads the profile from. */
 function toolContext(analysisId = "analysis-001", options: { readonly emitted?: unknown[]; readonly invocationId?: string } = {}): ToolContext {
     return {
+        by: { model: "test-model" },
         invocationId: options.invocationId ?? "tool-call-test",
         session: makeSession({
             scope: { kind: "analysis", analysisId, projectId: "p1" },
@@ -595,6 +597,12 @@ describe("generatePlan loop-driving tool", () => {
             const analysisId = "an-profiled";
             await seedAnalysis(pool, analysisId);
             await completeProfileOfSource(pool, "plan-profiled", RICH_PROFILE);
+            // The look of a profile lists each file before an agent describes it.
+            const listed = ["raw/counts.csv", "raw/metadata.csv"].map((path) => {
+                const facts = { kind: "file", version: "1", sizeBytes: 1, format: "csv", columns: null, fileKey: null } as const;
+                return { ...facts, path, modifiedAt: "2026-12-01T00:00:00.000Z" };
+            });
+            (await upsertListedFiles(pool, "plan-profiled", listed))._unsafeUnwrap();
             const model = blockImmediately();
 
             await awaitOk(toolFor(model.provider, over("plan-profiled")).execute(INPUT, toolContext(analysisId)));

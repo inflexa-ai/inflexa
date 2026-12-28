@@ -28,6 +28,8 @@ import { agentSnapshotOf, pinnedCatalog, RunSetupSnapshotSchema, type RunSetupSn
 import { ownerOf } from "../catalog/owner.js";
 import type { AgentBuild } from "../catalog/sign-in.js";
 import { buildPausing, viewWhenHostAnswers, type BuildPause } from "../workflows/pause.js";
+import { computeSha256 } from "../lib/fs-helpers.js";
+import { shortLineOf } from "../execution/short-line.js";
 import { loadStepSummaries, persistSynthesis, formatSynthesisEmbeddingText } from "../execution/run-synthesis.js";
 import { putItem } from "../inbox/items.js";
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -56,11 +58,12 @@ import type { AgentRole } from "../tools/agents.js";
 import { blockerOf, REPORT_TOOL_ID } from "../tools/sandbox/report-blocker.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { embeddedText, embedNotes } from "../notes/embed-notes.js";
-import { upsertNotes } from "../state/file-notes.js";
-import { pathsOfRuns, upsertSynthesisItem } from "../state/items.js";
+import { upsertStepNotes } from "../state/file-notes.js";
+import { pathsOfRuns, upsertSynthesisOutput } from "../state/outputs.js";
 import { analysisOwnerOf } from "../workspace/item-owner.js";
 import { fileFormatOf } from "../workspace/table-columns.js";
 import { runDir, type ResolveWorkspaceRoot } from "../workspace/paths.js";
+import { syncWrittenFile, type SyncSessionFile } from "../workspace/session-files.js";
 import { beginInstanceTurn, MAX_LATE_ROUNDS } from "./instances.js";
 import {
     acceptedRunSynthesisOf,
@@ -96,6 +99,8 @@ export type RunAgentOutcome = {
     readonly text: string;
     /** The path of `synthesis.json` in the analysis, for a synthesis. */
     readonly synthesisPath?: string;
+    /** What the analysis is about, in one line. Absent when the synthesis does not say it. */
+    readonly aboutLine?: string;
 };
 
 export const RunAgentOutcomeSchema = z.object({
@@ -104,6 +109,7 @@ export const RunAgentOutcomeSchema = z.object({
     findings: z.array(z.object({ title: z.string(), confidence: z.enum(["high", "medium", "low"]) })),
     text: z.string(),
     synthesisPath: z.string().optional(),
+    aboutLine: z.string().optional(),
 });
 
 /** The salvage request of a synthesis turn that ended with no outcome. */
@@ -123,6 +129,8 @@ export type RunAgentDeps = RunAgentToolDeps & {
     readonly toolOutputStore?: ToolOutputStore;
     readonly scriptRuntime?: ScriptRuntime;
     readonly usageRecorder?: UsageRecorder;
+    /** The host copy of the synthesis. */
+    readonly syncSessionFile?: SyncSessionFile;
     readonly logger?: Logger;
     /** The pause of a wake turn of the run agent, under the work of its run. */
     readonly pauseOf: (
@@ -218,26 +226,39 @@ async function sendOutcome(deps: RunAgentDeps, runThreadId: string, runId: strin
     await deliverOutcome(runId, outcome);
 }
 
-/** Keep an accepted synthesis: `synthesis.json` in the run directory with its item, and its text as a note that a search finds. */
+/**
+ * Keep an accepted synthesis: `synthesis.json` in the run directory with its item and its copy at the host, and its text
+ * as a note that a search finds. The host gets the file before the embedding call: a cancel can end the run during that
+ * call, and after the end the session of the run has no rights at the host.
+ */
 async function keepSynthesis(deps: RunAgentDeps, run: RunAgentRun, synthesis: RunSynthesis, session: AgentSession): Promise<string> {
     const workspaceRoot = await deps.resolveWorkspaceRoot(run.analysisId);
-    const { sizeBytes } = await persistSynthesis({ workspaceRoot, runId: run.runId, synthesis });
+    const { content } = await persistSynthesis({ workspaceRoot, runId: run.runId, synthesis });
     const path = `${runDir(run.runId)}/synthesis.json`;
     const owner = analysisOwnerOf(session.scope);
     unwrapOrThrow(
-        await upsertSynthesisItem(deps.pool, owner, {
+        await upsertSynthesisOutput(deps.pool, owner, {
             path,
-            sizeBytes,
+            sizeBytes: content.length,
             format: fileFormatOf(path),
             columns: null,
             origin: { by: "run", runId: run.runId, role: "synthesis" },
         }),
     );
-    const logger = (deps.logger ?? createNoopLogger()).named("run-agent").named("notes").with({ runId: run.runId });
+    const runLogger = (deps.logger ?? createNoopLogger()).named("run-agent").with({ runId: run.runId });
+    await syncWrittenFile(deps.syncSessionFile, runLogger, {
+        session,
+        owner: { kind: "run", runId: run.runId },
+        path,
+        hash: computeSha256(content),
+        size: content.length,
+        content,
+    });
+    const logger = runLogger.named("notes");
     const words = formatSynthesisEmbeddingText(synthesis);
     const note = { note: { target: "text", path, words }, text: embeddedText([path, fileFormatOf(path), words]) } as const;
     for await (const page of embedNotes({ embedding: deps.embedding, logger }, session, [note])) {
-        const written = await upsertNotes(deps.pool, owner, page);
+        const written = await upsertStepNotes(deps.pool, owner, page);
         if (written.isErr()) logger.warn("the note of the synthesis did not land", { reason: describeDbError(written.error) });
     }
     return path;
@@ -403,7 +424,7 @@ export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest):
                                 stopWhen: (done) => outcomeOfSteps(done) !== null,
                             },
                             session,
-                            { ...loopOptions, provider: result.provider },
+                            { ...loopOptions, provider: result.provider, askedModel: result.askedModel },
                         );
                         messages = [...messages, ...salvaged.messages];
                         steps = [...steps, ...salvaged.steps];
@@ -452,7 +473,7 @@ async function deliver(
                 return;
             }
             // The model never types the run id: the host stamps the id of its own run.
-            const synthesis: RunSynthesis = { runId: run.runId, ...found.synthesis };
+            const synthesis: RunSynthesis = { runId: run.runId, ...found.synthesis, aboutLine: shortLineOf(found.synthesis.aboutLine) };
             const path = await keepSynthesis(deps, run, synthesis, session);
             const findings = synthesis.findings.map((finding) => ({ title: finding.title, confidence: finding.confidence }));
             const summary =
@@ -463,6 +484,7 @@ async function deliver(
                 status: "produced",
                 findings,
                 synthesisPath: path,
+                aboutLine: synthesis.aboutLine,
                 text: `The synthesis is ready. ${summary} The full synthesis is at ${path}.`,
             });
         },

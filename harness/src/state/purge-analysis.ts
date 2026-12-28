@@ -28,8 +28,10 @@
  * to an analysis), the sandbox machines and the rows of their leases (the purge can run
  * with no sandbox backend, thus it only marks each lease of the analysis `released`, and
  * the sweep of the sandbox reconciler then removes the machine and after it the row), the
- * download ledger (`cortex_downloads`: a row belongs to its index root, and it names the
- * analysis that made it), and workspace files on disk (the embedder owns their disposal).
+ * download ledger (`cortex_downloads`: a row belongs to the key of a file, and it names the
+ * analysis that made it), the words that the profile of a drive wrote, the regions of files (`cortex_file_regions`: a row belongs to a
+ * project and to the key of a file, thus it stays), and workspace files on disk (the embedder
+ * owns their disposal).
  */
 
 import { ResultAsync, errAsync, okAsync } from "neverthrow";
@@ -88,9 +90,19 @@ const THREAD_KEYED_DELETES: readonly { readonly op: string; readonly sql: string
  * rows either way; the cascade stays a backstop behind it.
  */
 const ANALYSIS_KEYED_STATEMENTS: readonly { readonly op: string; readonly sql: string }[] = [
-    // The notes go first, thus the delete of the items has no note to cascade to.
-    { op: "purgeAnalysis.fileNotes", sql: "DELETE FROM cortex_file_notes WHERE owner_id = $1 AND owner_kind = 'analysis'" },
-    { op: "purgeAnalysis.items", sql: "DELETE FROM cortex_items WHERE owner_id = $1 AND owner_kind = 'analysis'" },
+    // The notes go first, thus the delete of the outputs has no note to cascade to. A note of the analysis on the key of
+    // a file has no output to go with, and a note of a profile names no analysis. A profile of a drive can replace a
+    // word on a key at the same time, thus those rows are locked in the order of the keys, as each writer locks them.
+    {
+        op: "purgeAnalysis.fileNotesOnKeys",
+        sql: `WITH held AS (
+                  SELECT file_key FROM cortex_file_notes WHERE analysis_id = $1 AND file_key IS NOT NULL
+                  ORDER BY file_key COLLATE "C" FOR UPDATE)
+              DELETE FROM cortex_file_notes n USING held h WHERE n.file_key = h.file_key`,
+    },
+    { op: "purgeAnalysis.fileNotes", sql: "DELETE FROM cortex_file_notes WHERE analysis_id = $1" },
+    { op: "purgeAnalysis.groupNotes", sql: "DELETE FROM cortex_group_notes WHERE owner_id = $1 AND owner_kind = 'analysis'" },
+    { op: "purgeAnalysis.outputs", sql: "DELETE FROM cortex_outputs WHERE analysis_id = $1" },
     { op: "purgeAnalysis.analysisProject", sql: "DELETE FROM cortex_analysis_projects WHERE analysis_id = $1" },
     { op: "purgeAnalysis.stepExecutions", sql: "DELETE FROM cortex_step_executions WHERE analysis_id = $1" },
     {
@@ -168,7 +180,7 @@ function refuse(op: string, message: string): ResultAsync<AnalysisPurgeOutcome, 
  * Lock the row of the analysis against the transaction of a launch, then fail for a run whose workflow the purge did
  * not collect. The engine owns the workflow rows, thus this transaction cannot delete the workflow of such a run.
  *
- * An analysis with no plan has no row, and a lock of no row stops no launch. Thus one statement makes the row or locks
+ * An analysis with only a chat has no row, and a lock of no row stops no launch. Thus one statement makes the row or locks
  * it, and the last delete of the purge removes it. The first launch then waits where it makes that row. The update of a
  * column that is in no key locks `FOR NO KEY UPDATE`. `FOR UPDATE` also stops each insert with a foreign key to the
  * analysis, and such a transaction can hold a row that the purge deletes.

@@ -1612,7 +1612,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                     imagePackagesFile: deps.imagePackagesFile,
                     readPoolInventory: deps.readPoolInventory,
                 });
-                const packages = (await listAvailablePackages.execute({}, ctx)).match(
+                const packages = (await listAvailablePackages.execute({}, { ...ctx, by: { model: null } })).match(
                     (result) => ("content" in result ? result.content : JSON.stringify(result.checked)),
                     ({ error }) => {
                         logger.warn("planner grounding inventory lookup failed", { error });

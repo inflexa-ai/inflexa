@@ -21,8 +21,11 @@ import type { SandboxExecOutcome } from "../lib/metrics.js";
 import type { SyntheticFailureReason } from "./liveness.js";
 import type { ExecResult } from "./types.js";
 
-/** The reason that names a machine the kernel killed for its memory limit. */
-const OOM_KILLED: SyntheticFailureReason = "sandbox-oom-killed";
+/** The reasons that name a passed limit of the machine. */
+const LIMIT_OUTCOMES = new Map<string, SandboxExecOutcome>([
+    ["sandbox-oom-killed", "synthetic-oom"],
+    ["sandbox-disk-full", "synthetic-disk"],
+] satisfies [SyntheticFailureReason, SandboxExecOutcome][]);
 
 /**
  * The outcome one result carries. A synthetic failure names a dead machine and
@@ -31,7 +34,7 @@ const OOM_KILLED: SyntheticFailureReason = "sandbox-oom-killed";
  * a result with no code counts as `nonzero`.
  */
 export function sandboxExecOutcomeOf(result: ExecResult): SandboxExecOutcome {
-    if (result.syntheticFailure) return result.syntheticFailure.reason === OOM_KILLED ? "synthetic-oom" : "synthetic-dead";
+    if (result.syntheticFailure) return LIMIT_OUTCOMES.get(result.syntheticFailure.reason) ?? "synthetic-dead";
     if (result.timedOut) return "timeout";
     return result.exitCode === 0 ? "ok" : "nonzero";
 }

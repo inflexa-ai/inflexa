@@ -8,9 +8,11 @@ It reads files of cells: H5AD (also from before AnnData 0.7), H5MU, Loom, 10x HD
 H5Seurat, and the Seurat and SingleCellExperiment objects in RDS and RData files. It also
 reads the tables of RDS and RData files, and it gives a summary of each other object of R.
 It reads the sheets of workbooks: XLSX, XLSB, XLS, and ODS. It reads images in OME-TIFF,
-TIFF, and Aperio SVS files, also when they have no tiles and no small copy. It finds the
-format from the content of the file. [`CONTRACT.md`](./CONTRACT.md) gives the requests, the
-answers, the errors, and the grant.
+TIFF, Aperio SVS, Hamamatsu NDPI, Zeiss CZI, Nikon ND2, and Leica LIF files, also when they
+have no tiles and no small copy. It also reads the MRXS slides of 3DHISTECH, which are a file beside a
+folder. It reads the runs of mass spectrometers in
+mzML, mzXML, and Thermo `.raw` files. It finds the format from the content of the file, but a file of R and an MRXS slide also need
+their name. [`CONTRACT.md`](./CONTRACT.md) gives the requests, the answers, the errors, and the grant.
 
 ## Start it on a laptop
 

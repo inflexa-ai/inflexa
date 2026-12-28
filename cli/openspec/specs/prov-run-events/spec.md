@@ -20,10 +20,12 @@ cancels, because no replay fires them again:
   vocabulary: `"completed" | "partial" | "failed" | "canceled"`.
 - `prov.step_completed` — carries `outcome: ProvStepOutcome { runId, stepId, status,
   completedAtMs, durationMs? }` where `status` is the step-settlement vocabulary
-  `"completed" | "failed" | "canceled"`, and `model: ProvModelId` — the LLM that
-  drove the step.
+  `"completed" | "failed" | "canceled"`, `model: (ProvModelId | null)[]` — each model
+  that answered in the step, `null` for one that nobody recorded — and `askedModel:
+  ProvModelId[]`, the asked ones where another one answered.
 - `prov.command_executed` — carries the owning `step: ProvStepRef`, `command:
-  ProvCommandRef`, and `model: ProvModelId`. `ProvCommandRef` has one variant,
+  ProvCommandRef`, and a `ProvActModel` `{ model: ProvModelId | null, askedModel? }`: the
+  model that wrote the call. `ProvCommandRef` has one variant,
   `{ kind: "command"; command; args?; exitCode; durationMs?; scriptPath?; outputs:
   ProvFileKey[]; inputs: ProvCommandInputRef[] }`, where `ProvFileKey` is the
   `(path, hash)` pick of
@@ -55,7 +57,8 @@ cancels, because no replay fires them again:
 `ProvModelId` SHALL be the vendor-qualified `{provider}/{model}` name (the
 convention model ecosystems use — e.g. `anthropic/claude-opus-4-8`,
 `openai/gpt-5`), enforced as a template-literal string type. The model part is
-the RESOLVED id (never a config `null`); the provider part is the model
+the id of the model that answered, as the harness names it (never the configured one);
+a model that nobody recorded, or whose provider is not known, is `null`; the provider part is the model
 connection's CONFIGURED provider slug (see `model-connection`) — an OPEN
 vocabulary with no closed union to keep in step with any provider list, and
 never derived from the model id: an unattestable provider is a configuration
@@ -285,7 +288,7 @@ re-emission writes the identical value and dedups under `unified()`.
 
 ### Requirement: Report provenance events exist in the bus contract
 
-The `BusEvent` union MUST carry the report provenance family, each member scoped by `analysisId` and stamped with a `ProvActor`. Each member also carries `model: ProvModelId`, the model that drives the session at emit time:
+The `BusEvent` union MUST carry the report provenance family, each member scoped by `analysisId` and stamped with a `ProvActor`. Each member also carries a `ProvActModel`, the model that wrote the tool call of the act. A `prov.session_created` that no agent started carries none:
 
 - `prov.session_created` — carries `session: { threadId, kind: "conversation" | "report", parentThreadId? }`. One member records both session kinds, because to start a session is one domain action and the kind is its data.
 - `prov.report_block_added`, `prov.report_block_changed`, `prov.report_block_removed`, `prov.report_block_moved` — each carries `threadId`, `blockId`, and `blockKind`.

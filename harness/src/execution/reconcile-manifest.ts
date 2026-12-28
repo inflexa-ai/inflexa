@@ -18,7 +18,7 @@ import type { ProvenanceCollector } from "../provenance/collector.js";
 import { projectFileHash, unknownVersionHash, type InputRef } from "../provenance/types.js";
 import type { Querier } from "../state/db.js";
 import { readDownloadSources, type DownloadedFile } from "../state/downloads.js";
-import { readHashesOfStored } from "../state/items.js";
+import { readHashesOfStored } from "../state/outputs.js";
 import { openBelow } from "../workspace/confined-open.js";
 import { isPrivate, runStepDir } from "../workspace/paths.js";
 import type { ProjectView } from "../workspace/project-view.js";

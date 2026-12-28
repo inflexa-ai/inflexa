@@ -38,6 +38,7 @@ import {
     type ExecuteAnalysisDeps,
     type ExecuteAnalysisInput,
     type ExecuteAnalysisResult,
+    type RunObservation,
 } from "../../../execute-analysis.js";
 import type { SandboxStepInput, SandboxStepResult } from "../../../sandbox-step.js";
 import { readAccessOver } from "../../../../workspace/__fixtures__/read-access.js";
@@ -166,9 +167,13 @@ function failsAtStepB(input: ExecuteAnalysisInput, first: string): ExecuteAnalys
     };
 }
 
+/** Each observation of the runs of `failsBesideStep`. */
+const observations: RunObservation[] = [];
+
 /** The body throws after `step-c` completed, while `step-a` runs. */
 const failsBesideStep = DBOS.registerWorkflow(
-    (input: ExecuteAnalysisInput): Promise<ExecuteAnalysisResult> => runExecuteAnalysisBody(failsAtStepB(input, "step-c"), bodyDeps()),
+    (input: ExecuteAnalysisInput): Promise<ExecuteAnalysisResult> =>
+        runExecuteAnalysisBody(failsAtStepB(input, "step-c"), bodyDeps({ observeRun: (observation) => observations.push(observation) })),
     { name: "run-early-end-beside-step" },
 );
 
@@ -296,7 +301,17 @@ it(
         const runId = randomUUID();
         const turnId = `turn-${runId}`;
         const now = new Date().toISOString();
-        const ask = { id: `ask-${runId}`, analysisId: ANALYSIS_ID, userId: "owner", threadId: null, runId, stepId: "step-a", title: "t", command: "c" };
+        const ask = {
+            id: `ask-${runId}`,
+            analysisId: ANALYSIS_ID,
+            orgId: "org-1",
+            userId: "owner",
+            threadId: null,
+            runId,
+            stepId: "step-a",
+            title: "t",
+            command: "c",
+        };
         (
             await insertPendingAsk(rig.pool, { ...ask, detail: null, grantKey: null, grantScope: null, workflowId: `${runId}-0`, createdAt: now })
         )._unsafeUnwrap();
@@ -314,6 +329,11 @@ it(
         expect((await waitForTerminal(`${runId}-0`))?.status).toBe("CANCELLED");
         expect((await waitForTerminal(turnId))?.status).toBe("CANCELLED");
         expect(await stepStatuses(runId)).toMatchObject({ "step-a": "canceled", "step-b": "skipped" });
+        expect(observations.at(-1)).toMatchObject({
+            runId,
+            status: "partial",
+            steps: [{ id: "step-a", status: "canceled" }, {}, { id: "step-c", status: "completed" }],
+        });
         const left = await rig.pool.query(
             `SELECT (SELECT status FROM cortex_asks WHERE run_id = $1) AS ask,
                     (SELECT count(*)::int FROM cortex_paused_work WHERE work_id = $1) AS pauses,

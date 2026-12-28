@@ -12,7 +12,7 @@ import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
 import { insertRun, queryRun, queryRunsByAnalysis, updateRunStatus, upsertAnalysis, upsertPlan, type RunStatus } from "../../state/index.js";
-import { setAnalysisProject } from "../../state/items.js";
+import { setAnalysisProject } from "../../state/outputs.js";
 import { seedStepExecutions, updateStepExecution, type UpdateStepExecutionInput } from "../../state/step-executions.js";
 import { subscribersOf } from "../../state/run-subscriptions.js";
 import { retryRun, type RetryRunDeps, type RetryRunInput } from "../retry-run.js";

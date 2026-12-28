@@ -29,8 +29,8 @@
 // Env:
 //
 //	EXEC_RECORD_DIR                directory of the exec records (required)
-//	SANDBOX_EXEC_TOKEN             the exec token (required); the server removes
-//	                               it from its env, thus no command inherits it
+//	SANDBOX_EXEC_TOKEN             the exec token (required); the server starts
+//	                               again without it, thus no command can read it
 //	SANDBOX_SERVER_PORT            listen port (default 8765)
 //	SANDBOX_EGRESS_FIREWALL        `1` when the entrypoint installed the egress
 //	                               firewall; the server then refuses to run as root

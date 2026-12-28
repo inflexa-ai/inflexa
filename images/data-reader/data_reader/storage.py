@@ -1,14 +1,16 @@
-"""The ranges of one version of a file, from the signed download of the grant."""
+"""The ranges of one version of each file, from the signed downloads of the grant."""
 
 import asyncio
 import socket
 import time
+from bisect import bisect_right
 from collections import deque
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
 from ipaddress import IPv4Network, IPv6Address, IPv6Network, ip_address, ip_network
+from itertools import accumulate
 from typing import Any
 
 import aiohttp
@@ -95,16 +97,18 @@ def _origin(url: URL) -> tuple[str, str | None, int | None]:
 
 
 class Source:
-    def __init__(self, http: Http, file: GrantFile) -> None:
-        self.size = file.size
+    """The files of a read. A decoder asks for their bytes as if the files were one, each at the end of the one before."""
+
+    def __init__(self, http: Http, files: Sequence[GrantFile]) -> None:
+        self.size = sum(file.size for file in files)
         self.bytes = 0
         self.requests = 0
         self.seconds = 0.0
         # True while the decoder waits for the storage.
         self.waiting = False
         self._http = http
-        self._url = URL(file.url, encoded=True)
-        self._headers = file.headers
+        self._files = files
+        self._starts = [0, *accumulate(file.size for file in files)]
 
     async def copy(self, ranges: Sequence[Range], writer: asyncio.StreamWriter) -> None:
         """Send the ranges to the decoder in their order. At most the ranges of the window are in memory."""
@@ -116,7 +120,7 @@ class Source:
             raise ReadError("too-large", "source_bytes", needed=needed)
         window: deque[asyncio.Task[bytes]] = deque()
         try:
-            for wanted in ranges:
+            for wanted in self._pieces(ranges):
                 if len(window) == RANGES_AT_ONCE:
                     await self._send(window.popleft(), writer)
                 window.append(asyncio.create_task(self._range(*wanted)))
@@ -126,6 +130,15 @@ class Source:
             for task in window:
                 task.cancel()
             await asyncio.gather(*window, return_exceptions=True)
+
+    def _pieces(self, ranges: Sequence[Range]) -> Iterator[tuple[GrantFile, int, int]]:
+        """The ranges in the files. A range that goes over the end of a file has a piece in each one."""
+        for start, end in ranges:
+            while start < end:
+                at = bisect_right(self._starts, start) - 1
+                stop = min(end, self._starts[at + 1])
+                yield self._files[at], start - self._starts[at], stop - self._starts[at]
+                start = stop
 
     async def _send(self, data: asyncio.Task[bytes], writer: asyncio.StreamWriter) -> None:
         self.waiting, started = True, time.monotonic()
@@ -137,11 +150,11 @@ class Source:
         # A decoder that does not read its bytes stops here, and this is no failure of the storage.
         await writer.drain()
 
-    async def _range(self, start: int, end: int) -> bytes:
+    async def _range(self, file: GrantFile, start: int, end: int) -> bytes:
         again = True
         while True:
             try:
-                return await self._try(start, end)
+                return await self._try(file, start, end)
             except (_Again, aiohttp.ClientError, asyncio.IncompleteReadError, TimeoutError) as error:
                 if isinstance(error, aiohttp.ClientConnectorError) and isinstance(error.os_error, _Refused):
                     raise ReadError("storage_failed", "address") from None
@@ -152,15 +165,15 @@ class Source:
             again = False
             await asyncio.sleep(_RETRY_SECONDS)
 
-    async def _try(self, start: int, end: int) -> bytes:
+    async def _try(self, file: GrantFile, start: int, end: int) -> bytes:
         self.requests += 1
-        headers = {**self._headers, "Range": f"bytes={start}-{end - 1}"}
-        async with self._http.get(self._url, headers) as answer:
+        headers = {**file.headers, "Range": f"bytes={start}-{end - 1}"}
+        async with self._http.get(URL(file.url, encoded=True), headers) as answer:
             place = answer.headers.get("Content-Range", "")
             size = place.rpartition("/")[2]
-            if answer.status in (404, 412) or (answer.status in (206, 416) and size.isdecimal() and int(size) != self.size):
+            if answer.status in (404, 412) or (answer.status in (206, 416) and size.isdecimal() and int(size) != file.size):
                 raise ReadError("file_changed", "version")
-            if answer.status == 206 and place == f"bytes {start}-{end - 1}/{self.size}":
+            if answer.status == 206 and place == f"bytes {start}-{end - 1}/{file.size}":
                 data = await answer.content.readexactly(end - start)
                 self.bytes += len(data)
                 return data

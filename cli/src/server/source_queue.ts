@@ -16,6 +16,7 @@ import { clearProfilePending } from "../db/primary_mutation.ts";
 import {
     getProjectSource,
     getSourceState,
+    listFileKeys,
     listItemsOfSource,
     listSourceIds,
     listTombstonesOfAllSources,
@@ -44,11 +45,14 @@ import {
     type PassError,
     type PassOutcome,
     type PassProgress,
+    type PassSight,
     type ProfileStatusOf,
     type PublishLock,
     type SourceRecords,
 } from "../modules/staging/pass.ts";
 import { readProtectedFolders, type ProtectedFolders } from "../modules/staging/rules.ts";
+import { settleKeysOfSource } from "../modules/project/file_keys.ts";
+import type { FileKeyRow } from "../types/file_key.ts";
 import { BACKGROUND_SANDBOX_GATE_OPTS, DEFAULT_SANDBOX_GATE_OPTS, sandboxRefusal } from "./sandbox_gate.ts";
 
 // The work of the sources in the server (project-sources, "One queue for each source, and passes only on an act of
@@ -342,6 +346,23 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
         }).catch((cause: unknown) => log.error({ err: cause, sourceId }, "the refresh of the facts of a source threw"));
     }
 
+    /** The key rows of a source before its pass, or `null` when they do not read. */
+    function keyRowsOf(sourceId: string): readonly FileKeyRow[] | null {
+        return listFileKeys({ kind: "index_root", id: sourceId }).match(
+            (rows) => rows,
+            (cause) => {
+                log.warn({ err: cause, sourceId }, "the keys of the files of a source were not read, thus this pass settles none");
+                return null;
+            },
+        );
+    }
+
+    /** Bring the keys of the files of a source up to date after its pass. `before` are the rows at its start. */
+    async function settleKeys(sourceId: string, before: readonly FileKeyRow[], sight: PassSight): Promise<void> {
+        const settled = await settleKeysOfSource(sourceId, before, sight);
+        if (settled.isErr()) log.warn({ err: settled.error, sourceId }, "the keys of the files of a source did not settle, and the next pass tries again");
+    }
+
     /** Forget the arrived paths when no pass can remove them and no stage adds to them. */
     function settleArrivals(sourceId: string): void {
         if (!passing.has(sourceId) && arrivals.get(sourceId)?.staging === 0) arrivals.delete(sourceId);
@@ -477,10 +498,14 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             // and an unhandled rejection ends the server.
             const outcome = await passes.add(async () => {
                 passing.add(sourceId);
+                const keysBefore = keyRowsOf(sourceId);
                 try {
                     // A server that stopped during a stage left its temp files.
                     if (!arrivals.has(sourceId)) await rm(arrivedDirOf(opts.sourcesDir, sourceId), { recursive: true, force: true });
-                    return await runPass(sourceId, cause, passOpts, progress);
+                    const passed = await runPass(sourceId, cause, passOpts, progress);
+                    // The refresh of the facts reads the keys, thus they settle before it.
+                    if (passed.isOk() && passed.value.kind !== "gone" && keysBefore !== null) await settleKeys(sourceId, keysBefore, passed.value.sight);
+                    return passed;
                 } catch (thrown) {
                     return err<PassOutcome, PassError>({ type: "io_failed", op: "pass", cause: thrown });
                 } finally {

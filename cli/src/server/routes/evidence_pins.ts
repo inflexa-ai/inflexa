@@ -1,5 +1,5 @@
 import { MAX_REFERENCE_ID_CHARS } from "@inflexa-ai/harness/contracts/turn-references.js";
-import { isItemPath } from "@inflexa-ai/harness/state/items.js";
+import { isItemPath } from "@inflexa-ai/harness/state/file-rows.js";
 import { Hono, type Context } from "hono";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
@@ -74,7 +74,7 @@ export function evidencePinRoutes(): Hono<ServerEnv> {
 }
 
 /** The id of the project that the path names, or the response to send. */
-function projectIdOf(c: Context<ServerEnv>): Result<ProjectId, Response> {
+export function projectIdOf<R>(c: Context<ServerEnv<R>>): Result<ProjectId, Response> {
     const project = findProjectByRef(c.req.param("projectId") ?? "");
     if (project.isErr()) return err(internalError(c, project.error, "read the project"));
     return project.value === null ? err(apiError(c, "not_found", "Project not found.")) : ok(project.value.id);

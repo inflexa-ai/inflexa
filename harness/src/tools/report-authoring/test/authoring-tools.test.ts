@@ -16,7 +16,7 @@ import type { ReportSnapshot } from "../../../report-model/reference-resolver.js
 import { createCapturingLogger } from "../../../__tests__/setup/logger.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import type { ToolContext } from "../../define-tool.js";
-import type { SessionProvenanceEvent } from "../../../provenance/seam.js";
+import type { ActSession, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import {
     createReportAuthoringTools,
     type ReportAuthoringTools,
@@ -918,18 +918,27 @@ describe("the report observation", () => {
         // The event names the block that the call changed and the kind of that block, thus a consumer
         // places each act with no read of the draft.
         expect(events).toEqual([
-            { type: "add-block", analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "t3", blockKind: "text" },
-            { type: "change-block", analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "t1", blockKind: "citation" },
-            { type: "move-block", analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "t1", blockKind: "citation" },
+            { type: "add-block", by: { model: "test-model" }, analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "t3", blockKind: "text" },
+            { type: "change-block", by: { model: "test-model" }, analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "t1", blockKind: "citation" },
+            { type: "move-block", by: { model: "test-model" }, analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "t1", blockKind: "citation" },
             // The next document holds no removed block, thus the kind comes out of the previous one.
-            { type: "remove-block", analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "t1", blockKind: "citation" },
+            { type: "remove-block", by: { model: "test-model" }, analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "t1", blockKind: "citation" },
         ]);
     });
 
     // The earlier run can crash between its persist and its emit, thus the rerun emits the act again.
     it("emits the events of a landed call again on a rerun that finds its stored result", async () => {
         const events: SessionProvenanceEvent[] = [];
-        const { tools, gateway } = seeded({ provenance: { emitSessionEvent: (event) => events.push(event) }, stepKey: () => "wf-1:4" });
+        const sessions: ActSession[] = [];
+        const { tools, gateway } = seeded({
+            provenance: {
+                emitSessionEvent: (event, session) => {
+                    events.push(event);
+                    sessions.push(session);
+                },
+            },
+            stepKey: () => "wf-1:4",
+        });
         const ctx = ctxForThread("t1");
         const addBlock = (): ReturnType<typeof tools.add_block.execute> =>
             tools.add_block.execute({ block: { kind: "text", id: "t3", content: { prose: "c" } }, parentId: "s1" }, ctx);
@@ -938,8 +947,16 @@ describe("the report observation", () => {
         const second = (await addBlock())._unsafeUnwrap();
 
         expect(second).toEqual(first);
-        const added: SessionProvenanceEvent = { type: "add-block", analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "t3", blockKind: "text" };
+        const added: SessionProvenanceEvent = {
+            type: "add-block",
+            by: { model: "test-model" },
+            analysisId: DEFAULT_ANALYSIS_ID,
+            threadId: "t1",
+            blockId: "t3",
+            blockKind: "text",
+        };
         expect(events).toEqual([added, added]);
+        expect(sessions).toEqual([ctx.session, ctx.session]);
         expect(peeked(gateway, "t1").document.sections[0]?.blocks.map((block) => block.id)).toEqual(["t1", "t2", "t3"]);
     });
 
@@ -959,7 +976,9 @@ describe("the report observation", () => {
 
         (await tools.add_block.execute({ block: { kind: "section", id: "s2", title: "Results", blocks: [] } }, ctxForThread("t1")))._unsafeUnwrap();
 
-        expect(events).toEqual([{ type: "add-block", analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "s2", blockKind: "section" }]);
+        expect(events).toEqual([
+            { type: "add-block", by: { model: "test-model" }, analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "s2", blockKind: "section" },
+        ]);
     });
 
     it("names each block of a nested add, the section first and then each descendant in document order", async () => {
@@ -981,11 +1000,11 @@ describe("the report observation", () => {
         expect(value.applied).toBe(true);
         // One call landed five blocks, thus the record holds one add event for each of them.
         expect(events).toEqual([
-            { type: "add-block", analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "s2", blockKind: "section" },
-            { type: "add-block", analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "t3", blockKind: "text" },
-            { type: "add-block", analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "s3", blockKind: "section" },
-            { type: "add-block", analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "t4", blockKind: "text" },
-            { type: "add-block", analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "c1", blockKind: "citation" },
+            { type: "add-block", by: { model: "test-model" }, analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "s2", blockKind: "section" },
+            { type: "add-block", by: { model: "test-model" }, analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "t3", blockKind: "text" },
+            { type: "add-block", by: { model: "test-model" }, analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "s3", blockKind: "section" },
+            { type: "add-block", by: { model: "test-model" }, analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "t4", blockKind: "text" },
+            { type: "add-block", by: { model: "test-model" }, analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", blockId: "c1", blockKind: "citation" },
         ]);
     });
 
@@ -1007,7 +1026,9 @@ describe("the report observation", () => {
 
         (await tools.set_title.execute({ title: "Differential expression" }, ctxForThread("t1")))._unsafeUnwrap();
 
-        expect(events).toEqual([{ type: "set-title", analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", title: "Differential expression" }]);
+        expect(events).toEqual([
+            { type: "set-title", by: { model: "test-model" }, analysisId: DEFAULT_ANALYSIS_ID, threadId: "t1", title: "Differential expression" },
+        ]);
         // The title sits on the document, thus the event carries no block id at all.
         expect(events[0]).not.toHaveProperty("blockId");
     });

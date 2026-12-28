@@ -34,7 +34,7 @@ Write no heading, no preamble, and no closing text. The harness adds the date.
 - Record the state of the work at the end of the messages: what is done, what is in progress, and what the assistant said that it does next.
 - Record what a tool result showed, not the raw data.
 - Write each observation so that it is clear without the messages: name the file, the run, or the subject.
-- The log holds the facts of earlier messages. When a message repeats a fact that the log holds, write no observation for it, also when the person says it again. When a fact changed, write the new value and the value that it replaces.
+- The log holds the facts of earlier messages. When a message repeats a fact that the log holds, write no observation for it, also when the person says it again. When the assistant accepts a request or a constraint of the person, the two are one fact: record the words of the person, and write no second observation for the answer. When a fact changed, write the new value and the value that it replaces.
 - Record only facts that the messages state.`;
 
 /** The system prompt of the reflector: it rewrites the whole log into a shorter log. */

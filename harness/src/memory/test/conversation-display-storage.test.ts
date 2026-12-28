@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test";
 
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
-import type { AnalogyReportPart, FileReferencePart, PausePart, PlanApprovalPart, SubAgentActivityPart } from "../../contracts/chat-parts.js";
+import type { AnalogyReportPart, FileReferencePart, PausePart, PlanApprovalPart, PresentationPart, SubAgentActivityPart } from "../../contracts/chat-parts.js";
 import type { ToolCallPart } from "../../contracts/message.js";
+import { LiveViewSchema } from "../../contracts/view.js";
 import {
     conversationDisplayPart,
     conversationUIToChatMessages,
@@ -74,6 +75,20 @@ describe("stored conversation display envelope", () => {
         const { messages: read } = await parseStoredDisplayEnvelope(stored, "thread-1/0/display");
 
         expect(conversationUIToChatMessages(read)).toMatchObject([{ parts: [card] }]);
+    });
+
+    it("scenario: A reload", async () => {
+        const view = { kind: "cells", source: { path: "/a1/runs/r1/s1/cells.zarr" }, color: { by: "genes", genes: ["ISG15"] } };
+        const liveView = LiveViewSchema.parse({ version: 1, view, tab: "new" });
+        const cards = [
+            { type: "data-file-reference", id: "files-1", files: [{ path: "runs/r1/s1/cells.zarr" }], liveView } satisfies FileReferencePart,
+            { type: "data-presentation", id: "pres-1", content: { kind: "svg", markup: "<svg/>" }, liveView } satisfies PresentationPart,
+        ];
+        const stored = envelopeDisplayMessages([{ id: "a1", role: "assistant", parts: cards.map(conversationDisplayPart) }]);
+
+        const { messages: read } = await parseStoredDisplayEnvelope(stored, "thread-1/0/display");
+
+        expect(conversationUIToChatMessages(read)).toMatchObject([{ parts: cards }]);
     });
 });
 

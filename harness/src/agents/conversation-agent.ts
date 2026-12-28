@@ -61,10 +61,12 @@ import { createAgentTools } from "../tools/agents.js";
 import { createSuggestAnswerTool } from "./run-asks.js";
 import { createCallLock } from "../loop/call-lock.js";
 import {
+    createDrawFileRegionTool,
     createEditFileTool,
     createFileStatTool,
     createGrepTool,
     createListFilesTool,
+    createReadFileRegionsTool,
     createReadFileTool,
     createSessionWorkspaceMutator,
     createReadPlanTool,
@@ -72,6 +74,7 @@ import {
     createWorkspaceSearchTool,
     createWriteFileTool,
     createShowFileTool,
+    type CanMakeRegion,
 } from "../tools/workspace/index.js";
 import { createDrawChartTool, createShowUserTool } from "../tools/display/index.js";
 import { createRecallMemoryTool, createRememberTool } from "../tools/memory/index.js";
@@ -79,6 +82,7 @@ import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import { createListAvailablePackagesTool } from "../tools/sandbox/list-available-packages.js";
 import { createDownloadTool, type DownloadToolBase } from "../tools/downloads/download.js";
 import { createExecuteAnalysisTool } from "../tools/execute-analysis.js";
+import type { ResolveReportAsset } from "../report-render/assets.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import type { EndDeadRun } from "../execution/run-canceler.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
@@ -138,6 +142,8 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
     readonly usageRecorder?: UsageRecorder;
     /** Holds the drawn charts and the long tool results. Each loop-driving tool gives the same store to its sub-agent. */
     readonly toolOutputStore: ToolOutputStore;
+    /** Finds the files of the picture library for `draw_chart`. It has no default, because only the host knows if its process has an installation. */
+    readonly resolveReportAsset: ResolveReportAsset;
     /**
      * The agent catalog. Each turn reads it: the connectors, the skills, and the MCP servers of the agent, the
      * executors of `execute_analysis`, and whether the analogy reasoner is on.
@@ -158,6 +164,8 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
     readonly embedding: EmbeddingProvider;
     /** Workspace filesystem read seam — `read_file` and `grep`. */
     readonly workspaceFs: WorkspaceFilesystem;
+    /** The right of the person to draw a region. It has no default, because only the host knows it. */
+    readonly canMakeRegion: CanMakeRegion;
     /** Model id — provenance / metric label; the provider owns the wire model. */
     readonly model: string;
     /**
@@ -448,8 +456,8 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
                 logger: deps.logger,
             }),
             // Display.
-            createDrawChartTool({ workspaceFs, toolOutputStore }),
-            createShowUserTool({ toolOutputStore }),
+            createDrawChartTool({ workspaceFs, toolOutputStore, resolveAsset: deps.resolveReportAsset }),
+            createShowUserTool({ toolOutputStore, readAccess: workspaceFs.readAccess }),
             createShowPlanTool(pool),
             createReadPlanTool(pool),
             createShowFileTool(workspaceFs),
@@ -459,6 +467,8 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             createListFilesTool(workspaceFs, pool),
             createFileStatTool(workspaceFs, pool),
             createGrepTool(workspaceFs),
+            createReadFileRegionsTool({ workspaceFs, pool }),
+            createDrawFileRegionTool({ workspaceFs, pool, canMakeRegion: deps.canMakeRegion }),
             createReadToolOutputTool(toolOutputStore),
             // The test render of a template directory that the agent wrote.
             createRenderTemplateTool(workspaceFs),

@@ -10,7 +10,7 @@ import { ReportViewSchema } from "../../../contracts/report-view.js";
 import { computeSha256 } from "../../../lib/fs-helpers.js";
 import { parseJsonAs } from "../../../lib/parse-json.js";
 import type { ThreadStore } from "../../../memory/thread-store.js";
-import type { ProvenanceSeam, SessionProvenanceEvent } from "../../../provenance/seam.js";
+import type { ActSession, ProvenanceSeam, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import type { DraftBlock, DraftDocument } from "../../../report-model/draft.js";
 import { computeDraftHash } from "../../../report-model/draft-hash.js";
 import { createFixtureResolver } from "../../../report-model/fixture-resolver.js";
@@ -95,7 +95,13 @@ describe("a finished draft", () => {
 
     it("saves the view with the hash of the draft, and emits one part and one act", async () => {
         const acts: SessionProvenanceEvent[] = [];
-        const provenance: ProvenanceSeam = { emitSessionEvent: (event) => acts.push(event) };
+        const sessions: ActSession[] = [];
+        const provenance: ProvenanceSeam = {
+            emitSessionEvent: (event, session) => {
+                acts.push(event);
+                sessions.push(session);
+            },
+        };
         const { session, emitted } = await preview(document, { provenance });
         const documentHash = computeDraftHash(document);
         const saved = session.rendered();
@@ -103,7 +109,8 @@ describe("a finished draft", () => {
         expect(parseJsonAs(JSON.stringify(saved?.view), ReportViewSchema).values.f1).toEqual({ type: "figure", src: "data:image/png;base64,UE5H" });
         expect(emitted).toHaveLength(1);
         expect(emitted[0]).toMatchObject({ type: "data-report-rendered", data: { id: "test-tool-call", title: "Report" } });
-        expect(acts).toEqual([{ type: "preview", analysisId: "analysis-001", threadId: "t1", documentHash }]);
+        expect(acts).toEqual([{ type: "preview", by: { model: "test-model" }, analysisId: "analysis-001", threadId: "t1", documentHash }]);
+        expect(sessions).toEqual([sessionContext("t1").ctx.session]);
     });
 
     it("gives no part when the view does not save", async () => {

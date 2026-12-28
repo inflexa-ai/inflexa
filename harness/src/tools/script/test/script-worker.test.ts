@@ -1001,7 +1001,7 @@ describe("the script worker of a script", () => {
             { tool: "ordered_lookup", ok: true, note: "call-2" },
             { tool: "ordered_lookup", ok: true, note: "call-3" },
         ]);
-        runTool.foldCallRecord?.(readToolCallRecord(result));
+        runTool.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" }, makeToolContext().ctx.session);
         expect(folded).toEqual([1, 2, 3]);
     }, 60_000);
 

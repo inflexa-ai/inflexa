@@ -177,6 +177,7 @@ describe("createSandboxClient — the k8s libs root threading", () => {
         try {
             createSandboxClient({
                 env: { backend: "k8s", namespace: "sandbox" },
+                disk: { requestGb: 10, limitGb: 50 },
                 image: "sandbox-base:latest",
                 resourceLimits: { maxCpu: 8, maxMemoryGb: 32, maxGpuCount: 0 },
                 sessionPvc: "cortex-sessions",
@@ -226,6 +227,7 @@ describe("createSandboxClient — the required-store fact", () => {
             createSandboxClient({
                 ...base,
                 env: { backend: "k8s", namespace: "sandbox" },
+                disk: { requestGb: 10, limitGb: 50 },
                 sessionPvc: "cortex-sessions",
                 sessionPvcRoot: "/sessions",
                 libStorePvc: "cortex-libs",
@@ -269,6 +271,7 @@ describe("createSandboxClient — the required-store fact", () => {
             createSandboxClient({
                 ...base,
                 env: { backend: "k8s", namespace: "sandbox" },
+                disk: { requestGb: 10, limitGb: 50 },
                 sessionPvc: "cortex-sessions",
                 sessionPvcRoot: "/sessions",
                 farmSource: FIXED,
@@ -282,6 +285,7 @@ describe("createSandboxClient — the required-store fact", () => {
             createSandboxClient({
                 ...base,
                 env: { backend: "k8s", namespace: "sandbox" },
+                disk: { requestGb: 10, limitGb: 50 },
                 sessionPvc: "cortex-sessions",
                 sessionPvcRoot: "/sessions",
                 libStorePvc: "cortex-libs",
@@ -298,6 +302,7 @@ describe("createSandboxClient — the required-store fact", () => {
                 createSandboxClient({
                     ...base,
                     env: { backend: "k8s", namespace: "sandbox" },
+                    disk: { requestGb: 10, limitGb: 50 },
                     sessionPvc: "cortex-sessions",
                     sessionPvcRoot: "/sessions",
                     libStorePvc: "cortex-libs",
@@ -480,6 +485,7 @@ describe("createSandboxClient — the label hook", () => {
     ) =>
         createSandboxClient({
             env: { backend: store?.backend ?? "docker", namespace: "default" },
+            disk: { requestGb: 10, limitGb: 50 },
             image: "sandbox-base:latest",
             resourceLimits: { maxCpu: 8, maxMemoryGb: 32, maxGpuCount: 0 },
             farmSource: { kind: "fixed", location: { farmPath: "/mnt/libs/farms/catalog" } },
@@ -567,6 +573,24 @@ describe("createSandboxClient — the label hook", () => {
             k8sSpy.mockRestore();
         }
     });
+});
+
+test.each([
+    ["no disk limit", undefined],
+    ["a disk request above the limit", { requestGb: 60, limitGb: 50 }],
+    ["a disk request of zero", { requestGb: 0, limitGb: 50 }],
+    ["a disk limit that is no number", { requestGb: 10, limitGb: Number.NaN }],
+])("a k8s client with %s is refused at composition", (_name, disk) => {
+    const compose = () =>
+        createSandboxClient({
+            env: { backend: "k8s", namespace: "sandbox" },
+            image: "sandbox-base:latest",
+            resourceLimits: { maxCpu: 8, maxMemoryGb: 32, maxGpuCount: 0 },
+            farmSource: { kind: "fixed", location: { farmPath: "farms/catalog" } },
+            disk,
+        });
+
+    expect(compose).toThrow("the k8s backend needs a disk limit");
 });
 
 describe("createSandboxClient — engine connection threading", () => {

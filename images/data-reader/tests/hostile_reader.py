@@ -6,7 +6,7 @@ import socket
 import struct
 import subprocess
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -92,11 +92,11 @@ ATTEMPTS: dict[str, Callable[[], bytes]] = {
 }
 
 
-def read_file(channel: socket.socket, named_r: bool, size: int, read: Read) -> None:
+def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Read) -> None:
     if read.name in ATTEMPTS:
-        decoder._run(channel, ATTEMPTS[read.name], Report(), decoder.memory_of(named_r))
+        decoder._run(channel, ATTEMPTS[read.name], Report(), decoder.memory_of(decoder.is_named_r(files[0][0])))
     else:
-        decoder.read_file(channel, named_r, size, read)
+        decoder.read_file(channel, files, read)
 
 
 if __name__ == "__main__":

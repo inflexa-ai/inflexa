@@ -97,6 +97,22 @@ export function stripPreferencesFromCard(cardText: string): string {
     return out.join("\n");
 }
 
+/** The lines of the newest active preferences, the oldest of them first, below their heading. */
+function preferenceLines(preferences: readonly UserPreference[]): string[] {
+    const active = preferences.filter((preference) => preference.active).slice(-MAX_CARD_PREFERENCES);
+    return active.length === 0 ? [] : [CARD_PREFERENCES_HEADING, ...active.map(({ text }) => `- ${clampLine(text)}`)];
+}
+
+/**
+ * Render the card of a report thread: the preferences of the person, and no entry of the analysis. `null` when there
+ * is no active preference.
+ */
+export function renderPreferencesCard(preferences: readonly UserPreference[], orgId: string): MemoryContextRecord | null {
+    const lines = preferenceLines(preferences);
+    if (lines.length === 0) return null;
+    return { kind: "memory-card", text: ["[Preferences from earlier chats]", ...lines].join("\n"), cursor: 0, seenEntryIds: [], orgId };
+}
+
 /**
  * Render the fresh card injected on the first turn of a chat and immediately after
  * an observation compaction marker. Holds preferences, adopted goal chain, and
@@ -123,13 +139,8 @@ export function renderMemoryCard(args: {
         return true;
     };
 
-    const activePrefs = preferences.filter((pref) => pref.active).slice(-MAX_CARD_PREFERENCES);
-    if (activePrefs.length > 0) {
-        if (tryPush(CARD_PREFERENCES_HEADING)) {
-            for (const pref of activePrefs) {
-                if (!tryPush(`- ${clampLine(pref.text)}`)) break;
-            }
-        }
+    for (const line of preferenceLines(preferences)) {
+        if (!tryPush(line)) break;
     }
 
     const activeGoals = entries.filter((entry) => entry.type === "goal" && entry.state === "active" && entry.confidence !== "low");
@@ -276,10 +287,6 @@ export function renderMemoryDelta(args: {
     };
 }
 
-/**
- * Render a frozen Markdown snapshot of analysis memory for a report-session seed
- * (goal chain, active constraints/decisions, confirmed findings, and contested claims).
- */
 /**
  * Render a frozen Markdown snapshot of analysis memory for a report-session seed
  * directly from a complete `EvidenceView` and active constraint/decision entries

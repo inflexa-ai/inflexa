@@ -1,3 +1,4 @@
+import type { RunProvenanceEvent } from "../../../../provenance/seam.js";
 import { singleCatalog } from "../../../../catalog/owner.js";
 /**
  * The pause of a run (work-pause spec), against the real engine.
@@ -136,6 +137,8 @@ const SANDBOX_REF: SandboxRef = { sandboxId: "sbx-run-pause", host: "127.0.0.1",
 type RunCase = {
     readonly analysisId: string;
     readonly stepIds: readonly string[];
+    /** The events that the body of the run gave to the host. */
+    readonly events: RunProvenanceEvent[];
     readonly scripts: ReadonlyMap<string, ReturnType<typeof scriptedModel>>;
     readonly sandboxClient: SandboxClient;
     readonly artifactRegistry: ArtifactRegistry;
@@ -365,6 +368,7 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
         catalogs: singleCatalog(createInMemoryCatalog()),
         runItems: { kinds, wake: wakeRunAgent },
         pool: rig.pool,
+        provenance: { emitRunEvent: (event) => current.events.push(event) },
         provider: unusedChatProvider(),
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
         sandboxStepCallable: sandboxStep,
@@ -506,8 +510,8 @@ function sandboxClientOf(spawn: SandboxClient["createSandbox"]): SandboxClient {
     return {
         createSandbox: spawn,
         exec: () => Promise.reject(new Error("exec: the steps run a tool-less agent")),
-        isAlive: () => Promise.resolve({ alive: true, oomKilled: false }),
-        isAliveById: () => Promise.resolve({ alive: true, oomKilled: false }),
+        isAlive: () => Promise.resolve({ alive: true }),
+        isAliveById: () => Promise.resolve({ alive: true }),
         teardown: () => Promise.resolve(undefined),
         teardownById: () => Promise.resolve(undefined),
         waitUntilGone: () => Promise.resolve(undefined),
@@ -570,6 +574,7 @@ async function prepareRun(
     const current: RunCase = {
         analysisId,
         stepIds,
+        events: [],
         scripts: new Map(Object.entries(values.scripts).map(([stepId, script]) => [stepId, scriptedModel(script)])),
         sandboxClient: values.sandboxClient ?? sandboxClientOf(() => okAsync(SANDBOX_REF)),
         artifactRegistry: values.artifactRegistry ?? acceptingRegistry,
@@ -706,6 +711,8 @@ describe("the pause of a run", () => {
 
         expect(result.status).toBe("completed");
         expect([...result.completedSteps].sort()).toEqual(["S1", "S2"]);
+        // The wait and the resume stay in one execution of the body. A host tells a recovery by a second start event.
+        expect(current.events.filter((event) => event.type === "run_started")).toHaveLength(1);
         // The resumed step sent the failed request again with the same messages, thus it made one request more than its sibling.
         const calls = current.scripts.get("S1")?.calls ?? [];
         expect(calls).toHaveLength((current.scripts.get("S2")?.calls.length ?? 0) + 1);
@@ -714,6 +721,34 @@ describe("the pause of a run", () => {
         expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
         expect(current.ends).toEqual(["close:ok", "revoke:workflow-completed"]);
         expect(await analysisStatus(current.analysisId)).toBe("active");
+    }, 60_000);
+
+    it("a step that waited over the upgrade lists the model that nobody recorded, and then the model of its next reply", async () => {
+        const { runId, planId, current } = await prepareRun("run-pause-models", {
+            scripts: { S1: [{ ...reply([text("one")], "length"), modelId: "" }, failedRequest(402, "Payment Required"), ...completesStep()] },
+        });
+        const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
+        await waitForPause(current, runId);
+        // The row of a step that started before the column.
+        await rig.pool.query("UPDATE cortex_step_executions SET models = NULL WHERE run_id = $1", [runId]);
+
+        await resume(current, runId);
+
+        expect((await handle.getResult()).status).toBe("completed");
+        const models = current.events.flatMap((event) => (event.type === "step_completed" ? [event.models] : []));
+        expect(models).toEqual([[{ model: null }, { model: "scripted-model" }]]);
+    }, 60_000);
+
+    it("a step that fails names the model that answered before the failure", async () => {
+        const { runId, planId, current } = await prepareRun("run-failed-models", {
+            scripts: { S1: [reply([text("one")], "length"), failedRequest(400, "a bad request")] },
+        });
+        const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
+
+        expect((await handle.getResult()).status).toBe("failed");
+        expect(current.events.filter((event) => event.type === "step_completed")).toMatchObject([
+            { stepId: "S1", status: "failed", models: [{ model: "scripted-model" }] },
+        ]);
     }, 60_000);
 
     it("gives the live turn of a step to a read with no cursor and to a read from the start of its thread, and then its end", async () => {
@@ -856,6 +891,9 @@ describe("the pause of a run", () => {
         expect(result.status).toBe("completed");
         expect([...result.completedSteps].sort()).toEqual(["S1", "S2"]);
         expect((await queryPausesOfWork(rig.pool, { analysisId: current.analysisId }, runId))._unsafeUnwrap()).toEqual([]);
+        const starts = current.events.flatMap((event) => (event.type === "run_started" ? [event.atMs] : []));
+        expect(starts.length).toBeGreaterThanOrEqual(2);
+        expect(new Set(starts).size).toBe(1);
     }, 60_000);
 
     it("a cancel ends the wait of a recovered step with no more build, alone and with its run", async () => {

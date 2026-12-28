@@ -10,7 +10,7 @@ import { zipSync } from "fflate";
 import { okAsync } from "neverthrow";
 
 import { computeSha256 } from "../../../lib/fs-helpers.js";
-import type { SessionProvenanceEvent } from "../../../provenance/seam.js";
+import type { ActSession, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { conversationSessionDir } from "../../../workspace/paths.js";
@@ -32,6 +32,7 @@ const DERIVED = `${conversationSessionDir(THREAD)}/derived`;
 
 let root: string;
 let events: SessionProvenanceEvent[];
+let sessions: ActSession[];
 let scratch: ScriptScratch;
 let tools: Map<string, Tool>;
 
@@ -54,11 +55,17 @@ beforeEach(() => {
     mkdirSync(join(root, "runs/r1/s1/output"), { recursive: true });
     writeFileSync(join(root, "runs/r1/s1/output/de.csv"), "gene,padj,id\nTP53,0.001,007\nFLT3,0.2,12\n");
     events = [];
+    sessions = [];
     const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
     scratch = createScriptScratch({
         resolveWorkspaceRoot,
         sessionDir: conversationSessionDir,
-        provenance: { emitSessionEvent: (event) => events.push(event) },
+        provenance: {
+            emitSessionEvent: (event, session) => {
+                events.push(event);
+                sessions.push(session);
+            },
+        },
     });
     const list = createScriptFileTools({
         workspaceFs: createWorkspaceFilesystem(diskReads({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot })),
@@ -130,7 +137,7 @@ describe("read_pdf", () => {
 
         const code = 'return (await tools.read_pdf({ path: "data/inputs/f1/paper.pdf" })).totalPages;';
         const result = (await script.execute({ code }, ctx()))._unsafeUnwrap();
-        script.foldCallRecord?.(readToolCallRecord(result));
+        script.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" }, ctx().session);
 
         expect(result).toMatchObject({ ok: true, value: 1 });
         expect(collector.getTrackedInputs().map(({ path, hash, size, source }) => ({ path, hash, size, source }))).toEqual([
@@ -468,11 +475,12 @@ describe("the scratch directory", () => {
 
     test("records a script that read or wrote a file, and nothing for a script that only looked up", () => {
         const base = { analysisId: ANALYSIS, threadId: THREAD, invocationId: "c", tools: ["pubmed"], ok: true };
-        scratch.recordRun({ ...base, reads: [], writes: [] });
-        scratch.recordRun({ ...base, reads: [{ path: "runs/r1/s1/output/de.csv", hash: "h1", size: 3 }], writes: [] });
+        scratch.recordRun({ ...base, reads: [], writes: [] }, { model: "test-model" }, ctx().session);
+        scratch.recordRun({ ...base, reads: [{ path: "runs/r1/s1/output/de.csv", hash: "h1", size: 3 }], writes: [] }, { model: "test-model" }, ctx().session);
 
         expect(events).toEqual([
             {
+                by: { model: "test-model" },
                 type: "run-script",
                 analysisId: ANALYSIS,
                 threadId: THREAD,
@@ -483,5 +491,6 @@ describe("the scratch directory", () => {
                 ok: true,
             },
         ]);
+        expect(sessions).toEqual([ctx().session]);
     });
 });

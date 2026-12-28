@@ -8,8 +8,8 @@ How the CLI connects the provenance of the harness to its own provenance bus. On
 ### Requirement: The artifact-registry bus adapter translates registration into provenance events
 
 The cli SHALL provide an `ArtifactRegistry` realization (the bus adapter, in
-`src/modules/harness/`) constructed with the `ProvModelId` of the model driving the
-step seat, whose `register(input, session)` translates one step's
+`src/modules/harness/`) constructed with the provider slug of the model
+connection, whose `register(input, session)` translates one step's
 registration into bus events and nothing else. The adapter emits COMMAND, FILE, and
 USED-INPUT events — step lifecycle events come from the harness's scheduler
 settlement:
@@ -22,15 +22,16 @@ settlement:
 - Per COMMAND group, emit ONE `prov.command_executed` (the `command` variant with
   command / args / exitCode / durationMs / scriptPath and the group's outputs as
   analysis-scoped `(path, hash)` keys),
-  stamped with the construction-time model id. Then emit
+  with the model that wrote its call (`producer.by`). Then emit
   that group's `prov.file_written` events, with `generation:
-  "command"`, the model id, and the step ref. Per FILE-TOOL group, emit
+  "command"`, the same model, and the step ref. Per FILE-TOOL group, emit
   `prov.file_written` with `generation: "call"`,
   `call: { invocationId, tool }` from the collector record's producer, with the
-  facts of the render when the producer carries them, the model
-  id, and the step ref — and NO command event: the recorder mints the
+  facts of the render when the producer carries them, the model that
+  wrote the call, and the step ref — and NO command event: the recorder mints the
   deterministic call activity from the event. Leaf-bucket entries emit
-  `prov.file_written` with `generation: "step"`, the model id, and the step ref.
+  `prov.file_written` with `generation: "step"`, a null model, and the step ref: no
+  call is known, and the step names its models.
   The producer's observation timestamp SHALL NOT be forwarded.
 - **Superseded versions**: before the groups, emit one `prov.file_written` with
   `generation: "call"` for each superseded version of a step file that a file tool
@@ -76,6 +77,11 @@ settlement:
 - **WHEN** `register` is called
 - **THEN** the bus receives a call-generation `prov.file_written` for the rendered version with its own hash, its `run_template` call, and the facts of the render
 - **AND** the `prov.command_executed` of the command lists the rendered version as its input, and not the final version
+
+#### Scenario: Two calls of one step with two models
+
+- **WHEN** one model writes a command of a step, and another model writes a file with a file tool
+- **THEN** the command event and its file name the first model, and the file event of the file tool names the second one
 
 #### Scenario: A leaf entry emits no command event
 
@@ -132,39 +138,66 @@ A call site in the workflow body MUST invoke the member directly, never inside a
 The cli composition MUST realize the run emit member by mapping all three harness
 arms to bus events: `run_started` → `prov.run_started` (run ref with `planSummary` and
 `startedAtMs`), `step_completed` → `prov.step_completed` (a `ProvStepOutcome` with
-the settlement status, `completedAtMs`, and duration, stamped with the
-construction-time `ProvModelId` of the model driving the step seat), and
+the settlement status, `completedAtMs`, and duration, with each model that answered in
+the step, in order), and
 `run_completed` → `prov.run_completed` (outcome with status, `completedAtMs`, and
 duration) — each
 stamped with the existing system actor (cli version + commit). The realization SHALL
-be constructed with the `{provider}/{model}` name composed at boot from two
-CONFIGURED facts: the model connection's `provider` slug (see `model-connection` —
-setup-recorded in `cliproxy` mode, user-stated in `direct` mode) and the RESOLVED
-model id (the config override, or the cliproxy auto-resolution when the config is
-`null`) — never a config `null`, never a credential, and never a provider derived
-from the model id. The mapping SHALL use
+be constructed with one CONFIGURED fact: the model connection's `provider` slug (see
+`model-connection` — setup-recorded in `cliproxy` mode, user-stated in `direct` mode),
+never a credential, and never a provider derived from the model id. The harness gives
+the model id of each reply, and the realization SHALL put the slug before it. No reply
+records its provider, and a change of the connection starts a new process. Thus the
+realization SHALL put the slug only before the replies of work that started in this
+process: a run by the time of its `run_started`, and a chat turn by the first start time
+that the turn hook gives. For work that a recovery resumes, it SHALL give a null model,
+and it MUST NOT guess the provider. A pause, an approval, and a change of the model of an
+agent start no new process, thus they change nothing. The
+realization MUST NOT read the configured model. The mapping SHALL use
 the harness-supplied `analysisId` unchanged and SHALL pass timestamps through without
 re-reading any clock.
 
 #### Scenario: Every executed step lands in the signed document
 
 - **WHEN** `inflexa run` executes a plan where one step succeeds with artifacts, one succeeds with none, and one fails
-- **THEN** the signed provenance document contains three step activities carrying statuses `completed`, `completed`, and `failed` — with true settlement times and durations, each associated with the model agent of the boot-resolved model
+- **THEN** the signed provenance document contains three step activities carrying statuses `completed`, `completed`, and `failed` — with true settlement times and durations, each associated with the model agent of each model that answered in the step
 
 #### Scenario: A run whose host process ended is still recorded on recovery
 
 - **WHEN** the cli process ends mid-run (detach, crash, or kill) and a later boot's DBOS recovery re-executes the workflow to a terminal status
 - **THEN** the re-executed body re-fires `emitProvenance`, the recorder records the completion, and the unified document contains a single run activity whose times equal the original workflow-observed times
 
-#### Scenario: An auto-resolved default model is recorded under the configured provider
+#### Scenario: Another model answered in a step
 
-- **WHEN** the connection is cliproxy mode with a setup-recorded provider and `harness.model` is unset, and boot auto-resolves the proxy's default model id
-- **THEN** the step events carry `{configured provider}/{resolved id}` in `model` — never `null`, a placeholder, or a family-derived slug
+- **WHEN** a step asks for `claude-test` over a connection with the provider `anthropic`, and `claude-small` gives one of its replies
+- **THEN** the step event names `anthropic/claude-test` and `anthropic/claude-small` in `model`, and `anthropic/claude-test` in `askedModel`
+
+#### Scenario: Nobody recorded the model of a reply
+
+- **WHEN** the harness gives a null model for a reply, for example a reply that an earlier release stored
+- **THEN** the event carries a null model, the signed document says `inflexa:modelRecorded = false`, and no configured model takes its place
+
+#### Scenario: The connection changes between two steps
+
+- **GIVEN** a run whose first step ended over `anthropic`
+- **WHEN** the connection changes to `openai`, and the recovery of the run ends the second step
+- **THEN** the first step names its `anthropic` model only, and the second step names no model and says `inflexa:modelRecorded = false`
+
+#### Scenario: The connection changes during a chat turn
+
+- **GIVEN** a chat turn that wrote a file over `anthropic`
+- **WHEN** the connection changes to `openai`, and the recovery of the turn writes a second file
+- **THEN** the first write keeps its `anthropic` model, the second write names no model, and the next turn of the thread names its `openai` model
+
+#### Scenario: A run waits for a person
+
+- **WHEN** a run waits for an approval or for a resume, and its process does not end
+- **THEN** the steps after the wait name their model
 
 #### Scenario: A direct connection is recorded with its stated provider
 
-- **WHEN** the connection is `{ mode: "direct", provider: "deepseek", … }` and the configured model is `some-alias-v2`
-- **THEN** the step events carry `deepseek/some-alias-v2` — the configured facts verbatim; no `unknown/` fallback exists
+- **WHEN** the connection is `{ mode: "direct", provider: "deepseek", … }` and `some-alias-v2` answers
+- **THEN** the step events carry `deepseek/some-alias-v2` — no `unknown/` fallback exists
 
 ### Requirement: The cli realizes the document read
 
@@ -218,7 +251,7 @@ The recorder signs these events into the document of the analysis. The agent swi
 
 ### Requirement: The cli realizes the provenance seam as one bridge, with the source of each download
 
-The cli MUST realize the whole `ProvenanceSeam` in `src/modules/harness/prov_bridge.ts`. The seam constructor MUST take the live model source, thus a seam with no model is unrepresentable. The boot MUST build one seam and install it. The core bag, the run-engine deps, and the chat turn read that one installed object. The session emit maps each seam event onto its bus member. It stamps the system actor, and it carries the model that the source names at emit time. The `write-file` seam event maps onto the flattened `prov.file_written`: `generation: "call"`, the call ref with the invocation id, the tool, and the optional thread id, and NO step ref. The run emit keeps its construction-time model stamp, refreshed through the swap of the agent switch. The conversation creation emits inside the turn, through the same installed object. The `download` seam event maps onto `prov.files_downloaded` with the path, the hash, the size, and the source of each file, and the kernel records it as the event `files_downloaded`. A download with a `step` MUST carry the model of the step agents, and each other session act the model of the conversation agent. An input ref with a `download` maps onto the `download` of `prov.input_used`.
+The cli MUST realize the whole `ProvenanceSeam` in `src/modules/harness/prov_bridge.ts`. The seam constructor MUST take the provider slug of the connection, and no model. The boot MUST build one seam and install it. The core bag, the run-engine deps, and the chat turn read that one installed object. The session emit maps each seam event onto its bus member. It stamps the system actor, and it carries the model that the harness names in `by`: the model that wrote the tool call of the act, and the asked model when another one answered. A session that no agent started carries no model. The `write-file` seam event maps onto the flattened `prov.file_written`: `generation: "call"`, the call ref with the invocation id, the tool, and the optional thread id, and NO step ref. The conversation creation emits inside the turn, through the same installed object. The `download` seam event maps onto `prov.files_downloaded` with the path, the hash, the size, and the source of each file, and the kernel records it as the event `files_downloaded`. An input ref with a `download` maps onto the `download` of `prov.input_used`.
 
 The `approve-plan` event of `ProvenanceSeam` is the one exception to the system actor. It maps onto `prov.plan_approved` with the person actor of the user and no model. A person approves the plan, and no model drives the act. Its approval ref carries the thread id, the plan id, the run id, and the time of the event as `approvedAtMs`.
 
@@ -235,18 +268,17 @@ The `approve-plan` event of `ProvenanceSeam` is the one exception to the system 
 #### Scenario: A conversation write maps onto the flattened file event
 
 - **WHEN** the harness emits `write-file` with a thread id and an invocation id
-- **THEN** the bridge publishes `prov.file_written` with `generation: "call"`, the call ref, the file identity with `producer: "file_tool"`, the model of the source, and no step ref
+- **THEN** the bridge publishes `prov.file_written` with `generation: "call"`, the call ref, the file identity with `producer: "file_tool"`, the model of `by`, and no step ref
 
 #### Scenario: A download reaches the kernel
 
 - **WHEN** the harness emits `download` for `acme/pipelines` at a commit, with two files
 - **THEN** the bridge publishes `prov.files_downloaded` with the two files and their sources, and the kernel records `files_downloaded`
 
-#### Scenario: A download of a step
+#### Scenario: Another model answered than the asked one
 
-- **GIVEN** a conversation agent and step agents with different models
-- **WHEN** the harness emits `download` with a `step`
-- **THEN** the bridge publishes `prov.files_downloaded` with the model of the step agents
+- **WHEN** the harness emits `add-block` with `by` `{ model: "claude-small", askedModel: "claude-test" }`
+- **THEN** the bridge publishes `prov.report_block_added` with `anthropic/claude-small` as `model` and `anthropic/claude-test` as `askedModel`
 
 #### Scenario: A bridge defect never fails the tool
 

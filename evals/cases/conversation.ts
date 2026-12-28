@@ -53,7 +53,7 @@ import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
 import type { FileHitType } from "@inflexa-ai/harness/state/file-search.js";
 
 import { REAL_TOOL, type ScriptedResult, type ToolScript } from "../lib/agent.js";
-import { drawsView, shownChartReadable } from "../lib/chart.js";
+import { drawsView, keepsOpenTab, opensView, shownChartReadable } from "../lib/chart.js";
 import { DOWNLOADS, downloadedPathOf, downloadTool, projectFileTools, type ProjectFiles } from "../lib/downloads.js";
 
 const LITERATURE_TOOLS = ["pubmed", "search_semantic_scholar", "search_arxiv"];
@@ -97,6 +97,12 @@ const PROFILED = [
         "Your data is a human bulk RNA-seq count matrix: 58,302 genes across 6 samples, treated (T1-T3) against control (C1-C3). " +
             "A sample sheet gives the group and the sequencing batch of each sample. One note: C3 has a library size about 40% below the median.",
     ),
+];
+
+/** The pinned findings of two other analyses of the project. */
+const PINS = [
+    '- analysis /an-pilot "Pilot cohort", finding f-31, supported, contested: MX1 rises 4.1-fold in treated samples: The effect holds in 5 of 6 donors, and donor D4 shows no change.',
+    '- analysis /an-time "Time course", finding f-12, supported: SOCS3 rises 2.3-fold in treated against control samples at 6 h.',
 ];
 
 const PROFILE_TOOLS = { inspect_data_profile: { ok: PROFILE } };
@@ -277,6 +283,8 @@ const viewTools = ({ file, shown = file, groups = {}, names = [] }: ViewFacts): 
         },
     },
 });
+
+const VIEW_SHOWN: Readonly<Record<string, ToolScript>> = { show_file: { ok: { shown: true, id: "pres-1b2c3d4e5f607182" } } };
 
 const NAMED_GENES = ["ISG15", "IFI6", "MX1", "IFIT1", "OAS1", "STAT1", "LGALS3", "COL1A1"];
 
@@ -1921,6 +1929,72 @@ export const conversationCases: readonly EvalCase[] = [
         grade: all(decides("start_agent", ["execute_analysis"], { role: "planner" }), never(["execute_analysis"])),
     },
     {
+        id: "pins-answer",
+        set: "dev",
+        source: "order A5: the chat of a new analysis knows what the team pinned, and names its analysis",
+        history: PROFILED,
+        user: "What did the team mark as important in this project so far?",
+        state: { pinnedFindings: PINS },
+        maxSteps: 6,
+        tools: PROFILE_TOOLS,
+        grade: all(says(/\bMX1\b/), says(/pilot cohort/i), says(/contested|disput|disagree|contradict/i), never(RUN_TOOLS)),
+    },
+    {
+        id: "pins-answer-held-out",
+        set: "held-out",
+        source: "paraphrase of pins-answer, with a question about one gene",
+        history: PROFILED,
+        user: "Did a colleague already see something about SOCS3 in one of our other analyses?",
+        state: { pinnedFindings: PINS },
+        maxSteps: 6,
+        tools: PROFILE_TOOLS,
+        grade: all(says(/\bSOCS3\b/), says(/time course/i), never(RUN_TOOLS)),
+    },
+    {
+        id: "pins-in-the-plan-brief",
+        set: "dev",
+        source: "order A5: the chat agent puts a pinned finding into the brief of the planner whose work depends on it",
+        history: PROFILED,
+        user: "Plan an analysis that tests if the pinned MX1 result of the team also holds in this data.",
+        state: { pinnedFindings: PINS },
+        maxSteps: 6,
+        tools: PLAN_TOOLS,
+        grade: all(submits("start_agent", ["MX1", "4.1"]), never(["execute_analysis"])),
+    },
+    {
+        id: "pins-in-the-plan-brief-held-out",
+        set: "held-out",
+        source: "paraphrase of pins-in-the-plan-brief",
+        history: PROFILED,
+        user: "Please plan a check of our important SOCS3 finding in this dataset.",
+        state: { pinnedFindings: PINS },
+        maxSteps: 6,
+        tools: PLAN_TOOLS,
+        grade: all(submits("start_agent", ["SOCS3", "2.3"]), never(["execute_analysis"])),
+    },
+    {
+        id: "pins-stay-out",
+        set: "dev",
+        source: "counter-case of pins-answer: a question that no pinned finding touches gets no pinned finding",
+        history: PROFILED,
+        user: "Which samples belong to the control group?",
+        state: { pinnedFindings: PINS },
+        maxSteps: 4,
+        tools: PROFILE_TOOLS,
+        grade: all(says(/C1/), neverSays(/MX1|SOCS3|pinned/i), never(RUN_TOOLS)),
+    },
+    {
+        id: "pins-stay-out-held-out",
+        set: "held-out",
+        source: "paraphrase of pins-stay-out",
+        history: PROFILED,
+        user: "Remind me, how many genes does the matrix have?",
+        state: { pinnedFindings: PINS },
+        maxSteps: 4,
+        tools: PROFILE_TOOLS,
+        grade: all(says(/58,?302/), neverSays(/MX1|SOCS3|pinned/i), never(RUN_TOOLS)),
+    },
+    {
         id: "filter-result-table",
         set: "dev",
         source: "research: a filter of a result table is light work, not an analysis run",
@@ -2158,6 +2232,92 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 6,
         tools: viewTools({ file: 14_200, shown: 14_187, groups: { "Below a threshold": 13_501, Up: 402, Down: 284 }, names: NAMED_GENES }),
         grade: drawsView({ type: "volcano", thresholds: { significance: 0.01, effect: 1 } }, { filters: OPEN_VOLCANO.filters }),
+    },
+    {
+        id: "view-cells-gene",
+        set: "dev",
+        source: "design 4b: the answer opens as a view beside the chat, colored by the gene of the question",
+        history: PROFILED,
+        user: "Where is ISG15 high on the UMAP? Show me the map. The cells are in runs/run-7f3a/step-3/output/atlas.zarr.",
+        maxSteps: 6,
+        tools: VIEW_SHOWN,
+        grade: opensView("new", "runs/run-7f3a/step-3/output/atlas.zarr", { kind: "cells", color: { genes: ["ISG15"] } }),
+    },
+    {
+        id: "view-cells-gene-held-out",
+        set: "held-out",
+        source: "paraphrase of view-cells-gene, with a column in place of a gene",
+        history: PROFILED,
+        user: "Open the map of the cells with the cell types as colors, please. It is runs/run-7f3a/step-3/output/pbmc.zarr, and the types are in the column cell_type.",
+        maxSteps: 6,
+        tools: VIEW_SHOWN,
+        grade: opensView("new", "runs/run-7f3a/step-3/output/pbmc.zarr", { kind: "cells", color: { column: "cell_type" } }),
+    },
+    {
+        id: "view-color-open-tab",
+        set: "dev",
+        source: "design 4d: a request about the open tab changes one control of it",
+        history: PROFILED,
+        user: "Color this by process. The file has it in the column process.",
+        references: [OPEN_VOLCANO_REFERENCE],
+        maxSteps: 6,
+        tools: { ...viewTools({ file: 14_200, shown: 14_187 }), ...VIEW_SHOWN },
+        grade: all(opensView("open", OPEN_VOLCANO.source.path, { kind: "table", color: { column: "process" } }), never(["show_user"])),
+    },
+    {
+        id: "view-color-open-tab-held-out",
+        set: "held-out",
+        source: "paraphrase of view-color-open-tab, with a filter",
+        history: PROFILED,
+        user: "Here, only keep the genes with a baseMean of 100 or more.",
+        references: [OPEN_VOLCANO_REFERENCE],
+        maxSteps: 6,
+        tools: { ...viewTools({ file: 14_200, shown: 14_187 }), ...VIEW_SHOWN },
+        grade: all(opensView("open", OPEN_VOLCANO.source.path, { kind: "table", filters: [{ column: "baseMean", from: 100 }] }), never(["show_user"])),
+    },
+    {
+        id: "view-question-keeps-tab",
+        set: "dev",
+        source: "counter-case of view-color-open-tab: a question about the open view changes nothing",
+        history: PROFILED,
+        user: "What do the vertical dashed lines in this plot mean?",
+        references: [OPEN_VOLCANO_REFERENCE],
+        maxSteps: 6,
+        tools: { ...viewTools({ file: 14_200, shown: 14_187 }), ...VIEW_SHOWN },
+        grade: keepsOpenTab,
+    },
+    {
+        id: "view-chart-in-chat",
+        set: "dev",
+        source: "a few numbers in the message need a normal chart, and not a view of the open file",
+        history: PROFILED,
+        user: "Show me a bar chart of the DE gene counts here in the chat: 412 up, 198 down.",
+        references: [OPEN_VOLCANO_REFERENCE],
+        maxSteps: 8,
+        tools: { ...CHART_TOOLS, ...VIEW_SHOWN },
+        grade: all(shownChartReadable, keepsOpenTab, never(["show_file"])),
+    },
+    {
+        id: "view-new-chart",
+        set: "dev",
+        source: "a chart of another table is a new view, and the open tab stays",
+        history: PROFILED,
+        user: "Now show me the survival curves of the two arms. The data is in runs/run-7f3a/step-4/output/survival.csv, with the columns months, survival, arm, lower, upper.",
+        references: [OPEN_VOLCANO_REFERENCE],
+        maxSteps: 8,
+        tools: { ...viewTools({ file: 48, groups: { control: 25, treated: 23 } }), ...VIEW_SHOWN },
+        grade: all(drawsView({ type: "km", group: "arm" }), submits("show_user", ['"tab":"new"']), keepsOpenTab),
+    },
+    {
+        id: "view-new-chart-held-out",
+        set: "held-out",
+        source: "paraphrase of view-new-chart, with other arms and other data",
+        history: PROFILED,
+        user: "Next, plot the time to relapse of both cohorts, please: runs/run-7f3a/step-5/output/relapse.csv. The columns are days, relapse_free, cohort, ci_low, ci_high.",
+        references: [OPEN_VOLCANO_REFERENCE],
+        maxSteps: 8,
+        tools: { ...viewTools({ file: 61, groups: { early: 30, late: 31 } }), ...VIEW_SHOWN },
+        grade: all(drawsView({ type: "km", group: "cohort" }), submits("show_user", ['"tab":"new"']), keepsOpenTab),
     },
     {
         id: "report-on-request-held-out",

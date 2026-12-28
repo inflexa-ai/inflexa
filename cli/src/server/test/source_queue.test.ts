@@ -1,7 +1,20 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+    appendFileSync,
+    chmodSync,
+    existsSync,
+    linkSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    renameSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IndexRootFacts, IndexRootProfileTrigger } from "@inflexa-ai/harness";
@@ -9,14 +22,16 @@ import { err, errAsync, ok, okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { addItems, createProject, deleteProject, removeItem, writeStagedFiles } from "../../db/primary_mutation.ts";
-import { getItemOverPath, getSource, getSourceState, type HoldingItem } from "../../db/primary_query.ts";
+import { getItemOverPath, getSource, getSourceState, listFileKeys, type HoldingItem } from "../../db/primary_query.ts";
 import { asStr256 } from "../../lib/types.ts";
 import type { ProjectId } from "../../types/project.ts";
 import type { ListModelsError } from "../../modules/harness/model_listing.ts";
+import { makeFileKeys } from "../../modules/project/file_keys.ts";
 import { DEFAULT_LINK, type LinkCall } from "../../modules/staging/link.ts";
 import type { SourceRecords } from "../../modules/staging/pass.ts";
 import { readProtectedFolders, type ProtectedFolders } from "../../modules/staging/rules.ts";
 import { freshDb } from "../../test_support/db.ts";
+import { writeOldFile } from "../../test_support/old_file.ts";
 import { memoryProfileRows, recordOf, recordsOf, watchedRecords, type MemoryProfileRows, type WatchedRecords } from "../../test_support/source_store.ts";
 import { until } from "../../test_support/until.ts";
 import {
@@ -144,7 +159,7 @@ async function started(opts: SourceWorkOpts = optsWith()): Promise<SourceWork> {
 function folderSource(): { id: string; projectId: ProjectId; dir: string; itemId: string } {
     const dir = join(tmp("inflexa-queue-src-"), "trial");
     mkdirSync(dir);
-    writeFileSync(join(dir, "counts.csv"), "a");
+    writeOldFile(join(dir, "counts.csv"), "a");
     const project = createProject({ name: asStr256(`p-${randomUUIDv7()}`), description: null, tags: [] })._unsafeUnwrap();
     const outcome = addItems(project.id, [{ id: randomUUIDv7(), path: dir, isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
     const item = outcome.items[0];
@@ -853,6 +868,58 @@ describe("a download that arrives", () => {
     });
 });
 
+describe("the keys of the files with a region", () => {
+    const pathOfKey = (id: string): string[] =>
+        listFileKeys({ kind: "index_root", id })
+            ._unsafeUnwrap()
+            .filter((row) => row.goneAt === null)
+            .map((row) => row.path);
+
+    /** A source after its first pass, with a region on its file. */
+    async function drawn(work: SourceWork): Promise<{ id: string; dir: string }> {
+        const { id, dir } = folderSource();
+        (await work.pass(id, "remove"))._unsafeUnwrap();
+        (await makeFileKeys({ kind: "index_root", id }, ["trial/counts.csv"]))._unsafeUnwrap();
+        return { id, dir };
+    }
+
+    test("a pass after a stop of the server brings the key to the renamed file, before the refresh of the facts (scenario: A stop after a pass)", async () => {
+        const { id, dir } = await drawn(await started());
+        renameSync(join(dir, "counts.csv"), join(dir, "moved.csv"));
+        const seen: string[][] = [];
+        const work = createSourceWork(optsWith());
+        await work.start({
+            rows,
+            profiles: {
+                ...profiles,
+                refreshIndexRootFacts: (params) => {
+                    seen.push(pathOfKey(id));
+                    return profiles.refreshIndexRootFacts(params);
+                },
+            },
+        });
+        (await work.pass(id, "remove"))._unsafeUnwrap();
+        await until(() => seen.length > 0);
+        expect(seen[0]).toEqual(["trial/moved.csv"]);
+    });
+
+    test("a clock that goes back hides no renamed file", async () => {
+        const work = await started();
+        const { id, dir } = await drawn(work);
+        (await work.pass(id, "remove"))._unsafeUnwrap();
+        renameSync(join(dir, "counts.csv"), join(dir, "moved.csv"));
+        // The content differs too, thus only the look at the new record finds the file.
+        appendFileSync(join(dir, "moved.csv"), "more");
+        const clock = spyOn(Date, "now").mockImplementation(() => 1_000);
+        try {
+            (await work.pass(id, "remove"))._unsafeUnwrap();
+        } finally {
+            clock.mockRestore();
+        }
+        expect(pathOfKey(id)).toEqual(["trial/moved.csv"]);
+    });
+});
+
 describe("the passes of a chat open", () => {
     test("scenario: repeated chat opens queue one pass of a source, and a refresh queues its own", async () => {
         let release = (): void => {};
@@ -1036,7 +1103,7 @@ describe("the start sweep", () => {
 
     test("keeps a source row with no root folder, and its records", async () => {
         const { id } = folderSource();
-        writeStagedFiles(id, [{ path: "a.csv", versionTag: "1:1:1", sizeBytes: 1, sha256: sha256("a") }])._unsafeUnwrap();
+        writeStagedFiles(id, [{ path: "a.csv", versionTag: "1:1:1", sizeBytes: 1, sha256: sha256("a"), identity: null }])._unsafeUnwrap();
 
         await started();
 

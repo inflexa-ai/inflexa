@@ -12,6 +12,7 @@ import {
     contextRecordsFor,
     sanitizedUserMessage,
 } from "@inflexa-ai/harness/app/message-assembly.js";
+import { PINNED_FINDINGS_HEADER } from "@inflexa-ai/harness/workspace/pinned-findings.js";
 import { runAgentHandleOf } from "@inflexa-ai/harness/agents/run-agent.js";
 import { renderRoster } from "@inflexa-ai/harness/agents/instances.js";
 import { allWithConcurrency } from "@inflexa-ai/harness/lib/async-utils.js";
@@ -84,6 +85,7 @@ export type TrialResult =
           readonly unscripted?: readonly string[];
           /** A sandbox trial of a case with `summary`: the step summary. */
           readonly summary?: string;
+          readonly resultLine?: string;
           readonly summaryError?: string;
           readonly orientation?: string;
           readonly described?: readonly DescribedFiles[];
@@ -211,13 +213,33 @@ function rosterOf(runs: readonly RunningRun[]): string | undefined {
     );
 }
 
-function memoryPortOf(cardText: string): MemoryPort {
+const EVAL_USER = "eval-user";
+const EVAL_ORG = "eval-org";
+
+function memoryPortOf(cardText: string, preferences: readonly string[]): MemoryPort {
     const unused = (): never => {
-        throw new Error("an eval turn only renders the memory card");
+        throw new Error("an eval turn only reads the memory");
     };
     return {
         write: unused,
-        recall: unused,
+        recall: () =>
+            okAsync({
+                kind: "user",
+                hits: preferences.map((text, index) => ({
+                    preference: {
+                        id: `preference-${index + 1}`,
+                        seq: index + 1,
+                        orgId: EVAL_ORG,
+                        userId: EVAL_USER,
+                        text,
+                        source: "stated",
+                        active: true,
+                        author: { kind: "person", id: EVAL_USER },
+                        at: "2026-12-01T09:00:00.000Z",
+                    },
+                    score: 1,
+                })),
+            }),
         readView: unused,
         readTurn: () =>
             okAsync({
@@ -241,7 +263,7 @@ function userOf(evalCase: EvalCase): string {
 
 /**
  * The input of a turn. A chat turn gives the sanitized user message, or the items of a wake turn, then the context records that the harness adds
- * (`app/chat-turn.ts`); a report thread reads no working memory. A planner and an analogical reasoner get their seed
+ * (`app/chat-turn.ts`); a report thread gets the preferences of the person, and no entry of the analysis memory. A planner and an analogical reasoner get their seed
  * alone, as `start_agent` gives it.
  */
 export async function turnInputOf(
@@ -263,12 +285,17 @@ export async function turnInputOf(
             threadId: "eval-thread",
             threadType: kind,
             analysisId: ANALYSIS_ID,
-            userId: "eval-user",
+            userId: EVAL_USER,
+            orgId: EVAL_ORG,
             userInput: evalCase.user ?? "",
             references: evalCase.references,
             projectMapContext: state.projectMap ?? evalProjectMap(),
+            pinnedFindingsContext:
+                state.pinnedFindings === undefined
+                    ? undefined
+                    : { text: [PINNED_FINDINGS_HEADER, ...state.pinnedFindings].join("\n"), analysisIds: [] },
             rosterContext: rosterOf(state.runningRuns ?? []),
-            memory: memoryPortOf(state.memoryCard ?? ""),
+            memory: memoryPortOf(state.memoryCard ?? "", state.preferences ?? []),
         },
         history,
     );
@@ -672,6 +699,7 @@ export async function runTrial(
         }
         const trial = trialOf(result.steps, asks, text, result.finish.reason, {
             summary: summary?.markdown,
+            resultLine: summary?.resultLine,
             summaryError: summaryRecords.length === 0 ? undefined : summaryRecords.join("; "),
             maxSteps: evalCase.maxSteps,
             files: await sandbox?.files(),
@@ -696,6 +724,7 @@ export async function runTrial(
                     ? undefined
                     : [...trial.unscripted],
             summary: trial.summary,
+            resultLine: trial.resultLine,
             summaryError: trial.summaryError,
             orientation: trial.orientation,
             described: trial.described,

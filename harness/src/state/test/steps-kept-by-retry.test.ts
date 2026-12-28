@@ -12,7 +12,8 @@ import type { Querier } from "../db.js";
 import { recordPause, type PauseRecord } from "../paused-work.js";
 import { insertPlan } from "../plans.js";
 import { insertRun, updateRunStatus } from "../runs.js";
-import type { StepExecutionStatus, TerminalRunStatus } from "../schema.js";
+import type { StepExecutionStatus } from "../../contracts/schemas/chat-parts.js";
+import type { TerminalRunStatus } from "../schema.js";
 import { countStepsKeptByRetry, seedStepExecutions } from "../step-executions.js";
 
 let pool: Pool;

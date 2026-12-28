@@ -346,7 +346,14 @@ const runWithSubAgent = DBOS.registerWorkflow(
     async (runId: string): Promise<string> =>
         pausingSubAgent(
             { brief: "go" },
-            { invocationId: "call-1", session: runSessionOf(runId), signal: new AbortController().signal, callLock: createCallLock(), emit: () => undefined },
+            {
+                invocationId: "call-1",
+                by: { model: "test-model" },
+                session: runSessionOf(runId),
+                signal: new AbortController().signal,
+                callLock: createCallLock(),
+                emit: () => undefined,
+            },
         ),
     { name: "pause-run-with-sub-agent" },
 );

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { RunObservation, RunProvenanceEvent } from "@inflexa-ai/harness";
 
 import { captureBusEvents } from "../../../test_support/bus_spy.ts";
-import type { ProvModelId } from "../../../types/prov.ts";
+import { repliesOf } from "../../../test_support/prov_events.ts";
 import { createRunProvenanceEmitter } from "../prov_bridge.ts";
 import { emitRunObservation } from "../run_bridge.ts";
 import { present } from "../../../lib/present.ts";
@@ -67,6 +67,12 @@ describe("run observation bridge", () => {
         expect(failed.error).toBe("the sandbox ran out of memory");
     });
 
+    test.each(["canceled", "blocked"] as const)("keeps the status of a step that is %s", (status) => {
+        emitRunObservation(observation({ steps: [{ id: "T1S1", name: "quality control", agent: "bio-analyst", status }] }));
+
+        expect(busEvents()).toMatchObject([{ type: "run.observed", snapshot: { steps: [{ status }] } }]);
+    });
+
     test("restates the snapshot rather than forwarding the harness object", () => {
         const source = observation();
         emitRunObservation(source);
@@ -82,8 +88,7 @@ describe("run observation bridge", () => {
 
     test("the run and provenance families are independent", () => {
         const provEvents: RunProvenanceEvent[] = [];
-        const model: ProvModelId = "anthropic/claude";
-        const emitProv = createRunProvenanceEmitter(model);
+        const emitProv = createRunProvenanceEmitter(repliesOf("anthropic"));
 
         emitRunObservation(observation({ status: "completed" }));
         // Only `run.observed` — observing a run emits no provenance whatsoever.

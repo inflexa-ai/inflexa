@@ -81,6 +81,7 @@ function instancesOver(options: { readonly woken?: string[]; readonly stillRuns?
 
 function contextOf(scope: { analysisId: string; threadId: string }, invocationId: string): ToolContext {
     return {
+        by: { model: "test-model" },
         invocationId,
         session: makeSession({
             user: "u-1",
@@ -305,10 +306,10 @@ describe("the planner instance", () => {
             scope: { kind: "analysis", analysisId: scope.analysisId, projectId: "project-1" },
             auth: makeLocalAuth(),
         } as const;
-        expect((await readTurnContext(turnDeps, session, scope.threadId)).rosterContext).toBeUndefined();
+        expect((await readTurnContext(turnDeps, session, { threadId: scope.threadId, threadType: "conversation" })).rosterContext).toBeUndefined();
         await startPlanner(instancesOver(), scope);
 
-        const { rosterContext } = await readTurnContext(turnDeps, session, scope.threadId);
+        const { rosterContext } = await readTurnContext(turnDeps, session, { threadId: scope.threadId, threadType: "conversation" });
 
         expect(rosterContext).toBe(renderRoster(await instancesOver().instancesOf(scope.threadId)));
         expect(rosterContext).toContain("- planner-1: idle, 0 report(s)");

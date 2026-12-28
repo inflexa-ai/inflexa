@@ -1,3 +1,4 @@
+import { DEFAULT_NETWORK_OPTS, type NetworkOpts } from "../downloads/request.js";
 import { errorMessageOf, errorOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
 import { aggregateCitationResolution } from "./aggregate.js";
@@ -5,6 +6,7 @@ import { BoundedTtlCache } from "../lib/cache.js";
 import { createArxivCitationClient } from "./clients/arxiv.js";
 import { notApplicableOutcome, sourceOutcome } from "./clients/common.js";
 import { createCrossrefClient } from "./clients/crossref.js";
+import { doiFetch } from "./clients/doi-fetch.js";
 import { createDoiRegistryClient } from "./clients/doi-registry.js";
 import { createPubmedCitationClient } from "./clients/pubmed.js";
 import { createSemanticScholarCitationClient } from "./clients/semantic-scholar.js";
@@ -33,7 +35,8 @@ const SOURCE_ORDER: readonly CitationSource[] = ["doi_registry", "crossref", "pu
 
 const DEFAULT_RATE_LIMITS: Record<CitationSource, RateLimitConfig> = {
     doi_registry: { maxConcurrency: 2, requestsPerSecond: 5, maxRetries: 2, maxRetryDelayMs: 5_000 },
-    crossref: { maxConcurrency: 2, requestsPerSecond: 5, maxRetries: 2, maxRetryDelayMs: 5_000 },
+    // Crossref permits one request at a time to a caller that gives no contact address.
+    crossref: { maxConcurrency: 1, requestsPerSecond: 5, maxRetries: 2, maxRetryDelayMs: 5_000 },
     pubmed: { maxConcurrency: 3, requestsPerSecond: 3, maxRetries: 2, maxRetryDelayMs: 5_000 },
     arxiv: { maxConcurrency: 1, requestsPerSecond: 1, maxRetries: 2, maxRetryDelayMs: 10_000 },
     semantic_scholar: { maxConcurrency: 1, requestsPerSecond: 1, maxRetries: 2, maxRetryDelayMs: 10_000 },
@@ -62,6 +65,8 @@ export type CitationResolverConfig = {
 export type CitationResolverDependencies = RateLimitRuntime & {
     readonly fetch?: typeof globalThis.fetch;
     readonly clients?: readonly CitationSourceClient[];
+    /** How a request to doi.org and its redirects reach the network. Absent: the network of the downloads. */
+    readonly network?: NetworkOpts;
 };
 
 type PendingCitation = {
@@ -87,10 +92,15 @@ function createDefaultClients(config: CitationResolverConfig, deps: CitationReso
             maxRetryDelayMs: limits.maxRetryDelayMs,
         };
     };
+    const crossref = http("crossref");
     return [
-        createDoiRegistryClient(http("doi_registry")),
+        createDoiRegistryClient({
+            ...http("doi_registry"),
+            fetch: deps.fetch ?? doiFetch(deps.network ?? DEFAULT_NETWORK_OPTS),
+            metadataSchedule: crossref.schedule,
+        }),
         createCrossrefClient({
-            ...http("crossref"),
+            ...crossref,
             mailto: config.crossref?.mailto,
             userAgent: config.crossref?.userAgent,
         }),

@@ -70,6 +70,7 @@ async function setup(opts: { writeUpstream: boolean }) {
 
     const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001", dependsOn: ["qc"] });
     feedExecFrame({
+        by: { model: "test-model" },
         collector,
         mountRoot: `/${RID}`,
         command: ["python3", "scripts/de.py"],
@@ -106,6 +107,7 @@ async function reconcileStagedFrame(opts: {
 
     const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001", dependsOn: opts.dependsOn });
     feedExecFrame({
+        by: { model: "test-model" },
         collector,
         mountRoot: `/${RID}`,
         command: opts.command ?? ["python3", "scripts/de.py"],
@@ -152,6 +154,7 @@ describe("the hashes of a step — input content attestation", () => {
 
             const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001" });
             feedExecFrame({
+                by: { model: "test-model" },
                 collector,
                 mountRoot: `/${RID}`,
                 command: ["Rscript", "scripts/de.R"],
@@ -273,6 +276,7 @@ describe("the hashes of a step — input content attestation", () => {
 
             const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001" });
             feedExecFrame({
+                by: { model: "test-model" },
                 collector,
                 mountRoot: `/${RID}`,
                 command: ["python3", "scripts/de.py"],
@@ -418,6 +422,7 @@ describe("the hashes of a step — input content attestation", () => {
 
             const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001", dependsOn: ["qc"] });
             feedExecFrame({
+                by: { model: "test-model" },
                 collector,
                 mountRoot: `/${RID}`,
                 command: ["python3", `/${RID}/${scriptRel}`],
@@ -627,6 +632,7 @@ describe("the hashes of a step — undeclared sibling reads", () => {
 
             const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001", dependsOn: ["qc"] });
             feedExecFrame({
+                by: { model: "test-model" },
                 collector,
                 mountRoot: `/${RID}`,
                 command: ["python3", "scripts/de.py"],
@@ -746,21 +752,24 @@ describe("a file-tool write that a command run reports again", () => {
                 environmentMatch: "exact",
             };
             const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001" });
-            collector.recordFileToolWrite({
-                path: `runs/run-001/de/${scriptRel}`,
-                hash: rendered,
-                size: 16,
-                toolName: "run_template",
-                invocationId: "call-1",
-                template,
-            });
+            collector.recordFileToolWrite(
+                {
+                    path: `runs/run-001/de/${scriptRel}`,
+                    hash: rendered,
+                    size: 16,
+                    toolName: "run_template",
+                    invocationId: "call-1",
+                    template,
+                },
+                { model: "test-model" },
+            );
             // The watcher of the sandbox reports the host write of the script inside the window of the run that reads it.
-            collector.recordCommandExecution("Rscript", [scriptRel], 0, 100, [{ path: scriptRel, hash: "", size: 0 }]);
+            collector.recordCommandExecution("Rscript", [scriptRel], 0, 100, [{ path: scriptRel, hash: "", size: 0 }], { model: "test-model" });
 
             await reconcileDeRun(root, [{ stepId: "de", runId: "run-001", path: scriptRel, size: 16, type: "script" }], collector);
 
             expect(collector.getRecords().map((record) => [record.outputPath, record.producer])).toEqual([
-                [scriptRel, { type: "file_tool", tool: "run_template", invocationId: "call-1", template }],
+                [scriptRel, { type: "file_tool", tool: "run_template", invocationId: "call-1", by: { model: "test-model" }, template }],
             ]);
             expect(collector.getSupersededRecords()).toEqual([]);
         } finally {
@@ -776,14 +785,17 @@ describe("a file-tool write that a command run reports again", () => {
             await mkdir(join(root, "runs/run-001/de/work"), { recursive: true });
             await writeFile(join(root, "runs/run-001/de", scriptRel), "library(DESeq2)\n# changed by the run\n");
             const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001" });
-            collector.recordFileToolWrite({
-                path: `runs/run-001/de/${scriptRel}`,
-                hash: "sha256:render",
-                size: 16,
-                toolName: "run_template",
-                invocationId: "call-1",
-            });
-            collector.recordCommandExecution("sed", ["-i", "s/x/y/", scriptRel], 0, 100, [{ path: scriptRel, hash: "", size: 0 }]);
+            collector.recordFileToolWrite(
+                {
+                    path: `runs/run-001/de/${scriptRel}`,
+                    hash: "sha256:render",
+                    size: 16,
+                    toolName: "run_template",
+                    invocationId: "call-1",
+                },
+                { model: "test-model" },
+            );
+            collector.recordCommandExecution("sed", ["-i", "s/x/y/", scriptRel], 0, 100, [{ path: scriptRel, hash: "", size: 0 }], { model: "test-model" });
 
             await reconcileDeRun(root, [{ stepId: "de", runId: "run-001", path: scriptRel, size: 16, type: "script" }], collector);
 

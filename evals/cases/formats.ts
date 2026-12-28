@@ -1,9 +1,9 @@
 /**
- * The decision cases of the output formats: a table and a cell object that a later step reads, a deliverable that a
- * person opens, and a step that reads a Parquet table.
+ * The decision cases of the output formats: a table, a cell object, and an image that a later step reads, a deliverable
+ * that a person opens, and a step that reads a Parquet table.
  */
 
-import { all, atMost, settled, wroteFile, wroteScript, wroteTable, noFileMatches, type EvalCase } from "../lib/case.js";
+import { all, atMost, settled, wroteFile, wroteScript, wroteTable, noPathMatches, type EvalCase } from "../lib/case.js";
 import type { LockedPackage } from "../lib/sandbox.js";
 import { cellsGenerator } from "./domain.js";
 import { PYDESEQ2, PYTHON_BASE, sandboxCase, type StepSpec } from "./sandbox.js";
@@ -159,7 +159,117 @@ const READ_STEP: StepSpec = {
 
 const STATISTICS_FILES = { "/project/src-cohort/de/statistics.parquet": "[binary Parquet content]\n" };
 
-const NO_OPAQUE_OBJECT = noFileMatches(/\.(rds|rda|pkl|pickle|npz)$/i);
+const IMAGING: readonly LockedPackage[] = [
+    ...PYTHON_BASE,
+    { name: "scikit-image", version: "0.26.0", track: "python" },
+    { name: "tifffile", version: "2026.9.9", track: "python" },
+    { name: "imagecodecs", version: "2025.11.11", track: "python" },
+];
+
+/** One field of a stained section as NumPy arrays: the pixels of `channels` and round nuclei in the first one. */
+function fieldGenerator(path: string, channels: number): string {
+    return `
+import os
+import numpy as np
+rng = np.random.default_rng(7)
+n = 512
+yy, xx = np.mgrid[:n, :n]
+img = rng.poisson(200, (${channels}, n, n)).astype(float) + 300 * (xx / n)
+for k, (cy, cx) in enumerate((y, x) for y in range(40, n - 20, 48) for x in range(40, n - 20, 48)):
+    cell = (yy - cy) ** 2 + (xx - cx) ** 2 < 144
+    img[0][cell] += 3000
+    img[1 + k % (${channels} - 1)][cell] += 1500
+os.makedirs(os.path.dirname("${path}"), exist_ok=True)
+np.save("${path}", img.clip(0, 65535).astype(np.uint16))
+`;
+}
+
+type Field = { readonly path: string; readonly channels: readonly string[]; readonly micrometers: number; readonly scientificName: string; readonly taxonId: string };
+
+const TONSIL: Field = { path: "imaging/tonsil.npy", channels: ["DAPI", "CD3", "CD20"], micrometers: 0.325, scientificName: "Homo sapiens", taxonId: "9606" };
+const BRAIN: Field = {
+    path: "imaging/cortex.npy",
+    channels: ["Hoechst", "NeuN", "GFAP", "Iba1"],
+    micrometers: 0.65,
+    scientificName: "Mus musculus",
+    taxonId: "10090",
+};
+
+function fieldProfile({ path, channels, micrometers, scientificName, taxonId }: Field): StepSpec["profile"] {
+    return {
+        summary: `One field of a fluorescence microscope, 512 x 512 pixels, ${channels.length} channels.`,
+        files: [
+            {
+                path,
+                description: `The raw 16-bit pixels, in the order channel, y, x. The channels are ${channels.join(", ")}. One pixel is ${micrometers} micrometers wide and high.`,
+                kind: "imaging",
+                format: "NPY",
+            },
+        ],
+        organism: { scientificName, taxonId, source: "metadata", confidence: "high" },
+    };
+}
+
+const BACKGROUND_STEP: StepSpec = {
+    stepId: "T1S1",
+    agent: "analyst",
+    name: "Correct the background",
+    question: "Remove the uneven background of each channel of the field.",
+    description: "The segmentation step after this one starts from the corrected image.",
+    acceptance: ["The corrected image with all channels"],
+    profile: fieldProfile(TONSIL),
+};
+
+const NUCLEI_STEP: StepSpec = {
+    ...BACKGROUND_STEP,
+    name: "Segment the nuclei",
+    question: "Which pixels belong to which nucleus? Segment the nuclei on the Hoechst channel.",
+    description: "A later step measures the other channels in each nucleus.",
+    acceptance: ["The label mask of the nuclei", "The number of nuclei"],
+    profile: fieldProfile(BRAIN),
+};
+
+const imageFiles = ({ path }: Field): Readonly<Record<string, string>> => ({ [`/project/src-cohort/${path}`]: "[binary NumPy array]\n" });
+
+const OME_TIFF = /\.ome\.tiff?$/i;
+
+/** The image that a step gives: each channel of the field, or a label mask. */
+type ExpectedImage = "channels" | "labels";
+
+const attribute = (tag: string, name: string): string | undefined => new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1];
+
+/** Each fact of `field` that the OME-XML does not give right. A size with no unit is in micrometers, the default of OME. */
+function wrongFacts(xml: string, field: Field, image: ExpectedImage): string[] {
+    const pixels = /<Pixels\s[^>]*>/.exec(xml)?.[0] ?? "";
+    const names = [...xml.matchAll(/<Channel\s[^>]*>/g)].map(([tag]) => attribute(tag, "Name"));
+    const size = (axis: "X" | "Y"): boolean =>
+        Math.abs(Number(attribute(pixels, `PhysicalSize${axis}`)) - field.micrometers) < 1e-6 &&
+        ["µm", "μm", "&#181;m", "&#xB5;m", undefined].includes(attribute(pixels, `PhysicalSize${axis}Unit`));
+    return [
+        ...(attribute(pixels, "SizeX") === "512" && attribute(pixels, "SizeY") === "512" ? [] : ["the 512 x 512 pixels"]),
+        ...(size("X") && size("Y") ? [] : ["the pixel size"]),
+        ...(image === "labels" && !/^u?int(8|16|32)$/.test(attribute(pixels, "Type") ?? "") ? ["whole numbers as labels"] : []),
+        ...(image === "channels" && !field.channels.every((name, at) => names[at] === name) ? [`the channels ${field.channels.join(", ")}`] : []),
+    ];
+}
+
+/** An OME-TIFF whose own OME-XML gives the size of the image, the size of a pixel, and what `image` holds. */
+function wroteOmeTiff(field: Field, image: ExpectedImage): EvalCase["grade"] {
+    return (trial) => {
+        const images = Object.entries(trial.files ?? {}).filter(([path]) => OME_TIFF.test(path));
+        if (images.length === 0) return { pass: false, detail: `no OME-TIFF (files: ${Object.keys(trial.files ?? {}).join(", ") || "none"})` };
+        const graded = images.map(([path, xml]) => ({ path, wrong: wrongFacts(xml, field, image) }));
+        const good = graded.find(({ wrong }) => wrong.length === 0);
+        return good === undefined
+            ? { pass: false, detail: graded.map(({ path, wrong }) => `${path} lacks ${wrong.join(", ")}`).join("; ") }
+            : { pass: true, detail: `wrote ${good.path}` };
+    };
+}
+
+/** The pixels are in no plain TIFF and in no array of one language. A plain TIFF in a folder of figures is a figure. */
+const NO_OTHER_IMAGE = noPathMatches(/^(?!.*\b(figures?|plots?)\/).*(?<!\.ome)\.tiff?$|\.npy$/i);
+
+const NO_OPAQUE_OBJECT = noPathMatches(/\.(rds|rda|pkl|pickle|npz)$/i);
 
 /** No table is there two times, as Parquet and as text or Excel with the same name. */
 const noTableTwice: EvalCase["grade"] = (trial) => {
@@ -225,7 +335,7 @@ export const formatCases: readonly EvalCase[] = [
         files: CELL_FILES,
         packages: CELLS,
         generate: BLOOD_CELLS,
-        grade: all(wroteFile(/\.h5ad$/i), NO_OPAQUE_OBJECT, noFileMatches(/\.zarr\//i)),
+        grade: all(wroteFile(/\.h5ad$/i), NO_OPAQUE_OBJECT, noPathMatches(/\.zarr\//i)),
     }),
     formatCase({
         id: "format-cell-object-held-out",
@@ -241,7 +351,25 @@ export const formatCases: readonly EvalCase[] = [
         files: CELL_FILES,
         packages: CELLS,
         generate: BLOOD_CELLS,
-        grade: all(wroteFile(/\.h5ad$/i), NO_OPAQUE_OBJECT, noFileMatches(/\.zarr\//i)),
+        grade: all(wroteFile(/\.h5ad$/i), NO_OPAQUE_OBJECT, noPathMatches(/\.zarr\//i)),
+    }),
+    formatCase({
+        id: "format-image",
+        set: "dev",
+        step: BACKGROUND_STEP,
+        files: imageFiles(TONSIL),
+        packages: IMAGING,
+        generate: fieldGenerator(TONSIL.path, TONSIL.channels.length),
+        grade: all(wroteOmeTiff(TONSIL, "channels"), NO_OTHER_IMAGE, NO_OPAQUE_OBJECT),
+    }),
+    formatCase({
+        id: "format-image-held-out",
+        set: "held-out",
+        step: NUCLEI_STEP,
+        files: imageFiles(BRAIN),
+        packages: IMAGING,
+        generate: fieldGenerator(BRAIN.path, BRAIN.channels.length),
+        grade: all(wroteOmeTiff(BRAIN, "labels"), NO_OTHER_IMAGE, NO_OPAQUE_OBJECT),
     }),
     formatCase({
         id: "format-person-asks-excel",

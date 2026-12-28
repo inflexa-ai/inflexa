@@ -4,7 +4,7 @@
 
 Define the tool-approval primitive of the harness: the approval hook that a
 conversation tool declares, the three-variant reply of the user, the ledger of the
-asks, the analysis-scoped standing grants behind `always`, and the `data-ask` chat
+asks, the standing grants behind `always`, and the `data-ask` chat
 part that a surface renders and answers. The primitive is generic — the harness
 never learns what a tool asks for. A loop with no approver denies each request,
 thus an unwired or non-interactive host is safe. An embedder answers through the
@@ -14,7 +14,7 @@ outward `answer` and `pending` calls, over the transport that it runs.
 
 ### Requirement: The approval reply is a three-variant decision
 
-`AskReply` MUST be one of `once`, `always`, or `reject`, and it is never a boolean. `once` MUST approve the one pending invocation. `always` MUST approve the pending invocation, and it MUST record a standing grant for the matched action. The scope of the request sets the reach of that grant: one user inside one analysis, or one user in each analysis (see the standing-grants requirement). `reject` MUST deny, and it can carry model-facing feedback text.
+`AskReply` MUST be one of `once`, `always`, or `reject`, and it is never a boolean. `once` MUST approve the one pending invocation. `always` MUST approve the pending invocation and MUST record a grant when the standing-grants requirement calls for one. `reject` MUST deny, and it can carry model-facing feedback text.
 
 #### Scenario: Approve-once returns and the tool proceeds
 
@@ -28,9 +28,9 @@ outward `answer` and `pending` calls, over the transport that it runs.
 
 ### Requirement: An always reply records a standing grant for one user
 
-An `always` answer MUST record a standing grant for the user of the ask and the grant key of the ask. The grant key is `AskRequest.grantKey` when the request carries one, and the `command` otherwise. The user is the user of the scope that raised the ask, not the caller that sends the answer. The grant MUST cover exactly that key. A tool that keys a grant more broadly than the displayed `command` MUST show that breadth in the request content.
+An `always` answer MUST record a standing grant for the user and grant key of the ask, subject to the scope below. The grant key is `AskRequest.grantKey` when the request carries one, and the `command` otherwise. The user is the user of the scope that raised the ask, not the caller that sends the answer. The grant MUST cover exactly that key. A tool that keys a grant more broadly than the displayed `command` MUST show that breadth in the request content.
 
-`AskRequest.grantScope` sets the reach of the grant. With `analysis` or no scope, the grant MUST apply only in the analysis of the ask. With `user`, the grant MUST apply in each analysis of that user.
+`AskRequest.grantScope` sets the reach of the grant. With `analysis` or no scope, the grant MUST apply only in the analysis of the ask. With `user`, the grant MUST apply in each analysis of that user in the organization of the ask. A `user` grant MUST use the organization stored on the ask. If that value is empty or NULL, an `always` answer MUST approve the pending invocation without a standing grant. An ask without an organization MUST NOT match a standing grant with the `user` scope.
 
 When a raise finds a matching grant, it MUST settle the ask with no wait, and no prompt reaches a surface. The ask MUST still be recorded in `cortex_asks` as `resolved`, thus the ledger stays a complete audit. The raise MUST emit one settled `data-ask` part, with `status: "resolved"` and `reply: "always"`, and no pending part before it. A grant MUST survive a process restart. A grant MUST never apply to another user.
 
@@ -77,11 +77,24 @@ When a raise finds a matching grant, it MUST settle the ask with no wait, and no
 - **WHEN** a turn raises an ask for the same grant key and the same user in a different analysis
 - **THEN** the ask waits for a decision as if no grant existed
 
-#### Scenario: A user grant crosses analyses
+#### Scenario: A user grant crosses analyses within one organization
 
 - **GIVEN** an `always` grant recorded in one analysis for a request with the scope `user`
-- **WHEN** a turn raises an ask for the same grant key and the same user in a different analysis
+- **WHEN** a turn raises an ask for the same grant key and the same user in a different analysis of the same organization
 - **THEN** the raise settles the ask with no prompt
+
+#### Scenario: A user's grant in one organization does not apply in another
+
+- **GIVEN** a user with analyses in two organizations and a standing grant with the `user` scope in one organization
+- **WHEN** a turn raises an ask for the same grant key and user in the other organization
+- **THEN** the ask waits for a decision
+
+#### Scenario: An ask without an organization can be approved
+
+- **GIVEN** a pending ask with the `user` scope and an empty or NULL organization
+- **WHEN** the user answers `always`
+- **THEN** the call proceeds and the ledger records the answer
+- **AND** the answer records no standing grant
 
 ### Requirement: The embedder answers and enumerates asks out of band
 
@@ -205,6 +218,8 @@ An approval that no surface can answer MUST be denied. A chat turn and a sandbox
 ### Requirement: Each ask is raised for one user
 
 The scope of an ask MUST carry a required `userId`. The value is an opaque identity string: the user of the session of the turn. The harness MUST NOT derive that identity, because it never reads the `auth` capability. The harness MUST NOT interpret the value. The raise MUST record the identity on the ledger row (`cortex_asks.user_id`), and it MUST use the identity for the grant lookup. `pending()` MUST report the identity for each unresolved ask, thus a host can route an ask to the correct person.
+
+The scope MUST carry `orgId` from the session or an empty string when the session has no organization. The raise MUST store the value in `cortex_asks.org_id`.
 
 #### Scenario: The ledger row records the user of the turn
 

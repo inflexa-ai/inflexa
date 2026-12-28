@@ -330,8 +330,8 @@ function branchOf(kind: TimelineKind, cursor: boolean): string {
             return branch(kind, {
                 source: `SELECT ${micros("i.created_at")} AS at_us, ${eventId(kind, "i.path")} AS id,
                         i.path, i.run_id, i.step_id
-                   FROM cortex_items i
-                  WHERE i.owner_id = $1 AND i.owner_kind = 'analysis' AND i.origin = 'step' AND i.role = 'output'
+                   FROM cortex_outputs i
+                  WHERE i.analysis_id = $1 AND i.origin = 'step' AND i.role = 'output'
                     AND i.artifact_type = 'figure'`,
                 columns: { user_id: "r.user_id", run_id: "page.run_id", path: "page.path", step_id: "page.step_id" },
                 join: `LEFT JOIN cortex_runs r ON r.run_id = page.run_id AND r.analysis_id = $1`,
@@ -358,13 +358,13 @@ function branchOf(kind: TimelineKind, cursor: boolean): string {
             });
         case "fileWritten":
             // Filter the thread and the scripts before the limit, thus they do not displace the files that give an event.
-            // `cortex_items_kind_check` gives a `thread` item no run, but only `run_id IS NULL` keeps the planner off the step outputs.
+            // `cortex_outputs_kind_check` gives a `thread` output no run, but only `run_id IS NULL` keeps the planner off the step outputs.
             return branch(kind, {
                 source: `SELECT ${micros("i.created_at")} AS at_us, ${eventId(kind, "i.path")} AS id,
                         i.path, i.first_thread_id AS thread_id, t.user_id
-                   FROM cortex_items i
+                   FROM cortex_outputs i
                    JOIN cortex_analysis_threads t ON t.thread_id = i.first_thread_id AND t.analysis_id = $1 AND t.thread_type = 'conversation'
-                  WHERE i.owner_id = $1 AND i.owner_kind = 'analysis' AND i.origin = 'thread' AND i.run_id IS NULL
+                  WHERE i.analysis_id = $1 AND i.origin = 'thread' AND i.run_id IS NULL
                     AND NOT starts_with(i.path, '${CONVERSATION_SESSIONS_ROOT}/' || i.first_thread_id || '/scripts/')`,
                 columns: { user_id: "page.user_id", thread_id: "page.thread_id", path: "page.path" },
                 cursor,

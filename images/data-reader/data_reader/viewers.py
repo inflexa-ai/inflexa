@@ -1,26 +1,34 @@
 """The viewer that a file is for."""
 
-from data_reader import cells_hdf5, cells_r, tables, tiff
+from collections.abc import Sequence
+
+from data_reader import cells_hdf5, cells_r, tables
 from data_reader.cells import Cells
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Hdf5
 from data_reader.r import RFile, is_r
-from data_reader.remote import Remote
+from data_reader.remote import Range, Remote
 from data_reader.report import Report
 from data_reader.request import Read
-from data_reader.tiles import Images
+from data_reader.spectra import Run, is_run
+from data_reader.tiles import Images, is_image
 from data_reader.workbook import Workbook, is_workbook
 
 
-def answer_of(remote: Remote, named_r: bool, read: Read, report: Report) -> bytes:
-    first = remote.read(8)
+def answer_of(remote: Remote, named_r: bool, read: Read, report: Report, slide: Sequence[tuple[str, Range]] = ()) -> bytes:
+    """`slide` has the files of a slide in a folder, whose first file is only a small preview."""
+    if slide:
+        return Images(remote, report, slide).answer(read)
+    first = remote.read(16)
     if is_r(first) != named_r:
         raise ReadError("unsupported", "layout")
     remote.seek(0)
-    if tiff.is_tiff(first):
+    if is_image(first):
         return Images(remote, report).answer(read)
     if is_workbook(first):
         return Workbook(remote, first, report).answer(read)
+    if is_run(first):
+        return Run(remote, report).answer(read)
     if not named_r:
         return Cells(cells_hdf5.opened(Hdf5(remote)), report).answer(read)
     file = RFile(remote, cells_r.NEVER_NEEDED | (set() if read.kind == "feature" else {cells_r.NUMBERS}))

@@ -7,7 +7,6 @@ import { Readable } from "node:stream";
 import {
     createDiskStepFiles,
     createNoopLogger,
-    createWorkspaceDiskFiles,
     makeLocalAuth,
     type AgentSession,
     type CompletedFile,
@@ -25,6 +24,7 @@ import { z } from "zod";
 
 import { addItems, removeItem, setCopyAnswer } from "../../../db/primary_mutation.ts";
 import { getItemOverPath, getProjectDownloads, getProjectSource, listItems } from "../../../db/primary_query.ts";
+import { keyedDiskFiles } from "../../harness/disk_file_keys.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { present } from "../../../lib/present.ts";
 import { createSourceWork, type SourceWork } from "../../../server/source_queue.ts";
@@ -38,6 +38,7 @@ import { realTempDir } from "../../../test_support/temp_dir.ts";
 import type { ProjectId } from "../../../types/project.ts";
 import { createAnalysis } from "../../analysis/analysis.ts";
 import { getOrCreateAnchorForCwd } from "../../anchor/anchor.ts";
+import { repliesOf } from "../../../test_support/prov_events.ts";
 import { createBusArtifactRegistry, createSessionEmit } from "../../harness/prov_bridge.ts";
 import { walkAnalysisLineage } from "../../prov/lineage.ts";
 import { flushProvenanceAsync, initProvenanceRecording, resetProvenanceRecorderForTests, resolveAnalysisForProv } from "../../prov/prov.ts";
@@ -489,7 +490,7 @@ describe("the lineage of a download", () => {
                 return { project: { indexRoots }, output: null, outputsProtected: false, siblings: [] };
             };
             const resolveProjectView = (): Promise<ProjectView> => Promise.resolve(viewNow());
-            const readAccess = createReadAccess({ files: createWorkspaceDiskFiles({ resolveWorkspaceRoot, resolveProjectView }), resolveProjectView });
+            const readAccess = createReadAccess({ files: keyedDiskFiles({ resolveWorkspaceRoot, resolveProjectView }), resolveProjectView });
             const pool = memoryLedger();
             const tool = createDownloadTool({
                 options: { port: portOf(work) },
@@ -497,7 +498,7 @@ describe("the lineage of a download", () => {
                 resolveProjectView,
                 readAccess,
                 githubToken: () => Promise.resolve(undefined),
-                provenance: { emitSessionEvent: createSessionEmit(() => "anthropic/chat-model") },
+                provenance: { emitSessionEvent: createSessionEmit(repliesOf("anthropic")) },
                 network: {
                     resolveHost: () => Promise.resolve([{ address: "93.184.216.34", family: 4 }]),
                     request: () => Promise.resolve({ status: 200, headers: {}, body: Readable.from([Buffer.from("gene")]) }),
@@ -520,6 +521,7 @@ describe("the lineage of a download", () => {
                 command: ["python3", "qc.py"],
                 exitCode: 0,
                 durationMs: 1,
+                by: { model: "step-model" },
                 provenance: {
                     disabled: false,
                     reads: [{ path: downloaded, layers: ["python"] }],
@@ -540,7 +542,7 @@ describe("the lineage of a download", () => {
                 ),
             );
             await awaitOk(
-                createBusArtifactRegistry("anthropic/step-model").register({ resourceId: analysisId, ...step, artifacts: manifest, collector }, session),
+                createBusArtifactRegistry(repliesOf("anthropic")).register({ resourceId: analysisId, ...step, artifacts: manifest, collector }, session),
             );
             await flushProvenanceAsync();
 

@@ -19,6 +19,7 @@ import { makeSession } from "../../../providers/__fixtures__/session.js";
 import type { ProjectView } from "../../../workspace/project-view.js";
 import { createReadAccess } from "../../../workspace/read-access.js";
 import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
+import { upsertListedFiles } from "../../../state/listed-files.js";
 
 /** The index root that `run` reads. */
 const ROOT = "src0";
@@ -247,6 +248,8 @@ describe("inspect_data_profile gives the profile in two scopes", () => {
 
     it("the items carry facts and notes, with each path in the absolute form", async () => {
         await completeWith(makeResult());
+        const sheetFile = { kind: "file", path: "f2/metadata.csv", fileKey: null, sizeBytes: 100, version: "1", format: "csv", columns: null } as const;
+        (await upsertListedFiles(pool, ROOT, [{ ...sheetFile, modifiedAt: "2026-12-01T00:00:00.000Z" }]))._unsafeUnwrap();
 
         const out = await run({ scope: "items" });
 
@@ -419,7 +422,7 @@ describe("the profiles of the sources of the view", () => {
             items: [{ id: "group/reads of src1" }, {}],
         });
 
-        await endSourceProfile(pool, "src2", "wf-src2", { status: "completed", result: sourceProfileResult("src2", 5), attempt: null });
+        await endSourceProfile(pool, "src2", "wf-src2", { status: "completed", result: sourceProfileResult("src2", 5), attempt: null, rewritten: false });
         const ask = await runAs(OWN, { scope: "items" });
         if (ask.state !== "index_roots") throw new Error("two profiled index roots give a list");
         expect(ask.message).toContain("indexRootId");

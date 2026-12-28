@@ -211,7 +211,7 @@ export function createStartReportSessionTool(deps: StartReportSessionToolDeps): 
                 }
             }
 
-            const spawned = await spawn.spawnReportSession(parentThreadId, brief, childThreadId, ctx.session);
+            const spawned = await spawn.spawnReportSession(parentThreadId, brief, childThreadId, ctx.session, ctx.by);
             if (spawned.isOk()) {
                 const child = spawned.value;
                 // The part rides the started arm only. The existing-session arm

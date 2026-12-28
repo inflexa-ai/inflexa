@@ -19,6 +19,19 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
   `resolveProjectView` of the embedder names the index roots that a session can
   read. A file has the path `/project/{indexRootId}/…` in each tool and in each
   sandbox, and it is read-only there.
+- **Key of a file** — An opaque text that the host gives, and that stays when the
+  host moves the file to another path, also in another index root. A path says where a file is,
+  and a key says which file it is. `HostFiles` names it in a listing (`fileKey`), and
+  `fileKeysOf` asks for the keys of some paths. What the harness knows about a file
+  hangs on the key: the words of an agent, the source of a download, and the regions
+  ([file-key](openspec/specs/file-key/spec.md)). No agent sees a key.
+- **Listed file** — A file or a dataset of an index root as the last look saw it, in
+  `cortex_listed_files`. It says where the file of a key is now. A look replaces it,
+  and no other record refers to it by its path.
+- **Output** — A file or a dataset that a step, a run, or a chat wrote, in
+  `cortex_outputs`: the path at that time, the hash, the step, and the key of its
+  stored copy. A move of the file does not change it. An **item** is a listed file or
+  an output ([project-items](openspec/specs/project-items/spec.md)).
 - **Data profile** — What the files of one index root are. Each index root has one
   profile, and each analysis whose view holds the index root reads it
   ([index-root-data-profile](openspec/specs/index-root-data-profile/spec.md)). The
@@ -124,7 +137,7 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
   has no machine of it. A machine whose lease has no row goes away only when a
   liveness probe finds it dead
   ([sandbox-leases](openspec/specs/sandbox-leases/spec.md)).
-- **Workspace** — The analysis file tree and the items of its files under one
+- **Workspace** — The analysis file tree and the outputs in it under one
   consistent path model that each agent shares (refer to **Workspace path model** below). The
   host root of the tree comes from the `resolveWorkspaceRoot(resourceId)` seam of
   the embedder ([workspace-root-resolution](openspec/specs/workspace-root-resolution/spec.md)):
@@ -334,8 +347,8 @@ fact after the operation. Its `err` goes to the log, and the operation continues
   `register` takes the manifest of the step, and `sync` copies its bytes to
   permanent storage. Each one is session-scoped, and the adapter authenticates for each run off the session. OSS
   realization: `createNoopArtifactRegistry` registers nothing outside and reports
-  zero failures, because the harness itself writes the items of the files
-  (`cortex_items`) around the call. It answers the two questions about the files
+  zero failures, because the harness itself writes the outputs
+  (`cortex_outputs`) around the call. It answers the two questions about the files
   from the disk (`createDiskStepFiles`). Its `sync` does nothing, because the bytes are already
   in the local workspace tree. `sync` is a notice, and each other method is a gate.
 - **`RunCharge`** (`billing/run-charge.ts`) — the run-level billing bracket that
@@ -357,7 +370,7 @@ fact after the operation. Its `err` goes to the log, and the operation continues
   host-neutral realization, `createDbosRunLauncher`
   (`execution/dbos-run-launcher.ts`), is shared by each embedder.
 
-Each hook is optional. `syncSessionFile` is a notice, and each other one is a gate:
+Each hook is optional, except `canMakeRegion`. `syncSessionFile` is a notice, and each other one is a gate:
 
 - **`resolveRequestHeaders`** (`providers/request-headers.ts`) — a gate on each
   model provider and on the embedding provider. The provider adds the headers
@@ -379,6 +392,17 @@ Each hook is optional. `syncSessionFile` is a notice, and each other one is a ga
   a machine starts, with the input of `resolveReadVolume`. A failure removes the
   machine, and the start ends as at a failure of that gate. If the hook is absent,
   a start ends when the machine runs, when it fails, or after 5 minutes.
+- **`canMakeRegion`** (`tools/workspace/file-regions.ts`) — a gate on the
+  conversation part of `assembleCoreRuntime`, with no default. `draw_file_region`
+  calls it with the session before each write. The host answers whether the person
+  of the session can write in the analysis now. A `false` draws nothing.
+- **`listPinnedFindings`** (`workspace/pinned-findings.ts`) — a gate on
+  `assembleCoreRuntime`. Each turn of a conversation calls it with the session. The
+  host gives the ids of the findings that the persons of the project pinned, the
+  newest first. The harness reads their text from the memory, and it drops a pin
+  whose analysis the session cannot read. A failure keeps the last list of the
+  thread. Before each model request, the harness withholds each older list with a
+  finding of an analysis that the session cannot read any more. If the hook is absent, no agent knows a pin.
 - **`confirmAccess`** (`sandbox/types.ts`) — a gate on the sandbox part of
   `assembleCoreRuntime`. The sandbox module calls it with the session before each
   command, and each 30 s while the command runs. A refusal ends the command and its
@@ -386,12 +410,13 @@ Each hook is optional. `syncSessionFile` is a notice, and each other one is a ga
   runs goes on. Its events and its result wait until the host confirms, and no next
   command starts. If the hook is absent, each command runs to its end.
 - **`syncSessionFile`** (`workspace/session-files.ts`) — a notice for each file
-  that a chat thread or a report session writes outside a run, with its bytes and
-  its owner: the thread for a scratch file of the session, and the analysis for a
-  `write_file` or `edit_file` write. The call runs inside the tool step of the
-  write. A host that keeps the files of an analysis in its own store binds it.
+  that a session writes outside a step, with its bytes and its owner: the thread
+  for a file of a chat or of a report session, and the run for its synthesis. The
+  call runs inside the durable step of the write. The run can end directly after the
+  call for its synthesis, thus the host takes in the call each right that it needs
+  later. A host that keeps the files of an analysis in its own store binds it.
   The runtime of `assembleCoreRuntime` also writes a row of the artifact ledger
-  for each such file, with the same owner, also when the hook is absent. A GitHub clone copy reaches the hook and gets no row.
+  for each file of a thread, with the same owner, also when the hook is absent. A GitHub clone copy reaches the hook and gets no row.
 
 ### Embedder and composition roots
 
@@ -463,8 +488,8 @@ After the sandbox-agent loop of a step returns, the child workflow body
 (`sandbox-step.ts`) runs a **typed post-step pipeline**. It releases the machine,
 and it asks the registry **one time** for the results of the step. Then it threads
 that manifest, and the typed output of each stage, explicitly through the body:
-`manifest → notes / step summary / hashed results → items → notes of the
-items + step-detail emit`.
+`manifest → notes / step summary / hashed results → outputs → notes of the
+outputs + step-detail emit`.
 
 A stage output is a value that the body holds and passes downstream
 (`PostStepArtifacts`), not shared mutable state. Thus there is no module-global
@@ -508,7 +533,7 @@ column), and a note holds none of them.
 
 The request of a step lists the output files by their names, with equal files on
 one line. The agent describes what a later step or a person will open. A file
-with no note keeps its item with its facts. A note on a group is one row, thus
+with no note keeps its output with its facts. A note on a group is one row, thus
 40 equal plots give one hit.
 
 ### Durable objects
@@ -667,7 +692,7 @@ Other facts:
   No module reaches for a dependency. `getPool()` is a pool factory and a test
   seam, not a hidden request context. The conversation-agent factory is a nested
   composition root: it receives its deps from the root and explodes them apart for
-  each tool. `ToolContext` is `{session, signal, emit, ask, invocationId, turnUsage}`,
+  each tool. `ToolContext` is `{session, signal, emit, ask, invocationId, by, turnUsage}`,
   which is request-scoped values only, with no injected deps.
 - **A process fact is exempt.** State that is one for each process, write-only,
   and never faked stays module-level: the `lifecycle.ts` draining flag, the
@@ -703,7 +728,7 @@ Other facts:
   by meaning for the model. With no value, a search gives at most the 5 nearest
   hits by meaning.
 - **`defineTool({id, description, inputSchema: ZodSchema, execute(input, ctx) => result, describeCall, view})`**
-  — `ctx` is `ToolContext = {session, signal, emit, ask, invocationId, turnUsage}`,
+  — `ctx` is `ToolContext = {session, signal, emit, ask, invocationId, by, turnUsage}`,
   which is request-scoped values with no deps. `tools/define-tool.ts` has it. The
   `z.toJSONSchema()` of Zod 4 emits the tool input schema that the AI SDK accepts:
   a top-level object only, and it rejects a union at construction. A tool that

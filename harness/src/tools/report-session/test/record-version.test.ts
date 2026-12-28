@@ -144,7 +144,7 @@ async function registerSessionFile(pool: Pool, threadId: string, path: string): 
 
 /** The paths of the items of a thread, in path order. */
 async function sessionItemPaths(pool: Pool, threadId: string): Promise<string[]> {
-    const { rows } = await pool.query<{ path: string }>("SELECT path FROM cortex_items WHERE thread_id = $1 ORDER BY path", [threadId]);
+    const { rows } = await pool.query<{ path: string }>("SELECT path FROM cortex_outputs WHERE thread_id = $1 ORDER BY path", [threadId]);
     return rows.map((row) => row.path);
 }
 
@@ -523,7 +523,7 @@ describe("createRecordVersionTool", () => {
             await pool.query(
                 `CREATE FUNCTION refuse_item_delete() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'simulated ledger failure'; END; $$ LANGUAGE plpgsql`,
             );
-            await pool.query("CREATE TRIGGER refuse_item_delete_trg BEFORE DELETE ON cortex_items FOR EACH ROW EXECUTE FUNCTION refuse_item_delete()");
+            await pool.query("CREATE TRIGGER refuse_item_delete_trg BEFORE DELETE ON cortex_outputs FOR EACH ROW EXECUTE FUNCTION refuse_item_delete()");
 
             try {
                 const doc = metricDoc();
@@ -537,7 +537,7 @@ describe("createRecordVersionTool", () => {
                 expect(existsSync(unusedFile)).toBe(false);
                 expect(warns).toContain("the items of the pruned derivations did not go");
             } finally {
-                await pool.query("DROP TRIGGER refuse_item_delete_trg ON cortex_items");
+                await pool.query("DROP TRIGGER refuse_item_delete_trg ON cortex_outputs");
                 await pool.query("DROP FUNCTION refuse_item_delete()");
             }
         });
@@ -706,8 +706,8 @@ describe("createRecordVersionTool", () => {
             // The thread holds one version, thus the second event names the same id and it marks the
             // replacement.
             expect(events).toEqual([
-                { type: "record-version", analysisId: ANALYSIS_ID, threadId, versionId: first.versionId, replaced: false },
-                { type: "record-version", analysisId: ANALYSIS_ID, threadId, versionId: first.versionId, replaced: true },
+                { type: "record-version", by: { model: "test-model" }, analysisId: ANALYSIS_ID, threadId, versionId: first.versionId, replaced: false },
+                { type: "record-version", by: { model: "test-model" }, analysisId: ANALYSIS_ID, threadId, versionId: first.versionId, replaced: true },
             ]);
         });
 

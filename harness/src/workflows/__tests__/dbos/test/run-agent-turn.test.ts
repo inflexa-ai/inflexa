@@ -6,7 +6,7 @@
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -30,12 +30,15 @@ import { putItem } from "../../../../inbox/items.js";
 import { defaultKindRegistry } from "../../../../inbox/kinds.js";
 import { createSignalListener, type SignalListener } from "../../../../inbox/signals.js";
 import { withTransaction } from "../../../../lib/db-result.js";
+import { computeSha256 } from "../../../../lib/fs-helpers.js";
+import { parseJsonAs } from "../../../../lib/parse-json.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
 import { createCallLock } from "../../../../loop/call-lock.js";
 import type { LoopOptions } from "../../../../loop/run-loop.js";
 import { createPostgresMemory } from "../../../../memory/postgres-memory.js";
 import { makeSession } from "../../../../providers/__fixtures__/session.js";
 import type { ChatProvider } from "../../../../providers/types.js";
+import { RunSynthesisSchema } from "../../../../schemas/run-synthesis.js";
 import type { RunnerBrief } from "../../../../schemas/workflow-state.js";
 import { insertRunAgent, readInstance, runAgentThreadIdOf, startStepInstance, stepThreadIdOf } from "../../../../state/agent-instances.js";
 import { insertRun, upsertAnalysis } from "../../../../state/index.js";
@@ -46,6 +49,7 @@ import { chatHandleOf } from "../../../../inbox/agent-kinds.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
 import { stepSummaryPaths } from "../../../../workspace/paths.js";
 import { readAccessOver } from "../../../../workspace/__fixtures__/read-access.js";
+import type { SessionFileWrite } from "../../../../workspace/session-files.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView, type ProjectViewFailure } from "../../../../workspace/project-view.js";
 import { completeProfileOfSource, sourceProfileResult, viewOfSources } from "../../../../app/__fixtures__/session-profiles.js";
 
@@ -109,6 +113,10 @@ let pause: LoopOptions["pause"];
 /** Present while the host refuses the credential of the run. */
 let suspension: { readonly renewed: Promise<void>; readonly onRefusal: () => void } | undefined;
 
+/** Each file that the host got, and how many it had at each embedding call. */
+const hostWrites: SessionFileWrite[] = [];
+const hostWritesAtEmbed: number[] = [];
+
 const services = testCatalogServices(createInMemoryCatalog());
 
 /** The project view of the host, which refuses the credential of the run while it is suspended. */
@@ -133,7 +141,17 @@ const turns = registerRunAgentTurns({
     wake,
     askFallbackSeconds: FALLBACK_SECONDS,
     provider,
-    embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
+    embedding: {
+        dimensions: 3,
+        embed: (texts) => {
+            hostWritesAtEmbed.push(hostWrites.length);
+            return okAsync(texts.map(() => [0, 0, 0]));
+        },
+    },
+    syncSessionFile: (write) => {
+        hostWrites.push(write);
+        return okAsync(undefined);
+    },
     model: "claude-test",
     services: {
         ...services,
@@ -667,6 +685,29 @@ describe("the reply of a run agent to a chat", () => {
 });
 
 describe("the outcome of a run agent", () => {
+    it.each([
+        ["scenario: A synthesis with a line", "Interferon response of treated fibroblasts", "Interferon response of treated fibroblasts"],
+        ["scenario: A line that is too long", "a".repeat(101), undefined],
+        ["an empty line", "  ", undefined],
+        ["no line", undefined, undefined],
+    ])("%s", async (_name, aboutLine, sent) => {
+        const run = await runOf(FIXED);
+        const summaryPath = join(workspaceRoot, stepSummaryPaths(run.runId, "T2S1")[0]);
+        await mkdir(dirname(summaryPath), { recursive: true });
+        await writeFile(summaryPath, "# T2S1\n\n- 42 DE genes at FDR 0.05.");
+        await stepsEnded(run, ["T2S1"]);
+
+        await DBOS.retrieveWorkflow(
+            await wakeTurn(run, [callTools(toolCall("s1", "submit", { synthesis: { findings: [], limitations: [], aboutLine } }))]),
+        ).getResult();
+
+        const outcome = await outcomeOf(run);
+        expect(outcome.status).toBe("produced");
+        expect(outcome.aboutLine).toBe(sent);
+        const kept = await readFile(join(workspaceRoot, `runs/${run.runId}/synthesis.json`), "utf8");
+        expect(parseJsonAs(kept, RunSynthesisSchema).aboutLine).toBe(sent);
+    });
+
     it("persists an accepted synthesis with its item and its note, and sends produced", async () => {
         const run = await runOf(FIXED);
         const [relative] = stepSummaryPaths(run.runId, "T2S1");
@@ -678,6 +719,8 @@ describe("the outcome of a run agent", () => {
             findings: [],
             limitations: ["One batch."],
         };
+        hostWrites.length = 0;
+        hostWritesAtEmbed.length = 0;
 
         await DBOS.retrieveWorkflow(await wakeTurn(run, [callTools(toolCall("s1", "submit", { synthesis }))])).getResult();
 
@@ -686,14 +729,27 @@ describe("the outcome of a run agent", () => {
         expect(await runOutcomeColumn(run.runThreadId)).toBe("produced");
         const { rows } = await rig.pool.query<{ origin: string; run_id: string; size: number; project_id: string; words: string }>(
             `SELECT i.origin, i.run_id, i.size_bytes::int AS size, p.project_id, n.words
-             FROM cortex_items i JOIN cortex_analysis_projects p ON p.analysis_id = i.owner_id
-             JOIN cortex_file_notes n ON n.owner_id = i.owner_id AND n.key = i.path
-             WHERE i.owner_id = $1 AND i.path = $2`,
+             FROM cortex_outputs i JOIN cortex_analysis_projects p ON p.analysis_id = i.analysis_id
+             JOIN cortex_file_notes n ON n.analysis_id = i.analysis_id AND n.path = i.path
+             WHERE i.analysis_id = $1 AND i.path = $2`,
             [run.analysisId, `runs/${run.runId}/synthesis.json`],
         );
         const { size } = await stat(join(workspaceRoot, `runs/${run.runId}/synthesis.json`));
         expect(rows).toMatchObject([{ origin: "run", run_id: run.runId, size, project_id: "p1" }]);
         expect(rows[0]?.words).toContain("One batch.");
+        // The host has the file before the embedding call, thus a cancel in that call loses no synthesis.
+        const content = await readFile(join(workspaceRoot, `runs/${run.runId}/synthesis.json`));
+        expect(hostWrites).toMatchObject([
+            {
+                owner: { kind: "run", runId: run.runId },
+                path: `runs/${run.runId}/synthesis.json`,
+                hash: computeSha256(content),
+                size,
+                session: { runFrame: { runId: run.runId } },
+            },
+        ]);
+        expect(Buffer.from(hostWrites[0]?.content ?? [])).toEqual(content);
+        expect(hostWritesAtEmbed).toEqual([1]);
     });
 
     it("gives a turn with no outcome after the steps ended its salvage, then sends failed", async () => {
@@ -1056,6 +1112,7 @@ describe("the ask of a step instance", () => {
         const answered = ask.execute(
             { question: "Which column holds the batch?" },
             {
+                by: { model: "test-model" },
                 invocationId: "q1",
                 session: makeSession({
                     scope: { kind: "analysis", analysisId: run.analysisId, projectId: "p1", threadId: stepThread },

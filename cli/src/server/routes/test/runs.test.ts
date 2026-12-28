@@ -202,6 +202,7 @@ function stepRow(overrides: Partial<StepExecutionRow> & Pick<StepExecutionRow, "
         durationMs: 60_000,
         error: null,
         attempts: 1,
+        models: [],
         lastErrorClass: null,
         finishReason: null,
         hitMaxSteps: false,

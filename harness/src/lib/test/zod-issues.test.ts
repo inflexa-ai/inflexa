@@ -300,6 +300,49 @@ describe("repairToolInput", () => {
         expect(repairAgainst(SynthesisSchema, { synthesis: '{"runId":"run-1", "findings": [' })).toBeUndefined();
     });
 
+    test("repairs a number that arrived as a string", () => {
+        const schema = z.object({ cpu: z.number(), rows: z.number().int().min(1).optional(), shift: z.number().nullable() });
+        expect(repairAgainst(schema, { cpu: "2", rows: "5", shift: "-0.5e1" })).toEqual({ cpu: 2, rows: 5, shift: -5 });
+    });
+
+    test("keeps the limits of a number after its repair", () => {
+        const schema = z.object({ cpu: z.number().int().max(8) });
+        expect(schema.safeParse(repairAgainst(schema, { cpu: "64" })).success).toBe(false);
+        expect(schema.safeParse(repairAgainst(schema, { cpu: "1.5" })).success).toBe(false);
+    });
+
+    test.each([
+        "",
+        " ",
+        " 2",
+        "2 ",
+        "2\n",
+        "2 cores",
+        "2,5",
+        "1 2",
+        "0x10",
+        "+2",
+        "02",
+        ".5",
+        "2.",
+        "1_000",
+        "NaN",
+        "Infinity",
+        "1e999",
+        "true",
+        "null",
+        "[2]",
+        '"2"',
+        "2</parameter>",
+    ])("leaves %j where a number was expected", (text) => {
+        expect(repairAgainst(z.object({ cpu: z.number() }), { cpu: text })).toBeUndefined();
+    });
+
+    test("leaves a string of digits where the schema expected a string", () => {
+        const schema = z.object({ pmid: z.string(), cpu: z.number() });
+        expect(repairAgainst(schema, { pmid: "31501552", cpu: "2" })).toEqual({ pmid: "31501552", cpu: 2 });
+    });
+
     test("skips strings above the size ceiling", () => {
         const huge = `{"runId":"${"x".repeat(1_000_001)}","findings":[]}`;
 

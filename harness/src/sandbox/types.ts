@@ -115,16 +115,23 @@ export type PackageRequestOutcome =
 export type ExtendAnalysisFarm = (analysisId: string, queries: readonly PackageQuery[]) => ResultAsync<readonly PackageRequestOutcome[], GateFailure>;
 
 /**
- * Per-sandbox-machine liveness verdict. `oomKilled` is meaningful only when
- * `alive` is false: true when the backend reports the machine was killed for
- * exceeding its memory limit (Docker `State.OOMKilled`; K8s container
- * terminated reason `OOMKilled`) — the exec surfaces it as the
- * `sandbox-oom-killed` failure reason instead of the generic `sandbox-dead`.
+ * Per-sandbox-machine liveness verdict. `passedLimit` is there only when
+ * `alive` is false and the backend names the limit that ended the machine:
+ * the memory (Docker `State.OOMKilled`; K8s container terminated reason
+ * `OOMKilled`) or the disk of the pod (an eviction by the kubelet).
  */
 export type SandboxLiveness = {
     readonly alive: boolean;
-    readonly oomKilled: boolean;
+    readonly passedLimit?: SandboxLimit;
 };
+
+export type SandboxLimit = "memory" | "disk";
+
+/**
+ * The disk of one sandbox on its node, in GiB: `/tmp`, and each other file outside the mounts. The node reserves
+ * `requestGb`. When its disk gets full, the kubelet first ends the pods that use more than their request.
+ */
+export type SandboxDisk = { readonly requestGb: number; readonly limitGb: number };
 
 export type SandboxRef = PersistedSandboxRef;
 
@@ -147,6 +154,8 @@ export type ProvenanceFrameEntry = z.infer<typeof ProvenanceFrameEntrySchema>;
  */
 export const ProvenanceFrameSchema = z.object({
     disabled: z.boolean().default(false),
+    /** The host dropped the list, because the answer of the sandbox passed the limit. The command ran to its end. */
+    truncated: z.boolean().optional(),
     reads: z.array(ProvenanceFrameEntrySchema).default([]),
     writes: z.array(ProvenanceFrameEntrySchema).default([]),
     /**
@@ -326,10 +335,10 @@ export type SandboxReadMounts = {
     /** Each index root to mount at `/project/{indexRootId}`: the host directory of its staged files, which exists. */
     readonly indexRoots: readonly { readonly indexRootId: string; readonly hostPath: string }[];
     /**
-     * Each other analysis to mount at `/{analysisId}`, with the host root of its tree, which exists. `hasPrivateDir`
-     * tells whether the tree holds `.sandbox`: only then is there a mountpoint for the mount that hides it.
+     * Each other analysis to mount at `/{analysisId}`, with the host root of its tree. The root holds the directory
+     * `.sandbox`, thus the mount that hides it has a mountpoint.
      */
-    readonly siblings: readonly { readonly analysisId: string; readonly hostPath: string; readonly hasPrivateDir: boolean }[];
+    readonly siblings: readonly { readonly analysisId: string; readonly hostPath: string }[];
     /** The volume of the host with the index roots, the siblings, and the stored outputs. With it, the two lists are empty. */
     readonly volume?: SandboxReadVolume;
 };

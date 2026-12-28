@@ -11,10 +11,10 @@ import type { AgentSession } from "../auth/types.js";
 import type { FileNote } from "../contracts/file-notes.js";
 import type { Logger } from "../lib/logger.js";
 import type { EmbeddingProvider } from "../providers/types.js";
-import { noteKeyOf, type NoteWrite } from "../state/file-notes.js";
+import { noteKeyOf, type NoteWrite, type ProfileNote, type StepNote } from "../state/file-notes.js";
 
 /** `text` is `null` for a note with no words, which gets no embedding. */
-export type NoteToEmbed = Omit<NoteWrite, "embedding" | "textDigest"> & { readonly text: string | null };
+export type NoteToEmbed<N extends StepNote | ProfileNote = StepNote | ProfileNote> = Pick<NoteWrite<N>, "note"> & { readonly text: string | null };
 
 /**
  * Notes embedded in one request. The embeddings API refuses a request over 300,000 tokens, and one input can hold 8,191,
@@ -47,12 +47,12 @@ export function embeddedText(parts: readonly (string | null | undefined)[]): str
  * `held` gives the digest of each stored note that has a vector. A note with an equal digest gets no request, and its
  * write holds no vector, thus the store keeps the vector that it has.
  */
-export async function* embedNotes(
+export async function* embedNotes<N extends StepNote | ProfileNote>(
     deps: { readonly embedding: EmbeddingProvider; readonly logger: Logger },
     session: AgentSession,
-    notes: readonly NoteToEmbed[],
+    notes: readonly NoteToEmbed<N>[],
     held: ReadonlyMap<string, string> = new Map(),
-): AsyncGenerator<NoteWrite[]> {
+): AsyncGenerator<NoteWrite<N>[]> {
     const vectorsOf = async (texts: readonly string[]): Promise<readonly (readonly number[])[] | string> => {
         const embedded = await deps.embedding.embed([...texts], session);
         if (embedded.isErr()) return embedded.error.message;

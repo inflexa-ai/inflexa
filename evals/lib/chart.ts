@@ -1,5 +1,6 @@
 /** The defects of a chart that a person sees, measured in the SVG that the harness draws of its option. */
 
+import { isUnknownArray } from "@inflexa-ai/harness/lib/unknown-array.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 import { loadChartRuntime, renderCardSvg } from "@inflexa-ai/harness/report-render/chart-export.js";
 import { chartPageSize } from "@inflexa-ai/harness/report-render/design.js";
@@ -114,8 +115,36 @@ export const shownChartReadable: Grader = (trial) => {
 /** The agent draws a view whose chart has the members of `chart`, for example its type and one column, and which has the members of `view`. An option of the agent is no view. */
 export function drawsView(chart: Readonly<Record<string, unknown>>, view: Readonly<Record<string, unknown>> = {}): Grader {
     return (trial) => {
-        const views = trial.calls.filter((call) => call.tool === "draw_chart" && call.ok).map((call) => parseUnknownRecord(parseUnknownRecord(call.input)?.view));
+        const views = trial.calls
+            .filter((call) => call.tool === "draw_chart" && call.ok)
+            .map((call) => parseUnknownRecord(parseUnknownRecord(call.input)?.view));
         const pass = views.some((drawn) => drawn !== undefined && inputMatches(drawn.chart, chart) && inputMatches(drawn, view));
         return { pass, detail: `the views of the trial: ${JSON.stringify(views)}` };
     };
 }
+
+/** One card, a `show_file` of `path` with the kind and the controls of `view`, opens in a tab, and it is `tab`. Other members of the view are free, and `numeric: false` is the default of a color. */
+export function opensView(tab: "new" | "open", path: string, view: Readonly<Record<string, unknown>>): Grader {
+    return (trial) => {
+        const inTab = trial.calls.filter((call) => call.ok && parseUnknownRecord(call.input)?.tab !== undefined);
+        const input = parseUnknownRecord(inTab[0]?.input);
+        const isShown = inTab[0]?.tool === "show_file" && input?.tab === tab && pathsOfFiles(input).join() === path;
+        const pass = inTab.length === 1 && isShown && inputMatches(withoutDefaults(parseUnknownRecord(input?.view)), view);
+        return { pass, detail: `the cards with a tab: ${JSON.stringify(inTab.map((call) => ({ tool: call.tool, input: call.input })))}` };
+    };
+}
+
+function pathsOfFiles({ files }: Record<string, unknown>): unknown[] {
+    return isUnknownArray(files) ? files.map((file) => parseUnknownRecord(file)?.path) : [];
+}
+
+function withoutDefaults(view: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+    const { numeric, ...color } = parseUnknownRecord(view?.color) ?? {};
+    return numeric === false ? { ...view, color } : view;
+}
+
+/** No card changes the tab that the person has open. */
+export const keepsOpenTab: Grader = (trial) => {
+    const hit = trial.calls.find((call) => parseUnknownRecord(call.input)?.tab === "open");
+    return { pass: hit === undefined, detail: hit === undefined ? "the open tab stays" : `${hit.tool} changed the open tab: ${JSON.stringify(hit.input)}` };
+};

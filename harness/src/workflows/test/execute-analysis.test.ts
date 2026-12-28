@@ -57,7 +57,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Error as DBOSErrors, type StepConfig } from "@dbos-inc/dbos-sdk";
 import { errAsync, okAsync } from "neverthrow";
-import { ChatPartSchema, RunSynthesisPartSchema } from "@inflexa-ai/harness/contracts/schemas/chat-parts.js";
+import { ChatPartSchema, DagStatePartSchema, RunSynthesisPartSchema } from "@inflexa-ai/harness/contracts/schemas/chat-parts.js";
 
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { Pool } from "pg";
@@ -67,7 +67,7 @@ import type { RunChargeOutcome } from "../../billing/run-charge.js";
 
 import { runExecuteAnalysisBody, SYNTHESIS_FAILED_NOTE, synthesisRowUpdate } from "../execute-analysis.js";
 import type { ExecuteAnalysisDeps, ExecuteAnalysisInput, RunObservation } from "../execute-analysis.js";
-import type { RunProvenanceEvent, SessionProvenanceEvent } from "../../provenance/seam.js";
+import type { ActSession, RunProvenanceEvent, SessionProvenanceEvent } from "../../provenance/seam.js";
 import type { SandboxStepInput, SandboxStepResult } from "../sandbox-step.js";
 import { RESUME_MESSAGE } from "../pause.js";
 import { persistSynthesis } from "../../execution/run-synthesis.js";
@@ -157,7 +157,7 @@ type FakeDbosState = {
 let dbosState: FakeDbosState;
 
 type RunAgentScript =
-    | { readonly kind: "produced" }
+    | { readonly kind: "produced"; readonly aboutLine?: string }
     | { readonly kind: "blocker"; readonly reason: string }
     | { readonly kind: "no-summaries" }
     | { readonly kind: "failed"; readonly reason: string; readonly beforeStepsEnded?: boolean };
@@ -178,6 +178,7 @@ function scriptRunAgent(script: RunAgentScript): void {
                   findings: [{ title: "FOXP3 marks the response", confidence: "high" }],
                   text: "The synthesis is ready.",
                   synthesisPath: "runs/run-test/synthesis.json",
+                  aboutLine: script.aboutLine ?? "Interferon response of treated fibroblasts",
               }
             : script.kind === "failed"
               ? { status: "failed", reason: script.reason, findings: [], text: "" }
@@ -791,6 +792,30 @@ describe("executeAnalysis body", () => {
         expect(record.chargeCloseCalls).toEqual([{ outcome: { kind: "ok" } }]);
     });
 
+    it("names a canceled step and a blocked step in the stream and to the observer as the ledger does", async () => {
+        const { deps, record } = makeDeps({
+            pool: makeFakePool(),
+            childResults: new Map<string, SandboxStepResult | Error>([
+                ["A", { status: "complete", durationMs: 1, finishReason: "stop", error: null }],
+                ["B", { status: "blocked", durationMs: 1, finishReason: "end_turn", error: "required input file missing" }],
+                ["C", { status: "canceled", durationMs: 1, finishReason: null, error: null }],
+            ]),
+        });
+        const observed: RunObservation[] = [];
+
+        await runExecuteAnalysisBody(input([{ id: "A" }, { id: "B" }, { id: "C" }, { id: "D", depends_on: ["B"] }], false), {
+            ...deps,
+            observeRun: (observation) => observed.push(observation),
+        });
+
+        const ended = { A: "completed", B: "blocked", C: "canceled", D: "skipped" };
+        const statusesOf = (steps: readonly { readonly id: string; readonly status: string }[]) => Object.fromEntries(steps.map((s) => [s.id, s.status]));
+        const last = DagStatePartSchema.parse(record.emittedParts.filter((p) => p.type === "data-dag-state").at(-1));
+        expect(statusesOf(last.steps)).toEqual(ended);
+        expect(last.steps.map((s) => s.error)).toEqual([undefined, "required input file missing", "canceled", undefined]);
+        expect(statusesOf(observed.at(-1)?.steps ?? [])).toEqual(ended);
+    });
+
     it("failure isolation: a diamond plan continues its independent branch; doomed dependents show skipped", async () => {
         const pool = makeFakePool();
         const events: RunProvenanceEvent[] = [];
@@ -1191,7 +1216,7 @@ describe("executeAnalysis body", () => {
         ["a run that the charge gate refuses", { reason: "charge_refused", suspend: false }, ["approve-plan", "run_completed"]],
     ])("emits the approval of the plan with the session of the run, first, for %s", async (_name, refusal, events) => {
         const { deps } = makeDeps({ pool: makeFakePool(WON_STATUS_WRITE), childResults: completeResults("A") });
-        const emitted: { event: RunProvenanceEvent | SessionProvenanceEvent; session: AgentSession | undefined }[] = [];
+        const emitted: { event: RunProvenanceEvent | SessionProvenanceEvent; session: ActSession }[] = [];
         const observed: ExecuteAnalysisDeps = {
             ...deps,
             runCharge: { ...deps.runCharge, open: () => (refusal === undefined ? okAsync(undefined) : errAsync(refusal)) },
@@ -1310,7 +1335,7 @@ describe("executeAnalysis body", () => {
     //
     // The parent captures the synthesizer's classified outcome and records it on
     // `cortex_runs` via `setRunSynthesisOutcome` — a focused
-    // `UPDATE cortex_runs SET synthesis_status = $1, synthesis_reason = $2`. The
+    // `UPDATE cortex_runs SET synthesis_status = $1, synthesis_reason = $2, about_line = $3`. The
     // reads and writes of the synthesis are stubbed at the DBOS boundary, and a
     // scripted synthesizer gives the outcome (`scriptSynthesis`), so these assert the
     // workflow's persistence wiring: the recorded query text + values, and that
@@ -1319,7 +1344,7 @@ describe("executeAnalysis body", () => {
     const synthesisWrites = (pool: FakePool): Array<{ text: string; values?: readonly unknown[] }> =>
         pool.queries.filter((q) => SYNTHESIS_STATUS_WRITE.test(q.text));
 
-    it("produced synthesis → records synthesis_status 'produced' with a null reason; run completed", async () => {
+    it("produced synthesis → records synthesis_status 'produced' with a null reason and the line about the analysis; run completed", async () => {
         const pool = makeFakePool();
         const { deps } = makeDeps({
             pool,
@@ -1332,7 +1357,17 @@ describe("executeAnalysis body", () => {
         expect(result.status).toBe("completed");
         const writes = synthesisWrites(pool);
         expect(writes.length).toBe(1);
-        expect(presentAt(writes, 0).values).toEqual(["produced", null, "run-test"]);
+        expect(presentAt(writes, 0).values).toEqual(["produced", null, "Interferon response of treated fibroblasts", "run-test"]);
+    });
+
+    it("produced synthesis with a line that the column refuses → records the outcome with no line", async () => {
+        const pool = makeFakePool();
+        const { deps } = makeDeps({ pool, childResults: completeResults("A") });
+        scriptRunAgent({ kind: "produced", aboutLine: "a".repeat(101) });
+
+        await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
+
+        expect(synthesisWrites(pool).map(({ values }) => values)).toEqual([["produced", null, null, "run-test"]]);
     });
 
     it("blocker synthesis → records synthesis_status 'skipped_blocker' with the reason; run still completed", async () => {
@@ -1350,7 +1385,7 @@ describe("executeAnalysis body", () => {
         expect(result.status).toBe("completed");
         const writes = synthesisWrites(pool);
         expect(writes.length).toBe(1);
-        expect(presentAt(writes, 0).values).toEqual(["skipped_blocker", BLOCKER_REASON, "run-test"]);
+        expect(presentAt(writes, 0).values).toEqual(["skipped_blocker", BLOCKER_REASON, null, "run-test"]);
     });
 
     it("a run agent that failed before the end of the steps → records synthesis_status 'failed' with its reason before the throw", async () => {
@@ -1367,7 +1402,7 @@ describe("executeAnalysis body", () => {
         // throws afterward to drive the workflow record to ERROR.
         const writes = synthesisWrites(pool);
         expect(writes.length).toBe(1);
-        expect(presentAt(writes, 0).values).toEqual(["failed", "synth boom", "run-test"]);
+        expect(presentAt(writes, 0).values).toEqual(["failed", "synth boom", null, "run-test"]);
     });
 
     it("synthesis disabled → no synthesis_status write (ledger columns stay NULL) even when a step completed", async () => {
@@ -1660,6 +1695,7 @@ describe("executeAnalysis body", () => {
                 status: "completed",
                 durationMs: 1,
                 agent: STEP_AGENT,
+                models: [{ model: null }],
                 atMs: FAKE_CLOCK_BASE_MS + 2 * FAKE_CLOCK_STEP_MS,
             },
             {
@@ -1696,6 +1732,7 @@ describe("executeAnalysis body", () => {
                 status: "failed",
                 agent: STEP_AGENT,
                 durationMs: 1,
+                models: [{ model: null }],
                 atMs: FAKE_CLOCK_BASE_MS + 2 * FAKE_CLOCK_STEP_MS,
             },
             {

@@ -164,7 +164,11 @@ The resolver SHALL return exactly one verdict from `verified`, `metadata_mismatc
 
 `resolveMany` SHALL preserve input order in its returned results while deduplicating identical normalized identifiers and raw citations. It SHALL coalesce in-flight duplicates, use applicable batch endpoints only when results map unambiguously to inputs, enforce per-source concurrency and request-rate limits, bound retries and retry delay, honor `Retry-After` within that bound, and maintain a bounded in-memory cache. It SHALL NOT persist citation data.
 
-A per-request timeout SHALL measure the network attempt alone. Time an attempt spends waiting for a concurrency slot or for its paced turn SHALL NOT count against it, and a retry SHALL be paced as a fresh attempt with its own timeout.
+A per-request timeout SHALL measure the network attempt alone. Time an attempt spends waiting for a concurrency slot or for its paced turn SHALL NOT count against it, and a retry SHALL be paced as a fresh attempt with its own timeout. An attempt SHALL hold its slot until its body arrived or was cancelled.
+
+The resolver SHALL send at most one request at a time to Crossref by default. The metadata request of a DOI SHALL count as a request to Crossref, because doi.org redirects it there for a DOI that Crossref registered.
+
+Each request to doi.org and each redirect of it SHALL use HTTPS and a public address. The resolver SHALL open no connection for another redirect, and the source is then `unavailable` for the metadata. An answer over 5 MiB SHALL count as unavailable. The resolver SHALL NOT send such a request again.
 
 Coalescing and caching SHALL be keyed on the lookups an input provokes rather than on the input as a whole, so citations that ask the authorities the same question share one round of source outcomes. Field comparisons and the verdict they drive SHALL be computed per caller from that caller's own supplied metadata.
 
@@ -191,6 +195,11 @@ Coalescing and caching SHALL be keyed on the lookups an input provokes rather th
 - **WHEN** a batch contains more entries than a source's concurrency and rate limits
 - **THEN** source requests remain within both configured limits
 - **AND** the resolver does not launch one simultaneous request per entry
+
+#### Scenario: Two sources that reach Crossref share one slot
+
+- **WHEN** a batch of DOIs and a batch of raw citations resolve at the same time with the default limits
+- **THEN** no two requests that reach Crossref are in flight together
 
 #### Scenario: Unavailable outcomes are not retained as negative cache entries
 

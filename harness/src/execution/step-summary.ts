@@ -7,7 +7,7 @@
  *   - Sends the step agent's system prompt and tools, masked to `submit`, `read_file`
  *     and `grep` in the step's output tree plus `read_tool_output`. The agent gives the markdown
  *     summary with `submit`.
- *   - Returns `{ stepId, agentId, markdown }` from the last accepted `submit`;
+ *   - Returns `{ stepId, agentId, markdown }`, and the result line when there is one, from the last accepted `submit`;
  *     `undefined` with no accepted `submit`, on a throw, or when the request cap is hit
  *     before a submit. Non-fatal.
  *   - `Session` is taken explicitly (see the harness-durable-runtime spec).
@@ -23,7 +23,7 @@
  */
 
 import type { AgentSession } from "../auth/types.js";
-import { continueLoop, type FollowUpResult } from "../loop/run-loop.js";
+import { continueLoop, type LoopOptions, type FollowUpResult } from "../loop/run-loop.js";
 import { SUBMIT_STEP_SUMMARY_TOOL_ID, submittedSummaryOf } from "../tools/sandbox/submit-step-summary.js";
 import { READ_TOOL_OUTPUT_TOOL_ID, type ToolOutputStore } from "../loop/tool-output.js";
 import type { AgentDefinition, LoopMessage } from "../loop/types.js";
@@ -31,6 +31,7 @@ import type { ChatProvider } from "../providers/types.js";
 import { stepSummaryPrompt } from "../prompts/execute-analysis/step-summary.js";
 import { StepSummarySchema, type StepSummary } from "../schemas/step-summary.js";
 
+import { resultLineOf } from "./short-line.js";
 import { incrementSummaryNullCount } from "./step-summary-metrics.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
@@ -51,6 +52,9 @@ export type GenerateStepSummaryOptions = {
     readonly usageRecorder?: UsageRecorder;
     /** The store of the task, thus the loop of the continuation keeps its texts where the read tool of the agent reads them. */
     readonly toolOutputStore?: ToolOutputStore;
+    /** See `LoopOptions`. */
+    readonly askedModel?: string;
+    readonly recordModels?: LoopOptions["recordModels"];
     /** The provider of the task, thus each request extends the prefix that the task cached. */
     readonly provider: ChatProvider;
     readonly session: AgentSession;
@@ -88,6 +92,8 @@ export async function generateStepSummary(opts: GenerateStepSummaryOptions): Pro
                 emit: () => {},
                 usageRecorder: opts.usageRecorder,
                 toolOutputStore: opts.toolOutputStore,
+                askedModel: opts.askedModel,
+                recordModels: opts.recordModels,
             },
         );
     } catch (err) {
@@ -96,8 +102,8 @@ export async function generateStepSummary(opts: GenerateStepSummaryOptions): Pro
         return undefined;
     }
 
-    const markdown = submittedSummaryOf(result.steps);
-    if (markdown === undefined || markdown.trim().length === 0) {
+    const submitted = submittedSummaryOf(result.steps);
+    if (submitted === undefined) {
         logger.warn("no submitted summary");
         incrementSummaryNullCount(opts.agentId, "empty");
         return undefined;
@@ -106,6 +112,7 @@ export async function generateStepSummary(opts: GenerateStepSummaryOptions): Pro
     return StepSummarySchema.parse({
         stepId: opts.stepId,
         agentId: opts.agentId,
-        markdown,
+        markdown: submitted.summary,
+        resultLine: resultLineOf(submitted.resultLine, submitted.summary),
     });
 }

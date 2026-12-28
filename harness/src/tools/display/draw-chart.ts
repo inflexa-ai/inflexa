@@ -12,17 +12,18 @@ import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { analysisScopeOf } from "../../auth/types.js";
-import { parseJsonAs } from "../../lib/parse-json.js";
+import { safeParseJsonAs } from "../../lib/parse-json.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { TOOL_OUTPUT_KEEP_MAX, type ToolOutputStore } from "../../loop/tool-output.js";
+import type { ResolveReportAsset } from "../../report-render/assets.js";
 import { chartPageSize } from "../../report-render/design.js";
 import type { ViewFacts } from "../../report-render/view-facts.js";
 import { createDrawCard, createDrawView } from "../../report-render/picture.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { readChartTable } from "./chart-table.js";
-import { drawView, tableView, viewCardSchema } from "./draw-view.js";
+import { canonicalView, drawView, tableView, viewCardSchema } from "./draw-view.js";
 import { defineTool, withToolResultImage, type Tool, type ToolError } from "../define-tool.js";
 import { headerRowCount, normalizeEchartSpec } from "./normalize-echart-spec.js";
 
@@ -59,8 +60,8 @@ const drawChartInput = chartOption
 
 export type DrawChartInput = z.infer<typeof drawChartInput>;
 
-/** A chart as the store keeps it: the option of the agent, or the finished card of a view. */
-const drawnChart = z.union([chartOption, viewCardSchema]);
+/** A chart as the store keeps it: the option of the agent, or the finished card of a view with the view that it shows. */
+const drawnChart = z.union([chartOption, viewCardSchema.extend({ view: tableView })]);
 
 export type DrawnChart = z.infer<typeof drawnChart>;
 
@@ -77,19 +78,24 @@ export type DrawChartResult =
           facts: ViewFacts | undefined;
       };
 
-export type DrawChartToolDeps = { readonly workspaceFs: WorkspaceFilesystem; readonly toolOutputStore: ToolOutputStore };
+export type DrawChartToolDeps = {
+    readonly workspaceFs: WorkspaceFilesystem;
+    readonly toolOutputStore: ToolOutputStore;
+    /** Finds the files of the picture library. */
+    readonly resolveAsset: ResolveReportAsset;
+};
 
-/** The chart that `draw_chart` kept under `chartId`, or `undefined` for an id that it did not give in this analysis. */
+/** The chart that `draw_chart` kept under `chartId`, or `undefined` for an id that names no chart of this analysis that this build reads. */
 export async function readDrawnChart(store: ToolOutputStore, analysisId: string, chartId: string): Promise<DrawnChart | undefined> {
     const kept = unwrapOrThrow(await store.get(analysisId, chartId));
     // The store also holds the long results of other tools.
     if (kept?.toolName !== DRAW_CHART_TOOL_ID) return undefined;
-    return parseJsonAs(kept.content, drawnChart);
+    return safeParseJsonAs(kept.content, drawnChart).data;
 }
 
 export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawChartInput, DrawChartResult> {
-    const draw = createDrawCard();
-    const drawTable = createDrawView();
+    const draw = createDrawCard(deps.resolveAsset);
+    const drawTable = createDrawView(deps.resolveAsset);
     return defineTool({
         id: DRAW_CHART_TOOL_ID,
         description:
@@ -129,7 +135,16 @@ export function createDrawChartTool(deps: DrawChartToolDeps): Tool<DrawChartInpu
                 const drawn = await drawView(view, title, { workspaceFs: deps.workspaceFs, session: ctx.session, draw: drawTable, signal: ctx.signal });
                 if (drawn.isErr()) return refused(drawn.error);
                 const { card, png, facts } = drawn.value;
-                return withPicture({ outcome: "drawn", chartId: await keep(card), missingColumns: undefined, note: undefined, facts }, png);
+                const placed = await canonicalView(view, { workspaceFs: deps.workspaceFs, session: ctx.session });
+                if (placed.isErr()) return refused(placed.error);
+                const chart = { ...card, view: placed.value };
+                const { length } = JSON.stringify(chart);
+                if (length > TOOL_OUTPUT_KEEP_MAX) {
+                    return refused(
+                        `the chart and its view hold ${String(length)} characters, over the limit of ${String(TOOL_OUTPUT_KEEP_MAX)}; make the view shorter, for example its \`columnNames\``,
+                    );
+                }
+                return withPicture({ outcome: "drawn", chartId: await keep(chart), missingColumns: undefined, note: undefined, facts }, png);
             }
             if (spec === undefined) return refused(ONE_FORM);
 

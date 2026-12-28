@@ -7,7 +7,6 @@ import type { Pool } from "pg";
 import type { CitationReference } from "../../contracts/report-reference.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { seedSessionItem, seedStepItem } from "../../state/__fixtures__/items.js";
-import { upsertListedItems } from "../../state/items.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { insertPlan } from "../../state/plans.js";
 import { insertRun } from "../../state/runs.js";
@@ -28,7 +27,6 @@ const NO_FILES: FinishedWorkReader = { readAccess: memoryWorkspace({}).fs.readAc
 
 const DE_TABLE = "runs/run-1/step-1/output/de.csv";
 const VOLCANO = "runs/run-1/step-1/figures/volcano.png";
-const COUNTS = "data/inputs/file-1/counts.tsv";
 const LATE_TABLE = "runs/run-2/step-1/output/enrichment.csv";
 
 let pool: Pool;
@@ -52,15 +50,9 @@ describe("pinReportSnapshot", () => {
         expect(snapshot.artifacts).toEqual({ [DE_TABLE]: { hash: "sha256:aaa", fileType: "output" }, [VOLCANO]: { hash: "sha256:bbb", fileType: "figure" } });
     });
 
-    it("holds no file that a chat wrote, and no input file, which has no hash", async () => {
+    it("holds no file that a chat wrote", async () => {
         await seedStepItem(pool, ANALYSIS, DE_TABLE);
         await seedSessionItem(pool, ANALYSIS, "conversation-sessions/c-1/derived/top.csv", "c-1");
-        (
-            await upsertListedItems(pool, { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" }, [
-                { kind: "file", path: COUNTS, sizeBytes: 1, format: "tsv", columns: null, version: "v1", modifiedAt: "2026-10-01T00:00:00.000Z" },
-            ])
-        )._unsafeUnwrap();
-
         const snapshot = (await pinReportSnapshot(pool, ANALYSIS, NO_FILES))._unsafeUnwrap();
 
         expect(Object.keys(snapshot.artifacts)).toEqual([DE_TABLE]);

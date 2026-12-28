@@ -9,10 +9,12 @@
 import { err, ok, Result } from "neverthrow";
 import { z } from "zod";
 
+import { pathsOfView } from "../../app/turn-references.js";
 import type { AgentSession } from "../../auth/types.js";
 import { PresentationFigureSchema } from "../../contracts/schemas/chat-parts.js";
 import { ViewSchema, type ViewOf } from "../../contracts/view.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
+import { unwrapOrThrow } from "../../lib/result.js";
 import { TOOL_OUTPUT_KEEP_MAX } from "../../loop/tool-output.js";
 import type { DrawView } from "../../report-render/picture.js";
 import type { ViewFiles } from "../../report-render/view-card.js";
@@ -113,6 +115,27 @@ function isStepFile(path: string): boolean {
     const [root, runId, stepId, ...file] = inTree?.split("/") ?? [];
     if (root !== RUNS_ROOT || runId === undefined || stepId === undefined || file.length === 0) return false;
     return isSafeId(runId) && isSafeId(stepId) && stepId !== SYNTHESIS_STEP_ID;
+}
+
+/** The view with the canonical path of each file, as an app names them. The error is a sentence for the agent. */
+export async function canonicalView(
+    view: ViewOf<"table">,
+    { workspaceFs, session }: { readonly workspaceFs: WorkspaceFilesystem; readonly session: AgentSession },
+): Promise<Result<ViewOf<"table">, string>> {
+    const paths = pathsOfView(view);
+    const decisions = unwrapOrThrow(await workspaceFs.readAccess.allows(session, paths));
+    const canonicalOf = new Map(paths.flatMap((path, index) => (decisions[index]?.kind === "ok" ? [[path, decisions[index].canonical] as const] : [])));
+    if (paths.some((path) => !canonicalOf.has(path))) return err("the person cannot read a file of the view");
+    const at = (path: string): string => canonicalOf.get(path) ?? path;
+    const ofFile = <File extends { readonly dataPath: string }>(file: File | undefined): File | undefined => file && { ...file, dataPath: at(file.dataPath) };
+    const { chart } = view;
+    const placed = { ...view, source: { path: at(view.source.path), version: null } };
+    if (chart?.type === "heatmap" && chart.trees !== undefined) {
+        return ok({ ...placed, chart: { ...chart, trees: { x: ofFile(chart.trees.x), y: ofFile(chart.trees.y) } } });
+    }
+    if (chart?.type === "bar") return ok({ ...placed, chart: { ...chart, tests: ofFile(chart.tests) } });
+    if (chart?.type === "box") return ok({ ...placed, chart: { ...chart, tests: ofFile(chart.tests) } });
+    return ok(placed);
 }
 
 /** Draw the chart of a view from its files. The error is a sentence for the agent. */

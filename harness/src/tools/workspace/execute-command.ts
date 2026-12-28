@@ -102,10 +102,17 @@ type ExecCallRecord = {
 type ExecuteCommandResult = { readonly status: "ok"; readonly note?: string } & BoundedExecResult;
 
 /** What the agent must know about a result that is not a plain exit: a timeout, a dropped end of a stream, or an ended sandbox. */
-export function execNote(result: BoundedExecResult): string | undefined {
+export function execNote(result: BoundedExecResult, provenance?: ProvenanceFrame): string | undefined {
     const notes: string[] = [];
     if (result.syntheticFailure?.reason === "sandbox-no-exec-token") {
         notes.push("The sandbox of the lease is from before the exec token, thus the command did not run. The next command runs on a new sandbox.");
+    } else if (result.syntheticFailure?.reason === "sandbox-disk-full") {
+        notes.push(
+            "The command used more disk than permitted for files outside its mounts, for example in `/tmp`, and the sandbox ended under it. " +
+                "The command can have left partial files, and nothing runs it again. The next command runs on a new sandbox. Run it again with its " +
+                'temporary files in your working directory, which has no such limit: `export TMPDIR="$PWD/tmp"; mkdir -p "$TMPDIR"`. A tool with its own ' +
+                "option for a temporary folder needs that option. Delete the folder at the end.",
+        );
     } else if (result.syntheticFailure !== undefined) {
         notes.push(
             "The sandbox ended under the command" +
@@ -117,6 +124,11 @@ export function execNote(result: BoundedExecResult): string | undefined {
     if (result.timedOut) notes.push("The timeout stopped the command.");
     if (result.stdoutTruncated || result.stderrTruncated) {
         notes.push(`A stream passed the cap of ${EXEC_STREAM_BYTE_CAP / (1024 * 1024)} MiB, and its end was dropped. Write long output to a log file.`);
+    }
+    if (provenance?.truncated === true) {
+        notes.push(
+            "The command touched too many files, thus the list of the files that it read and wrote is incomplete. Its output files are on the disk and stay outputs of the step.",
+        );
     }
     return notes.length === 0 ? undefined : notes.join(" ");
 }
@@ -157,7 +169,9 @@ export function createExecuteCommandTool(
             "A command runs only on the sandbox that `acquire_sandbox` granted, thus acquire it before the first command. " +
             "Use it for scripts, CLI tools, and shell pipes; read and write files with the file tools, which need no sandbox. " +
             "A failed command is data, not an error: read `exitCode`. stdout and stderr are not a deliverable, thus a result that " +
-            "you only print is lost. Write a script, and persist its outputs as files in your working directory.",
+            "you only print is lost. Write a script, and persist its outputs as files in your working directory. " +
+            "`/tmp` is small. When a command can write more than a few GB of temporary files, for example a sort of a large alignment, " +
+            'start it with `export TMPDIR="$PWD/tmp"; mkdir -p "$TMPDIR"` in your working directory, and delete that folder at the end.',
         inputSchema: ExecuteCommandInputSchema,
         view: "none",
         // The script is what a reader recognises, and it survives a long
@@ -204,7 +218,7 @@ export function createExecuteCommandTool(
             const result = ran.value;
 
             const execResult = boundExecResult(result);
-            const note = execNote(execResult);
+            const note = execNote(execResult, result.provenance);
             const bounded: ExecuteCommandResult = note === undefined ? { status: "ok", ...execResult } : { status: "ok", ...execResult, note };
             if (!lineageCollector || !mountRoot) return ok(bounded);
             const record: ExecCallRecord = {
@@ -218,13 +232,14 @@ export function createExecuteCommandTool(
             return ok(withToolCallRecord(bounded, record));
         },
         // Best-effort: a collector failure must never fail the exec.
-        foldCallRecord: (record) => {
+        foldCallRecord: (record, by) => {
             if (!lineageCollector || !mountRoot) return;
             try {
                 feedExecFrame({
                     collector: lineageCollector,
                     mountRoot,
                     command: record.command,
+                    by,
                     scriptPath: record.scriptPath,
                     exitCode: record.exitCode,
                     durationMs: record.durationMs,

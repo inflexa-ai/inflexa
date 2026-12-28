@@ -19,7 +19,7 @@ import { feedExecFrame } from "../../provenance/exec-frame.js";
 import { createWorkspaceReadLineage, type WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
 import { writeDownloads } from "../../state/downloads.js";
 import type { Querier } from "../../state/db.js";
-import { recordStoredFiles, replaceStepItems } from "../../state/items.js";
+import { recordStoredFiles, replaceStepOutputs } from "../../state/outputs.js";
 import { memoryHost } from "../../workspace/__fixtures__/read-access.js";
 import type { HostFiles } from "../../workspace/host-files.js";
 import type { ProjectView } from "../../workspace/project-view.js";
@@ -84,6 +84,7 @@ async function attest({ answers = {}, refusal, tools, laterTools, held = {}, ver
     const collector = new ProvenanceCollector(STEP);
     tools?.(createWorkspaceReadLineage({ collector, analysisId: "A" }));
     feedExecFrame({
+        by: { model: "test-model" },
         collector,
         mountRoot: "/A",
         command: ["python3", "de.py"],
@@ -171,7 +172,7 @@ describe("a read of a file of the project", () => {
         (
             await writeDownloads(
                 pool,
-                names.map((path) => ({ ...row, path, requestKey: path })),
+                names.map((path) => ({ ...row, fileKey: path, path, requestKey: path })),
             )
         )._unsafeUnwrap();
 
@@ -232,9 +233,9 @@ describe("a read of an output of an analysis that the disk of the step does not 
             columns: null,
             origin: { ...origin, template: null, linkTarget: null },
         } as const;
-        (await replaceStepItems(pool, owner, { runId: "r1", stepId: "qc" }, [item]))._unsafeUnwrap();
+        (await replaceStepOutputs(pool, owner, { runId: "r1", stepId: "qc" }, [item]))._unsafeUnwrap();
         const place = { analysisId: "B", indexRootId: "s1", folder: "out/B" };
-        (await recordStoredFiles(pool, place, [{ path, version: storedVersion, sizeBytes: content.length }]))._unsafeUnwrap();
+        (await recordStoredFiles(pool, place, [{ path, version: storedVersion, sizeBytes: content.length, fileKey: null }]))._unsafeUnwrap();
     }
 
     it("scenario: An output of another analysis", async () => {

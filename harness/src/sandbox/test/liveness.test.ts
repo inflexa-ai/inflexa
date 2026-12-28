@@ -53,16 +53,16 @@ describe("createEscalationPolicy", () => {
 
 describe("probeLiveness", () => {
     test("alive machine maps to an alive verdict", async () => {
-        const verdict = await probeLiveness(() => Promise.resolve({ alive: true, oomKilled: false }), REF);
+        const verdict = await probeLiveness(() => Promise.resolve({ alive: true }), REF);
         expect(verdict).toEqual({ kind: "alive" });
     });
 
     test("dead machine maps to dead and carries the OOM attribution", async () => {
-        const dead = await probeLiveness(() => Promise.resolve({ alive: false, oomKilled: false }), REF);
-        expect(dead).toEqual({ kind: "dead", oomKilled: false });
+        const dead = await probeLiveness(() => Promise.resolve({ alive: false }), REF);
+        expect(dead).toEqual({ kind: "dead" });
 
-        const oom = await probeLiveness(() => Promise.resolve({ alive: false, oomKilled: true }), REF);
-        expect(oom).toEqual({ kind: "dead", oomKilled: true });
+        const oom = await probeLiveness(() => Promise.resolve({ alive: false, passedLimit: "memory" }), REF);
+        expect(oom).toEqual({ kind: "dead", passedLimit: "memory" });
     });
 
     test("a thrown inspect is inconclusive, never a throw", async () => {
@@ -78,8 +78,9 @@ describe("probeLiveness", () => {
 
 describe("syntheticFailureReason", () => {
     test("OOM-killed machines get the distinguishable reason", () => {
-        expect(syntheticFailureReason({ oomKilled: true })).toBe("sandbox-oom-killed");
-        expect(syntheticFailureReason({ oomKilled: false })).toBe("sandbox-dead");
+        expect(syntheticFailureReason("memory")).toBe("sandbox-oom-killed");
+        expect(syntheticFailureReason("disk")).toBe("sandbox-disk-full");
+        expect(syntheticFailureReason(undefined)).toBe("sandbox-dead");
     });
 });
 

@@ -24,6 +24,7 @@ import type { Project } from "../../../types/project.ts";
 import type { ServerBoot } from "../../boot.ts";
 import type { PoolRuntime, ServerEnv } from "../../http.ts";
 import { sourceRoutes, type SourceRouteOpts } from "../sources.ts";
+import { NO_PROOF } from "../../../test_support/source_store.ts";
 
 // The routes under their mount path, with no bearer check. The busy gate reads the turn registry and Postgres, the
 // copy probe reads the file system of the sources dir, and the queues of the sources run passes, thus each is a fake
@@ -172,7 +173,7 @@ describe("GET /api/v1/projects/:projectId/sources", () => {
         const p = project();
         const { sourceId } = addRaw(p.id, "/data/trial/a");
         addRaw(p.id, "/data/trial/b");
-        writeSourceState(sourceId, { stagedBytes: 3, reportJson: JSON.stringify(reportOf()), items: [] })._unsafeUnwrap();
+        writeSourceState(sourceId, { stagedBytes: 3, reportJson: JSON.stringify(reportOf()), ...NO_PROOF, items: [] })._unsafeUnwrap();
 
         const list = sourceList.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources`)));
 
@@ -184,7 +185,12 @@ describe("GET /api/v1/projects/:projectId/sources", () => {
     test("a pass that runs shows `staging` with its progress, and a last report with a copy gives the copy warning", async () => {
         const p = project();
         const { sourceId } = addRaw(p.id, "/data/trial/a");
-        writeSourceState(sourceId, { stagedBytes: 3, reportJson: JSON.stringify(reportOf({ copied: 2, copiedBytes: 2 })), items: [] })._unsafeUnwrap();
+        writeSourceState(sourceId, {
+            ...NO_PROOF,
+            stagedBytes: 3,
+            reportJson: JSON.stringify(reportOf({ copied: 2, copiedBytes: 2 })),
+            items: [],
+        })._unsafeUnwrap();
         queued.progress.set(sourceId, { done: 1, total: null });
 
         const [view] = sourceList.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources`))).sources;
@@ -196,7 +202,12 @@ describe("GET /api/v1/projects/:projectId/sources", () => {
     test("a last report with uncopied files gives the warning that asks for an add again", async () => {
         const p = project();
         const { sourceId } = addRaw(p.id, "/data/trial/a");
-        writeSourceState(sourceId, { stagedBytes: 3, reportJson: JSON.stringify(reportOf({ copied: 1, uncopied: 2 })), items: [] })._unsafeUnwrap();
+        writeSourceState(sourceId, {
+            ...NO_PROOF,
+            stagedBytes: 3,
+            reportJson: JSON.stringify(reportOf({ copied: 1, uncopied: 2 })),
+            items: [],
+        })._unsafeUnwrap();
 
         const [view] = sourceList.parse(await jsonBody(appWith().request(`/api/v1/projects/${p.id}/sources`))).sources;
 
@@ -220,6 +231,7 @@ describe("GET /api/v1/projects/:projectId/sources/:sourceId/items", () => {
         const { itemId: hidden } = addRaw(p.id, "/data/.hidden");
         const { itemId: fresh } = addRaw(p.id, "/data/trial/a");
         writeSourceState(sourceId, {
+            ...NO_PROOF,
             stagedBytes: 1,
             reportJson: JSON.stringify(reportOf()),
             items: [
@@ -338,6 +350,7 @@ describe("POST /api/v1/projects/:projectId/sources", () => {
         const first = addedBody.parse(await jsonBody(post(appWith(), `/api/v1/projects/${p.id}/sources`, { paths: [dir] })));
         const itemId = first.items[0]?.id ?? "";
         writeSourceState(first.sourceId, {
+            ...NO_PROOF,
             stagedBytes: 0,
             reportJson: JSON.stringify(reportOf({ uncopied: 2 })),
             items: [{ itemId, state: "staged", rule: null, reason: null, stagedFiles: 0, stagedBytes: 0, skippedFiles: 2, refusedFiles: 0, uncopiedFiles: 2 }],
@@ -395,7 +408,7 @@ describe("POST /api/v1/projects/:projectId/sources/:sourceId/refresh", () => {
     test("waits for the pass of the source, then gives the source with the report of that pass", async () => {
         const p = project();
         const { sourceId } = addRaw(p.id, "/data/trial/a");
-        const work = fakeWork((id) => writeSourceState(id, { stagedBytes: 3, reportJson: JSON.stringify(reportOf()), items: [] })._unsafeUnwrap());
+        const work = fakeWork((id) => writeSourceState(id, { stagedBytes: 3, reportJson: JSON.stringify(reportOf()), ...NO_PROOF, items: [] })._unsafeUnwrap());
 
         const response = await appWith({ ...IDLE, work }, readyBoot).request(`/api/v1/projects/${p.id}/sources/${sourceId}/refresh`, { method: "POST" });
 
@@ -426,7 +439,7 @@ describe("POST /api/v1/projects/:projectId/sources/:sourceId/refresh", () => {
     test("scenario: a refresh with no sandbox image answers 409 `conflict` with the line of the gate", async () => {
         const p = project();
         const { sourceId } = addRaw(p.id, "/data/trial/a");
-        const pending: PassOutcome = { kind: "passed", report: reportOf(), pending: true, retagged: false };
+        const pending: PassOutcome = { kind: "passed", report: reportOf(), pending: true, retagged: false, sight: { isLost: false, recordChanges: 0 } };
         const opts = { ...IDLE, work: fakeWork(undefined, pending), sandboxRefusal: () => Promise.resolve("The sandbox image is not installed.") };
 
         const response = await appWith(opts, readyBoot).request(`/api/v1/projects/${p.id}/sources/${sourceId}/refresh`, { method: "POST" });
@@ -552,6 +565,8 @@ describe("the profile and the pending work of a source view", () => {
                         hasResult: false,
                         result: null,
                         fileCount: null,
+                        withheld: null,
+                        withheldItems: new Map(),
                     },
                 ]);
             },

@@ -5,7 +5,7 @@
 
 import type { FileHandle } from "node:fs/promises";
 
-import { err, errAsync, ok, ResultAsync, type Result } from "neverthrow";
+import { err, errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow";
 import PQueue from "p-queue";
 
 import type { FsError } from "../lib/fs-result.js";
@@ -21,8 +21,11 @@ import {
     type ListedPart,
 } from "./confined-open.js";
 import {
+    keyPathsFault,
     queryFault,
     rangesFault,
+    type FileKeyAnswer,
+    type FileKeysOutcome,
     type FileRange,
     type FolderPage,
     type HostFiles,
@@ -33,7 +36,18 @@ import {
 } from "./host-files.js";
 import type { ViewSession } from "./project-view.js";
 
-export type DiskFilesDeps = {
+/**
+ * The keys of the files. A disk has none, thus the embedder keeps them. A path can lead to another file after the check of
+ * the harness, thus an embedder that opens the file opens it below the root of the path itself (`openBelow`).
+ */
+export type DiskFileKeys = {
+    /** The keys that exist, in the order of the paths, `null` for a file with none. It makes no key. */
+    readonly findKeys: (session: ViewSession, root: ReadRoot, paths: readonly string[]) => ResultAsync<readonly (string | null)[], FsError>;
+    /** The keys in the order of the paths, a new one for a file that has none. `null`: the file is not there any more. */
+    readonly makeKeys: (session: ViewSession, root: ReadRoot, paths: readonly string[]) => ResultAsync<readonly (string | null)[], FsError>;
+};
+
+export type DiskFilesDeps = DiskFileKeys & {
     /** The host directory of a root. A rejection is a failure of the call. */
     readonly directoryOf: (session: ViewSession, root: ReadRoot) => Promise<string>;
     readonly logger?: Logger;
@@ -50,7 +64,11 @@ function childOf(folder: string, name: string): string {
     return folder === "" ? name : `${folder}/${name}`;
 }
 
-function fileOf(folder: string, { name, size, version, modifiedAt }: Extract<ListedEntry, { type: "file" }>): ListedFile {
+/** A file of a disk before its key is known. */
+type DiskFile = Omit<ListedFile, "fileKey">;
+type DiskPage = Omit<FolderPage, "files"> & { readonly files: readonly DiskFile[] };
+
+function fileOf(folder: string, { name, size, version, modifiedAt }: Extract<ListedEntry, { type: "file" }>): DiskFile {
     return { path: childOf(folder, name), version, size, modifiedAt };
 }
 
@@ -65,7 +83,7 @@ async function partOf(
 }
 
 /** The direct entries of a folder. The cursor is the name of the next entry. */
-async function direct(directory: string, folder: string, cursor: string | null, pageSize: number): Promise<Result<FolderPage | Refused, FsError>> {
+async function direct(directory: string, folder: string, cursor: string | null, pageSize: number): Promise<Result<DiskPage | Refused, FsError>> {
     const listed = await partOf(directory, folder, { from: cursor ?? "", limit: pageSize, absent: NO_ENTRY });
     return listed.map((part) =>
         "kind" in part
@@ -91,7 +109,7 @@ async function collect(
     folder: string,
     start: readonly string[],
     limit: number,
-    files: ListedFile[],
+    files: DiskFile[],
     isDrive: boolean,
 ): Promise<Result<Refused | undefined, FsError>> {
     const [first = "", ...deeper] = start;
@@ -126,8 +144,8 @@ async function recursive(
     cursor: string | null,
     pageSize: number,
     isDrive: boolean,
-): Promise<Result<FolderPage | Refused, FsError>> {
-    const files: ListedFile[] = [];
+): Promise<Result<DiskPage | Refused, FsError>> {
+    const files: DiskFile[] = [];
     const collected = await collect(directory, folder, cursor?.split("/") ?? [], pageSize + 1, files, isDrive);
     return collected.map((refused) => {
         const next = files[pageSize]?.path;
@@ -154,19 +172,46 @@ export function createDiskFiles(deps: DiskFilesDeps): HostFiles {
     const directoryOf = (session: ViewSession, root: ReadRoot): ResultAsync<string, FsError> =>
         ResultAsync.fromPromise(deps.directoryOf(session, root), (cause): FsError => ({ type: "read_failed", op: "diskFiles.directoryOf", cause }));
 
+    const keysOf = (
+        session: ViewSession,
+        root: ReadRoot,
+        paths: readonly string[],
+        { make }: { readonly make: boolean },
+    ): ResultAsync<readonly (string | null)[], FsError> =>
+        paths.length === 0
+            ? okAsync([])
+            : (make ? deps.makeKeys : deps.findKeys)(session, root, paths).andThen((keys) => {
+                  if (keys.length === paths.length) return ok(keys);
+                  const cause = new Error(`${keys.length} keys for ${paths.length} files`);
+                  return err<never, FsError>({ type: "read_failed", op: make ? "diskFiles.makeKeys" : "diskFiles.findKeys", cause });
+              });
+
+    const withKeys = (session: ViewSession, root: ReadRoot, page: DiskPage | Refused): ResultAsync<FolderPage | Refused, FsError> => {
+        if (page.kind === "refused") return okAsync(page);
+        const { files, ...rest } = page;
+        return keysOf(
+            session,
+            root,
+            files.map(({ path }) => path),
+            { make: false },
+        ).map((keys) => ({ ...rest, files: files.map((file, index) => ({ ...file, fileKey: keys[index] ?? null })) }));
+    };
+
     return {
         list: (session, query) => {
             const fault = queryFault(query);
             if (fault !== undefined) return errAsync({ type: "read_failed", op: "diskFiles.list", path: query.path, cause: fault });
             const { root, path, cursor, pageSize } = query;
-            return directoryOf(session, root).andThen(
-                (directory) =>
-                    new ResultAsync(
-                        query.recursive
-                            ? recursive(directory, path, cursor, pageSize, root.kind === "index_root" && path === "")
-                            : direct(directory, path, cursor, pageSize),
-                    ),
-            );
+            return directoryOf(session, root)
+                .andThen(
+                    (directory) =>
+                        new ResultAsync(
+                            query.recursive
+                                ? recursive(directory, path, cursor, pageSize, root.kind === "index_root" && path === "")
+                                : direct(directory, path, cursor, pageSize),
+                        ),
+                )
+                .andThen((page) => withKeys(session, root, page));
         },
 
         read: (session, root, ranges) => {
@@ -185,6 +230,25 @@ export function createDiskFiles(deps: DiskFilesDeps): HostFiles {
                 );
                 return ResultAsync.fromSafePromise(Promise.all(reads));
             });
+        },
+
+        fileKeysOf: (session, root, paths, options) => {
+            const fault = keyPathsFault(paths);
+            if (fault !== undefined) return errAsync({ type: "read_failed", op: "diskFiles.fileKeysOf", cause: fault });
+            return directoryOf(session, root)
+                .andThen((directory) => ResultAsync.combine(paths.map((path) => openBelow(directory, path, "file", () => Promise.resolve()))))
+                .andThen((opened): ResultAsync<FileKeysOutcome, FsError> => {
+                    // A path that leaves the root is no file of it, and it costs no other path its key.
+                    const there = paths.filter((_path, index) => opened[index]?.kind === "ok");
+                    return keysOf(session, root, there, options).map((keys) => {
+                        const keyOf = new Map(there.map((path, index) => [path, keys[index] ?? null]));
+                        const files = paths.map((path): FileKeyAnswer => {
+                            const fileKey = keyOf.get(path) ?? null;
+                            return fileKey === null ? { status: "none" } : { status: "key", fileKey };
+                        });
+                        return { kind: "ok", files };
+                    });
+                });
         },
     };
 }

@@ -6,10 +6,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
 import { newDatabase, type OwnDatabase } from "../../__tests__/setup/own-database.js";
-import { initCortexState } from "../init.js";
 import { migrateTo } from "./migration-replay.js";
 
 const PREVIOUS = "20261223150000_drop_the_thread_index_of_the_tool_outputs";
+const MIGRATION = "20261224120000_name_the_chat_of_a_plan_and_keep_the_pauses_of_a_run";
 
 let database: OwnDatabase;
 
@@ -33,7 +33,7 @@ describe("the migration of the waiting plans and the pauses of a run", () => {
              VALUES ('analysis', 'a1', 'notes/a.md', 'thread', 'file', 1, 'h', 't1')`,
         );
 
-        await initCortexState(pool);
+        await migrateTo(pool, MIGRATION);
 
         const { rows } = await pool.query(
             `SELECT (SELECT thread_id FROM cortex_plans) AS thread_id, (SELECT approved_at FROM cortex_runs) AS approved_at,

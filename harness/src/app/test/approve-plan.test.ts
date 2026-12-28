@@ -20,7 +20,7 @@ import { storedMessagesToChat } from "../../memory/conversation-display-replay.j
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
-import { setAnalysisProject } from "../../state/items.js";
+import { setAnalysisProject } from "../../state/outputs.js";
 import { insertRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
 import type { ProvenanceSeam } from "../../provenance/seam.js";
 import { approvePlan, type ApprovePlanDeps } from "../approve-plan.js";

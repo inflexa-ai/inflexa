@@ -12,6 +12,7 @@
  *   Model retry:     data-model-retry (a retry of a model request inside the retry envelope of the provider)
  *   Model refusal:   data-model-refusal (a model request that the provider declined)
  *   Tool progress:   data-tool-progress (the progress of a tool call that runs for a long time)
+ *   File region:     data-file-region (a region that the agent drew on a file)
  *   Run lifecycle:   run-started, dag-state, run-completed, run-failed, run-synthesis,
  *                    synthesis-progress
  *   Per-step live:   step-activity, step-file-tree
@@ -21,7 +22,10 @@
 
 import type { AnalogicalReasonerOutput } from "./analogy-report.js";
 import type { ToolCallOutcome } from "./chat-events.js";
+import type { FileRegion } from "./file-regions.js";
+import type { StepExecutionStatus } from "./schemas/chat-parts.js";
 import type { TokenUsageRollup } from "./usage.js";
+import type { LiveView } from "./view.js";
 
 // ── Presentation (agent-synthesized content) ────────────────────────
 
@@ -121,6 +125,8 @@ export type PresentationPart = {
     id: string;
     title?: string;
     content: PresentationContent;
+    /** The chart as a view that the app can open. A host withholds it from a reader who cannot read its files. */
+    liveView?: LiveView;
 };
 
 // ── Analogy report ──────────────────────────────────────────────────
@@ -215,6 +221,8 @@ export type FileReferencePart = {
     id: string;
     title?: string;
     files: FileReferenceEntry[];
+    /** How the one file of the card opens. A host withholds it from a reader who cannot read its files. */
+    liveView?: LiveView;
 };
 
 // ── Ask (user approval, reconciling) ────────────────────────────────
@@ -250,15 +258,11 @@ export type RunStartedPart = {
 
 // ── DAG State (reconciliating) ──────────────────────────────────────
 
-/** `"pending"` = waiting on dependencies; `"skipped"` = unreachable — an
- *  upstream dependency failed or blocked, so the step can never be dispatched. */
-export type StepStatus = "pending" | "running" | "completed" | "failed" | "skipped";
-
 export type DagStepState = {
     id: string;
     name: string;
     agent: string;
-    status: StepStatus;
+    status: StepExecutionStatus;
     /**
      * Topological depth from DAG sources (level 0 = no deps; level N = max(level(deps)) + 1).
      * Layout-only — does NOT gate execution. Two steps at the same level may run or
@@ -274,7 +278,7 @@ export type DagStepState = {
     artifactCount?: number;
     /** Brief summary (set on completion). */
     summary?: string;
-    /** Error message (set on failure). */
+    /** Why the step did not complete. Set on `failed`, `canceled`, and `blocked`. */
     error?: string;
 };
 
@@ -394,6 +398,8 @@ export type StepSummaryPart = {
     agentId: string;
     /** Free-form markdown body. Render with a markdown renderer. */
     markdown: string;
+    /** One line with the result of the step, for a list. Absent when there is nothing to say, and then show nothing in its place. */
+    resultLine?: string;
 };
 
 // ── Step Usage (persistent, once per step) ──────────────────────────
@@ -678,6 +684,13 @@ export type ToolProgressPart = {
     text: string;
 };
 
+/** A region that the agent drew. `path` is the path that a view names, thus an open view of the file can show the region at once. */
+export type FileRegionPart = {
+    type: "data-file-region";
+    path: string;
+    region: FileRegion;
+};
+
 /**
  * One retry of a model request inside the retry envelope of the provider, before the wait of that retry. Re-emitted
  * under the same `id` for each retry of the request. A later frame of the same agent ends it: the request then gave
@@ -803,7 +816,8 @@ export type KnownChatPart =
     | PausePart
     | ModelRetryPart
     | ModelRefusalPart
-    | ToolProgressPart;
+    | ToolProgressPart
+    | FileRegionPart;
 
 /**
  * A part of a known contract, or a part whose type this build does not know. An emitter newer than this

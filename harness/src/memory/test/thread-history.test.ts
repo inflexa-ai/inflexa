@@ -895,6 +895,18 @@ describe("conversationRecordTurn display parts", () => {
     const approval = { type: "data-plan-approval" as const, planId: "pln-0000000a", runId: "r1", approvedAt: "2026-10-13T10:00:00.000Z" };
     const card = { type: "data-run-card" as const, id: "run-card-r1", runId: "r1", planId: "pln-0000000a", title: "Plan", stepCount: 2 };
 
+    it.each([
+        ["a NUL", "Pl\u0000an", "Plan"],
+        ["half of a character", "Plan\ud83d", "Plan"],
+    ])("keeps a turn whose card holds %s", async (_name, title, stored) => {
+        const turn = conversationRecordTurn("Run r1 started.", [{ ...card, title }]);
+
+        (await history.appendTurn(THREAD, turn))._unsafeUnwrap();
+
+        const row = presentAt((await history.loadAll(THREAD))._unsafeUnwrap().flat(), 0);
+        expect(row.displayEnvelope?.messages[0]?.parts).toMatchObject([{ type: "data-run-card", data: { title: stored } }]);
+    });
+
     it("shows the parts and no text part, and keeps the synthetic record as the model message", async () => {
         const text = "The person approved plan pln-0000000a. Run r1 started.";
         const turn = conversationRecordTurn(text, [approval, card]);

@@ -2,6 +2,7 @@
 
 import os
 import struct
+from bisect import bisect_right
 from collections.abc import Iterable, Sequence
 
 from data_reader.errors import ReadError
@@ -37,11 +38,13 @@ def read_all(descriptor: int, count: int) -> bytes:
     return bytes(data)
 
 
-def joined(ranges: Iterable[Range]) -> list[Range]:
-    """The ranges as few requests: near ones together, and none above the size of a request."""
+def joined(ranges: Iterable[Range], files: Sequence[int] = ()) -> list[Range]:
+    """The ranges as few requests: near ones together, and none above the size of a request. `files` has the start of each file, and a
+    request never takes the bytes between two files, because no range needs them."""
     out: list[Range] = []
     for start, end in sorted(ranges):
-        if out and start - out[-1][1] <= _GAP and end - out[-1][0] <= RANGE_BYTES:
+        is_near = out and start - out[-1][1] <= _GAP and end - out[-1][0] <= RANGE_BYTES
+        if is_near and bisect_right(files, start) == bisect_right(files, out[-1][0]):
             out[-1] = (out[-1][0], max(out[-1][1], end))
             continue
         while end - start > RANGE_BYTES:
@@ -59,7 +62,8 @@ class Remote:
     Thus a node that goes by brings all its children at the same time.
 
     A library can hide an error of this object, thus the object also keeps it in `error`. `waits` is how often a read may still wait for the
-    storage. `has_nodes` says that the file is HDF5. In another file, bytes that look like a node are something else.
+    storage. `files` has the start of each file, when there is more than one. `has_nodes` says that the file is HDF5. In another file,
+    bytes that look like a node are something else.
     """
 
     def __init__(self, descriptor: int, size: int) -> None:
@@ -67,6 +71,7 @@ class Remote:
         self.error: ReadError | None = None
         self.waits: int | None = None
         self.has_nodes = False
+        self.files: Sequence[int] = ()
         self._descriptor = descriptor
         self._position = 0
         self._fetched = 0
@@ -77,7 +82,7 @@ class Remote:
 
     def plan(self, ranges: Iterable[Range]) -> None:
         self._planned = []
-        wanted = joined(ranges)
+        wanted = joined(ranges, self.files)
         self._planned = [(start, end, data) for (start, end), data in zip(wanted, self._fetch(wanted), strict=True)]
 
     def _fetch(self, ranges: Sequence[Range]) -> list[bytes]:

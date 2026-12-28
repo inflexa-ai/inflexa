@@ -29,7 +29,7 @@ afterEach(() => {
 
 test.each([
     ["recordRecentFile", () => recordRecentFile({ path: "/data/a.csv", isDir: false, analysisId: null, cap: 10 }).map(() => 1)],
-    ["writeSourceState", () => writeSourceState("s1", { stagedBytes: 7, reportJson: "{}", items: [] })],
+    ["writeSourceState", () => writeSourceState("s1", { stagedBytes: 7, provenItems: 0, changesBefore: 0, unprovenPlaces: [], reportJson: "{}", items: [] })],
     ["claimPendingStoreAdds", () => claimPendingStoreAdds().map((rows) => rows.length)],
     ["deleteProject", () => deleteProject("p1").map(({ deleted }) => deleted)],
 ] as const)("%s waits while a second process holds the write lock, then writes (scenario: Two processes write)", async (_name, write) => {

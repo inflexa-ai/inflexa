@@ -33,7 +33,7 @@ import { APICallError, type LanguageModelV4CallOptions, type LanguageModelV4Prom
 import { errAsync, ok, okAsync } from "neverthrow";
 import { z } from "zod";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
-import { ChatPartSchema } from "@inflexa-ai/harness/contracts/schemas/chat-parts.js";
+import { ChatPartSchema, StepSummaryPartSchema } from "@inflexa-ai/harness/contracts/schemas/chat-parts.js";
 import { isKnownPartType, isReconciling } from "@inflexa-ai/harness/contracts/part-registry.js";
 
 import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
@@ -294,8 +294,8 @@ function makeSandboxClient(spawns: Array<{ session: SpawnSession; spec: SandboxS
         exec: () => {
             return Promise.reject(new Error("exec: the usage tests run a tool-less agent"));
         },
-        isAlive: () => Promise.resolve({ alive: true, oomKilled: false }),
-        isAliveById: () => Promise.resolve({ alive: true, oomKilled: false }),
+        isAlive: () => Promise.resolve({ alive: true }),
+        isAliveById: () => Promise.resolve({ alive: true }),
         teardown: () => Promise.resolve(undefined),
         teardownById: () => Promise.resolve(undefined),
         waitUntilGone: () => Promise.resolve(undefined),
@@ -669,6 +669,17 @@ describe("sandbox-step post-step continuations", () => {
         });
         expect(summaryRequest.prompt[6]).toMatchObject({ role: "assistant", content: [{ type: "text", text: "described" }] });
         expect(outputFiles()).toEqual([expect.objectContaining({ path: "output/result.csv", description: "gene counts" })]);
+    });
+
+    it.each([["2,300 cells after the filter"], [undefined]])("gives the app the summary with the result line %p", async (resultLine) => {
+        const summary = "2,300 of 2,710 cells stay.";
+        const { provider } = scriptedModel([reply([text("done")]), callTools(toolCall("s1", "submit", { summary, resultLine }))]);
+
+        await runSandboxStepBody(usageStepInput(), { ...usageStepDeps(undefined), provider });
+
+        const part = dbosState.emittedParts.find(({ type }) => type === "data-step-summary");
+        expect(StepSummaryPartSchema.parse(part)).toMatchObject(resultLine === undefined ? { markdown: summary } : { markdown: summary, resultLine });
+        expect(StepSummaryPartSchema.parse(part).resultLine).toBe(resultLine);
     });
 
     it("states the request cap of the agent in the first message of the task", async () => {

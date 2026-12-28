@@ -3,7 +3,7 @@ import type { OAuthClientProvider, StoredOAuthClientInformation, StoredOAuthToke
 
 import { createInMemoryCatalog } from "../../catalog/memory.js";
 import { CredentialRefused, HostOutage, SignInRequired } from "../../catalog/sign-in.js";
-import type { CatalogOwner } from "../../catalog/types.js";
+import { ownerOf } from "../../catalog/owner.js";
 import { resolveCatalog } from "../../catalog/resolve.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { createMcpConnections, type McpConnections } from "../connections.js";
@@ -44,7 +44,11 @@ function memoryProvider(redirectUrl: string, onCallback: (url: URL) => void): OA
     };
 }
 
-const OWNER: CatalogOwner = { kind: "user", userId: "u1", analysisId: "analysis-1" };
+/** The owner that the chat of one person has in an organization. */
+const chatOwnerIn = (org: string) =>
+    ownerOf("chat", { identity: { user: "u1", org }, scope: { kind: "analysis", analysisId: `analysis-of-${org}`, projectId: "p1" }, auth: {} });
+
+const OWNER = chatOwnerIn("org-1");
 
 let fixture: McpOAuthFixture | undefined;
 let connections: McpConnections | undefined;
@@ -104,6 +108,52 @@ describe("an AuthProvider of the host", () => {
         expect(tools.unavailable).toMatchObject([
             { server: "remote", reason: "sign-in necessary", target: fixture.url, signIn: { target: { kind: "mcp", url: fixture.url } } },
         ]);
+    });
+
+    it("sends the token of the organization of the chat, for one person with one server URL in two organizations", async () => {
+        fixture = await startMcpOAuthFixture();
+        const { url } = fixture;
+        const tokens = [(await signedIn(fixture)).provider.stored()?.access_token, (await signedIn(fixture)).provider.stored()?.access_token];
+        expect(tokens).toEqual(["access-1", "access-2"]);
+        const pool = createMcpConnections();
+        connections = pool;
+        const whoamiIn = async (org: string, token: string | undefined): Promise<unknown> => {
+            const catalog = createInMemoryCatalog({
+                mcpServers: [
+                    {
+                        name: "remote",
+                        transport: { kind: "http", url, headers: {}, auth: { token: () => Promise.resolve(token) } },
+                        approval: "never",
+                        scriptable: false,
+                    },
+                ],
+            });
+            const tools = await pool.toolsFor(["remote"], await resolveCatalog(catalog), chatOwnerIn(org));
+            const output = await tools.direct.find((tool) => tool.id === "mcp__remote__whoami")?.execute({}, makeToolContext().ctx);
+            return output?._unsafeUnwrap();
+        };
+
+        expect(await whoamiIn("org-1", tokens[0])).toMatchObject({ text: "access-1" });
+        expect(await whoamiIn("org-2", tokens[1])).toMatchObject({ text: "access-2" });
+    });
+
+    it("keeps the start failure of a server in the organization where it failed", async () => {
+        fixture = await startMcpOAuthFixture();
+        connections = createMcpConnections();
+        const catalog = createInMemoryCatalog({
+            mcpServers: [
+                {
+                    name: "remote",
+                    transport: { kind: "http", url: fixture.url, headers: {}, auth: { token: () => Promise.reject(new SignInRequired()) } },
+                    approval: "never",
+                    scriptable: false,
+                },
+            ],
+        });
+        await connections.toolsFor(["remote"], await resolveCatalog(catalog), chatOwnerIn("org-1"));
+
+        expect([...connections.failuresOf(chatOwnerIn("org-1")).keys()]).toEqual(["remote"]);
+        expect([...connections.failuresOf(chatOwnerIn("org-2")).keys()]).toEqual([]);
     });
 
     for (const failure of [new HostOutage(), new CredentialRefused()]) {

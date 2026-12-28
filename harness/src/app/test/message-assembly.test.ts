@@ -12,6 +12,7 @@ import { NOT_RUN_TOOL_RESULT } from "../../memory/tool-call-integrity.js";
 import { liveIdentity, turnCredentials } from "../../loop/turn-credentials.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { reply, scriptedModel, text } from "../../testing.js";
+import { NO_PINNED_FINDINGS } from "../../workspace/pinned-findings.js";
 
 const CARD_TEXT = "[Analysis memory]\nNo adopted goal yet.";
 const ROSTER = "[Agent Roster]\nThe agents of this conversation. Each one keeps its context between your messages.\n- planner-1: idle, 1 report(s)";
@@ -63,6 +64,8 @@ function stubMemory(
         readonly cardSeen?: readonly string[];
         readonly delta?: MemoryContextRecord | null;
         readonly onReadTurn?: (input: MemoryReadTurnInput) => void;
+        /** The preferences of `user-1`, by organization. */
+        readonly preferences?: Readonly<Record<string, readonly string[]>>;
     } = {},
 ): MemoryPort {
     const unreachable = (): never => {
@@ -73,7 +76,25 @@ function stubMemory(
     const cardSeen = opts.cardSeen ?? [];
     return {
         write: unreachable,
-        recall: unreachable,
+        recall: ({ scope }) => {
+            if (scope.kind !== "user") return unreachable();
+            const texts = scope.userId === "user-1" ? (opts.preferences?.[scope.orgId] ?? []) : [];
+            const hits = texts.map((text, i) => ({
+                preference: {
+                    id: `p-${i}`,
+                    seq: i + 1,
+                    orgId: scope.orgId,
+                    userId: scope.userId,
+                    text,
+                    active: true,
+                    at: "2026-12-27T00:00:00.000Z",
+                    source: "stated" as const,
+                    author: { kind: "person" as const, id: scope.userId },
+                },
+                score: 1,
+            }));
+            return okAsync({ kind: "user" as const, hits });
+        },
         readView: unreachable,
         readTurn: (input) => {
             opts.onReadTurn?.(input);
@@ -170,7 +191,7 @@ describe("assembleMessages", () => {
         expect(userMessage.content).toContain(fortyMer);
     });
 
-    test("a report thread gets the roster and no memory record", async () => {
+    test("a report thread of a person with no preference gets no memory record", async () => {
         const { contextRecords } = await assembleMessages({
             threadId: "thread-report",
             threadType: "report",
@@ -183,6 +204,103 @@ describe("assembleMessages", () => {
         });
 
         expect(contextRecords.map(contentText)).toEqual([ROSTER]);
+    });
+
+    test("a report thread gets the preferences of the person one time, and nothing else of the memory", async () => {
+        const memory = stubMemory({ preferences: { "org-1": ["Use Vancouver citations.", "Write for clinicians."] } });
+        const turn = (window: ModelMessage[]) =>
+            assembleMessages({
+                threadId: "thread-report",
+                threadType: "report",
+                analysisId: "analysis-1",
+                userId: "user-1",
+                orgId: "org-1",
+                userInput: "draft the summary",
+                rosterContext: ROSTER,
+                history: stubHistory(window),
+                memory,
+            });
+
+        const first = await turn([]);
+        const second = await turn([first.userMessage, ...first.contextRecords]);
+
+        expect(first.contextRecords.map(contentText)).toEqual([
+            ROSTER,
+            "[Preferences from earlier chats]\nYour preferences:\n- Use Vancouver citations.\n- Write for clinicians.",
+        ]);
+        expect(second.contextRecords).toEqual([]);
+    });
+
+    test("a report thread in another organization loses the preferences of the first one", async () => {
+        const memory = stubMemory({ preferences: { "org-1": ["Use Vancouver citations."], "org-2": ["Write in British English."] } });
+        const turn = (orgId: string | undefined, window: ModelMessage[]) =>
+            assembleMessages({
+                threadId: "thread-report",
+                threadType: "report",
+                analysisId: "analysis-1",
+                userId: "user-1",
+                orgId,
+                userInput: "draft the summary",
+                history: stubHistory(window),
+                memory,
+            });
+
+        const first = await turn("org-1", []);
+        const window = [first.userMessage, ...first.contextRecords];
+        const other = await turn("org-2", window);
+        const none = await turn(undefined, window);
+
+        expect(contentText(presentLast(first.contextRecords))).toContain("Vancouver");
+        expect(other.history.map(contentText).join()).not.toContain("Vancouver");
+        expect(contentText(presentLast(other.contextRecords))).toContain("British English");
+        expect(none.history.map(contentText).join()).not.toContain("Vancouver");
+        expect(none.contextRecords).toEqual([]);
+    });
+
+    test("a report thread drops a preference that a memory gives for another person or organization", async () => {
+        const memory = stubMemory({ preferences: { "org-1": ["Write for clinicians."] } });
+        const cardFor = async (owner: { readonly orgId: string; readonly userId: string }) => {
+            const leaky: MemoryPort = { ...memory, recall: (input) => memory.recall({ ...input, scope: { kind: "user", ...owner } }) };
+            const { contextRecords } = await assembleMessages({
+                threadId: "thread-report",
+                threadType: "report",
+                analysisId: "analysis-1",
+                userId: "user-1",
+                orgId: "org-2",
+                userInput: "draft the summary",
+                history: stubHistory([]),
+                memory: leaky,
+            });
+            return contextRecords;
+        };
+
+        expect(await cardFor({ orgId: "org-1", userId: "user-1" })).toEqual([]);
+    });
+
+    test("a pinned-findings record comes with a new list only, and an empty list only after a list", async () => {
+        const turn = (pinned: string | undefined, window: ModelMessage[]) =>
+            assembleMessages({
+                threadId: "thread-1",
+                threadType: "conversation",
+                analysisId: "analysis-1",
+                userId: "user-1",
+                userInput: "go on",
+                pinnedFindingsContext: pinned === undefined ? undefined : { text: pinned, analysisIds: ["analysis-2"] },
+                history: stubHistory(window),
+                memory: stubMemory(),
+            });
+        const pinsOf = (records: readonly ModelMessage[]) => records.filter((record) => contextRecordOf(record)?.kind === "pinned-findings").map(contentText);
+        const list = "[Pinned Findings]\n- this analysis, finding f1: MX1 rises.";
+
+        const never = await turn(NO_PINNED_FINDINGS, []);
+        const first = await turn(list, []);
+        const window = [first.userMessage, ...first.contextRecords];
+
+        expect(pinsOf(never.contextRecords)).toEqual([]);
+        expect(pinsOf(first.contextRecords)).toEqual([list]);
+        expect(pinsOf((await turn(list, window)).contextRecords)).toEqual([]);
+        expect(pinsOf((await turn(undefined, window)).contextRecords)).toEqual([]);
+        expect(pinsOf((await turn(NO_PINNED_FINDINGS, window)).contextRecords)).toEqual([NO_PINNED_FINDINGS]);
     });
 
     test("a report thread loads a view that keeps the seed", async () => {
@@ -575,7 +693,7 @@ describe("assembleMessages — context records", () => {
         // On resume, replacing credential + identity via turnCredentials.put updates liveIdentity immediately
         // so memoryOrgGuard strips stale preferences from the opening tenant on the next model call.
         const resumeThread = "thread-resume-tenant-swap";
-        turnCredentials.put(resumeThread, guardSessionOrgA.auth, { user: "user-1", org: "org-a" });
+        turnCredentials.put(resumeThread, { auth: guardSessionOrgA.auth, identity: { user: "user-1", org: "org-a" } });
         try {
             const liveSession = {
                 ...guardSessionOrgA,
@@ -590,7 +708,7 @@ describe("assembleMessages — context records", () => {
             await wrappedLive.doStream({ prompt: basePrompt });
             expect(JSON.stringify(liveScripted.calls[0]?.prompt)).toContain("Live Org A pref");
 
-            turnCredentials.put(resumeThread, guardSessionOrgB.auth, { user: "user-1", org: "org-b" });
+            turnCredentials.put(resumeThread, { auth: guardSessionOrgB.auth, identity: { user: "user-1", org: "org-b" } });
             await wrappedLive.doStream({ prompt: basePrompt });
             expect(JSON.stringify(liveScripted.calls[1]?.prompt)).not.toContain("Live Org A pref");
             expect(JSON.stringify(liveScripted.calls[1]?.prompt)).not.toContain("Recalled Org A pref");

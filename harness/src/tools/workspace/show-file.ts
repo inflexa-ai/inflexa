@@ -3,21 +3,28 @@
  *
  * The card holds paths only, and a host resolves each file when a person opens it. An entry holds the path below the
  * root of its analysis, with the marker `fromAnalysis` for another analysis, or the canonical path of a project file.
- * The id of the card comes from its files, thus an identical call gives the same id.
+ * With a view, the card also opens its one file beside the chat, in a new tab or as a change of the open one.
+ * The id of the card comes from its files, thus an identical call gives the same id. With a view, it also comes from the call.
  */
 
-import { ok, type Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { presentFirst } from "../../lib/present.js";
 import { z } from "zod";
 
 import { unwrapOrThrow } from "../../lib/result.js";
+import { readOpenView } from "../../app/open-view.js";
 import type { FileReferenceEntry } from "../../contracts/chat-parts.js";
-import { deriveRunId, fileGroupHash, fileReferenceCard, MAX_FILES } from "../../memory/card-builders.js";
+import { ViewSchema, type LiveView, type View } from "../../contracts/view.js";
+import { deriveRunId, fileGroupHash, fileReferenceCard, liveViewOf, MAX_FILES } from "../../memory/card-builders.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { validatePath } from "../lib/path-validation.js";
+import { shortViewInput, viewOfShort } from "./short-view.js";
 
-type ShowFileOutput = { shown: false; reason: "invalid_path" } | { shown: true; id: string };
+type ShowFileOutput =
+    | { shown: false; reason: "invalid_path" | "not_in_the_open_tab" }
+    | { shown: false; reason: "invalid_view"; detail: string }
+    | { shown: true; id: string };
 
 const ShowFileInputSchema = z.object({
     title: z.string().optional().describe("Group heading shown above the card or gallery"),
@@ -37,9 +44,20 @@ const ShowFileInputSchema = z.object({
         .describe(
             `The files to show together, 1 to ${MAX_FILES} per call; multiple render as ONE gallery card. Pass all the figures that one prose section discusses in a single call. Figures for different sections go in separate calls.`,
         ),
+    view: shortViewInput
+        .optional()
+        .describe(
+            "For one file: how it opens beside the chat, and only the controls that you set. In the open tab, each control that you do not name stays as the person set it.",
+        ),
+    tab: z
+        .enum(["new", "open"])
+        .optional()
+        .describe(
+            "With `view`. `new` opens the view in a new tab, for the one view that is your answer. `open` changes the tab of `[Open View]`, only when the person asks to change what they see. Absent: the card links to the view.",
+        ),
 });
 
-/** `readAccess` decides each absolute path, with the view of the session. */
+/** `readAccess` decides each path, with the view of the session. */
 export function createShowFileTool({ readAccess }: Pick<WorkspaceFilesystem, "readAccess">): Tool<z.infer<typeof ShowFileInputSchema>, ShowFileOutput> {
     return defineTool({
         id: "show_file",
@@ -54,6 +72,8 @@ export function createShowFileTool({ readAccess }: Pick<WorkspaceFilesystem, "re
             "Discover paths with `workspace_search` or `list_files`. " +
             "The tool checks each path, not that the file exists, so a wrong path fails only when the user views the card; " +
             "`shown: false` with `invalid_path` means a path has a `..` segment, names a place that you cannot read, or names a whole drive or analysis. " +
+            "With `view`, one file opens beside the chat as you describe it, for example a map of cells colored by a gene. For a chart of a table, use `draw_chart` and `show_user`. " +
+            '`not_in_the_open_tab` means that the open tab does not show this file as this kind: use `tab: "new"`. ' +
             "Up to 10 files per call, rendered as one gallery: pass all the figures that one prose section discusses in one call. " +
             "Markdown image syntax that points at a workspace file does not render, so this tool is the only way to show one.",
         inputSchema: ShowFileInputSchema,
@@ -61,35 +81,48 @@ export function createShowFileTool({ readAccess }: Pick<WorkspaceFilesystem, "re
         // `.min(1)` on `files` makes index 0 total after the parse.
         describeCall: ({ files }) => (files.length === 1 ? presentFirst(files, "the shown file").path : `${files.length} files`),
         execute: async (input, ctx): Promise<Result<ShowFileOutput, ToolError>> => {
-            const absolute = input.files.filter((file) => file.path.startsWith("/"));
-            const decisions =
-                absolute.length === 0
-                    ? []
-                    : unwrapOrThrow(
-                          await readAccess.allows(
-                              ctx.session,
-                              absolute.map((file) => file.path),
-                          ),
-                      );
-            const decided = new Map(absolute.map((file, index) => [file.path, decisions[index]]));
+            const isMalformed = ({ path }: { readonly path: string }): boolean => !path.startsWith("/") && validatePath(path) !== null;
+            // A malformed path yields no card — an expected outcome the model can self-correct.
+            if (input.files.some(isMalformed)) return ok({ shown: false as const, reason: "invalid_path" as const });
+            const decisions = unwrapOrThrow(
+                await readAccess.allows(
+                    ctx.session,
+                    input.files.map((file) => file.path),
+                ),
+            );
             const entries: Omit<FileReferenceEntry, "runId">[] = [];
-            for (const file of input.files) {
-                const decision = decided.get(file.path);
-                if (decision === undefined) {
-                    // A malformed/traversal path yields no card — an expected outcome the model can self-correct.
-                    if (validatePath(file.path) !== null) return ok({ shown: false as const, reason: "invalid_path" as const });
-                    entries.push({ path: file.path, caption: file.caption });
-                    continue;
-                }
-                if (decision.kind !== "ok" || validatePath(decision.relative) !== null) return ok({ shown: false as const, reason: "invalid_path" as const });
+            const canonical: string[] = [];
+            for (const [index, { caption }] of input.files.entries()) {
+                const decision = decisions[index];
+                if (decision?.kind !== "ok" || validatePath(decision.relative) !== null) return ok({ shown: false as const, reason: "invalid_path" as const });
                 const path = decision.root.kind === "index_root" ? decision.canonical : decision.relative;
-                entries.push({ path, caption: file.caption, fromAnalysis: decision.fromAnalysis });
+                entries.push({ path, caption, fromAnalysis: decision.fromAnalysis });
+                canonical.push(decision.canonical);
             }
-            const card = fileReferenceCard(input.title, entries);
+            const live = await liveViewIn(input, canonical, () => readOpenView(readAccess, ctx));
+            if (live.isErr()) return ok({ shown: false as const, ...live.error });
+            const card = fileReferenceCard(input.title, entries, live.value && { liveView: live.value, callId: ctx.invocationId });
             await ctx.emit({ type: "data-file-reference", source: ctx.session.provenance, data: card });
             return ok({ shown: true as const, id: card.id });
         },
     });
+}
+
+type NoView = { reason: "not_in_the_open_tab" } | { reason: "invalid_view"; detail: string };
+
+async function liveViewIn(
+    { view: short, tab }: z.infer<typeof ShowFileInputSchema>,
+    [path, ...others]: readonly string[],
+    openView: () => Promise<View | undefined>,
+): Promise<Result<LiveView | undefined, NoView>> {
+    const invalid = (detail: string): NoView => ({ reason: "invalid_view", detail });
+    if (short === undefined) return tab === undefined ? ok(undefined) : err(invalid("give `view` with `tab`"));
+    if (path === undefined || others.length > 0) return err(invalid("a `view` is for one file"));
+    const open = tab === "open" ? await openView() : ViewSchema.parse({ kind: short.kind, source: { path } });
+    if (open?.kind !== short.kind || !("source" in open) || open.source.path !== path) return err({ reason: "not_in_the_open_tab" });
+    return viewOfShort(short, open)
+        .map((view) => liveViewOf(view, path, tab ?? null))
+        .mapErr(invalid);
 }
 
 /** Exposed for tests. */

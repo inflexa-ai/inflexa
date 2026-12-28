@@ -162,6 +162,8 @@ export type OnTurnStarted = (turn: {
     readonly threadId: string;
     readonly turnId: string;
     readonly origin: TurnOrigin;
+    /** The first start of the turn, in epoch milliseconds. A recovery gives the same value, thus a host can tell it from a new turn. */
+    readonly startedAtMs: number;
 }) => void | Promise<void>;
 
 /** The values of a turn that a host opens. */
@@ -684,7 +686,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 return { kind: "queued", turnId: holder, itemId };
             }
 
-            turnCredentials.put(request.threadId, session.auth, session.identity);
+            turnCredentials.put(request.threadId, session);
             const input: ChatTurnInput = {
                 turnId,
                 analysisId: request.analysisId,
@@ -956,7 +958,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                 session: agentSession,
                 userInput: input.userText,
                 references: input.references,
-                ...(await readTurnContext(deps, session, input.threadId)),
+                ...(await readTurnContext(deps, session, input)),
                 history,
                 memory,
                 logger: deps.logger,
@@ -1098,7 +1100,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                 : workflowApproval({
                       gateway: deps.askGateway,
                       workflowId: input.turnId,
-                      scope: { analysisId: input.analysisId, userId: input.userId, threadId: input.threadId },
+                      scopeNow: () => ({ analysisId: input.analysisId, orgId: session.identity.org, userId: input.userId, threadId: input.threadId }),
                       stepPrefix: "chat-turn",
                       emitPart: async (part) => {
                           await writer.emit({ type: "data-ask", data: part });
@@ -1184,7 +1186,13 @@ function refusedAtStart(reason: string): StartRefusal {
 async function turnStartRefusal(deps: TurnWorkflowDeps, input: ChatTurnInput, pause: InPlacePause, signal: AbortSignal): Promise<StartRefusal | undefined> {
     const { onTurnStarted } = deps;
     if (onTurnStarted === undefined) return undefined;
-    const turn = { analysisId: input.analysisId, threadId: input.threadId, turnId: input.turnId, origin: input.origin ?? "user" };
+    const turn = {
+        analysisId: input.analysisId,
+        threadId: input.threadId,
+        turnId: input.turnId,
+        origin: input.origin ?? "user",
+        startedAtMs: input.startedAtMs,
+    };
     try {
         await readAfterOutage(pause, async () => await onTurnStarted(turn), signal);
         return undefined;

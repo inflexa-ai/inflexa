@@ -140,7 +140,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
         });
 
         await initCortexState(pool);
-        const { rows } = await pool.query<{ name: string }>("SELECT name FROM cortex_migration");
+        const { rows } = await pool.query<{ name: string }>("SELECT name FROM cortex_migration ORDER BY name");
         expect(rows.map((row) => row.name)).toEqual([
             "20260927120000_baseline",
             "20260927180000_thread_title_set_by_user",
@@ -216,6 +216,12 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261225180000_keep_the_names_of_the_slices",
             "20261226090000_drop_the_guidance_corpus",
             "20261226200000_keep_the_target_of_a_link",
+            "20261226210000_keep_the_regions_of_a_file",
+            "20261227120000_split_the_listing_and_the_outputs",
+            "20261227200000_keep_the_line_about_an_analysis",
+            "20261228090000_keep_a_user_grant_in_one_organization",
+            "20261228100000_keep_the_models_of_a_step",
+            "20261228110000_give_a_chat_to_a_person_who_wrote_in_it",
         ]);
     }, 20_000);
 });

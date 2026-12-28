@@ -262,7 +262,6 @@ describe("the agents", () => {
                     observer: createSwappableProvider(unboundProvider()),
                 },
                 rebuildProvider: unboundProvider,
-                swapSandboxEmitters: () => undefined,
                 connection: { mode: "cliproxy", provider, agents: {} },
                 initialSelections: { conversation: selection, sandbox: selection, observer: selection },
             });

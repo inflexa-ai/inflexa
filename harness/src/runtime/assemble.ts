@@ -41,6 +41,7 @@ import type { UsageRecorder } from "../billing/usage-recorder.js";
 import type { ProjectDownloadOptions } from "../downloads/port.js";
 import { refreshIndexRootFacts, type IndexRootFacts, type IndexRootFactsParams, type IndexRootFactsRefusal } from "../tasks/index-root-facts.js";
 import type { DownloadToolBase } from "../tools/downloads/download.js";
+import type { ListPinnedFindings } from "../workspace/pinned-findings.js";
 import type { ResolveProjectView } from "../workspace/project-view.js";
 import type { ResourcePolicy } from "../config/resource-limits.js";
 import { registerSubAgent, type SubAgentPauses, type SubAgentRegistrar } from "../loop/sub-agent.js";
@@ -82,6 +83,7 @@ import { createToolOutputStore } from "../state/tool-outputs.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
 import { withSessionItems, type SyncSessionFile } from "../workspace/session-files.js";
 import { createAskGateway, type AskGateway } from "../tools/approval/gateway.js";
+import { resolveReportAssetFromInstallation } from "../report-render/asset-lookup.js";
 import type { ResolveReportAsset } from "../report-render/assets.js";
 import { createReportReads, type ReportReads } from "../app/report-reads.js";
 import type { CatalogServices, McpServerFailure } from "../catalog/equip.js";
@@ -163,6 +165,7 @@ export type ConversationAssemblyDeps = Omit<
     | "services"
     | "anchorReportSession"
     | "toolOutputStore"
+    | "resolveReportAsset"
     | "registerSubAgent"
     | "syncSessionFile"
     | "downloads"
@@ -199,6 +202,8 @@ export type CoreRuntimeDeps = {
      * harness ships no realization: each embedder gives the view of its own project model and access control.
      */
     readonly resolveProjectView: ResolveProjectView;
+    /** The findings that the persons of a project pinned. The chat agent gets them in each conversation. Absent: the host has no pins. */
+    readonly listPinnedFindings?: ListPinnedFindings;
     /**
      * The agent catalogs of the host: one catalog for each owner, with the agents, the skills, the templates, the
      * connector settings, the MCP servers, and the credentials of that owner. The harness reads a catalog when it uses
@@ -257,7 +262,7 @@ export type CoreRuntimeDeps = {
      */
     readonly makeReportReferenceResolver?: MakeReportReferenceResolver;
     /**
-     * The lookup of the files that the report pictures and the report files read (`REPORT_ASSETS`): the picture library
+     * The lookup of the files that the pictures of a chat, the report pictures, and the report files read (`REPORT_ASSETS`): the picture library
      * and the fonts. Absent, the harness resolves each specifier against its own installation. An embedder that ships the
      * bytes packed, for example a compiled single-file binary with no `node_modules` tree, materializes them to disk and
      * binds its own lookup here.
@@ -279,10 +284,11 @@ export type CoreRuntimeDeps = {
      */
     readonly provenance?: ProvenanceSeam;
     /**
-     * The host copy of each file that a chat thread or a report session writes outside a run. A host that keeps the
-     * files of an analysis in its own store binds it, and each write reaches it with its bytes and its owner: the
-     * thread for the scratch files of a session, and the analysis for a `write_file` or `edit_file` write. Absent,
-     * the files stay in the workspace tree, with a row of the artifact ledger, which is the whole local path.
+     * The host copy of each file that a session writes outside a step. A host that keeps the files of an analysis in
+     * its own store binds it, and each write reaches it with its bytes and its owner: the thread for a file of a chat or
+     * of a report session, and the run for its synthesis. The run can end directly after the call for its synthesis, thus
+     * the host takes in the call each right that it needs later. Absent, the files stay in the workspace tree, with a row
+     * of the artifact ledger, which is the whole local path.
      */
     readonly syncSessionFile?: SyncSessionFile;
     /**
@@ -631,6 +637,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         toolOutputStore,
         scriptRuntime: conversation.scriptRuntime,
         usageRecorder,
+        syncSessionFile,
         logger: conversation.logger,
         pauseOf: (run, emit) =>
             workPause({
@@ -672,6 +679,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         logger: conversation.logger,
     });
 
+    const resolveReportAsset = deps.resolveReportAsset ?? resolveReportAssetFromInstallation;
     const conversationAgent = createConversationAgent({
         ...conversation,
         executeAnalysisWorkflow: executeAnalysis,
@@ -679,6 +687,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         anchorReportSession: reportSession.ensureSessionState.bind(reportSession),
         usageRecorder,
         toolOutputStore,
+        resolveReportAsset,
         services,
         runModels,
         // The start tool passes it to the spawn, which emits the creation of a
@@ -731,7 +740,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         derivations: reportSession.derivations,
         threads: reportThreads,
         makeResolver: makeReportResolver,
-        resolveAsset: deps.resolveReportAsset,
+        resolveAsset: resolveReportAsset,
         provenance: deps.provenance,
         syncSessionFile,
         logger: conversation.logger,
@@ -765,6 +774,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         logger: conversation.logger,
         provenance: deps.provenance,
         resolveProjectView: deps.resolveProjectView,
+        listPinnedFindings: deps.listPinnedFindings,
         readAccess: conversation.workspaceFs.readAccess,
         agents: agentResolver,
         provider: conversation.provider,
@@ -819,7 +829,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             versions: reportVersionStore,
             makeResolver: makeReportResolver,
             readAccess: conversation.workspaceFs.readAccess,
-            resolveAsset: deps.resolveReportAsset,
+            resolveAsset: resolveReportAsset,
             logger: conversation.logger,
         }),
         workflows: {

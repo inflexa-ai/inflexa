@@ -8,10 +8,28 @@
  * leave such a member out, and the parse gives it back. The other defaults are the kind `region` of a region filter of
  * cells, and the plane `axial` of a volume.
  *
- * Browser-safe: imports only `zod`.
+ * Browser-safe: imports only `zod` and the modules beside it.
  */
 
 import { z } from "zod";
+
+import { MAX_REGION_CORNERS, MIN_REGION_CORNERS, RegionPointSchema, VOLUME_PLANES } from "./file-regions.js";
+import {
+    boxRule,
+    column,
+    group,
+    isRising,
+    lassoCorners,
+    lassoRule,
+    orNull,
+    partRange,
+    RANGE_ENDS,
+    rangeRule,
+    valuesRule,
+    ViewRegionSchema,
+} from "./row-rules.js";
+
+export { isInRange, lassoTest, MAX_LASSO_CORNERS, ViewRegionSchema, type LassoRule, type ViewGroup, type ViewRegion } from "./row-rules.js";
 
 /** The version of the shape. Each holder of a `View` keeps the version beside it: the reference of a message, and the state of an app. */
 export const VIEW_VERSION = 1;
@@ -21,13 +39,10 @@ export const MAX_VIEW_NAMES = 50;
 /** The rows that one filter names, and the values of one filter. */
 export const MAX_FILTER_ITEMS = 100;
 export const MAX_VIEW_FILTERS = 32;
-export const MAX_LASSO_CORNERS = 64;
 /** The genes that the table of the cells shows as columns. */
-const MAX_TABLE_GENES = 50;
+export const MAX_TABLE_GENES = 50;
 
-const column = (text?: string): z.ZodString => (text === undefined ? z.string().min(1) : z.string().min(1).describe(text));
 const id = z.string().min(1);
-const orNull = <Schema extends z.ZodType>(schema: Schema): z.ZodDefault<z.ZodNullable<Schema>> => schema.nullable().default(null);
 const listOf = <Item extends z.ZodType>(item: Item, most: number): z.ZodDefault<z.ZodArray<Item>> => z.array(item).max(most).default([]);
 
 const significance = z.number().positive().max(1);
@@ -296,72 +311,6 @@ const source = z.strictObject({ path: z.string().min(1), version: orNull(z.strin
 export const ViewRowSchema = z.strictObject({ row: z.int().min(0), name: z.string() });
 export type ViewRow = z.infer<typeof ViewRowSchema>;
 
-const corner = z.tuple([z.number(), z.number()]);
-const lassoCorners = z.array(corner).min(3).max(MAX_LASSO_CORNERS);
-
-const RANGE_ENDS = { message: "`from` is at most `to`.", path: ["from"] };
-const isRising = ({ from, to }: { readonly from: number; readonly to: number }): boolean => from <= to;
-const rangeMembers = { column: column(), from: z.number(), to: z.number() };
-const columnRange = z.strictObject(rangeMembers).refine(isRising, RANGE_ENDS);
-/** Absent and not null, thus a rule with no group keeps the members of a filter with no group. */
-const group = z
-    .strictObject({ column: column(), value: z.string().nullable().describe("Null is the rows with no value.") })
-    .optional()
-    .describe("Only the rows of one group of the chart, for example of one segment of a bar.");
-const partRange = { kind: z.literal("range").describe("The numbers from one end to the other, with both ends."), ...rangeMembers, group };
-const rangeRule = z.strictObject(partRange).refine(isRising, RANGE_ENDS);
-
-/** The rows whose numbers in two columns are in both ranges, with the ends in them. The numbers are the ones of the columns, also where the axis draws a logarithm. */
-const boxRule = z.strictObject({ kind: z.literal("box"), x: columnRange, y: columnRange });
-
-/** An axis on which a person drew a lasso, because the rows inside it must stay the same when the chart takes other axes. */
-const lassoAxis = z.strictObject({
-    column: column(),
-    log: z.boolean().default(false).describe("Whether the axis draws the logarithm, as a volcano plot does for the p value."),
-    zero: orNull(z.number().positive()).describe("The value at whose place a logarithm draws a 0. Null is no place."),
-});
-
-/** The rows inside a line around them. A corner holds the numbers of the two columns, and the line between two corners is straight on the axes of the rule. */
-const lassoRule = z.strictObject({ kind: z.literal("lasso"), x: lassoAxis, y: lassoAxis, corners: lassoCorners });
-
-export const ViewRegionSchema = z.discriminatedUnion("kind", [boxRule, lassoRule]);
-export type ViewRegion = z.infer<typeof ViewRegionSchema>;
-export type LassoRule = Extract<ViewRegion, { kind: "lasso" }>;
-
-/** The test of a point, in the numbers of the two columns. A missing value is `NaN`, and it is in no lasso. */
-export function lassoTest(rule: LassoRule): (x: number, y: number) => boolean {
-    const xOf = placeOn(rule.x);
-    const yOf = placeOn(rule.y);
-    const corners = rule.corners.map(([x, y]) => [cornerOn(rule.x, x), cornerOn(rule.y, y)] as const);
-    return (x, y) => isInside(xOf(x), yOf(y), corners);
-}
-
-function placeOn({ log, zero }: LassoRule["x"]): (value: number) => number {
-    if (!log) return (value) => value;
-    const zeroPlace = zero === null ? Number.NaN : Math.log10(zero);
-    return (value) => (value === 0 ? zeroPlace : Math.log10(value));
-}
-
-/** An app computes a corner from its place on the screen, and a place past the smallest number gives a 0. No row is past that number. */
-function cornerOn({ log }: LassoRule["x"], value: number): number {
-    return log ? Math.log10(Math.max(value, Number.MIN_VALUE)) : value;
-}
-
-/** Whether a point is inside a closed line: a ray from it crosses the line an odd number of times. A point with a `NaN` is outside. */
-function isInside(x: number, y: number, corners: readonly (readonly [number, number])[]): boolean {
-    let inside = false;
-    let last = corners.at(-1);
-    for (const corner of corners) {
-        if (last !== undefined) {
-            const [x1, y1] = last;
-            const [x2, y2] = corner;
-            if (y1 > y !== y2 > y && x < (x2 - x1) * ((y - y1) / (y2 - y1)) + x1) inside = !inside;
-        }
-        last = corner;
-    }
-    return inside;
-}
-
 /** The conditions of a number, and of a text. A condition of a text ignores the case. */
 export const NUMBER_TESTS = [
     "equals",
@@ -398,16 +347,8 @@ export const ViewFilterSchema = z.discriminatedUnion("kind", [
 ]);
 export type ViewFilter = z.infer<typeof ViewFilterSchema>;
 
-/** The rule of a range and of each side of a box: both ends are in it. A missing number is in no range. */
-export function isInRange(value: number, { from, to }: { readonly from: number; readonly to: number }): boolean {
-    return value >= from && value <= to;
-}
-
 const rowRule = z.strictObject({ kind: z.literal("row"), ...ViewRowSchema.shape });
 const rowsRule = z.strictObject(rowList);
-
-/** The rows of one group of a chart. */
-export type ViewGroup = NonNullable<z.infer<typeof group>>;
 
 /** What the person selected. A rule names it, thus a selection of any size has one length. */
 export const ViewSelectionRuleSchema = z.discriminatedUnion("kind", [
@@ -418,14 +359,20 @@ export const ViewSelectionRuleSchema = z.discriminatedUnion("kind", [
     rowsRule,
     z.strictObject({ kind: z.literal("cell"), ...ViewRowSchema.shape, column: column() }),
     z.strictObject({ kind: z.literal("column"), column: column() }),
-    z.strictObject({ kind: z.literal("values"), column: column(), values: z.array(z.string()).min(1).max(MAX_VIEW_NAMES), group }),
+    valuesRule(MAX_VIEW_NAMES),
+    z.strictObject({ kind: z.literal("saved"), id, name: z.string().min(1) }).describe("A saved region of the table."),
 ]);
 export type ViewSelectionRule = z.infer<typeof ViewSelectionRuleSchema>;
 
 /** `count` is null until the app counted the rows of the rule, and `names` holds the first of them. */
 const selected = { count: orNull(z.int().min(0)), names: listOf(z.string(), MAX_VIEW_NAMES) };
 
-export const ViewSelectionSchema = z.strictObject({ rule: ViewSelectionRuleSchema, ...selected });
+/** The rows of the file that the app read. `of` is null when nobody counted them. The selection holds no row past the read ones. */
+const partlyRead = orNull(z.strictObject({ rows: z.int().min(0), of: orNull(z.int().min(0)) })).describe(
+    "Null means that the app read the whole table. Else the count and the names come from the first `rows` of the `of` rows only.",
+);
+
+export const ViewSelectionSchema = z.strictObject({ rule: ViewSelectionRuleSchema, ...selected, read: partlyRead });
 export type ViewSelection = z.infer<typeof ViewSelectionSchema>;
 
 /** The limits in the numbers that the axis shows, or null for the limits of the data. `log` is for an axis that the chart does not draw as a logarithm itself. */
@@ -440,14 +387,12 @@ const pointSize = orNull(z.number().positive().max(20));
 /** The groups that the legend hides. Null names the rows with no group, because a group can have an empty name. */
 const hiddenGroups = listOf(z.string().nullable(), MAX_FILTER_ITEMS);
 
-const textSize = orNull(z.enum(["small", "medium", "large"]));
-
 /** Each null is the value of the chart itself. */
 const look = z
     .strictObject({
         opacity,
         pointSize,
-        textSize,
+        textSize: orNull(z.enum(["small", "medium", "large"])),
         hideGrid: z.boolean().default(false),
         hideGuides: z.boolean().default(false).describe("The lines of the cut-offs."),
         samples: orNull(z.boolean()).describe("One point for each row over the bars of means or the boxes."),
@@ -466,12 +411,30 @@ const tableState = z
     .prefault({});
 
 const pair = z.tuple([z.number(), z.number()]);
+const lowToHigh = pair.refine(([low, high]) => low < high, { message: "The low end is less than the high end." });
+
+/** The zoomed part of a chart of points. It is apart from the limits of `axes`, which a person typed and which stay when the zoom ends. */
+const chartCamera = orNull(z.strictObject({ x: lowToHigh, y: lowToHigh })).describe(
+    "The part of the chart that shows, in the unit of the limits of the axes. Null shows the whole chart.",
+);
+
+const hideRegions = z.boolean().default(false).describe("The saved regions on the content.");
+
+const saved = orNull(z.strictObject({ id, name: z.string().min(1) })).describe("The saved region that the shape shows. Null is a shape that nobody saved.");
 
 /** A place on one map of cells, in the values of its axes. */
 const cellRegion = z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("box"), x: pair, y: pair }),
-    z.strictObject({ kind: z.literal("lasso"), corners: lassoCorners }),
+    z.strictObject({ kind: z.literal("box"), x: pair, y: pair, saved }),
+    z.strictObject({ kind: z.literal("lasso"), corners: lassoCorners, saved }),
 ]);
+
+const imageRegion = z.union([z.strictObject({ x: pair, y: pair, saved }), z.strictObject({ corners: lassoCorners, saved })]);
+
+const volumeRegion = z.strictObject({
+    corners: z.array(RegionPointSchema).min(MIN_REGION_CORNERS).max(MAX_REGION_CORNERS),
+    through: orNull(RegionPointSchema).describe("A point on the last slice of the region. Null is one slice."),
+    saved,
+});
 
 /** One condition of the shown cells. A filter with no kind is a region. */
 const cellFilter = z.discriminatedUnion("kind", [
@@ -485,7 +448,12 @@ const cellFilter = z.discriminatedUnion("kind", [
     rowsFilter,
 ]);
 
+export const STRUCTURE_COLORINGS = ["secondary", "confidence", "chain"] as const;
+export const ResiduesSchema = z.strictObject({ chain: z.string(), start: z.int(), end: z.int() });
+
 const GENOME_TRACKS = ["genes", "coverage", "reads", "variants"] as const;
+
+const labelPoints = listOf(ViewRowSchema, MAX_VIEW_NAMES).describe("The points that show their name beside them.");
 
 const CELL_COLUMN =
     "A column names a column of the cells, else the names of the cells, else the gene of that name. The names of the cells have the name of the index in the file, or `cell` when the index has no name.";
@@ -494,15 +462,17 @@ export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({
         kind: z.literal("table"),
         source,
+        sheet: orNull(z.string().min(1)).describe("The name of the sheet of a workbook. Null is its first sheet."),
         form,
         chart: orNull(ViewChartSchema).describe("Null lets the app pick the chart from the columns."),
         axes: z.strictObject({ x: axis, y: axis }).prefault({}),
+        camera: chartCamera,
         filters: listOf(ViewFilterSchema, MAX_VIEW_FILTERS),
         table: tableState,
         labels: z
             .strictObject({
                 top: orNull(z.int().min(0).max(MAX_VIEW_NAMES)).describe("The count of the names that the chart picks. Null is the count of the chart."),
-                points: listOf(ViewRowSchema, MAX_VIEW_NAMES).describe("The points that show their name beside them."),
+                points: labelPoints,
             })
             .prefault({}),
         selection: orNull(ViewSelectionSchema),
@@ -516,10 +486,13 @@ export const ViewSchema = z.discriminatedUnion("kind", [
             z.discriminatedUnion("kind", [
                 z.strictObject({ kind: z.literal("page"), page: z.int().min(1) }),
                 z.strictObject({ kind: z.literal("line"), line: z.int().min(1) }),
+                z
+                    .strictObject({ kind: z.literal("cells"), from: z.int().min(1), to: z.int().min(1) })
+                    .refine(isRising, RANGE_ENDS)
+                    .describe("The cells of a notebook by their place in the file, not by their execution count."),
             ]),
         ),
         hideCode: z.boolean().default(false).describe("The code of a notebook."),
-        textSize,
     }),
     z.strictObject({ kind: z.literal("run"), runId: id, stepId: orNull(id) }),
     z.strictObject({ kind: z.literal("plan"), planId: id }),
@@ -546,6 +519,9 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         pointSize,
         hiddenGroups,
         hideNames: z.boolean().default(false).describe("The names of the groups on the map."),
+        hideRegions,
+        camera: chartCamera,
+        labels: z.strictObject({ points: labelPoints }).prefault({}),
         filters: listOf(cellFilter, MAX_VIEW_FILTERS).describe(CELL_COLUMN),
         table: tableState.describe(CELL_COLUMN),
         genes: listOf(z.string().min(1), MAX_TABLE_GENES).describe("The genes that the table shows as columns."),
@@ -569,12 +545,13 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         camera: orNull(z.strictObject({ center: pair, zoom: z.number().positive() })).describe(
             "The middle in pixels of the full image, and the pixels of the screen for each pixel of the full image. Null shows the whole image.",
         ),
-        region: orNull(z.strictObject({ x: pair, y: pair })).describe("The selected rectangle of the shown image, in its pixels."),
+        hideRegions,
+        region: orNull(imageRegion).describe("The selected rectangle or free shape of the shown image, in pixels of the full image."),
     }),
     z.strictObject({
         kind: z.literal("volume"),
         source,
-        plane: z.enum(["axial", "coronal", "sagittal"]).default("axial"),
+        plane: z.enum(VOLUME_PLANES).default("axial"),
         place: orNull(z.tuple([z.number(), z.number(), z.number()])).describe("The point of the three planes, in mm."),
         slice: orNull(z.int().min(0)).describe(
             "From 0, as the slider counts: along the shown plane from the right, the back, or the feet of the patient, or in the order of the series for tilted and uneven slices. `place` wins over it. Null of both is the middle.",
@@ -583,6 +560,8 @@ export const ViewSchema = z.discriminatedUnion("kind", [
             "The middle in mm of the shown plane, and the pixels of the screen for each mm. Null shows the whole slice.",
         ),
         window: orNull(pair),
+        hideRegions,
+        region: orNull(volumeRegion).describe("The selected shape on one slice of `plane`: x, y, and z of each corner in mm in RAS."),
     }),
     z.strictObject({
         kind: z.literal("genome"),
@@ -593,11 +572,97 @@ export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({
         kind: z.literal("structure"),
         source,
-        coloring: orNull(z.enum(["secondary", "confidence", "chain"])),
-        residues: orNull(z.strictObject({ chain: z.string(), start: z.int(), end: z.int() })),
+        coloring: orNull(z.enum(STRUCTURE_COLORINGS)),
+        residues: orNull(ResiduesSchema),
     }),
 ]);
 export type View = z.infer<typeof ViewSchema>;
 /** A `View` as an agent or a link writes it: a member with a default can be absent. */
 export type ViewInput = z.input<typeof ViewSchema>;
 export type ViewOf<Kind extends View["kind"]> = Extract<View, { kind: Kind }>;
+
+/** A view of a file. */
+export type FileView = Extract<View, { source: unknown }>;
+
+type MemberOf<Kind extends FileView["kind"]> = Exclude<keyof ViewOf<Kind>, "kind" | "source">;
+
+/** How the agent learns the value: `drawn`, the content reports the value that shows, also for a null of the state, or `held`, the state goes as it is. */
+type MemberRead = "drawn" | "held";
+/** What changes the member for the agent. `person`: no tool does, and a live view clears it. `none`: no tool does yet. */
+type MemberSetter = "show_file" | "draw_chart" | "person" | "none";
+
+const held = <Setter extends MemberSetter>(set: Setter): { readonly read: "held"; readonly set: Setter } => ({ read: "held", set });
+const drawn = <Setter extends MemberSetter>(set: Setter): { readonly read: "drawn"; readonly set: Setter } => ({ read: "drawn", set });
+
+/** The decision for each member of each view of a file: how the agent reads it, and what sets it. A member with no decision does not compile. */
+export const VIEW_MEMBERS = {
+    table: {
+        sheet: drawn("show_file"),
+        form: drawn("show_file"),
+        chart: drawn("draw_chart"),
+        axes: held("show_file"),
+        camera: held("draw_chart"),
+        filters: held("show_file"),
+        table: held("show_file"),
+        labels: held("show_file"),
+        selection: held("person"),
+        look: held("draw_chart"),
+        columnNames: held("draw_chart"),
+    },
+    file: { place: held("show_file"), hideCode: held("none") },
+    cells: {
+        form: drawn("show_file"),
+        map: drawn("show_file"),
+        color: drawn("show_file"),
+        range: held("none"),
+        split: held("show_file"),
+        opacity: held("none"),
+        pointSize: held("none"),
+        hiddenGroups: held("none"),
+        hideNames: held("none"),
+        hideRegions: held("none"),
+        camera: held("none"),
+        labels: drawn("none"),
+        filters: drawn("show_file"),
+        table: held("show_file"),
+        genes: held("show_file"),
+        selection: held("person"),
+    },
+    image: {
+        image: drawn("show_file"),
+        plane: drawn("show_file"),
+        time: drawn("none"),
+        channels: drawn("show_file"),
+        ranges: drawn("none"),
+        colors: drawn("none"),
+        camera: held("none"),
+        hideRegions: held("none"),
+        region: held("person"),
+    },
+    volume: {
+        plane: held("show_file"),
+        place: held("none"),
+        slice: drawn("show_file"),
+        camera: held("none"),
+        window: drawn("show_file"),
+        hideRegions: held("none"),
+        region: held("person"),
+    },
+    genome: { locus: held("show_file"), hiddenTracks: held("none") },
+    structure: { coloring: held("show_file"), residues: held("show_file") },
+} as const satisfies { readonly [Kind in FileView["kind"]]: Readonly<Record<MemberOf<Kind>, { readonly read: MemberRead; readonly set: MemberSetter }>> };
+
+/**
+ * What a card opens beside the chat. `new` opens a tab, and `open` changes the tab that was open when the person sent
+ * the message. Null is only a link. The view holds no selection, because that belongs to the person.
+ */
+export const LiveViewSchema = z.object({
+    version: z.literal(VIEW_VERSION),
+    view: ViewSchema.transform((view, ctx): FileView => {
+        if ("source" in view) return view;
+        ctx.addIssue({ code: "custom", message: "A live view shows a file." });
+        return z.NEVER;
+    }),
+    tab: z.enum(["new", "open"]).nullable(),
+});
+export type LiveView = z.infer<typeof LiveViewSchema>;

@@ -373,7 +373,7 @@ export function createWork(deps: WorkDeps): WorkSurface {
             const threadOfTurn = records.find(
                 (record) => (record.workKind === "turn" || record.workKind === "call") && record.threadId !== undefined,
             )?.threadId;
-            if (threadOfTurn !== undefined) turnCredentials.put(threadOfTurn, session.auth, session.identity);
+            if (threadOfTurn !== undefined) turnCredentials.put(threadOfTurn, session);
             // One send for each waiting workflow of the work. The key of the send is the topic of its pause, thus a
             // second resume of the same pause sends nothing new.
             let workflows = records.length;

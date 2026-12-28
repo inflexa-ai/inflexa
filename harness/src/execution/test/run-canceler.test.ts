@@ -681,7 +681,8 @@ describe("createRunCanceler run end record", () => {
     }
 
     it("a won cancel emits step_completed for the cut step, then run_completed, with the cancel session and one atMs", async () => {
-        const steps = [stepRow("cut", "wf-child-1"), stepRow("done", "wf-child-2", "2026-08-12T00:30:00.000Z"), stepRow("never", null)];
+        const cut = { ...stepRow("cut", "wf-child-1"), models: [{ model: "small-4", askedModel: "big-5" }] };
+        const steps = [cut, stepRow("done", "wf-child-2", "2026-08-12T00:30:00.000Z"), stepRow("never", null)];
         const db = fakeDb(runRow(), [steps]);
         const { charge } = recordingCharge();
         const { authorizer } = recordingAuthorizer();
@@ -706,6 +707,7 @@ describe("createRunCanceler run end record", () => {
             stepId: "cut",
             status: "canceled",
             durationMs: atMs - Date.parse("2026-08-12T00:00:01.000Z"),
+            models: [{ model: "small-4", askedModel: "big-5" }],
             atMs,
         });
         expect(runEvent).toEqual({

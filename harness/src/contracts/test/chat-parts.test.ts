@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { DagStepState, PauseEnd, PauseWaiter } from "../chat-parts.js";
 import { PART_REGISTRY } from "../part-registry.js";
 import {
+    FileReferencePartSchema,
     CompactionPartSchema,
     ChatPartSchema,
     PlanApprovalPartSchema,
@@ -390,7 +391,7 @@ describe("the data-plan-approval part", () => {
     });
 });
 
-describe("data-dag-state — the start of a step", () => {
+describe("data-dag-state — a step", () => {
     const step: DagStepState = { id: "A", name: "Align", agent: "analyst", status: "running", level: 0, dependsOn: [] };
     const part = (extra: Partial<DagStepState>) => ({ type: "data-dag-state" as const, id: "dag-run-1", runId: "run-1", steps: [{ ...step, ...extra }] });
 
@@ -404,8 +405,31 @@ describe("data-dag-state — the start of a step", () => {
         expect(parsed.type === "data-dag-state" && parsed.steps[0] !== undefined && "startedAt" in parsed.steps[0]).toBe(false);
     });
 
+    test.each(["canceled", "blocked"] as const)("round-trips a step that is %s, with its reason", (status) => {
+        const ended = part({ status, error: "No batch column." });
+        expect(ChatPartSchema.parse(ended)).toEqual(ended);
+    });
+
     test("rejects a startedAt that is not a string", () => {
         const malformed = { ...part({}), steps: [{ ...step, startedAt: 1_700_000_000_000 }] };
         expect(ChatPartSchema.safeParse(malformed).success).toBe(false);
+    });
+});
+
+describe("the live view of a card", () => {
+    const card = { type: "data-file-reference" as const, id: "files-1", files: [{ path: "de.csv" }] };
+    const view = { kind: "table", source: { path: "/a1/de.csv" } };
+
+    test("a short view is complete after the check", () => {
+        const parsed = FileReferencePartSchema.parse({ ...card, liveView: { version: 1, view, tab: "open" } });
+        expect(parsed.liveView).toMatchObject({ tab: "open", view: { chart: null, filters: [] } });
+    });
+
+    test.each([
+        ["scenario: A live view that the reader does not know", { version: 2, view, tab: "new" }],
+        ["a view of no file", { version: 1, view: { kind: "run", runId: "r1" }, tab: "new" }],
+        ["an unknown tab", { version: 1, view, tab: "second" }],
+    ])("%s goes, and the card stays", (_name, liveView) => {
+        expect(FileReferencePartSchema.parse({ ...card, liveView })).toEqual(card);
     });
 });

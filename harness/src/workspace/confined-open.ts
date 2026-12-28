@@ -16,8 +16,8 @@
  * - win32: Node gives no `O_NOFOLLOW` there, thus the rule checks the real path before the open, and then proves the
  *   final path of the open handle (`GetFinalPathNameByHandleW` on the handle of the descriptor, through `bun:ffi`) inside
  *   the real root, with no regard to case. A junction that a writer swaps in between the check and the open thus reads no
- *   byte. A process that cannot prove a descriptor (Node, or a descriptor with no handle of the C runtime) keeps only the
- *   check before the open, and its read access logs a warning at its start.
+ *   byte. A process that cannot prove a descriptor (Node has no `bun:ffi`) keeps only the check before the open, and its
+ *   read access logs a warning at its start.
  * - Another platform keeps the check of the real path before the open.
  *
  * A write opens by the same rule. The open makes an absent file, and it truncates nothing: the bytes of a file change only
@@ -365,9 +365,6 @@ export function listBelow(
     );
 }
 
-/** `INVALID_HANDLE_VALUE`, and `-2`, which `_get_osfhandle` gives for a descriptor with no stream. */
-const NO_OS_HANDLE: ReadonlySet<bigint> = new Set([-1n, -2n]);
-
 /** The longest path of win32 in UTF-16 units, with its terminating NUL. */
 const WIN32_PATH_UNITS = 32_768;
 
@@ -378,25 +375,31 @@ export function fromFinalPathName(name: string): string {
     return name;
 }
 
-type FinalPathOfDescriptor = (fd: number) => string | undefined;
+type FinalPathOfDescriptor = (fd: number) => string;
 
 let finalPathOfDescriptor: Promise<FinalPathOfDescriptor | undefined> | undefined;
 
 /**
- * Bind `_get_osfhandle` of `ucrtbase.dll` and `GetFinalPathNameByHandleW` of `kernel32.dll` through `bun:ffi`, one time
- * for each process. `undefined` when the symbols do not load: Node has no `bun:ffi`.
+ * Bind `uv_get_osfhandle` of the running executable and `GetFinalPathNameByHandleW` of `kernel32.dll` through `bun:ffi`, one
+ * time for each process. `undefined` when the symbols do not load: Node has no `bun:ffi`.
+ *
+ * Bun links its C runtime into its executable, thus only a function of that executable knows its descriptors. The
+ * `_get_osfhandle` of `ucrtbase.dll` has a table of its own, and it ends the process for a descriptor of Bun.
  */
 async function bindFinalPathOfDescriptor(): Promise<FinalPathOfDescriptor | undefined> {
     try {
-        const { dlopen, FFIType } = await import("bun:ffi");
-        const crt = dlopen("ucrtbase.dll", { _get_osfhandle: { args: [FFIType.i32], returns: FFIType.i64 } });
+        const { dlopen, FFIType, linkSymbols } = await import("bun:ffi");
         const kernel = dlopen("kernel32.dll", {
+            GetModuleHandleW: { args: [FFIType.ptr], returns: FFIType.u64 },
+            GetProcAddress: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.ptr },
             GetFinalPathNameByHandleW: { args: [FFIType.i64, FFIType.ptr, FFIType.u32, FFIType.u32], returns: FFIType.u32 },
         });
+        const address = kernel.symbols.GetProcAddress(kernel.symbols.GetModuleHandleW(null), Buffer.from("uv_get_osfhandle\0"));
+        if (address === null) return undefined;
+        const self = linkSymbols({ uv_get_osfhandle: { ptr: address, args: [FFIType.i32], returns: FFIType.i64 } });
         const decoder = new TextDecoder("utf-16le");
         return (fd) => {
-            const handle = crt.symbols._get_osfhandle(fd);
-            if (NO_OS_HANDLE.has(handle)) return undefined;
+            const handle = self.symbols.uv_get_osfhandle(fd);
             const units = new Uint16Array(WIN32_PATH_UNITS);
             // Flags 0: the normalized name with the letter of the drive (`FILE_NAME_NORMALIZED | VOLUME_NAME_DOS`).
             const length = kernel.symbols.GetFinalPathNameByHandleW(handle, units, units.length, 0);
@@ -416,12 +419,13 @@ async function win32DescriptorPath(handle: FileHandle): Promise<string | undefin
 
 /**
  * Whether this process proves the final path of a descriptor on win32: the symbols load, and the descriptor of an open
- * of the executable of the process has a handle of the C runtime. A reader logs a warning when it does not.
+ * of the executable of the process gives the path of the executable. A reader logs a warning when it does not.
  */
 export async function provesDescriptorsOnWin32(): Promise<boolean> {
     const handle = await open(process.execPath, fsConstants.O_RDONLY);
     try {
-        return (await win32DescriptorPath(handle)) !== undefined;
+        const finalPath = await win32DescriptorPath(handle);
+        return finalPath?.toLowerCase() === (await realpath(process.execPath)).toLowerCase();
     } catch {
         return false;
     } finally {

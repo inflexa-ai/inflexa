@@ -2,16 +2,19 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
+import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { contextRecordsFor } from "../../app/message-assembly.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
 import { insertRun, upsertAnalysis } from "../../state/index.js";
-import { upsertStepItems, type ItemOf } from "../../state/items.js";
+import { upsertStepOutputs, type OutputOf } from "../../state/outputs.js";
 import { reply, scriptedModel, text } from "../../testing.js";
 import { syntheticUserMessage } from "../ai-sdk-message-storage.js";
 import { createAnalysisPurge } from "../../state/purge-analysis.js";
-import { findQuotedUserTurn } from "../postgres-store.js";
-import type { MemoryWriteInput } from "../port.js";
+import { deriveEntries } from "../derive.js";
+import { appendAnalysisEntries, findQuotedUserTurn, loadAnalysisEntries, type NewAnalysisEntryRow } from "../postgres-store.js";
+import type { MemoryEntryWithState, MemoryPort, MemoryWriteInput } from "../port.js";
 import { createPostgresMemory } from "../postgres-memory.js";
 import { MEMORY_DELTA_MAX_CHARS } from "../render.js";
 import { createThreadHistory } from "../thread-history.js";
@@ -60,7 +63,7 @@ async function seedRun(analysisId: string, runId: string): Promise<void> {
     )._unsafeUnwrap();
 }
 
-function outputItem(path: string, runId: string): ItemOf<"step"> {
+function outputItem(path: string, runId: string): OutputOf<"step"> {
     const origin = {
         by: "step",
         runId,
@@ -78,7 +81,7 @@ function outputItem(path: string, runId: string): ItemOf<"step"> {
 async function seedFiles(analysisId: string, runId: string, paths: readonly string[]): Promise<void> {
     const owner = { kind: "analysis", analysisId, projectId: "proj-test" } as const;
     (
-        await upsertStepItems(
+        await upsertStepOutputs(
             pool,
             owner,
             paths.map((path) => outputItem(path, runId)),
@@ -1105,6 +1108,23 @@ describe("createPostgresMemory", () => {
             expect((await page(3)).texts).toEqual(["forget the old one"]);
         });
 
+        it("A preference of a chat reaches a report of the same person in the same organization, and no other report", async () => {
+            const [old] = await prefer(["Use APA citations."]);
+            await prefer(["Use Vancouver citations."], [old ?? ""]);
+            const cardOf = async (person: { readonly userId: string; readonly orgId?: string }): Promise<string[]> => {
+                const records = await contextRecordsFor(
+                    { threadId: "report-1", threadType: "report", analysisId: ANALYSIS_A, userInput: "", memory: createPostgresMemory({ pool }), ...person },
+                    [],
+                );
+                return records.map(({ content }) => (typeof content === "string" ? content : JSON.stringify(content)));
+            };
+
+            expect(await cardOf({ orgId: ORG_A, userId: USER_1 })).toEqual(["[Preferences from earlier chats]\nYour preferences:\n- Use Vancouver citations."]);
+            expect(await cardOf({ orgId: ORG_B, userId: USER_1 })).toEqual([]);
+            expect(await cardOf({ orgId: ORG_A, userId: USER_2 })).toEqual([]);
+            expect(await cardOf({ userId: USER_1 })).toEqual([]);
+        });
+
         it("A recall ranks only the newest 1,000", async () => {
             await prefer(["needle in the oldest", "needle in the next", ...named("later", 999)]);
 
@@ -1180,5 +1200,236 @@ describe("createPostgresMemory", () => {
             expect(await recall(false, "box plots")).toEqual(["Use violin plots"]);
             expect(await recall(true, "box plots")).toEqual(["Use box plots", "Use violin plots"]);
         });
+    });
+});
+
+describe("readView findings", () => {
+    const viewer = { userId: USER_1 };
+
+    function row(id: string, overrides: Partial<NewAnalysisEntryRow> = {}): NewAnalysisEntryRow {
+        return {
+            id,
+            type: "finding",
+            text: `Text of ${id}`,
+            confidence: "medium",
+            origin: "chat",
+            author: { kind: "agent", id: "conversation-agent" },
+            links: [],
+            ...overrides,
+        };
+    }
+
+    async function seed(analysisId: string, entries: readonly NewAnalysisEntryRow[]): Promise<void> {
+        const appended = (await appendAnalysisEntries(pool, { analysisId, entries }))._unsafeUnwrap();
+        expect(appended.kind).toBe("ok");
+    }
+
+    const person = { kind: "person", id: USER_1 } as const;
+
+    /** A log of each way a link changes a finding. `p` keeps the ids of two analyses apart. */
+    function stateLog(p: string): NewAnalysisEntryRow[] {
+        const link = (relation: NewAnalysisEntryRow["links"][number]["relation"], target: string) => ({ relation, target: `${p}${target}` });
+        const runOf = (runId: string) => ({ relation: "from_run", target: runId }) as const;
+        return [
+            row(`${p}high`, { confidence: "high" }),
+            row(`${p}alone`),
+            row(`${p}supported`, { links: [runOf("run-1")] }),
+            row(`${p}other-run`, { type: "caveat", links: [runOf("run-2"), link("supports", "supported")] }),
+            row(`${p}same-run`, { links: [runOf("run-1")] }),
+            row(`${p}same-run-supporter`, { type: "decision", links: [runOf("run-1"), link("supports", "same-run")] }),
+            row(`${p}by-person`),
+            row(`${p}person-supporter`, { type: "decision", author: person, links: [link("supports", "by-person")] }),
+            row(`${p}low`, { confidence: "low" }),
+            row(`${p}unsupported`, { confidence: "high", verdict: "not_supported" }),
+            row(`${p}superseded`, { confidence: "high" }),
+            row(`${p}superseder`, { confidence: "high", links: [link("supersedes", "superseded")] }),
+            row(`${p}kept`, { confidence: "high" }),
+            row(`${p}weak-superseder`, { links: [link("supersedes", "kept")] }),
+            row(`${p}dropped`, { confidence: "high" }),
+            row(`${p}dropper`, { type: "decision", links: [link("drops", "dropped")] }),
+            row(`${p}refined`, { confidence: "high" }),
+            row(`${p}refiner`, { confidence: "high", links: [link("refines", "refined")] }),
+            row(`${p}refuted`, { confidence: "high" }),
+            row(`${p}person-refuter`, { author: person, links: [link("refutes", "refuted")] }),
+            row(`${p}contested`, { confidence: "high" }),
+            row(`${p}challenger`, { confidence: "high", links: [link("refutes", "contested")] }),
+            row(`${p}refuted-challenger`, { confidence: "high", links: [link("refutes", "contested")] }),
+            row(`${p}refutes-the-refuter`, { type: "decision", author: person, links: [link("refutes", "refuted-challenger")] }),
+            row(`${p}only-refuted-refuter`, { confidence: "high" }),
+            row(`${p}dead-refuter`, { links: [link("refutes", "only-refuted-refuter")] }),
+            row(`${p}kills-dead-refuter`, { type: "decision", author: person, links: [link("refutes", "dead-refuter")] }),
+            row(`${p}question`, { type: "question" }),
+            row(`${p}hypothesis`, { type: "hypothesis" }),
+            row(`${p}hypothesis-challenger`, { links: [link("refutes", "hypothesis")] }),
+            row(`${p}refuted-hypothesis`, { type: "hypothesis" }),
+            row(`${p}challenger-of-refuted`, { links: [link("refutes", "refuted-hypothesis")] }),
+            row(`${p}hypothesis-refuter`, { type: "decision", author: person, links: [link("refutes", "refuted-hypothesis")] }),
+            row(`${p}duplicate`, { confidence: "high", links: [link("duplicates", "high")] }),
+            row(`${p}duplicate-challenger`, { links: [link("duplicates", "high"), link("refutes", "contested")] }),
+            row(`${p}answered`, { confidence: "high" }),
+            row(`${p}answerer`, { type: "decision", links: [link("answers", "answered")] }),
+            row(`${p}goal-server`, { type: "decision", links: [link("serves_goal", "alone"), link("serves_goal", "high")] }),
+            row(`${p}duplicate-of-alone`, { type: "caveat", links: [link("duplicates", "alone")] }),
+            row(`${p}high-supporter`, { type: "decision", author: person, links: [link("supports", "high"), link("supports", "refuted")] }),
+            row(`${p}low-supporter`, { type: "decision", confidence: "low", author: person, links: [link("supports", "alone")] }),
+            row(`${p}low-refuter`, { confidence: "low", author: person, links: [link("refutes", "high"), link("refutes", "contested")] }),
+            row(`${p}low-hypothesis`, { type: "hypothesis", confidence: "low" }),
+            row(`${p}challenger-of-low`, { links: [link("refutes", "low-hypothesis")] }),
+        ];
+    }
+
+    /** `count` new entries, each with one link of each relation of `relations` to `target`. */
+    async function seedSources(
+        target: string,
+        count: number,
+        relations: readonly NewAnalysisEntryRow["links"][number]["relation"][],
+        confidence: NewAnalysisEntryRow["confidence"] = "medium",
+    ): Promise<void> {
+        await pool.query(
+            `WITH sources AS (
+                 INSERT INTO cortex_memory_entries (id, analysis_id, type, text, confidence, origin, author_kind, author_id)
+                 SELECT $2 || '-' || $5 || '-' || i, $1, 'caveat', 'A source', $5, 'chat', 'agent', 'conversation-agent'
+                 FROM generate_series(1, $3::int) AS i
+                 RETURNING id
+             )
+             INSERT INTO cortex_memory_links (analysis_id, source_id, relation, target, target_entry_id)
+             SELECT $1, sources.id, relation, $2, $2 FROM sources CROSS JOIN unnest($4::text[]) AS relation`,
+            [ANALYSIS_A, target, count, relations, confidence],
+        );
+    }
+
+    async function readFindings(memory: MemoryPort, refs: readonly { analysisId: string; findingId: string }[]) {
+        return (await memory.readView({ view: "findings", refs, viewer }))._unsafeUnwrap().findings;
+    }
+
+    /** The findings that the Evidence view of an analysis shows. */
+    async function shownByEvidence(memory: MemoryPort, analysisId: string): Promise<Map<string, MemoryEntryWithState>> {
+        const view = (await memory.readView({ view: "evidence", scope: { kind: "analysis", analysisId }, viewer }))._unsafeUnwrap();
+        const shown = [...view.confirmedFindings, ...view.contestedPairs.flatMap((pair) => [pair.target, ...pair.challengers])];
+        return new Map(shown.filter((entry) => entry.type === "finding").map((entry) => [entry.id, entry]));
+    }
+
+    it("gives the findings of two analyses in the order of the refs, each one time, and only for their own analysis", async () => {
+        const memory = createPostgresMemory({ pool });
+        await seed(ANALYSIS_A, [row("a1", { confidence: "high", title: "A one" }), row("a2", { confidence: "high" }), row("a-goal", { type: "decision" })]);
+        await seed(ANALYSIS_B, [row("b1", { confidence: "high" })]);
+
+        const found = await readFindings(memory, [
+            { analysisId: ANALYSIS_B, findingId: "b1" },
+            { analysisId: ANALYSIS_A, findingId: "a2" },
+            { analysisId: ANALYSIS_B, findingId: "a1" },
+            { analysisId: ANALYSIS_A, findingId: "no-such-entry" },
+            { analysisId: ANALYSIS_A, findingId: "a-goal" },
+            { analysisId: ANALYSIS_B, findingId: "b1" },
+            { analysisId: ANALYSIS_A, findingId: "a1" },
+        ]);
+
+        expect(found.map((entry) => [entry.analysisId, entry.id])).toEqual([
+            [ANALYSIS_B, "b1"],
+            [ANALYSIS_A, "a2"],
+            [ANALYSIS_A, "a1"],
+        ]);
+        expect(found[2]).toMatchObject({ title: "A one", text: "Text of a1", state: "active", confirmed: true });
+    });
+
+    it("gives the state and the findings of the Evidence view, for each way that a link changes a finding", async () => {
+        const memory = createPostgresMemory({ pool });
+        const logs = [
+            { analysisId: ANALYSIS_A, log: stateLog("a-") },
+            { analysisId: ANALYSIS_B, log: stateLog("b-") },
+        ];
+        for (const { analysisId, log } of logs) await seed(analysisId, log);
+        const refs = logs.flatMap(({ analysisId, log }) => log.map((entry) => ({ analysisId, findingId: entry.id })));
+
+        const found = await readFindings(memory, refs);
+
+        const expected: (MemoryEntryWithState & { analysisId: string })[] = [];
+        for (const { analysisId, log } of logs) {
+            const shown = await shownByEvidence(memory, analysisId);
+            const full = new Map(deriveEntries((await loadAnalysisEntries(pool, analysisId))._unsafeUnwrap()).map((entry) => [entry.id, entry]));
+            for (const { id } of log) {
+                const entry = shown.get(id);
+                if (entry === undefined) continue;
+                expect(full.get(id)).toEqual(entry);
+                expected.push({ ...entry, analysisId });
+            }
+        }
+        expect(found).toEqual(expected);
+        // Pin the set, thus an Evidence view that shows nothing does not make the comparison pass.
+        expect(found.filter((entry) => entry.analysisId === ANALYSIS_A).map((entry) => [entry.id.slice(2), entry.state])).toEqual([
+            ["high", "active"],
+            ["supported", "active"],
+            ["by-person", "active"],
+            ["superseder", "active"],
+            ["kept", "active"],
+            ["refiner", "active"],
+            ["contested", "contested"],
+            ["challenger", "active"],
+            ["only-refuted-refuter", "contested"],
+            ["hypothesis-challenger", "active"],
+            ["duplicate-challenger", "active"],
+        ]);
+    });
+
+    it("sends one query for any count of refs, and none for an empty list", async () => {
+        const ids = Array.from({ length: 30 }, (_, i) => `n${i}`);
+        await seed(
+            ANALYSIS_A,
+            ids.flatMap((id) => [row(id, { confidence: "high" }), row(`${id}-c`, { confidence: "high", links: [{ relation: "refutes", target: id }] })]),
+        );
+        const counted = countingQuerier(pool);
+        const memory = createPostgresMemory({ pool: counted.pool });
+        const refs = ids.map((findingId) => ({ analysisId: ANALYSIS_A, findingId }));
+
+        expect(await readFindings(memory, [])).toEqual([]);
+        expect(counted.calls()).toBe(0);
+        expect(await readFindings(memory, refs.slice(0, 1))).toHaveLength(1);
+        expect(counted.calls()).toBe(1);
+        expect(await readFindings(memory, refs)).toHaveLength(30);
+        expect(counted.calls()).toBe(2);
+    });
+
+    const tooLarge = { type: "finding_neighborhoods_too_large", limit: 2_000 } as const;
+
+    async function readOne(findingId: string) {
+        return createPostgresMemory({ pool }).readView({ view: "findings", refs: [{ analysisId: ANALYSIS_A, findingId }], viewer });
+    }
+
+    it("gives a typed error, and no cut, when one read needs more than 2,000 entries", async () => {
+        await seed(ANALYSIS_A, [row("at-bound", { confidence: "high" }), row("over", { confidence: "high" })]);
+        await seedSources("at-bound", 1_999, ["refutes"]);
+        await seedSources("over", 2_000, ["refutes"]);
+
+        expect((await readOne("at-bound"))._unsafeUnwrap().findings.map((entry) => [entry.id, entry.state])).toEqual([["at-bound", "contested"]]);
+        expect((await readOne("over"))._unsafeUnwrapErr()).toEqual(tooLarge);
+    });
+
+    it("gives the typed error when the state links pass 2,000 and the entries do not", async () => {
+        await seed(ANALYSIS_A, [row("twice", { confidence: "high" })]);
+        await seedSources("twice", 1_001, ["refutes", "drops"]);
+
+        expect((await readOne("twice"))._unsafeUnwrapErr()).toEqual(tooLarge);
+    });
+
+    it("does not count a link that cannot change the answer", async () => {
+        await seed(ANALYSIS_A, [row("busy", { confidence: "high" })]);
+        await seedSources("busy", 2_001, ["supports", "serves_goal", "duplicates"]);
+        await seedSources("busy", 2_001, ["refutes"], "low");
+
+        expect((await readOne("busy"))._unsafeUnwrap().findings.map((entry) => [entry.id, entry.state])).toEqual([["busy", "active"]]);
+    });
+
+    it("refuses more than 200 refs and a blank viewer, with no query", async () => {
+        const counted = countingQuerier(pool);
+        const memory = createPostgresMemory({ pool: counted.pool });
+        const refs = Array.from({ length: 201 }, (_, i) => ({ analysisId: ANALYSIS_A, findingId: `n${i}` }));
+
+        const tooMany = await memory.readView({ view: "findings", refs, viewer });
+        expect(tooMany._unsafeUnwrapErr()).toEqual({ type: "too_many_finding_refs", limit: 200 });
+        const blank = await memory.readView({ view: "findings", refs: refs.slice(0, 1), viewer: { userId: "  " } });
+        expect(blank._unsafeUnwrapErr()).toMatchObject({ type: "memory_access_denied" });
+        expect(counted.calls()).toBe(0);
+        expect(await readFindings(memory, refs.slice(0, 200))).toEqual([]);
+        expect(counted.calls()).toBe(1);
     });
 });

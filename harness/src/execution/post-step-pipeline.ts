@@ -19,7 +19,7 @@ import type { Querier } from "../state/db.js";
 
 import type { ToolOutputStore } from "../loop/tool-output.js";
 import type { LoopMessage } from "../loop/types.js";
-import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
+import type { EmbeddingProvider } from "../providers/types.js";
 import { STEP_SUMMARY_FILE, STEP_WORK_DIR, stepSummaryPaths, type ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { StepSummary } from "../schemas/step-summary.js";
@@ -36,7 +36,7 @@ import { generateFileMetadata as coreGenerateFileMetadata, type FileMetadataResu
 import { sizeOf, stepEntries } from "./step-datasets.js";
 import { generateStepSummary as coreGenerateStepSummary } from "./step-summary.js";
 import { embeddedText, embedNotes, noteText, type NoteToEmbed } from "../notes/embed-notes.js";
-import { setItemGroups, upsertNotes } from "../state/file-notes.js";
+import { setOutputGroups, upsertStepNotes, type StepNote } from "../state/file-notes.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { analysisOwnerOf } from "../workspace/item-owner.js";
 import { fileFormatOf } from "../workspace/table-columns.js";
@@ -54,8 +54,6 @@ export type PostStepPipelineDeps = {
     readonly usageRecorder?: UsageRecorder;
     /** The store of the task, thus a reference of the task stays readable in the metadata + summary continuations. */
     readonly toolOutputStore?: ToolOutputStore;
-    /** The provider of the task, which the metadata and summary follow-up requests extend. */
-    readonly provider: ChatProvider;
     /** Write-side embedder for the notes. */
     readonly embedding: EmbeddingProvider;
     readonly artifactRegistry: ArtifactRegistry;
@@ -93,9 +91,11 @@ export async function generateStepFileMetadata(
     const { input, session, transcript, agent, fileMetadata, stepDir } = postCtx;
     return coreGenerateFileMetadata({
         logger: deps.logger,
-        provider: deps.provider,
+        provider: postCtx.provider,
+        askedModel: postCtx.askedModel,
         usageRecorder: deps.usageRecorder,
         toolOutputStore: deps.toolOutputStore,
+        recordModels: postCtx.recordModels,
         session,
         agent,
         cell: fileMetadata,
@@ -119,9 +119,11 @@ export async function generateStepSummaryAndWrite(
 
     const summary = await coreGenerateStepSummary({
         logger: deps.logger,
-        provider: deps.provider,
+        provider: postCtx.provider,
+        askedModel: postCtx.askedModel,
         usageRecorder: deps.usageRecorder,
         toolOutputStore: deps.toolOutputStore,
+        recordModels: postCtx.recordModels,
         session,
         agent,
         conversation: [...transcript, ...metadataMessages],
@@ -255,13 +257,13 @@ function notesByPath(notes: readonly OutputNote[]): Map<string, OutputNote> {
 function stepNotes(
     { runId, stepId, title: stepTitle }: PostStepContext["input"],
     artifacts: PostStepArtifacts,
-): { readonly notes: NoteToEmbed[]; readonly groups: { readonly path: string; readonly key: string }[] } {
+): { readonly notes: NoteToEmbed<StepNote>[]; readonly groups: { readonly path: string; readonly key: string }[] } {
     const { summary, entries, columns } = artifacts;
     const below = (stepPath: string): string => `runs/${runId}/${stepId}/${stepPath}`;
     // The notes come before the reconcile, which drops a file that is gone from the disk.
     const registered = new Map(entries.map((entry) => [workingPath(entry.path), entry] as const));
 
-    const notes: NoteToEmbed[] = [];
+    const notes: NoteToEmbed<StepNote>[] = [];
     const groups: { path: string; key: string }[] = [];
     for (const { target, paths, note } of artifacts.notes) {
         const held = paths.flatMap((path) => registered.get(path) ?? []);
@@ -284,8 +286,7 @@ function stepNotes(
         const names = table === undefined ? undefined : columns.get(table);
         const header = table === undefined || names === undefined ? null : { path: below(table), columns: names };
         notes.push({
-            note: { target: "group", key, name, pattern, files: files.length, note, header },
-            step: { runId, stepId, stepTitle },
+            note: { target: "group", key, name, pattern, files: files.length, note, header, step: { runId, stepId, stepTitle } },
             text: embeddedText([name, pattern, note.kind, stepTitle, noteText(note), names?.join(", ")]),
         });
         groups.push(...files.map((file) => ({ path: below(file), key })));
@@ -301,7 +302,7 @@ function stepNotes(
 }
 
 /**
- * Write the notes of a step on the items that its registration wrote. Best-effort (see the project-file-index spec): a
+ * Write the notes of a step on the outputs that its registration wrote. Best-effort (see the project-file-index spec): a
  * failure goes to the log and never fails the step, and a note whose embedding failed lands with none.
  */
 export async function writeStepNotes(deps: PostStepPipelineDeps, postCtx: PostStepContext, artifacts: PostStepArtifacts): Promise<void> {
@@ -313,11 +314,11 @@ export async function writeStepNotes(deps: PostStepPipelineDeps, postCtx: PostSt
     const owner = analysisOwnerOf(session.scope);
     const { notes, groups } = stepNotes(input, artifacts);
     for await (const page of embedNotes({ embedding: deps.embedding, logger }, session, notes)) {
-        (await upsertNotes(deps.pool, owner, page)).match(({ refused }) => {
-            if (refused > 0) logger.warn("notes with no item", { refused });
+        (await upsertStepNotes(deps.pool, owner, page)).match(({ refused }) => {
+            if (refused > 0) logger.warn("notes with no output", { refused });
         }, failed("notes"));
     }
-    (await setItemGroups(deps.pool, owner, groups, { kind: "step", runId: input.runId, stepId: input.stepId })).match(() => undefined, failed("groups"));
+    (await setOutputGroups(deps.pool, owner.analysisId, { runId: input.runId, stepId: input.stepId }, groups)).match(() => undefined, failed("groups"));
 }
 
 /**
@@ -341,9 +342,6 @@ export function collectStepOutputs(artifacts: PostStepArtifacts): StepOutputs | 
     }));
     const tree = ofAgent.flatMap((entry) => (entry.kind === "file" ? [entry.file] : entry.members)).map(({ path, size }) => ({ path, size }));
 
-    const summaryMarkdown = summary?.markdown ?? "";
-    if (files.length === 0 && summaryMarkdown.trim().length === 0) {
-        return undefined;
-    }
-    return { files, tree, summaryMarkdown };
+    if (files.length === 0 && summary === undefined) return undefined;
+    return { files, tree, summary };
 }

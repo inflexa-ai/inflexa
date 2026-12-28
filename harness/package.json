@@ -106,7 +106,7 @@
         "zod": "^4.4.3"
     },
     "peerDependencies": {
-        "@inflexa-ai/prov-kernel": "^0.13.0"
+        "@inflexa-ai/prov-kernel": "^0.14.0"
     },
     "overrides": {
         "ip-address": "^10.3.1",

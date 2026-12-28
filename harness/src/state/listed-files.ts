@@ -1,0 +1,306 @@
+/**
+ * The listed files: the rows of `cortex_listed_files`, the files and the datasets of an index root as the last look saw
+ * them. A row holds no fact of a run, and no other record refers to it by its path. It goes with the profile row of its
+ * index root.
+ *
+ * A file that leaves an index root with a stored result leaves a row in `cortex_left_files`, because the words of that
+ * result can speak about it. A key that the index root lists has no row there, thus each write of a listed key deletes
+ * it. A look writes the new row of a moved file before it deletes the old one, also in another page, thus a file that
+ * only moved in its index root has no row at the end of the look.
+ *
+ * Order of the row locks of a write: the profile row of the index root (a key share), its listed rows by path, the marks
+ * of the cleanup by key and organization, then the left files that it deletes by key, then those that it inserts or
+ * updates by key.
+ */
+
+import type { ResultAsync } from "neverthrow";
+
+import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import type { Querier } from "./db.js";
+import {
+    cleanColumns,
+    eachPage,
+    factsRecord,
+    isFileKey,
+    ITEM_PAGE_ROWS,
+    keyOrNull,
+    outsideFoldersSql,
+    PAGE_FIELDS,
+    shapeOf,
+    shapeRecord,
+    sumOf,
+    writablePaths,
+    type ItemFacts,
+    type ItemShape,
+    type ShapeColumns,
+    type Written,
+} from "./file-rows.js";
+import { anyGroupSql } from "./word-rights.js";
+
+/**
+ * A file as a listing gave it: the host gives its version, and its key when it knows one. A `null` key says nothing, and
+ * it removes no stored key of the same version.
+ */
+export type ListedFile = ItemFacts & ItemShape & { readonly version: string; readonly modifiedAt: string; readonly fileKey: string | null };
+
+export type StoredListedFile = Pick<ItemFacts, "path" | "sizeBytes"> & ItemShape & { readonly version: string; readonly fileKey: string | null };
+
+/**
+ * A share of the lock of the profile row of the index root `$1`, taken before the first row. A removal of the root
+ * locks that row first, thus it cannot deadlock with a write of many rows. It gives no row when the profile is gone.
+ */
+export const ROOT_SHARE = "SELECT FROM cortex_index_root_profiles WHERE index_root_id = $1 FOR KEY SHARE";
+
+/** {@link ROOT_SHARE} as a condition of a write, which holds also when the profile is gone. */
+export const ROOT_HELD = `(SELECT count(*) FROM (${ROOT_SHARE}) AS root) >= 0`;
+
+/**
+ * The delete of the marks of the cleanup of the keys that the query `keys` gives, as the common table expressions
+ * `marked` and `unmarked` of a write. It locks the marks by key and organization before it deletes them, the order of
+ * each writer of marks. PostgreSQL promises no order of the data-changing parts of a statement, thus `marked` reads a
+ * count of `after`, the part whose row locks come first.
+ */
+export function unmarkSql(keys: string, after: string): string {
+    return `marked AS (
+        SELECT file_key FROM cortex_gone_files
+        WHERE file_key = ANY(ARRAY(${keys})) AND (SELECT count(*) FROM ${after}) >= 0
+        ORDER BY file_key COLLATE "C", organization_id FOR UPDATE),
+    unmarked AS (DELETE FROM cortex_gone_files WHERE file_key = ANY(ARRAY(SELECT file_key FROM marked)) RETURNING 1)`;
+}
+
+/**
+ * The delete of the left files of the index root `$1` with a key that the query `keys` gives, as the common table
+ * expressions `held_left` and `relisted` of a write. It reads a count of `after`, thus it locks no left file before the
+ * locks of `after`.
+ */
+function relistedSql(keys: string, after: string): string {
+    return `held_left AS (
+        SELECT file_key FROM cortex_left_files
+        WHERE index_root_id = $1 AND file_key = ANY(ARRAY(${keys})) AND (SELECT count(*) FROM ${after}) >= 0
+        ORDER BY file_key COLLATE "C" FOR UPDATE),
+    relisted AS (DELETE FROM cortex_left_files WHERE index_root_id = $1 AND file_key = ANY(ARRAY(SELECT file_key FROM held_left)) RETURNING 1)`;
+}
+
+/**
+ * The left files of the listed rows of `gone` (`index_root_id`, `path`, `file_key`, `group_key`), which the statement
+ * deletes or gives another key, as the common table expression `departed`. A key gets a row when the index root `$1`
+ * holds a result, the path is outside the folders `folders` of the known analyses, and no listed row of the index root
+ * outside `gone` has the key. Two names of one key in two groups shut each group. A left file that is still there keeps
+ * its group, and it shuts each group when it or the new one does, or when their groups differ. It waits for the next
+ * rewrite. The insert reads a count of `after`, thus it locks no left file before the locks of `after`.
+ *
+ * The `OFFSET 0` keeps the index root out of the choice of the index.
+ */
+function departedSql(gone: string, folders: string, after: string): string {
+    return `departed AS (
+        INSERT INTO cortex_left_files AS f (index_root_id, file_key, group_key, any_group)
+        SELECT $1, g.file_key, min(g.group_key), bool_or(${anyGroupSql("g")}) OR count(DISTINCT g.group_key) > 1
+        FROM ${gone} AS g
+        WHERE g.file_key IS NOT NULL AND (SELECT count(*) FROM ${after}) >= 0
+          AND (SELECT p.result IS NOT NULL FROM cortex_index_root_profiles p WHERE p.index_root_id = $1)
+          AND ${outsideFoldersSql("g.path", folders)}
+          AND NOT EXISTS (
+              SELECT FROM (SELECT index_root_id, path FROM cortex_listed_files WHERE file_key = g.file_key OFFSET 0) AS o
+              WHERE o.index_root_id = $1 AND o.path <> ALL(ARRAY(SELECT path FROM ${gone})))
+        GROUP BY g.file_key
+        ORDER BY g.file_key COLLATE "C"
+        ON CONFLICT (index_root_id, file_key) DO UPDATE SET
+            any_group = f.any_group OR EXCLUDED.any_group OR f.group_key IS DISTINCT FROM EXCLUDED.group_key, rewrite_id = NULL
+        RETURNING 1)`;
+}
+
+/**
+ * The next page of the listed files of an index root after the path `after`, in the byte order of the paths.
+ *
+ * The index root is a condition outside the subquery, and the subquery compares the pair. An equality beside the pair
+ * gives a bitmap scan and a sort of each row after `after` while the statistics do not count the index root. The price
+ * is at most one page of rows of the next index root.
+ */
+export function readListedPage(q: Querier, indexRootId: string, after: string | null): ResultAsync<StoredListedFile[], DbError> {
+    return tryQuery("listedFiles.readPage", async () => {
+        const { rows } = await q.query<ShapeColumns & { path: string; version: string; size: string; file_key: string | null }>({
+            text: `SELECT path, version, size_bytes AS size, shape, members, any_slice_name, file_key
+                   FROM (SELECT * FROM cortex_listed_files WHERE (index_root_id, path) > ($1, $2) ORDER BY index_root_id, path LIMIT $3) AS l
+                   WHERE index_root_id = $1 ORDER BY path`,
+            // The check of the table refuses an empty path, and `''` sorts before each other text.
+            values: [indexRootId, after ?? "", ITEM_PAGE_ROWS],
+        });
+        return rows.map((row) => ({ path: row.path, version: row.version, sizeBytes: Number(row.size), fileKey: row.file_key, ...shapeOf(row) }));
+    });
+}
+
+/**
+ * The delete of the marks of the cleanup runs in the statement of the write, because a listed key is not gone. A row
+ * changes for another version, another key, and another time, which replaces the row of a stored output.
+ *
+ * A look writes the row of a moved file before it deletes the old one, thus a written row with no columns takes those of
+ * a listed row with its key and version, else those of the output whose stored copy it is. A row with no key asks for
+ * none. Each row reads them in place: with no statistics, a join of these reads with the input can become a nested loop,
+ * which reads the columns of the whole page one time for each row.
+ *
+ * In the same way a new row takes the group of a listed row of its key in its own index root, thus a member that moved
+ * stays one until the next profile. A row whose key changes to another key is another file: it takes what a new row of
+ * that key takes. Each other row keeps its group. The `OFFSET 0` keeps the index root out
+ * of the choice of the index: with no statistics, the primary key would read each row of the index root for each file.
+ *
+ * `replaced` holds the rows whose key goes, as they were before the write. It locks each row of the page in the order of
+ * the paths, thus it also reads a key that another write committed while it waited. `written` reads its count, thus the
+ * locks come before the write, which would hide its rows from a locking read. A key of the input is listed, thus it is no
+ * left file.
+ */
+const UPSERT_LISTED_FILES = `WITH input AS (
+        SELECT * FROM json_to_recordset($2::json)
+            AS r(${PAGE_FIELDS}, shape text, members int, any_slice_name boolean, version text, modified_at timestamptz, file_key text)),
+    replaced AS MATERIALIZED (
+        SELECT b.index_root_id, b.path, b.file_key, b.group_key
+        FROM (SELECT path, file_key, version FROM input WHERE ${ROOT_HELD} ORDER BY path COLLATE "C") AS r
+        CROSS JOIN LATERAL (SELECT index_root_id, path, file_key, group_key, version FROM cortex_listed_files
+                            WHERE index_root_id = $1 AND path = r.path FOR NO KEY UPDATE) AS b
+        WHERE b.file_key <> r.file_key OR (r.file_key IS NULL AND b.version <> r.version AND b.file_key IS NOT NULL)),
+    written AS (
+    INSERT INTO cortex_listed_files AS l (index_root_id, path, shape, members, any_slice_name, size_bytes, format, columns, version, modified_at, file_key, group_key)
+    SELECT $1, r.path, r.shape, r.members, r.any_slice_name, r.size_bytes, r.format,
+           COALESCE(r.columns, CASE WHEN r.file_key IS NOT NULL THEN COALESCE(
+               (SELECT f.columns FROM cortex_listed_files f
+                WHERE f.file_key = r.file_key AND f.version = r.version AND f.columns IS NOT NULL LIMIT 1),
+               (SELECT o.columns FROM cortex_outputs o
+                WHERE o.file_key = r.file_key AND o.stored_version = r.version AND o.columns IS NOT NULL LIMIT 1)) END),
+           r.version, r.modified_at, r.file_key,
+           CASE WHEN r.file_key IS NOT NULL THEN
+               (SELECT g.group_key FROM (SELECT index_root_id, group_key FROM cortex_listed_files WHERE file_key = r.file_key OFFSET 0) AS g
+                WHERE g.index_root_id = $1 AND g.group_key IS NOT NULL LIMIT 1) END
+    FROM input r
+    WHERE ${ROOT_HELD} AND (SELECT count(*) FROM replaced) >= 0
+    ORDER BY r.path COLLATE "C"
+    ON CONFLICT (index_root_id, path) DO UPDATE SET
+        shape = EXCLUDED.shape, members = EXCLUDED.members, any_slice_name = EXCLUDED.any_slice_name, size_bytes = EXCLUDED.size_bytes,
+        format = EXCLUDED.format, version = EXCLUDED.version, modified_at = EXCLUDED.modified_at,
+        file_key = COALESCE(EXCLUDED.file_key, CASE WHEN l.version = EXCLUDED.version THEN l.file_key END),
+        columns = CASE WHEN l.version IS DISTINCT FROM EXCLUDED.version OR l.file_key <> EXCLUDED.file_key THEN EXCLUDED.columns ELSE l.columns END,
+        changed_at = CASE WHEN l.version IS DISTINCT FROM EXCLUDED.version OR l.file_key <> EXCLUDED.file_key THEN clock_timestamp() ELSE l.changed_at END,
+        group_key = CASE WHEN l.file_key <> EXCLUDED.file_key THEN EXCLUDED.group_key ELSE l.group_key END
+    WHERE l.version IS DISTINCT FROM EXCLUDED.version
+       OR l.modified_at IS DISTINCT FROM EXCLUDED.modified_at
+       OR (EXCLUDED.file_key IS NOT NULL AND l.file_key IS DISTINCT FROM EXCLUDED.file_key)
+    RETURNING 1),
+    ${unmarkSql("SELECT file_key FROM input", "written")},
+    ${relistedSql("SELECT file_key FROM input", "unmarked")},
+    keyed_again AS (
+        SELECT * FROM replaced
+        WHERE file_key <> ALL(ARRAY(SELECT file_key FROM input WHERE file_key IS NOT NULL))),
+    ${departedSql("keyed_again", "$3", "relisted")}
+    SELECT count(*)::int AS written FROM written`;
+
+/**
+ * Write the files that a listing of an index root gave. Only a new file, and a file with another version, key, or time
+ * change. A file of a new version gets the facts of that version, thus the columns of the old version go, and it keeps
+ * the name of its group, unless its key changes too. A new row, a row of a new version, or a row of another key gets the
+ * columns that its key has at that version. A file with an empty version is refused. A write of an index root with no
+ * profile row fails.
+ *
+ * A row that gets another key leaves a left file for its old key, unless its path is in one of `outputFolders`, the
+ * folders of the known analyses.
+ */
+export function upsertListedFiles(
+    q: Querier,
+    indexRootId: string,
+    files: readonly ListedFile[],
+    outputFolders: readonly string[] = [],
+): ResultAsync<Written, DbError> {
+    const versioned = files.filter((file) => file.version !== "");
+    const { kept, refused } = writablePaths(versioned);
+    return eachPage(kept, (page) =>
+        tryMutation("listedFiles.upsert", async () => {
+            const rows = page.map((file) => ({
+                ...factsRecord(file),
+                ...shapeRecord(file),
+                version: file.version,
+                modified_at: file.modifiedAt,
+                file_key: keyOrNull(file.fileKey),
+            }));
+            const { rows: counts } = await q.query<{ written: number }>({
+                text: UPSERT_LISTED_FILES,
+                values: [indexRootId, JSON.stringify(rows), outputFolders],
+            });
+            return counts[0]?.written ?? 0;
+        }),
+    ).map((counts) => ({ written: sumOf(counts), refused: refused + files.length - versioned.length }));
+}
+
+const DELETE_LISTED_FILES = `WITH held AS (
+        SELECT path FROM cortex_listed_files WHERE index_root_id = $1 AND path = ANY($2::text[]) AND ${ROOT_HELD}
+        ORDER BY path FOR UPDATE),
+    gone AS (
+        DELETE FROM cortex_listed_files WHERE index_root_id = $1 AND path = ANY(ARRAY(SELECT path FROM held))
+        RETURNING index_root_id, path, file_key, group_key),
+    ${departedSql("gone", "$3", "gone")}
+    SELECT count(*)::int AS deleted FROM gone`;
+
+/**
+ * Delete the listed files of an index root at a list of paths, and give the count. A deleted file with a key leaves a
+ * left file, unless its path is in one of `outputFolders`, the folders of the known analyses.
+ */
+export function deleteListedFiles(q: Querier, indexRootId: string, paths: readonly string[], outputFolders: readonly string[]): ResultAsync<number, DbError> {
+    return eachPage(paths, (page) =>
+        tryMutation("listedFiles.delete", async () => {
+            const { rows } = await q.query<{ deleted: number }>({ text: DELETE_LISTED_FILES, values: [indexRootId, page, outputFolders] });
+            return rows[0]?.deleted ?? 0;
+        }),
+    ).map(sumOf);
+}
+
+const WRITE_LISTED_KEYS = `WITH input AS (SELECT * FROM json_to_recordset($2::json) AS r(path text, version text, file_key text)),
+    held AS (
+        SELECT l.path, r.file_key FROM cortex_listed_files l JOIN input r ON r.path = l.path AND r.version = l.version
+        WHERE l.index_root_id = $1 AND l.file_key IS NULL AND ${ROOT_HELD}
+        ORDER BY l.path FOR NO KEY UPDATE OF l),
+    written AS (
+        UPDATE cortex_listed_files AS l SET file_key = h.file_key FROM held h
+        WHERE l.index_root_id = $1 AND l.path = h.path RETURNING l.file_key),
+    ${unmarkSql("SELECT file_key FROM written", "written")},
+    ${relistedSql("SELECT file_key FROM written", "unmarked")}
+    SELECT count(*)::int AS written FROM written`;
+
+/** One statement can change a row only once, thus the last entry of a path wins. */
+function lastOfEachPath<T extends { readonly path: string }>(rows: readonly T[]): T[] {
+    return [...new Map(rows.map((row) => [row.path, row] as const)).values()];
+}
+
+/**
+ * Write the key that the host gave a listed file, only on a row that has none and still has the version of the listing
+ * that the caller read. The time of the last change stays. The marks of the cleanup of the written keys go, because a
+ * listed key is not gone, and so do the left files of these keys.
+ */
+export function writeListedKeys(
+    q: Querier,
+    indexRootId: string,
+    keys: readonly { readonly path: string; readonly version: string; readonly fileKey: string }[],
+): ResultAsync<void, DbError> {
+    return eachPage(lastOfEachPath(keys.filter(({ fileKey }) => isFileKey(fileKey))), (page) =>
+        tryMutation("listedFiles.writeKeys", async () => {
+            const rows = page.map(({ path, version, fileKey }) => ({ path, version, file_key: fileKey }));
+            await q.query({ text: WRITE_LISTED_KEYS, values: [indexRootId, JSON.stringify(rows)] });
+        }),
+    ).map(() => undefined);
+}
+
+const WRITE_LISTED_COLUMNS = `WITH input AS (SELECT * FROM json_to_recordset($2::json) AS r(path text, version text, columns text[])),
+    held AS (
+        SELECT l.path, r.columns FROM cortex_listed_files l JOIN input r ON r.path = l.path AND r.version = l.version
+        WHERE l.index_root_id = $1 AND l.columns IS DISTINCT FROM r.columns AND ${ROOT_HELD}
+        ORDER BY l.path FOR NO KEY UPDATE OF l)
+    UPDATE cortex_listed_files AS l SET columns = h.columns FROM held h WHERE l.index_root_id = $1 AND l.path = h.path`;
+
+/** Write the columns that a read of a header gave, only to the file that still has the version of the read. */
+export function writeListedColumns(
+    q: Querier,
+    indexRootId: string,
+    columns: readonly { readonly path: string; readonly version: string; readonly columns: readonly string[] }[],
+): ResultAsync<void, DbError> {
+    return eachPage(lastOfEachPath(columns), (page) =>
+        tryMutation("listedFiles.writeColumns", async () => {
+            const rows = page.map((row) => ({ path: row.path, version: row.version, columns: cleanColumns(row.columns) }));
+            await q.query({ text: WRITE_LISTED_COLUMNS, values: [indexRootId, JSON.stringify(rows)] });
+        }),
+    ).map(() => undefined);
+}

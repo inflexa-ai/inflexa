@@ -5,6 +5,8 @@ import type { Querier } from "../state/db.js";
 import { presentFirst } from "../lib/present.js";
 import { HARNESS_PROVIDER_NAMESPACE, SYNTHETIC_MESSAGE_KEY } from "./ai-sdk-message-storage.js";
 import type {
+    FindingNeighborhoodsTooLarge,
+    FindingRef,
     MemoryAuthor,
     MemoryConfidence,
     MemoryEntry,
@@ -197,7 +199,7 @@ function validateAnalysisLinks(
                      OR btrim(l.target) ~ '(^|/)\\.\\.($|/)'
                      OR btrim(l.target) ~ '[[:cntrl:]]'
                      OR ($3 AND NOT EXISTS (
-                         SELECT FROM cortex_items f WHERE f.owner_id = $1 AND f.owner_kind = 'analysis' AND f.path = l.target
+                         SELECT FROM cortex_outputs f WHERE f.analysis_id = $1 AND f.path = l.target
                      ))
                  ELSE NOT l.earlier AND NOT EXISTS (
                      SELECT FROM cortex_memory_entries e WHERE e.analysis_id = $1 AND e.id = l.target
@@ -323,6 +325,33 @@ type EntryRow = AuthorRow & {
 
 export const MAX_ANALYSIS_MEMORY_ROWS = 2_000;
 
+const ENTRY_COLUMNS = `e.id, e.seq::text, e.type, e.title, e.text, e.verdict, e.confidence, e.origin, e.author_kind, e.author_id,
+    e.author_chat_id, e.author_run_id, e.author_step_id, e.created_at, COALESCE(links.items, '[]'::jsonb) AS links`;
+
+/** The join that gives the links of the entry `e`, in the order of their writes. */
+function entryLinks(analysisId: string): string {
+    return `CROSS JOIN LATERAL (
+        SELECT jsonb_agg(jsonb_build_object('relation', l.relation, 'target', l.target) ORDER BY l.id) AS items
+        FROM cortex_memory_links l WHERE l.analysis_id = ${analysisId} AND l.source_id = e.id
+    ) links`;
+}
+
+function entryOf(row: EntryRow): MemoryEntry {
+    return {
+        id: row.id,
+        seq: Number(row.seq),
+        type: row.type,
+        title: row.title ?? undefined,
+        text: row.text,
+        verdict: row.verdict ?? undefined,
+        confidence: row.confidence,
+        origin: row.origin,
+        author: authorOf(row),
+        at: row.created_at.toISOString(),
+        links: row.links,
+    };
+}
+
 export function loadAnalysisEntries(pool: Querier, analysisId: string, opts?: { readonly limit?: number }): ResultAsync<MemoryEntry[], DbError> {
     return tryQuery("memory.loadAnalysisEntries", async () => {
         const { rows } = await pool.query<EntryRow>(
@@ -341,29 +370,84 @@ export function loadAnalysisEntries(pool: Querier, analysisId: string, opts?: { 
                  UNION ALL
                  SELECT e.* FROM linked_sources l JOIN cortex_memory_entries e ON e.analysis_id = $1 AND e.id = l.source_id
              )
-             SELECT e.id, e.seq::text, e.type, e.title, e.text, e.verdict, e.confidence, e.origin, e.author_kind, e.author_id,
-                    e.author_chat_id, e.author_run_id, e.author_step_id, e.created_at, COALESCE(links.items, '[]'::jsonb) AS links
+             SELECT ${ENTRY_COLUMNS}
              FROM included e
-             CROSS JOIN LATERAL (
-                 SELECT jsonb_agg(jsonb_build_object('relation', l.relation, 'target', l.target) ORDER BY l.id) AS items
-                 FROM cortex_memory_links l WHERE l.analysis_id = $1 AND l.source_id = e.id
-             ) links
+             ${entryLinks("$1")}
              ORDER BY e.seq`,
             [analysisId, opts?.limit ?? MAX_ANALYSIS_MEMORY_ROWS],
         );
-        return rows.map((entry) => ({
-            id: entry.id,
-            seq: Number(entry.seq),
-            type: entry.type,
-            title: entry.title ?? undefined,
-            text: entry.text,
-            verdict: entry.verdict ?? undefined,
-            confidence: entry.confidence,
-            origin: entry.origin,
-            author: authorOf(entry),
-            at: entry.created_at.toISOString(),
-            links: entry.links,
-        }));
+        return rows.map(entryOf);
+    });
+}
+
+/** The most entries of one `loadFindingNeighborhoods`, and the most state links of its subjects. */
+export const MAX_FINDING_NEIGHBORHOOD_ENTRIES = 2_000;
+
+/**
+ * The part of the logs that fixes what the Evidence view shows of each named finding, keyed by analysis, each part in
+ * `seq` order. A part holds each named finding, each entry that one of them refutes, and each entry whose link to one of
+ * those can change the answer. A part past the bound is an error and never a cut, because a cut gives a wrong state.
+ *
+ * The filters only leave out what `derive.ts` cannot read for a named finding: a low entry is not shown and changes no
+ * state, and only a medium finding needs a supporter.
+ */
+export function loadFindingNeighborhoods(
+    pool: Querier,
+    refs: readonly FindingRef[],
+): ResultAsync<ReadonlyMap<string, readonly MemoryEntry[]>, DbError | FindingNeighborhoodsTooLarge> {
+    return tryQuery("memory.loadFindingNeighborhoods", async () => {
+        // A cut of the `refutes` scan of `subjects` also cuts `incoming`, which reads each of those links again. Thus
+        // `links_cut` covers the two.
+        const { rows } = await pool.query<EntryRow & { readonly analysis_id: string; readonly links_cut: boolean }>(
+            `WITH named AS (
+                 SELECT DISTINCT e.analysis_id, e.id, e.confidence
+                 FROM UNNEST($1::text[], $2::text[]) AS ref(analysis_id, id)
+                 JOIN cortex_memory_entries e ON e.analysis_id = ref.analysis_id AND e.id = ref.id
+                 WHERE e.type = 'finding' AND e.confidence <> 'low'
+             ), subjects AS (
+                 SELECT analysis_id, id FROM named
+                 UNION
+                 (SELECT l.analysis_id, l.target_entry_id
+                  FROM named n
+                  JOIN cortex_memory_links l ON l.analysis_id = n.analysis_id AND l.source_id = n.id AND l.relation = 'refutes'
+                  JOIN cortex_memory_entries t ON t.analysis_id = l.analysis_id AND t.id = l.target_entry_id
+                  WHERE t.confidence <> 'low'
+                  LIMIT $3)
+             ), incoming AS (
+                 SELECT l.analysis_id, l.source_id AS id
+                 FROM subjects s
+                 JOIN cortex_memory_links l ON l.analysis_id = s.analysis_id AND l.target_entry_id = s.id
+                 JOIN cortex_memory_entries source ON source.analysis_id = l.analysis_id AND source.id = l.source_id
+                 WHERE source.confidence <> 'low'
+                   AND (l.relation IN ('supersedes', 'refines', 'drops', 'refutes', 'answers')
+                        OR (l.relation = 'supports'
+                            AND (s.analysis_id, s.id) IN (SELECT analysis_id, id FROM named WHERE confidence = 'medium')))
+                 LIMIT $3
+             ), needed AS (
+                 SELECT analysis_id, id FROM subjects
+                 UNION
+                 SELECT analysis_id, id FROM incoming
+                 LIMIT $3
+             )
+             SELECT e.analysis_id, (SELECT count(*) FROM incoming) = $3 AS links_cut, ${ENTRY_COLUMNS}
+             FROM needed n
+             JOIN cortex_memory_entries e ON e.analysis_id = n.analysis_id AND e.id = n.id
+             ${entryLinks("e.analysis_id")}
+             ORDER BY e.seq`,
+            [refs.map((ref) => ref.analysisId), refs.map((ref) => ref.findingId), MAX_FINDING_NEIGHBORHOOD_ENTRIES + 1],
+        );
+        return rows;
+    }).andThen<ReadonlyMap<string, readonly MemoryEntry[]>, DbError | FindingNeighborhoodsTooLarge>((rows) => {
+        if (rows.length > MAX_FINDING_NEIGHBORHOOD_ENTRIES || rows[0]?.links_cut === true) {
+            return errAsync({ type: "finding_neighborhoods_too_large", limit: MAX_FINDING_NEIGHBORHOOD_ENTRIES });
+        }
+        const logs = new Map<string, MemoryEntry[]>();
+        for (const row of rows) {
+            const log = logs.get(row.analysis_id);
+            if (log === undefined) logs.set(row.analysis_id, [entryOf(row)]);
+            else log.push(entryOf(row));
+        }
+        return okAsync(logs);
     });
 }
 

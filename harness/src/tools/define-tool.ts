@@ -20,6 +20,8 @@
  * caller reads later.
  */
 
+import type { AnsweredBy } from "../provenance/answered-by.js";
+import type { ModelMessage } from "ai";
 import type { Result } from "neverthrow";
 import { z } from "zod";
 
@@ -161,9 +163,13 @@ export type ToolContext = {
     /** Stable identity of this AI SDK tool call. Redelivery preserves it; a new
      * model-issued call receives a new value. */
     readonly invocationId: string;
+    /** The model that wrote the call. A call of a script has the model that wrote the script. */
+    readonly by: AnsweredBy;
     readonly session: AgentSession;
     readonly signal: AbortSignal;
     readonly emit: EmitFn;
+    /** The messages of the request that made the call. Absent for a call of a script. */
+    readonly messages?: readonly ModelMessage[];
     /**
      * The lock of the series that dispatched the call. Each call of a tool that is not `concurrent` runs under it, thus
      * the calls of one reply that change state run one at a time. `run_script` gives it to each nested call.
@@ -221,7 +227,7 @@ export type Tool<Input = unknown, Output = unknown> = {
      * See {@link ToolDefinition.foldCallRecord}. The record arrives untyped: the
      * loop passes back only what the `execute` of the same tool attached.
      */
-    foldCallRecord?(record: unknown): void;
+    foldCallRecord?(record: unknown, by: AnsweredBy, session: AgentSession): void;
     /** See {@link ToolDefinition.approval}. Absent when the call of the tool never needs the decision of a user. */
     approval?(input: Input, ctx: ToolApprovalContext): AskRequest | undefined | Promise<AskRequest | undefined>;
     /** See {@link ToolDefinition.startsWorkflow}. */
@@ -342,12 +348,13 @@ export type ToolDefinition<Schema extends z.ZodType<z.output<Schema>>, Output, O
      * replay rebuilds from scratch sees the same records in the same order. A
      * call with no record never reaches it. A failed call has a record only
      * when it met a failure of the host: `execute` then throws that failure
-     * with the record under `toolCallRecordKey`.
+     * with the record under `toolCallRecordKey`. `session` is the session of
+     * the loop, the same one that the call got.
      *
      * The hook is synchronous. It must never fail a call: the call has settled,
      * and its result may already be cached. The loop logs a throw and goes on.
      */
-    readonly foldCallRecord?: (record: ToolCallRecordOf<Output>) => void;
+    readonly foldCallRecord?: (record: ToolCallRecordOf<Output>, by: AnsweredBy, session: AgentSession) => void;
     /**
      * The approval that a call needs, decided from its input before `execute` runs. The hook gives the request that
      * a surface shows the user, or nothing when the call runs with no question. It can read the disk and the

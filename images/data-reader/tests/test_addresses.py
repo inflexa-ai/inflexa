@@ -37,9 +37,9 @@ AWAY, HERE = "https://host.example/keys", "http://host.example:8081/keys"
 
 async def fetched(url: str, keys: str = AWAY) -> ReadError:
     async with storage.session(URL(keys)) as http:
-        source = storage.Source(http, GrantFile("a", url, {}, 100))
+        source = storage.Source(http, [GrantFile("a", url, {}, 100)])
         with pytest.raises(ReadError) as error:
-            await source._range(0, 10)
+            await source._range(source._files[0], 0, 10)
         return error.value
 
 
@@ -87,14 +87,14 @@ def test_a_name_that_leads_there(monkeypatch: pytest.MonkeyPatch, connected: lis
     async def story() -> list[tuple[str, set[Any]]]:
         seen: list[tuple[str, set[Any]]] = []
         async with storage.session(URL(AWAY)) as http:
-            source = storage.Source(http, GrantFile("a", f"{scheme}://storage.example/file", {}, 100))
+            source = storage.Source(http, [GrantFile("a", f"{scheme}://storage.example/file", {}, 100)])
             for found[:] in (["10.0.0.7"], [address, "10.0.0.7"], [address]):
                 connector = (http.plain if scheme == "http" else http.proven).connector
                 assert connector is not None
                 connector.clear_dns_cache()  # type: ignore[attr-defined] # the connector of the session has this method
                 connected.clear()
                 with pytest.raises(ReadError) as error:
-                    await source._range(0, 10)
+                    await source._range(source._files[0], 0, 10)
                 assert error.value.code == "storage_failed"
                 seen.append((error.value.reason, set(connected)))
         return seen
@@ -224,14 +224,14 @@ def test_the_name_of_the_host_leads_to_another_address(monkeypatch: pytest.Monke
 
     async def story() -> None:
         async with storage.session(URL(HERE)) as http:
-            source = storage.Source(http, GrantFile("a", "http://host.example:8081/file", {}, 100))
+            source = storage.Source(http, [GrantFile("a", "http://host.example:8081/file", {}, 100)])
             for found[:], reached in ((["127.0.0.1"], {"127.0.0.1"}), ([address, "127.0.0.1"], {"127.0.0.1"}), ([address], set())):
                 connected.clear()
                 for one in vars(http).values():
                     if isinstance(one, aiohttp.ClientSession) and isinstance(one.connector, aiohttp.TCPConnector):
                         one.connector.clear_dns_cache()
                 with pytest.raises(ReadError) as error:
-                    await source._range(0, 10)
+                    await source._range(source._files[0], 0, 10)
                 assert (error.value.code, set(connected)) == ("storage_failed", reached)
             assert error.value.reason == "address"
             with pytest.raises(aiohttp.ClientConnectorError) as of_keys:

@@ -4,7 +4,7 @@
 
 import type { ResultAsync } from "neverthrow";
 
-import { tryMutation, tryQuery, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 
 /**
@@ -43,6 +43,28 @@ export function ensureAnalysisState(pool: TransactionQuerier, resourceId: string
             values: [resourceId, now, now],
         });
     });
+}
+
+/**
+ * Run `write` in one transaction with the row of the analysis, which a plan and a report session need for their foreign
+ * key. A purge of an analysis with no row makes that row and holds it, thus the write waits for the purge, and each lock
+ * wait of the transaction fails after 10 s. The transaction is `READ COMMITTED`, thus a row that a different writer
+ * committed after the first statement is no serialization failure on a host with a stricter default.
+ */
+export function withAnalysisRow<T>(
+    pool: Connectable,
+    op: string,
+    analysisId: string,
+    write: (client: TransactionQuerier) => ResultAsync<T, DbError>,
+): ResultAsync<T, DbError> {
+    return withTransaction(pool, op, (client) =>
+        tryQuery(op, async () => {
+            await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+            await client.query("SET LOCAL lock_timeout = '10s'");
+        })
+            .andThen(() => ensureAnalysisState(client, analysisId))
+            .andThen(() => write(client)),
+    );
 }
 
 export function loadAnalysisStatus(pool: Querier, resourceId: string): ResultAsync<{ status: string } | null, DbError> {

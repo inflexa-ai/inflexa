@@ -5,13 +5,15 @@ import {
     EMPTY_PROJECT_VIEW,
     MAX_LISTED_SIBLINGS,
     type AnalysisScope,
+    type ListPinnedFindings,
     type ProjectIndexRoot,
     type ProjectView,
     type ProjectViewAsk,
     type ReaderSession,
     type ResolveProjectView,
 } from "@inflexa-ai/harness";
-import { err, ok, type Result } from "neverthrow";
+import type { GateFailure } from "@inflexa-ai/harness/lib/hooks.js";
+import { err, ok, okAsync, type Result } from "neverthrow";
 
 import type { DbError } from "../../db/errors.ts";
 import {
@@ -19,6 +21,7 @@ import {
     getViewSource,
     listAnchorPathsOfProject,
     listAskedSiblings,
+    listEvidencePins,
     listProjectSiblings,
     listLiveItemPaths,
     listViewSources,
@@ -218,6 +221,23 @@ export const resolveProjectViewPort: ResolveProjectView = (session, ask) =>
         ),
     );
 
+/** The most pins that the port `ListPinnedFindings` gives. A project passes it when an analysis with pins moves into it. */
+const MAX_PINNED_FINDINGS = 200;
+
+/** The pinned findings of the project of a session, for the port `ListPinnedFindings` of the harness. */
+export const listPinnedFindingsPort: ListPinnedFindings = ({ scope }) => {
+    if (scope.kind !== "analysis") return okAsync([]);
+    return listEvidencePins(scope.projectId)
+        .map((pins) =>
+            pins
+                .filter(({ kind }) => kind === "finding")
+                .slice(0, MAX_PINNED_FINDINGS)
+                .map(({ analysisId, evidenceId }) => ({ analysisId, findingId: evidenceId })),
+        )
+        .mapErr((e): GateFailure => ({ reason: `the pins could not be read: ${e.type}`, suspend: false }))
+        .asyncAndThen((pins) => okAsync(pins));
+};
+
 /** The text of the rejection of the port. */
 function describeViewRefusal(e: ViewRefusal | DbError): string {
     switch (e.type) {
@@ -291,8 +311,13 @@ function projectView(projectId: string, ownId: string | null, asked: readonly st
     );
 }
 
+/** The rights of a source in a view: the person of this machine reads each file of it, thus it is never protected. */
+export function openViewRoot(sourceId: string): Pick<ProjectIndexRoot, "indexRootId" | "protected"> {
+    return { indexRootId: sourceId, protected: false };
+}
+
 function viewSourceOf(source: ViewSource, sourcesDir: string): ProjectIndexRoot {
-    return { indexRootId: source.id, name: source.name, root: { hostPath: join(sourcesDir, source.id) }, protected: false };
+    return { ...openViewRoot(source.id), name: source.name, root: { hostPath: join(sourcesDir, source.id) } };
 }
 
 /** A path on the disk to look up. The source keeps some hidden files, and no other hidden entry. */

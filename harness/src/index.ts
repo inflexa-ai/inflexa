@@ -194,7 +194,8 @@ export type { ReportView } from "./contracts/report-view.js";
 // because an embedder that calls `prepareChatTurn` or one tool factory directly binds the same total form
 // that the assembly binds.
 export { bindSessionEmit } from "./provenance/seam.js";
-export type { ProvenanceSeam, RunProvenanceEvent, SessionProvenanceEvent } from "./provenance/seam.js";
+export type { AnsweredBy } from "./provenance/answered-by.js";
+export type { ActSession, ProvenanceSeam, RunProvenanceEvent, SessionProvenanceEvent } from "./provenance/seam.js";
 
 // Run launching.
 export { createDbosRunLauncher } from "./execution/dbos-run-launcher.js";
@@ -448,6 +449,9 @@ export type {
     CatchingUpView,
     ContestedPairView,
     EvidenceView,
+    FindingRef,
+    FindingNeighborhoodsTooLarge,
+    FindingsView,
     GoalChainView,
     MemoryAuthor,
     MemoryConfidence,
@@ -481,6 +485,7 @@ export type {
     UserPreferenceDraft,
     UserPreferencesBatchDraft,
     UserRecallHit,
+    TooManyFindingRefs,
 } from "./memory/port.js";
 export { createPostgresMemory } from "./memory/postgres-memory.js";
 export type { PostgresMemoryDeps } from "./memory/postgres-memory.js";
@@ -539,7 +544,6 @@ export type {
     DagStatePart,
     DagStepState,
     PlanGraphStep,
-    StepStatus,
     StepActivityPart,
     ActivityEntryPart,
     SubAgentActivityEntry,
@@ -573,11 +577,13 @@ export type {
     ModelRefusal,
     ModelRefusalPart,
     ToolProgressPart,
+    FileRegionPart,
     AskPart,
     ChildSessionStartedPart,
     ReportRenderedPart,
     AnalogyReportPart,
 } from "./contracts/chat-parts.js";
+export type { StepExecutionStatus } from "./contracts/schemas/chat-parts.js";
 export { PART_REGISTRY, isTransient, isReconciling, isSidebarPart } from "./contracts/part-registry.js";
 export type { ChatPartType, PartDescriptor, PartEmitter, PartConsumer } from "./contracts/part-registry.js";
 // The source grammar of a `structure` presentation card — a host re-runs the same parse over a
@@ -654,6 +660,8 @@ export type { Pool } from "pg";
 // and `CoreRuntime.removeIndexRootProfiles`. A removal takes at most
 // `INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS` ids, thus an embedder with more index roots to remove sends them in chunks of that size.
 export { INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS } from "./tasks/index-root-profile.js";
+// A host calls it for each organization, for example one time a day.
+export { cleanGoneFiles, type CleanedGoneFiles, type CleanGoneFilesDeps } from "./tasks/gone-files.js";
 // The free facts of an index root: `CoreRuntime.refreshIndexRootFacts` after each stage.
 export type { IndexRootFacts, IndexRootFactsParams, IndexRootFactsRefusal } from "./tasks/index-root-facts.js";
 export type {
@@ -692,6 +700,7 @@ export { upsertAnalysis } from "./state/analyses.js";
 export type {
     DataProfileCompanions,
     DataProfileFacts,
+    DataProfileFileTarget,
     DataProfileHeader,
     DataProfileInputSignature,
     DataProfileItem,
@@ -708,11 +717,13 @@ export type {
     DataProfileValues,
     DataProfileVariation,
     DataProfileVariationPlace,
+    WithheldReason,
 } from "./contracts/data-profile.js";
 // The grouped reads that summarize a page of analyses: one statement for the whole list.
 export {
     queryDatasetTotalsByAnalyses,
     queryLatestRunsByAnalyses,
+    queryAboutLinesByAnalyses,
     queryRunProgressByRuns,
     queryRunsEndedSince,
     queryRunsInFlightByAnalyses,
@@ -724,13 +735,13 @@ export type { InvalidCursor } from "./lib/cursor.js";
 export type { TimelineEvent, TimelineKind, TimelinePage } from "./state/timeline.js";
 
 // The reads of the files of one analysis: one page with an exact total, the origin of each path of a list, and the step-output count of each run of a list, each list in one statement.
-export { queryArtifactPage, queryArtifactOrigins, countArtifactsByRuns } from "./state/items.js";
+export { queryArtifactPage, queryArtifactOrigins, countArtifactsByRuns } from "./state/outputs.js";
 // Which folders of an analysis or of an index root are one dataset. A host asks for the paths that it shows, after its own access check.
-export { queryDatasets } from "./state/items.js";
-export type { Dataset } from "./state/items.js";
+export { queryDatasets } from "./state/outputs.js";
+export type { Dataset } from "./state/outputs.js";
 // A host calls `recordStoredFiles` after it stored outputs of an analysis, with the version that its storage gave.
-export { recordStoredFiles } from "./state/items.js";
-export type { StoredFile } from "./state/items.js";
+export { recordStoredFiles } from "./state/outputs.js";
+export type { StoredFile } from "./state/outputs.js";
 export type {
     ArtifactExtensionCount,
     ArtifactOrigin,
@@ -739,7 +750,7 @@ export type {
     ArtifactPageQuery,
     ArtifactPageSort,
     RunArtifactCount,
-} from "./state/items.js";
+} from "./state/outputs.js";
 // The own notes of the files of a list of paths, for a host that lists the files from another store.
 export { queryFileNotes, type FileNotesAccess } from "./state/file-notes.js";
 
@@ -755,6 +766,9 @@ export type { FileKind, FileNote, GroupMembers, NoteTarget } from "./contracts/f
 // The kept state of the workbench of a person in an analysis. The host takes the person from its session, and checks the access and the types of a request.
 export { MAX_WORKBENCH_STATE_BYTES, readWorkbenchState, writeWorkbenchState } from "./state/workbench-states.js";
 export type { WorkbenchState, WorkbenchWrite, WorkbenchWriteError } from "./state/workbench-states.js";
+export { deleteFileRegion, deleteFileRegionsOfProject, listFileRegions, makeFileRegion, updateFileRegion } from "./state/file-regions.js";
+export type { MakeRegionError, NewRegionWrite, RegionFile, UpdateRegionError } from "./state/file-regions.js";
+export type { CanMakeRegion } from "./tools/workspace/file-regions.js";
 
 // Analysis reclamation — `purgeAnalysis` reclaims an analysis's whole Postgres
 // footprint from its id alone; workspace files stay the embedder's to dispose of.
@@ -777,6 +791,8 @@ export type {
     ReaderSession,
     ResolveProjectView,
 } from "./workspace/project-view.js";
+// The pinned findings of a project: the port of the embedder.
+export type { ListPinnedFindings, PinnedFinding } from "./workspace/pinned-findings.js";
 // The search over the files that a session or a person can read, for a route of a host. It calls no model.
 export { searchReadableFiles } from "./workspace/file-search.js";
 export type {
@@ -858,21 +874,28 @@ export { createWorkspaceFilesystem } from "./workspace/filesystem.js";
 export type { WorkspaceFilesystem } from "./workspace/filesystem.js";
 // The port of the files that the host reads for a session, and its realization for an embedder that holds them on a disk.
 export { createWorkspaceDiskFiles, type DiskRootsDeps } from "./workspace/disk-roots.js";
-export type { FileAtVersion, FileRange, FolderPage, FolderQuery, HostFiles, ListedFile, RangeOutcome, ReadRoot, Refused } from "./workspace/host-files.js";
+export type { DiskFileKeys } from "./workspace/disk-files.js";
+export type {
+    FileAtVersion,
+    FileKeyAnswer,
+    FileKeysOutcome,
+    FileRange,
+    FolderPage,
+    FolderQuery,
+    FindGoneKeys,
+    HostFiles,
+    ListedFile,
+    RangeOutcome,
+    ReadRoot,
+    Refused,
+} from "./workspace/host-files.js";
 
 // Run engine — the analysis + sandbox-step durable workflows an embedder
 // registers itself (in child-before-parent assemble-order: the parent's deps
 // close over the registered child callable). `assembleCoreRuntime` also wires
 // these, but an embedder running only the run engine registers them directly.
 export { registerExecuteAnalysis } from "./workflows/execute-analysis.js";
-export type {
-    ExecuteAnalysisDeps,
-    ExecuteAnalysisInput,
-    ExecuteAnalysisResult,
-    RunObservation,
-    RunStepObservation,
-    StepRuntimeStatus,
-} from "./workflows/execute-analysis.js";
+export type { ExecuteAnalysisDeps, ExecuteAnalysisInput, ExecuteAnalysisResult, RunObservation, RunStepObservation } from "./workflows/execute-analysis.js";
 export { registerSandboxStep } from "./workflows/sandbox-step.js";
 export type { SandboxStepDeps, SandboxStepInput, SandboxStepResult, StepAgentDeps } from "./workflows/sandbox-step.js";
 

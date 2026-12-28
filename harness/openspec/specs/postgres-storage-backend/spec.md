@@ -7,7 +7,7 @@ tables, DBOS workflow state, and pgvector embeddings for workspace search. There
 is no LibSQL, SQLite, or separate vector database.
 
 The application tables are **thin ledgers**, not document stores — `cortex_runs`,
-`cortex_step_executions`, `cortex_items`, `messages`,
+`cortex_step_executions`, `cortex_listed_files`, `cortex_outputs`, `messages`,
 `cortex_working_memory`, and the plan/state tables hold identifiers,
 status, and lineage. The rich payloads (step summaries, run synthesis) live in the
 session filesystem, and the words of an agent about a file live in
@@ -394,6 +394,23 @@ The table holds conversation data, the same as `messages`: the text of a tool re
 
 - **WHEN** the migrations ran
 - **THEN** the primary key is the only index of `cortex_tool_outputs`
+
+### Requirement: No error has the row that the database refused
+
+PostgreSQL gives the values of a refused row in the `detail` of its error, and the values of a
+statement in its `where` and `internalQuery`. A value can be data of a patient. After `createPool`,
+no error of the driver SHALL have these fields, on each connection of the process. The error SHALL
+keep its message, code, constraint, table, and column.
+
+#### Scenario: A refused row
+
+- **WHEN** a check constraint refuses a row, and something logs the error, its cause, or its stack
+- **THEN** the text has the constraint, and no value from the `detail`
+
+#### Scenario: A connection of DBOS
+
+- **WHEN** a client that is not of the pool gets an error
+- **THEN** the error has none of these fields
 
 ### Requirement: Versioned migrations for the cortex tables
 

@@ -1,9 +1,10 @@
 /**
  * Chat-turn message assembly: the view of the latest compaction marker, the user message, and then the
- * context records. Non-memory kinds (`project-map`, `agent-roster`) append only when
+ * context records. Non-memory kinds (`project-map`, `pinned-findings`, `agent-roster`) append only when
  * absent from the view or when their hash changes. Memory records come from `MemoryPort.readTurn`:
  * a `memory-card` when the view holds no card (first turn or after compaction) and a `memory-delta`
- * only when unseen external entries or bounded recall exist.
+ * only when unseen external entries or bounded recall exist. A `report` thread gets a `memory-card` with the
+ * preferences of the person alone.
  *
  * Stored `memory-card` messages carrying organization-scoped user preferences are re-authorized
  * against the live `orgId` on every assembly and recovery replay: if `memoryOrgId` no longer matches
@@ -25,12 +26,13 @@ import type { Logger } from "../lib/logger.js";
 import { safeParseJsonAs } from "../lib/parse-json.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { LoopMessage } from "../loop/types.js";
-import { contextRecordMessage, contextRecordOf, type ContextKind } from "../memory/ai-sdk-message-storage.js";
-import type { MemoryPort } from "../memory/port.js";
-import { CARD_PREFERENCES_HEADING, stripPreferencesFromCard } from "../memory/render.js";
+import { contextRecordMessage, contextRecordOf, type ContextKind, type ContextRecordMeta } from "../memory/ai-sdk-message-storage.js";
+import type { MemoryContextRecord, MemoryPort } from "../memory/port.js";
+import { CARD_PREFERENCES_HEADING, MAX_CARD_PREFERENCES, renderPreferencesCard, stripPreferencesFromCard } from "../memory/render.js";
 import type { ThreadHistory } from "../memory/thread-history.js";
 import type { ThreadType } from "../memory/thread-store.js";
 import { answerUnansweredToolCalls } from "../memory/tool-call-integrity.js";
+import { NO_PINNED_FINDINGS, type PinnedFindingsList } from "../workspace/pinned-findings.js";
 import type { ViewSession } from "../workspace/project-view.js";
 import { normalizeUnicode, redactSecrets } from "../input-sanitization.js";
 import { referenceRecords } from "./open-view.js";
@@ -38,7 +40,7 @@ import { referenceRecords } from "./open-view.js";
 export type AssembleMessagesArgs = {
     /** The conversation thread — a UI-generated UUID, never the analysisId. */
     readonly threadId: string;
-    /** The type of the thread. A `report` thread gets no memory context record, and its view keeps the seed. */
+    /** The type of the thread. A `report` thread gets the preferences and no entry of the analysis memory, and its view keeps the seed. */
     readonly threadType: ThreadType;
     /** The analysis scope — keys analysis memory. */
     readonly analysisId: string;
@@ -54,11 +56,13 @@ export type AssembleMessagesArgs = {
     readonly references?: readonly TurnReference[];
     /** The project map of the session. Absent: the turn keeps the last map that it stored. */
     readonly projectMapContext?: string;
+    /** The pinned findings of the project. Absent: the turn keeps the last list that it stored. */
+    readonly pinnedFindingsContext?: PinnedFindingsList;
     /** The roster of the agent instances and the run agents of the thread. Absent: the roster is empty. */
     readonly rosterContext?: string;
     /** The conversation message store — supplies the view of the thread. */
     readonly history: ThreadHistory;
-    /** The memory port — produces `memory-card` / `memory-delta` records for conversation turns. */
+    /** The memory port — gives the `memory-card` / `memory-delta` records of a conversation, and the preferences of a report. */
     readonly memory: MemoryPort;
     /** Diagnostic seam for the history repair record; omitted falls back to no-op. */
     readonly logger?: Logger;
@@ -277,7 +281,7 @@ export function memoryViewStateOf(
     return { hasCard, cursor, seenEntryIds: [...seen] };
 }
 
-/** The context records of one turn, in the order project map, agent roster, memory records. */
+/** The context records of one turn, in the order project map, pinned findings, agent roster, memory records. */
 export async function contextRecordsFor(
     args: Pick<
         AssembleMessagesArgs,
@@ -290,55 +294,69 @@ export async function contextRecordsFor(
         | "userInput"
         | "references"
         | "projectMapContext"
+        | "pinnedFindingsContext"
         | "rosterContext"
         | "memory"
     >,
     history: readonly ModelMessage[],
 ): Promise<ModelMessage[]> {
-    const texts: [ContextKind, string][] = [];
-    if (args.projectMapContext !== undefined) texts.push(["project-map", args.projectMapContext]);
-    if (args.rosterContext !== undefined) texts.push(["agent-roster", args.rosterContext]);
-
     const latestHash = new Map<ContextKind, string>();
     for (const message of history) {
         const record = contextRecordOf(message);
         if (record !== undefined) latestHash.set(record.kind, record.hash);
     }
+    const texts: [ContextKind, string, ContextRecordMeta?][] = [];
+    if (args.projectMapContext !== undefined) texts.push(["project-map", args.projectMapContext]);
+    const pinned = args.pinnedFindingsContext;
+    // A view that never held a pin gains nothing from a record that there is none.
+    if (pinned !== undefined && (pinned.text !== NO_PINNED_FINDINGS || latestHash.has("pinned-findings"))) {
+        texts.push(["pinned-findings", pinned.text, { viewPaths: pinned.analysisIds.map((id) => `/${id}`) }]);
+    }
+    if (args.rosterContext !== undefined) texts.push(["agent-roster", args.rosterContext]);
+
     const records: ModelMessage[] = [];
     // Per-message references are never deduplicated against earlier turns: repeating a reference on a later turn
     // still attaches it directly after that turn's user message.
     records.push(...referenceRecords(args.references ?? []));
-    for (const [kind, text] of texts) {
-        const record = contextRecordMessage(kind, text);
+    for (const [kind, text, meta] of texts) {
+        const record = contextRecordMessage(kind, text, meta);
         if (contextRecordOf(record)?.hash !== latestHash.get(kind)) records.push(record);
     }
 
-    // A `report` thread reads the frozen copy in its seed, because a live read sees state past its anchor.
-    if (args.threadType !== "report") {
-        const state = memoryViewStateOf(history, args.orgId);
-        const turnRead = unwrapOrThrow(
-            await args.memory.readTurn({
-                orgId: args.orgId,
-                userId: args.userId,
-                analysisId: args.analysisId,
-                chatId: args.threadId,
-                cursor: state.cursor,
-                seenEntryIds: state.seenEntryIds,
-                fresh: !state.hasCard,
-                userMessage: args.userInput,
-                session: args.session,
-            }),
-        );
-        const normalizedOrg = args.orgId !== undefined && args.orgId.trim().length > 0 ? args.orgId.trim() : undefined;
-        for (const memRecord of turnRead.records) {
-            records.push(
-                contextRecordMessage(memRecord.kind, memRecord.text, {
-                    memoryCursor: memRecord.cursor,
-                    seenEntryIds: memRecord.seenEntryIds,
-                    memoryOrgId: memRecord.kind === "memory-card" ? (memRecord.orgId ?? normalizedOrg) : memRecord.orgId,
-                }),
-            );
-        }
+    const { hasCard, cursor, seenEntryIds } = memoryViewStateOf(history, args.orgId);
+    const orgId = args.orgId?.trim() || undefined;
+    if (args.threadType === "report") {
+        // The seed holds the frozen copy of the analysis memory, because a live read sees state past its anchor. A
+        // preference is no evidence, thus it is live. It stays out of the seed, which the transcript shows.
+        if (hasCard || orgId === undefined) return records;
+        const scope = { kind: "user", orgId, userId: args.userId } as const;
+        const recalled = unwrapOrThrow(await args.memory.recall({ scope, query: "", limit: MAX_CARD_PREFERENCES }));
+        // An embedder can bind its own memory, thus the owner of each preference is checked here too.
+        const own = recalled.kind === "user" ? recalled.hits.map((hit) => hit.preference).filter((p) => p.orgId === orgId && p.userId === args.userId) : [];
+        const card = renderPreferencesCard(own, orgId);
+        return card === null ? records : [...records, memoryRecordMessage(card, orgId)];
     }
-    return records;
+    const turnRead = unwrapOrThrow(
+        await args.memory.readTurn({
+            orgId: args.orgId,
+            userId: args.userId,
+            analysisId: args.analysisId,
+            chatId: args.threadId,
+            cursor,
+            seenEntryIds,
+            fresh: !hasCard,
+            userMessage: args.userInput,
+            session: args.session,
+        }),
+    );
+    return [...records, ...turnRead.records.map((record) => memoryRecordMessage(record, orgId))];
+}
+
+/** A card with no organization of its own takes the one of the turn, thus a replay under another one drops its preferences. */
+function memoryRecordMessage({ kind, text, cursor, seenEntryIds, orgId }: MemoryContextRecord, turnOrgId: string | undefined): ModelMessage {
+    return contextRecordMessage(kind, text, {
+        memoryCursor: cursor,
+        seenEntryIds,
+        memoryOrgId: kind === "memory-card" ? (orgId ?? turnOrgId) : orgId,
+    });
 }

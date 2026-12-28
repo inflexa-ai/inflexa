@@ -5,12 +5,14 @@
  * migrations before the replay, and the replay runs them again.
  *
  * The migration that keeps one item for each file drops tables that the released migrations read, thus each helper
- * first gives the schema those tables again, with no row.
+ * first gives the schema those tables again, with no row. The split of the listing and the outputs drops the items too,
+ * thus each helper first gives a stand-in for each table that the next step drops.
  *
  * A reverse takes a lock only on a table that it changes. On a schema that it already reversed, a repeat takes no lock
  * on a state table, thus a test can hold such a lock, or try the replay again after a lock timeout.
  */
 
+import { newDatabase, type OwnDatabase } from "../../__tests__/setup/own-database.js";
 import { Kysely, PostgresDialect, sql } from "kysely";
 import { Migrator, type Migration } from "kysely/migration";
 import type { Pool } from "pg";
@@ -125,6 +127,26 @@ async function reverseTheRename(db: Parameters<Migration["up"]>[0]): Promise<voi
 }
 
 /**
+ * Drop the tables and the column that the split added, and give the schema a stand-in with no column for each table that
+ * it replaced, and the column that it dropped. {@link restoreTheOldLedgers} drops the stand-ins, and the next start runs
+ * the split again.
+ */
+async function reverseTheSplit(db: Parameters<Migration["up"]>[0]): Promise<void> {
+    await sql`DO $$
+        BEGIN
+            IF to_regclass(format('%I.cortex_outputs', current_schema())) IS NOT NULL THEN
+                DROP TABLE cortex_file_notes, cortex_group_notes, cortex_listed_files, cortex_outputs, cortex_downloads, cortex_gone_files, cortex_left_files;
+                ALTER TABLE cortex_index_root_profiles DROP COLUMN protected;
+                CREATE TABLE cortex_items ();
+                CREATE TABLE cortex_file_notes ();
+                CREATE TABLE cortex_downloads ();
+                ALTER TABLE cortex_analysis_projects ADD COLUMN notes_generation BIGINT NOT NULL DEFAULT 0;
+            END IF;
+        END
+        $$`.execute(db);
+}
+
+/**
  * Give the schema the tables that the migration of the items dropped, with their names of the index roots, the names of
  * the record of an analysis, and no row. The replay of those migrations reads the columns that the leases had then, thus
  * the leases go back too, and the next start runs both migrations again.
@@ -134,6 +156,7 @@ export async function restoreTheOldLedgers(pool: Pool): Promise<void> {
         db.transaction().execute(async (db) => {
             await restoreTheLeaseColumns(db);
             await restoreTheProfileColumns(db);
+            await reverseTheSplit(db);
             await sql`DELETE FROM cortex_migration WHERE name >= ${LEASE_OBJECT}`.execute(db);
             const { rows } = await sql<{ applied: boolean }>`SELECT to_regclass(format('%I.cortex_items', current_schema())) IS NOT NULL AS applied`.execute(
                 db,
@@ -202,4 +225,11 @@ export async function forgetMigrationsFrom(pool: Pool, name: string): Promise<vo
     if (name <= RENAME_OF_THE_SOURCES) await renameIndexRootsBack(pool);
     // The migrator refuses a history in which a recorded migration sorts after an unrecorded one, thus each later record goes too.
     await pool.query("DELETE FROM cortex_migration WHERE name >= $1", [name]);
+}
+
+/** An own database with each migration up to `last`. */
+export async function databaseAt(last: string): Promise<OwnDatabase> {
+    const database = await newDatabase();
+    await migrateTo(database.pool, last);
+    return database;
 }

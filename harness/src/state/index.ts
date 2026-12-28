@@ -18,17 +18,15 @@ export {
     queryStepArtifactPaths,
     queryStepSummaryPaths,
     queryStepTemplateArtifacts,
-    queryUnsyncedStepArtifacts,
     setArtifactIds,
-    updateFileIds,
     queryArtifactPage,
     queryArtifactOrigins,
     queryDatasets,
     countArtifactsByRuns,
-} from "./items.js";
+} from "./outputs.js";
+export type { ItemOwner } from "./file-rows.js";
 export type {
     Dataset,
-    ItemOwner,
     StoredFile,
     ArtifactOrigin,
     StepArtifactRef,
@@ -39,7 +37,7 @@ export type {
     ArtifactPageQuery,
     ArtifactPageSort,
     RunArtifactCount,
-} from "./items.js";
+} from "./outputs.js";
 
 export { readThreadMandate, setThreadMandate, type ThreadMandate } from "./thread-mandate.js"; // oss-core-managed-ok: thread-mandate ledger (nullable; OSS leaves null)
 
@@ -48,6 +46,7 @@ export {
     lockRun,
     updateRunStatus,
     setRunSynthesisOutcome,
+    type SynthesisOutcome,
     queryRun,
     queryActiveRun,
     queryRunsForInspection,
@@ -61,11 +60,13 @@ export type { InsertRunInput, RunPage } from "./runs.js";
 
 export {
     insertStepExecution,
+    recordStepModels,
     seedStepExecutions,
     cancelRunningStepExecutions,
     sweepPendingStepExecutions,
     updateStepExecution,
     queryFilesNotStored,
+    queryStepModels,
     queryStepsByRun,
     countStepsByRuns,
     countStepsKeptByRetry,
@@ -112,6 +113,7 @@ export {
     queryRunCountsByAnalyses,
     queryThreadCountsByAnalyses,
     queryLatestRunsByAnalyses,
+    queryAboutLinesByAnalyses,
     queryRunProgressByRuns,
     queryRunsEndedSince,
     queryRunsInFlightByAnalyses,
@@ -126,15 +128,5 @@ export type { TimelineEvent, TimelineKind, TimelinePage } from "./timeline.js";
 export { createAnalysisPurge } from "./purge-analysis.js";
 export type { AnalysisPurge, AnalysisPurgeDeps, AnalysisPurgeOutcome } from "./purge-analysis.js";
 
-export {
-    AnalysisStateRowSchema,
-    ArtifactRole,
-    ArtifactRowSchema,
-    RunStatus,
-    StepExecutionStatus,
-    SynthesisStatus,
-    CortexRunRowSchema,
-    StepExecutionRowSchema,
-    CortexPlanRowSchema,
-} from "./schema.js";
-export type { AnalysisStateRow, ArtifactOwnerKind, ArtifactRow, CortexRunRow, StepExecutionRow, CortexPlanRow, TerminalRunStatus } from "./schema.js";
+export { AnalysisStateRowSchema, ArtifactRole, RunStatus, SynthesisStatus, CortexRunRowSchema, StepExecutionRowSchema, CortexPlanRowSchema } from "./schema.js";
+export type { AnalysisStateRow, ArtifactOwnerKind, CortexRunRow, StepExecutionRow, CortexPlanRow, TerminalRunStatus } from "./schema.js";

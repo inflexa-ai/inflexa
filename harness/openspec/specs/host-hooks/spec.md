@@ -103,6 +103,7 @@ the table gives no value, the `ok` of the hook MUST carry `void`.
 | `resolveReadVolume` | gate | `SandboxReadVolume` |
 | `confirmStart` | gate | none |
 | `confirmAccess` | gate | none |
+| `canMakeRegion` | gate | `boolean` |
 | `RunCharge.open` | gate | none |
 | `RunCharge.close` | notice | none |
 | `ArtifactRegistry.register` | gate | `ExternalRegistrationResult` |

@@ -4,7 +4,7 @@
  *
  * The owner of a thread that has none comes from the first source that names a person:
  *
- * 1. the author of its first user message
+ * 1. the author of its first message with an author, which only a message that a person sent holds
  * 2. the owner of its parent thread, level by level
  * 3. the person of its active turn
  * 4. the person of the newest run of its analysis
@@ -29,7 +29,7 @@ export function giveEachThreadAnOwner(ownerOfOwnerlessThreads?: string): Migrati
         async up(db) {
             await sql`UPDATE cortex_analysis_threads t SET user_id = m.author
             FROM (SELECT DISTINCT ON (thread_id) thread_id, author FROM messages
-                   WHERE role = 'user' AND author IS NOT NULL ORDER BY thread_id, seq) m
+                   WHERE author IS NOT NULL ORDER BY thread_id, seq) m
            WHERE t.user_id IS NULL AND m.thread_id = t.thread_id`.execute(db);
             for (let level = 0; level < MAX_PARENT_LEVELS; level += 1) {
                 const filled = await sql`UPDATE cortex_analysis_threads child SET user_id = parent.user_id

@@ -6,6 +6,7 @@
 
 import { err, ok, type Result } from "neverthrow";
 
+import type { TableRegionPlace } from "../contracts/file-regions.js";
 import { readTableCell } from "../contracts/table-cell.js";
 import { isInRange, lassoTest, type ViewChart, type ViewFilter, type ViewGroup, type ViewOf, type ViewRegion, type ViewRow } from "../contracts/view.js";
 import { nullProtoRecord } from "../lib/null-proto.js";
@@ -289,6 +290,89 @@ function regionTest(region: ViewRegion, table: ViewTable): Result<Passes, string
     }
     const isIn = lassoTest(region);
     return ok((index) => isIn(at(xs, index), at(ys, index)));
+}
+
+/** The columns that pick the rows of a region. */
+export function ruleColumns({ rule }: TableRegionPlace): string[] {
+    if (rule.kind === "box" || rule.kind === "lasso") return [rule.x.column, rule.y.column];
+    return rule.group === undefined ? [rule.column] : [rule.column, rule.group.column];
+}
+
+/**
+ * The rows of a region in the rows of its file that `table` holds. The count is complete only when `read.rows` is
+ * `read.of`: then `missingNames` are gone from the file, and else the rest of the file can hold them.
+ */
+export type RegionRows =
+    | {
+          readonly status: "ok";
+          readonly rows: number[];
+          readonly missingNames: string[];
+          readonly read: { readonly rows: number; readonly of: number | null };
+      }
+    | { readonly status: "absent_columns"; readonly columns: string[] }
+    | { readonly status: "wrong_type"; readonly detail: string };
+
+/** `totalRows` is the count of the rows of the file, or null when the caller does not know it. */
+export function regionRows(place: TableRegionPlace, table: ViewTable, totalRows: number | null): RegionRows {
+    const { rule } = place;
+    const absent = [...new Set(ruleColumns(place))].filter((name) => !table.columns.has(name));
+    if (absent.length > 0) return { status: "absent_columns", columns: absent };
+    const test = ruleTest(rule, table);
+    if (test.isErr()) return { status: "wrong_type", detail: test.error };
+    const rows: number[] = [];
+    for (let index = 0; index < table.rowCount; index += 1) if (test.value(index)) rows.push(index);
+    const missingNames = rule.kind === "values" ? missingFrom(rule.values, readColumn(table, rule.column), rows) : [];
+    return { status: "ok", rows, missingNames, read: { rows: table.rowCount, of: totalRows } };
+}
+
+/** What a reader needs of the rows of a region: the count, and the first names. */
+export type RegionCount =
+    | {
+          readonly status: "ok";
+          readonly count: number;
+          readonly names: string[];
+          readonly missing: { readonly count: number; readonly names: string[] };
+          readonly read: { readonly rows: number; readonly of: number | null };
+      }
+    /** The file has no sheet of the name. */
+    | { readonly status: "absent_sheet"; readonly sheet: string }
+    | Exclude<RegionRows, { status: "ok" }>;
+
+/** The most characters of a name, because a cell of a table can hold any text. */
+export const ROW_NAME_CHARS = 200;
+
+export function regionCount(place: TableRegionPlace, table: ViewTable, totalRows: number | null, mostNames: number): RegionCount {
+    const found = regionRows(place, table, totalRows);
+    if (found.status !== "ok") return found;
+    const column = place.nameColumn === null ? undefined : table.columns.get(place.nameColumn);
+    const names: string[] = [];
+    for (const row of column === undefined ? [] : found.rows) {
+        if (names.length === mostNames) break;
+        const name = column === undefined ? undefined : cellOf(column, row);
+        if (name !== undefined) names.push(String(name).slice(0, ROW_NAME_CHARS));
+    }
+    const missing = { count: found.missingNames.length, names: found.missingNames.slice(0, mostNames) };
+    return { status: "ok", count: found.rows.length, names, missing, read: found.read };
+}
+
+function ruleTest(rule: TableRegionPlace["rule"], table: ViewTable): Result<Passes, string> {
+    switch (rule.kind) {
+        case "box":
+        case "lasso":
+            return regionTest(rule, table);
+        case "values":
+            return ok(inGroup(rule.group, table, setTest(readColumn(table, rule.column), rule.values)));
+        default: {
+            const unhandled: never = rule;
+            throw new Error(`unhandled rule: ${JSON.stringify(unhandled)}`);
+        }
+    }
+}
+
+/** The names that no picked row holds. A column of numbers holds the number that a name writes. */
+function missingFrom(names: readonly string[], column: ViewColumn, rows: readonly number[]): string[] {
+    const held = new Set(rows.map((row) => cellOf(column, row)));
+    return names.filter((name) => !held.has(column.kind === "number" ? numberIn(name) : name));
 }
 
 /**

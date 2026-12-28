@@ -77,6 +77,17 @@ The harness SHALL admit an answer of an ask of a run and a resume of a run only 
 
 A refused answer or resume SHALL give a typed refusal to the host.
 
+#### Scenario: The refusal of an answer
+
+- **WHEN** a person who did not launch the run answers its open ask
+- **THEN** the host gets the kind `refused`, and the ask stays open
+
+#### Scenario: The refusal of a resume
+
+- **WHEN** a person who did not start the work resumes it
+- **THEN** the host gets the kind `refused` with the cause `other_person`, the id of the person who started it, and a reason
+- **AND** a renewal of the credential that the host refuses gives the kind `refused` with the cause `renewal_refused` and the reason of the host
+
 ### Requirement: The view holds the whole project
 
 The view of an analysis SHALL hold each index root of the project, and every other analysis of the project is readable, with no exclusion and no addition. The embedder SHALL list the siblings in the order of their last change, the newest first.
@@ -153,7 +164,7 @@ The harness SHALL open a path without a block. On Linux, it SHALL then read the 
 
 ### Requirement: The records of the harness stay hidden under each root
 
-A read of a path under `.sandbox/` of any root SHALL give `out_of_scope`, and each sibling mount SHALL shadow `.sandbox/` of the sibling with an empty read-only mount when the tree of the sibling holds `.sandbox/`. A sandbox SHALL NOT mount a sibling whose tree is absent, whose `.sandbox` is a symlink, whose id names a top-level entry of the sandbox image, or whose id starts with a dot.
+A read of a path under `.sandbox/` of any root SHALL give `out_of_scope`, and each sibling mount SHALL shadow `.sandbox/` of the sibling with an empty read-only mount. When the tree of the sibling holds no `.sandbox/`, the host SHALL make it before the mount, because the sibling can start its first sandbox later. A sandbox SHALL NOT mount a sibling whose tree is absent, whose `.sandbox` is a symlink, whose id names a top-level entry of the sandbox image, or whose id starts with a dot.
 
 #### Scenario: The records of a sibling stay hidden
 
@@ -161,11 +172,12 @@ A read of a path under `.sandbox/` of any root SHALL give `out_of_scope`, and ea
 - **WHEN** a read tool of `A` reads `/B/.sandbox/exec-records/x.json`, or a script of `A` lists `/B/.sandbox`
 - **THEN** the read tool gives `out_of_scope`, and the script sees an empty directory
 
-#### Scenario: A sibling with no records mounts with no shadow
+#### Scenario: The later records of a sibling stay hidden
 
 - **GIVEN** a view of analysis `A` that names the sibling `B`, whose tree holds no `.sandbox/`, and the sibling `C`, whose tree is absent
 - **WHEN** a machine of `A` starts
-- **THEN** the machine mounts `/B` read-only with no mount over `/B/.sandbox`, and it does not mount `/C`
+- **THEN** the machine mounts `/B` read-only with the empty mount over `/B/.sandbox`, and it does not mount `/C`
+- **AND** a script of `A` sees an empty `/B/.sandbox` after `B` started a sandbox
 
 #### Scenario: A sibling id does not cover an entry of the image
 
@@ -297,6 +309,17 @@ The project map SHALL name at most the index roots and the siblings that a sandb
 ### Requirement: The harness refuses a view past its bounds
 
 The harness SHALL refuse, as a failure of the port, a view whose list holds more than 50 siblings plus the count of the ask, and an ask of more than 50 ids.
+
+#### Scenario: One sibling past the bound
+
+- **WHEN** the host gives a view with 51 siblings, and the session asked for none
+- **THEN** the view fails as `invalid`, and the reason names the count
+- **AND** the same view is correct when the ask names one analysis
+
+#### Scenario: An ask past the bound
+
+- **WHEN** a session asks for 51 analyses
+- **THEN** the view fails as `invalid`
 
 ### Requirement: On macOS no symlink below a root is followed
 

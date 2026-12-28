@@ -689,6 +689,36 @@ describe("the thread stream drives the adapter", () => {
             expect(messages[1]?.parts.some((part) => part.type === "data-tool-progress") ?? false).toBe(false);
         });
 
+        test("a region that an agent drew is no part of the transcript, because a reload does not give it", async () => {
+            const at = "2026-12-26T10:00:00.000Z";
+            const corners: [number, number][] = [
+                [0, 0],
+                [9, 0],
+                [4, 8],
+            ];
+            await activityDuring((emit) => {
+                void emit({ type: "tool-started", source: ROOT, toolUseId: "t1", name: "draw_file_region" });
+                void emit({
+                    type: "data-file-region",
+                    source: ROOT,
+                    data: {
+                        path: "/project/s1/a.png",
+                        region: {
+                            id: "r1",
+                            name: "Tumor",
+                            versionTag: null,
+                            place: { kind: "image", image: null, layers: null, corners },
+                            author: null,
+                            byAgent: true,
+                            createdAt: at,
+                            updatedAt: at,
+                        },
+                    },
+                });
+            });
+            expect(messages[1]?.parts.map((part) => part.type)).toEqual(["tool-call"]);
+        });
+
         test("a sub-agent that starts a model request shows its thinking line", async () => {
             const activity = await activityDuring((emit) => {
                 void emit({

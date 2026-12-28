@@ -16,7 +16,6 @@ export type {
     FileReferencePart,
     AskPart,
     RunStartedPart,
-    StepStatus,
     DagStepState,
     PlanGraphStep,
     DagStatePart,
@@ -55,9 +54,11 @@ export type {
     ModelRefusal,
     ModelRefusalPart,
     ToolProgressPart,
+    FileRegionPart,
     ChatPart,
     KnownChatPart,
 } from "./chat-parts.js";
+export type { StepExecutionStatus } from "./schemas/chat-parts.js";
 
 export type {
     EventSource,
@@ -81,6 +82,7 @@ export { DATA_PROFILE_RUN_LITERAL } from "./data-profile.js";
 export type {
     DataProfileCompanions,
     DataProfileFacts,
+    DataProfileFileTarget,
     DataProfileHeader,
     DataProfileInputSignature,
     DataProfileItem,

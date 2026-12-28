@@ -27,6 +27,7 @@ describe("feedExecFrame", () => {
         };
 
         feedExecFrame({
+            by: { model: "test-model" },
             collector,
             mountRoot: MOUNT,
             command: ["python3", "scripts/tmm.py"],
@@ -55,6 +56,7 @@ describe("feedExecFrame", () => {
         const collector = new ProvenanceCollector({ stepId: "tmm", runId: "run-001" });
 
         feedExecFrame({
+            by: { model: "test-model" },
             collector,
             mountRoot: MOUNT,
             command: ["python3", "scripts/tmm.py"],
@@ -74,6 +76,7 @@ describe("feedExecFrame", () => {
         });
 
         feedExecFrame({
+            by: { model: "test-model" },
             collector,
             mountRoot: "/a1",
             command: ["Rscript", "scripts/de.R"],
@@ -99,6 +102,7 @@ describe("feedExecFrame", () => {
         // (`attestInputs`) would judge the wrong path.
         const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
         feedExecFrame({
+            by: { model: "test-model" },
             collector,
             mountRoot: MOUNT,
             command: ["python3", "scripts/x.py"],
@@ -121,6 +125,7 @@ describe("feedExecFrame", () => {
         // on the canonical form so it maps into the host tree and dedups.
         const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
         feedExecFrame({
+            by: { model: "test-model" },
             collector,
             mountRoot: MOUNT,
             command: ["python3", "scripts/x.py"],
@@ -142,13 +147,7 @@ describe("feedExecFrame", () => {
     test("missing frame degrades to no inputs without throwing", () => {
         const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
         expect(() =>
-            feedExecFrame({
-                collector,
-                mountRoot: "/a1",
-                command: ["python3", "-c", "print(1)"],
-                exitCode: 0,
-                durationMs: 5,
-            }),
+            feedExecFrame({ by: { model: "test-model" }, collector, mountRoot: "/a1", command: ["python3", "-c", "print(1)"], exitCode: 0, durationMs: 5 }),
         ).not.toThrow();
         // No writes in the frame → no output records, and no inputs tracked.
         expect(collector.getRecords()).toHaveLength(0);
@@ -158,6 +157,7 @@ describe("feedExecFrame", () => {
     test("disabled frame degrades to no inputs", () => {
         const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
         feedExecFrame({
+            by: { model: "test-model" },
             collector,
             mountRoot: "/a1",
             command: ["python3", "scripts/x.py"],
@@ -168,12 +168,57 @@ describe("feedExecFrame", () => {
         expect(collector.getAnalysisInputs()).toHaveLength(0);
     });
 
+    test("a list that passed the limit is reported, not silently emptied", () => {
+        const collector = new ProvenanceCollector({ stepId: "tmm", runId: "run-001" });
+        const { logger, warnings } = recordingLogger();
+        feedExecFrame({
+            by: { model: "test-model" },
+            collector,
+            mountRoot: "/a1",
+            command: ["Rscript", "tmm.R"],
+            exitCode: 0,
+            durationMs: 5,
+            provenance: { disabled: false, truncated: true, reads: [], writes: [], deletes: [] },
+            logger,
+        });
+        expect(warnings).toHaveLength(1);
+        expect(presentAt(warnings, 0).msg).toContain("incomplete");
+    });
+
+    test("a list that passed the limit takes the earlier writers of the step files, because the command can have replaced each file", () => {
+        const collector = new ProvenanceCollector({ stepId: "tmm", runId: "run-001" });
+        collector.recordCommandExecution("python3", ["first.py"], 0, 5, [{ path: "output/a.csv", hash: "", size: 1 }], { model: "test-model" });
+        for (const name of ["kept", "replaced"]) {
+            collector.recordFileToolWrite(
+                { path: `scripts/${name}.py`, hash: `sha256:${name}`, size: 1, toolName: "write_file", invocationId: name },
+                { model: "test-model" },
+            );
+        }
+        feedExecFrame({
+            by: { model: "test-model" },
+            collector,
+            mountRoot: "/a1",
+            command: ["python3", "many.py"],
+            exitCode: 0,
+            durationMs: 5,
+            provenance: { disabled: false, truncated: true, reads: [], writes: [], deletes: [] },
+        });
+
+        // The registration gives the hash of each file on the disk.
+        collector.keepUnchangedFileToolWrite("output/a.csv", "sha256:any");
+        collector.keepUnchangedFileToolWrite("scripts/kept.py", "sha256:kept");
+        collector.keepUnchangedFileToolWrite("scripts/replaced.py", "sha256:other");
+
+        expect(collector.getRecords().map((record) => record.outputPath)).toEqual(["scripts/kept.py"]);
+    });
+
     test("a disabled frame is reported, not silently emptied", () => {
         // The record it produces is indistinguishable from a command that touched
         // nothing, so the log line is the only account of a total capture failure.
         const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
         const { logger, warnings } = recordingLogger();
         feedExecFrame({
+            by: { model: "test-model" },
             collector,
             mountRoot: "/a1",
             command: ["python3", "scripts/x.py"],
@@ -189,7 +234,7 @@ describe("feedExecFrame", () => {
     test("an absent frame is not reported — nothing claims to have captured anything", () => {
         const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
         const { logger, warnings } = recordingLogger();
-        feedExecFrame({ collector, mountRoot: "/a1", command: ["ls"], exitCode: 0, durationMs: 1, logger });
+        feedExecFrame({ by: { model: "test-model" }, collector, mountRoot: "/a1", command: ["ls"], exitCode: 0, durationMs: 1, logger });
         expect(warnings).toHaveLength(0);
     });
 });
@@ -217,6 +262,7 @@ describe("feedExecFrame — undeclared same-run siblings", () => {
         const { logger, warnings } = recordingLogger();
 
         feedExecFrame({
+            by: { model: "test-model" },
             collector,
             mountRoot: MOUNT,
             command: ["python3", "scripts/gsea.py"],
@@ -245,6 +291,7 @@ describe("feedExecFrame — undeclared same-run siblings", () => {
         const { logger, warnings } = recordingLogger();
         const feedOnce = (path: string) =>
             feedExecFrame({
+                by: { model: "test-model" },
                 collector,
                 mountRoot: MOUNT,
                 command: ["python3", "scripts/gsea.py"],
@@ -266,6 +313,7 @@ describe("feedExecFrame — undeclared same-run siblings", () => {
 
         expect(() =>
             feedExecFrame({
+                by: { model: "test-model" },
                 collector,
                 mountRoot: MOUNT,
                 command: ["python3", "scripts/gsea.py"],
@@ -297,6 +345,7 @@ describe("feedExecFrame — undeclared same-run siblings", () => {
         const collector = new ProvenanceCollector({ stepId: "T2S2", runId: "run-9", dependsOn: ["T1S1"] });
 
         feedExecFrame({
+            by: { model: "test-model" },
             collector,
             mountRoot: MOUNT,
             command: ["python3", "scripts/gsea.py"],
@@ -321,6 +370,7 @@ describe("feedExecFrame — undeclared same-run siblings", () => {
         const collector = new ProvenanceCollector({ stepId: "T2S2", runId: "run-9", dependsOn: [] });
 
         feedExecFrame({
+            by: { model: "test-model" },
             collector,
             mountRoot: MOUNT,
             command: ["python3", "scripts/gsea.py"],
@@ -343,6 +393,7 @@ describe("feedExecFrame — undeclared same-run siblings", () => {
         const collector = new ProvenanceCollector({ stepId: "de", runId: "run-9", dependsOn: ["qc"] });
 
         feedExecFrame({
+            by: { model: "test-model" },
             collector,
             mountRoot: MOUNT,
             command: ["Rscript", "scripts/de.R"],

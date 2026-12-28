@@ -56,7 +56,7 @@ afterEach(async () => {
 async function items(): Promise<ItemRow[]> {
     const { rows } = await pool.query<ItemRow>(
         `SELECT path, origin, thread_id, run_id, hash, size_bytes::text AS size, format, columns, created_at
-         FROM cortex_items WHERE owner_kind = 'analysis' AND owner_id = $1 ORDER BY path`,
+         FROM cortex_outputs WHERE analysis_id = $1 ORDER BY path`,
         [ANALYSIS],
     );
     return rows;
@@ -75,8 +75,32 @@ async function writeFile(syncSessionFile: SyncSessionFile, path: string, content
     const mutator = mutatorWith(syncSessionFile);
     const result = await mutator.writeFile({ path, content, toolName: "write_file", invocationId: "inv-1", session });
     expect(result.status).toBe("ok");
-    if (result.status === "ok") mutator.recordWrite(result.record);
+    if (result.status === "ok") mutator.recordWrite(result.record, { model: "test-model" }, session);
 }
+
+describe("the synthesis of a run", () => {
+    it("reaches the host with its run, and gets no item of a session", async () => {
+        const received: SessionFileWrite[] = [];
+        const sync = withSessionItems({ pool, logger: createCapturingLogger() }, (write) => {
+            received.push(write);
+            return okAsync(undefined);
+        });
+        const content = Buffer.from("{}");
+        const write: SessionFileWrite = {
+            session: makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" } }),
+            owner: { kind: "run", runId: "r1" },
+            path: "runs/r1/synthesis.json",
+            hash: computeSha256(content),
+            size: content.length,
+            content,
+        };
+
+        (await sync(write))._unsafeUnwrap();
+
+        expect(received).toEqual([write]);
+        expect(await items()).toEqual([]);
+    });
+});
 
 describe("each session file is one item", () => {
     it("records a script and its derived file with no bound notice, owned by the thread of the scratch directory", async () => {
@@ -149,7 +173,7 @@ describe("each session file is one item", () => {
         const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });
         expect((await scratch.writeDerived({ session, invocationId: "call-1", name: "top.csv", content: "a" })).status).toBe("written");
         // The state after a crash between the landed file and its item.
-        await pool.query("DELETE FROM cortex_items WHERE owner_id = $1", [ANALYSIS]);
+        await pool.query("DELETE FROM cortex_outputs WHERE analysis_id = $1", [ANALYSIS]);
 
         expect((await scratch.writeDerived({ session, invocationId: "call-1", name: "top.csv", content: "a" })).status).toBe("written");
 

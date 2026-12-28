@@ -125,9 +125,9 @@ export type MountPlan = {
     indexRootMounts: readonly { readonly indexRootId: string; readonly hostPath: string; readonly containerPath: string }[];
     /**
      * Each other analysis, read-only at `/{analysisId}`, with an empty read-only directory over its `.sandbox`, which
-     * holds its exec records. A tree with no `.sandbox` has no `privatePath`: its read-only mount gives no mountpoint.
+     * holds its exec records.
      */
-    siblingMounts: readonly { readonly analysisId: string; readonly hostPath: string; readonly containerPath: string; readonly privatePath?: string }[];
+    siblingMounts: readonly { readonly analysisId: string; readonly hostPath: string; readonly containerPath: string; readonly privatePath: string }[];
     /** Each mount of the read volume of the host. */
     hostMounts: readonly { readonly containerPath: string; readonly subPath: string }[];
     /** Each folder of the own tree that mounts over the read volume, with its path relative to the root of the tree. */
@@ -363,7 +363,7 @@ export function buildMountPlan(coords: MountPlanCoords, stores: MountPlanStores,
             analysisId: sibling.analysisId,
             hostPath: sibling.hostPath,
             containerPath: `/${sibling.analysisId}`,
-            privatePath: sibling.hasPrivateDir ? `/${sibling.analysisId}/${HARNESS_PRIVATE_DIR}` : undefined,
+            privatePath: `/${sibling.analysisId}/${HARNESS_PRIVATE_DIR}`,
         }));
     if (readMounts.volume !== undefined && readMounts.indexRoots.length + readMounts.siblings.length > 0) {
         throw new Error("read volume: the index roots and the siblings come from the volume, and the session volume gives none");

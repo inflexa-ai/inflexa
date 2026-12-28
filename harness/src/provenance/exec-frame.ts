@@ -22,6 +22,7 @@
  * provenance is best-effort and must not fail an exec.
  */
 
+import type { AnsweredBy } from "./answered-by.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import type { ProvenanceFrame } from "../sandbox/types.js";
@@ -49,6 +50,8 @@ export type FeedExecFrameArgs = {
     readonly mountRoot: string;
     /** The argv the harness submitted for the exec. */
     readonly command: readonly string[];
+    /** The model that wrote the call of the exec. */
+    readonly by: AnsweredBy;
     /** The analysis-relative path of the script that the exec ran, as the caller resolved it against the exec cwd. */
     readonly scriptPath?: string;
     readonly exitCode: number | null;
@@ -66,7 +69,7 @@ export type FeedExecFrameArgs = {
  * inputs don't collapse onto another's outputs.
  */
 export function feedExecFrame(args: FeedExecFrameArgs): void {
-    const { collector, mountRoot, command, scriptPath, exitCode, durationMs, provenance } = args;
+    const { collector, mountRoot, command, by, scriptPath, exitCode, durationMs, provenance } = args;
     const cmd = command[0] ?? "";
     const cmdArgs = command.slice(1);
     const code = exitCode ?? -1;
@@ -76,13 +79,17 @@ export function feedExecFrame(args: FeedExecFrameArgs): void {
     // `?.` through every diagnostic.
     const logger = (args.logger ?? createNoopLogger()).named("exec-frame");
 
-    if (!provenance || provenance.disabled) {
+    if (!provenance || provenance.disabled || provenance.truncated === true) {
         // The sandbox failed to start its tracker, so this command's file
         // operations were never captured. The record below is empty rather than
         // complete, and downstream nothing distinguishes the two — say so here or
         // the gap ships looking like a command that touched no files.
         if (provenance?.disabled) logger.warn("sandbox reported provenance disabled — no file operations captured for this command", { command: cmd });
-        collector.recordCommandExecution(cmd, [...cmdArgs], code, duration, [], scriptPath, []);
+        if (provenance?.truncated === true) {
+            logger.warn("the list of the files of this command passed the limit — the lineage of the step is incomplete", { command: cmd });
+            collector.supersedeAll();
+        }
+        collector.recordCommandExecution(cmd, [...cmdArgs], code, duration, [], by, scriptPath, []);
         return;
     }
 
@@ -109,5 +116,5 @@ export function feedExecFrame(args: FeedExecFrameArgs): void {
         size: 0,
     }));
 
-    collector.recordCommandExecution(cmd, [...cmdArgs], code, duration, writes, scriptPath, commandReads);
+    collector.recordCommandExecution(cmd, [...cmdArgs], code, duration, writes, by, scriptPath, commandReads);
 }

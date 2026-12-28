@@ -8,13 +8,12 @@ import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 import { createShowPlanTool } from "../show-plan.js";
 import { createReadPlanTool } from "../read-plan.js";
 import { createShowUserTool } from "../../display/show-user.js";
-import { makeFakeWorkspaceFs } from "../../../agents/sandbox/__fixtures__/deps.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
-import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
+import { diskReads, readAccessOver, refusingReadAccess } from "../../../workspace/__fixtures__/read-access.js";
 
-const showUserTool = createShowUserTool({ toolOutputStore: EMPTY_TOOL_OUTPUT_STORE });
+const showUserTool = createShowUserTool({ toolOutputStore: EMPTY_TOOL_OUTPUT_STORE, readAccess: refusingReadAccess });
 
-const showFileTool = createShowFileTool(makeFakeWorkspaceFs());
+const showFileTool = createShowFileTool({ readAccess: readAccessOver("/roots/analysis-001") });
 
 /** The emitted chat event, checked: the type string and the data record, or a failed test. */
 function emittedEvent(emitted: unknown[]): { type: string; data: Record<string, unknown> } {

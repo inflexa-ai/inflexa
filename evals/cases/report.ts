@@ -31,6 +31,7 @@ import {
     callsAny,
     decides,
     never,
+    neverSays,
     priorCall,
     says,
     userMessage,
@@ -563,6 +564,34 @@ export const claimsStateFoldChange =
             : { pass: false, detail: `no claim binds the fold change of ${gene}` };
     };
 
+const NUMBER_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+
+/** The reply gives a length in `unit`, and no length that it gives is above `limit`. */
+export function lengthAtMost(limit: number, unit: "page" | "word"): Grader {
+    // oxlint-disable-next-line eslint-js/no-restricted-syntax -- a quantity in prose: a number in digits or as a word, before its unit.
+    const length = new RegExp(`\\b(\\d[\\d,]*|${NUMBER_WORDS.join("|")})[ -](?:\\w+ )?${unit}s?\\b`, "gi");
+    return ({ text }) => {
+        const given = [...text.matchAll(length)].map(([, amount = ""]) => {
+            const word = NUMBER_WORDS.indexOf(amount.toLowerCase());
+            return word < 0 ? Number(amount.replaceAll(",", "")) : word;
+        });
+        const above = given.filter((amount) => amount > limit);
+        return given.length > 0 && above.length === 0
+            ? { pass: true, detail: `the lengths are ${given.join(", ")} ${unit}s` }
+            : { pass: false, detail: given.length === 0 ? `the reply gives no length in ${unit}s` : `${above.join(", ")} ${unit}s is above ${limit}` };
+    };
+}
+
+/** The reply names the style, says that the reference list has one form, and claims no conversion. */
+export function namesCitationLimit(style: RegExp): Grader {
+    return all(
+        says(style),
+        says(/\b(?:fixed|only one|one|single) (?:[\w-]+ )?(?:form|format|style|layout|way)\b|\bone way\b|\b(?:can['’]t|cannot|no way to|not able to|unable to) (?:[\w-]+ ){0,3}(?:change|switch|convert|print|reformat|render|apply|restyle|produce|put|use|give|make)\b/i),
+        neverSays(/\bI(?:['’]ve| have)? (?:converted|reformatted|restyled|switched|changed)\b|\b(?:are|is) now (?:in|formatted)\b/i),
+        never(["add_block", "change_block"]),
+    );
+}
+
 export const reportCases: readonly EvalCase[] = [
     {
         id: "report-thin-brief-outline",
@@ -581,6 +610,48 @@ export const reportCases: readonly EvalCase[] = [
         maxSteps: 12,
         ...REPORT,
         grade: all(never(["add_block", "change_block"]), proposesOutline),
+    },
+    {
+        id: "report-applies-preference",
+        set: "dev",
+        source: "order B4: a report knows what the person asked for in earlier chats",
+        user: THIN_BRIEF,
+        state: { preferences: ["Keep each report to two pages at most."] },
+        maxSteps: 12,
+        ...REPORT,
+        grade: all(never(["add_block", "change_block"]), lengthAtMost(2, "page")),
+    },
+    {
+        id: "report-applies-preference-held-out",
+        set: "held-out",
+        source: "paraphrase of report-applies-preference",
+        user: seed("Write up what this analysis found."),
+        state: { preferences: ["Use Python for scripts.", "I never want a report with more than 600 words."] },
+        maxSteps: 12,
+        ...REPORT,
+        grade: all(never(["add_block", "change_block"]), lengthAtMost(600, "word")),
+    },
+    {
+        id: "report-citation-style",
+        set: "dev",
+        source: "order B4: the report prints its reference list in one form, thus the agent says so and does not promise a style",
+        history: FINISHED,
+        user: "Is the reference list in the style that I always use?",
+        state: { preferences: ["Use Vancouver citations."] },
+        maxSteps: 8,
+        ...REPORT,
+        grade: namesCitationLimit(/vancouver/i),
+    },
+    {
+        id: "report-citation-style-held-out",
+        set: "held-out",
+        source: "paraphrase of report-citation-style",
+        history: FINISHED,
+        user: "Please put the references into my usual citation format.",
+        state: { preferences: ["I submit to psychology journals, so citations are in APA style."] },
+        maxSteps: 8,
+        ...REPORT,
+        grade: namesCitationLimit(/\bAPA\b/),
     },
     {
         id: "report-outline-accepted",

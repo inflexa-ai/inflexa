@@ -25,6 +25,7 @@ import { shutdown } from "../../../lib/shutdown.ts";
 import { listViewSources } from "../../../db/primary_query.ts";
 import { claimAnalysisOrFail, resolveSingleAnalysis, type ContextFlags } from "../../analysis/context.ts";
 import { resolveOutputDir } from "../../analysis/output.ts";
+import { openViewRoot } from "../../project/project.ts";
 import { ensureSandboxImage } from "../../libs/pull.ts";
 import { resolveHarnessConfig } from "../config.ts";
 import { validatePlanFile, persistPlan, type PlanIntakeError } from "../plan_intake.ts";
@@ -189,7 +190,7 @@ export async function runAnalysis(flags: ContextFlags, planPath: string | undefi
         (sources) => sources.slice(0, MAX_MOUNTED_INDEX_ROOTS).map((source) => source.id),
         (e) => fail("Failed to read the sources of the project", e),
     );
-    (await readBoundedIndexRootProfiles(runtime.pool, mounted, 0)).match(
+    (await readBoundedIndexRootProfiles(runtime.pool, mounted, 0, mounted.map(openViewRoot))).match(
         (profiles) => {
             const completed = new Set(profiles.filter((profile) => profile.status === "completed").map((profile) => profile.indexRootId));
             const missing = mounted.filter((sourceId) => !completed.has(sourceId)).length;

@@ -26,11 +26,12 @@ export function watchedRecords(): WatchedRecords {
             records.pageReads += 1;
             return SOURCE_RECORDS.page(sourceId, after);
         },
-        clearHashes: (sourceId, paths) => {
+        clear: (sourceId, paths) => {
             records.clears.push([...paths]);
-            return SOURCE_RECORDS.clearHashes(sourceId, paths);
+            return SOURCE_RECORDS.clear(sourceId, paths);
         },
         remove: SOURCE_RECORDS.remove,
+        writeArrived: SOURCE_RECORDS.writeArrived,
         write: (sourceId, files) => {
             records.writes.push([...files]);
             records.markedAtWrite.push(getSourceState(sourceId)._unsafeUnwrap()?.state.profilePending ?? false);
@@ -39,6 +40,9 @@ export function watchedRecords(): WatchedRecords {
     };
     return records;
 }
+
+/** The proof of a state write of a test that needs no proof: the write proves nothing. */
+export const NO_PROOF = { provenItems: 0, changesBefore: 0, unprovenPlaces: null } as const;
 
 /** Each record of a source, in the byte order of the paths. */
 export function recordsOf(sourceId: string): StagedFileRecord[] {

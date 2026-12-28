@@ -1,4 +1,5 @@
 import type { Result } from "neverthrow";
+import { z } from "zod";
 // The data profile's synthetic run id, imported so the CLI never writes it: the harness authors the
 // value where it stamps the frame, and a copy here would keep compiling through a rename there —
 // silently returning the profile's rows to the run grouping as an unnamed run, which is the exact
@@ -19,6 +20,7 @@ import type { Project, ProjectDownloads } from "../types/project.ts";
 import type { Analysis, AnalysisId } from "../types/analysis.ts";
 import type { PickerPin, RecentFile } from "../types/picker.ts";
 import type { EvidencePin, EvidencePinKind } from "../types/evidence_pin.ts";
+import type { FileKeyOwner, FileKeyRow } from "../types/file_key.ts";
 import {
     SOURCE_KIND_NAMES,
     SOURCE_KINDS,
@@ -1521,13 +1523,18 @@ export type StagedFileRecord = {
     readonly sha256: string | null;
     /** Epoch milliseconds. `null` exactly when `sha256` is. */
     readonly stagedAt: number | null;
+    /** The identity of the file that the record names, or `null`. */
+    readonly identity: string | null;
+    /** false: the record names no file, because no pass read its identity yet or a clear removed it. true with a `null` identity: the file system gives none. */
+    readonly identityRead: boolean;
 };
 
 /** The most records that one page of {@link listStagedFiles} gives. */
 export const STAGED_FILE_PAGE = 1000;
 
 /** The page of the records of a source after a path. Exported for the plan test. */
-export const LIST_STAGED_FILES_SQL = `SELECT path, version_tag, size_bytes, sha256, staged_at FROM staged_files
+export const LIST_STAGED_FILES_SQL = `SELECT path, version_tag, size_bytes, sha256, staged_at, nullif(identity, '') AS identity, identity IS NOT NULL AS identity_read
+ FROM staged_files
  WHERE source_id = ?1 AND path > ?2 ORDER BY path LIMIT ?3`;
 
 /**
@@ -1540,11 +1547,129 @@ export function listStagedFiles(sourceId: string, after: string | null): Result<
         // The statement selects each column of the row type by name, so the row shape below holds. The `CHECK` of the table
         // refuses an empty path, thus `''` starts at the first path.
         const rows = conn
-            .query<{ path: string; version_tag: string; size_bytes: number; sha256: string | null; staged_at: number | null }, [string, string, number]>(
-                LIST_STAGED_FILES_SQL,
-            )
+            .query<
+                {
+                    path: string;
+                    version_tag: string;
+                    size_bytes: number;
+                    sha256: string | null;
+                    staged_at: number | null;
+                    identity: string | null;
+                    identity_read: number;
+                },
+                [string, string, number]
+            >(LIST_STAGED_FILES_SQL)
             .all(sourceId, after ?? "", STAGED_FILE_PAGE);
-        return rows.map((r) => ({ path: r.path, versionTag: r.version_tag, sizeBytes: r.size_bytes, sha256: r.sha256, stagedAt: r.staged_at }));
+        return rows.map((r) => ({
+            path: r.path,
+            versionTag: r.version_tag,
+            sizeBytes: r.size_bytes,
+            sha256: r.sha256,
+            stagedAt: r.staged_at,
+            identity: r.identity,
+            identityRead: r.identity_read === 1,
+        }));
+    });
+}
+
+/**
+ * The records of a source at a JSON array of paths, or with an identity of a JSON array. `UNION` gives a record that both
+ * find one time. The planner has no statistics, and it reads each record of the source for the identities through the
+ * primary key, thus `INDEXED BY` names the index. Exported for the plan test.
+ */
+export const LIST_STAGED_IDENTITIES_SQL = `SELECT path, nullif(identity, '') AS identity, identity IS NOT NULL AS identity_read FROM staged_files
+ WHERE source_id = ?1 AND path IN (SELECT value FROM json_each(?2))
+ UNION
+ SELECT path, nullif(identity, ''), identity IS NOT NULL FROM staged_files INDEXED BY idx_staged_files_identity
+ WHERE source_id = ?1 AND identity IN (SELECT value FROM json_each(?3) WHERE value <> '')
+ ORDER BY path`;
+
+/** The most paths, and the most identities, of one statement of {@link listStagedIdentities}. */
+export const STAGED_IDENTITY_CHUNK = 1000;
+
+/**
+ * Each record of a source whose path is in `paths` or whose identity is in `identities`, one time, in the byte order of
+ * the UTF-8 paths. `identity` and `identityRead` mean the same as in {@link StagedFileRecord}. An empty string in
+ * `identities` finds nothing. It sends the lists in chunks of {@link STAGED_IDENTITY_CHUNK}, and two empty lists send no query.
+ */
+export function listStagedIdentities(
+    sourceId: string,
+    asked: { readonly paths: readonly string[]; readonly identities: readonly string[] },
+): Result<{ path: string; identity: string | null; identityRead: boolean }[], DbError> {
+    return tryQuery("listStagedIdentities", (conn) => {
+        const chunks = Math.ceil(Math.max(asked.paths.length, asked.identities.length) / STAGED_IDENTITY_CHUNK);
+        if (chunks === 0) return [];
+        const chunkAt = (list: readonly string[], at: number): string =>
+            JSON.stringify(list.slice(at * STAGED_IDENTITY_CHUNK, (at + 1) * STAGED_IDENTITY_CHUNK));
+        // The statement selects each column of the row type by name, so the row shape below holds.
+        const query = conn.query<{ path: string; identity: string | null; identity_read: number }, [string, string, string]>(LIST_STAGED_IDENTITIES_SQL);
+        const readChunk = (at: number): { path: string; identity: string | null; identityRead: boolean }[] =>
+            query
+                .all(sourceId, chunkAt(asked.paths, at), chunkAt(asked.identities, at))
+                .map((r) => ({ path: r.path, identity: r.identity, identityRead: r.identity_read === 1 }));
+        if (chunks === 1) return readChunk(0);
+        // One read transaction, thus the chunks see one state of the database: another process can commit between two statements.
+        const pages = conn.transaction(() => Array.from({ length: chunks }, (_, at) => readChunk(at)))();
+        // Two chunks can find one record, and the order of the pages is not the order of the paths.
+        const records = new Map(pages.flat().map((row) => [row.path, row]));
+        return [...records.values()]
+            .map((row) => ({ row, bytes: Buffer.from(row.path) }))
+            .sort((a, b) => Buffer.compare(a.bytes, b.bytes))
+            .map(({ row }) => row);
+    });
+}
+
+/** A row of `file_keys` with no owner columns: each read names its owner. */
+type FileKeyDbRow = {
+    created_at: number;
+    updated_at: number;
+    key: string;
+    path: string;
+    identity: string | null;
+    gone_at: number | null;
+};
+
+const FILE_KEY_COLS = "created_at, updated_at, key, path, identity, gone_at";
+
+/** The column of `file_keys` that holds the id of an owner. */
+export function fileKeyOwnerColumn(owner: FileKeyOwner): "source_id" | "analysis_id" {
+    switch (owner.kind) {
+        case "index_root":
+            return "source_id";
+        case "analysis":
+            return "analysis_id";
+        default: {
+            const exhaustive: never = owner;
+            throw new Error(`unhandled file key owner: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
+
+function fileKeyFromRow(row: FileKeyDbRow, owner: FileKeyOwner): FileKeyRow {
+    return {
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        key: row.key,
+        path: row.path,
+        identity: row.identity,
+        goneAt: row.gone_at,
+        owner,
+    };
+}
+
+/** The rows of one owner, in the order of their keys. Exported for the plan test. */
+export function listFileKeysSql(column: "source_id" | "analysis_id"): string {
+    return `SELECT ${FILE_KEY_COLS} FROM file_keys WHERE ${column} = ?1 ORDER BY key`;
+}
+
+/** Each file key of an owner, also the gone ones. A person makes the rows by hand, thus the list has no page. */
+export function listFileKeys(owner: FileKeyOwner): Result<FileKeyRow[], DbError> {
+    return tryQuery("listFileKeys", (conn) => {
+        // The statement selects `FILE_KEY_COLS`, the columns of the row type.
+        return conn
+            .query<FileKeyDbRow, [string]>(listFileKeysSql(fileKeyOwnerColumn(owner)))
+            .all(owner.id)
+            .map((row) => fileKeyFromRow(row, owner));
     });
 }
 
@@ -1818,21 +1943,57 @@ export function getSource(sourceId: string): Result<SourceRef | null, DbError> {
     });
 }
 
+/** The unproven places as `source_reports` holds them. */
+const UNPROVEN_PLACES_SCHEMA = z.array(z.string());
+
+/** The stored state of a source, with what its last pass proved. */
+export type StoredSourceState = {
+    state: SourceState;
+    /** JSON text, or `null` with no report. The pass owns its shape. */
+    reportJson: string | null;
+    blocked: boolean;
+    /** False from the first change of a record or a live item until a pass proves each item of the source. */
+    recordsWhole: boolean;
+    /** The count of the changes that are not of a pass. A pass gives the value of its start back to `writeSourceState`. */
+    recordChanges: number;
+    /** The places that the last pass did not prove, or `null` when they are not known. */
+    unprovenPlaces: string[] | null;
+};
+
 /**
  * The state of a source and the report of its last pass, in one statement, or `null` when the source has no state row:
- * the next pass is its first pass. The report is JSON text, and the pass owns its shape.
+ * the next pass is its first pass.
  */
-export function getSourceState(sourceId: string): Result<{ state: SourceState; reportJson: string | null; blocked: boolean } | null, DbError> {
+export function getSourceState(sourceId: string): Result<StoredSourceState | null, DbError> {
     return tryQuery("getSourceState", (conn) => {
         const row = conn
-            .query<{ staged_bytes: number; profile_pending: number; report: string | null; blocked: number }, [string]>(
-                `SELECT st.staged_bytes, st.profile_pending, r.report, st.blocked
+            .query<
+                {
+                    staged_bytes: number;
+                    profile_pending: number;
+                    blocked: number;
+                    records_whole: number;
+                    record_changes: number;
+                    report: string | null;
+                    unproven_places: string | null;
+                },
+                [string]
+            >(
+                `SELECT st.staged_bytes, st.profile_pending, st.blocked, st.records_whole, st.record_changes, r.report, r.unproven_places
                  FROM source_states st LEFT JOIN source_reports r ON r.source_id = st.source_id
                  WHERE st.source_id = ?1`,
             )
             .get(sourceId);
         if (row === null) return null;
-        return { state: { stagedBytes: row.staged_bytes, profilePending: row.profile_pending === 1 }, reportJson: row.report, blocked: row.blocked === 1 };
+        return {
+            state: { stagedBytes: row.staged_bytes, profilePending: row.profile_pending === 1 },
+            reportJson: row.report,
+            blocked: row.blocked === 1,
+            recordsWhole: row.records_whole === 1,
+            recordChanges: row.record_changes,
+            // A value of a different shape, which only a hand edit makes, is not known.
+            unprovenPlaces: row.unproven_places === null ? null : JSON.parseWith(row.unproven_places, UNPROVEN_PLACES_SCHEMA),
+        };
     });
 }
 
@@ -2037,4 +2198,15 @@ export function listLegacyInputMovesOfProject(projectId: string): Result<LegacyI
             .all(projectId);
         return rows.map(legacyInputMoveFromRow);
     });
+}
+
+/** The ids of at most `limit` deleted projects whose data in Postgres can still exist, the oldest delete first. */
+export function listDeletedProjects(limit: number): Result<string[], DbError> {
+    return tryQuery("listDeletedProjects", (conn) =>
+        conn
+            // The statement selects `id` by name, so the row shape holds.
+            .query<{ id: string }, [number]>("SELECT id FROM deleted_projects ORDER BY created_at, id LIMIT ?")
+            .all(limit)
+            .map((row) => row.id),
+    );
 }

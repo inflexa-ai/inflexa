@@ -18,9 +18,10 @@ The exec endpoints (`/exec` and `/exec/`) and the preview endpoint MUST refuse a
 request with 401 when its `Authorization` header is not `Bearer` and the token
 of `SANDBOX_EXEC_TOKEN`. The compare MUST run in constant time. `/health` MUST
 stay open, because it tells only that the server runs and how many execs run.
-The server MUST refuse to start with no token. It MUST remove
-`SANDBOX_EXEC_TOKEN` from its env before the first exec, thus no command
-inherits the token.
+The server MUST refuse to start with no token. A command has the user of the
+server, thus the server MUST leave the token in no place that this user can
+read. The server MUST start again without `SANDBOX_EXEC_TOKEN` in its env, and
+it MUST forbid each other process to read its memory.
 
 #### Scenario: A request with no token or a wrong token is refused
 
@@ -31,6 +32,7 @@ inherits the token.
 
 - **WHEN** the server runs a command
 - **THEN** the env of the command holds no `SANDBOX_EXEC_TOKEN`
+- **AND** the command cannot read the token from the env, the files, or the memory of the server process
 
 #### Scenario: Server starts as container entrypoint
 

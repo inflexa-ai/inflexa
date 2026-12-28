@@ -527,7 +527,7 @@ describe("createSandboxAgent — the lineage of the workspace reads", () => {
     async function call(def: ReturnType<typeof createSandboxAgent>, id: string, input: unknown): Promise<unknown> {
         const tool = presentFind(def.tools, (t) => t.id === id);
         const result = (await tool.execute(input, makeToolContext().ctx))._unsafeUnwrap();
-        tool.foldCallRecord?.(readToolCallRecord(result));
+        tool.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" }, makeToolContext().ctx.session);
         return result;
     }
 
@@ -573,6 +573,7 @@ describe("createSandboxAgent — the lineage of the workspace reads", () => {
 
         await call(def, "read_file", { path: "/analysis-001/data/inputs/f1/counts.csv" });
         feedExecFrame({
+            by: { model: "test-model" },
             collector,
             mountRoot: "/analysis-001",
             command: ["python3", "scripts/de.py"],
@@ -588,7 +589,11 @@ describe("createSandboxAgent — the lineage of the workspace reads", () => {
         const { def, collector } = setup();
         const readPdf = presentFind(def.scriptTools ?? [], (t) => t.id === "read_pdf");
 
-        readPdf.foldCallRecord?.({ reads: [{ path: "data/inputs/f1/paper.pdf", hash: computeSha256(Buffer.from("%PDF-1.4")) }] });
+        readPdf.foldCallRecord?.(
+            { reads: [{ path: "data/inputs/f1/paper.pdf", hash: computeSha256(Buffer.from("%PDF-1.4")) }] },
+            { model: "test-model" },
+            makeToolContext().ctx.session,
+        );
 
         expect(inputs(collector)).toEqual([{ path: "/analysis-001/data/inputs/f1/paper.pdf", hash: computeSha256(Buffer.from("%PDF-1.4")), source: "input" }]);
     });

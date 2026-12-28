@@ -3,7 +3,7 @@
  * shared disk for the step folders that are not stored yet. It counts the requests and the bytes.
  */
 
-import { err, ok, ResultAsync, type Result } from "neverthrow";
+import { err, ok, okAsync, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { allWithConcurrency } from "../../lib/async-utils.js";
@@ -144,7 +144,7 @@ export function createStorageFiles(storage: Storage, prefixOf: PrefixOf): HostFi
         const page = parseJsonAs(await answer.text(), PageSchema);
         return {
             kind: "ok",
-            files: page.files.map((file): ListedFile => ({ ...file, path: file.path.slice(base.length) })),
+            files: page.files.map((file): ListedFile => ({ ...file, path: file.path.slice(base.length), fileKey: null })),
             folders: page.folders.map((folder) => folder.slice(base.length)),
             nextCursor: page.nextCursor,
         };
@@ -170,6 +170,7 @@ export function createStorageFiles(storage: Storage, prefixOf: PrefixOf): HostFi
                 })(),
                 (cause) => failed("storage.read", cause),
             ),
+        fileKeysOf: (_session, _root, paths) => okAsync({ kind: "ok", files: paths.map(() => ({ status: "none" }) as const) }),
     };
 }
 
@@ -286,6 +287,7 @@ export function createMergedFiles(disk: HostFiles, stored: HostFiles): HostFiles
 
     return {
         list: (session, query) => (query.root.kind === "own" ? new ResultAsync(merged(session, query)) : stored.list(session, query)),
+        fileKeysOf: stored.fileKeysOf,
         read: (session, root, ranges) => {
             if (root.kind !== "own") return stored.read(session, root, ranges);
             return new ResultAsync(

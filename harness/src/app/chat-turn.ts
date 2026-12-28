@@ -42,12 +42,13 @@ import { createToolOutputStore } from "../state/tool-outputs.js";
 import { instancesOf, runAgentsOfThread } from "../state/agent-instances.js";
 import { renderRoster } from "../agents/instances.js";
 import type { AskGateway } from "../tools/approval/gateway.js";
-import { assembleMessages, contextRecordsFor, type AssembledMessages } from "./message-assembly.js";
-import { openViewGuard } from "./open-view.js";
+import { assembleMessages, contextRecordsFor, type AssembledMessages, type AssembleMessagesArgs } from "./message-assembly.js";
+import { contextRecordGuard } from "./open-view.js";
 import { sanitizeTurnReferences } from "./turn-references.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../provenance/seam.js";
+import { readPinnedFindings, type ListPinnedFindings, type PinnedFindingsDeps } from "../workspace/pinned-findings.js";
 import { readProjectMap } from "../workspace/project-map.js";
 import type { ResolveProjectView, ViewSession } from "../workspace/project-view.js";
 import type { ReadAccess } from "../workspace/read-access.js";
@@ -68,6 +69,8 @@ export type PrepareChatTurnDeps = {
     readonly provenance?: ProvenanceSeam;
     /** The read view of a session, which gives the project map of each turn. */
     readonly resolveProjectView: ResolveProjectView;
+    /** The pinned findings of the project, which each turn of a conversation shows. Absent: the host has no pins. */
+    readonly listPinnedFindings?: ListPinnedFindings;
     /** Optional memory port. Omitted falls back to the Postgres realization over `pool`. */
     readonly memory?: MemoryPort;
 };
@@ -86,9 +89,6 @@ export function openScopeRefusal(scope: Scope, analysisId: string): string | und
     if (scope.analysisId !== analysisId) return "the scope of the session names another analysis than the open";
     return scopeRefusal(scope);
 }
-
-/** The person of a turn: the session of the turn names it. A thread that the open makes takes this person as its owner. */
-export type TurnPerson = { readonly identity: { readonly user: string } };
 
 export type PrepareChatTurnResult =
     | ({
@@ -133,7 +133,7 @@ export async function prepareChatTurn(deps: PrepareChatTurnDeps, params: Prepare
         orgId,
         userInput,
         references,
-        ...(await readTurnContext(deps, session, threadId)),
+        ...(await readTurnContext(deps, session, { threadId, threadType: opened.threadType })),
         history: createThreadHistory(pool),
         memory,
         logger: deps.logger,
@@ -158,12 +158,12 @@ export async function readLastActivityAt(pool: Querier & Connectable, threadId: 
  * Open the thread of a turn: make it when it is absent, and seed its title. A thread that a different analysis
  * owns is `not_found`, and so is an archived thread: a turn never writes into hidden state and never restores it.
  * A failed make of the thread throws, because without its row the open cannot tell an absent thread from one that
- * it must refuse.
+ * it must refuse. The person of `session` owns a thread that the open makes.
  */
 export async function openThread(
     deps: PrepareChatTurnDeps,
     params: PrepareChatTurnParams,
-    person: TurnPerson,
+    session: ChatTurnSession,
 ): Promise<
     | { readonly kind: "ok"; readonly threadType: ThreadType; readonly model: string | null }
     | { readonly kind: "not_found" }
@@ -171,7 +171,7 @@ export async function openThread(
 > {
     const { pool } = deps;
     const { analysisId, threadId, userInput } = params;
-    const userId = person.identity.user;
+    const userId = session.identity.user;
     const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
     // An unbound member gives a call that does nothing, thus the emit below needs
     // no test of its own.
@@ -192,7 +192,7 @@ export async function openThread(
         // row that already existed, archived or owned by a different analysis. A
         // conflict writes nothing, thus the refusal comes before each write of the
         // turn.
-        const created = unwrapOrThrow(
+        const { thread, created } = unwrapOrThrow(
             await store.createThread({
                 threadId,
                 analysisId,
@@ -200,20 +200,14 @@ export async function openThread(
                 userId,
             }),
         );
-        if (created.analysisId !== analysisId || created.deletedAt !== null) {
+        if (thread.analysisId !== analysisId || thread.deletedAt !== null) {
             return { kind: "not_found" };
         }
         // A concurrent create of another person wins the thread, and this open writes into it nothing.
-        if (created.userId !== userId) return { kind: "not_thread_owner" };
-        // The row that comes back is not proof that this call wrote it: a create
-        // that races another writer reads that writer's row back. This site writes
-        // a live conversation thread and nothing else, thus a row of another kind
-        // is one that already existed. A root session has no parent, thus the event
-        // carries none.
-        if (created.threadType === "conversation") {
-            observe({ type: "create-session", analysisId, threadId, sessionKind: created.threadType });
-        }
-        return { kind: "ok", threadType: created.threadType, model: created.model };
+        if (thread.userId !== userId) return { kind: "not_thread_owner" };
+        // A concurrent open of the same thread gets the row of the other one, and only the open that wrote it emits.
+        if (created) observe({ type: "create-session", analysisId, threadId, sessionKind: "conversation" }, session);
+        return { kind: "ok", threadType: thread.threadType, model: thread.model };
     }
 
     // Only the person of a thread writes into it.
@@ -230,20 +224,29 @@ export async function openThread(
     return { kind: "ok", threadType: existing.threadType, model: existing.model };
 }
 
-/** The project map and the roster of a turn. A failed read gives the fallback of its kind. */
+/**
+ * The project map, the pinned findings, and the roster of a turn. A failed read gives the fallback of its kind. Only a
+ * conversation gets the pins: it writes the brief of each other agent, and the evidence of a report is frozen.
+ */
 export async function readTurnContext(
-    deps: Pick<PrepareChatTurnDeps, "pool" | "resolveProjectView" | "logger">,
+    deps: Pick<PrepareChatTurnDeps, "pool" | "resolveProjectView" | "listPinnedFindings" | "memory" | "logger">,
     session: ViewSession,
-    threadId: string,
-): Promise<{ readonly projectMapContext?: string; readonly rosterContext?: string }> {
-    const { pool } = deps;
+    { threadId, threadType }: { readonly threadId: string; readonly threadType: ThreadType },
+): Promise<Pick<AssembleMessagesArgs, "projectMapContext" | "pinnedFindingsContext" | "rosterContext">> {
+    const { pool, resolveProjectView, listPinnedFindings } = deps;
+    const logger = deps.logger ?? createNoopLogger();
     const { analysisId } = analysisScopeOf(session.scope);
     // A failed read of the roster keeps the last stored roster record, because a record of a kind comes only with a new text.
     const roster = await instancesOf(pool, threadId).andThen((instances) =>
         runAgentsOfThread(pool, { analysisId, threadId }).map((runAgents) => renderRoster(instances, runAgents)),
     );
-    const projectMapContext = await readProjectMap(deps.resolveProjectView, session, deps.logger ?? createNoopLogger());
-    return { projectMapContext, rosterContext: roster.unwrapOr(undefined) };
+    const projectMapContext = await readProjectMap(resolveProjectView, session, logger);
+    const viewer = { userId: session.identity.user, orgId: session.identity.org };
+    const readFindings: PinnedFindingsDeps["readFindings"] = (refs) =>
+        (deps.memory ?? createPostgresMemory({ pool, logger })).readView({ view: "findings", refs, viewer });
+    const pinnedFindingsContext =
+        threadType === "conversation" ? await readPinnedFindings({ listPinnedFindings, resolveProjectView, readFindings, logger }, session) : undefined;
+    return { projectMapContext, pinnedFindingsContext, rosterContext: roster.unwrapOr(undefined) };
 }
 
 /** The runtime values of a turn. `assembleCoreRuntime` gives them to the turn workflow. */
@@ -258,7 +261,7 @@ export type RunChatTurnDeps = PrepareChatTurnDeps & {
     readonly askGateway?: AskGateway;
     /** The small model that writes the observation log of a thread. A thread model never moves it. */
     readonly observer: ObserverModel;
-    /** Decides whether the person of the turn can read the file of a view, before each request that holds it. */
+    /** Decides whether the person of the turn can read what a view or a list of pins shows, before each request that holds it. */
     readonly readAccess: Pick<ReadAccess, "allows">;
 };
 
@@ -474,7 +477,7 @@ export async function runOpenTurn(
             return written.isOk();
         });
     };
-    const viewGuard = openViewGuard({ readAccess: deps.readAccess, session });
+    const recordGuard = contextRecordGuard({ readAccess: deps.readAccess, session });
     // A turn workflow from before the observation log recorded no pass, thus it runs with no policy.
     const observes = !DBOS.isInWorkflow() || (await DBOS.patch(OBSERVATION_LOG_PATCH));
     const extractsMemory = observes && (!DBOS.isInWorkflow() || (await DBOS.patch(MEMORY_OBSERVER_EXTRACT_PATCH)));
@@ -482,7 +485,7 @@ export async function runOpenTurn(
         ? compactionPolicy(deps, provider, session, turn, prepared, agent, {
               cold: isColdStart(prepared.lastActivityAt, params.startedAtMs, params.promptCache ?? CONVERSATION_PROMPT_CACHE),
               date: observationDate(params.startedAtMs),
-              middleware: [viewGuard, ...(transport.passMiddleware ?? [])],
+              middleware: [recordGuard, ...(transport.passMiddleware ?? [])],
               extractsMemory,
           })
         : undefined;
@@ -509,7 +512,7 @@ export async function runOpenTurn(
                 chatStream: transport.chatStream,
                 toolWriter: transport.toolWriter,
                 // The transport adds the messages that came during the request, thus the guard comes after it.
-                modelMiddleware: [...(transport.modelMiddleware ?? []), viewGuard],
+                modelMiddleware: [...(transport.modelMiddleware ?? []), recordGuard],
                 usageRecorder: deps.usageRecorder,
                 toolOutputStore: createToolOutputStore(deps.pool),
                 promptCache: params.promptCache ?? CONVERSATION_PROMPT_CACHE,
@@ -657,7 +660,7 @@ function compactionPolicy(
                     session,
                     userInput: "",
                     memory,
-                    ...(await readTurnContext(deps, session, threadId)),
+                    ...(await readTurnContext(deps, session, { threadId, threadType })),
                 },
                 view,
             );

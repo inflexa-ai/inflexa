@@ -25,6 +25,8 @@ import { anyOf } from "../../../test_support/matchers.ts";
 // parses the fields that it reads. A key beyond them stays on the parsed value. The queues of the sources are a
 // list of the cleanups that a delete queued.
 const removed: string[] = [];
+/** How many times a delete asked for the removal of what Postgres holds of the deleted projects. */
+let clears = 0;
 /** The passes that a route queued. */
 const passed: { sourceId: string; cause: PassCause }[] = [];
 /** Whether the sources dir can link a file. */
@@ -41,6 +43,9 @@ const routes = projectRoutes({
         },
     },
     copyProbe: { sourcesDir: "/sources", links: () => Promise.resolve(links), deviceOf: () => Promise.resolve(1) },
+    clearDeleted: () => {
+        clears += 1;
+    },
 });
 
 const projectBody = z.looseObject({ id: z.string(), name: z.string(), createdAt: z.string() });
@@ -53,6 +58,7 @@ function post(body: unknown): Promise<Response> {
 beforeEach(() => {
     freshDb();
     removed.length = 0;
+    clears = 0;
     passed.length = 0;
     links = true;
 });
@@ -302,6 +308,7 @@ describe("DELETE /api/v1/projects/:projectId", () => {
             details: { analysisCount: 2 },
         });
         expect(projectBody.parse(await jsonBody(routes.request(`/${project.id}`))).id).toBe(project.id);
+        expect(clears).toBe(0);
         expect(analysisIds.map((id) => getAnalysis(id)._unsafeUnwrap()?.projectId)).toEqual([project.id, project.id]);
     });
 
@@ -325,8 +332,11 @@ describe("DELETE /api/v1/projects/:projectId", () => {
         expect(deleted.status).toBe(200);
         expect(await deleted.json()).toEqual({ deleted: true });
         expect(removed).toEqual([own.sourceId ?? ""]);
+        expect(clears).toBe(1);
         expect(itemsOf(other.id).map((item) => item.path)).toEqual([shared]);
         expect(itemsOf(project.id)).toEqual([]);
         expect((await routes.request(`/${project.id}`)).status).toBe(404);
+        expect((await routes.request(`/${project.id}`, { method: "DELETE" })).status).toBe(404);
+        expect(clears).toBe(1);
     });
 });

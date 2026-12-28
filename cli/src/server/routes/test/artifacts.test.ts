@@ -44,6 +44,7 @@ import { artifactRoutes, DEFAULT_ARTIFACT_ROUTES_OPTS, type ArtifactRoutesOpts }
 import { DEFAULT_FS_ROUTE_OPTS, fsRoutes } from "../fs.ts";
 import { readRuntime } from "../../../test_support/fake_pool.ts";
 import { anyOf } from "../../../test_support/matchers.ts";
+import { NO_PROOF } from "../../../test_support/source_store.ts";
 
 // The route alone, mounted at its path with no bearer check and no analysis guard: `app.test.ts` covers
 // those. A test that computes on a body parses the fields that it reads. A key beyond them stays on the parsed value.
@@ -346,7 +347,7 @@ describe("POST {A}/artifacts/resolve", () => {
             new Set(),
         )._unsafeUnwrap();
         const sourceId = outcome.sourceId ?? "";
-        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", items: [] })._unsafeUnwrap();
+        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", ...NO_PROOF, items: [] })._unsafeUnwrap();
         // The item `trial-data` stages its tree under its entry.
         const staged = join(env.sourcesDir, sourceId, "files", "trial-data");
         mkdirSync(staged, { recursive: true });
@@ -417,7 +418,7 @@ describe("POST {A}/artifacts/resolve", () => {
         const stored = realpathSync(data);
         const outcome = addItems("p1", [{ id: "0193a2b4-0000-7000-8000-000000000002", path: stored, isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
         const sourceId = outcome.sourceId ?? "";
-        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", items: [] })._unsafeUnwrap();
+        writeSourceState(sourceId, { stagedBytes: 1, reportJson: "{}", ...NO_PROOF, items: [] })._unsafeUnwrap();
         // The item `trial-data` stages its tree under its entry.
         const staged = join(env.sourcesDir, sourceId, "files", "trial-data");
         mkdirSync(staged, { recursive: true });
@@ -505,7 +506,7 @@ describe("POST {A}/artifacts/resolve", () => {
 });
 
 describe("GET {A}/artifacts", () => {
-    const entry = {
+    const listed = {
         path: "runs/r1/s1/figures/Volcano.png",
         size: 2048,
         fileType: "figure",
@@ -519,6 +520,7 @@ describe("GET {A}/artifacts", () => {
         dataset: null,
         linkTarget: null,
     } as const;
+    const entry = { ...listed, fileKey: null } as const;
 
     /** The routes over a read that records its queries and gives `page`. */
     function listing(page: ArtifactPage = { entries: [entry], total: 1, extensionCounts: [{ extension: "png", count: 1 }] }): {
@@ -543,7 +545,7 @@ describe("GET {A}/artifacts", () => {
 
         expect(response.status).toBe(200);
         expect(list).toEqual({
-            artifacts: [{ ...entry, absolutePath: null, kind: "figure", language: "text", note: null }],
+            artifacts: [{ ...listed, absolutePath: null, kind: "figure", language: "text", note: null }],
             total: 2,
             page: 0,
             perPage: 100,
@@ -719,6 +721,16 @@ describe("GET {A}/artifacts", () => {
         expect(list.extensionCounts).toEqual(extensionCounts);
     });
 
+    test("400 `validation_error` for `role=input`, because the inputs are not in the ledger", async () => {
+        const response = await appWith(UNEXPECTED).request("/api/v1/analyses/a1/artifacts?role=input");
+
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({
+            error: "validation_error",
+            details: { fieldErrors: { role: ["must be step_output, step_summary, or synthesis"] } },
+        });
+    });
+
     test("400 `validation_error` for a sort value that is not path or recent, with no read", async () => {
         const response = await appWith(UNEXPECTED).request("/api/v1/analyses/a1/artifacts?sort=size");
 
@@ -726,14 +738,17 @@ describe("GET {A}/artifacts", () => {
         expect(await response.json()).toMatchObject({ error: "validation_error", details: { fieldErrors: { sort: anyOf(Array) } } });
     });
 
-    test.each(["input", "step_output"] as const)("`role=%s` reaches the read, and the filter rides with the other filters", async (role) => {
-        const { app: routes, reads } = listing();
+    test.each(["step_output", "step_summary", "synthesis"] as const)(
+        "`role=%s` reaches the read, and the filter rides with the other filters",
+        async (role) => {
+            const { app: routes, reads } = listing();
 
-        const response = await routes.request(`/api/v1/analyses/a1/artifacts?role=${role}&runId=r1`);
+            const response = await routes.request(`/api/v1/analyses/a1/artifacts?role=${role}&runId=r1`);
 
-        expect(response.status).toBe(200);
-        expect(reads).toEqual([{ analysisId: "a1", query: { runId: "r1", role, sort: "path", limit: 100, offset: 0 } }]);
-    });
+            expect(response.status).toBe(200);
+            expect(reads).toEqual([{ analysisId: "a1", query: { runId: "r1", role, sort: "path", limit: 100, offset: 0 } }]);
+        },
+    );
 
     test("`role=step_output` gives the run outputs, and `total` is the count of the read", async () => {
         const outputs = [

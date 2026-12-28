@@ -91,9 +91,10 @@ function firstRow(rows: SeriesRows): number | undefined {
 
 /** Draw the settings of a view on its chart. The error is a sentence for the reader of a refusal. */
 export function drawSettings(derived: DerivedChart, input: LookInput): Result<LookedChart, string> {
-    const { view, table } = input;
+    const { table } = input;
+    const view = onCamera(input.view);
     const seriesGroups = groupsOfSeries(derived, input);
-    const set = setMembers(view);
+    const set = setMembers(input.view);
     const leftOut = new Set(set);
     const listed = (): ViewFacts["leftOut"] => LEFT_OUT.filter((member) => leftOut.has(member));
     const marks = markChartOf(view.chart);
@@ -103,10 +104,13 @@ export function drawSettings(derived: DerivedChart, input: LookInput): Result<Lo
     const chosen = checkedRows(view.labels.points, view, table);
     if (chosen.isErr()) return err(chosen.error);
 
-    const scaled = set.has("axes") ? withAxes(derived, view, "point", (limits) => holdsPoint(derived, limits)) : undefined;
+    const scaled = set.has("axes") || set.has("camera") ? withAxes(derived, view, "point", (limits) => holdsPoint(derived, limits)) : undefined;
     if (scaled?.isErr() === true) return err(scaled.error);
     const onAxes = scaled?._unsafeUnwrap();
-    if (onAxes !== undefined) leftOut.delete("axes");
+    if (onAxes !== undefined) {
+        leftOut.delete("axes");
+        if (showsCamera(onAxes, view)) leftOut.delete("camera");
+    }
 
     const hidden = withoutGroups({ option: onAxes ?? derived.option, seriesRows: derived.seriesRows, seriesGroups }, view.look.hiddenGroups);
     const option = withStyle(hidden.option, view);
@@ -145,6 +149,19 @@ function drawMarkSettings(derived: DerivedChart, chart: MarkChart, seriesGroups:
     const tested = withBrackets(styled, chart, { ...input, tests });
     if (tested !== undefined) leftOut.delete("tests");
     return ok({ ...(tested ?? styled), names: [], leftOut: LEFT_OUT.filter((member) => leftOut.has(member)) });
+}
+
+/** The view with the ends of its camera as the limits of the axes. Only a chart of points has a camera. */
+function onCamera(view: ChartView): ChartView {
+    const { camera, axes, chart } = view;
+    if (camera === null || !POINT_CHARTS.has(chart.type)) return view;
+    const [x, y] = [camera.x, camera.y].map(([min, max]) => ({ min, max }));
+    return { ...view, axes: { x: { ...axes.x, ...x }, y: { ...axes.y, ...y } } };
+}
+
+/** Whether both axes end where the camera ends. A log axis has no place for an end at 0 or less. */
+function showsCamera(option: EchartOption, { camera }: ChartView): boolean {
+    return camera !== null && AXES.every((axis) => [axisIn(option, axis).min, axisIn(option, axis).max].every((end, at) => end === camera[axis][at]));
 }
 
 const hasSizes = ({ chart }: ChartView): boolean => "size" in chart && chart.size !== undefined;

@@ -10,7 +10,7 @@ import type { SandboxClient } from "../../../sandbox/client.js";
 import type { ExecEmit, ExecRequest, ExecResult, SandboxRef } from "../../../sandbox/types.js";
 import { createExecuteCommandTool, execNote } from "../execute-command.js";
 import { leaseOverClient } from "../../../sandbox/__fixtures__/leases.js";
-import { EXEC_STREAM_BYTE_CAP } from "../result-bounds.js";
+import { boundExecResult, EXEC_STREAM_BYTE_CAP } from "../result-bounds.js";
 import { presentAt } from "../../../lib/present.js";
 import { awaitOk } from "../../../lib/test/result-assert.js";
 import { healthySandboxTail } from "../../../agents/sandbox/__fixtures__/deps.js";
@@ -246,7 +246,7 @@ describe("execute_command lineage", () => {
         const out = (await tool.execute({ command: ["python", "scripts/de.py"] }, ctx))._unsafeUnwrap();
         const foldCallRecord = tool.foldCallRecord?.bind(tool);
         if (foldCallRecord === undefined) throw new Error("the tool folds no call record");
-        foldCallRecord(readToolCallRecord(out));
+        foldCallRecord(readToolCallRecord(out), { model: "test-model" }, ctx.session);
 
         expect(collector.getRecords().map((record) => [record.outputPath, record.scriptPath])).toEqual([["output/de.csv", "runs/run-abc/step1/scripts/de.py"]]);
     });
@@ -288,6 +288,47 @@ describe("execute_command with no lease", () => {
         expect(out.isErr()).toBe(true);
         expect(out._unsafeUnwrapErr().error).toContain("acquire_sandbox");
         expect(client.execs).toHaveLength(0);
+    });
+});
+
+describe("a command whose list of files passed the limit", () => {
+    it("ends well, and its result says that the list is incomplete", async () => {
+        const provenance = { disabled: false, truncated: true, reads: [], writes: [], deletes: [] };
+        const client = makeFakeClient({ result: { execId: "wf1:7", exitCode: 0, stdout: "done", stderr: "", durationMs: 5, timedOut: false, provenance } });
+        const lineageCollector = new ProvenanceCollector({ stepId: "step1", runId: "run-abc" });
+        const tool = createExecuteCommandTool({
+            lease: leaseOverClient(client, makeSandboxRef()),
+            defaultCwd: DEFAULT_CWD,
+            lineageCollector,
+            mountRoot: "/analysis-001",
+        });
+
+        const output = await awaitOk(tool.execute({ command: ["python3", "many.py"] }, makeToolContext().ctx));
+
+        expect(output).toMatchObject({ status: "ok", exitCode: 0, stdout: "done" });
+        expect(JSON.stringify(output)).toContain("the list of the files that it read and wrote is incomplete");
+    });
+});
+
+describe("the description of execute_command", () => {
+    it("says where large temporary files go, before a command can pass the disk limit", () => {
+        const tool = createExecuteCommandTool({ lease: leaseOverClient(makeFakeClient({}), makeSandboxRef()), defaultCwd: DEFAULT_CWD });
+
+        expect(tool.description).toContain("TMPDIR");
+        expect(tool.description).toContain("working directory");
+    });
+});
+
+describe("execNote — a machine that passed its disk limit", () => {
+    it("says that the disk was the cause, and where large temporary files go", () => {
+        const note = execNote({
+            ...boundExecResult({ execId: "e1", exitCode: null, stdout: "", stderr: "", durationMs: null, timedOut: false }),
+            syntheticFailure: { reason: "sandbox-disk-full" },
+        });
+
+        expect(note).toContain("used more disk than permitted");
+        expect(note).toContain("working directory");
+        expect(note).not.toContain("more memory");
     });
 });
 

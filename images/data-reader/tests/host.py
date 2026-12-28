@@ -5,6 +5,7 @@ usage: python -m tests.host <folder> [--delay <ms>] [--mbit <n>]
 
 import argparse
 import json
+import os
 import re
 import socket
 import threading
@@ -102,12 +103,20 @@ class Host:
             name = parse_qs(address.query)["path"][0]
             if not (self.folder / name).resolve().is_relative_to(self.folder.resolve()) or not (self.folder / name).is_file():
                 return send(handler, 404, b"{}")
-            return send(handler, 200, json.dumps({"grant": self.grant(name)}).encode())
+            return send(handler, 200, json.dumps({"grant": self.grant(name, *self._members(name))}).encode())
         self.requests.append((handler.path, dict(handler.headers)))
         time.sleep(self.delay)
         if self.fault and self.fault(handler):
             return None
         self._serve(handler, self.folder / unquote(address.path.removeprefix("/files/")))
+
+    def _members(self, name: str) -> list[str]:
+        """The files in the folder of a slide `<folder>.mrxs`, by their names below the folder of the host."""
+        root = os.path.realpath(self.folder)
+        slide = os.path.realpath(os.path.join(root, name[: -len(".mrxs")]))
+        if not name.casefold().endswith(".mrxs") or not slide.startswith(root + os.sep) or not os.path.isdir(slide):
+            return []
+        return [os.path.relpath(os.path.join(slide, one), root) for one in os.listdir(slide)]
 
     def _serve(self, handler: BaseHTTPRequestHandler, path: Path) -> None:
         asked = re.fullmatch(r"bytes=(\d+)-(\d+)", handler.headers.get("Range", ""))

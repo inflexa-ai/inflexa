@@ -377,6 +377,13 @@ export function isFallbackPart(part: { readonly type: string; readonly kind?: st
     return part.type === "custom" && part.kind === "anthropic.fallback";
 }
 
+/** The model that continued the reply after a `fallback` block, or `undefined` when the block names none. */
+export function fallbackTargetOf(part: LanguageModelV4StreamPart): string | undefined {
+    if (part.type !== "custom") return undefined;
+    const model = parseUnknownRecord(part.providerMetadata?.["anthropic"]?.["to"])?.["model"];
+    return typeof model === "string" && model !== "" ? model : undefined;
+}
+
 /**
  * The model that a refusal names for a direct retry: `stop_details.recommended_model`, which the API sets when it
  * skipped the fallback attempt, for example for a rate limit of the fallback model. `undefined` for each other case.

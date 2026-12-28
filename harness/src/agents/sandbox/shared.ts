@@ -36,7 +36,14 @@ import { createDownloadTool, type DownloadToolBase } from "../../tools/downloads
 import { createInspectDataProfileTool } from "../../tools/research/inspect-data-profile.js";
 
 // Workspace read surface.
-import { createFileStatTool, createGrepTool, createListFilesTool, createReadFileTool, createWorkspaceSearchTool } from "../../tools/workspace/index.js";
+import {
+    createFileStatTool,
+    createGrepTool,
+    createListFilesTool,
+    createReadFileRegionsTool,
+    createReadFileTool,
+    createWorkspaceSearchTool,
+} from "../../tools/workspace/index.js";
 import { createScanInputsTool } from "../../tools/workspace/scan-inputs.js";
 
 // Workspace mutate surface.
@@ -275,6 +282,16 @@ export function createSandboxAgent(deps: SandboxAgentDeps, spec: SandboxAgentSpe
             // the listing must then stop at "absent", not at "missing".
             linkToolPresent: deps.extendAnalysisFarm !== undefined,
         }),
+        // The profile of an index root belongs to no project, thus it has no regions.
+        ...(spec.role === "executor"
+            ? [
+                  createReadFileRegionsTool({
+                      workspaceFs: deps.workspaceFs,
+                      pool: deps.pool,
+                      workingDir: toSandboxPath(deps.step.workspaceRoot, deps.step.analysisId, deps.step.allowedWritePrefix),
+                  }),
+              ]
+            : []),
         // The profiler describes the input data, thus only a step agent downloads.
         ...(deps.downloads !== undefined && spec.role === "executor" ? [createDownloadTool({ ...deps.downloads, githubToken: equipment.githubToken })] : []),
         ...(spec.role === "profiler"

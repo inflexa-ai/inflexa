@@ -127,9 +127,12 @@ your working directory after your work, thus write no summary of the step.
 
 ## Data Formats
 
-Write data as Parquet for a table and as \`.h5ad\` for an annotated matrix. These
-formats keep the types and the exact values, Python and R both read them, and a
-large table loads many times faster than text.
+Write data as Parquet for a table, as \`.h5ad\` for an annotated matrix, and as
+OME-TIFF (\`.ome.tif\`) for an image. These formats keep the types and the exact
+values, Python and R both read them, and a large table loads many times faster
+than text. An image is pixel data or a label mask, not a figure. Its own
+metadata gives the names of the channels and the size of a pixel, when you know
+them.
 
 Write another format when the request or the next tool asks for it, and CSV for
 a small table that only a person opens. Write no CSV copy of a Parquet table: an

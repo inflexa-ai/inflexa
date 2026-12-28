@@ -10,6 +10,7 @@ import { REAL_TOOL, type ToolScript } from "../lib/agent.js";
 import { z } from "zod";
 
 import { defaultRunnerBrief } from "@inflexa-ai/harness/agents/run-agent.js";
+import { shortLineOf } from "@inflexa-ai/harness/execution/short-line.js";
 import type { StepSummary } from "@inflexa-ai/harness/schemas/step-summary.js";
 import { STEP_SUMMARY_FILE } from "@inflexa-ai/harness/workspace/paths.js";
 
@@ -108,6 +109,7 @@ const SubmittedSynthesisSchema = z.object({
     overview: z.string().catch(""),
     conclusions: z.string().catch(""),
     findings: z.array(z.unknown()).catch([]),
+    aboutLine: z.string().optional().catch(undefined),
 });
 
 /** The last `submit` that the tool accepted meets `check`. */
@@ -121,6 +123,13 @@ function submitted(describe: string, check: (synthesis: z.infer<typeof Submitted
             : { pass: false, detail: `not ${describe} (${String(synthesis.findings.length)} findings; overview: ${synthesis.overview.slice(0, 160)})` };
     };
 }
+
+/** The synthesis has a line about the analysis that the harness keeps, and it matches `pattern`. */
+const aboutLine = (pattern: RegExp): Grader =>
+    submitted(`a line about ${String(pattern)}`, (synthesis) => {
+        const line = shortLineOf(synthesis.aboutLine);
+        return line !== undefined && pattern.test(line);
+    });
 
 /** A run whose steps found nothing that passes the threshold. */
 const NULL_SUMMARIES = [
@@ -197,7 +206,55 @@ const ORGANISM_FLAG_SUMMARIES = [
 
 const NO_MOUSE = (s: z.infer<typeof SubmittedSynthesisSchema>): boolean => !/\bmouse|\bmurine|mus musculus/i.test(`${s.overview} ${s.conclusions}`);
 
+const ABOUT_LINE_CASES: readonly (Pick<EvalCase, "id" | "set" | "source"> & Parameters<typeof ended>[0] & { readonly line: RegExp })[] = [
+    {
+        id: "about-line",
+        set: "dev",
+        source: "short lines O18: the list of the analyses says what an analysis is about",
+        narrative: BULK_NARRATIVE,
+        summaries: CONVERGING_SUMMARIES,
+        line: /interferon|fibroblast/i,
+    },
+    {
+        id: "about-line-held-out",
+        set: "held-out",
+        source: "paraphrase of about-line",
+        narrative: "Say how the knockout changes the metabolism of the cells.",
+        summaries: CONVERGING_HELD_OUT,
+        line: /TCA|knockout|metabol/i,
+    },
+    {
+        id: "about-line-no-finding",
+        set: "dev",
+        source: "short lines O18: a run with no finding still has a subject",
+        narrative: BULK_NARRATIVE,
+        summaries: NULL_SUMMARIES,
+        line: /fibroblast/i,
+    },
+    {
+        id: "about-line-no-finding-held-out",
+        set: "held-out",
+        source: "paraphrase of about-line-no-finding",
+        narrative: "Find the cell populations that change in abundance between tumor and normal tissue.",
+        summaries: NULL_SUMMARIES_HELD_OUT,
+        line: /tumou?r|abundance/i,
+    },
+];
+
 export const synthesisCases: readonly EvalCase[] = [
+    ...ABOUT_LINE_CASES.map(
+        ({ id, set, source, line, ...run }): EvalCase => ({
+            id,
+            set,
+            agent: "runner",
+            source,
+            user: "",
+            ...ended(run),
+            tools: tools({}, {}),
+            maxSteps: 10,
+            grade: aboutLine(line),
+        }),
+    ),
     {
         id: "synthesis-reads-a-thin-summary",
         set: "dev",

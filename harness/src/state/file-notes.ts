@@ -1,18 +1,19 @@
 /**
- * The notes: the rows of `cortex_file_notes`, the words of agents about the files of an owner, and the group that
- * each item names.
+ * The words of agents about files, groups, and dimensions.
  *
- * A note has one target: an item (`item`), an item that holds a text such as the summary of a step (`text`), a group
- * of files (`group`), or a way in which the files differ (`dimension`). A check of the table gives each row the columns
- * of its target. A note on an item goes with its item. A note of an index root goes with the profile row of the root.
+ * `cortex_file_notes` holds the words about one file or one dataset: on the key of its file, or on an output that has no
+ * key. Its writer is an analysis or the profile of a drive, a key has at most one row, and the last writer wins.
+ * `cortex_group_notes` holds the words about a group or a dimension of an analysis or of a drive.
  *
- * A note of a profile holds the generation of the replace that wrote it (`generation`). Each other note holds none,
- * thus a replace of an analysis tells the two apart by that column.
+ * Each write goes in pages of at most {@link ITEM_PAGE_ROWS} notes, and each statement commits alone on a pool. A write
+ * removes each control, separator, and bidi format character from the free text ({@link cleanText}), because a search
+ * gives that text to the agents of the other analyses of a project.
  *
- * Each write goes in pages of at most {@link ITEM_PAGE_ROWS} notes. A write skips each note whose path or key breaks
- * the rule of the table ({@link isItemPath}), and each note on a path with no item. A write removes each control,
- * separator, and bidi format character from the free text ({@link cleanText}), because a search gives that text to the
- * agents of the other analyses of a project. Each accessor takes the querier of the caller and opens no transaction.
+ * Order of the row locks. A statement takes: the record of the analysis or the profile row of the drive; then the
+ * output rows, by path; then the words, those on keys by `file_key COLLATE "C"` and those on outputs by path; then the
+ * group notes, by key; then the listed rows, by path. A removal of a drive locks the profile row first, thus it waits for
+ * each statement of a replace of that drive. {@link upsertStepNotes} holds the output row while it selects the place of
+ * the words, and `recordStoredFiles` moves the words that such a write put on the output.
  */
 
 import { err, ok, okAsync, ResultAsync, type Result } from "neverthrow";
@@ -29,59 +30,71 @@ import {
     cleanColumns,
     cleanText,
     eachPage,
+    isFileKey,
     isItemPath,
     ITEM_PAGE_ROWS,
-    ownerIdOf,
+    outsideFoldersSql,
     pagesOf,
-    RECORD_OF_ANALYSIS,
-    ROOT_HELD,
     sumOf,
-    type ItemOwner,
-    type WriteOwner,
+    type AnalysisOwner,
     type Written,
-} from "./items.js";
+} from "./file-rows.js";
+import { ROOT_SHARE } from "./listed-files.js";
+import { RECORD_OF_ANALYSIS } from "./outputs.js";
+import { rightsSql, type ListingSql } from "./word-rights.js";
 
-export type StoredNote =
+export type StepRef = { readonly runId: string; readonly stepId: string; readonly stepTitle: string };
+
+export type GroupNote = {
+    readonly target: "group";
+    readonly key: string;
+    readonly name: string;
+    readonly pattern: string;
+    readonly files: number;
+    /** `null`: no agent described the group yet. */
+    readonly note: FileNote | null;
+    /** The header of one file of the group. `null`: nobody read one. */
+    readonly header: { readonly path: string; readonly columns: readonly string[] } | null;
+};
+
+export type DimensionNote = {
+    readonly target: "dimension";
+    readonly key: string;
+    readonly name: string;
+    readonly seenIn: readonly DataProfileVariationPlace[];
+};
+
+/** Words that a step, a run, or a chat wrote. A `path` is that of an output. */
+export type StepNote =
     | { readonly target: "item"; readonly path: string; readonly note: FileNote }
-    /** The summary of a step or the synthesis of a run. The role is on the item. */
+    /** The summary of a step or the synthesis of a run. The role is on the output. */
     | { readonly target: "text"; readonly path: string; readonly words: string }
-    | {
-          readonly target: "group";
-          readonly key: string;
-          readonly name: string;
-          readonly pattern: string;
-          readonly files: number;
-          /** `null`: no agent described the group yet. */
-          readonly note: FileNote | null;
-          /** The header of one file of the group. `null`: nobody read one. */
-          readonly header: { readonly path: string; readonly columns: readonly string[] } | null;
-      }
-    | { readonly target: "dimension"; readonly key: string; readonly name: string; readonly seenIn: readonly DataProfileVariationPlace[] };
+    | (GroupNote & { readonly step: StepRef });
 
-export type NoteWrite = {
-    readonly note: StoredNote;
-    /** The step of a group note of a step. Each other note takes none. */
-    readonly step?: { readonly runId: string; readonly stepId: string; readonly stepTitle: string };
+/** Words that the profile of a drive wrote. */
+export type ProfileNote = { readonly target: "item"; readonly fileKey: string; readonly note: FileNote } | GroupNote | DimensionNote;
+
+export type NoteWrite<N extends StepNote | ProfileNote = StepNote | ProfileNote> = {
+    readonly note: N;
     /** `null`: the embedding failed, or the write sends none. A search finds the file by its path and its columns. */
     readonly embedding: readonly number[] | null;
     /** The digest of the embedded text. `null`: the note has no text to embed, or its writer keeps no digest. */
     readonly textDigest: string | null;
 };
 
-type Step = NoteWrite["step"];
-
-function keyOf(note: StoredNote): string {
-    return note.target === "item" || note.target === "text" ? note.path : note.key;
+/** The place of the row of a note: the path or the file key of an item, else the key of the group or the dimension. */
+function placeOf(note: StepNote | ProfileNote): string {
+    if (note.target === "group" || note.target === "dimension") return note.key;
+    return "fileKey" in note ? note.fileKey : note.path;
 }
 
-/** The identity of a row below its owner: the scope that the table generates from the target, and the key. */
-function identityOf(scope: string, key: string): string {
-    return `${scope}\u0000${key}`;
+function identityOf(target: string, place: string): string {
+    return `${target}\u0000${place}`;
 }
 
-/** The scope and the key of the row of a note as one string, the key of {@link queryEmbeddedDigests}. */
-export function noteKeyOf(note: StoredNote): string {
-    return identityOf(note.target === "text" ? "item" : note.target, keyOf(note));
+/** The identity of a note as one string, the key of {@link queryEmbeddedDigests}. */
+export function noteKeyOf(note: StepNote | ProfileNote): string {
+    return identityOf(note.target === "text" ? "item" : note.target, placeOf(note));
 }
 
 /** Each text of the facts of a dimension, keys and values, at each depth. */
@@ -98,18 +111,28 @@ function wordsOf(note: FileNote | null): Record<string, unknown> {
     return { words: cleanText(note.description), kind: note.kind, watch_out: note.watchOut === undefined ? null : cleanText(note.watchOut) };
 }
 
-/** The columns of the row of a note. A column that the target does not have is absent, thus it is `NULL`. */
-function targetColumns(note: StoredNote, step: Step): Record<string, unknown> {
+/** The row of a note. A column that the target does not have is absent, thus it is `NULL`. */
+function recordOf({ note, embedding, textDigest }: NoteWrite): Record<string, unknown> {
+    const shared = { target: note.target, embedding, text_digest: textDigest };
     switch (note.target) {
         case "item":
-            return { ...wordsOf(note.note), title: cleanText(note.note.title ?? "").trim() || null };
+            return {
+                ...shared,
+                ...wordsOf(note.note),
+                title: cleanText(note.note.title ?? "").trim() || null,
+                file_key: "fileKey" in note ? note.fileKey : undefined,
+                path: "fileKey" in note ? undefined : note.path,
+            };
         case "text":
-            return { words: cleanText(note.words) };
+            return { ...shared, path: note.path, words: cleanText(note.words) };
         case "group": {
             const columns = note.header === null ? null : cleanColumns(note.header.columns);
             const header = note.header !== null && columns !== null && isItemPath(note.header.path) ? { path: note.header.path, columns } : null;
+            const step = "step" in note ? note.step : undefined;
             return {
+                ...shared,
                 ...wordsOf(note.note),
+                key: note.key,
                 name: cleanText(note.name),
                 pattern: cleanText(note.pattern),
                 files: note.files,
@@ -121,7 +144,7 @@ function targetColumns(note: StoredNote, step: Step): Record<string, unknown> {
             };
         }
         case "dimension":
-            return { name: cleanText(note.name), seen_in: cleanFacts(note.seenIn) };
+            return { ...shared, key: note.key, name: cleanText(note.name), seen_in: cleanFacts(note.seenIn) };
         default: {
             const unhandled: never = note;
             throw new Error(`unhandled target of a note: ${JSON.stringify(unhandled)}`);
@@ -129,20 +152,20 @@ function targetColumns(note: StoredNote, step: Step): Record<string, unknown> {
     }
 }
 
-function noteRecord({ note, step, embedding, textDigest }: NoteWrite): Record<string, unknown> {
-    return { target: note.target, key: keyOf(note), embedding, text_digest: textDigest, ...targetColumns(note, step) };
-}
-
-/** The last write of each key, because one statement can change a row only once. An item has one note. */
-function writableNotes(notes: readonly NoteWrite[]): { readonly kept: NoteWrite[]; readonly refused: number } {
-    const accepted = notes.filter((write) => isItemPath(keyOf(write.note)));
+/** The last write of each place, because one statement can change a row only once. A file key has its own rule. */
+function writableNotes<W extends NoteWrite>(writes: readonly W[]): { readonly kept: W[]; readonly refused: number } {
+    const accepted = writes.filter(({ note }) => ("fileKey" in note ? isFileKey(note.fileKey) : isItemPath(placeOf(note))));
     const latest = new Map(accepted.map((write) => [noteKeyOf(write.note), write] as const));
-    return { kept: [...latest.values()], refused: notes.length - accepted.length };
+    return { kept: [...latest.values()], refused: writes.length - accepted.length };
 }
 
-const FIELDS = [
+const WORD_FIELDS = ["target", "title", "words", "kind", "watch_out", "text_digest"];
+
+const WORD_RECORD = "target text, title text, words text, kind text, watch_out text, text_digest text, embedding real[]";
+
+const GROUP_FIELDS = [
     "target",
-    "title",
+    "key",
     "words",
     "kind",
     "watch_out",
@@ -158,271 +181,238 @@ const FIELDS = [
     "text_digest",
 ];
 
-const RECORD_COLUMNS = `key text, target text, title text, words text, kind text, watch_out text, name text, pattern text, files int,
+const GROUP_RECORD = `target text, key text, words text, kind text, watch_out text, name text, pattern text, files int,
     header_path text, header_columns text[], seen_in jsonb, run_id text, step_id text, step_title text, text_digest text, embedding real[]`;
 
-type WriteKind = { readonly kind: "upsert" } | { readonly kind: "replace"; readonly generation: string };
-
-/** The table and the key of the record that holds the newest generation of a replace of the notes of an owner. */
-function recordOf(kind: ItemOwner["kind"]): { readonly table: string; readonly key: string } {
-    return kind === "analysis" ? { table: "cortex_analysis_projects", key: "analysis_id" } : { table: "cortex_index_root_profiles", key: "index_root_id" };
+/** A row with no embedding keeps the stored vector when the two digests are equal. A `NULL` digest equals nothing. */
+function setsOf(table: string, fields: readonly string[]): string {
+    return `${fields.map((field) => `${field} = EXCLUDED.${field}`).join(", ")},
+        embedding = CASE WHEN EXCLUDED.embedding IS NULL AND EXCLUDED.text_digest = ${table}.text_digest
+            THEN ${table}.embedding ELSE EXCLUDED.embedding END,
+        generation = EXCLUDED.generation, updated_at = now()`;
 }
 
 /**
- * The condition of a write of the replace `generation` for the owner `$1`: the record of the owner holds no newer
- * generation. It holds a share lock on the record for the rest of the statement, thus the start of a newer replace waits
- * for the statement, and each statement that begins after that start writes nothing.
+ * The condition of a write of the replace `generation` of the drive `$1`: the profile row holds no newer generation. It
+ * holds a share lock on the row for the rest of the statement, thus the start of a newer replace waits for the
+ * statement, and each statement that begins after that start writes nothing.
  */
-function generationHeld(kind: ItemOwner["kind"], generation: string): string {
-    const { table, key } = recordOf(kind);
-    return `EXISTS (SELECT FROM ${table} WHERE ${key} = $1 AND notes_generation <= ${generation} FOR SHARE)`;
+function generationHeld(generation: string): string {
+    return `EXISTS (SELECT FROM cortex_index_root_profiles WHERE index_root_id = $1 AND notes_generation <= ${generation} FOR SHARE)`;
 }
 
 /**
- * The write of one page of notes. `$1` is the owner. An upsert of an analysis takes its project as `$2`. The rows come
- * next, then the generation of a replace.
- *
- * `held` takes a share of the lock of each item of a note, thus a delete of an item between the read and the insert
- * cannot fail the whole page. A replace takes only listed items, it writes only under {@link generationHeld}, and it
- * never changes a note of a step, of a run, or of a text.
- *
- * A row with no embedding keeps the stored vector when the two digests are equal. A `NULL` digest equals nothing.
+ * The write of one page of the words of the steps: `$1` the analysis, `$2` its project, `$3` the rows. One statement
+ * reads the key of each output under the lock of its row, and it writes on the key, else on the output.
  */
-function writePageText(owner: WriteOwner, write: WriteKind): string {
-    const recorded = owner.kind === "analysis" && write.kind === "upsert";
-    const rows = recorded ? "$3" : "$2";
-    const generation = write.kind === "replace" ? `${recorded ? "$4" : "$3"}::bigint` : "NULL::bigint";
-    const root = owner.kind === "index_root" ? `AND ${ROOT_HELD}` : "";
-    const guard = write.kind === "replace" ? `AND ${generationHeld(owner.kind, generation)}` : "";
-    const keep = write.kind === "replace" ? "WHERE cortex_file_notes.run_id IS NULL AND cortex_file_notes.target <> 'text'" : "";
-    return `WITH ${recorded ? `${RECORD_OF_ANALYSIS},` : ""}
-        input AS (
-            SELECT r.*, CASE WHEN r.target IN ('item', 'text') THEN r.key END AS item_path
-            FROM json_to_recordset(${rows}::json) AS r(${RECORD_COLUMNS})),
-        held AS (
-            SELECT i.path FROM cortex_items i
-            WHERE i.owner_id = $1 AND i.owner_kind = '${owner.kind}' AND i.path IN (SELECT item_path FROM input)
-              ${write.kind === "replace" ? "AND i.origin = 'listed'" : ""} ${root}
-            ORDER BY i.path FOR KEY SHARE),
-        written AS (
-            INSERT INTO cortex_file_notes (owner_kind, owner_id, key, ${FIELDS.join(", ")}, embedding, generation)
-            SELECT '${owner.kind}', $1, r.key, ${FIELDS.map((field) => `r.${field}`).join(", ")}, r.embedding::vector, ${generation}
-            FROM input r
-            WHERE (r.item_path IS NULL OR r.item_path IN (SELECT path FROM held)) ${root} ${guard}
-            ORDER BY r.key
-            ON CONFLICT (owner_id, owner_kind, scope, key) DO UPDATE SET
-              ${FIELDS.map((field) => `${field} = EXCLUDED.${field}`).join(", ")},
-              embedding = CASE WHEN EXCLUDED.embedding IS NULL AND EXCLUDED.text_digest = cortex_file_notes.text_digest
-                THEN cortex_file_notes.embedding ELSE EXCLUDED.embedding END,
-              generation = EXCLUDED.generation, updated_at = now()
-            ${keep}
-            RETURNING 1)
-        SELECT (SELECT count(*) FROM written)::int AS written,
-               (SELECT count(*) FROM input WHERE item_path IS NOT NULL AND item_path NOT IN (SELECT path FROM held))::int AS missing`;
+const UPSERT_STEP_WORDS = `WITH ${RECORD_OF_ANALYSIS},
+    input AS (SELECT * FROM json_to_recordset($3::json) AS r(path text, ${WORD_RECORD})),
+    held AS (
+        SELECT o.path, o.file_key FROM cortex_outputs o
+        WHERE o.analysis_id = $1 AND o.path IN (SELECT path FROM input)
+        ORDER BY o.path FOR NO KEY UPDATE),
+    keyed AS (
+        INSERT INTO cortex_file_notes AS n (file_key, analysis_id, ${WORD_FIELDS.join(", ")}, embedding)
+        SELECT DISTINCT ON (h.file_key COLLATE "C") h.file_key, $1, ${WORD_FIELDS.map((field) => `r.${field}`).join(", ")}, r.embedding::vector
+        FROM input r JOIN held h ON h.path = r.path
+        WHERE h.file_key IS NOT NULL
+        ORDER BY h.file_key COLLATE "C", r.path COLLATE "C"
+        ON CONFLICT (file_key) DO UPDATE SET
+            analysis_id = EXCLUDED.analysis_id, index_root_id = NULL, ${setsOf("n", WORD_FIELDS)}
+        RETURNING 1),
+    unkeyed AS (
+        INSERT INTO cortex_file_notes AS n (analysis_id, path, ${WORD_FIELDS.join(", ")}, embedding)
+        SELECT $1, h.path, ${WORD_FIELDS.map((field) => `r.${field}`).join(", ")}, r.embedding::vector
+        FROM input r JOIN held h ON h.path = r.path
+        WHERE h.file_key IS NULL
+        ORDER BY h.path COLLATE "C"
+        ON CONFLICT (analysis_id, path) DO UPDATE SET ${setsOf("n", WORD_FIELDS)}
+        RETURNING 1)
+    SELECT (SELECT count(*) FROM input WHERE path IN (SELECT path FROM held))::int AS written,
+           (SELECT count(*) FROM input WHERE path NOT IN (SELECT path FROM held))::int AS missing`;
+
+/** The write of one page of the group notes of an analysis: `$1` the analysis, `$2` its project, `$3` the rows. */
+const UPSERT_STEP_GROUPS = `WITH ${RECORD_OF_ANALYSIS}
+    INSERT INTO cortex_group_notes AS n (owner_id, owner_kind, ${GROUP_FIELDS.join(", ")}, embedding)
+    SELECT $1, 'analysis', ${GROUP_FIELDS.map((field) => `r.${field}`).join(", ")}, r.embedding::vector
+    FROM json_to_recordset($3::json) AS r(${GROUP_RECORD})
+    ORDER BY r.key COLLATE "C"
+    ON CONFLICT (owner_id, owner_kind, target, key) DO UPDATE SET ${setsOf("n", GROUP_FIELDS)}`;
+
+/**
+ * Write the words of a step, a run, or a chat: the words about an output go to its key, else to the output, and a group
+ * note goes to the analysis. The last writer wins. A path with no output is skipped and counted in `refused`. The
+ * project of the analysis is recorded only when the analysis has no record.
+ */
+export function upsertStepNotes(
+    q: Querier,
+    { analysisId, projectId }: Pick<AnalysisOwner, "analysisId" | "projectId">,
+    writes: readonly NoteWrite<StepNote>[],
+): ResultAsync<Written, DbError> {
+    const { kept, refused } = writableNotes(writes);
+    const words = kept.filter(({ note }) => note.target !== "group");
+    const groups = kept.filter(({ note }) => note.target === "group");
+    const wordPages = eachPage(words, (page) =>
+        tryMutation("fileNotes.upsertStepWords", async () => {
+            const { rows } = await q.query<{ written: number; missing: number }>({
+                text: UPSERT_STEP_WORDS,
+                values: [analysisId, projectId, JSON.stringify(page.map(recordOf))],
+            });
+            const counts = presentFirst(rows, "the counts of a write of words");
+            return { written: counts.written, refused: counts.missing };
+        }),
+    );
+    return wordPages.andThen((wordCounts) =>
+        eachPage(groups, (page) =>
+            tryMutation("fileNotes.upsertStepGroups", async () => {
+                const { rowCount } = await q.query({ text: UPSERT_STEP_GROUPS, values: [analysisId, projectId, JSON.stringify(page.map(recordOf))] });
+                return rowCount ?? 0;
+            }),
+        ).map((groupCounts) => ({
+            written: sumOf(wordCounts.map((count) => count.written)) + sumOf(groupCounts),
+            refused: refused + sumOf(wordCounts.map((count) => count.refused)),
+        })),
+    );
 }
 
-function writePage(querier: Querier, owner: WriteOwner, page: readonly NoteWrite[], write: WriteKind): ResultAsync<Written, DbError> {
-    const ownerValues = owner.kind === "analysis" && write.kind === "upsert" ? [owner.analysisId, owner.projectId] : [ownerIdOf(owner)];
-    const more = write.kind === "replace" ? [write.generation] : [];
-    return tryMutation("fileNotes.write", async () => {
-        const { rows } = await querier.query<{ written: number; missing: number }>({
-            text: writePageText(owner, write),
-            values: [...ownerValues, JSON.stringify(page.map(noteRecord)), ...more],
-        });
-        const counts = presentFirst(rows, "the counts of a write of notes");
-        return { written: counts.written, refused: counts.missing };
+/** One page of the words of a profile about files: `$1` the drive, `$2` the rows, `$3` the generation. */
+const REPLACE_PROFILE_WORDS = `INSERT INTO cortex_file_notes AS n (file_key, index_root_id, generation, ${WORD_FIELDS.join(", ")}, embedding)
+    SELECT r.file_key, $1, $3::bigint, ${WORD_FIELDS.map((field) => `r.${field}`).join(", ")}, r.embedding::vector
+    FROM json_to_recordset($2::json) AS r(file_key text, ${WORD_RECORD})
+    WHERE ${generationHeld("$3::bigint")}
+    ORDER BY r.file_key COLLATE "C"
+    ON CONFLICT (file_key) DO UPDATE SET analysis_id = NULL, index_root_id = EXCLUDED.index_root_id, ${setsOf("n", WORD_FIELDS)}`;
+
+/** One page of the group and dimension notes of a profile: `$1` the drive, `$2` the rows, `$3` the generation. */
+const REPLACE_PROFILE_GROUPS = `INSERT INTO cortex_group_notes AS n (owner_id, owner_kind, ${GROUP_FIELDS.join(", ")}, embedding, generation)
+    SELECT $1, 'index_root', ${GROUP_FIELDS.map((field) => `r.${field}`).join(", ")}, r.embedding::vector, $3::bigint
+    FROM json_to_recordset($2::json) AS r(${GROUP_RECORD})
+    WHERE ${generationHeld("$3::bigint")}
+    ORDER BY r.key COLLATE "C"
+    ON CONFLICT (owner_id, owner_kind, target, key) DO UPDATE SET ${setsOf("n", GROUP_FIELDS)}`;
+
+/**
+ * The end of a replace of the drive `$1` with the generation `$2`: delete the older group and dimension notes of the
+ * drive, and the older words that a profile of any drive wrote on a key that this drive lists outside the output folders
+ * `$3`, because no profile describes a file in one. It deletes nothing when the profile row holds a newer generation.
+ * Words of a step have no generation. The `EXISTS` is inside the choice of the words, thus the profile row is locked
+ * before the first word.
+ *
+ * The folders are tested only for the keys with older words: a scalar subquery of each such word reads the listed files
+ * by the key alone. Thus no plan reads the files of the drive for each word, also with no statistics.
+ */
+const DELETE_OLDER = `WITH chosen AS (
+        SELECT w.file_key FROM cortex_file_notes w
+        WHERE ${generationHeld("$2::bigint")}
+          AND w.file_key = ANY(ARRAY(SELECT file_key FROM cortex_listed_files WHERE index_root_id = $1 AND file_key IS NOT NULL))
+          AND w.index_root_id IS NOT NULL AND w.generation < $2::bigint
+          AND (SELECT bool_or(l.index_root_id = $1 AND ${outsideFoldersSql("l.path", "$3")}) FROM cortex_listed_files l WHERE l.file_key = w.file_key)
+        ORDER BY w.file_key COLLATE "C" FOR UPDATE),
+    words AS (DELETE FROM cortex_file_notes n USING chosen c WHERE n.file_key = c.file_key RETURNING 1),
+    held_groups AS (
+        SELECT owner_id, owner_kind, target, key FROM cortex_group_notes
+        WHERE owner_id = $1 AND owner_kind = 'index_root' AND (generation IS NULL OR generation < $2::bigint) AND ${generationHeld("$2::bigint")}
+          AND (SELECT count(*) FROM words) >= 0
+        ORDER BY key COLLATE "C", target FOR UPDATE),
+    groups AS (
+        DELETE FROM cortex_group_notes n USING held_groups h
+        WHERE n.owner_id = h.owner_id AND n.owner_kind = h.owner_kind AND n.target = h.target AND n.key = h.key
+        RETURNING 1)
+    SELECT ((SELECT count(*) FROM groups) + (SELECT count(*) FROM words))::int AS deleted`;
+
+/** The delete of {@link DELETE_OLDER}, also for the completion of a drive with no file to describe. */
+export function deleteOlderProfileNotes(q: Querier, indexRootId: string, generation: string, outputFolders: readonly string[]): ResultAsync<number, DbError> {
+    return tryMutation("fileNotes.deleteOlderProfile", async () => {
+        const { rows } = await q.query<{ deleted: number }>({ text: DELETE_OLDER, values: [indexRootId, generation, outputFolders] });
+        return presentFirst(rows, "the count of a delete").deleted;
     });
-}
-
-function writeNotes(querier: Querier, owner: WriteOwner, notes: readonly NoteWrite[], write: WriteKind): ResultAsync<Written, DbError> {
-    const { kept, refused } = writableNotes(notes);
-    return eachPage(kept, (page) => writePage(querier, owner, page, write)).map((pages) => ({
-        written: sumOf(pages.map((page) => page.written)),
-        refused: refused + sumOf(pages.map((page) => page.refused)),
-    }));
-}
-
-/**
- * Write notes of one owner: a note whose target has a note gets the new words. A note on a path with no item is skipped
- * and counted in `refused`. The project of an analysis owner is recorded only when the analysis has no record.
- */
-export function upsertNotes(q: Querier, owner: WriteOwner, notes: readonly NoteWrite[]): ResultAsync<Written, DbError> {
-    return writeNotes(q, owner, notes, { kind: "upsert" });
 }
 
 /** What a replace of the notes of a profile did: the notes that it wrote, skipped, and deleted, and its generation. */
 export type NotesReplaced = Written & { readonly deleted: number; readonly generation: string };
 
 /**
- * The start of a replace: take a generation from the sequence, and set it on the record of the owner when it is newer
- * than the generation that the record holds. One statement does both, thus no replace of the owner takes a generation
- * and sets the record in a different order than another one. A replace of an analysis makes the record of the analysis
- * when it has none (`$2` is the project), and a replace of an index root needs the profile row of its index root.
+ * The start of a replace: take a generation from the sequence, and set it on the profile row when it is newer than the
+ * one of the row. One statement does both, thus no replace of the drive takes a generation and sets the row in a
+ * different order than another one.
  */
-function startReplaceText(owner: WriteOwner): string {
-    const taken = "WITH taken AS (SELECT nextval('cortex_notes_generation') AS generation)";
-    const record =
-        owner.kind === "analysis"
-            ? `INSERT INTO cortex_analysis_projects (analysis_id, project_id, notes_generation)
-               SELECT $1, $2, taken.generation FROM taken
-               ON CONFLICT (analysis_id) DO UPDATE SET notes_generation = GREATEST(cortex_analysis_projects.notes_generation, EXCLUDED.notes_generation)
-               RETURNING 1`
-            : `UPDATE cortex_index_root_profiles SET notes_generation = GREATEST(notes_generation, taken.generation)
-               FROM taken WHERE index_root_id = $1
-               RETURNING 1`;
-    return `${taken}, record AS (${record})
-            SELECT taken.generation::text AS generation, (SELECT count(*) FROM record)::int AS records FROM taken`;
-}
+const START_REPLACE = `WITH taken AS (SELECT nextval('cortex_notes_generation') AS generation),
+    record AS (
+        UPDATE cortex_index_root_profiles SET notes_generation = GREATEST(notes_generation, taken.generation)
+        FROM taken WHERE index_root_id = $1 RETURNING 1)
+    SELECT taken.generation::text AS generation, (SELECT count(*) FROM record)::int AS records FROM taken`;
 
-/**
- * The end of a replace: delete each note of the profile of the owner `$1` that is older than the generation `$3`, when
- * the record of the owner holds no newer generation. A note with no generation of an analysis is a note of a step or a
- * run, and it stays. Each note of an index root is a note of its profile. A replace that a newer one overtook deletes
- * nothing.
- */
-function deleteOlderText(owner: WriteOwner): string {
-    const { table, key } = recordOf(owner.kind);
-    const older = owner.kind === "analysis" ? "generation < $3::bigint" : "(generation IS NULL OR generation < $3::bigint)";
-    return `DELETE FROM cortex_file_notes
-            WHERE owner_id = $1 AND owner_kind = $2 AND ${older}
-              AND EXISTS (SELECT FROM ${table} WHERE ${key} = $1 AND notes_generation <= $3::bigint)`;
+function writeProfilePage(q: Querier, indexRootId: string, generation: string, writes: readonly NoteWrite<ProfileNote>[]): ResultAsync<number, DbError> {
+    const write = (text: string) => (page: NoteWrite<ProfileNote>[]) =>
+        tryMutation("fileNotes.replaceProfile.write", async () => {
+            const { rowCount } = await q.query({ text, values: [indexRootId, JSON.stringify(page.map(recordOf)), generation] });
+            return rowCount ?? 0;
+        });
+    return eachPage(
+        writes.filter(({ note }) => note.target === "item"),
+        write(REPLACE_PROFILE_WORDS),
+    ).andThen((words) =>
+        eachPage(
+            writes.filter(({ note }) => note.target !== "item"),
+            write(REPLACE_PROFILE_GROUPS),
+        ).map((groups) => sumOf(words) + sumOf(groups)),
+    );
 }
 
 async function replace(
     q: Querier,
-    owner: WriteOwner,
-    pages: Iterable<readonly NoteWrite[]> | AsyncIterable<readonly NoteWrite[]>,
+    indexRootId: string,
+    pages: Iterable<readonly NoteWrite<ProfileNote>[]> | AsyncIterable<readonly NoteWrite<ProfileNote>[]>,
     keepsOlder: boolean,
+    outputFolders: readonly string[],
 ): Promise<Result<NotesReplaced, DbError>> {
     const generation = await tryMutation("fileNotes.replaceProfile.start", async () => {
-        const { rows } = await q.query<{ generation: string; records: number }>({
-            text: startReplaceText(owner),
-            values: owner.kind === "analysis" ? [owner.analysisId, owner.projectId] : [owner.indexRootId],
-        });
+        const { rows } = await q.query<{ generation: string; records: number }>({ text: START_REPLACE, values: [indexRootId] });
         const started = presentFirst(rows, "the generation of a replace");
-        if (started.records === 0) throw new Error(`the owner of the replace has no record: ${ownerIdOf(owner)}`);
+        if (started.records === 0) throw new Error(`the drive of the replace has no profile row: ${indexRootId}`);
         return started.generation;
     });
     if (generation.isErr()) return err(generation.error);
     let written = 0;
     let refused = 0;
     for await (const page of pages) {
-        // A profile writes no text of a step or a run, and no note of a step.
-        const ofProfile = page
-            .filter((write) => write.note.target !== "text")
-            .map((write) => ({ note: write.note, embedding: write.embedding, textDigest: write.textDigest }));
-        const result = await writeNotes(q, owner, ofProfile, { kind: "replace", generation: generation.value });
+        const writable = writableNotes(page);
+        const result = await writeProfilePage(q, indexRootId, generation.value, writable.kept);
         if (result.isErr()) return err(result.error);
-        written += result.value.written;
-        refused += result.value.refused + page.length - ofProfile.length;
+        written += result.value;
+        refused += writable.refused;
     }
     if (keepsOlder) return ok({ deleted: 0, generation: generation.value, written, refused });
-    const deleted = await tryMutation("fileNotes.replaceProfile.delete", async () => {
-        const { rowCount } = await q.query({ text: deleteOlderText(owner), values: [ownerIdOf(owner), owner.kind, generation.value] });
-        return rowCount ?? 0;
-    });
+    const deleted = await deleteOlderProfileNotes(q, indexRootId, generation.value, outputFolders);
     if (deleted.isErr()) return err(deleted.error);
     return ok({ deleted: deleted.value, generation: generation.value, written, refused });
 }
 
 /**
- * Replace the notes of the profile of one owner with the notes of the pages. Each statement commits alone, thus no
- * transaction, lock, or deleted row stays open while the caller makes the next page, for example with a call to the
- * embedding provider. The caller can give the pages lazily, thus the memory of the call stays bounded by a page.
+ * Replace the notes of the profile of a drive with the notes of the pages. Each statement commits alone, thus no
+ * transaction or lock stays open while the caller makes the next page, for example with a call to the embedding
+ * provider. The caller can give the pages lazily, thus the memory of the call stays bounded by a page.
  *
- * The replace takes a new generation, and sets it on the record of its owner at its start, also when it gives no page.
- * The record of an analysis is the record of its project, which the start makes when the analysis has none. The record
- * of an index root is its profile row, which must exist: with no row the start fails and the replace writes nothing. A
- * page writes only while the record holds no newer generation, thus a page of an older replace, also one that comes
- * after a newer replace ended with no note, writes nothing. The caller sets `keepsOlder` when its listing does not
- * prove that the other files are gone. Otherwise, when no newer replace started, one statement deletes each older
- * note of the profile at the end. The notes of another owner and the notes of steps and runs stay.
- *
- * For an analysis, a profile writes notes on its listed items only, and no note of a text. An error stops the replace
- * before its delete, and so does a throw of `pages`, which reaches the caller. Then the notes of the pages that landed
- * stay next to the old notes until a later replace deletes them.
+ * The replace takes a new generation and sets it on the profile row at its start, also when it gives no page. With no
+ * row the start fails. A page writes only while the row holds no newer generation. The words about a file replace the
+ * words that its key has, of any writer. At the end, when no newer replace started, the older notes go: see
+ * `DELETE_OLDER`. The caller sets `keepsOlder` when its listing does not prove that the other files are gone, and it
+ * gives in `outputFolders` the folders, below the root, whose files the profile does not describe. An error, or a throw
+ * of `pages`, stops the replace before its delete.
  */
 export function replaceProfileNotes(
     q: Querier,
-    owner: WriteOwner,
-    pages: Iterable<readonly NoteWrite[]> | AsyncIterable<readonly NoteWrite[]>,
-    opts: { readonly keepsOlder?: boolean } = {},
+    indexRootId: string,
+    pages: Iterable<readonly NoteWrite<ProfileNote>[]> | AsyncIterable<readonly NoteWrite<ProfileNote>[]>,
+    opts: { readonly keepsOlder?: boolean; readonly outputFolders?: readonly string[] } = {},
 ): ResultAsync<NotesReplaced, DbError> {
-    return new ResultAsync(replace(q, owner, pages, opts.keepsOlder ?? false));
+    return new ResultAsync(replace(q, indexRootId, pages, opts.keepsOlder ?? false, opts.outputFolders ?? []));
 }
 
-/**
- * The items that a call of {@link setItemGroups} speaks about: the listed items of the owner, for the profile whose
- * replace of the notes took `generation`, or the items of one step.
- */
-export type GroupScope = { readonly kind: "listed"; readonly generation: string } | { readonly kind: "step"; readonly runId: string; readonly stepId: string };
+/** The words of a profile about one listed file of a drive. `isDataset` is true for a folder. */
+export type ProfileWords = { readonly path: string; readonly fileKey: string; readonly isDataset: boolean; readonly note: FileNote };
 
-/**
- * After the call, exactly the given items of the scope name their group, and each other item of the scope names none.
- * Only a row whose group differs is written. The items that lose their group come from a read of the grouped items in
- * pages, thus no statement holds all the paths. Gives the count of the rows written. A statement of the scope `listed`
- * writes nothing after a newer replace of the notes of the owner started.
- */
-export function setItemGroups(
-    q: Querier,
-    owner: ItemOwner,
-    groups: readonly { readonly path: string; readonly key: string }[],
-    scope: GroupScope,
-): ResultAsync<number, DbError> {
-    const keys = new Map(groups.map((group) => [group.path, group.key] as const));
-    const ofScope = scope.kind === "listed" ? "origin = 'listed'" : "run_id = $3 AND step_id = $4";
-    const scopeValues = [ownerIdOf(owner), owner.kind, ...(scope.kind === "listed" ? [] : [scope.runId, scope.stepId])];
-    const next = scopeValues.length + 1;
-    const generationValues = scope.kind === "listed" ? [scope.generation] : [];
-    const guard = (at: number): string => (scope.kind === "listed" ? `AND ${generationHeld(owner.kind, `$${at}::bigint`)}` : "");
-
-    const clear = async (): Promise<number> => {
-        let cleared = 0;
-        // The check of the table refuses an empty path, and `''` sorts before each other text.
-        let after = "";
-        for (;;) {
-            const { rows } = await q.query<{ path: string }>({
-                text: `SELECT path FROM cortex_items
-                       WHERE owner_id = $1 AND owner_kind = $2 AND ${ofScope} AND group_key IS NOT NULL AND path > $${next}
-                       ORDER BY path LIMIT ${ITEM_PAGE_ROWS}`,
-                values: [...scopeValues, after],
-            });
-            const gone = rows.map((row) => row.path).filter((path) => !keys.has(path));
-            if (gone.length > 0) {
-                const { rowCount } = await q.query({
-                    text: `UPDATE cortex_items SET group_key = NULL WHERE owner_id = $1 AND owner_kind = $2 AND path = ANY($3::text[]) ${guard(4)}`,
-                    values: [ownerIdOf(owner), owner.kind, gone, ...generationValues],
-                });
-                cleared += rowCount ?? 0;
-            }
-            const last = rows.at(-1);
-            if (rows.length < ITEM_PAGE_ROWS || last === undefined) return cleared;
-            after = last.path;
-        }
-    };
-
-    const set = (cleared: number): ResultAsync<number, DbError> =>
-        pagesOf([...keys]).reduce<ResultAsync<number, DbError>>(
-            (done, page) =>
-                done.andThen((count) =>
-                    tryMutation("fileNotes.setGroups", async () => {
-                        const { rowCount } = await q.query({
-                            text: `UPDATE cortex_items AS i SET group_key = r.key
-                                   FROM unnest($${next}::text[], $${next + 1}::text[]) AS r(path, key)
-                                   WHERE i.owner_id = $1 AND i.owner_kind = $2 AND ${ofScope} AND i.path = r.path
-                                     AND i.group_key IS DISTINCT FROM r.key ${guard(next + 2)}`,
-                            values: [...scopeValues, page.map(([path]) => path), page.map(([, key]) => key), ...generationValues],
-                        });
-                        return count + (rowCount ?? 0);
-                    }),
-                ),
-            okAsync(cleared),
-        );
-
-    return tryMutation("fileNotes.clearGroups", clear).andThen(set);
-}
-
-const ItemNoteRowSchema = z.object({
+const WordRowSchema = z.object({
     path: z.string(),
     title: z.string().nullable(),
     words: z.string(),
@@ -430,23 +420,247 @@ const ItemNoteRowSchema = z.object({
     watch_out: z.string().nullable(),
 });
 
-const DigestRowSchema = z.object({ scope: z.string(), key: z.string(), text_digest: z.string() });
+function fileNoteOf({ title, words, kind, watch_out }: z.infer<typeof WordRowSchema>): FileNote {
+    const note: FileNote = { description: words, kind };
+    if (title !== null) note.title = title;
+    if (watch_out !== null) note.watchOut = watch_out;
+    return note;
+}
+
+const ProfileWordRowSchema = WordRowSchema.extend({ file_key: z.string(), shape: z.string() });
 
 /**
- * Whether a note that holds `generation`, the generation of one replace of the notes of the owner, has a text to embed
- * and no vector. A note that a replace with `keepsOlder` kept and did not write holds an older generation, and a note of
- * a step or a run holds none, thus neither counts.
+ * The words of a profile on the listed file `l`. The `OFFSET 0` makes the join read them one file at a time. Else, with
+ * no statistics, a page hashes the notes and sorts each listed file after the path before.
  */
-export function hasUnembeddedNote(q: Querier, owner: ItemOwner, generation: string): ResultAsync<boolean, DbError> {
+const PROFILE_WORDS_OF_FILE = `CROSS JOIN LATERAL (SELECT title, words, kind, watch_out, embedding, text_digest FROM cortex_file_notes
+                                            WHERE file_key = l.file_key AND index_root_id IS NOT NULL OFFSET 0) AS n`;
+
+/**
+ * The page of {@link readByPath} of the drive `$1` after the path `$2`. The pair gives the walk of the primary key, and
+ * the upper bound stops it at the end of the drive, also when few files have words.
+ */
+const AFTER_PATH = "(l.index_root_id, l.path) > ($1, $2) AND l.index_root_id <= $1";
+
+/** Read the listed files of a drive in pages in the byte order of the paths. `text` takes the drive, the path before, and the page size. */
+async function readByPath<R extends { readonly path: string }>(q: Querier, text: string, indexRootId: string, parse: (row: unknown) => R): Promise<R[]> {
+    const all: R[] = [];
+    // The check of the table refuses an empty path, and `''` sorts before each other text.
+    let after = "";
+    for (;;) {
+        const { rows } = await q.query({ text, values: [indexRootId, after, ITEM_PAGE_ROWS] });
+        const page = rows.map(parse);
+        all.push(...page);
+        const last = page.at(-1);
+        if (page.length < ITEM_PAGE_ROWS || last === undefined) return all;
+        after = last.path;
+    }
+}
+
+/** The words that a profile, also of another drive, wrote on the files that the drive lists, by path. */
+export function readProfileWords(q: Querier, indexRootId: string): ResultAsync<ProfileWords[], DbError> {
+    return tryQuery("fileNotes.readProfileWords", async () => {
+        const rows = await readByPath(
+            q,
+            `SELECT l.path, l.file_key, l.shape, n.title, n.words, n.kind, n.watch_out
+             FROM cortex_listed_files l ${PROFILE_WORDS_OF_FILE}
+             WHERE ${AFTER_PATH} ORDER BY l.index_root_id, l.path LIMIT $3`,
+            indexRootId,
+            (row) => ProfileWordRowSchema.parse(row),
+        );
+        return rows.map((row) => ({
+            path: row.path,
+            fileKey: row.file_key,
+            isDataset: row.shape === "zarr" || row.shape === "10x" || row.shape === "dicom",
+            note: fileNoteOf(row),
+        }));
+    });
+}
+
+/**
+ * The digest of each stored vector that a replace of the drive can keep, by {@link noteKeyOf}: of the group and
+ * dimension notes of the drive, and of the words of a profile on the keys that it lists.
+ */
+export function queryEmbeddedDigests(q: Querier, indexRootId: string): ResultAsync<ReadonlyMap<string, string>, DbError> {
+    return tryQuery("fileNotes.queryEmbeddedDigests", async () => {
+        const digests = new Map<string, string>();
+        // No target is empty, thus this pair sorts before each row.
+        let after = { target: "", key: "" };
+        for (;;) {
+            const { rows } = await q.query({
+                text: `SELECT target, key, text_digest FROM cortex_group_notes
+                       WHERE owner_id = $1 AND owner_kind = 'index_root' AND (target, key) > ($2, $3)
+                         AND embedding IS NOT NULL AND text_digest IS NOT NULL
+                       ORDER BY target, key LIMIT ${ITEM_PAGE_ROWS}`,
+                values: [indexRootId, after.target, after.key],
+            });
+            const page = rows.map((row) => z.object({ target: z.string(), key: z.string(), text_digest: z.string() }).parse(row));
+            for (const { target, key, text_digest } of page) digests.set(identityOf(target, key), text_digest);
+            const last = page.at(-1);
+            if (page.length < ITEM_PAGE_ROWS || last === undefined) break;
+            after = last;
+        }
+        const words = await readByPath(
+            q,
+            `SELECT l.path, l.file_key, n.text_digest
+             FROM cortex_listed_files l ${PROFILE_WORDS_OF_FILE}
+             WHERE ${AFTER_PATH} AND n.embedding IS NOT NULL AND n.text_digest IS NOT NULL
+             ORDER BY l.index_root_id, l.path LIMIT $3`,
+            indexRootId,
+            (row) => z.object({ path: z.string(), file_key: z.string(), text_digest: z.string() }).parse(row),
+        );
+        for (const { file_key, text_digest } of words) digests.set(identityOf("item", file_key), text_digest);
+        return digests;
+    });
+}
+
+/**
+ * Whether a note that holds `generation`, the generation of one replace of the drive, has a text to embed and no vector.
+ * A note that a replace with `keepsOlder` kept and did not write holds an older generation, and words of a step hold
+ * none, thus neither counts.
+ */
+export function hasUnembeddedNote(q: Querier, indexRootId: string, generation: string): ResultAsync<boolean, DbError> {
     return tryQuery("fileNotes.hasUnembeddedNote", async () => {
         const { rows } = await q.query<{ found: boolean }>({
             text: `SELECT EXISTS (SELECT FROM cortex_file_notes
-                                  WHERE owner_id = $1 AND owner_kind = $2 AND generation = $3::bigint
+                                  WHERE index_root_id = $1 AND generation = $2::bigint AND text_digest IS NOT NULL AND embedding IS NULL)
+                       OR EXISTS (SELECT FROM cortex_group_notes
+                                  WHERE owner_id = $1 AND owner_kind = 'index_root' AND generation = $2::bigint
                                     AND text_digest IS NOT NULL AND embedding IS NULL) AS found`,
-            values: [ownerIdOf(owner), owner.kind, generation],
+            values: [indexRootId, generation],
         });
         return presentFirst(rows, "the row of an EXISTS").found;
     });
+}
+
+/** The files that a call of a group write speaks about, in one table. `values` are `$1` and up of `condition`. */
+type GroupScope = {
+    readonly table: "cortex_listed_files" | "cortex_outputs";
+    /** The condition of the read of a page of the grouped files. */
+    readonly condition: string;
+    /** The paths of that read after the parameter `at`, with its order. */
+    readonly after: (at: number) => { readonly where: string; readonly order: string };
+    /** The condition of a write, which must let no index but the primary key find a path. */
+    readonly written: string;
+    readonly values: readonly unknown[];
+    /** A condition of each update, with its value, or none. */
+    readonly guard?: { readonly sql: (at: number) => string; readonly value: unknown };
+};
+
+/**
+ * After the call, exactly the given files of the scope name their group, and each other file of the scope names none.
+ * Only a row whose group differs is written. The files that lose their group come from a read of the grouped files in
+ * pages, thus no statement holds all the paths. Each update locks its rows in the order of the paths first. Gives the
+ * count of the rows written.
+ *
+ * A write finds each path of its page by the primary key, also with no statistics: the lateral subquery locks them one at
+ * a time, and the array gives the update the same key.
+ */
+function setGroups(
+    q: Querier,
+    { table, condition, after: pageAfter, written, values, guard }: GroupScope,
+    groups: readonly { readonly path: string; readonly key: string }[],
+): ResultAsync<number, DbError> {
+    const keys = new Map(groups.map((group) => [group.path, group.key] as const));
+    const next = values.length + 1;
+    const update = async (paths: readonly string[], names: readonly (string | null)[]): Promise<number> => {
+        const { rowCount } = await q.query({
+            text: `WITH wanted AS (SELECT * FROM unnest($${next}::text[], $${next + 1}::text[]) AS r(path, key)),
+                   locked AS MATERIALIZED (
+                       SELECT b.path, w.key FROM (SELECT path, key FROM wanted ORDER BY path COLLATE "C") AS w
+                       CROSS JOIN LATERAL (
+                           SELECT t.path FROM ${table} t
+                           WHERE ${written} AND t.path = w.path AND t.group_key IS DISTINCT FROM w.key ${guard === undefined ? "" : `AND ${guard.sql(next + 2)}`}
+                           FOR NO KEY UPDATE OF t) AS b)
+                   UPDATE ${table} AS t SET group_key = l.key FROM locked l
+                   WHERE ${written} AND t.path = ANY(ARRAY(SELECT path FROM locked)) AND t.path = l.path`,
+            values: [...values, paths, names, ...(guard === undefined ? [] : [guard.value])],
+        });
+        return rowCount ?? 0;
+    };
+
+    const clear = async (): Promise<number> => {
+        let cleared = 0;
+        // The check of the table refuses an empty path, and `''` sorts before each other text.
+        let after = "";
+        const { where, order } = pageAfter(next);
+        for (;;) {
+            const { rows } = await q.query<{ path: string }>({
+                text: `SELECT t.path FROM ${table} t WHERE ${condition} AND t.group_key IS NOT NULL AND ${where}
+                       ORDER BY ${order} LIMIT ${ITEM_PAGE_ROWS}`,
+                values: [...values, after],
+            });
+            const gone = rows.map((row) => row.path).filter((path) => !keys.has(path));
+            if (gone.length > 0)
+                cleared += await update(
+                    gone,
+                    gone.map(() => null),
+                );
+            const last = rows.at(-1);
+            if (rows.length < ITEM_PAGE_ROWS || last === undefined) return cleared;
+            after = last.path;
+        }
+    };
+
+    return tryMutation("fileNotes.clearGroups", clear).andThen((cleared) =>
+        pagesOf([...keys]).reduce<ResultAsync<number, DbError>>(
+            (done, page) =>
+                done.andThen((count) =>
+                    tryMutation("fileNotes.setGroups", async () => {
+                        const set = await update(
+                            page.map(([path]) => path),
+                            page.map(([, key]) => key),
+                        );
+                        return count + set;
+                    }),
+                ),
+            okAsync(cleared),
+        ),
+    );
+}
+
+/** Set the groups of the listed files of a drive, for the replace `generation`. A newer replace makes it write nothing. */
+export function setListedGroups(
+    q: Querier,
+    indexRootId: string,
+    groups: readonly { readonly path: string; readonly key: string }[],
+    generation: string,
+): ResultAsync<number, DbError> {
+    return setGroups(
+        q,
+        {
+            table: "cortex_listed_files",
+            condition: `EXISTS (${ROOT_SHARE})`,
+            // As in `AFTER_PATH`: the pair gives the walk of the primary key, and the upper bound stops it at the drive.
+            after: (at) => ({ where: `(t.index_root_id, t.path) > ($1, $${at}) AND t.index_root_id <= $1`, order: "t.index_root_id, t.path" }),
+            written: `t.index_root_id = $1 AND EXISTS (${ROOT_SHARE})`,
+            values: [indexRootId],
+            guard: { sql: (at) => generationHeld(`$${at}::bigint`), value: generation },
+        },
+        groups,
+    );
+}
+
+/** Set the groups of the outputs of one step. */
+export function setOutputGroups(
+    q: Querier,
+    analysisId: string,
+    step: { readonly runId: string; readonly stepId: string },
+    groups: readonly { readonly path: string; readonly key: string }[],
+): ResultAsync<number, DbError> {
+    return setGroups(
+        q,
+        {
+            table: "cortex_outputs",
+            condition: "t.analysis_id = $1 AND t.run_id = $2 AND t.step_id = $3",
+            // No index holds the path after the step, thus each page reads each output of the step.
+            after: (at) => ({ where: `t.path > $${at}`, order: "t.path" }),
+            // `IS NOT DISTINCT FROM` uses no index, thus a write does not read each output of the step for its paths.
+            written: "t.analysis_id = $1 AND t.run_id IS NOT DISTINCT FROM $2 AND t.step_id IS NOT DISTINCT FROM $3",
+            values: [analysisId, step.runId, step.stepId],
+        },
+        groups,
+    );
 }
 
 /** What a host gives with a read of the notes of an analysis: what the project view of the reader says at this time. */
@@ -460,27 +674,13 @@ export type FileNotesAccess = {
 };
 
 /**
- * Whether the index root `indexRootId` lists the output of the item row `item` again: a file at the folder and the path of
- * the output, with its shape, the version of its stored copy, and its size. The search has the same rule, as a set for all
- * files of a reach (`fileSearchStatement`): change the two together. The `OFFSET 0` keeps the planner from a hash of each
- * listed file, thus each test is one probe of the primary key. It does not bound how many rows the caller tests.
- */
-function listedAgainSql(item: string, indexRootId: string, folder: string): string {
-    return `EXISTS (SELECT FROM cortex_items f
-                    WHERE f.owner_id = ${indexRootId} AND f.owner_kind = 'index_root'
-                      AND f.path = CASE WHEN ${folder} = '' THEN ${item}.path ELSE ${folder} || '/' || ${item}.path END
-                      AND f.shape = ${item}.shape AND f.version = ${item}.stored_version AND f.size_bytes = ${item}.size_bytes
-                    OFFSET 0)`;
-}
-
-/**
- * The own note of each file of `paths` in an analysis, by path. A file with no own note has no entry, because the words
- * of its group do not say what the one file is.
+ * The note of each file of `paths` among the outputs of an analysis, by path. A file with no note of its own has no
+ * entry, because the words of its group do not say what the one file is.
  *
- * The rule of the search for a protected output also holds here. With `outputsProtected`, or with an `output` whose index
- * root is no open index root of `indexRoots`, no path has an entry. A file whose stored copy is in a protected index root
- * has no entry. A file whose stored copy is in an index root that `indexRoots` does not name has an entry only when the
- * index root of `output` lists it again. An index root that `indexRoots` names as protected and as open is protected.
+ * The rights are those of the search ({@link rightsSql}). An output with a key is read by the index roots that list the
+ * key. An output with no key has no entry with `outputsProtected`, or with an `output` whose index root is no open index
+ * root of `indexRoots`. The only analysis that the call knows the view to name is `analysisId`, thus the words of another
+ * analysis on a key have no entry. An index root that `indexRoots` names as protected and as open is protected.
  */
 export function queryFileNotes(
     q: Querier,
@@ -489,57 +689,33 @@ export function queryFileNotes(
     access: FileNotesAccess,
 ): ResultAsync<ReadonlyMap<string, FileNote>, DbError> {
     const { indexRoots, output, outputsProtected } = access;
-    const protectedIndexRootIds = new Set(indexRoots.filter((indexRoot) => indexRoot.protected).map(({ indexRootId }) => indexRootId));
-    const openIndexRootIds = new Set(indexRoots.map(({ indexRootId }) => indexRootId).filter((id) => !protectedIndexRootIds.has(id)));
-    if (outputsProtected || (output !== null && !openIndexRootIds.has(output.indexRootId))) return okAsync(new Map());
-    // With no output place, `$4` is NULL and no file of an index root matches it.
+    const protectedIds = new Set(indexRoots.filter((indexRoot) => indexRoot.protected).map(({ indexRootId }) => indexRootId));
+    const openIds = new Set(indexRoots.map(({ indexRootId }) => indexRootId).filter((id) => !protectedIds.has(id)));
+    const openWithNoKey = !outputsProtected && (output === null || openIds.has(output.indexRootId));
+    const listing: ListingSql = {
+        key: "o.file_key",
+        openListed: "o.listed_in && $3::text[]",
+        protectedListed: "o.listed_in && $4::text[]",
+        openWithNoKey: "$5::boolean",
+    };
+    const readable = (note: string): string => `${note}.target = 'item' AND ${rightsSql(listing, { note, named: "ARRAY[$1::text]" })}`;
+    // Each step is a probe of an index for one path: with no statistics, a join can read each output for each path. The
+    // listing is asked by the key alone, thus no plan reads the files of an index root.
+    const text = `SELECT o.path, n.title, n.words, n.kind, n.watch_out
+        FROM (SELECT o.path, o.file_key, ARRAY(SELECT f.index_root_id FROM cortex_listed_files f WHERE f.file_key = o.file_key) AS listed_in
+              FROM cortex_outputs o WHERE o.analysis_id = $1 AND o.path = ANY($2::text[]) OFFSET 0) AS o
+        CROSS JOIN LATERAL (
+            SELECT k.title, k.words, k.kind, k.watch_out FROM cortex_file_notes k WHERE k.file_key = o.file_key AND ${readable("k")}
+            UNION ALL
+            SELECT u.title, u.words, u.kind, u.watch_out FROM cortex_file_notes u
+            WHERE o.file_key IS NULL AND u.analysis_id = $1 AND u.path = o.path AND ${readable("u")}) AS n`;
     return eachPage(paths, (page) =>
         tryQuery("fileNotes.queryFileNotes", async () => {
-            const { rows } = await q.query({
-                // `scope` completes the prefix of the primary key, thus the index condition reaches down to the path.
-                // `ARRAY(...)` names no column of the note, thus it reads the items of the page one time. With no statistics,
-                // a join of the two tables can read each output of the analysis for each path.
-                text: `SELECT n.key AS path, n.title, n.words, n.kind, n.watch_out FROM cortex_file_notes n
-                       WHERE n.owner_id = $1 AND n.owner_kind = 'analysis' AND n.scope = 'item' AND n.target = 'item'
-                         AND n.key = ANY(ARRAY(
-                             SELECT i.path FROM cortex_items i
-                             WHERE i.owner_id = $1 AND i.owner_kind = 'analysis' AND i.path = ANY($2::text[])
-                               AND (i.stored_index_root_id IS NULL OR i.stored_index_root_id = ANY($3::text[])
-                                    OR (i.stored_index_root_id <> ALL($6::text[]) AND ${listedAgainSql("i", "$4::text", "$5::text")}))))`,
-                values: [analysisId, page, [...openIndexRootIds], output?.indexRootId ?? null, output?.folder ?? null, [...protectedIndexRootIds]],
-            });
+            const { rows } = await q.query({ text, values: [analysisId, page, [...openIds], [...protectedIds], openWithNoKey] });
             return rows.map((row): [string, FileNote] => {
-                const { path, title, words, kind, watch_out } = ItemNoteRowSchema.parse(row);
-                const note: FileNote = { description: words, kind };
-                if (title !== null) note.title = title;
-                if (watch_out !== null) note.watchOut = watch_out;
-                return [path, note];
+                const parsed = WordRowSchema.parse(row);
+                return [parsed.path, fileNoteOf(parsed)];
             });
         }),
     ).map((pages) => new Map(pages.flat()));
-}
-
-/** The digest of each note of the profile of an owner that has an embedding, by its target and its key. */
-export function queryEmbeddedDigests(q: Querier, owner: ItemOwner): ResultAsync<ReadonlyMap<string, string>, DbError> {
-    // An analysis also holds the notes of its steps and its runs, which have no generation.
-    const ofProfile = owner.kind === "analysis" ? "AND generation IS NOT NULL" : "";
-    return tryQuery("fileNotes.queryEmbeddedDigests", async () => {
-        const digests = new Map<string, string>();
-        // No scope is empty, thus this pair sorts before each row.
-        let after = { scope: "", key: "" };
-        for (;;) {
-            const { rows } = await q.query({
-                text: `SELECT scope, key, text_digest FROM cortex_file_notes
-                       WHERE owner_id = $1 AND owner_kind = $2 AND (scope, key) > ($3, $4)
-                         AND embedding IS NOT NULL AND text_digest IS NOT NULL ${ofProfile}
-                       ORDER BY scope, key LIMIT ${ITEM_PAGE_ROWS}`,
-                values: [ownerIdOf(owner), owner.kind, after.scope, after.key],
-            });
-            const page = rows.map((row) => DigestRowSchema.parse(row));
-            for (const { scope, key, text_digest } of page) digests.set(identityOf(scope, key), text_digest);
-            const last = page.at(-1);
-            if (page.length < ITEM_PAGE_ROWS || last === undefined) return digests;
-            after = last;
-        }
-    });
 }

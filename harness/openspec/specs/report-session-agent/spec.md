@@ -40,7 +40,7 @@ The session runtime MUST bind the per-session state to the thread, behind the si
 - **THEN** the tool returns typed data that names the missing thread id, and it does not throw
 
 ### Requirement: The snapshot pins at session start
-The runtime MUST give an idempotent operation that makes sure that the session state of a thread exists. The first run of the operation MUST pin the snapshot with `pinReportSnapshot`, and it MUST write the row. The operation MUST take the session of its caller, because the host reads for a session. A session of another analysis than the thread MUST be a permanent failure, with no pin and no row, also when the row exists. The pin MUST carry the citation evidence of the analysis beside the artifact map, through the port of the host. Every later call MUST read the stored snapshot, and it MUST NOT pin again. A pin failure MUST return as typed data, and a later call can pin again, because no row was written.
+The runtime MUST give an idempotent operation that makes sure that the session state of a thread exists. The first run of the operation MUST pin the snapshot with `pinReportSnapshot`, and it MUST write the row. The operation MUST take the session of its caller, because the host reads for a session. A session of another analysis than the thread MUST be a permanent failure, with no pin and no row, also when the row exists. The pin MUST carry the citation evidence of the analysis beside the artifact map, through the port of the host. The write MUST make the row of the analysis in the same transaction when the analysis has none, with the operation that the write of a plan uses. Every later call MUST read the stored snapshot, and it MUST NOT pin again. A pin failure MUST return as typed data, and a later call can pin again, because no row was written.
 
 The spawn MUST run the operation directly after the seed of the child lands. The spawn mints one moment, and the two pins of that moment are the anchor of the transcript and the snapshot of the data. A pin at the first tool call of a later turn reads a different moment. A run can register an artifact between the two, and the session then cites an artifact that the anchor never held.
 
@@ -52,6 +52,12 @@ The serving path of a report turn MUST run the operation at the start of the tur
 
 - **WHEN** the spawn makes a report child
 - **THEN** the session state of the child holds the snapshot before the first turn runs
+
+#### Scenario: The analysis has only a chat
+
+- **GIVEN** an analysis with a conversation, no plan, and no run
+- **WHEN** the conversation starts a report session
+- **THEN** the session takes edits, opens again with its draft, and records a version
 
 #### Scenario: An artifact of a later run is not a member
 
@@ -114,14 +120,14 @@ A pure module beside the renderer MUST map resolved values onto `RenderValues`: 
 
 ### Requirement: The report turn reads the copied narrative, never the live memory
 
-The turn assembly of a `report` thread MUST NOT add a working-memory record. The seed message in the child transcript carries the copy at the anchor, and that copy is the narrative record of the session. A live render sees state past the anchor, and that breaks the knowledge cap.
+The turn assembly of a `report` thread MUST NOT add an entry of the analysis memory. The seed message in the child transcript carries the copy at the anchor, and that copy is the narrative record of the session. A live render sees state past the anchor, and that breaks the knowledge cap.
 
 The assembly MUST read the thread type from the row that the turn preparation already loads. A `conversation` thread keeps the working-memory record (see the chat-turn capability).
 
 #### Scenario: A report turn carries no live render
 
 - **WHEN** a turn runs on a `report` thread
-- **THEN** the turn adds no working-memory record, and the seed message stays the one narrative source
+- **THEN** the turn adds no entry of the analysis memory, and the seed message stays the one narrative source
 
 #### Scenario: A conversation turn keeps the live render
 
@@ -531,3 +537,33 @@ The prompt MUST hold the text of the block contract that says how a claim prints
 #### Scenario: A claim carries its number
 - **WHEN** the agent writes a claim about the fold change of one gene, and binds the cell of that fold change
 - **THEN** the sentence of the claim holds the fold change
+
+### Requirement: A report turn gets the preferences of the person
+
+When the view of a `report` thread holds no valid `memory-card`, the turn assembly MUST add one with the newest 20 active preferences of the person, in the organization of the session. The card MUST hold no entry of the analysis memory. The preferences MUST NOT be a part of the seed. The card MUST be under the organization check of a conversation card (see the memory-module capability).
+
+#### Scenario: A preference of a chat reaches a report
+
+- **GIVEN** a person stated a preference in a chat
+- **WHEN** the same person runs the first turn of a report in the same organization
+- **THEN** the turn adds one card with this preference, and the next turn adds none
+
+#### Scenario: A person with no preference
+
+- **WHEN** a person has no active preference, or the session has no organization
+- **THEN** the turn adds no card
+
+#### Scenario: Another organization or another person
+
+- **WHEN** a report turn runs for another person, or in another organization
+- **THEN** the turn holds no preference of the first person or of the first organization
+
+### Requirement: The report agent uses the preferences, and names the limit of the reference list
+
+The prompt MUST tell the agent to apply each preference that touches a report, and that the brief and a request of the session win over a preference. The prompt MUST state that the reference list has one form, and that the agent tells the user this limit when a preference names another citation style.
+
+#### Scenario: A citation style that the report cannot print
+
+- **GIVEN** a preference for a citation style
+- **WHEN** the person asks for this style in a report
+- **THEN** the agent says that the reference list has one form

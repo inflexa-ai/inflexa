@@ -16,6 +16,12 @@ TILE = 512
 # The most tiles, and the most channels, of one read.
 TILES = 100
 
+# The most scans of one read. Each takes 29 bytes of the answer. The level of a scan is one byte with a sign.
+SCANS = 170_000
+LEVELS = 127
+# A point of a spectrum, and a scan of an ion, takes 12 bytes of the answer.
+SPECTRUM_POINTS = 400_000
+
 READ_SECONDS = 20
 READ_BYTES = 512 * MIB
 DECODER_MEMORY = 1 * GIB
@@ -55,6 +61,10 @@ KEYS_FETCH_SECONDS = 5
 PLANE_BYTES = 480 * MIB
 STRIP_BYTES = 64 * MIB
 BAND_BYTES = 64 * MIB
+# The library reads an ND2 and a LIF by whole planes. The packed plane, the plane, and its channels are in memory at the same time.
+WHOLE_PLANE_BYTES = 128 * MIB
+# The list of the parts of a file: the directory of a CZI, and the map of an ND2. 100,000 blocks of a CZI take 23 MB.
+DIRECTORY_BYTES = 32 * MIB
 # A chain of pages needs one wait for each page. More waits than this do not fit into the time of a read, and a new try cannot help.
 STORAGE_WAITS = 600
 

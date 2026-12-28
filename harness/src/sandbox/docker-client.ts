@@ -458,9 +458,7 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
                         ...plan.siblingMounts.map((sibling) => `${sibling.hostPath}:${sibling.containerPath}:ro`),
                     ];
                     // The exec records of another analysis stay hidden under an empty read-only directory.
-                    const shadows = Object.fromEntries(
-                        plan.siblingMounts.flatMap((sibling) => (sibling.privatePath === undefined ? [] : [[sibling.privatePath, "ro,size=4k"]])),
-                    );
+                    const shadows = Object.fromEntries(plan.siblingMounts.map(({ privatePath }) => [privatePath, "ro,size=4k"]));
 
                     const createFailed = (status: number | undefined, cause: unknown): SandboxError => ({
                         type: "container_create_failed",
@@ -637,12 +635,11 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
 
     function isAliveById(sandboxId: string): ResultAsync<SandboxLiveness, SandboxError> {
         return trySandbox(
-            async () => {
+            async (): Promise<SandboxLiveness> => {
                 const info = await docker.getContainer(sandboxId).inspect();
-                const oomKilled = info.State.OOMKilled === true;
                 // A running container is a reachable sandbox: the host dials its
                 // published loopback port directly.
-                return { alive: info.State.Running === true, oomKilled };
+                return { alive: info.State.Running === true, passedLimit: info.State.OOMKilled === true ? "memory" : undefined };
             },
             (status, cause) => ({
                 type: "liveness_failed",
@@ -653,7 +650,7 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
             }),
         ).orElse((e) =>
             // dockerode throws 404 for a missing container — observably dead.
-            statusOf(e) === 404 ? ok({ alive: false, oomKilled: false }) : err(e),
+            statusOf(e) === 404 ? ok({ alive: false }) : err(e),
         );
     }
 }

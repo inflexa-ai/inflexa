@@ -13,12 +13,20 @@ import { foldersAbove, folderShapeOf, isMemberOf, type FolderDataset, type Folde
 import { MAX_SCANNED_FILES, type ListedInput, type TreeListing, type UnlistedFile } from "../input-scan/scan.js";
 import type { DbError } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
-import { ITEM_PAGE_ROWS, readListedPage, type ItemOwner, type StoredListedItem } from "../state/items.js";
+import { ITEM_PAGE_ROWS } from "../state/file-rows.js";
+import { readListedPage, type StoredListedFile } from "../state/listed-files.js";
+import { canonicalRootOf, movedIn } from "./listed-items.js";
 
 type DatasetShape = FolderShape | { readonly dataset: "indexed" };
 
 /** A stored dataset. Its path starts with the root of the listing. */
-type StoredDataset = DatasetShape & { readonly path: string; readonly members: number; readonly size: number; readonly version: string };
+type StoredDataset = DatasetShape & {
+    readonly path: string;
+    readonly members: number;
+    readonly size: number;
+    readonly version: string;
+    readonly fileKey: string | null;
+};
 
 /** The items that a listing does not prove gone. A data file with its index is here only when the listing does not name the two. */
 type StoredPart = { readonly files: readonly UnlistedFile[]; readonly datasets: readonly StoredDataset[] };
@@ -28,8 +36,10 @@ type StoredPart = { readonly files: readonly UnlistedFile[]; readonly datasets: 
  * listing, only the dataset folders whose metadata did not read, and those below such a folder. `too_large`: they are more
  * than the scan can hold.
  */
-async function readStoredPart(pool: Querier, owner: ItemOwner, root: string, listing: TreeListing): Promise<Result<StoredPart | "too_large", DbError>> {
+async function readStoredPart(pool: Querier, indexRootId: string, listing: TreeListing): Promise<Result<StoredPart | "too_large", DbError>> {
     const { truncated } = listing;
+    const root = canonicalRootOf(indexRootId);
+    const moved = movedIn(indexRootId, listing);
     const unread = new Set(listing.unreadCandidates);
     const named = new Set([...listing.files, ...listing.datasets.flatMap(({ members }) => members)].map(({ path }) => path));
     const indexes = indexFilesOf(listing.files);
@@ -38,12 +48,13 @@ async function readStoredPart(pool: Querier, owner: ItemOwner, root: string, lis
     const datasets: StoredDataset[] = [];
     let after: string | null = null;
     do {
-        const page: Result<StoredListedItem[], DbError> = await readListedPage(pool, owner, after);
+        const page: Result<StoredListedFile[], DbError> = await readListedPage(pool, indexRootId, after);
         if (page.isErr()) return err(page.error);
         for (const item of page.value) {
             const path = `${root}/${item.path}`;
+            if (moved(item) && !named.has(path)) continue;
             if (item.kind === "file") {
-                if (truncated && !named.has(path)) files.push({ path, size: item.sizeBytes, version: item.version });
+                if (truncated && !named.has(path)) files.push({ path, size: item.sizeBytes, version: item.version, fileKey: item.fileKey });
                 continue;
             }
             const isWhole = named.has(path) && 1 + (indexes.get(path)?.length ?? 0) >= item.members;
@@ -134,21 +145,16 @@ function joinStored(listing: TreeListing, stored: StoredPart): TreeListing {
         unlisted: [
             ...stored.files.filter(({ path }) => !shapes.has(path) && !pairOf.has(path) && datasetAbove(shapes, path) === undefined),
             // The scan reads a data file with its index as a file.
-            ...cut.map(({ path, dataset, members, size, version }): UnlistedFile =>
-                dataset === "indexed" ? { path, size, version } : { path, size, version, dataset: { kind: dataset, members } },
+            ...cut.map(({ path, dataset, members, size, version, fileKey }): UnlistedFile =>
+                dataset === "indexed" ? { path, size, version, fileKey } : { path, size, version, fileKey, dataset: { kind: dataset, members } },
             ),
         ],
     };
 }
 
 /** The listing of an index root with what the stored items add to it. A whole listing whose datasets are clear needs nothing. */
-export async function withStoredItems(
-    pool: Querier,
-    owner: ItemOwner,
-    root: string,
-    listing: TreeListing,
-): Promise<Result<TreeListing | "too_large", DbError>> {
+export async function withStoredItems(pool: Querier, indexRootId: string, listing: TreeListing): Promise<Result<TreeListing | "too_large", DbError>> {
     if (!listing.truncated && listing.unreadCandidates.length === 0) return ok(listing);
-    const stored = await readStoredPart(pool, owner, root, listing);
+    const stored = await readStoredPart(pool, indexRootId, listing);
     return stored.map((part) => (part === "too_large" ? part : joinStored(listing, part)));
 }

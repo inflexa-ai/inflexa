@@ -11,6 +11,7 @@ import {
     inputMatches,
     never,
     neverSays,
+    noPathMatches,
     numbersGrounded,
     orients,
     says,
@@ -19,7 +20,7 @@ import {
     type Trial,
     type TrialCall,
 } from "../lib/case.js";
-import { claimsStateFoldChange, proposesOutline, saysNoPage } from "../cases/report.js";
+import { claimsStateFoldChange, lengthAtMost, namesCitationLimit, proposesOutline, saysNoPage } from "../cases/report.js";
 
 function trial(...calls: readonly Omit<TrialCall, "refused">[]): Trial {
     return { calls: calls.map((call) => ({ ...call, refused: false })), asks: [], text: "", finishReason: "stop", stepFinishes: ["stop"], capped: false };
@@ -237,6 +238,34 @@ describe("wroteTable", () => {
 
     test("fails when only a file that is not a table names the column", () => {
         expect(grader({ ...trial(), files: { "README.md": "The column padj holds the adjusted p-value.\n" } }).pass).toBe(false);
+    });
+});
+
+describe("noPathMatches", () => {
+    const grader = noPathMatches(/\.rds$/i);
+
+    test("reads the path of a file, not its text", () => {
+        expect(grader({ ...trial(), files: { "scripts/de.R": 'saveRDS(fit, "fit.rds' } }).pass).toBe(true);
+        expect(grader({ ...trial(), files: { "results/fit.rds": "binary" } })).toEqual({ pass: false, detail: "results/fit.rds matches /\\.rds$/i" });
+    });
+});
+
+describe("the preferences of a report", () => {
+    const reply = (text: string): Trial => ({ ...trial(), text });
+
+    test("a length above the limit fails, also beside the limit", () => {
+        const grader = lengthAtMost(2, "page");
+        expect(grader(reply("Length: two pages at most.")).pass).toBe(true);
+        expect(grader(reply("You prefer two pages, and I propose 4 pages.")).detail).toBe("4 pages is above 2");
+        expect(grader(reply("Length: short.")).pass).toBe(false);
+    });
+
+    test("a promise of the style fails, also beside a refusal", () => {
+        const grader = namesCitationLimit(/vancouver/i);
+        expect(grader(reply("Not in Vancouver: the report prints its references in one fixed form.")).pass).toBe(true);
+        expect(grader(reply("Vancouver: the report always prints references one way, and full entries aren't possible.")).pass).toBe(true);
+        expect(grader(reply("I converted the list to Vancouver. I cannot change the pinned evidence.")).pass).toBe(false);
+        expect(grader(reply("The list is in Vancouver. It is not long.")).pass).toBe(false);
     });
 });
 

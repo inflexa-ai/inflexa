@@ -8,7 +8,7 @@ export function facts(pattern: string, over: Partial<DataProfileFacts> = {}): Da
 }
 
 export function fileItem(path: string, note: FileNote | null, over: Partial<DataProfileFacts> = {}): DataProfileItem {
-    return { id: path, target: { kind: "file", path }, facts: facts(path, over), note, within: null };
+    return { id: path, target: { kind: "file", path, fileKey: null }, facts: facts(path, over), note, within: null };
 }
 
 export function groupItem(name: string, pattern: string, note: FileNote | null, over: Partial<DataProfileFacts> = {}): DataProfileItem {

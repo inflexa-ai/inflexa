@@ -1,6 +1,6 @@
 /**
  * Postgres data access for the tool-approval ledger (`cortex_asks`) and its
- * standing grants (`cortex_ask_grants` for one analysis, `cortex_user_grants` for each analysis of a user).
+ * standing grants (`cortex_ask_grants` for one analysis, `cortex_user_grants` for each analysis of a user in one organization).
  *
  * Every operation returns `ResultAsync<T, DbError>` in the `state/` house style —
  * the `pg` throws are caught only inside `tryQuery`/`tryMutation`/`withTransaction`
@@ -73,7 +73,13 @@ const MAX_PENDING_BY_ANALYSES = 200;
 const AskScopeRowSchema = z.object({ analysis_id: z.string(), user_id: z.string().nullable() });
 
 /** The columns the guarded UPDATE returns for the standing-grant insert. */
-const GrantedRowSchema = z.object({ analysis_id: z.string(), user_id: z.string(), grant_key: z.string(), grant_scope: z.string().nullable() });
+const GrantedRowSchema = z.object({
+    analysis_id: z.string(),
+    user_id: z.string(),
+    org_id: z.string().nullable(),
+    grant_key: z.string(),
+    grant_scope: z.string().nullable(),
+});
 
 const AskWorkflowRowSchema = z.object({ workflow_id: z.string().nullable() });
 
@@ -82,6 +88,7 @@ export type AskRow = {
     readonly id: string;
     readonly analysisId: string;
     readonly userId: string;
+    readonly orgId: string;
     readonly threadId: string | null;
     readonly runId: string | null;
     readonly stepId: string | null;
@@ -102,8 +109,8 @@ export function insertPendingAsk(querier: Querier, row: AskRow): ResultAsync<voi
         await querier.query({
             text: withThreadSignalSql(
                 `INSERT INTO cortex_asks
-                  (id, analysis_id, user_id, thread_id, run_id, step_id, title, command, detail, grant_key, grant_scope, workflow_id, status, created_at)
-                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $13)
+                  (id, analysis_id, user_id, org_id, thread_id, run_id, step_id, title, command, detail, grant_key, grant_scope, workflow_id, status, created_at)
+                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'pending', $14)
                   ON CONFLICT (id) DO NOTHING`,
                 "ask",
             ),
@@ -111,6 +118,7 @@ export function insertPendingAsk(querier: Querier, row: AskRow): ResultAsync<voi
                 row.id,
                 row.analysisId,
                 row.userId,
+                row.orgId,
                 row.threadId,
                 row.runId,
                 row.stepId,
@@ -135,13 +143,14 @@ export function insertGrantedAsk(querier: Querier, row: AskRow, resolvedAt: stri
     return tryMutation("asks.insertGranted", async () => {
         await querier.query({
             text: `INSERT INTO cortex_asks
-              (id, analysis_id, user_id, thread_id, run_id, step_id, title, command, detail, grant_key, grant_scope, workflow_id, status, reply, created_at, resolved_at)
-              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'resolved', $13::jsonb, $14, $15)
+              (id, analysis_id, user_id, org_id, thread_id, run_id, step_id, title, command, detail, grant_key, grant_scope, workflow_id, status, reply, created_at, resolved_at)
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'resolved', $14::jsonb, $15, $16)
               ON CONFLICT (id) DO NOTHING`,
             values: [
                 row.id,
                 row.analysisId,
                 row.userId,
+                row.orgId,
                 row.threadId,
                 row.runId,
                 row.stepId,
@@ -159,15 +168,15 @@ export function insertGrantedAsk(querier: Querier, row: AskRow, resolvedAt: stri
     });
 }
 
-/** Does a standing grant of this person cover `grantKey`, in the analysis or in each analysis of the person? */
-export function selectGrant(querier: Querier, analysisId: string, userId: string, grantKey: string): ResultAsync<boolean, DbError> {
+/** Does a standing grant of this person cover `grantKey`, in the analysis or in each analysis of the person in the organization? */
+export function selectGrant(querier: Querier, analysisId: string, userId: string, orgId: string, grantKey: string): ResultAsync<boolean, DbError> {
     return tryQuery("asks.selectGrant", async () => {
         const result = await querier.query({
             text: `SELECT 1 FROM cortex_ask_grants WHERE analysis_id = $1 AND user_id = $2 AND grant_key = $3
               UNION ALL
-              SELECT 1 FROM cortex_user_grants WHERE user_id = $2 AND grant_key = $3
+              SELECT 1 FROM cortex_user_grants WHERE org_id = NULLIF($4, '') AND user_id = $2 AND grant_key = $3
               LIMIT 1`,
-            values: [analysisId, userId, grantKey],
+            values: [analysisId, userId, grantKey, orgId],
         });
         return (result.rowCount ?? 0) > 0;
     });
@@ -306,7 +315,7 @@ export function abortPendingAsksOfRun(querier: Querier, runId: string, resolvedA
 
 /**
  * Record a decision against a still-`pending` row and, for an `always` reply,
- * write the standing grant — both in one transaction, so a crash between them can
+ * write any standing grant — both in one transaction, so a crash between them can
  * never record an approval without the grant it promised.
  *
  * The guarded `UPDATE ... WHERE status = 'pending'` makes a duplicate/stale answer
@@ -321,7 +330,7 @@ export function answerAsk(pool: Pool, id: string, reply: AskReply, now: string):
             client.query({
                 text: `UPDATE cortex_asks SET status = $1, reply = $2::jsonb, resolved_at = $3
                   WHERE id = $4 AND status = 'pending'
-                  RETURNING analysis_id, COALESCE(user_id, '') AS user_id, COALESCE(grant_key, command) AS grant_key, grant_scope, thread_id`,
+                  RETURNING analysis_id, COALESCE(user_id, '') AS user_id, org_id, COALESCE(grant_key, command) AS grant_key, grant_scope, thread_id`,
                 values: [status, JSON.stringify(reply), now, id],
             }),
         ).andThen((updated) => {
@@ -331,20 +340,16 @@ export function answerAsk(pool: Pool, id: string, reply: AskReply, now: string):
             const threadId = answered.success ? answered.data.thread_id : null;
             const signaled = threadId === null ? okAsync<undefined, DbError>(undefined) : signalThreads(client, [threadId], "ask");
             if (reply.kind !== "always") return signaled.map<AnswerOutcome>(() => "applied");
-            // The COALESCEs make each key field non-null: each insert writes
-            // grant_key (command when the tool supplied none) and user_id (empty
-            // string when the row predates the column), so the row schema below can
-            // demand the three key strings; a row that misses one is refused through the
-            // transaction's `DbError` channel. A NULL grant_scope grants in the analysis.
             return signaled
                 .andThen(() =>
                     tryMutation("asks.answer:grant", async () => {
                         const granted = GrantedRowSchema.parse(updated.rows[0]);
                         if (granted.grant_scope === "user") {
+                            if (!granted.org_id) return;
                             await client.query({
-                                text: `INSERT INTO cortex_user_grants (user_id, grant_key, created_at)
-                          VALUES ($1, $2, $3) ON CONFLICT (user_id, grant_key) DO NOTHING`,
-                                values: [granted.user_id, granted.grant_key, now],
+                                text: `INSERT INTO cortex_user_grants (org_id, user_id, grant_key, created_at)
+                          VALUES ($1, $2, $3, $4) ON CONFLICT (org_id, user_id, grant_key) DO NOTHING`,
+                                values: [granted.org_id, granted.user_id, granted.grant_key, now],
                             });
                             return;
                         }

@@ -22,17 +22,19 @@ import { ResultAsync, err, ok, okAsync, type Result } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
 import { RESERVED_RESOURCE_ID } from "../auth/scope.js";
-import { allWithConcurrency } from "../lib/async-utils.js";
+import { allWithConcurrency, sleep } from "../lib/async-utils.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { FsError } from "../lib/fs-result.js";
 import type { Logger } from "../lib/logger.js";
 import { presentAt } from "../lib/present.js";
 import {
+    MAX_KEY_PATHS,
     MAX_LIST_PAGE,
     MAX_RANGES,
     MAX_READ_BYTES,
     queryFault,
     rangesFault,
+    type FileKeyAnswer,
     type FileRange,
     type FolderPage,
     type FolderQuery,
@@ -42,6 +44,7 @@ import {
     type ReadRoot,
     type Refused,
 } from "./host-files.js";
+import { isFileKey } from "../state/file-rows.js";
 import { isPrivate, isSafeId, toRootedPath } from "./paths.js";
 import {
     cleanDisplayName,
@@ -84,7 +87,7 @@ export type ReadTarget = {
 const DECIDED: unique symbol = Symbol("decided");
 
 /** A file that this component decided and that the host listed. Its bytes are read at this version. */
-export type ReadableFile = Pick<ListedFile, "size" | "version" | "modifiedAt"> & { readonly target: ReadTarget; readonly [DECIDED]: true };
+export type ReadableFile = Omit<ListedFile, "path"> & { readonly target: ReadTarget; readonly [DECIDED]: true };
 
 /** The project directory itself: `/project`, whose entries are the index roots of the view. */
 export type ProjectRootTarget = { readonly kind: "project_root" };
@@ -123,6 +126,9 @@ export type ReadOutcome<T> =
     | typeof OUT_OF_SCOPE
     | { readonly kind: "not_found" }
     | typeof CHANGED;
+
+/** The key of a file. Never show one to an agent. `busy`: another operation held the path at each question. */
+export type FileKeyOutcome = FileKeyAnswer | { readonly status: "out_of_scope" };
 
 /** The outcome of one file of a batch, whose failure costs no other file. */
 export type BatchOutcome<T> = ReadOutcome<T> | { readonly kind: "failed"; readonly error: FsError };
@@ -189,6 +195,11 @@ export type ReadAccess = {
         length: number,
         use: (bytes: Buffer, file: ReadableFile, index: number) => T | Promise<T>,
     ): Promise<readonly BatchOutcome<T>[]>;
+    /**
+     * The keys of some files now, from the host, in the order of the paths. `make` asks for a new key for a file that has
+     * none (`HostFiles.fileKeysOf`).
+     */
+    fileKeysOf(session: AgentSession, paths: readonly string[], options: { readonly make: boolean }): ResultAsync<readonly FileKeyOutcome[], FsError>;
     /** The checked view of a session, from the port: what the session reads beyond its own tree. */
     view(session: ReaderSession): ResultAsync<ProjectView, ProjectViewFailure>;
     /** The reader of a session over its view and over those of `analysisIds` that the list of the view does not name. */
@@ -265,6 +276,9 @@ const ASK_WIDTH = 4;
 
 /** The folders that one call lists at one time. */
 const LIST_WIDTH = 8;
+
+/** The waits before each new question for the paths that another operation holds. */
+const BUSY_WAITS_MS = [100, 300, 900] as const;
 
 /** The view of one call: it is resolved at most once for each ask, and only when a path needs it. */
 type ViewOf = (ask?: readonly string[]) => ResultAsync<ProjectView, FsError>;
@@ -484,9 +498,10 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         return { ...folder, relative, canonical: `${root}/${relative}` };
     }
 
-    function fileOf(folder: ReadTarget, { path, size, version, modifiedAt }: ListedFile): ReadableFile | undefined {
+    function fileOf(folder: ReadTarget, { path, size, version, modifiedAt, fileKey }: ListedFile): ReadableFile | undefined {
         const target = entryTarget(folder, path);
-        return target === undefined ? undefined : { target, size, version, modifiedAt, [DECIDED]: true };
+        const key = fileKey !== null && isFileKey(fileKey) ? fileKey : null;
+        return target === undefined ? undefined : { target, size, version, modifiedAt, fileKey: key, [DECIDED]: true };
     }
 
     /**
@@ -783,6 +798,60 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         return ok({ kind: "ok", target: folder, entries, nextCursor: cursor });
     }
 
+    async function fileKeysOf(
+        session: AgentSession,
+        paths: readonly string[],
+        options: { readonly make: boolean },
+    ): Promise<Result<readonly FileKeyOutcome[], FsError>> {
+        const failed = (cause: Error): Result<never, FsError> => err({ type: "read_failed", op: "hostFiles.fileKeysOf", cause });
+        const decided = await decideAll(session, paths);
+        if (decided.isErr()) return err(decided.error);
+        const outcomes: FileKeyOutcome[] = decided.value.map(({ kind }) => ({ status: kind === "out_of_scope" ? kind : "none" }));
+        type Asked = { readonly index: number; readonly target: ReadTarget };
+        const byRoot = new Map<string, Asked[]>();
+        for (const [index, target] of decided.value.entries()) {
+            if (target.kind !== "ok" || target.relative === "") continue;
+            const root = JSON.stringify(target.root);
+            byRoot.set(root, [...(byRoot.get(root) ?? []), { index, target }]);
+        }
+        for (const ofRoot of byRoot.values()) {
+            const { root } = presentAt(ofRoot, 0, "the first path of a root").target;
+            let asked = ofRoot;
+            for (const wait of [0, ...BUSY_WAITS_MS]) {
+                if (asked.length === 0) break;
+                if (wait > 0) await sleep(wait);
+                const busy: Asked[] = [];
+                for (let start = 0; start < asked.length; start += MAX_KEY_PATHS) {
+                    const part = asked.slice(start, start + MAX_KEY_PATHS);
+                    const answer = await host.fileKeysOf(
+                        session,
+                        root,
+                        part.map(({ target }) => target.relative),
+                        options,
+                    );
+                    if (answer.isErr()) return err(answer.error);
+                    if (answer.value.kind === "refused") {
+                        for (const { index, target } of part) {
+                            refuse(session, target.canonical, target.canonical, "host");
+                            outcomes[index] = { status: "out_of_scope" };
+                        }
+                        continue;
+                    }
+                    const { files } = answer.value;
+                    if (files.length !== part.length) return failed(new Error(`${files.length} answers for ${part.length} paths`));
+                    for (const [at, one] of part.entries()) {
+                        const file = presentAt(files, at, "the answer of a path");
+                        if (file.status === "key" && !isFileKey(file.fileKey)) return failed(new Error("the host gave a text that is no key"));
+                        if (file.status === "busy") busy.push(one);
+                        outcomes[one.index] = file;
+                    }
+                }
+                asked = busy;
+            }
+        }
+        return ok(outcomes);
+    }
+
     return {
         resolve: decideOne,
         allows: (session, paths) => new ResultAsync(decideAll(session, paths)),
@@ -807,6 +876,9 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         },
 
         firstBytes,
+
+        fileKeysOf: (session, paths, options) => new ResultAsync(fileKeysOf(session, paths, options)),
+
         view: (session) => viewFor(session),
         reader: (session, analysisIds) => new ResultAsync(readerOf(session, analysisIds)),
     };

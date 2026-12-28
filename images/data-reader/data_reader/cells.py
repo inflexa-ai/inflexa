@@ -68,7 +68,7 @@ class Cells:
         report.layout = next((part.matrix.layout for part in self._parts if part.matrix), "none")
 
     def answer(self, read: Read) -> bytes:
-        if read.kind == "rows" or read.kind == "tiles":
+        if read.kind in ("rows", "tiles", "scans", "spectrum", "ion"):
             raise ReadError("not_found", "name")
         if read.kind == "features":
             return json.dumps({"names": self._search(read.name)}).encode()
@@ -88,6 +88,8 @@ class Cells:
                 return binary(counts, {"values": number(column)})
             case "feature":
                 return binary(counts, {"values": number(self._feature(read.name, rows, read.part))})
+            case _:
+                raise ReadError("not_found", "name")
 
     def _rows(self, region: Region | None, limit: int) -> tuple[Array, int]:
         """The cells that each read with this region and this limit gives, and the count of the cells to choose from."""

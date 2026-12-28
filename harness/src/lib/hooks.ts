@@ -97,6 +97,8 @@ export type GateName =
     | "confirmAccess"
     | "confirmStart"
     | "resolveProjectView"
+    | "listPinnedFindings"
+    | "canMakeRegion"
     | "ProjectDownloads.folderOf"
     | "ProjectDownloads.filesComplete";
 

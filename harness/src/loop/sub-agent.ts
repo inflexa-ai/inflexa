@@ -45,7 +45,7 @@ import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { addChatUsage, type AgentRunUsage } from "./metrics.js";
 import { readAfterOutage, type BuildPause } from "../workflows/pause.js";
 import type { LoopOptions } from "./run-loop.js";
-import { credentialGuard, currentRootTurn, liveAuth, turnCredentials, withRootTurn } from "./turn-credentials.js";
+import { credentialGuard, currentRootTurn, liveAuth, liveIdentity, turnCredentials, withRootTurn } from "./turn-credentials.js";
 
 /** The options of the loop of a sub-agent that the place where it runs decides. */
 export type SubAgentLoopOptions = Pick<LoopOptions, "signal" | "emit" | "toolWriter" | "invocationId" | "turnUsage" | "modelMiddleware" | "pause">;
@@ -53,8 +53,8 @@ export type SubAgentLoopOptions = Pick<LoopOptions, "signal" | "emit" | "toolWri
 /** One call of a sub-agent, as its body sees it. */
 export type SubAgentCall<P> = {
     readonly payload: P;
-    /** The context of the call. Its session is the session of the caller. */
-    readonly ctx: ToolContext;
+    /** The context of the call, without the model of the caller: each call of the child names its own. Its session is the session of the caller. */
+    readonly ctx: Omit<ToolContext, "by">;
     /** Spread these into the options of each loop of the body. */
     readonly loop: SubAgentLoopOptions;
     /** Run a read or a write of the body once: a step in a child workflow, a plain call in a process. */
@@ -181,7 +181,8 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
             const key = input.rootTurnId === undefined || threadId === undefined ? undefined : { threadId, turnId: input.rootTurnId };
             const authOf = (): AuthContext | undefined => input.auth ?? (key === undefined ? undefined : turnCredentials.of(key));
             const session: AgentSession = {
-                identity: input.identity,
+                // The person and the organization belong to the credential, thus both come from the same entry of the cache.
+                identity: key === undefined ? input.identity : liveIdentity(() => turnCredentials.identityOf(key.threadId) ?? input.identity),
                 scope: input.scope,
                 provenance: input.provenance,
                 runFrame: input.runFrame,

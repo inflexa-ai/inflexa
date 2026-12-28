@@ -1,5 +1,5 @@
 import { ok, err, type Result } from "neverthrow";
-import type { ProvDocument } from "@inflexa-ai/tsprov";
+import { ProvActivity, type ProvDocument } from "@inflexa-ai/tsprov";
 import { applyProvEvent, computeChainHash, signHexDigest, PROV_UNIFY_OPTIONS, type ProvEvent } from "@inflexa-ai/prov-kernel";
 import type { BusEvent, StampedEvent } from "../../types/events.ts";
 import type { ProvActor } from "../../types/prov.ts";
@@ -128,6 +128,27 @@ function toKernelEvent(event: StampedProvEvent): ProvEvent {
     return { ...event, type: event.type.slice("prov.".length) } as KernelEventOf<StampedProvEvent>;
 }
 
+/**
+ * True for an act with an unknown model that the document already holds. Recovered work emits its earlier acts again,
+ * and their provider is not known then. A second record would say `modelRecorded = false` of an act whose model the first
+ * record names. A step that ends again at another time is a new end, thus it is not a repeat.
+ */
+function isRepeatWithUnknownModel(doc: ProvDocument, event: ProvEvent): boolean {
+    if (!("model" in event) || event.model === undefined) return false;
+    if (!(Array.isArray(event.model) ? event.model.includes(null) : event.model === null)) return false;
+    const act = provModel.freshDocument({ analysisId: event.analysisId });
+    applyProvEvent(provModel, act, event);
+    const endOf = (activity: ProvActivity): number => Date.parse(String(activity.getEndTime()));
+    return act.getRecords(ProvActivity).some(
+        (activity) =>
+            activity.identifier !== null &&
+            doc.getRecord(activity.identifier).some(
+                // The reads of a step declare its activity before its end, and only the end gives the type.
+                (held) => held instanceof ProvActivity && held.getAssertedTypes().length > 0 && Object.is(endOf(held), endOf(activity)),
+            ),
+    );
+}
+
 function onEvent(event: StampedEvent): void {
     // Session-scoped events are not ours — drop them before the shared work; the doc lookup, its
     // guard, and the dirty-mark are common to every prov event.
@@ -141,7 +162,9 @@ function onEvent(event: StampedEvent): void {
     // the step, orphaning its outputs. So a defect in one builder must drop that single record (log +
     // skip the dirty-mark), never crash the emitting mutation/step.
     try {
-        applyProvEvent(provModel, doc, toKernelEvent(event));
+        const act = toKernelEvent(event);
+        if (isRepeatWithUnknownModel(doc, act)) return;
+        applyProvEvent(provModel, doc, act);
     } catch (err) {
         log.error({ type: event.type, analysisId: event.analysisId, err }, "prov builder threw; record dropped");
         return;

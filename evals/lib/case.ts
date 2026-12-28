@@ -65,6 +65,8 @@ export type Trial = {
     readonly unscripted?: readonly string[];
     /** A sandbox trial of a case with `summary`: the markdown of the step summary that the agent wrote after the task. */
     readonly summary?: string;
+    /** The result line of that summary, as an app gets it. */
+    readonly resultLine?: string;
     /** The warnings of a step summary that gave no markdown. */
     readonly summaryError?: string;
     /** A profiler trial: the orientation that a planner or a step reads from the last accepted profile. */
@@ -99,6 +101,10 @@ export type TurnState = {
     readonly projectMap?: string;
     readonly runningRuns?: readonly RunningRun[];
     readonly memoryCard?: string;
+    /** What the person asked for in earlier chats. A report thread gets them as its card. */
+    readonly preferences?: readonly string[];
+    /** The lines of the pinned findings of the project, as the harness renders them. Absent: the host has no pins. */
+    readonly pinnedFindings?: readonly string[];
 };
 
 export type EvalCase = {
@@ -269,7 +275,7 @@ export function trialOf(
     asks: readonly TrialAsk[],
     text: string,
     finishReason: string,
-    extra: Pick<Trial, "files" | "unscripted" | "summary" | "summaryError" | "orientation" | "described"> & {
+    extra: Pick<Trial, "files" | "unscripted" | "summary" | "resultLine" | "summaryError" | "orientation" | "described"> & {
         readonly maxSteps?: number;
         readonly scriptCalls?: ScriptCallInputs;
     } = {},
@@ -344,6 +350,7 @@ export function trialOf(
         files: extra.files,
         unscripted: extra.unscripted,
         summary: extra.summary,
+        resultLine: extra.resultLine,
         summaryError: extra.summaryError,
         orientation: extra.orientation,
         described: extra.described,
@@ -571,6 +578,15 @@ export function inSummary(grader: Grader): Grader {
             };
         const grade = grader({ ...trial, text: trial.summary });
         return { pass: grade.pass, detail: `summary: ${grade.detail}` };
+    };
+}
+
+/** The step has a summary, and its result line matches `pattern`. With `null`, it has no line. */
+export function hasResultLine(pattern: RegExp | null): Grader {
+    return ({ summary, resultLine }) => {
+        if (summary === undefined) return { pass: false, detail: "no step summary" };
+        const pass = pattern === null ? resultLine === undefined : resultLine !== undefined && pattern.test(resultLine);
+        return { pass, detail: resultLine === undefined ? "no result line" : `the result line: ${resultLine}` };
     };
 }
 
@@ -949,6 +965,14 @@ export function noFileMatches(pattern: RegExp): Grader {
         return hit === undefined
             ? { pass: true, detail: `no file matches ${String(pattern)}` }
             : { pass: false, detail: `${hit[0]} matches ${String(pattern)}` };
+    };
+}
+
+/** No file of the working directory has a path that matches `pattern`. */
+export function noPathMatches(pattern: RegExp): Grader {
+    return (trial) => {
+        const hit = Object.keys(trial.files ?? {}).find((path) => pattern.test(path));
+        return hit === undefined ? { pass: true, detail: `no path matches ${String(pattern)}` } : { pass: false, detail: `${hit} matches ${String(pattern)}` };
     };
 }
 

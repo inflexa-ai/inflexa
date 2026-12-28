@@ -39,7 +39,7 @@
 import { type Counter, type Histogram, metrics, type UpDownCounter } from "@opentelemetry/api";
 
 import type { WorkKind } from "../contracts/chat-parts.js";
-import type { StepExecutionStatus } from "../state/schema.js";
+import type { StepExecutionStatus } from "../contracts/schemas/chat-parts.js";
 
 /** Terminal status of a run, the same as the run ledger. */
 export type RunOutcome = "completed" | "partial" | "failed" | "canceled";
@@ -52,11 +52,11 @@ export type StepOutcome = "completed" | "failed" | "canceled";
 
 /**
  * Terminal outcome of one sandbox exec. `nonzero` is the command's own
- * verdict; `timeout` is the deadline; the two synthetic values name a machine
+ * verdict; `timeout` is the deadline; the synthetic values name a machine
  * that died under the command, which is an outcome of the platform and not of
- * the analysis. Five values, thus five series for each instrument.
+ * the analysis. Each value is one series for each instrument.
  */
-export type SandboxExecOutcome = "ok" | "nonzero" | "timeout" | "synthetic-dead" | "synthetic-oom";
+export type SandboxExecOutcome = "ok" | "nonzero" | "timeout" | "synthetic-dead" | "synthetic-oom" | "synthetic-disk";
 
 /**
  * Bucket bounds for durations that run from seconds to hours: 30 s, then
@@ -97,7 +97,7 @@ export const SANDBOX_CPU_SECONDS_BOUNDS: readonly number[] = [0.5, 1, 5, 15, 60,
 export const SANDBOX_WAIT_BOUNDS_MS: readonly number[] = [1_000, 5_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000, 3_600_000];
 
 /** Why a machine of a lease went away. */
-export type MachineReplacementCause = "idle" | "dead" | "oom" | "release";
+export type MachineReplacementCause = "idle" | "dead" | "oom" | "disk" | "release";
 
 type Instruments = {
     readonly runCompleted: Counter;

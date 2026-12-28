@@ -4,6 +4,7 @@
  * seam that only a run would touch throws and names itself.
  */
 
+import { okAsync } from "neverthrow";
 import { Pool } from "pg";
 
 import { makeFakeSandboxClient, makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
@@ -101,6 +102,7 @@ export function conversationDeps(): ConversationAssemblyDeps {
         pool: new Pool(),
         embedding: refuseEmbedding(),
         workspaceFs: makeFakeWorkspaceFs(),
+        canMakeRegion: () => okAsync(true),
         model: "test/model",
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/sessions", id)),
         runAuthorizer: createLocalRunAuthorizer(),

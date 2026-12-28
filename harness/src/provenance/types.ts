@@ -10,6 +10,7 @@
 import { z } from "zod";
 
 import { DownloadSourceSchema } from "../downloads/source.js";
+import { AnsweredBySchema } from "./answered-by.js";
 
 // ── Producer ────────────────────────────────────────────────────────
 
@@ -46,6 +47,7 @@ export const FileToolProducerSchema = z.object({
     type: z.literal("file_tool"),
     tool: z.string(),
     invocationId: z.string(),
+    by: AnsweredBySchema,
     /** Present on the write of a rendered template script. */
     template: TemplateRenderSchema.optional(),
 });
@@ -58,6 +60,7 @@ export const CommandProducerSchema = z.object({
     exitCode: z.number(),
     durationMs: z.number(),
     timestamp: z.string(),
+    by: AnsweredBySchema,
 });
 
 export const ProducerSchema = z.discriminatedUnion("type", [FileToolProducerSchema, CommandProducerSchema]);

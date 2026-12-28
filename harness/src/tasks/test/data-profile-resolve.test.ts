@@ -56,7 +56,7 @@ function resolve(
 ): ProfileResolution {
     return resolveProfile(
         { entries, overview: overview(varies) },
-        { detected, menu, columns: new Map(columns.map(([place, read]) => [columnKey(place), read])), final, leftOut: new Set() },
+        { detected, menu, columns: new Map(columns.map(([place, read]) => [columnKey(place), read])), fileKeys: new Map(), final, leftOut: new Set() },
     );
 }
 
@@ -134,7 +134,7 @@ describe("Each kept file is covered one time", () => {
         const many = detectSets(Array.from({ length: MAX_STORED_PATHS + 50 }, (_, i) => file(`raw/r${i}.csv`)));
         const { items, partition } = resolveProfile(
             { entries: [], overview: null },
-            { detected: many, menu: buildSetMenu(many), columns: new Map(), final: true, leftOut: new Set() },
+            { detected: many, menu: buildSetMenu(many), columns: new Map(), fileKeys: new Map(), final: true, leftOut: new Set() },
         );
 
         expect(items[0]?.target).toMatchObject({ kind: "unclassified" });

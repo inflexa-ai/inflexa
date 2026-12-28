@@ -34,12 +34,12 @@ export function createDrawSvg(resolveAsset: ResolveReportAsset = resolveReportAs
         pngOf(await runDraw(resolveAsset, (library) => ({ kind: "svg-png", bytes: ownBuffer(svg), widthPx, ...library }), { signal }));
 }
 
-export function createDrawCard(resolveAsset: ResolveReportAsset = resolveReportAssetFromInstallation): DrawCard {
+export function createDrawCard(resolveAsset: ResolveReportAsset): DrawCard {
     return async (option, size, signal) =>
         pngOf(await runDraw(resolveAsset, (library) => ({ kind: "card-png", option, size, ...library }), { signal, deadlineMs: CARD_DEADLINE_MS }));
 }
 
-export function createDrawView(resolveAsset: ResolveReportAsset = resolveReportAssetFromInstallation, deadlineMs = CARD_DEADLINE_MS): DrawView {
+export function createDrawView(resolveAsset: ResolveReportAsset, deadlineMs = CARD_DEADLINE_MS): DrawView {
     return async (view, readFiles, signal) => {
         const library = pictureLibrary(resolveAsset);
         if (library.isErr()) return err(library.error);

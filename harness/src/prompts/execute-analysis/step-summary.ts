@@ -30,6 +30,13 @@ pad the summary with filler sections, restated context, or boilerplate. A
 downstream step first sees only the opening of your summary, so put the
 key results first.
 
+With the summary, give a \`resultLine\` when the step has one result that a
+person wants to know before they open it. A test that found nothing has such a
+result, for example "0 of 14,200 genes pass padj 0.05". A setup, a conversion,
+a copy, and a step with no output files have none: leave the line out. The
+person already sees the title of the step and that it is complete, thus never
+write one of them as the line.
+
 If there are no output files, say so plainly — state that the step produced
 no output files and summarize only what the execution history shows was
 attempted. Do not synthesize results that no artifact backs. If a specific

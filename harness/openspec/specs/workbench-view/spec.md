@@ -134,7 +134,7 @@ The text of the view for the agent MUST have at most 8,000 characters, apart fro
 
 ### Requirement: An unsafe text leaves the view
 
-The check MUST remove each text that holds a credential, a control character, or an unpaired surrogate, with the smallest part of the view that can go with it. An unsafe text in one part MUST NOT remove a clean text of a different part. It MUST say so in `cut`.
+The check MUST remove each text that holds a credential, also one with gaps, a NUL, or an unpaired surrogate, with the smallest part of the view that can go with it. An unsafe text in one part MUST NOT remove a clean text of a different part. It MUST say so in `cut`.
 
 #### Scenario: A filter with a credential
 
@@ -147,6 +147,34 @@ The check MUST remove each text that holds a credential, a control character, or
 - **GIVEN** a view with a credential in a filter, and a credential among the names of a selection
 - **WHEN** the host checks it
 - **THEN** the filter and that name are gone, and the other names stay
+
+#### Scenario: A credential with a gap
+
+- **GIVEN** a view whose search text holds a credential with a line end or an invisible character in it
+- **WHEN** the host checks it
+- **THEN** the search text is gone, and `cut` says so
+
+### Requirement: The agent sees each character of a name
+
+The view and each attached reference MUST reach the agent as one line of JSON. Each control character, format character, line or paragraph separator, blank symbol, and other invisible character MUST stand in it as a JSON escape, thus the parse gives back the exact text that the check left. The one exception is the selector in an emoji. The check MUST NOT strip such a character from a text of a view, and it MUST NOT remove the text because of it, unless the database refuses the character.
+
+#### Scenario: The agent sets a column whose name starts with a byte order mark
+
+- **GIVEN** an open table whose first column starts with a byte order mark
+- **WHEN** the agent copies the name of the column from the view into a filter
+- **THEN** the filter finds the column
+
+#### Scenario: A value with a line end and a false member
+
+- **GIVEN** a view with a value that holds a line end and a text in the form of a member of the view
+- **WHEN** the agent reads the view
+- **THEN** the value is one string on the line of the view, and the view has no member from it
+
+#### Scenario: A name with a direction override
+
+- **GIVEN** a view with a name that holds U+202E
+- **WHEN** the agent reads the view
+- **THEN** the name shows `\u202e` at that place
 
 ### Requirement: The agent reads the view as context
 
@@ -391,12 +419,48 @@ The view of a volume MUST hold a camera or null: the middle in mm of the shown p
 
 ### Requirement: The view of a file keeps its settings
 
-The view of a file MUST hold whether its code is hidden, false by default, and the size of its text: small, medium, large, or null for the size of the app.
+The view of a file MUST hold whether its code is hidden, false by default.
 
 #### Scenario: A notebook with no code
 
-- **WHEN** a person hides the code of a notebook and sets a large text
-- **THEN** the view holds the two, and a view with neither of them shows the code and has a null size
+- **WHEN** a person hides the code of a notebook
+- **THEN** the view holds it, and a view with no such member shows the code
+
+### Requirement: The view of a chart keeps its zoom
+
+The view of a table and the view of cells MUST hold a camera or null: the two ends of the x axis and of the y axis that show in a chart of points, each low end less than its high end. The ends MUST have the unit of the limits of the axes. Null MUST be the whole chart. The limits of the axes MUST stay apart from the camera, because a person typed them and they stay when the zoom ends.
+
+#### Scenario: A zoom into a chart
+
+- **WHEN** a view of a table or of cells holds a camera with x from -2 to 2 and y from 0 to 12
+- **THEN** the parse keeps it, it refuses y from 12 to 0, and a view with no camera has null
+
+### Requirement: A view says whether the saved regions show
+
+The view of an image, of a volume, and of cells MUST hold whether the saved regions are hidden on the content, false by default.
+
+#### Scenario: Hidden regions
+
+- **WHEN** a person hides the saved regions of an image
+- **THEN** the view holds it, and a view with no such member shows the regions
+
+### Requirement: A comparison names its matched columns
+
+The second side of an open tab MUST hold the pairs of columns that match now, at most 32, and none by default. Each pair MUST name the column of the open side and the column of the second side. A pair with an unsafe name MUST go, and the other pairs MUST stay.
+
+#### Scenario: Two files with a matched column
+
+- **WHEN** the column `gene` of the open table matches the column `symbol` of the second one
+- **THEN** the message holds the pair, and the agent reads it
+
+### Requirement: Each member of a view has a decision
+
+The contract MUST give one table with each member of each view of a file, but its kind and its source. For each member, the table MUST say if the app reports the value that shows or the value of its state, and what sets the member: `show_file`, `draw_chart`, only the person, or nothing yet. A member with no decision MUST NOT compile. `show_file` MUST change each member that the table gives to it, and a live view MUST clear each member of the person.
+
+#### Scenario: A new member of a view
+
+- **WHEN** a view of a file gets a member that the table does not name
+- **THEN** the types of the contract do not compile
 
 ### Requirement: The view of a genome keeps its hidden tracks
 
@@ -406,3 +470,65 @@ The view of a genome MUST hold the kinds of tracks that a person hid: genes, cov
 
 - **WHEN** a person hides the reads and the variants
 - **THEN** the view holds the two kinds
+
+### Requirement: The view of an image holds a rectangle or a free shape
+
+The region of a view of an image MUST be a rectangle with its two ranges, or 3 to 64 corners, in pixels of the shown image. It MUST be null by default.
+
+#### Scenario: A free shape
+- **WHEN** a view of an image holds a region with five corners
+- **THEN** the parse keeps them, and it refuses two corners
+
+### Requirement: The view of a volume holds a shape on a slice
+
+The view of a volume MUST hold a region or null: 3 to 64 corners as triples in mm in RAS on one slice of the shown plane, and `through`, a point on the last slice, or null for one slice.
+
+#### Scenario: A shape on some slices
+- **WHEN** a view of a volume has a region with three triples and a point as `through`
+- **THEN** the parse keeps them, and it refuses a corner with two numbers
+
+### Requirement: A selected shape names its saved region
+
+The region of an image, the region of a volume, and a box and a lasso of cells MUST hold the ID and the name of the saved region that they show, or null, which is the default.
+
+#### Scenario: An unsaved shape
+- **WHEN** a view holds a shape with no saved region
+- **THEN** the parse gives null for it
+
+### Requirement: The view of a file names cells of a notebook
+
+The place of a view of a file MUST also be a range of cells: the first and the last cell, by their place in the file from 1. The first one MUST NOT be after the last one.
+
+#### Scenario: Two cells of a notebook
+- **WHEN** a view of a file has the cells 3 to 4 as its place
+- **THEN** the parse keeps them, and it refuses the cells 4 to 3
+
+### Requirement: The agent reads the unit of a shape
+
+When a view holds a shape on an image, a volume, or a map of cells, the record for the agent MUST say its unit: pixels of the full image, mm in RAS with the direction of each axis, or the coordinates of the map.
+
+#### Scenario: A shape on a scan
+- **WHEN** a message comes with a view of a volume on the plane `axial` with a region
+- **THEN** the record says that a corner is x, y, and z in mm in RAS
+
+#### Scenario: A view with no shape
+- **WHEN** a message comes with a view of a volume with no region
+- **THEN** the record says no unit
+
+### Requirement: The view of a table names its sheet
+
+The view of a table MUST be able to name one sheet of a workbook by its name. Null MUST be the first sheet, and it MUST be the default.
+
+#### Scenario: The second sheet of a workbook
+
+- **WHEN** a reader parses a view of a workbook with the sheet `Treated`
+- **THEN** the view has this sheet, and a view that names none has null
+
+### Requirement: The view of cells names the points that show their name
+
+The view of cells MUST hold the points of the map that show their name: the place of each row in the file from 0, and its name. The list MUST have the form and the limit of the labelled points of a table, 50 points, and it MUST be empty by default.
+
+#### Scenario: Cells with a name on the map
+
+- **WHEN** a view of cells names two rows as its labelled points
+- **THEN** the parse keeps them, a view with no such list has an empty one, and a list of 51 points is refused

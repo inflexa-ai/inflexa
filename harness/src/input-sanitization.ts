@@ -294,6 +294,13 @@ export function singleLineOf(text: string, maxChars: number): string {
     return toUSVString(line.length <= maxChars ? line : `${line.slice(0, maxChars - 1)}…`);
 }
 
+/** Whether a text holds a credential, also one that a space, a line break, or a hidden character splits. */
+export function holdsSecret(text: string): boolean {
+    // The shape rules of a split key let a short or a uniform one pass. A key wrapped over lines is whole without its breaks.
+    const joined = text.replace(UNSEEN_CHARS, "");
+    return redactSecrets(redactSplitSecrets(text)) !== text || redactSecrets(joined) !== joined;
+}
+
 type CharKind = "small" | "capital" | "digit" | "other";
 
 function kindOf(char: string): CharKind {

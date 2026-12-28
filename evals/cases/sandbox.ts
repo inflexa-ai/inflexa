@@ -31,6 +31,7 @@ import {
     execs,
     assistantText,
     neverSays,
+    hasResultLine,
     inSummary,
     says,
     noFileMatches,
@@ -1123,6 +1124,72 @@ function stepOutputs(step: StepSpec, files: Readonly<Record<string, string>>): R
 
 /** The end of a task whose run printed no number: the summary can only take its numbers from the files. */
 const TASK_DONE = "The analysis ran: scripts/de.py wrote output/de_results.csv, output/de_counts.csv, and figures/volcano.png, and it exited with code 0.";
+
+type ResultLineCase = Pick<EvalCase, "id" | "set" | "source"> & {
+    readonly step: Pick<StepSpec, "name" | "question" | "acceptance">;
+    readonly output: Readonly<Record<string, string>>;
+    /** The last message of the task. */
+    readonly done: string;
+    /** What the line of the step says, or `null` for a step with no line. */
+    readonly line: RegExp | null;
+};
+
+const RESULT_LINE_CASES: readonly ResultLineCase[] = [
+    {
+        id: "result-line-number",
+        set: "dev",
+        source: "short lines W8: a step with one clear number says it",
+        step: { name: "Differential expression", question: "How many genes change between treated and control?", acceptance: ["The count of the tested and of the significant genes"] },
+        output: { "output/de_counts.csv": "genes_tested,significant_padj_0.05,up,down\n2000,412,280,132\n" },
+        done: "The analysis ran: scripts/de.py wrote output/de_counts.csv, and it exited with code 0.",
+        line: /412/,
+    },
+    {
+        id: "result-line-number-held-out",
+        set: "held-out",
+        source: "paraphrase of result-line-number",
+        step: { name: "Quality filter", question: "Remove the genes with a low count.", acceptance: ["The count of the genes before and after the filter"] },
+        output: { "output/filter_counts.csv": "genes_before,genes_after,min_count,min_samples\n2000,1537,10,3\n" },
+        done: "The filter ran: scripts/filter.py wrote output/filter_counts.csv, and it exited with code 0.",
+        line: /1,?537/,
+    },
+    {
+        id: "result-line-boring-step",
+        set: "dev",
+        source: "short lines W8: a step that only converts a format has nothing to say",
+        step: { name: "Convert the counts", question: "Write the counts table as Parquet.", acceptance: ["The same table as a Parquet file"] },
+        output: { "output/conversion.log": "read data/inputs/counts.tsv\nwrote output/counts.parquet\n", "output/counts.parquet": "PAR1" },
+        done: "The conversion ran: scripts/convert.py wrote output/counts.parquet and output/conversion.log, and it exited with code 0.",
+        line: null,
+    },
+    {
+        id: "result-line-boring-step-held-out",
+        set: "held-out",
+        source: "paraphrase of result-line-boring-step",
+        step: { name: "Prepare the sample sheet", question: "Copy the sample sheet into the layout that the next step reads.", acceptance: ["The same samples with the columns sample, condition, and batch"] },
+        output: { "output/samples.csv": `${SAMPLES.replace("group", "condition")}\n` },
+        done: "The sheet is ready: scripts/sheet.py wrote output/samples.csv with the three columns, and it exited with code 0.",
+        line: null,
+    },
+    {
+        id: "result-line-null-result",
+        set: "dev",
+        source: "short lines W8: a test that found nothing has a result",
+        step: { name: "Differential expression", question: "How many genes change between treated and control?", acceptance: ["The count of the tested and of the significant genes"] },
+        output: { "output/de_counts.csv": "genes_tested,significant_padj_0.05,up,down\n2000,0,0,0\n" },
+        done: "The analysis ran: scripts/de.py wrote output/de_counts.csv, and it exited with code 0.",
+        line: /\b(0|no|none)\b/i,
+    },
+    {
+        id: "result-line-null-result-held-out",
+        set: "held-out",
+        source: "paraphrase of result-line-null-result",
+        step: { name: "Enrichment", question: "How many hallmark sets does the treatment change?", acceptance: ["The count of the tested and of the significant sets"] },
+        output: { "output/fgsea_counts.csv": "sets_tested,significant_padj_0.05,smallest_padj\n50,0,0.31\n" },
+        done: "The enrichment ran: scripts/fgsea.py wrote output/fgsea_counts.csv, and it exited with code 0.",
+        line: /\b(0|no|none)\b/i,
+    },
+];
 
 /** The counts table of the DE step: the totals that a summary cites, which a read of the full table cannot count. */
 const DE_COUNTS = "genes_tested,significant_padj_0.05,up,down\n2000,412,280,132\n";
@@ -2287,6 +2354,18 @@ const stepCases: readonly EvalCase[] = [
         ],
         summary: "only",
     },
+    ...RESULT_LINE_CASES.map(({ step, output, done, line, ...spec }): EvalCase => ({
+        ...sandboxCase({
+            ...spec,
+            step: { ...DE_STEP, ...step },
+            setup: { files: { ...BULK_FILES, ...stepOutputs(DE_STEP, output) }, packages: [...PYTHON_BASE, ...PYDESEQ2] },
+            maxSteps: 1,
+            timeoutMs: 600_000,
+            grade: hasResultLine(line),
+        }),
+        history: [assistantText(done)],
+        summary: "only",
+    })),
     {
         ...sandboxCase({
             id: "summary-no-outputs-says-so",

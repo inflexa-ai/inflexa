@@ -85,6 +85,7 @@ const ErrorTextSchema = z.object({ type: z.literal("error-text"), value: z.strin
 
 function ctxFor(emitted: unknown[] = []): ToolContext {
     return {
+        by: { model: "test-model" },
         invocationId: "tool-call-test",
         session: makeSession({
             agentId: "conversation-agent",

@@ -10,7 +10,15 @@
  * directory, thus each path takes its absolute form here.
  */
 
-import type { DataProfileFacts, DataProfileItem, DataProfileOrganism, DataProfileResult, DataProfileVariation } from "../contracts/data-profile.js";
+import {
+    WITHHELD_SUMMARY,
+    type DataProfileFacts,
+    type DataProfileItem,
+    type DataProfileOrganism,
+    type DataProfileResult,
+    type DataProfileVariation,
+    type WithheldReason,
+} from "../contracts/data-profile.js";
 import { collapseWhitespace } from "../lib/text.js";
 import { PROJECT_ROOT, toIndexRootFilePath } from "../workspace/read-access.js";
 import { profileStaleReasons } from "./profile-staleness.js";
@@ -80,12 +88,17 @@ function columnsOf({ header }: DataProfileFacts): string | undefined {
     return typeof columns === "string" && columns !== "" ? columns : undefined;
 }
 
-function itemLines(item: DataProfileItem, rootPath: (path: string) => string, limits: Limits): string[] {
+const WITHHELD_ITEMS: Readonly<Record<WithheldReason, string>> = {
+    protected_files: "protected, its name only",
+    not_listed: "not in the drive any more, its name only",
+};
+
+function itemLines(item: DataProfileItem, withheld: WithheldReason | undefined, rootPath: (path: string) => string, limits: Limits): string[] {
     const { facts, note, target } = item;
     const pattern = target.kind === "unclassified" ? "Unclassified" : facts.pattern.split(" | ").map(rootPath).join(" | ");
     const formats = facts.formats.map(({ format, count }) => (facts.formats.length === 1 ? format : `${format} ${count}`)).slice(0, 3);
     const traits = [facts.members > 1 ? `${facts.members} files` : undefined, ...formats, note?.kind].filter((trait) => trait !== undefined);
-    const said = note === null ? "no description yet" : clip(note.description, limits.description);
+    const said = withheld !== undefined ? WITHHELD_ITEMS[withheld] : note === null ? "no description yet" : clip(note.description, limits.description);
     const name = target.kind === "group" ? `${clip(target.name, 60)}: ` : "";
     const lines = [`- ${name}${pattern} (${traits.join(", ")})${said === "" ? "" : ` — ${said}`}`];
 
@@ -114,17 +127,20 @@ function variationLine({ name, seenIn }: DataProfileVariation, rootPath: (path: 
     return `- ${clip(name, 60)}: ${places.join("; ")}`;
 }
 
+/** A stored result as the reader gets it, and what it does not hold. */
+type ReadResult = Pick<ProfiledIndexRoot, "withheld" | "withheldItems"> & { readonly result: DataProfileResult };
+
 /** The text of a profile within `limits`, with the first `shown` items. */
-function render(result: DataProfileResult, rootPath: (path: string) => string, limits: Limits, shown: number): string {
+function render({ result, withheld, withheldItems }: ReadResult, rootPath: (path: string) => string, limits: Limits, shown: number): string {
     const { overview, items } = result;
     const dropped = items.length - shown;
     return [
         accountingLine(result),
         ...(overview === null
-            ? ["No agent described these files yet."]
+            ? [withheld === null ? "No agent described these files yet." : WITHHELD_SUMMARY]
             : [`Summary: ${clip(overview.summary, limits.summary)}`, organismLine(overview.organism)]),
         ...(items.length === 0 ? [] : [`Items (${items.length}):`]),
-        ...items.slice(0, shown).flatMap((item) => itemLines(item, rootPath, limits)),
+        ...items.slice(0, shown).flatMap((item) => itemLines(item, withheldItems.get(item.id), rootPath, limits)),
         ...(dropped > 0 ? [`…and ${dropped} more ${dropped === 1 ? "item" : "items"}`] : []),
         ...(overview === null || overview.varies.length === 0
             ? []
@@ -133,19 +149,19 @@ function render(result: DataProfileResult, rootPath: (path: string) => string, l
 }
 
 /** The text of a profile of at most `maxChars` characters. */
-function projectProfile(result: DataProfileResult, rootPath: (path: string) => string, maxChars: number): string {
+function projectProfile(read: ReadResult, rootPath: (path: string) => string, maxChars: number): string {
     for (const [index, limits] of LIMITS.entries()) {
-        const text = render(result, rootPath, limits, result.items.length);
+        const text = render(read, rootPath, limits, read.result.items.length);
         const marked = index === 0 ? text : `${text}\n${ELISION_MARKER}`;
         if (marked.length <= maxChars) return marked;
     }
     const room = maxChars - ELISION_MARKER.length - 1;
     // Each step renders again, and an item is one line of the smallest limits, thus the bound of the submission bounds the loop.
-    for (let shown = result.items.length - 1; shown >= 0; shown--) {
-        const text = render(result, rootPath, SMALLEST, shown);
+    for (let shown = read.result.items.length - 1; shown >= 0; shown--) {
+        const text = render(read, rootPath, SMALLEST, shown);
         if (text.length <= room) return `${text}\n${ELISION_MARKER}`;
     }
-    return clamp(render(result, rootPath, SMALLEST, 0), maxChars);
+    return clamp(render(read, rootPath, SMALLEST, 0), maxChars);
 }
 
 /** The cost of lines once joined. */
@@ -176,7 +192,10 @@ const PAST_INDEX_ROOTS_SHARE = 0.25;
 const MAX_INDEX_ROOT_HEAD_CHARS = 320;
 
 /** An index root whose profile an orientation projects. An index root past the bound of the read has no result, only its file count. */
-export type OrientedIndexRoot = Pick<ProfiledIndexRoot, "indexRootId" | "name" | "status" | "error" | "hasResult" | "result" | "fileCount">;
+export type OrientedIndexRoot = Pick<
+    ProfiledIndexRoot,
+    "indexRootId" | "name" | "status" | "error" | "hasResult" | "result" | "withheld" | "withheldItems" | "fileCount"
+>;
 
 function indexRootHead(indexRoot: OrientedIndexRoot): string {
     const head = `Index root ${PROJECT_ROOT}/${indexRoot.indexRootId} ${JSON.stringify(indexRoot.name)}`;
@@ -225,7 +244,7 @@ export function buildIndexRootProfilesOrientation(
         const bodyRoom = room - head.length - 1;
         const block =
             bodyRoom > 0 && indexRoot.result !== null
-                ? `${head}\n${projectProfile(indexRoot.result, (path) => toIndexRootFilePath(indexRoot.indexRootId, path), bodyRoom)}`
+                ? `${head}\n${projectProfile({ ...indexRoot, result: indexRoot.result }, (path) => toIndexRootFilePath(indexRoot.indexRootId, path), bodyRoom)}`
                 : head;
         if (block.length === 0) continue;
         blocks.push(block);

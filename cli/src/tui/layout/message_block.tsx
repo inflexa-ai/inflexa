@@ -625,6 +625,9 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                     case "data-model-retry":
                         // The header shows a retry of a model request, and the part never lands in a message.
                         return null;
+                    case "data-file-region":
+                        // The part tells an open viewer of the file about the region. The terminal has none, and the tool block shows the call.
+                        return null;
                     case "data-tool-progress":
                         // The block of the call shows the progress, and the part never lands in a message.
                         return null;

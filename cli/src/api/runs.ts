@@ -1,16 +1,17 @@
 // The wire types of the runs of an analysis (draft 2.4). Each harness type below is a
 // type-only import: it is erased at compile time, thus a client that imports this file loads no harness code.
-import type { ChatMessage, PlanGraphStep, PlanPart, RunSynthesisPart } from "@inflexa-ai/harness/contracts/index.js";
+import type {
+    ChatMessage,
+    PlanGraphStep,
+    PlanPart,
+    RunSynthesisPart,
+    StepExecutionStatus as HarnessStepExecutionStatus,
+} from "@inflexa-ai/harness/contracts/index.js";
 import type { CancelRunResult as HarnessCancelRunResult } from "@inflexa-ai/harness/execution/run-canceler.js";
 import type { StepMethods } from "@inflexa-ai/harness/execution/step-methods.js";
 import type { RunDecision } from "@inflexa-ai/harness/state/run-decisions.js";
 import type { RunPersonMessage } from "@inflexa-ai/harness/state/run-person-messages.js";
-import type {
-    RunStatus as HarnessRunStatus,
-    StepExecutionStatus as HarnessStepExecutionStatus,
-    SynthesisStatus,
-    TerminalRunStatus as HarnessTerminalRunStatus,
-} from "@inflexa-ai/harness/state/schema.js";
+import type { RunStatus as HarnessRunStatus, SynthesisStatus, TerminalRunStatus as HarnessTerminalRunStatus } from "@inflexa-ai/harness/state/schema.js";
 
 import type { ListEnvelope } from "./common.ts";
 import type { UsageTotals } from "./usage.ts";

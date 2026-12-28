@@ -2,8 +2,7 @@
  * The report session-state store, against the Postgres test schema.
  *
  * Each test names its own analysis and thread, thus the cases do not disturb one
- * another inside the one shared schema. The analysis id has a foreign key to
- * `cortex_analysis_state`, so every test seeds that row first.
+ * another inside the one shared schema.
  */
 
 import { setTimeout as sleep } from "node:timers/promises";
@@ -51,6 +50,28 @@ describe("createReportSessionStateStore", () => {
     async function seedAnalysis(analysisId: string): Promise<void> {
         (await upsertAnalysis(pool, analysisId))._unsafeUnwrap();
     }
+
+    it("takes two first writes at the same time for an analysis with no row, and keeps one row", async () => {
+        const input = { threadId: "thread-first", analysisId: "analysis-first", snapshot: citedSnapshot };
+
+        const first = store.writeSnapshot(input);
+        const second = store.writeSnapshot(input);
+
+        expect((await first)._unsafeUnwrap()).toEqual((await second)._unsafeUnwrap());
+        const { rows } = await pool.query("SELECT 1 FROM cortex_analysis_state WHERE analysis_id = $1", [input.analysisId]);
+        expect(rows).toHaveLength(1);
+    });
+
+    it("keeps no row of the analysis when the write of the session state fails", async () => {
+        // Postgres refuses the character U+0000 in a jsonb value.
+        const snapshot: ReportSnapshot = { artifacts: { "data/\u0000.csv": { hash: "sha256:aa" } } };
+
+        const failed = await store.writeSnapshot({ threadId: "thread-refused", analysisId: "analysis-refused", snapshot });
+
+        expect(failed._unsafeUnwrapErr()).toMatchObject({ type: "mutation_failed", cause: { code: "22P05" } });
+        const { rows } = await pool.query("SELECT 1 FROM cortex_analysis_state WHERE analysis_id = 'analysis-refused'");
+        expect(rows).toHaveLength(0);
+    });
 
     it("keeps the snapshot and the document across two store instances", async () => {
         const analysisId = "analysis-durable";

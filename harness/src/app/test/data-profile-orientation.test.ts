@@ -149,6 +149,8 @@ function profiledSource(indexRootId: string, fileCount: number, overrides: Parti
         status: "completed",
         error: null,
         hasResult: true,
+        withheld: null,
+        withheldItems: new Map(),
         result: sourceProfileResult(indexRootId, fileCount),
         fileCount,
         ...overrides,

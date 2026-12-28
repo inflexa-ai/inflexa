@@ -1,6 +1,6 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ import { withSchema } from "../../../__tests__/setup/postgres.js";
 import type { CuratedDataset } from "../../../downloads/datasets.js";
 import type { CompletedFile, CompletedPlace, ProjectDownloads } from "../../../downloads/port.js";
 import type { NetworkOpts, ResolvedAddress } from "../../../downloads/request.js";
-import type { SessionProvenanceEvent } from "../../../provenance/seam.js";
+import type { ActSession, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import type { HostFiles } from "../../../workspace/host-files.js";
 import type { ResolveProjectView } from "../../../workspace/project-view.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
@@ -44,11 +44,14 @@ let pool: Pool;
 let drop: () => Promise<void>;
 let folder = "";
 let events: SessionProvenanceEvent[] = [];
+let sessions: ActSession[] = [];
 let completed: CompletedFile[] = [];
 let calls = 0;
 /** The project files of the host, and the versions of those that changed. */
 const hosted = new Map<string, Buffer>();
 const versions = new Map<string, string>();
+/** The paths below the index root that the host gives no key. */
+const keyless = new Set<string>();
 
 beforeAll(async () => {
     ({ pool, drop } = await withSchema("download_tool"));
@@ -81,6 +84,7 @@ beforeEach(async () => {
 afterEach(async () => {
     hosted.clear();
     versions.clear();
+    keyless.clear();
     await pool.query("DELETE FROM cortex_downloads");
     await rm(folder, { recursive: true, force: true });
 });
@@ -113,6 +117,8 @@ function sha256(body: Buffer | string): string {
 const hostFiles: HostFiles = {
     list: (session, query) => memoryHost(Object.fromEntries(hosted), Object.fromEntries(versions)).host.list(session, query),
     read: () => errAsync({ type: "read_failed", op: "test", cause: new Error("the tool reads no byte") }),
+    fileKeysOf: (_session, _root, paths) =>
+        okAsync({ kind: "ok", files: paths.map((path) => (keyless.has(path) ? { status: "none" } : { status: "key", fileKey: `key of ${path}` })) }),
 };
 
 const resolveProjectView: ResolveProjectView = () =>
@@ -147,7 +153,12 @@ function toolWith(over: Partial<DownloadToolDeps> = {}): ReturnType<typeof creat
         resolveProjectView,
         readAccess: createReadAccess({ files: hostFiles, resolveProjectView }),
         githubToken: () => Promise.resolve("secret"),
-        provenance: { emitSessionEvent: (event) => events.push(event) },
+        provenance: {
+            emitSessionEvent: (event, session) => {
+                events.push(event);
+                sessions.push(session);
+            },
+        },
         network: networkWith(),
         ...over,
     });
@@ -237,7 +248,8 @@ describe("a file by URL", () => {
         ]);
     });
 
-    test("a download of a step names its step, and a download of a chat names none", async () => {
+    test("a download of a step names its step and its session, and a download of a chat names no step", async () => {
+        sessions = [];
         serve("ftp.ensembl.org/pub/x.fa.gz", "ACGT");
         serve("ftp.ensembl.org/pub/y.fa.gz", "ACGT");
         const tool = toolWith();
@@ -248,6 +260,7 @@ describe("a file by URL", () => {
         (await tool.execute({ source: urls("https://ftp.ensembl.org/pub/y.fa.gz"), reason: REASON }, { ...ctx, session }))._unsafeUnwrap();
 
         expect(events.map((event) => (event.type === "download" ? event.step : "another event"))).toEqual([undefined, { runId: "r1", stepId: "s1" }]);
+        expect(sessions).toEqual([ctx.session, session]);
     });
 
     test("a second call gives the existing path, sends no request, and emits nothing", async () => {
@@ -321,6 +334,18 @@ describe("the reason of a call", () => {
         await run(urls(url));
 
         expect(await statOf(path)).toMatchObject({ status: "ok", source: url, reason: REASON });
+    });
+
+    test("a download without a file key has no source record and transfers again on request", async () => {
+        serve("ftp.ensembl.org/pub/x.fa.gz", "ACGT");
+        keyless.add("downloads/ftp.ensembl.org/pub/x.fa.gz");
+
+        expect(await itemOf(urls(url))).toMatchObject({ status: "downloaded", path });
+        expect(await statOf(path)).toMatchObject({ status: "ok", source: undefined, reason: undefined });
+
+        requests = [];
+        expect(await itemOf(urls(url))).toMatchObject({ status: "downloaded", path });
+        expect(requests.map((request) => request.key)).toEqual(["ftp.ensembl.org/pub/x.fa.gz"]);
     });
 
     test("a second call for a source that the project has keeps the first reason", async () => {
@@ -901,6 +926,21 @@ test("a file that comes to the target during the call stays as it is", async () 
     expect(item.status).toBe("failed");
     expect(item.error).toContain("never replaces a file");
     expect(await readFile(target, "utf8")).toBe("mine");
+});
+
+// Only Linux gives a path through an open folder.
+test.if(process.platform === "linux")("a download lands in the folder of its check, also when another folder takes the place", async () => {
+    serve("ftp.ensembl.org/a.txt", "download");
+    const [target, other] = [join(folder, "ftp.ensembl.org"), await mkdtemp(join(tmpdir(), "other-"))];
+    onTestFinished(() => rm(other, { recursive: true, force: true }));
+    const publish: PublishFile = async (from, to) => {
+        await rename(target, join(folder, "before"));
+        await symlink(other, target);
+        return publishFile(from, to);
+    };
+    await itemOf(urls("https://ftp.ensembl.org/a.txt"), toolWith({ publish }));
+    expect(await readdir(other)).toEqual([]);
+    expect(await readFile(join(folder, "before", "a.txt"), "utf8")).toBe("download");
 });
 
 test("on a disk with no links, a file moves to its target in one step, and never over another file", async () => {

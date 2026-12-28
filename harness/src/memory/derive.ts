@@ -212,6 +212,12 @@ export function buildEvidenceView(analysisId: string, derived: readonly MemoryEn
     };
 }
 
+/** The findings that the Evidence view shows: confirmed, or on a side of a contested pair. */
+export function shownFindingsOf(evidence: EvidenceView): MemoryEntryWithState[] {
+    const shown = [...evidence.confirmedFindings, ...evidence.contestedPairs.flatMap((pair) => [pair.target, ...pair.challengers])];
+    return shown.filter((entry) => entry.type === "finding");
+}
+
 /** Build the typed Catching-up digest view from derived analysis entries. */
 export function buildCatchingUpView(analysisId: string, derived: readonly MemoryEntryWithState[], since?: string): CatchingUpView {
     const evidence = buildEvidenceView(analysisId, derived);

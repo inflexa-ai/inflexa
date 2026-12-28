@@ -4,12 +4,14 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { searchedText } from "../../__tests__/setup/search-query.js";
-import { setItemGroups, upsertNotes, type NoteWrite, type StoredNote } from "../file-notes.js";
+import type { WorkflowPurger } from "../../execution/workflow-purger.js";
+import { replaceProfileNotes, setListedGroups, setOutputGroups, upsertStepNotes, type NoteWrite, type ProfileNote, type StepNote } from "../file-notes.js";
 import {
     fileSearchStatement,
     queryProjectAnalysisIds,
@@ -20,18 +22,10 @@ import {
     type FileSearchQuery,
     type FileSearchReach,
 } from "../file-search.js";
-import {
-    copyOutputColumns,
-    recordStoredFiles,
-    setAnalysisProject,
-    upsertListedItems,
-    upsertSessionItem,
-    upsertStepItems,
-    type AnalysisOwner,
-    type ListedItem,
-    type WriteOwner,
-    type ItemShape,
-} from "../items.js";
+import type { AnalysisOwner } from "../file-rows.js";
+import { upsertListedFiles, type ListedFile } from "../listed-files.js";
+import { recordStoredFiles, setAnalysisProject, upsertSessionOutput, upsertStepOutputs } from "../outputs.js";
+import { createAnalysisPurge } from "../purge-analysis.js";
 import { REASON_TEXT_CHARS, splitText } from "../search-words.js";
 
 let pool: Pool;
@@ -40,7 +34,7 @@ let drop: () => Promise<void>;
 const A: AnalysisOwner = { kind: "analysis", analysisId: "A", projectId: "P" };
 const B: AnalysisOwner = { kind: "analysis", analysisId: "B", projectId: "P" };
 const D: AnalysisOwner = { kind: "analysis", analysisId: "D", projectId: "Q" };
-const DRIVE = { kind: "index_root", indexRootId: "d1" } as const;
+const DRIVE = "d1";
 const STEP = { runId: "r1", stepId: "de", stepTitle: "Differential expression" };
 const DE = "runs/r1/de/output/de.csv";
 
@@ -59,43 +53,56 @@ afterEach(async () => {
     await drop();
 });
 
-async function output(owner: AnalysisOwner, path: string, columns: string[] | null = null): Promise<void> {
-    (
-        await upsertStepItems(pool, owner, [
-            {
-                path,
-                sizeBytes: 10,
-                format: "csv",
-                columns,
-                kind: "file",
-                origin: { by: "step", ...STEP, role: "output", hash: "h", artifactType: "output", template: null, linkTarget: null },
-            },
-        ])
-    )._unsafeUnwrap();
+async function output(owner: AnalysisOwner, path: string, columns: string[] | null = null, role: "output" | "summary" = "output"): Promise<void> {
+    const origin = { by: "step", ...STEP, role, hash: "h", artifactType: "output", template: null, linkTarget: null } as const;
+    (await upsertStepOutputs(pool, owner, [{ path, sizeBytes: 10, format: "csv", columns, kind: "file", origin }]))._unsafeUnwrap();
 }
 
-async function listed(owner: WriteOwner, paths: readonly string[], columns: string[] | null = null): Promise<void> {
-    const items: ListedItem[] = paths.map((path) => ({
+/** The key that a look gives a file which no test moves. */
+const keyIn = (indexRootId: string, path: string): string => `${indexRootId}:${path}`;
+
+type ListedOver = { readonly columns?: string[] | null; readonly fileKey?: string | null };
+
+/** A look at an index root that gave these files. */
+async function listed(indexRootId: string, paths: readonly string[], { columns = null, fileKey }: ListedOver = {}): Promise<void> {
+    const files: ListedFile[] = paths.map((path) => ({
         path,
         sizeBytes: 10,
         format: "csv",
         columns,
         version: "v1",
         modifiedAt: "2026-12-01T00:00:00.000Z",
+        fileKey: fileKey === undefined ? keyIn(indexRootId, path) : fileKey,
         kind: "file",
     }));
-    (await upsertListedItems(pool, owner, items))._unsafeUnwrap();
+    (await upsertListedFiles(pool, indexRootId, files))._unsafeUnwrap();
 }
 
-async function notes(owner: WriteOwner, writes: readonly NoteWrite[]): Promise<void> {
-    (await upsertNotes(pool, owner, writes))._unsafeUnwrap();
+/** The next look at an index root no longer gives the file. */
+async function gone(indexRootId: string, path: string): Promise<void> {
+    await pool.query("DELETE FROM cortex_listed_files WHERE index_root_id = $1 AND path = $2", [indexRootId, path]);
 }
 
-function itemNote(path: string, description: string, embedding: number[] | null = NEAR): NoteWrite {
+async function notes(owner: AnalysisOwner, writes: readonly NoteWrite<StepNote>[]): Promise<void> {
+    (await upsertStepNotes(pool, owner, writes))._unsafeUnwrap();
+}
+
+/** The words of the profile of a drive, and the generation of the write. */
+async function driveNotes(indexRootId: string, writes: readonly NoteWrite<ProfileNote>[]): Promise<string> {
+    return (await replaceProfileNotes(pool, indexRootId, [writes], { keepsOlder: true }))._unsafeUnwrap().generation;
+}
+
+function itemNote(path: string, description: string, embedding: number[] | null = NEAR): NoteWrite<StepNote> {
     return { note: { target: "item", path, note: { description, kind: "result-table" } }, embedding, textDigest: null };
 }
 
-function groupNote(key: string, over: Partial<Extract<StoredNote, { target: "group" }>> = {}, embedding: number[] | null = NEAR): NoteWrite {
+function fileNote(fileKey: string, description: string, embedding: number[] | null = NEAR, title?: string): NoteWrite<ProfileNote> {
+    return { note: { target: "item", fileKey, note: { title, description, kind: "result-table" } }, embedding, textDigest: null };
+}
+
+type Group = Extract<ProfileNote, { target: "group" }>;
+
+function groupNote(key: string, over: Partial<Group> = {}, embedding: number[] | null = NEAR): NoteWrite<Group> {
     return {
         note: {
             target: "group",
@@ -111,6 +118,39 @@ function groupNote(key: string, over: Partial<Extract<StoredNote, { target: "gro
         textDigest: null,
     };
 }
+
+function stepGroup(key: string, over: Partial<Group> = {}): NoteWrite<StepNote> {
+    const { note, ...write } = groupNote(key, over);
+    return { ...write, note: { ...note, step: STEP } };
+}
+
+function dimensionNote(key: string, name: string): NoteWrite<ProfileNote> {
+    return { note: { target: "dimension", key, name, seenIn: [] }, embedding: NEAR, textDigest: null };
+}
+
+/** No accessor writes a dimension of an analysis: a row of an earlier release holds one. */
+async function analysisDimension(analysisId: string, key: string, name: string): Promise<void> {
+    await pool.query(
+        "INSERT INTO cortex_group_notes (owner_id, owner_kind, target, key, name, seen_in, embedding) VALUES ($1, 'analysis', 'dimension', $2, $3, '[]', '[1,0,0]')",
+        [analysisId, key, name],
+    );
+}
+
+async function grouped(analysisId: string, paths: readonly string[], key: string): Promise<void> {
+    const groups = paths.map((path) => ({ path, key }));
+    (await setOutputGroups(pool, analysisId, STEP, groups))._unsafeUnwrap();
+}
+
+/** The key of the stored copy of an output. */
+const outputKey = (analysisId: string, path: string): string => `${analysisId}/${path}`;
+
+/** The host stored the outputs below `folder` of an index root. An index root with no profile row lists nothing. */
+async function stored(analysisId: string, indexRootId: string, paths: readonly string[], folder = "out"): Promise<void> {
+    const files = paths.map((path) => ({ path, sizeBytes: 10, version: "v1", fileKey: outputKey(analysisId, path) }));
+    (await recordStoredFiles(pool, { analysisId, indexRootId, folder }, files))._unsafeUnwrap();
+}
+
+const placeOf = (analysisId: string, indexRootId: string, folder = "out") => ({ analysisId, indexRootId, folder });
 
 function reachOfA(outputs: FileSearchReach["outputs"] = []): FileSearchReach {
     return { ownAnalysisId: null, analysisIds: ["A", "B"], indexRootIds: ["d1"], outputs, namesOnly: ALL_OPEN };
@@ -143,15 +183,8 @@ describe("searchFiles", () => {
     it("gives the group of equal outputs one time, and no plot, for a search by meaning", async () => {
         const plots = Array.from({ length: 40 }, (_, i) => `runs/r1/de/figures/GENE${i}.png`);
         for (const path of plots) await output(A, path);
-        await notes(A, [{ ...groupNote("runs/r1/de/figures"), step: STEP }]);
-        (
-            await setItemGroups(
-                pool,
-                A,
-                plots.map((path) => ({ path, key: "runs/r1/de/figures" })),
-                { kind: "step", ...STEP },
-            )
-        )._unsafeUnwrap();
+        await notes(A, [stepGroup("runs/r1/de/figures")]);
+        await grouped("A", plots, "runs/r1/de/figures");
 
         const found = (await search({ text: "the plots of the genes" }))._unsafeUnwrap();
 
@@ -181,8 +214,8 @@ describe("searchFiles", () => {
 
     it("gives one plot of a described group by its name, with the words of the group", async () => {
         await output(A, "runs/r1/de/figures/TP53.png");
-        await notes(A, [{ ...groupNote("runs/r1/de/figures"), step: STEP }]);
-        (await setItemGroups(pool, A, [{ path: "runs/r1/de/figures/TP53.png", key: "runs/r1/de/figures" }], { kind: "step", ...STEP }))._unsafeUnwrap();
+        await notes(A, [stepGroup("runs/r1/de/figures")]);
+        await grouped("A", ["runs/r1/de/figures/TP53.png"], "runs/r1/de/figures");
 
         const [first, group] = (await search({ text: "tp53" }))._unsafeUnwrap().hits;
 
@@ -204,8 +237,8 @@ describe("searchFiles", () => {
 
     it("gives the title of the own note of a file, and none for another file or a group", async () => {
         const key = "runs/r1/de/figures";
-        const [titled, older, grouped] = [`${key}/titled.png`, `${key}/older.png`, `${key}/grouped.png`];
-        for (const path of [titled, older, grouped]) await output(A, path);
+        const [titled, older, ofGroup] = [`${key}/titled.png`, `${key}/older.png`, `${key}/grouped.png`];
+        for (const path of [titled, older, ofGroup]) await output(A, path);
         await notes(A, [
             {
                 note: { target: "item", path: titled, note: { title: "Volcano of TP53", description: "a plot", kind: "figure" } },
@@ -213,23 +246,16 @@ describe("searchFiles", () => {
                 textDigest: null,
             },
             itemNote(older, "a plot"),
-            { ...groupNote(key), step: STEP },
+            stepGroup(key),
         ]);
-        (
-            await setItemGroups(
-                pool,
-                A,
-                [titled, older, grouped].map((path) => ({ path, key })),
-                { kind: "step", ...STEP },
-            )
-        )._unsafeUnwrap();
+        await grouped("A", [titled, older, ofGroup], key);
 
         const found = (await search({ vector: null, text: "png" }))._unsafeUnwrap().hits;
 
         expect(Object.fromEntries(found.map((hit) => [hit.entry, [hit.title, hit.descriptionOf]]))).toEqual({
             [titled]: ["Volcano of TP53", "item"],
             [older]: [null, "item"],
-            [grouped]: [null, "group"],
+            [ofGroup]: [null, "group"],
             [key]: [null, "group"],
         });
         expect((await search({ vector: null, text: "TP53" }))._unsafeUnwrap().hits).toEqual([]);
@@ -239,9 +265,9 @@ describe("searchFiles", () => {
         const key = "runs/r1/de/figures";
         const path = `${key}/TP53.png`;
         await output(A, path, ["padj"]);
-        await notes(A, [{ ...groupNote(key), step: STEP }]);
-        await notes(B, [{ ...groupNote(key), step: STEP }]);
-        (await setItemGroups(pool, A, [{ path, key }], { kind: "step", ...STEP }))._unsafeUnwrap();
+        await notes(A, [stepGroup(key)]);
+        await notes(B, [stepGroup(key)]);
+        await grouped("A", [path], key);
 
         const found = await hits({ text: "padj", limit: 3 });
 
@@ -281,13 +307,15 @@ describe("searchFiles", () => {
     it("finds a group by the columns of its header, one time, and names the file of the header", async () => {
         const tables = ["raw/s1.csv", "raw/s2.csv", "raw/s3.csv"];
         await listed(DRIVE, tables);
-        await notes(DRIVE, [groupNote("raw-tables", { files: 3, pattern: "raw/{sample}.csv", header: { path: "raw/s1.csv", columns: ["padj"] } })]);
+        const generation = await driveNotes(DRIVE, [
+            groupNote("raw-tables", { files: 3, pattern: "raw/{sample}.csv", header: { path: "raw/s1.csv", columns: ["padj"] } }),
+        ]);
         (
-            await setItemGroups(
+            await setListedGroups(
                 pool,
                 DRIVE,
                 tables.map((path) => ({ path, key: "raw-tables" })),
-                { kind: "listed", generation: "0" },
+                generation,
             )
         )._unsafeUnwrap();
 
@@ -316,7 +344,7 @@ describe("searchFiles", () => {
         await output(B, DE);
         await output(D, "d.csv");
         await listed(DRIVE, ["drive.csv"]);
-        await listed({ kind: "index_root", indexRootId: "other" }, ["other.csv"]);
+        await listed("other", ["other.csv"]);
         await notes(B, [itemNote(DE, "differential expression")]);
         await notes(D, [itemNote("d.csv", "of an analysis outside the reach")]);
 
@@ -356,12 +384,12 @@ describe("searchFiles", () => {
     it("gives no hit for an item below the hidden directory of the harness, and no place to it", async () => {
         const hidden = [".sandbox/decision-records/padj.csv", ".SandBox/padj.csv"];
         for (const path of hidden) await output(A, path, ["padj"]);
-        await listed(DRIVE, [".sandbox/padj.csv"], ["padj"]);
+        await listed(DRIVE, [".sandbox/padj.csv"], { columns: ["padj"] });
         await notes(
             A,
             hidden.map((path) => itemNote(path, "a record", NEAR)),
         );
-        await notes(DRIVE, [itemNote(".sandbox/padj.csv", "a record", NEAR)]);
+        await driveNotes(DRIVE, [fileNote(keyIn(DRIVE, ".sandbox/padj.csv"), "a record")]);
         // Only the first segment of a path is the rule.
         await output(A, ".sandboxed/padj.csv");
         await output(A, "runs/.sandbox/x.csv");
@@ -376,7 +404,7 @@ describe("searchFiles", () => {
     it("selects by the computed type", async () => {
         await output(A, "out.csv");
         (
-            await upsertSessionItem(pool, A, {
+            await upsertSessionOutput(pool, A, {
                 path: "notes/s.csv",
                 sizeBytes: 1,
                 format: "csv",
@@ -384,10 +412,9 @@ describe("searchFiles", () => {
                 origin: { by: "thread", threadId: "t1", hash: "h" },
             })
         )._unsafeUnwrap();
-        await listed(A, ["data/inputs/in.csv"]);
-        await listed(DRIVE, ["drive.csv"]);
-        await notes(A, [itemNote("out.csv", "o"), { ...groupNote("step-g"), step: STEP }, groupNote("profile-g")]);
-        await notes(DRIVE, [{ note: { target: "dimension", key: "dimension/visit", name: "visit", seenIn: [] }, embedding: NEAR, textDigest: null }]);
+        await listed(DRIVE, ["data/inputs/in.csv", "drive.csv"]);
+        await notes(A, [itemNote("out.csv", "o"), stepGroup("step-g")]);
+        await driveNotes(DRIVE, [groupNote("profile-g"), dimensionNote("dimension/visit", "visit")]);
 
         const types = async (selected: FileSearchQuery["types"]): Promise<string[]> =>
             (await hits({ types: selected, text: ".csv" })).map(([, , entry]) => entry).sort();
@@ -406,24 +433,11 @@ describe("searchFiles", () => {
     });
 
     it("cuts the words to 400 characters with the warning, and gives the shape of a dataset", async () => {
-        (
-            await upsertListedItems(pool, DRIVE, [
-                {
-                    path: "cells",
-                    sizeBytes: 100,
-                    format: null,
-                    columns: null,
-                    version: "d1",
-                    modifiedAt: "2026-12-01T00:00:00.000Z",
-                    kind: "dataset",
-                    dataset: "zarr",
-                    members: 501,
-                },
-            ])
-        )._unsafeUnwrap();
-        await notes(DRIVE, [
+        const cells = { path: "cells", sizeBytes: 100, format: null, columns: null, version: "d1", modifiedAt: "2026-12-01T00:00:00.000Z", fileKey: "k-cells" };
+        (await upsertListedFiles(pool, DRIVE, [{ ...cells, kind: "dataset", dataset: "zarr", members: 501 }]))._unsafeUnwrap();
+        await driveNotes(DRIVE, [
             {
-                note: { target: "item", path: "cells", note: { description: "x".repeat(395), kind: "single-cell", watchOut: "batch" } },
+                note: { target: "item", fileKey: "k-cells", note: { description: "x".repeat(395), kind: "single-cell", watchOut: "batch" } },
                 embedding: NEAR,
                 textDigest: null,
             },
@@ -605,21 +619,21 @@ describe("the pages of a search with no vector", () => {
         return found;
     }
 
-    function ownerOf(owner: WriteOwner | { kind: "analysis"; analysisId: string }): string {
+    function ownerOf(owner: FileHit["owner"]): string {
         return owner.kind === "analysis" ? `analysis ${owner.analysisId}` : `index root ${owner.indexRootId}`;
     }
 
     // The index root `A` has the id of the analysis `A`, thus only the kind of the owner orders their files.
     const tied: FileSearchReach = { ownAnalysisId: null, analysisIds: ["A", "B"], indexRootIds: ["A"], outputs: [], namesOnly: ALL_OPEN };
-    const rootA = { kind: "index_root", indexRootId: "A" } as const;
+    const rootA = "A";
     const header = { header: { path: "runs/r1/de/t.csv", columns: ["padj"] } };
 
     beforeEach(async () => {
         await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('A', 'pending')");
         await output(A, "runs/r1/de/t.csv", ["padj"]);
         await output(B, "runs/r1/de/t.csv", ["padj"]);
-        await listed(rootA, ["runs/r1/de/t.csv"], ["padj"]);
-        await notes(A, [{ ...groupNote("runs/r1/de/t.csv", header), step: STEP }]);
+        await listed(rootA, ["runs/r1/de/t.csv"], { columns: ["padj"] });
+        await notes(A, [stepGroup("runs/r1/de/t.csv", header)]);
         // The collation "C" of a path puts `Z` before `a`, and the collation of the database does not.
         await output(A, "Z_padj.txt");
         await output(A, "a_padj.txt");
@@ -703,39 +717,66 @@ describe("queryProjectAnalysisIds", () => {
     });
 });
 
-describe("one file gives one hit", () => {
+describe("one file gives one hit, at its place now", () => {
     const COPY = `out/A/${DE}`;
-    const place = { analysisId: "A", indexRootId: "d1", folder: "out/A" };
+    const KEY = outputKey("A", DE);
+    const place = placeOf("A", "d1", "out/A");
+    const NOTE = "the note of the step";
+    /** A view of the project `Q`, which mounts the drive and does not hold `A`. */
+    const ofQ: FileSearchReach = { ownAnalysisId: null, analysisIds: ["D"], indexRootIds: ["d1", "d2"], outputs: [], namesOnly: ALL_OPEN };
+    const ofP: FileSearchReach = { ...reachOfA([place]), indexRootIds: ["d1", "d2"] };
 
     beforeEach(async () => {
+        await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('d2', 'pending')");
         await output(A, DE, ["gene", "padj"]);
-        await notes(A, [itemNote(DE, "the note of the step")]);
-        (await recordStoredFiles(pool, place, [{ path: DE, sizeBytes: 10, version: "v1" }]))._unsafeUnwrap();
-        await listed(DRIVE, [COPY]);
-        (await copyOutputColumns(pool, place.indexRootId, [place]))._unsafeUnwrap();
+        await notes(A, [itemNote(DE, NOTE)]);
+        await stored("A", "d1", [DE], "out/A");
     });
 
-    it("gives the item of the analysis, and not its copy, to a reach that reads the analysis", async () => {
-        const found = (await search({ reach: reachOfA([place]), text: "padj", limit: 1 }))._unsafeUnwrap();
+    const found = async (reach: FileSearchReach, text = "padj", limit = 10): Promise<unknown[][]> =>
+        (await search({ reach, vector: null, text, limit }))._unsafeUnwrap().hits.map((hit) => [hit.entry, hit.words, hit.origin.runId, hit.origin.stepId]);
 
-        expect(found.hits.map((hit) => [hit.entry, hit.words])).toEqual([[DE, "the note of the step"]]);
-        expect(found.last).toBeNull();
+    it.each([null, "A", "B"])("gives one drive, two projects, one output, with the own analysis %s", async (ownAnalysisId) => {
+        expect(await found({ ...ofP, ownAnalysisId }, "padj", 1)).toEqual([[DE, NOTE, "r1", "de"]]);
+        expect((await search({ reach: ofP, vector: null, text: "padj", limit: 1 }))._unsafeUnwrap().last).toBeNull();
+        expect(await found(ofQ, "padj", 1)).toEqual([[COPY, "", null, null]]);
     });
 
-    it("gives the drive file with its columns and no word of the note to a reach without the analysis", async () => {
-        const reach: FileSearchReach = { ownAnalysisId: null, analysisIds: ["D"], indexRootIds: ["d1"], outputs: [], namesOnly: ALL_OPEN };
+    it("gives an output that moved at its new place, with the words, the run, and the step", async () => {
+        await listed("d2", ["shared/de.csv"], { fileKey: KEY });
+        await gone("d1", COPY);
 
-        const found = (await search({ reach, text: "padj", limit: 1 }))._unsafeUnwrap().hits;
-
-        expect(found.map((hit) => [hit.entry, placesOf(hit), hit.words])).toEqual([[COPY, "column", ""]]);
+        expect(await found(ofP)).toEqual([["shared/de.csv", NOTE, "r1", "de"]]);
+        expect(await found(ofQ)).toEqual([["shared/de.csv", "", null, null]]);
+        const [hit] = (await search({ reach: ofP }))._unsafeUnwrap().hits;
+        expect(hit).toMatchObject({ owner: { kind: "index_root", indexRootId: "d2" }, type: "project-file", score: 1, version: "v1" });
     });
 
-    it("drops the drive file also when only its note matched", async () => {
-        await listed(DRIVE, ["other.csv"]);
-        await notes(DRIVE, [itemNote("other.csv", "a different file", FAR)]);
-        await notes(DRIVE, [itemNote(COPY, "a note of the drive profile", [0.9, 0.1, 0])]);
+    it("gives an output whose key no index root of the view lists by its name and its path only", async () => {
+        await gone("d1", COPY);
 
-        expect(await hits({ reach: reachOfA([place]), text: "out/A/", limit: 2 })).toEqual([
+        expect(await found(ofP)).toEqual([]);
+        expect(await found(ofP, "step")).toEqual([]);
+        expect(await found(ofP, "de.csv")).toEqual([[DE, "", null, null]]);
+    });
+
+    it("takes another file at the own place as another hit", async () => {
+        await listed("d1", [COPY], { fileKey: "another", columns: ["padj"] });
+
+        expect(await found(ofP)).toEqual([[COPY, "", null, null]]);
+        expect((await found(ofP, "de.csv")).map(([entry]) => entry)).toEqual([COPY, DE]);
+    });
+
+    it("drops the listed row at the place of an output with no key, also when only its note matched", async () => {
+        await output(A, "runs/r1/de/output/local.csv");
+        await listed("d1", ["out/A/runs/r1/de/output/local.csv", "other.csv"]);
+        await driveNotes("d1", [
+            fileNote(keyIn("d1", "other.csv"), "a different file", FAR),
+            fileNote(keyIn("d1", "out/A/runs/r1/de/output/local.csv"), "a note of the drive profile", [0.9, 0.1, 0]),
+        ]);
+
+        expect(await hits({ reach: reachOfA([place]), text: "local.csv", limit: 3 })).toEqual([
+            ["A", "output", "runs/r1/de/output/local.csv", "name+name"],
             ["A", "output", DE, "meaning"],
             ["d1", "project-file", "other.csv", "meaning"],
         ]);
@@ -747,21 +788,8 @@ describe("one file gives one hit", () => {
         const chunk = `${store}/c/0`;
         await output(A, metadata);
         await output(A, chunk);
-        (
-            await upsertListedItems(pool, DRIVE, [
-                {
-                    path: `out/A/${store}`,
-                    kind: "dataset",
-                    dataset: "zarr",
-                    members: 2,
-                    sizeBytes: 20,
-                    format: "zarr",
-                    columns: null,
-                    version: "v1",
-                    modifiedAt: "2026-12-01T00:00:00Z",
-                },
-            ])
-        )._unsafeUnwrap();
+        const dataset = { path: `out/A/${store}`, sizeBytes: 20, format: "zarr", columns: null, version: "v1", modifiedAt: "2026-12-01T00:00:00Z" };
+        (await upsertListedFiles(pool, "d1", [{ ...dataset, fileKey: null, kind: "dataset", dataset: "zarr", members: 2 }]))._unsafeUnwrap();
 
         expect((await hits({ reach: reachOfA([place]), text: "cells.zarr", vector: null })).sort()).toEqual([
             ["A", "output", chunk, "path+path"],
@@ -776,49 +804,50 @@ describe("one file gives one hit", () => {
         expect(await hits({ reach, text: "padj" })).toEqual([["d1", "project-file", COPY, "column"]]);
     });
 
-    it("changes no hit for a place in an index root outside the reach", async () => {
-        const outside = { analysisId: "A", indexRootId: "other", folder: "out/A" };
+    it("changes nothing for a place in an index root outside the reach", async () => {
+        const outside = placeOf("A", "other", "out/A");
         const query = { vector: NEAR, minSimilarity: EVERY_NOTE, ...searchedText("padj"), limit: 10 };
 
-        expect(await hits({ reach: reachOfA([outside]), text: "padj" })).toEqual([
-            ["A", "output", DE, "column"],
-            ["d1", "project-file", COPY, "column"],
-        ]);
-        expect(await hits({ reach: reachOfA([outside, place]), text: "padj" })).toEqual([["A", "output", DE, "column"]]);
+        expect(await hits({ reach: reachOfA([outside]), text: "padj" })).toEqual([["d1", "project-file", COPY, "column"]]);
         expect(fileSearchStatement({ ...query, reach: reachOfA([outside]) })).toEqual(fileSearchStatement({ ...query, reach: reachOfA() }));
+    });
+
+    it("takes an output place at the root of a drive", async () => {
+        await output(A, "runs/r2/x.csv");
+        await stored("A", "d1", ["runs/r2/x.csv"], "");
+
+        expect(await hits({ reach: reachOfA([placeOf("A", "d1", "")]), text: "x.csv", vector: null })).toEqual([["A", "output", "runs/r2/x.csv", "name+name"]]);
     });
 
     it("compares no set of rows with each file directly after a mass write, before the statistics know the project", async () => {
         const count = 400;
-        for (const table of ["cortex_items", "cortex_file_notes"]) await pool.query(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
+        for (const table of ["cortex_outputs", "cortex_listed_files", "cortex_file_notes", "cortex_group_notes"]) {
+            await pool.query(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
+        }
         await pool.query(
-            // A third of the outputs has its copy in the protected index root `d2`, and a third in a gone one, which the output
-            // place lists again.
-            `INSERT INTO cortex_items (owner_id, owner_kind, path, origin, shape, size_bytes, format, hash, run_id, step_id, step_title, role, artifact_type, group_key,
-                 stored_version, stored_index_root_id)
-             SELECT 'A', 'analysis', 'bulk/' || g || '.csv', 'step', 'file', 1, 'csv', 'h', 'r1', 's1', 'S', 'output', 'output', 'g' || g,
-                 CASE WHEN g % 3 < 2 THEN 'v1' END, CASE g % 3 WHEN 0 THEN 'd2' WHEN 1 THEN 'gone' END
+            `INSERT INTO cortex_outputs (analysis_id, path, origin, shape, size_bytes, format, hash, run_id, step_id, step_title, role, artifact_type, group_key, file_key)
+             SELECT 'A', 'bulk/' || g || '.csv', 'step', 'file', 1, 'csv', 'h', 'r1', 's1', 'S', 'output', 'output', 'g' || g, 'k' || g
+             FROM generate_series(1, $1::int) g`,
+            [count],
+        );
+        // A third of the outputs is at its own place, a third moved in the open drive, and a third is in the protected drive.
+        await pool.query(
+            `INSERT INTO cortex_listed_files (index_root_id, path, file_key, version, size_bytes, shape, modified_at)
+             SELECT CASE g % 3 WHEN 0 THEN 'd2' ELSE 'd1' END, CASE g % 3 WHEN 1 THEN 'out/A/bulk/' ELSE 'moved/' END || g || '.csv', 'k' || g, 'v1', 1, 'file', now()
              FROM generate_series(1, $1::int) g`,
             [count],
         );
         await pool.query(
-            `INSERT INTO cortex_items (owner_id, owner_kind, path, origin, shape, size_bytes, format, version, modified_at)
-             SELECT 'd1', 'index_root', 'out/A/bulk/' || g || '.csv', 'listed', 'file', 1, 'csv', 'v1', now() FROM generate_series(1, $1::int) g`,
+            `INSERT INTO cortex_file_notes (file_key, analysis_id, target, words, kind, embedding)
+             SELECT 'k' || g, 'A', 'item', 'a table', 'result-table', '[1,0,0]' FROM generate_series(1, $1::int) g`,
             [count],
         );
         await pool.query(
-            `INSERT INTO cortex_file_notes (owner_id, owner_kind, target, key, words, kind, embedding)
-             SELECT owner_id, owner_kind, 'item', path, 'a table', 'result-table', '[1,0,0]' FROM cortex_items WHERE path LIKE '%bulk/%'`,
-        );
-        await pool.query(
-            `INSERT INTO cortex_file_notes (owner_id, owner_kind, target, key, name, pattern, files, words, kind, embedding)
+            `INSERT INTO cortex_group_notes (owner_id, owner_kind, target, key, name, pattern, files, words, kind, embedding)
              SELECT 'A', 'analysis', 'group', 'g' || g, 'tables', 'bulk/{n}.csv', 1, 'a group', 'result-table', '[1,0,0]' FROM generate_series(1, $1::int) g`,
             [count],
         );
-        await pool.query(
-            `INSERT INTO cortex_file_notes (owner_id, owner_kind, target, key, name, seen_in, embedding)
-             VALUES ('A', 'analysis', 'dimension', 'dimension/csv', 'csv', '[]', '[1,0,0]')`,
-        );
+        await analysisDimension("A", "dimension/csv", "csv");
         const reach: FileSearchReach = { ...reachOfA([place]), indexRootIds: ["d1", "d2"], namesOnly: { analysisIds: [], indexRootIds: ["d2"] } };
         type PlanNode = {
             "Subplan Name"?: string;
@@ -839,20 +868,9 @@ describe("one file gives one hit", () => {
             );
             const loopsOf = (part: string): number | undefined => nodes.find((node) => node["Subplan Name"] === `CTE ${part}`)?.["Actual Loops"];
 
-            expect(loopsOf("reopened")).toBeGreaterThan(0);
-            expect(loopsOf("shielded")).toBeGreaterThan(0);
+            for (const part of ["shut", "unlisted", "shielded"]) expect(loopsOf(part)).toBeGreaterThan(0);
             expect(thrownAway).toBeLessThan(10 * count);
         }
-    });
-
-    it("takes a folder at the root of a drive", async () => {
-        await listed(DRIVE, [DE]);
-        const rootPlace = { analysisId: "A", indexRootId: "d1", folder: "" };
-
-        expect(await hits({ reach: reachOfA([rootPlace]), text: "de.csv" })).toEqual([
-            ["A", "output", DE, "name+name"],
-            ["d1", "project-file", COPY, "name+name"],
-        ]);
     });
 });
 
@@ -863,9 +881,9 @@ describe("the folders of the output places", () => {
     /** The files of the drive that stay hits: each one that no output place covers. */
     async function driveFiles(outputs: FileSearchReach["outputs"], paths: readonly string[]): Promise<{ words: string[]; meaning: string[] }> {
         await listed(DRIVE, paths);
-        await notes(
+        await driveNotes(
             DRIVE,
-            paths.map((path) => itemNote(path, "a copy on the drive")),
+            paths.map((path) => fileNote(keyIn(DRIVE, path), "a copy on the drive")),
         );
         const reach = reachOfA(outputs);
         const onDrive = async (query: Query): Promise<string[]> =>
@@ -883,10 +901,7 @@ describe("the folders of the output places", () => {
         await output(A, "cohort.csv");
         await output(B, "visit");
         await listed(DRIVE, ["group/cohort.csv", "dimension/visit"]);
-        await notes(DRIVE, [
-            groupNote("group/cohort.csv", { name: "cohort" }),
-            { note: { target: "dimension", key: "dimension/visit", name: "visit", seenIn: [] }, embedding: NEAR, textDigest: null },
-        ]);
+        await driveNotes(DRIVE, [groupNote("group/cohort.csv", { name: "cohort" }), dimensionNote("dimension/visit", "visit")]);
         const reach = reachOfA([at("A", "group"), at("B", "dimension")]);
 
         expect(await hits({ reach, vector: null, text: "cohort" })).toEqual([
@@ -910,16 +925,16 @@ describe("the folders of the output places", () => {
         // Only a file of an index root asks for the covered set.
         await listed(DRIVE, ["out/x.csv"]);
         await pool.query(
-            `INSERT INTO cortex_items (owner_id, owner_kind, path, origin, shape, size_bytes, format, hash, run_id, step_id, step_title, role, artifact_type)
-             SELECT 'D', 'analysis', 'bulk/' || g || '.csv', 'step', 'file', 1, 'csv', 'h', 'r1', 's1', 'S', 'output', 'output' FROM generate_series(1, 2000) g`,
+            `INSERT INTO cortex_outputs (analysis_id, path, origin, shape, size_bytes, format, hash, run_id, step_id, step_title, role, artifact_type)
+             SELECT 'D', 'bulk/' || g || '.csv', 'step', 'file', 1, 'csv', 'h', 'r1', 's1', 'S', 'output', 'output' FROM generate_series(1, 2000) g`,
         );
-        await pool.query("ANALYZE cortex_items, cortex_file_notes");
+        await pool.query("ANALYZE cortex_outputs, cortex_listed_files, cortex_file_notes");
         type PlanNode = { Alias?: string; "Actual Rows": number; "Rows Removed by Filter"?: number; "Actual Loops": number; Plans?: PlanNode[] };
         const nodesOf = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodesOf)];
         const statement = fileSearchStatement({ reach: reachOfA([at("A", "out"), at("B", "out-b")]), vector: null, ...searchedText("csv"), limit: 10 });
 
         const { rows } = await pool.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${statement.text}`, statement.values);
-        const scans = rows.flatMap((row) => nodesOf(row["QUERY PLAN"][0].Plan)).filter((node) => node.Alias === "a");
+        const scans = rows.flatMap((row) => nodesOf(row["QUERY PLAN"][0].Plan)).filter((node) => node.Alias === "o");
         const read = scans.reduce((sum, node) => sum + (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0)) * node["Actual Loops"], 0);
 
         expect(read).toBeGreaterThan(0);
@@ -1066,13 +1081,13 @@ describe("the words of a search", () => {
     it("gives the group of a note as the one hit, and no file of the group", async () => {
         const paths = ["raw/a.cel", "raw/b.cel"];
         await listed(DRIVE, paths);
-        await notes(DRIVE, [groupNote("arrays", { note: { description: "microarray intensities", kind: "measurements" } })]);
+        const generation = await driveNotes(DRIVE, [groupNote("arrays", { note: { description: "microarray intensities", kind: "measurements" } })]);
         (
-            await setItemGroups(
+            await setListedGroups(
                 pool,
                 DRIVE,
                 paths.map((path) => ({ path, key: "arrays" })),
-                { kind: "listed", generation: "0" },
+                generation,
             )
         )._unsafeUnwrap();
 
@@ -1081,16 +1096,16 @@ describe("the words of a search", () => {
 
     it("orders the hits by the whole text in the name, then by the weakest place of the words", async () => {
         await listed(DRIVE, ["raw_counts.csv", "counts_raw.csv", "raw/counts.csv", "noted.csv"]);
-        await listed(DRIVE, ["table.csv"], ["raw_counts"]);
-        await notes(DRIVE, [itemNote("noted.csv", "raw counts")]);
+        await listed(DRIVE, ["table.csv"], { columns: ["raw_counts"] });
+        await driveNotes(DRIVE, [fileNote(keyIn(DRIVE, "noted.csv"), "raw counts")]);
 
         expect(await entries("raw_counts")).toEqual(["raw_counts.csv", "counts_raw.csv", "raw/counts.csv", "table.csv", "noted.csv"]);
     });
 
     it("gives a hit the group of its weakest word", async () => {
         await listed(DRIVE, ["liver.csv"]);
-        await listed(DRIVE, ["x.csv"], ["liver", "counts"]);
-        await notes(DRIVE, [itemNote("liver.csv", "counts")]);
+        await listed(DRIVE, ["x.csv"], { columns: ["liver", "counts"] });
+        await driveNotes(DRIVE, [fileNote(keyIn(DRIVE, "liver.csv"), "counts")]);
 
         expect(await entries("liver counts")).toEqual(["x.csv", "liver.csv"]);
     });
@@ -1128,7 +1143,7 @@ describe("the reason of a hit", () => {
     });
 
     it("gives the name and the pattern of a group, and a column of a dimension", async () => {
-        await notes(DRIVE, [
+        await driveNotes(DRIVE, [
             groupNote("plots", { name: "volcano", pattern: "figures/{gene}.png", note: null }),
             {
                 note: {
@@ -1167,11 +1182,8 @@ describe("the time of a file", () => {
     it("gives the last change of a listed file, the first write of an output, and null for a group and a dimension", async () => {
         await listed(DRIVE, ["drive.csv"]);
         await output(A, "out.csv");
-        await pool.query("UPDATE cortex_items SET created_at = '2026-11-01T00:00:00Z' WHERE path = 'out.csv'");
-        await notes(DRIVE, [
-            groupNote("g"),
-            { note: { target: "dimension", key: "dimension/visit", name: "visit", seenIn: [] }, embedding: NEAR, textDigest: null },
-        ]);
+        await pool.query("UPDATE cortex_outputs SET created_at = '2026-11-01T00:00:00Z' WHERE path = 'out.csv'");
+        await driveNotes(DRIVE, [groupNote("g"), dimensionNote("dimension/visit", "visit")]);
 
         const found = (await search({ text: "csv" }))._unsafeUnwrap().hits;
 
@@ -1184,130 +1196,318 @@ describe("the time of a file", () => {
     });
 });
 
-describe("an output that its open output place lists again is open", () => {
+describe("the rights on the words of a file come from the drives that list it now", () => {
     const OTHER = "runs/r1/de/output/other.csv";
-    const place = { analysisId: "A", indexRootId: "d1", folder: "out" };
-    /** The index roots `d1` and `d2` are open. The stored copies are in `gone`. */
-    const reach: FileSearchReach = { ownAnalysisId: null, analysisIds: ["A"], indexRootIds: ["d1", "d2"], outputs: [place], namesOnly: ALL_OPEN };
+    const KEY = "k-treated";
+    /** The index root `d1` is open, and `d2` is protected. */
+    const reach: FileSearchReach = {
+        ownAnalysisId: null,
+        analysisIds: ["A"],
+        indexRootIds: ["d1", "d2"],
+        outputs: [],
+        namesOnly: { analysisIds: [], indexRootIds: ["d2"] },
+    };
+    const atD1: FileSearchReach = { ...reach, outputs: [placeOf("A", "d1")] };
+    const atD2: FileSearchReach = { ...reach, outputs: [placeOf("A", "d2")] };
 
     beforeEach(async () => {
         await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('d2', 'pending')");
-        await output(A, DE);
-        await notes(A, [
-            itemNote(DE, "treated cells"),
-            { ...groupNote("g", { note: { description: "treated plots", kind: "figure" } }), step: STEP },
-            { note: { target: "dimension", key: "dimension/treated", name: "treated", seenIn: [] }, embedding: NEAR, textDigest: null },
+    });
+
+    const found = async (view: FileSearchReach, text: string): Promise<unknown[][]> =>
+        (await search({ reach: view, vector: null, text }))._unsafeUnwrap().hits.map((hit) => [hit.owner, hit.entry, hit.title, hit.words]);
+    const root = (indexRootId: string) => ({ kind: "index_root", indexRootId });
+    const analysis = (analysisId: string) => ({ kind: "analysis", analysisId });
+
+    async function treatedFile(indexRootId: string): Promise<void> {
+        await listed(indexRootId, ["a.csv"], { fileKey: KEY, columns: ["padj"] });
+        await driveNotes(indexRootId, [fileNote(KEY, "treated", NEAR, "Dose")]);
+    }
+
+    it("gives no words of a file that moved from an open drive to a protected drive", async () => {
+        await treatedFile("d1");
+        await listed("d2", ["b.csv"], { fileKey: KEY });
+        await gone("d1", "a.csv");
+
+        for (const word of ["treated", "dose", "padj"]) expect(await found(reach, word)).toEqual([]);
+        expect(await found(reach, "b.csv")).toEqual([[root("d2"), "b.csv", null, ""]]);
+        expect((await search({ reach }))._unsafeUnwrap().hits).toEqual([]);
+    });
+
+    it("gives the words of a file that moved from a protected drive to an open drive", async () => {
+        await treatedFile("d2");
+        await listed("d1", ["b.csv"], { fileKey: KEY });
+        await gone("d2", "a.csv");
+
+        expect(await found(reach, "treated")).toEqual([[root("d1"), "b.csv", "Dose", "treated"]]);
+    });
+
+    it("lets the protected drive win over the open drive", async () => {
+        await treatedFile("d1");
+        await listed("d2", ["b.csv"], { fileKey: KEY });
+
+        expect(await found(reach, "treated")).toEqual([]);
+        expect(await found(reach, "csv")).toEqual([
+            [root("d1"), "a.csv", null, ""],
+            [root("d2"), "b.csv", null, ""],
         ]);
-        (await setItemGroups(pool, A, [{ path: DE, key: "g" }], { kind: "step", ...STEP }))._unsafeUnwrap();
-        await storedGone(DE);
     });
 
-    async function storedGone(path: string): Promise<void> {
-        const files = [{ path, sizeBytes: 10, version: "v1" }];
-        (await recordStoredFiles(pool, { analysisId: "A", indexRootId: "gone", folder: "out" }, files))._unsafeUnwrap();
-    }
+    it("gives only the words of the profile to another project with the same drive", async () => {
+        await output(A, DE);
+        await notes(A, [itemNote(DE, "treated cells")]);
+        await stored("A", "d1", [DE]);
+        await listed("d1", ["meta.csv"]);
+        await driveNotes("d1", [fileNote(keyIn("d1", "meta.csv"), "treated samples")]);
 
-    type Other = { version?: string; sizeBytes?: number } | Extract<ItemShape, { kind: "dataset" }>;
-
-    async function listedAt(indexRootId: string, path: string, over: Other = {}): Promise<void> {
-        const item = { path, sizeBytes: 10, format: "csv", columns: null, version: "v1", modifiedAt: "2026-12-01T00:00:00.000Z", kind: "file" as const };
-        (await upsertListedItems(pool, { kind: "index_root", indexRootId }, [{ ...item, ...over }]))._unsafeUnwrap();
-    }
-
-    const treated = async (over: Partial<FileSearchReach> = {}): Promise<string[]> => (await entries("treated", { reach: { ...reach, ...over } })).sort();
-
-    it("gives its note, its group, and its dimension again, by words and by meaning", async () => {
-        await listedAt("d1", `out/${DE}`);
-
-        expect(await treated()).toEqual(["dimension/treated", "g", DE]);
-        const meant = (await search({ reach }))._unsafeUnwrap().hits;
-        expect(meant.map((hit) => hit.entry).sort()).toEqual(["dimension/treated", "g", DE]);
+        expect(await found({ ...reach, analysisIds: ["D"] }, "treated")).toEqual([[root("d1"), "meta.csv", null, "treated samples"]]);
     });
 
-    it("takes a folder at the top of the index root", async () => {
-        await listedAt("d1", DE);
+    it("gives no words of a deleted analysis, and keeps the file of the drive", async () => {
+        const purged: AnalysisOwner = { kind: "analysis", analysisId: "purged", projectId: "P" };
+        await output(purged, DE);
+        await notes(purged, [itemNote(DE, "treated cells")]);
+        await stored("purged", "d1", [DE]);
 
-        expect(await treated({ outputs: [{ ...place, folder: "" }] })).toContain(DE);
-    });
-
-    it("looks for each output in the folder of its own analysis", async () => {
-        await output(B, DE);
-        await notes(B, [itemNote(DE, "treated controls")]);
-        const files = [{ path: DE, sizeBytes: 10, version: "v1" }];
-        (await recordStoredFiles(pool, { analysisId: "B", indexRootId: "gone", folder: "out" }, files))._unsafeUnwrap();
-        const both = { ...reach, analysisIds: ["A", "B"], outputs: [place, { analysisId: "B", indexRootId: "d1", folder: "b-out" }] };
-        await listedAt("d1", `b-out/${DE}`);
-
-        const hits = (await search({ reach: both, vector: null, text: "treated" }))._unsafeUnwrap().hits;
-
-        expect(hits.map((hit) => [hit.owner, hit.entry])).toEqual([[{ kind: "analysis", analysisId: "B" }, DE]]);
-    });
-
-    it("opens nothing for a stored copy in a protected index root, also when another analysis has the same copy at the same place", async () => {
-        await output(B, DE);
-        await notes(B, [itemNote(DE, "treated controls")]);
-        const files = [{ path: DE, sizeBytes: 10, version: "v1" }];
-        (await recordStoredFiles(pool, { analysisId: "B", indexRootId: "shut", folder: "out" }, files))._unsafeUnwrap();
-        await listedAt("d1", `out/${DE}`);
-        const both: FileSearchReach = {
-            ownAnalysisId: null,
-            analysisIds: ["A", "B"],
-            indexRootIds: ["d1", "d2", "shut"],
-            outputs: [place, { ...place, analysisId: "B" }],
-            namesOnly: { analysisIds: [], indexRootIds: ["shut"] },
+        const workflows: WorkflowPurger = {
+            findByIdPrefix: () => okAsync([]),
+            cancel: () => okAsync(undefined),
+            deleteWorkflows: () => okAsync(0),
         };
+        (await createAnalysisPurge({ pool, workflows }).purgeAnalysis("purged"))._unsafeUnwrap();
 
-        const hits = (await search({ reach: both, vector: null, text: "treated", types: ["output"] }))._unsafeUnwrap().hits;
-
-        expect(hits.map((hit) => [hit.owner, hit.entry])).toEqual([[{ kind: "analysis", analysisId: "A" }, DE]]);
+        const view = { ...reach, analysisIds: ["purged"] };
+        expect(await found(view, "treated")).toEqual([]);
+        expect(await found(view, "de.csv")).toEqual([[root("d1"), `out/${DE}`, null, ""]]);
     });
 
-    it("keeps the group and the dimension protected while one of their files is", async () => {
-        await listedAt("d1", `out/${DE}`);
+    it.each<[string, FileSearchReach, string]>([
+        ["in no drive of the view", reach, "gone"],
+        ["in a protected drive", atD2, "d2"],
+    ])("gives a stored output %s by its path only", async (_where, view, indexRootId) => {
+        await output(A, DE, ["padj"]);
+        await notes(A, [itemNote(DE, "treated cells")]);
+        await stored("A", indexRootId, [DE]);
+
+        for (const word of ["treated", "padj"]) expect(await found(view, word)).toEqual([]);
+        expect(await found(view, "de.csv")).toEqual([[analysis("A"), DE, null, ""]]);
+    });
+
+    it("gives an output with no key by its analysis", async () => {
+        await output(A, DE);
+        await notes(A, [itemNote(DE, "treated cells")]);
+
+        expect(await found(reach, "treated")).toEqual([[analysis("A"), DE, null, "treated cells"]]);
+        const shut = { ...reach, namesOnly: { analysisIds: ["A"], indexRootIds: ["d2"] } };
+        expect(await found(shut, "treated")).toEqual([]);
+        expect(await found(shut, "de.csv")).toEqual([[analysis("A"), DE, null, ""]]);
+    });
+
+    it("gives only the new output after the output place moved to an open drive", async () => {
+        await output(A, DE);
         await output(A, OTHER);
-        (
-            await setItemGroups(
-                pool,
-                A,
-                [DE, OTHER].map((path) => ({ path, key: "g" })),
-                { kind: "step", ...STEP },
-            )
-        )._unsafeUnwrap();
-        await storedGone(OTHER);
+        await notes(A, [itemNote(DE, "treated cells"), itemNote(OTHER, "treated controls")]);
+        await stored("A", "d2", [DE]);
+        await stored("A", "d1", [OTHER]);
 
-        expect(await treated()).toEqual([DE]);
+        expect(await found(atD1, "treated")).toEqual([[analysis("A"), OTHER, null, "treated controls"]]);
     });
 
-    it.each([
-        ["another version", "d1", `out/${DE}`, { version: "v2" }],
-        ["another size", "d1", `out/${DE}`, { sizeBytes: 11 }],
-        ["another shape", "d1", `out/${DE}`, { kind: "dataset", dataset: "zarr", members: 1 } as const],
-        ["another folder", "d1", `else/${DE}`, {}],
-        ["an open index root that is not the output place", "d2", `out/${DE}`, {}],
-    ])("stays protected when the file is listed with %s", async (_what, indexRootId, path, over) => {
-        await listedAt(indexRootId, path, over);
+    it("gives the words again after a new mount of an open drive", async () => {
+        await output(A, DE);
+        await notes(A, [itemNote(DE, "treated cells")]);
+        await stored("A", "gone", [DE]);
 
-        expect(await treated()).toEqual([]);
-        expect((await search({ reach }))._unsafeUnwrap().hits.map((hit) => hit.entry)).not.toContain(DE);
+        expect(await found(atD1, "treated")).toEqual([]);
+        await listed("d1", [`out/${DE}`], { fileKey: outputKey("A", DE) });
+
+        expect(await found(atD1, "treated")).toEqual([[analysis("A"), DE, null, "treated cells"]]);
     });
 
-    it.each<[string, Partial<FileSearchReach>]>([
-        ["the output place is a protected index root", { namesOnly: { analysisIds: [], indexRootIds: ["d1"] } }],
-        ["the view has no output place", { outputs: [] }],
-        [
-            "the reach still names its stored index root as protected",
-            { indexRootIds: ["d1", "d2", "gone"], namesOnly: { analysisIds: [], indexRootIds: ["gone"] } },
-        ],
-        ["the outputs of the analysis are protected", { namesOnly: { analysisIds: ["A"], indexRootIds: [] } }],
-    ])("stays protected when %s", async (_what, over) => {
-        await listedAt("d1", `out/${DE}`);
+    it("gives no group and no dimension with one file in a protected drive", async () => {
+        await output(A, DE);
+        await output(A, OTHER);
+        await notes(A, [stepGroup("g", { note: { description: "treated plots", kind: "figure" } })]);
+        await analysisDimension("A", "dimension/treated", "treated");
+        await grouped("A", [DE, OTHER], "g");
+        await stored("A", "d1", [DE, OTHER]);
+        const entries = async () => (await found(atD1, "treated")).map(([, entry]) => entry).sort();
 
-        expect(await treated(over)).toEqual([]);
+        expect(await entries()).toEqual(["dimension/treated", "g"]);
+        await listed("d2", ["moved.csv"], { fileKey: outputKey("A", OTHER) });
+        await gone("d1", `out/${OTHER}`);
+
+        expect(await entries()).toEqual([]);
+        expect((await search({ reach: atD1 }))._unsafeUnwrap().hits).toEqual([]);
+        // An open file of the group gets no words of the group, which speak for the protected file too.
+        expect(await found(atD1, "de.csv")).toEqual([[analysis("A"), DE, null, ""]]);
+    });
+
+    const entriesOf = async (view: FileSearchReach, text: string): Promise<string[]> => (await entries(text, { reach: view })).sort();
+
+    it("gives no group and no dimension of an open drive with a file that a protected drive lists too", async () => {
+        const open: FileSearchReach = { ...reach, namesOnly: ALL_OPEN };
+        await listed("d1", ["g/a.csv", "g/b.csv", "other.csv"]);
+        const generation = await driveNotes("d1", [
+            groupNote("g", { note: { description: "treated plots", kind: "figure" } }),
+            dimensionNote("dimension/treated", "treated"),
+            fileNote(keyIn("d1", "other.csv"), "a table"),
+        ]);
+        const groups = ["g/a.csv", "g/b.csv"].map((path) => ({ path, key: "g" }));
+        (await setListedGroups(pool, "d1", groups, generation))._unsafeUnwrap();
+
+        // A protected file outside the group speaks against the dimension only.
+        await listed("d2", ["other-copy.csv"], { fileKey: keyIn("d1", "other.csv") });
+        expect(await entriesOf(reach, "treated")).toEqual(["g"]);
+        expect((await search({ reach }))._unsafeUnwrap().hits.map((hit) => hit.entry)).toEqual(["g"]);
+        expect(await found(reach, "b.csv")).toEqual([[root("d1"), "g/b.csv", null, "treated plots"]]);
+
+        await listed("d2", ["copy.csv"], { fileKey: keyIn("d1", "g/a.csv") });
+
+        expect(await entriesOf(reach, "treated")).toEqual([]);
+        expect((await search({ reach }))._unsafeUnwrap().hits).toEqual([]);
+        expect(await found(reach, "b.csv")).toEqual([[root("d1"), "g/b.csv", null, ""]]);
+        expect(await entriesOf(open, "treated")).toEqual(["dimension/treated", "g"]);
+    });
+
+    /** The index root `d1` with the groups `g` and `h` of its profile. */
+    async function twoGroups(): Promise<void> {
+        await listed("d1", ["g/a.csv", "g/b.csv", "h/c.csv"]);
+        const generation = await driveNotes("d1", [
+            groupNote("g", { note: { description: "treated plots", kind: "figure" } }),
+            groupNote("h", { note: { description: "treated maps", kind: "figure" } }),
+        ]);
+        const groups = [
+            { path: "g/a.csv", key: "g" },
+            { path: "g/b.csv", key: "g" },
+            { path: "h/c.csv", key: "h" },
+        ];
+        (await setListedGroups(pool, "d1", groups, generation))._unsafeUnwrap();
+    }
+
+    const byMeaningOf = async (view: FileSearchReach): Promise<string[]> =>
+        (await search({ reach: view }))
+            ._unsafeUnwrap()
+            .hits.map((hit) => hit.entry)
+            .sort();
+
+    it("keeps a group shut when a look sees its protected member at a new path", async () => {
+        await twoGroups();
+        await listed("d2", ["copy.csv"], { fileKey: keyIn("d1", "g/a.csv") });
+        await listed("d1", ["moved/a.csv"], { fileKey: keyIn("d1", "g/a.csv") });
+        await gone("d1", "g/a.csv");
+
+        expect(await entriesOf(reach, "treated")).toEqual(["h"]);
+        expect(await byMeaningOf(reach)).toEqual(["h"]);
+        expect(await found(reach, "b.csv")).toEqual([[root("d1"), "g/b.csv", null, ""]]);
+    });
+
+    it("gives no group of an index root with a protected file of no group and no words of a profile", async () => {
+        await twoGroups();
+        await listed("d1", ["new.csv"]);
+        await listed("d2", ["copy.csv"], { fileKey: keyIn("d1", "new.csv") });
+
+        expect(await entriesOf(reach, "treated")).toEqual([]);
+        expect(await byMeaningOf(reach)).toEqual([]);
+        expect(await found(reach, "b.csv")).toEqual([[root("d1"), "g/b.csv", null, ""]]);
+
+        await gone("d2", "copy.csv");
+
+        expect(await entriesOf(reach, "treated")).toEqual(["g", "h"]);
+        expect(await found(reach, "b.csv")).toEqual([[root("d1"), "g/b.csv", null, "treated plots"]]);
+    });
+
+    it("keeps the groups open for a protected file that the profile described alone", async () => {
+        await twoGroups();
+        await listed("d1", ["alone.csv"]);
+        await driveNotes("d1", [fileNote(keyIn("d1", "alone.csv"), "treated cells")]);
+        await listed("d2", ["copy.csv"], { fileKey: keyIn("d1", "alone.csv") });
+
+        expect(await entriesOf(reach, "treated")).toEqual(["g", "h"]);
+        expect(await byMeaningOf(reach)).toEqual(["g", "h"]);
+        expect(await found(reach, "b.csv")).toEqual([[root("d1"), "g/b.csv", null, "treated plots"]]);
+    });
+
+    it("gives no run, no step, no title of a step, and no thread for a hit that is not open", async () => {
+        const report = "session/report.csv";
+        await output(A, DE);
+        const origin = { by: "thread", threadId: "t1", hash: "h" } as const;
+        (await upsertSessionOutput(pool, A, { path: report, sizeBytes: 10, format: "csv", columns: null, origin }))._unsafeUnwrap();
+        await stored("A", "d2", [DE, report]);
+        const originsOf = async (view: FileSearchReach): Promise<Record<string, unknown>> =>
+            Object.fromEntries((await search({ reach: view, vector: null, text: "csv" }))._unsafeUnwrap().hits.map((hit) => [hit.entry, hit.origin]));
+        const none = { runId: null, stepId: null, stepTitle: null, threadId: null };
+
+        // The outputs at their places, and then the listed rows of a reach with no place.
+        expect(await originsOf(atD2)).toEqual({ [DE]: none, [report]: none });
+        expect(await originsOf(reach)).toEqual({ [`out/${DE}`]: none, [`out/${report}`]: none });
+        expect(await originsOf({ ...atD2, namesOnly: ALL_OPEN })).toEqual({
+            [DE]: { runId: "r1", stepId: "de", stepTitle: "Differential expression", threadId: null },
+            [report]: { runId: null, stepId: null, stepTitle: null, threadId: "t1" },
+        });
+    });
+
+    it("lets the protected drive win over the open drive by meaning, and on each page of a search by words", async () => {
+        await treatedFile("d1");
+        await listed("d1", ["c.csv"]);
+        await driveNotes("d1", [fileNote(keyIn("d1", "c.csv"), "treated", FAR)]);
+        await listed("d2", ["b.csv"], { fileKey: KEY });
+
+        const byMeaning = (await search({ reach }))._unsafeUnwrap().hits;
+        expect(byMeaning.map((hit) => [hit.entry, hit.words, hit.score])).toEqual([["c.csv", "treated", 0]]);
+
+        const pages: [string, string][] = [];
+        let after: FileSearchPosition | undefined;
+        do {
+            const page = (await searchFiles(pool, { reach, vector: null, ...searchedText("csv"), limit: 1, after }))._unsafeUnwrap();
+            pages.push(...page.hits.map((hit): [string, string] => [hit.entry, hit.words]));
+            after = page.last ?? undefined;
+        } while (after !== undefined);
+        expect(pages).toEqual([
+            ["a.csv", ""],
+            ["b.csv", ""],
+            ["c.csv", "treated"],
+        ]);
+    });
+
+    it("hides the title, the note, the columns, the group, and the dimension of a drive that becomes protected, and shows each again", async () => {
+        const shut: FileSearchReach = { ...reach, namesOnly: { analysisIds: [], indexRootIds: ["d1", "d2"] } };
+        const open: FileSearchReach = { ...reach, namesOnly: ALL_OPEN };
+        await listed("d1", ["raw/a.csv", "raw/p1.csv"], { columns: ["padj"] });
+        const generation = await driveNotes("d1", [
+            fileNote(keyIn("d1", "raw/a.csv"), "treated cells", NEAR, "Volcano"),
+            groupNote("g", { name: "cohort", note: { description: "plots of each sample", kind: "figure" } }),
+            dimensionNote("dimension/cohort", "cohort"),
+        ]);
+        (await setListedGroups(pool, "d1", [{ path: "raw/p1.csv", key: "g" }], generation))._unsafeUnwrap();
+        const read = async (view: FileSearchReach): Promise<unknown[]> => {
+            const answers: unknown[] = [];
+            for (const word of ["treated", "padj", "cohort"]) answers.push(await entriesOf(view, word));
+            const byMeaning = (await search({ reach: view }))._unsafeUnwrap().hits;
+            answers.push(byMeaning.map((hit) => [hit.entry, hit.title]).sort());
+            return answers;
+        };
+        const whenOpen = [
+            ["raw/a.csv"],
+            ["raw/a.csv", "raw/p1.csv"],
+            ["dimension/cohort", "g"],
+            [
+                ["dimension/cohort", null],
+                ["g", null],
+                ["raw/a.csv", "Volcano"],
+            ],
+        ];
+
+        expect(await read(open)).toEqual(whenOpen);
+        expect(await read(shut)).toEqual([[], [], [], []]);
+        expect(await read(open)).toEqual(whenOpen);
     });
 });
 
 describe("a protected file matches by its name and its path only", () => {
-    const CLINIC = { kind: "index_root", indexRootId: "d2" } as const;
+    const CLINIC = "d2";
+    /** The outputs of `A` have their place in the index root. */
+    const placed = (reach: FileSearchReach, indexRootId = "d2"): FileSearchReach => ({ ...reach, outputs: [placeOf("A", indexRootId)] });
     const open: FileSearchReach = { ownAnalysisId: null, analysisIds: ["A", "B"], indexRootIds: ["d1", "d2"], outputs: [], namesOnly: ALL_OPEN };
     /** The index root `d2` is protected. */
     const clinic: FileSearchReach = { ...open, namesOnly: { analysisIds: [], indexRootIds: ["d2"] } };
@@ -1318,23 +1518,12 @@ describe("a protected file matches by its name and its path only", () => {
         await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('d2', 'pending')");
     });
 
-    async function stored(analysisId: string, indexRootId: string, paths: readonly string[]): Promise<void> {
-        const files = paths.map((path) => ({ path, sizeBytes: 10, version: "v1" }));
-        (await recordStoredFiles(pool, { analysisId, indexRootId, folder: "out" }, files))._unsafeUnwrap();
-    }
-
-    async function grouped(owner: AnalysisOwner, paths: readonly string[], key: string): Promise<void> {
-        const groups = paths.map((path) => ({ path, key }));
-        (await setItemGroups(pool, owner, groups, { kind: "step", ...STEP }))._unsafeUnwrap();
-    }
-
-    function titled(path: string, title: string, description: string, embedding: number[] = NEAR): NoteWrite {
-        return { note: { target: "item", path, note: { title, description, kind: "result-table" } }, embedding, textDigest: null };
-    }
-
-    function dimension(key: string, name: string): NoteWrite {
-        return { note: { target: "dimension", key, name, seenIn: [] }, embedding: NEAR, textDigest: null };
-    }
+    const titled = (path: string, title: string, description: string): NoteWrite<StepNote> => ({
+        note: { target: "item", path, note: { title, description, kind: "result-table" } },
+        embedding: NEAR,
+        textDigest: null,
+    });
+    const titledFile = (path: string, title: string, description: string): NoteWrite<ProfileNote> => fileNote(keyIn(CLINIC, path), description, NEAR, title);
 
     const found = async (reach: FileSearchReach, text: string): Promise<[string, string][]> =>
         (await search({ reach, vector: null, text }))._unsafeUnwrap().hits.map((hit) => [hit.entry, placesOf(hit)]);
@@ -1343,8 +1532,8 @@ describe("a protected file matches by its name and its path only", () => {
     const bare = (entry: string): unknown[] => [entry, null, "", "none", null];
 
     it("gives no hit for a word of its title, its note, or its columns, and gives its path with no word of a note", async () => {
-        await listed(CLINIC, ["raw/a.csv"], ["padj"]);
-        await notes(CLINIC, [titled("raw/a.csv", "Volcano", "treated cells")]);
+        await listed(CLINIC, ["raw/a.csv"], { columns: ["padj"] });
+        await driveNotes(CLINIC, [titledFile("raw/a.csv", "Volcano", "treated cells")]);
 
         for (const word of ["volcano", "treated", "padj"]) expect(await found(clinic, word)).toEqual([]);
         const [hit, ...more] = (await search({ reach: clinic, text: "raw" }))._unsafeUnwrap().hits;
@@ -1358,15 +1547,15 @@ describe("a protected file matches by its name and its path only", () => {
     it("gives a near note of a protected index root no place of an open note", async () => {
         await listed(CLINIC, ["secret.csv"]);
         await listed(DRIVE, ["shared.csv"]);
-        await notes(CLINIC, [itemNote("secret.csv", "a table", NEAR)]);
-        await notes(DRIVE, [itemNote("shared.csv", "a table", [1, 1, 0])]);
+        await driveNotes(CLINIC, [fileNote(keyIn(CLINIC, "secret.csv"), "a table")]);
+        await driveNotes(DRIVE, [fileNote(keyIn(DRIVE, "shared.csv"), "a table", [1, 1, 0])]);
 
         expect((await search({ reach: clinic, limit: 1 }))._unsafeUnwrap().hits.map((hit) => hit.entry)).toEqual(["shared.csv"]);
         expect((await search({ reach: open, limit: 1 }))._unsafeUnwrap().hits.map((hit) => hit.entry)).toEqual(["secret.csv"]);
     });
 
     it("gives no group and no dimension of a protected index root", async () => {
-        await notes(CLINIC, [groupNote("raw-tables", { name: "cohort" }), dimension("dimension/cohort", "cohort")]);
+        await driveNotes(CLINIC, [groupNote("raw-tables", { name: "cohort" }), dimensionNote("dimension/cohort", "cohort")]);
 
         expect(await found(clinic, "cohort")).toEqual([]);
         expect((await search({ reach: clinic }))._unsafeUnwrap().hits).toEqual([]);
@@ -1376,25 +1565,14 @@ describe("a protected file matches by its name and its path only", () => {
     it("reads no note of an analysis of `namesOnly`: of an output, of a group, of a summary, and of a dimension", async () => {
         const summary = "runs/r1/de/output/summary.md";
         await output(A, DE, ["padj"]);
-        (
-            await upsertStepItems(pool, A, [
-                {
-                    path: summary,
-                    sizeBytes: 10,
-                    format: "md",
-                    columns: null,
-                    kind: "file",
-                    origin: { by: "step", ...STEP, role: "summary", hash: "h", artifactType: "output", template: null, linkTarget: null },
-                },
-            ])
-        )._unsafeUnwrap();
+        await output(A, summary, null, "summary");
         await notes(A, [
             itemNote(DE, "hepatocyte table"),
             { note: { target: "text", path: summary, words: "hepatocyte summary" }, embedding: NEAR, textDigest: null },
-            { ...groupNote("g", { note: { description: "hepatocyte plots", kind: "figure" } }), step: STEP },
-            dimension("dimension/hepatocyte", "hepatocyte"),
+            stepGroup("g", { note: { description: "hepatocyte plots", kind: "figure" } }),
         ]);
-        await grouped(A, [DE], "g");
+        await analysisDimension("A", "dimension/hepatocyte", "hepatocyte");
+        await grouped("A", [DE], "g");
 
         expect(await found(hiddenA, "hepatocyte")).toEqual([]);
         expect(await found(hiddenA, "padj")).toEqual([]);
@@ -1410,10 +1588,11 @@ describe("a protected file matches by its name and its path only", () => {
         await output(A, DE, ["padj"]);
         await notes(A, [titled(DE, "Volcano", "treated cells")]);
         await stored("A", indexRootId, [DE]);
+        const reach = placed(clinic, indexRootId);
 
-        for (const word of ["volcano", "treated", "padj"]) expect(await found(clinic, word)).toEqual([]);
-        expect((await search({ reach: clinic }))._unsafeUnwrap().hits).toEqual([]);
-        expect((await search({ reach: clinic, text: "de.csv" }))._unsafeUnwrap().hits.map(shown)).toEqual([bare(DE)]);
+        for (const word of ["volcano", "treated", "padj"]) expect(await found(reach, word)).toEqual([]);
+        expect((await search({ reach }))._unsafeUnwrap().hits).toEqual([]);
+        expect((await search({ reach, text: "de.csv" }))._unsafeUnwrap().hits.map(shown)).toEqual([bare(DE)]);
     });
 
     it("keeps the note of an output whose stored copy is in an open index root, and of one with no stored copy", async () => {
@@ -1427,7 +1606,7 @@ describe("a protected file matches by its name and its path only", () => {
         await stored("A", "d1", [copied]);
         await stored("A", "d2", [old]);
 
-        const hits = (await search({ reach: clinic, vector: null, text: "treated" }))._unsafeUnwrap().hits;
+        const hits = (await search({ reach: placed(clinic, "d1"), vector: null, text: "treated" }))._unsafeUnwrap().hits;
 
         expect(hits.map((hit) => [hit.entry, hit.words])).toEqual([
             [copied, "treated cells"],
@@ -1439,35 +1618,38 @@ describe("a protected file matches by its name and its path only", () => {
         const plots = ["1", "2", "3"].map((n) => `runs/r1/de/figures/p${n}.png`);
         for (const path of plots) await output(A, path);
         await output(B, "b.csv");
-        await notes(A, [{ ...groupNote("g"), step: STEP }, dimension("dimension/a", "volcano batch")]);
-        await notes(B, [dimension("dimension/b", "volcano site")]);
-        await grouped(A, plots, "g");
+        await notes(A, [stepGroup("g")]);
+        await analysisDimension("A", "dimension/a", "volcano batch");
+        await analysisDimension("B", "dimension/b", "volcano site");
+        await grouped("A", plots, "g");
 
         expect((await found(clinic, "volcano")).map(([entry]) => entry).sort()).toEqual(["dimension/a", "dimension/b", "g"]);
         await stored("A", "d2", plots.slice(0, 1));
 
-        expect(await found(clinic, "volcano")).toEqual([["dimension/b", "name"]]);
-        expect((await search({ reach: clinic }))._unsafeUnwrap().hits.map((hit) => hit.entry)).toEqual(["dimension/b"]);
+        expect(await found(placed(clinic), "volcano")).toEqual([["dimension/b", "name"]]);
+        expect((await search({ reach: placed(clinic) }))._unsafeUnwrap().hits.map((hit) => hit.entry)).toEqual(["dimension/b"]);
         // An open file of the group gets no words of the group, which speak for the protected file too.
-        expect((await search({ reach: clinic, vector: null, text: "png" }))._unsafeUnwrap().hits.map(shown)).toEqual(plots.map(bare));
+        expect((await search({ reach: placed(clinic), vector: null, text: "png" }))._unsafeUnwrap().hits.map(shown)).toEqual(plots.map(bare));
     });
 
     it("gives the pages and the order that the names and the paths give alone", async () => {
-        await listed(CLINIC, ["b_liver.csv", "d/x.csv"], ["liver"]);
+        await listed(CLINIC, ["b_liver.csv", "d/x.csv"], { columns: ["liver"] });
         await listed(DRIVE, ["c_liver.csv", "e/y.csv"]);
         await output(A, "a/z.csv", ["liver"]);
         await output(A, "liver/w.csv");
-        await notes(CLINIC, [itemNote("d/x.csv", "liver"), groupNote("g", { name: "liver" })]);
-        await notes(DRIVE, [itemNote("e/y.csv", "liver")]);
-        await notes(A, [itemNote("a/z.csv", "liver"), dimension("dimension/liver", "liver")]);
+        await driveNotes(CLINIC, [fileNote(keyIn(CLINIC, "d/x.csv"), "liver"), groupNote("g", { name: "liver" })]);
+        await driveNotes(DRIVE, [fileNote(keyIn(DRIVE, "e/y.csv"), "liver")]);
+        await notes(A, [itemNote("a/z.csv", "liver")]);
+        await analysisDimension("A", "dimension/liver", "liver");
         await stored("A", "d2", ["a/z.csv"]);
 
         for (const limit of [1, 2, 3, 10]) {
             const entries: string[] = [];
             let after: FileSearchPosition | undefined;
             do {
-                const page = (await searchFiles(pool, { reach: clinic, vector: null, ...searchedText("liver"), limit, after }))._unsafeUnwrap();
-                expect(page.items).toBe(6);
+                const page = (await searchFiles(pool, { reach: placed(clinic), vector: null, ...searchedText("liver"), limit, after }))._unsafeUnwrap();
+                // The count holds also the listed copy of the stored output.
+                expect(page.items).toBe(7);
                 entries.push(...page.hits.map((hit) => hit.entry));
                 after = page.last ?? undefined;
             } while (after !== undefined);
@@ -1477,16 +1659,16 @@ describe("a protected file matches by its name and its path only", () => {
     });
 
     it("puts the own analysis first by the names alone, on each page, and gives no protected note by meaning", async () => {
-        await listed(CLINIC, ["m_liver.csv", "n.csv"], ["liver"]);
+        await listed(CLINIC, ["m_liver.csv", "n.csv"], { columns: ["liver"] });
         await output(A, "a_liver.csv", ["liver"]);
         await output(A, "x.csv", ["liver"]);
         await output(B, "o_liver.csv");
         await output(B, "z_liver.csv");
-        await notes(CLINIC, [titled("m_liver.csv", "Liver", "liver"), titled("n.csv", "Liver", "liver")]);
+        await driveNotes(CLINIC, [titledFile("m_liver.csv", "Liver", "liver"), titledFile("n.csv", "Liver", "liver")]);
         await notes(A, [titled("a_liver.csv", "Liver", "liver"), titled("x.csv", "Liver", "liver")]);
         await notes(B, [itemNote("o_liver.csv", "an open note", [1, 1, 0])]);
         await stored("A", "d2", ["a_liver.csv", "x.csv"]);
-        const reach: FileSearchReach = { ...clinic, ownAnalysisId: "B" };
+        const reach: FileSearchReach = { ...placed(clinic), ownAnalysisId: "B" };
         const isBare = ["m_liver.csv", "a_liver.csv"].map(bare);
         const protectedOnes = (found: readonly FileHit[]): FileHit[] => found.filter((hit) => ["m_liver.csv", "a_liver.csv"].includes(hit.entry));
 
@@ -1495,7 +1677,7 @@ describe("a protected file matches by its name and its path only", () => {
             let after: FileSearchPosition | undefined;
             do {
                 const page = (await searchFiles(pool, { reach, vector: null, ...searchedText("liver"), limit, after }))._unsafeUnwrap();
-                expect(page.items).toBe(6);
+                expect(page.items).toBe(8);
                 seen.push(...page.hits);
                 after = page.last ?? undefined;
             } while (after !== undefined);
@@ -1508,7 +1690,7 @@ describe("a protected file matches by its name and its path only", () => {
 
         // Only `o_liver.csv` has a distance, thus it is first. The near distance of a protected note would put `m_liver.csv` first.
         const found = (await search({ reach, text: "liver" }))._unsafeUnwrap();
-        expect(found.items).toBe(6);
+        expect(found.items).toBe(8);
         expect(found.hits.map((hit) => [hit.entry, placesOf(hit), hit.score === null])).toEqual([
             ["o_liver.csv", "name", false],
             ["m_liver.csv", "name", true],
@@ -1519,14 +1701,17 @@ describe("a protected file matches by its name and its path only", () => {
     });
 
     it("gives no title, no note, and no column of a protected file in a row of the statement", async () => {
-        await listed(CLINIC, ["raw/a.csv"], ["secretcolumn"]);
+        await listed(CLINIC, ["raw/a.csv"], { columns: ["secretcolumn"] });
         await output(A, DE, ["secretcolumn"]);
         await output(A, "runs/r1/de/output/open.csv");
-        await notes(CLINIC, [titled("raw/a.csv", "secrettitle", "secretwords"), groupNote("g", { note: { description: "secretgroup", kind: "figure" } })]);
-        await notes(A, [titled(DE, "secrettitle", "secretwords"), { ...groupNote("g", { note: { description: "secretgroup", kind: "figure" } }), step: STEP }]);
-        await grouped(A, [DE, "runs/r1/de/output/open.csv"], "g");
+        await driveNotes(CLINIC, [
+            titledFile("raw/a.csv", "secrettitle", "secretwords"),
+            groupNote("g", { note: { description: "secretgroup", kind: "figure" } }),
+        ]);
+        await notes(A, [titled(DE, "secrettitle", "secretwords"), stepGroup("g", { note: { description: "secretgroup", kind: "figure" } })]);
+        await grouped("A", [DE, "runs/r1/de/output/open.csv"], "g");
         await stored("A", "d2", [DE]);
-        const statement = fileSearchStatement({ reach: clinic, vector: NEAR, minSimilarity: EVERY_NOTE, ...searchedText("csv"), limit: 10 });
+        const statement = fileSearchStatement({ reach: placed(clinic), vector: NEAR, minSimilarity: EVERY_NOTE, ...searchedText("csv"), limit: 10 });
 
         const { rows } = await pool.query<{ key: string }>(statement.text, statement.values);
 

@@ -3,11 +3,13 @@
  *
  * The migrator applies them in the order of their names and records each one,
  * thus a migration never changes after a release. A schema change is a new
- * entry, with a name that sorts after every existing one. Two exceptions exist:
+ * entry, with a name that sorts after every existing one. The exceptions:
  * the entry that references the run mandate runs a step that keeps data before
- * its released code, and `20261216120000_end_the_workflows_of_the_earlier_release`
+ * its released code, `20261216120000_end_the_workflows_of_the_earlier_release`
  * repairs a transaction-aborting inbox coalesce failure in place because a
- * later migration cannot run ahead of it.
+ * later migration cannot run ahead of it, and
+ * `20261209120000_give_each_thread_an_owner` reads the author of a message
+ * with no `role`, thus a database that never ran it names the right owner.
  */
 
 import type { Migration } from "kysely/migration";
@@ -84,6 +86,12 @@ import { keepTheFilesThatAreNotStored } from "./20261224200000_keep_the_files_th
 import { keepTheNamesOfTheSlices } from "./20261225180000_keep_the_names_of_the_slices.js";
 import { dropTheGuidanceCorpus } from "./20261226090000_drop_the_guidance_corpus.js";
 import { keepTheTargetOfALink } from "./20261226200000_keep_the_target_of_a_link.js";
+import { keepTheRegionsOfAFile } from "./20261226210000_keep_the_regions_of_a_file.js";
+import { splitTheListingAndTheOutputs } from "./20261227120000_split_the_listing_and_the_outputs.js";
+import { keepTheLineAboutAnAnalysis } from "./20261227200000_keep_the_line_about_an_analysis.js";
+import { keepAUserGrantInOneOrganization } from "./20261228090000_keep_a_user_grant_in_one_organization.js";
+import { keepTheModelsOfAStep } from "./20261228100000_keep_the_models_of_a_step.js";
+import { giveAChatToAPersonWhoWroteInIt } from "./20261228110000_give_a_chat_to_a_person_who_wrote_in_it.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -176,5 +184,11 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261225180000_keep_the_names_of_the_slices": keepTheNamesOfTheSlices,
         "20261226090000_drop_the_guidance_corpus": dropTheGuidanceCorpus,
         "20261226200000_keep_the_target_of_a_link": keepTheTargetOfALink,
+        "20261226210000_keep_the_regions_of_a_file": keepTheRegionsOfAFile,
+        "20261227120000_split_the_listing_and_the_outputs": splitTheListingAndTheOutputs,
+        "20261227200000_keep_the_line_about_an_analysis": keepTheLineAboutAnAnalysis,
+        "20261228090000_keep_a_user_grant_in_one_organization": keepAUserGrantInOneOrganization,
+        "20261228100000_keep_the_models_of_a_step": keepTheModelsOfAStep,
+        "20261228110000_give_a_chat_to_a_person_who_wrote_in_it": giveAChatToAPersonWhoWroteInIt(logger),
     };
 }

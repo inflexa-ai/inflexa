@@ -29,6 +29,7 @@
  * the start of the machine under the run, not this child.
  */
 
+import type { AnsweredBy } from "../provenance/answered-by.js";
 import { join } from "node:path";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
@@ -38,7 +39,7 @@ import type { TokenUsageRollup } from "@inflexa-ai/harness/contracts/usage.js";
 import type { Connectable } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
 
-import { insertStepExecution, updateStepExecution, type FileNotStored } from "../state/index.js";
+import { insertStepExecution, recordStepModels, updateStepExecution, type FileNotStored } from "../state/index.js";
 import { recordStepCompleted } from "../lib/metrics.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { deliverNotice, passGate, type GateRefusal } from "../lib/hooks.js";
@@ -53,7 +54,7 @@ import { unwrapOrThrow } from "../lib/result.js";
 import type { ProjectView } from "../workspace/project-view.js";
 import type { AgentDefinition, EmitFn, LoopMessage } from "../loop/types.js";
 import { maskExcept } from "../loop/call-policy.js";
-import { runLoop, runWithSalvage, withRunScript, type LoopStep } from "../loop/run-loop.js";
+import { runLoop, runWithSalvage, withRunScript, type LoopOptions, type LoopStep } from "../loop/run-loop.js";
 import type { ToolOutputStore } from "../loop/tool-output.js";
 import { withoutToolValues } from "../loop/tool-value.js";
 import { lastExecOutcome } from "../sandbox/exec-outcome.js";
@@ -81,7 +82,7 @@ import type { StepSummary } from "../schemas/step-summary.js";
 import type { SandboxLeases } from "../sandbox/leases.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { HARNESS_PRIVATE_DIR, STEP_SUMMARY_FILE, STEP_WORK_DIR, runStepDir, type ResolveWorkspaceRoot } from "../workspace/paths.js";
-import { isItemPath } from "../state/items.js";
+import { isItemPath } from "../state/file-rows.js";
 import { fileSystemNowMs } from "../lib/fs-helpers.js";
 import { renderTurnBudget } from "../prompts/briefing.js";
 import type { ArtifactRegistry, StepResult, StepResults } from "../execution/artifact-registry.js";
@@ -239,8 +240,8 @@ export type StepOutputs = {
     readonly files: readonly StepFileEntry[];
     /** Each file on the disk, the members of a dataset too, because the tree is the step directory. */
     readonly tree: readonly StepTreeFile[];
-    /** Generated step summary markdown (empty when none produced). */
-    readonly summaryMarkdown: string;
+    /** Absent when the step has no summary. */
+    readonly summary: StepSummary | undefined;
 };
 
 /**
@@ -380,6 +381,11 @@ export type PostStepContext = {
     readonly startedAtFsMs: number;
     /** The read view of the step at its start, which bounds the reads beyond the own tree that keep their edge. */
     readonly startView: ProjectView;
+    /** The provider that the task ended on, and the model that it asked first. A follow-up request continues with them. */
+    readonly provider: ChatProvider;
+    readonly askedModel: string | undefined;
+    /** See `LoopOptions.recordModels`: a follow-up request counts as a reply of the step. */
+    readonly recordModels: LoopOptions["recordModels"];
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────
@@ -722,6 +728,12 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         }
     };
 
+    // The row and not the result of this workflow, because a step that failed or was canceled has no result.
+    const recordModels = async (models: readonly AnsweredBy[]): Promise<void> => {
+        const recorded = await recordStepModels(deps.pool, { runId: input.runId, stepId: input.stepId, models });
+        if (recorded.isErr()) logger.error("the models of a reply were not recorded", logger.errorFields(recorded.error));
+    };
+
     const initial: LoopMessage[] = [{ role: "user", content: `${input.prompt}\n\n${renderTurnBudget(agent.maxIterations)}` }, ...(stepInstance?.waiting ?? [])];
 
     await emitActivity("executing", `Running ${input.agentId}`);
@@ -735,10 +747,12 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     // `false` until the loop reports otherwise: a loop that throws never reached its cap.
     let hitMaxSteps = false;
     let stepUsage: TokenUsageRollup | undefined;
+    // The model of the launch: a recovery after a change of the model of the host keeps the model of the run.
+    let endedOn: { readonly provider: ChatProvider; readonly askedModel?: string } = { provider: providerOfModel(deps.provider, input.setup.model) };
     if (!templateUnrunnable) {
         const loopOptions = {
-            // The model of the launch: a recovery after a change of the model of the host keeps the model of the run.
-            provider: providerOfModel(deps.provider, input.setup.model),
+            recordModels,
+            provider: endedOn.provider,
             signal: neverAbort,
             emit,
             usageRecorder: deps.usageRecorder,
@@ -763,7 +777,13 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                     : workflowApproval({
                           gateway: deps.askGateway,
                           workflowId: childWorkflowId,
-                          scope: { analysisId: input.analysisId, userId: input.runSession.identity.user, runId: input.runId, stepId: input.stepId },
+                          scopeNow: () => ({
+                              analysisId: input.analysisId,
+                              orgId: input.runSession.identity.org,
+                              userId: input.runSession.identity.user,
+                              runId: input.runId,
+                              stepId: input.stepId,
+                          }),
                           stepPrefix: "sandbox-step",
                           emitPart: safeEmit,
                           waitSeconds: "until-answered",
@@ -789,6 +809,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
             finishReason = agentResult.finish.reason;
             hitMaxSteps = agentResult.finish.cappedOut;
             stepUsage = agentResult.finish.usage;
+            endedOn = agentResult;
         } catch (err) {
             // A failure with a cause of a pause waited in the loop, thus this one fails the step: tear down, mark failed (scrubbed), re-raise so
             // the parent's `getResult` sees ERROR and the fail-fast cascade fires.
@@ -942,6 +963,9 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         lineageCollector,
         startedAtFsMs,
         startView,
+        provider: endedOn.provider,
+        askedModel: endedOn.askedModel,
+        recordModels,
     };
 
     await emitActivity("generating-metadata", "Describing output files");
@@ -1085,14 +1109,15 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                 files: buildFileTree(stepOutputs.tree),
             });
         }
-        if (stepOutputs.summaryMarkdown.trim().length > 0) {
+        if (stepOutputs.summary !== undefined) {
             await safeEmit({
                 type: "data-step-summary",
                 id: stepPartId("step-summary", input.runId, input.stepId),
                 runId: input.runId,
                 stepId: input.stepId,
                 agentId: input.agentId,
-                markdown: stepOutputs.summaryMarkdown,
+                markdown: stepOutputs.summary.markdown,
+                resultLine: stepOutputs.summary.resultLine,
             });
         }
         if (stepOutputs.files.length > 0) {

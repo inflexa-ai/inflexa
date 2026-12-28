@@ -107,13 +107,12 @@ export function queryDatasetTotalsByAnalyses(pool: Querier, analysisIds: string[
             files: number;
         }>({
             // The sum passes the range of `int`, and `pg` gives a `float8` as a number.
-            text: `SELECT owner_id AS analysis_id, COUNT(*)::int AS datasets, SUM(members)::float8 AS files
-             FROM cortex_items
-             WHERE owner_id = ANY($1::text[])
-               AND owner_kind = 'analysis'
+            text: `SELECT analysis_id, COUNT(*)::int AS datasets, SUM(members)::float8 AS files
+             FROM cortex_outputs
+             WHERE analysis_id = ANY($1::text[])
                AND origin = 'step'
                AND shape IN ('zarr', '10x', 'dicom')
-             GROUP BY owner_id`,
+             GROUP BY analysis_id`,
             values: [analysisIds],
         });
         return result.rows.map((r) => ({
@@ -220,6 +219,30 @@ export function queryLatestRunsByAnalyses(pool: Querier, analysisIds: string[]):
             values: [analysisIds],
         });
         return result.rows.map(toRunSummary);
+    });
+}
+
+/**
+ * The line of each analysis of a list, in one statement: the line of its newest run that has one, by the order of
+ * {@link queryLatestRunsByAnalyses}. An analysis with no such run has no entry. The `LATERAL` subquery reads the partial
+ * index `idx_cortex_runs_about_line`, thus an analysis with no line costs no read of its run history.
+ */
+export function queryAboutLinesByAnalyses(pool: Querier, analysisIds: string[]): ResultAsync<{ analysisId: string; aboutLine: string }[], DbError> {
+    if (analysisIds.length === 0) return okAsync([]);
+    return tryQuery("analysesMetrics.queryAboutLinesByAnalyses", async () => {
+        const result = await pool.query<{ analysis_id: string; about_line: string }>({
+            text: `SELECT r.analysis_id, r.about_line
+             FROM unnest($1::text[]) AS a(id)
+             CROSS JOIN LATERAL (
+                 SELECT analysis_id, about_line
+                 FROM cortex_runs
+                 WHERE analysis_id = a.id AND about_line IS NOT NULL
+                 ORDER BY started_at DESC, run_id DESC
+                 LIMIT 1
+             ) r`,
+            values: [analysisIds],
+        });
+        return result.rows.map((row) => ({ analysisId: row.analysis_id, aboutLine: row.about_line }));
     });
 }
 

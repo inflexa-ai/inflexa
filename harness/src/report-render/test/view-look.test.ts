@@ -90,6 +90,7 @@ describe("the charts that draw no setting", () => {
         const parsed = ViewSchema.parse({
             ...view,
             axes: { y: { max: 1 } },
+            camera: { x: [0, 1], y: [0, 1] },
             labels: { points: [{ row: 0, name: "x" }] },
             look: { opacity: 0.5 },
         });
@@ -100,9 +101,9 @@ describe("the charts that draw no setting", () => {
 
         const { option, facts } = deriveView(set, tables)._unsafeUnwrap();
 
-        const { axes, labels, look } = viewOf(view.chart);
-        expect(facts.leftOut).toEqual(["axes", "labels", "look"]);
-        expect(option).toEqual(deriveView({ ...set, axes, labels, look }, tables)._unsafeUnwrap().option);
+        const { axes, camera, labels, look } = viewOf(view.chart);
+        expect(facts.leftOut).toEqual(["axes", "camera", "labels", "look"]);
+        expect(option).toEqual(deriveView({ ...set, axes, camera, labels, look }, tables)._unsafeUnwrap().option);
     });
 });
 
@@ -113,6 +114,54 @@ describe("the axes of a view", () => {
         expect(optionAt(option, "xAxis")).toMatchObject({ min: -2.5, max: 2.5 });
         expect(facts.leftOut).toEqual([]);
         expect(facts.names).toEqual(["UP2", "DOWN2"]);
+    });
+
+    it("scenario: A zoomed volcano plot", () => {
+        const camera: TableInput["camera"] = { x: [-2.5, 2.5], y: [0, 10] };
+        const zoomed = drawn(viewOf(VOLCANO, { axes: { x: { min: -9, max: 9 } }, camera }));
+
+        expect(optionAt(zoomed.option, "xAxis")).toMatchObject({ min: -2.5, max: 2.5 });
+        expect(optionAt(zoomed.option, "yAxis")).toMatchObject({ min: 0, max: 10 });
+        expect(zoomed.facts.leftOut).toEqual([]);
+        expect(zoomed.option).toEqual(drawn(viewOf(VOLCANO, { axes: { x: { min: -2.5, max: 2.5 }, y: { min: 0, max: 10 } } })).option);
+    });
+
+    it("scenario: A zoom beside each point", () => {
+        const view = viewOf(VOLCANO, { camera: { x: [900, 901], y: [900, 901] } });
+
+        expect(derive(view)._unsafeUnwrapErr()).toBe("no point is inside the limits of the axes (x from 900 to 901, y from 900 to 901); nothing was drawn");
+    });
+
+    it.each([
+        ["ma", { type: "ma", x: "depth", y: "effect", p: "p" }],
+        ["scatter", { type: "scatter", x: "depth", y: "effect" }],
+    ] as const)("draws the camera of the %s chart, in the picture and in the app", (_type, chart) => {
+        const view = viewOf(chart, { camera: { x: [5, 50], y: [-4, 4] } });
+        const app = workbenchChart(view, { table: tableOf(GENES), trees: {} }, PAGE)._unsafeUnwrap();
+
+        for (const { option, facts } of [drawn(view), app]) {
+            expect(optionAt(option, "xAxis")).toMatchObject({ min: 5, max: 50 });
+            expect(optionAt(option, "yAxis")).toMatchObject({ min: -4, max: 4 });
+            expect(facts.leftOut).toEqual([]);
+        }
+    });
+
+    it.each([
+        ["a chart of marks", { type: "bar", x: "gene", y: "effect" }],
+        ["an axis of categories", { type: "scatter", x: "arm", y: "effect" }],
+    ] as const)("names only the camera as left out for %s", (_name, chart) => {
+        const view = viewOf(chart, { camera: { x: [1, 50], y: [-3, 3] } });
+
+        expect(drawn(view).facts.leftOut).toEqual(["camera"]);
+        expect(drawn(view).option).toEqual(drawn(viewOf(chart)).option);
+    });
+
+    it("names the camera as left out when a log axis has no place for one of its ends", () => {
+        const logarithmic = (x: [number, number]) =>
+            drawn(viewOf({ type: "scatter", x: "depth", y: "effect" }, { axes: { x: { log: true } }, camera: { x, y: [-4, 4] } })).facts.leftOut;
+
+        expect(logarithmic([0, 50])).toEqual(["camera"]);
+        expect(logarithmic([1, 50])).toEqual([]);
     });
 
     it("scenario: One limit of an axis", () => {

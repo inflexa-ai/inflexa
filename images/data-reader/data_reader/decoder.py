@@ -6,7 +6,8 @@ import os
 import resource
 import socket
 import struct
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from itertools import accumulate, pairwise
 from typing import Any
 
 from data_reader.errors import ReadError
@@ -18,10 +19,16 @@ from data_reader.request import Read
 
 # The names that R gives to its files.
 _R_NAMES = (".rds", ".rdata", ".rda")
+# The preview of a slide of 3DHISTECH is a plain JPEG picture, thus only its name tells that there is a slide.
+_SLIDE_NAME = ".mrxs"
 
 
 def is_named_r(path: str) -> bool:
     return path.casefold().endswith(_R_NAMES)
+
+
+def is_named_slide(path: str) -> bool:
+    return path.casefold().endswith(_SLIDE_NAME)
 
 
 def memory_of(named_r: bool) -> int:
@@ -29,16 +36,21 @@ def memory_of(named_r: bool) -> int:
     return R_DECODER_MEMORY if named_r else DECODER_MEMORY
 
 
-def read_file(channel: socket.socket, named_r: bool, size: int, read: Read) -> None:
+def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Read) -> None:
+    """`files` has the path and the size of each file that this decoder can read. Their bytes come as if they were one file."""
     # The service imports this module too, and it needs none of the libraries that decode.
     from data_reader.viewers import answer_of
 
     report = Report()
+    paths, sizes = zip(*files, strict=True)
+    ends = list(accumulate(sizes))
+    named_r = is_named_r(paths[0])
+    slide = list(zip(paths, pairwise([0, *ends]), strict=True)) if is_named_slide(paths[0]) else []
 
     def answer() -> bytes:
-        remote = Remote(0, size)
+        remote = Remote(0, ends[-1])
         try:
-            body = answer_of(remote, named_r, read, report)
+            body = answer_of(remote, named_r, read, report, slide)
         except Exception:
             if remote.error:
                 raise remote.error from None

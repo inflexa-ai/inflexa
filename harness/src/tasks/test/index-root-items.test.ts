@@ -9,11 +9,10 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import type { AgentSession } from "../../auth/types.js";
 import { MAX_SCANNED_FILES, type UnlistedFile } from "../../input-scan/scan.js";
-import { writeDownloads, type DownloadRow } from "../../state/downloads.js";
 import { presentAt } from "../../lib/present.js";
-import { replaceProfileNotes } from "../../state/file-notes.js";
 import { deleteIndexRootProfiles, ensureIndexRootRow } from "../../state/index-root-profiles.js";
-import { recordStoredFiles, upsertStepItems, writeItemColumns } from "../../state/items.js";
+import { writeListedColumns } from "../../state/listed-files.js";
+import { recordStoredFiles, upsertStepOutputs } from "../../state/outputs.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { MAX_LIST_PAGE, type HostFiles } from "../../workspace/host-files.js";
 import type { ResolveProjectView } from "../../workspace/project-view.js";
@@ -52,16 +51,21 @@ function syncOver(indexRootId: string, files: HostFiles) {
     return { result: syncIndexRootItems(deps, session, indexRootId), records: logger.records };
 }
 
-async function sync(indexRootId: string, tree: Tree, versions: Readonly<Record<string, string>> = {}): Promise<SyncedIndexRoot> {
+async function sync(
+    indexRootId: string,
+    tree: Tree,
+    versions: Readonly<Record<string, string>> = {},
+    keys: Readonly<Record<string, string>> = {},
+): Promise<SyncedIndexRoot> {
     (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
-    return (await syncOver(indexRootId, memoryHost(tree, versions).host).result)._unsafeUnwrap();
+    return (await syncOver(indexRootId, memoryHost(tree, versions, keys).host).result)._unsafeUnwrap();
 }
 
 type Row = { path: string; shape: string; members: number | null; version: string; columns: string[] | null };
 
 async function itemsOf(indexRootId: string): Promise<Row[]> {
     const { rows } = await pool.query<Row>({
-        text: "SELECT path, shape, members, version, columns FROM cortex_items WHERE owner_id = $1 AND owner_kind = 'index_root' ORDER BY path",
+        text: "SELECT path, shape, members, version, columns FROM cortex_listed_files WHERE index_root_id = $1 ORDER BY path",
         values: [indexRootId],
     });
     return rows;
@@ -69,14 +73,16 @@ async function itemsOf(indexRootId: string): Promise<Row[]> {
 
 /** Postgres gives a row a new `xmin` on each write of it. */
 async function rowVersions(indexRootId: string): Promise<unknown[]> {
-    const { rows } = await pool.query<{ path: string; xmin: string }>("SELECT path, xmin::text FROM cortex_items WHERE owner_id = $1 ORDER BY path", [
-        indexRootId,
-    ]);
+    const { rows } = await pool.query<{ path: string; xmin: string }>(
+        "SELECT path, xmin::text FROM cortex_listed_files WHERE index_root_id = $1 ORDER BY path",
+        [indexRootId],
+    );
     return rows;
 }
 
-/** The version of a dataset is a digest over its members, and a test of the paths does not name it. */
-const unversioned = (files: readonly UnlistedFile[]): Omit<UnlistedFile, "version">[] => files.map(({ version: _version, ...file }) => file);
+/** The version of a dataset is a digest over its members, and a test of the paths names neither it nor the key. */
+const unversioned = (files: readonly UnlistedFile[]): Omit<UnlistedFile, "version" | "fileKey">[] =>
+    files.map(({ version: _version, fileKey: _fileKey, ...file }) => file);
 
 const pathsOf = async (indexRootId: string): Promise<string[]> => (await itemsOf(indexRootId)).map((row) => row.path);
 
@@ -97,7 +103,7 @@ describe("the items of a drive follow its listing", () => {
     it("writes a changed, a new, and a deleted file, and the columns of the old version go", async () => {
         await sync("diff", { "a.csv": "x", "b.csv": "x", "c.csv": "x" });
         const columns = ["a.csv", "b.csv"].map((path) => ({ path, version: "1", columns: ["gene"] }));
-        (await writeItemColumns(pool, { kind: "index_root", indexRootId: "diff" }, columns))._unsafeUnwrap();
+        (await writeListedColumns(pool, "diff", columns))._unsafeUnwrap();
 
         await sync("diff", { "a.csv": "y", "b.csv": "x", "d.csv": "x" }, { "a.csv": "2" });
 
@@ -137,8 +143,8 @@ describe("the items of a drive follow its listing", () => {
     it("scans at most the ceiling of files that a cut listing did not reach, and one more is a failure that changes nothing", async () => {
         const add = (from: number, to: number) =>
             pool.query(
-                `INSERT INTO cortex_items (owner_kind, owner_id, path, origin, shape, size_bytes, version, modified_at)
-                 SELECT 'index_root', 'huge', 'old/' || n || '.csv', 'listed', 'file', 1, '1', now() FROM generate_series($1::int, $2::int) AS n`,
+                `INSERT INTO cortex_listed_files (index_root_id, path, shape, size_bytes, version, modified_at)
+                 SELECT 'huge', 'old/' || n || '.csv', 'file', 1, '1', now() FROM generate_series($1::int, $2::int) AS n`,
                 [from, to],
             );
         (await ensureIndexRootRow(pool, "huge"))._unsafeUnwrap();
@@ -255,64 +261,6 @@ describe("the time of the last listing of a drive", () => {
         expect(await pathsOf("truncated")).toEqual(["a.csv", "b.csv", "cells"]);
         expect(before).not.toBeNull();
         expect(await listedAt("truncated")).toBe(before);
-    });
-});
-
-describe("the download rows of a drive", () => {
-    it("go with their files, and stay for a member of a dataset", async () => {
-        const tree = { "cells/zarr.json": '{"zarr_format":3}', "cells/c/0": "x", "web/a.fa": "x", "web/b.fa": "x" };
-        await sync("ledger", tree);
-        const row = (path: string): DownloadRow => ({
-            indexRootId: "ledger",
-            path,
-            version: "1",
-            sizeBytes: 1,
-            requestKey: path,
-            requestPath: path,
-            requestFiles: 1,
-            source: { kind: "url", url: `https://example.org/${path}` },
-            analysisId: "a1",
-            reason: "A reference",
-        });
-        (await writeDownloads(pool, ["cells/c/0", "web/a.fa", "web/b.fa"].map(row)))._unsafeUnwrap();
-
-        const { "web/b.fa": _gone, ...rest } = tree;
-        await sync("ledger", rest);
-
-        const { rows } = await pool.query("SELECT path FROM cortex_downloads WHERE index_root_id = 'ledger' ORDER BY path");
-        expect(rows).toEqual([{ path: "cells/c/0" }, { path: "web/a.fa" }]);
-    });
-
-    it("stay when a download writes them during the listing, and go when they are older and their file is gone", async () => {
-        const row = (path: string): DownloadRow => ({
-            indexRootId: "late",
-            path,
-            version: "1",
-            sizeBytes: 1,
-            requestKey: path,
-            requestPath: path,
-            requestFiles: 1,
-            source: { kind: "url", url: `https://example.org/${path}` },
-            analysisId: "a1",
-            reason: "A reference",
-        });
-        (await writeDownloads(pool, [row("gone.csv")]))._unsafeUnwrap();
-        (await ensureIndexRootRow(pool, "late"))._unsafeUnwrap();
-        const { host } = memoryHost({ "a.csv": "x" });
-        const downloading: HostFiles = {
-            ...host,
-            list: (session, query) =>
-                host.list(session, query).andThen((page) =>
-                    writeDownloads(pool, [row("late.csv")])
-                        .map(() => page)
-                        .orElse(() => okAsync(page)),
-                ),
-        };
-
-        expect((await syncOver("late", downloading).result).isOk()).toBe(true);
-
-        const { rows } = await pool.query("SELECT path FROM cortex_downloads WHERE index_root_id = 'late' ORDER BY path");
-        expect(rows).toEqual([{ path: "late.csv" }]);
     });
 });
 
@@ -469,7 +417,7 @@ describe("a dataset of a drive", () => {
             ["ct", "dicom", 2],
             ["ct/I10", "file", null],
         ]);
-        expect((await pool.query("SELECT any_slice_name FROM cortex_items WHERE owner_id = 'renamed' AND path = 'ct'")).rows).toEqual([
+        expect((await pool.query("SELECT any_slice_name FROM cortex_listed_files WHERE index_root_id = 'renamed' AND path = 'ct'")).rows).toEqual([
             { any_slice_name: false },
         ]);
         expect(described.unlisted.filter(({ path }) => path.startsWith("/project/renamed/ct"))).toEqual([]);
@@ -526,7 +474,7 @@ describe("a dataset of a drive", () => {
         await sync("two-stores", inner);
         const whole = { ...inner, "cells/zarr.json": '{"zarr_format":3}' };
         (await syncOver("two-stores", endlessHost(whole, "store")).result)._unsafeUnwrap();
-        await pool.query("DELETE FROM cortex_items WHERE owner_id = 'two-stores' AND path = 'store'");
+        await pool.query("DELETE FROM cortex_listed_files WHERE index_root_id = 'two-stores' AND path = 'store'");
         const shapes = async (): Promise<unknown[]> => (await itemsOf("two-stores")).map((row) => [row.path, row.shape]);
         expect(await shapes()).toEqual([
             ["cells", "zarr"],
@@ -541,11 +489,9 @@ describe("a dataset of a drive", () => {
         ]);
     });
 
-    it("keeps its row and its note when the metadata of a folder above it does not read", async () => {
+    it("keeps its row when the metadata of a folder above it does not read", async () => {
         const store = { "a/cells/zarr.json": '{"zarr_format":3}', "a/cells/c/0": "x" };
         await sync("above", store);
-        const note = { target: "item", path: "a/cells", note: { description: "The cells.", kind: "single-cell" } } as const;
-        (await replaceProfileNotes(pool, { kind: "index_root", indexRootId: "above" }, [[{ note, textDigest: null, embedding: null }]]))._unsafeUnwrap();
         const { host } = memoryHost({ ...store, "a/zarr.json": '{"zarr_format":3}' });
         const down: HostFiles = {
             ...host,
@@ -561,8 +507,6 @@ describe("a dataset of a drive", () => {
             ["a/cells", "zarr", 2],
             ["a/zarr.json", "file", null],
         ]);
-        const { rows } = await pool.query("SELECT key FROM cortex_file_notes WHERE owner_id = 'above'");
-        expect(rows).toEqual([{ key: "a/cells" }]);
     });
 
     it("is no file that a cut listing did not reach when the listing names a data file and its index", async () => {
@@ -708,9 +652,11 @@ describe("the outputs of a known analysis in a drive", () => {
             linkTarget: null,
         } as const;
         const item = { path: OUTPUT, sizeBytes: 9, format: "csv", columns: ["gene", "padj"], kind: "file" as const, origin };
-        (await upsertStepItems(pool, { kind: "analysis", analysisId, projectId: "p1" }, [item]))._unsafeUnwrap();
+        (await upsertStepOutputs(pool, { kind: "analysis", analysisId, projectId: "p1" }, [item]))._unsafeUnwrap();
         (
-            await recordStoredFiles(pool, { analysisId, indexRootId, folder }, [{ path: item.path, sizeBytes: item.sizeBytes, version: "stored" }])
+            await recordStoredFiles(pool, { analysisId, indexRootId, folder }, [
+                { path: item.path, sizeBytes: item.sizeBytes, version: "stored", fileKey: `key of ${analysisId}` },
+            ])
         )._unsafeUnwrap();
     }
 
@@ -718,7 +664,12 @@ describe("the outputs of a known analysis in a drive", () => {
         await registerOutput("an-1", "outputs", "out/an-1");
 
         const path = `out/an-1/${OUTPUT}`;
-        const { described, summary } = await sync("outputs", { "raw/a.csv": "x", [path]: "gene,padj", "out/other/b.csv": "x" }, { [path]: "stored" });
+        const { described, summary } = await sync(
+            "outputs",
+            { "raw/a.csv": "x", [path]: "gene,padj", "out/other/b.csv": "x" },
+            { [path]: "stored" },
+            { [path]: "key of an-1" },
+        );
 
         expect((await itemsOf("outputs")).map((row) => [row.path, row.columns])).toEqual([
             [`out/an-1/${OUTPUT}`, ["gene", "padj"]],
@@ -736,7 +687,11 @@ describe("the outputs of a known analysis in a drive", () => {
 
         const { described } = (await syncOver("cut-outputs", endlessHost({}, "out/an-4/cells")).result)._unsafeUnwrap();
 
-        expect(described).toMatchObject({ files: [], datasets: [], unlisted: [{ path: "/project/cut-outputs/raw/a.csv", size: 1, version: "1" }] });
+        expect(described).toMatchObject({
+            files: [],
+            datasets: [],
+            unlisted: [{ path: "/project/cut-outputs/raw/a.csv", size: 1, version: "1", fileKey: null }],
+        });
         expect(await pathsOf("cut-outputs")).toEqual(["out/an-4/cells", path, "raw/a.csv"]);
     });
 
@@ -759,7 +714,8 @@ describe("the outputs of a known analysis in a drive", () => {
 
     it("get no columns when the bytes are not those of the step", async () => {
         await registerOutput("an-2", "changed-output", "an-2");
-        await sync("changed-output", { [`an-2/${OUTPUT}`]: "gene,padj,more" });
+        const path = `an-2/${OUTPUT}`;
+        await sync("changed-output", { [path]: "gene,padj,more" }, {}, { [path]: "key of an-2" });
         expect((await itemsOf("changed-output")).map((row) => row.columns)).toEqual([null]);
     });
 

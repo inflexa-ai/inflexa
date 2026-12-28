@@ -9,10 +9,12 @@ import { withSchema } from "../../../__tests__/setup/postgres.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { createToolOutputStore } from "../../../state/tool-outputs.js";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
-import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
+import { diskReads, refusingReadAccess } from "../../../workspace/__fixtures__/read-access.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 import { TOOL_OUTPUT_KEEP_MAX } from "../../../loop/tool-output.js";
+import { resolveReportAssetFromInstallation } from "../../../report-render/asset-lookup.js";
+import { PICTURE_FONT_ASSETS, PICTURE_WASM_ASSET, type ResolveReportAsset } from "../../../report-render/assets.js";
 import { createDrawCard } from "../../../report-render/picture.js";
 import { chartPageSize } from "../../../report-render/design.js";
 import { makeFakeWorkspaceFs } from "../../../agents/sandbox/__fixtures__/deps.js";
@@ -29,8 +31,12 @@ const BARS = { xAxis: { type: "category", data: ["up", "down"] }, yAxis: { type:
 const BY_COLUMN = { xAxis: { type: "category" }, yAxis: { type: "value" }, series: [{ type: "bar", encode: { x: "gene", y: "lfc" } }] };
 
 describe("the input schemas", () => {
-    const drawChart = createDrawChartTool({ workspaceFs: makeFakeWorkspaceFs(), toolOutputStore: EMPTY_TOOL_OUTPUT_STORE });
-    const showUser = createShowUserTool({ toolOutputStore: EMPTY_TOOL_OUTPUT_STORE });
+    const drawChart = createDrawChartTool({
+        workspaceFs: makeFakeWorkspaceFs(),
+        toolOutputStore: EMPTY_TOOL_OUTPUT_STORE,
+        resolveAsset: resolveReportAssetFromInstallation,
+    });
+    const showUser = createShowUserTool({ toolOutputStore: EMPTY_TOOL_OUTPUT_STORE, readAccess: refusingReadAccess });
 
     it.each([drawChart, showUser])(
         "$id carries no $ref and no $defs, because the recursive json schema does not reach every model backend",
@@ -64,17 +70,18 @@ describe("draw_chart and show_user", () => {
     });
 
     /** A turn of one analysis in its own process: each has its own tools over the one database. */
-    function turn(analysisId = "analysis-a") {
+    function turn(analysisId = "analysis-a", resolveAsset: ResolveReportAsset = resolveReportAssetFromInstallation) {
         const { ctx: base, emitted } = makeToolContext();
         const ctx = { ...base, session: makeSession({ scope: { kind: "analysis", analysisId, projectId: "p1", threadId: "t1" } }) };
         const toolOutputStore = createToolOutputStore(pool);
         const workspaceFs = createWorkspaceFilesystem(
             diskReads({ resolveWorkspaceRoot: () => Promise.resolve(root), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }),
         );
-        const drawChart = createDrawChartTool({ workspaceFs, toolOutputStore });
-        const showUser = createShowUserTool({ toolOutputStore });
+        const drawChart = createDrawChartTool({ workspaceFs, toolOutputStore, resolveAsset });
+        const showUser = createShowUserTool({ toolOutputStore, readAccess: workspaceFs.readAccess });
         return {
             emitted,
+            inputSchema: drawChart.inputSchema,
             draw: async (chart: DrawChartInput) => (await drawChart.execute(chart, ctx))._unsafeUnwrap(),
             show: async (chartId: string | undefined, title?: string) => (await showUser.execute({ kind: "echart", chartId, title }, ctx))._unsafeUnwrap(),
         };
@@ -139,8 +146,23 @@ describe("draw_chart and show_user", () => {
         expect(card.xAxis).toEqual({ type: "category", data: names, axisLabel: { interval: 0, rotate: 90 } });
         expect(parseUnknownRecord(card.grid)?.bottom).toBe("25%");
         expect(card.toolbox).toEqual({ right: 0, top: 0, feature: { saveAsImage: { type: "png", name: "top-variable-genes" } } });
-        const ofCard = (await createDrawCard()(card, chartPageSize(320)))._unsafeUnwrap();
+        const ofCard = (await createDrawCard(resolveReportAssetFromInstallation)(card, chartPageSize(320)))._unsafeUnwrap();
         expect(pngOf(result).equals(ofCard)).toBe(true);
+    });
+
+    it.each([
+        ["a spec", { spec: BARS }],
+        ["a view", { view: { kind: "table", source: { path: "de.csv" }, chart: { type: "bar", x: "gene", y: "lfc" } } }],
+    ])("draws %s with the files of the host, and with no other file", async (_name, chart) => {
+        const asked: string[] = [];
+        const resolveAsset = (specifier: string): string => {
+            asked.push(specifier);
+            return resolveReportAssetFromInstallation(specifier);
+        };
+        const { draw, inputSchema } = turn("analysis-a", resolveAsset);
+
+        drawn(await draw(inputSchema.parse(chart)));
+        expect(asked).toEqual([PICTURE_WASM_ASSET, ...PICTURE_FONT_ASSETS].map(({ specifier }) => specifier));
     });
 
     it("scenario: Names that overlap in the card overlap in the picture", async () => {

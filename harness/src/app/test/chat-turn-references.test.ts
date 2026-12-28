@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { MockLanguageModelV4 } from "ai/test";
-import { errAsync } from "neverthrow";
+import { errAsync, okAsync } from "neverthrow";
 import type { Pool } from "pg";
 import { z } from "zod";
 
@@ -11,6 +11,8 @@ import { createNoopUsageRecorder } from "../../billing/noop-usage-recorder.js";
 import type { ChatFrame } from "../../contracts/chat-events.js";
 import { applyChatFrame, toChatFrame } from "../../contracts/chat-frame.js";
 import { TurnReferencesSchema, ViewTurnReferenceSchema, type AttachedReference, type TurnReference } from "../../contracts/turn-references.js";
+import { ViewSchema } from "../../contracts/view.js";
+import { presentFirst } from "../../lib/present.js";
 import { createInboxHub } from "../../inbox/hub.js";
 import { putItem } from "../../inbox/items.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
@@ -18,17 +20,19 @@ import { contextRecordMessage, contextRecordOf, withTurnStart } from "../../memo
 import { createConversationDisplayRecorder } from "../../memory/conversation-display-recorder.js";
 import { storedMessagesToChat } from "../../memory/conversation-display-replay.js";
 import { conversationUIToChatMessages, envelopeDisplayMessages, parseStoredDisplayEnvelope } from "../../memory/conversation-display-storage.js";
+import { createPostgresMemory } from "../../memory/postgres-memory.js";
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { createThreadAgentResolver } from "../../runtime/assemble.js";
 import { upsertAnalysis } from "../../state/index.js";
 import { reply, scriptedModel, text } from "../../testing.js";
 import { memoryHost, refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
+import { NO_PINNED_FINDINGS, WITHHELD_PINS } from "../../workspace/pinned-findings.js";
 import { createReadAccess } from "../../workspace/read-access.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
 import type { AgentDefinition } from "../../loop/types.js";
 import { runInProcessTurn } from "../in-process-turn.js";
-import { openViewGuard } from "../open-view.js";
+import { contextRecordGuard, readOpenView, withoutUnreadableViews } from "../open-view.js";
 import { createTurnInbox } from "../turn-inbox.js";
 import { formatOpenView, OPEN_VIEW_HEADER, TURN_REFERENCES_HEADER, WITHHELD_VIEW } from "../turn-references.js";
 import type { ChatTurnSession, RunChatTurnDeps } from "../chat-turn.js";
@@ -494,7 +498,7 @@ describe("the view of the app in a chat turn", () => {
         ["a path that is no text", "user", [7]],
         ["no paths, in a message of the assistant", "assistant", undefined],
     ])("in a stored record with %s is withheld", async (_name, role, viewPaths) => {
-        const guard = openViewGuard({
+        const guard = contextRecordGuard({
             readAccess: createReadAccess({ files: memoryHost({}).host, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }),
             session: sessionFor(),
         });
@@ -503,6 +507,29 @@ describe("the view of the app in a chat turn", () => {
         const params = { prompt: [{ role, content: [{ type: "text" as const, text: "the genes of a file" }], providerOptions: { cortex } }] };
 
         const guarded = await guard.transformParams?.({ type: "stream", params, model: new MockLanguageModelV4() });
+
+        expect(guarded?.prompt.map(userPromptText)).toEqual([WITHHELD_VIEW]);
+    });
+
+    it("in a stored record whose list leaves out a file of the view is withheld", async () => {
+        const reader = { readAccess: refusingReadAccess, session: sessionFor() };
+        const openView = ViewSchema.parse({ kind: "table", source: { path: "/project/s-clinic/de.csv" } });
+        const record = contextRecordMessage("open-view", "the genes of a file", { viewPaths: [], openView });
+        const prompt = [{ role: "user" as const, content: [{ type: "text" as const, text: "the genes of a file" }], providerOptions: record.providerOptions }];
+
+        const guarded = await contextRecordGuard(reader).transformParams?.({ type: "stream", params: { prompt }, model: new MockLanguageModelV4() });
+
+        expect(guarded?.prompt.map(userPromptText)).toEqual([WITHHELD_VIEW]);
+        expect(await readOpenView(reader.readAccess, { session: reader.session, messages: [record] })).toBeUndefined();
+    });
+
+    it("in a stored record with a view that this build cannot read is withheld", async () => {
+        const record = contextRecordMessage("open-view", "the genes of a file", { viewPaths: [] });
+        const providerOptions = { cortex: { ...record.providerOptions?.cortex, openView: { kind: "later" } } };
+        const prompt = [{ role: "user" as const, content: [{ type: "text" as const, text: "the genes of a file" }], providerOptions }];
+        const guard = contextRecordGuard({ readAccess: refusingReadAccess, session: sessionFor() });
+
+        const guarded = await guard.transformParams?.({ type: "stream", params: { prompt }, model: new MockLanguageModelV4() });
 
         expect(guarded?.prompt.map(userPromptText)).toEqual([WITHHELD_VIEW]);
     });
@@ -520,5 +547,160 @@ describe("the view of the app in a chat turn", () => {
         });
 
         expect(JSON.stringify(scripted.calls[0]?.prompt)).not.toContain("ISG15");
+    });
+});
+
+describe("the live view of a card", () => {
+    const TREATED = "/project/s-clinic/treated.csv";
+    const TESTS = "/project/s-clinic/tests.csv";
+    const OWN = `/${ANALYSIS_ID}/runs/r1/s1/de.csv`;
+    const cardOf = (path: string, chart: object | null = null) => ({
+        type: "data-presentation",
+        id: "pres-1",
+        content: { kind: "svg", markup: "<svg><text>ISG15</text></svg>" },
+        liveView: {
+            version: 1,
+            tab: "new",
+            view: ViewSchema.parse({ kind: "table", source: { path }, chart, filters: [{ kind: "set", column: "patient", values: ["Patient 17"] }] }),
+        },
+    });
+    const transcriptOf = (...parts: readonly object[]) => ({ messages: [{ role: "assistant", parts: [{ type: "text", text: "Here." }, ...parts] }] });
+
+    function readerOf(drives: readonly string[]) {
+        const indexRoots = drives.map((indexRootId) => ({ indexRootId, name: "Clinic", root: { hostPath: "/srv/clinic" }, protected: true }));
+        const readAccess = createReadAccess({
+            files: memoryHost({}).host,
+            resolveProjectView: () => Promise.resolve({ ...EMPTY_PROJECT_VIEW, project: { indexRoots } }),
+        });
+        return { readAccess, session: sessionFor() };
+    }
+
+    it("scenario: A filter value of a protected file", async () => {
+        const text = JSON.stringify(await withoutUnreadableViews(readerOf([]), transcriptOf(cardOf(TREATED), cardOf(OWN))));
+
+        expect(text.split("Patient 17")).toHaveLength(2);
+        expect(text).not.toContain(TREATED);
+        expect(text.split("<text>ISG15")).toHaveLength(3);
+    });
+
+    it("scenario: Only the file of the tests is protected", async () => {
+        const box = { type: "box", x: "arm", y: "value", tests: { dataPath: TESTS, first: "a", second: "b", p: "p" } };
+        const { liveView: _liveView, ...picture } = cardOf(OWN, box);
+
+        expect(await withoutUnreadableViews(readerOf([]), cardOf(OWN, box))).toEqual(picture);
+    });
+
+    it("scenario: A reader with the right", async () => {
+        const answer = transcriptOf(cardOf(TREATED));
+
+        expect(await withoutUnreadableViews(readerOf(["s-clinic"]), answer)).toEqual(answer);
+    });
+
+    it("leaves the data of a card alone, and gives no member that the contract does not name", async () => {
+        const rows = [{ gene: "ISG15", liveView: "a column" }];
+        const chart = { ...cardOf(TREATED), content: { kind: "echart", spec: { dataset: { source: rows } } } };
+        const known = cardOf(OWN);
+        const longer = { ...known, liveView: { ...known.liveView, later: "Patient 18" } };
+
+        expect(await withoutUnreadableViews(readerOf([]), chart)).toEqual({ type: chart.type, id: chart.id, content: chart.content });
+        expect(await withoutUnreadableViews(readerOf([]), longer)).toEqual(known);
+    });
+
+    it("is gone when a path does not name its analysis, because the reader can have another one", async () => {
+        const { liveView: _liveView, ...picture } = cardOf("runs/r1/s1/de.csv");
+
+        expect(await withoutUnreadableViews(readerOf([]), cardOf("runs/r1/s1/de.csv"))).toEqual(picture);
+    });
+
+    it("finds the view of a stored card", async () => {
+        const { type, ...data } = cardOf(TREATED);
+        const { liveView: _liveView, ...picture } = data;
+
+        expect(await withoutUnreadableViews(readerOf([]), { type, id: data.id, data })).toEqual({ type, id: data.id, data: picture });
+    });
+
+    it("is only in the data of a stored card: a view beside the data goes, also a readable one", async () => {
+        const { type, ...data } = cardOf(OWN);
+        const { liveView, ...picture } = data;
+        const stored = { type, id: data.id };
+
+        expect(await withoutUnreadableViews(readerOf([]), { ...stored, data, liveView })).toEqual({ ...stored, data });
+        expect(await withoutUnreadableViews(readerOf([]), { ...stored, data: picture, liveView })).toEqual({ ...stored, data: picture });
+    });
+
+    it("is gone after a failed decision, and when nobody can read its form", async () => {
+        const later = { ...cardOf(OWN), liveView: { version: 2, view: { secret: "Patient 17" } } };
+
+        const failing = { allows: () => errAsync({ type: "read_failed" as const, op: "readAccess.view", cause: new Error("down") }) };
+
+        expect(JSON.stringify(await withoutUnreadableViews({ readAccess: failing, session: sessionFor() }, cardOf(OWN)))).not.toContain("Patient 17");
+        expect(JSON.stringify(await withoutUnreadableViews(readerOf([]), later))).not.toContain("Patient 17");
+    });
+
+    it("costs no decision and no copy in an answer with no view", async () => {
+        const answer = transcriptOf({ type: "data-plan", id: "p" });
+
+        expect(await withoutUnreadableViews({ readAccess: refusingReadAccess, session: sessionFor() }, answer)).toBe(answer);
+    });
+});
+
+describe("the pinned findings in a chat turn", () => {
+    const OTHER_ID = "analysis-refs-2";
+    const TEXT = "MX1 rises 4-fold in treated cells.";
+
+    /** The turns of one person. `now` holds what the person can read and what is pinned at the moment of each request. */
+    async function turnsWith(now: { readable: boolean; pinned: boolean }) {
+        (await upsertAnalysis(pool, OTHER_ID))._unsafeUnwrap();
+        const written = (
+            await createPostgresMemory({ pool }).write({
+                scope: { kind: "analysis", analysisId: OTHER_ID },
+                draft: { kind: "entry", type: "finding", text: TEXT, verdict: "supported", confidence: "high" },
+                author: { kind: "agent", id: "conversation-agent" },
+            })
+        )._unsafeUnwrap();
+        if (!written.accepted) throw new Error(written.reason);
+        const findingId = presentFirst(written.entryIds);
+        const sibling = { analysisId: OTHER_ID, name: "Pilot cohort", output: null, outputsProtected: false };
+        const resolveProjectView = () => Promise.resolve({ ...EMPTY_PROJECT_VIEW, siblings: now.readable ? [sibling] : [] });
+        const { deps, scripted } = makeDeps(["Yes.", "No."], createReadAccess({ files: memoryHost({}).host, resolveProjectView }));
+        const listPinnedFindings = () => okAsync(now.pinned ? [{ analysisId: OTHER_ID, findingId }] : []);
+        const send = (userInput: string) =>
+            runInProcessTurn(
+                { ...deps, resolveProjectView, listPinnedFindings },
+                {
+                    analysisId: ANALYSIS_ID,
+                    threadId: THREAD_ID,
+                    userInput,
+                    session: sessionFor(),
+                    signal: new AbortController().signal,
+                    emit: () => undefined,
+                },
+            );
+        const pinsOf = (call: number): string[] =>
+            (scripted.calls[call]?.prompt ?? []).filter((message) => contextRecordOf(message)?.kind === "pinned-findings").map(userPromptText);
+        return { send, pinsOf };
+    }
+
+    it("are gone from an older message when the person lost the right to their analysis", async () => {
+        const now = { readable: true, pinned: true };
+        const { send, pinsOf } = await turnsWith(now);
+
+        await send("What do we know?");
+        expect(pinsOf(0).join()).toContain(TEXT);
+        now.readable = false;
+        await send("And now?");
+
+        expect(pinsOf(1)).toEqual([WITHHELD_PINS, NO_PINNED_FINDINGS]);
+    });
+
+    it("stay in an older message after an unpin", async () => {
+        const now = { readable: true, pinned: true };
+        const { send, pinsOf } = await turnsWith(now);
+
+        await send("What do we know?");
+        now.pinned = false;
+        await send("And now?");
+
+        expect(pinsOf(1)).toEqual([...pinsOf(0), NO_PINNED_FINDINGS]);
     });
 });

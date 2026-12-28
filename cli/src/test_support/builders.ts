@@ -72,5 +72,12 @@ export function buildRunSession(overrides: Partial<RunSession> = {}): RunSession
 
 /** A `ToolContext` for a tool test, over the session that the tool reads. */
 export function buildToolContext(session: AgentSession = buildAgentSession()): ToolContext {
-    return { session, invocationId: "test-tool-call", signal: new AbortController().signal, callLock: createCallLock(), emit: () => {} };
+    return {
+        session,
+        invocationId: "test-tool-call",
+        by: { model: "test-model" },
+        signal: new AbortController().signal,
+        callLock: createCallLock(),
+        emit: () => {},
+    };
 }

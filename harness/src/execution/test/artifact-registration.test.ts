@@ -29,7 +29,7 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { searchedText } from "../../__tests__/setup/search-query.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { searchFiles } from "../../state/file-search.js";
-import { queryArtifactOrigins, queryStepSummaryPaths, queryStepTemplateArtifacts } from "../../state/items.js";
+import { queryArtifactOrigins, queryStepSummaryPaths, queryStepTemplateArtifacts } from "../../state/outputs.js";
 
 const RID = "an-1";
 const RUN = "run-1";
@@ -169,10 +169,10 @@ describe("registerStepArtifacts — uncounted rejections", () => {
     });
 });
 
-/** The rows of `cortex_items` of the analysis, in path order. */
+/** The rows of `cortex_outputs` of the analysis, in path order. */
 async function itemsOf(pool: Pool): Promise<Record<string, unknown>[]> {
     const { rows } = await pool.query<Record<string, unknown>>(
-        `SELECT path, role, step_title, artifact_type, size_bytes::int AS size, format, columns, hash, artifact_id FROM cortex_items WHERE owner_id = $1 ORDER BY path`,
+        `SELECT path, role, step_title, artifact_type, size_bytes::int AS size, format, columns, hash, artifact_id FROM cortex_outputs WHERE analysis_id = $1 ORDER BY path`,
         [RID],
     );
     return rows;
@@ -370,7 +370,7 @@ describe("registerStepArtifacts — the items", () => {
             await writeFile(join(dir, store, "zarr.json"), '{"zarr_format":3}');
             expect((await register()).entries.map((entry) => entry.path)).toEqual([store]);
 
-            const { rows } = await pool.query("SELECT path, artifact_type FROM cortex_items");
+            const { rows } = await pool.query("SELECT path, artifact_type FROM cortex_outputs");
             expect(rows).toEqual([{ path: `runs/${RUN}/${STEP}/${store}`, artifact_type: "output" }]);
         } finally {
             await rm(dir, { recursive: true, force: true });
@@ -473,7 +473,7 @@ describe("registerStepArtifacts — a failed write of the items", () => {
 
             const registration = await register(refusingDelete(pool), second, `sha256:${"b".repeat(64)}`);
 
-            expect(registration._unsafeUnwrapErr()).toMatchObject({ kind: "ledger_failed", error: { op: "items.deleteOtherStep" } });
+            expect(registration._unsafeUnwrapErr()).toMatchObject({ kind: "ledger_failed", error: { op: "outputs.deleteOtherStep" } });
             expect(await itemsOf(pool)).toEqual(before);
         } finally {
             await drop();
@@ -496,7 +496,7 @@ describe("registerStepArtifacts — a failed write of the items", () => {
 
         const failure = registration._unsafeUnwrapErr();
         expect(failure.kind).toBe("ledger_failed");
-        expect(failure.kind === "ledger_failed" && failure.error.op).toBe("items.replaceStep");
+        expect(failure.kind === "ledger_failed" && failure.error.op).toBe("outputs.replaceStep");
     });
 });
 
@@ -506,22 +506,25 @@ describe("registerStepArtifacts — the role and the template of a row", () => {
         try {
             (await upsertAnalysis(pool, RID))._unsafeUnwrap();
             const collector = new ProvenanceCollector({ stepId: STEP, runId: RUN });
-            collector.recordFileToolWrite({
-                path: `runs/${RUN}/${STEP}/work/qc.R`,
-                hash: HASH,
-                size: 10,
-                toolName: "run_template",
-                invocationId: "inv-1",
-                template: {
-                    template: "tpl-qc-eda@1.4.0",
-                    label: "QC",
-                    method: { id: "M-0001", label: "VST and PCA" },
-                    snapshot: "sha256:71ac",
-                    settings: [{ name: "alpha", value: 0.05, source: "plan" }],
-                    overrides: [],
-                    environmentMatch: "exact",
+            collector.recordFileToolWrite(
+                {
+                    path: `runs/${RUN}/${STEP}/work/qc.R`,
+                    hash: HASH,
+                    size: 10,
+                    toolName: "run_template",
+                    invocationId: "inv-1",
+                    template: {
+                        template: "tpl-qc-eda@1.4.0",
+                        label: "QC",
+                        method: { id: "M-0001", label: "VST and PCA" },
+                        snapshot: "sha256:71ac",
+                        settings: [{ name: "alpha", value: 0.05, source: "plan" }],
+                        overrides: [],
+                        environmentMatch: "exact",
+                    },
                 },
-            });
+                { model: "test-model" },
+            );
             const artifacts: ArtifactManifestEntry[] = [
                 { stepId: STEP, runId: RUN, path: "work/qc.R", size: 10, type: "script", hash: HASH },
                 { stepId: STEP, runId: RUN, path: "work/pca.csv", size: 10, type: "output", hash: HASH },

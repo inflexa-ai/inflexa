@@ -57,12 +57,14 @@ import { conversationView, lastRequestInputTokens, unobservedOf } from "../memor
 import { countTokens } from "../memory/count-tokens.js";
 import { answerUnansweredToolCalls, stoppedResult } from "../memory/tool-call-integrity.js";
 import { aliasedToolName } from "./tool-name-repair.js";
+import type { AnsweredBy } from "../provenance/answered-by.js";
 import { fallbackModelOf, isFallbackPart, recommendedModelOf } from "../providers/ai-sdk.js";
 import { extractStatus, findProviderError } from "../providers/errors.js";
 import { DEFAULT_PROMPT_CACHE, withPromptCacheBreakpoint, withSystemPromptBreakpoint } from "../providers/prompt-cache.js";
 import type { BoundModel, ChatProvider, PromptCachePolicy, ProviderOptions, ReasoningPolicy } from "../providers/types.js";
 import type { AskRequest } from "../tools/approval/contract.js";
 import { accountingMiddleware, rollupMiddleware } from "./accounting.js";
+import { replyModelsMiddleware } from "./reply-models.js";
 import { createCallPolicy, type CallPolicy, type CallPolicyState, type ToolMask } from "./call-policy.js";
 import { createRunScriptTool } from "../tools/script/run-script.js";
 import { LOG_MAX_TOKENS, OBSERVE_MIN_TOKENS, REFLECT_AT_TOKENS, type CompactionPolicy } from "./compaction.js";
@@ -90,7 +92,7 @@ import { READ_TOOL_OUTPUT_TOOL_ID, type ToolOutputStore } from "./tool-output.js
 import { textToolValue } from "./tool-value.js";
 import type { ToolCallValue } from "../contracts/chat-events.js";
 import type { AgentDefinition, EmitFn, EventSource, LoopMessage } from "./types.js";
-import { INTERRUPT_MEDIA_TYPE, interruptLengthOf, PREEMPT_PART_KIND, preemptedMessagesOf } from "./preempt.js";
+import { INTERRUPT_MEDIA_TYPE, interruptLengthOf, PREEMPT_PART_KIND, preemptedMessagesOf, preemptedMiddleware } from "./preempt.js";
 import { AccessRefused, fatalHostFailureOf, type HostFailure } from "../catalog/sign-in.js";
 
 export type AgentFinish = {
@@ -139,6 +141,8 @@ export type LoopResult = {
     readonly steps: readonly LoopStep[];
     /** The provider of the last request: the provider of the options, or the provider of a model that a fallback moved the run to. */
     readonly provider: ChatProvider;
+    /** The model that the run asked first. Absent when it made no request. */
+    readonly askedModel?: string;
 };
 
 /** A request that the provider refused for its content: the HTTP status and the text of the provider error. */
@@ -269,6 +273,10 @@ export type LoopOptions = {
      * A chat turn pins its thread to the model here.
      */
     readonly onModelChange?: (modelId: string) => Promise<void>;
+    /** The model that the work started with, for a run that continues it on a fallback model. Absent: the model of `provider`. */
+    readonly askedModel?: string;
+    /** Receives the models that wrote a reply, in order, inside the step of its model call. The end of the reply waits for it. */
+    readonly recordModels?: (models: readonly AnsweredBy[]) => Promise<void>;
     /**
      * The loop takes the inbox before each request and one more time after a final text. The messages go after the
      * results of the tool calls. A final text with taken messages gets one more request. A follow-up takes nothing.
@@ -459,12 +467,14 @@ export async function runWithSalvage(
         {
             ...opts,
             provider: first.provider,
+            askedModel: first.askedModel,
         },
     );
     return {
         messages: [...first.messages, ...salvaged.messages],
         steps: [...first.steps, ...salvaged.steps],
         provider: salvaged.provider,
+        askedModel: first.askedModel,
         finish: {
             ...salvaged.finish,
             ...sumUsage("usage", first.finish, salvaged.finish),
@@ -533,6 +543,8 @@ type RunEnd = Exclude<SeriesEnd, { readonly kind: "declined" }>;
 /** The model of a run. A fallback moves the run to another model, and each later request goes to it. */
 type ModelRoute = {
     current(): ChatProvider;
+    /** The model that the run started with. `modelId` is the model of the request that asks. */
+    asked(modelId: string): string;
     /** The provider of a model that the run can move to: another model that the current provider can give. */
     providerFor(modelId: string): ChatProvider | undefined;
     moveTo(modelId: string): Promise<void>;
@@ -637,8 +649,10 @@ function openConversation(
     let observedLast = false;
 
     let runProvider = provider;
+    let askedModel = opts.askedModel;
     const route: ModelRoute = {
         current: () => runProvider,
+        asked: (modelId) => (askedModel ??= modelId),
         providerFor: (modelId) => {
             const next = runProvider.withModel?.(modelId);
             return next === runProvider ? undefined : next;
@@ -736,7 +750,7 @@ function openConversation(
         const level = finish.cappedOut || finish.reason === "denied" || seriesEnd.kind === "refused" ? "warn" : "info";
         log[level]("run finished", { iterations: steps.length, reason: finish.reason, cappedOut: finish.cappedOut, toolCalls, toolErrors, usage });
         await giveRound();
-        return { messages, finish, steps, provider: runProvider, refusal: seriesEnd.kind === "refused" ? seriesEnd.refusal : undefined };
+        return { messages, finish, steps, provider: runProvider, askedModel, refusal: seriesEnd.kind === "refused" ? seriesEnd.refusal : undefined };
     };
 
     const mainTarget = (beforeRequest: (() => Promise<void>) | undefined): SeriesTarget => ({
@@ -1067,11 +1081,16 @@ async function runSeries(
                 void Promise.resolve(opts.emit({ type: "data-model-retry", source, data: part })).catch(() => undefined);
             },
         });
+        const asked = route.asked(bound.model.modelId);
+        const record = opts.recordModels;
         const model = wrapLanguageModel({
             model: bound.model,
             middleware: [
                 rollupMiddleware(target.rollups),
+                replyModelsMiddleware(asked, { onCall: (toolCallId, by) => callModels.set(toolCallId, by) }),
+                preemptedMiddleware((preempted) => open.preempted.push(...preempted)),
                 durableCalls({ name: modelStepName(agent.id), retriesAllowed: false, durableStream: target.textStream }),
+                ...(record === undefined ? [] : [replyModelsMiddleware(asked, { onReply: record })]),
                 accountingMiddleware({
                     session,
                     agentId: target.metricAgentId,
@@ -1084,6 +1103,8 @@ async function runSeries(
         });
         return { bound, model };
     };
+    const callModels = new Map<string, AnsweredBy>();
+    const answeredByOf = (toolCallId: string): AnsweredBy => callModels.get(toolCallId) ?? { model: null };
     // The provider of the requests of the series. A fallback in the series moves the next request to another model.
     let active = route.current();
     const { bound, model } = modelOf(active);
@@ -1118,6 +1139,7 @@ async function runSeries(
         childReplies,
         emit: opts.emit,
         turnUsage: target.rollups.at(-1) ?? {},
+        answeredByOf,
         capabilities: active.capabilities,
         // Only the read tool of the agent can read a kept text, thus an agent without it keeps nothing.
         store: agent.tools.some((tool) => tool.id === READ_TOOL_OUTPUT_TOOL_ID) ? opts.toolOutputStore : undefined,
@@ -1136,6 +1158,7 @@ async function runSeries(
         settled: (toolCallId, step) => {
             open.settled.set(toolCallId, step);
         },
+        preempted: () => open.preempted,
         background: opts.background,
     });
 
@@ -1175,8 +1198,9 @@ async function runSeries(
             agent.tools,
             started.map((call) => {
                 const step = settled.get(call.toolCallId);
-                return { ...call, record: step !== undefined && "record" in step ? step.record : undefined };
+                return { ...call, by: answeredByOf(call.toolCallId), record: step !== undefined && "record" in step ? step.record : undefined };
             }),
+            session,
             log,
         );
 
@@ -1304,9 +1328,7 @@ async function runSeries(
                 }
                 case "custom": {
                     const preempted = preemptedMessagesOf(chunk);
-                    if (preempted === undefined) return;
-                    open.preempted.push(...preempted);
-                    await opts.inbox?.adopt?.(preempted);
+                    if (preempted !== undefined) await opts.inbox?.adopt?.(preempted);
                     return;
                 }
                 default:

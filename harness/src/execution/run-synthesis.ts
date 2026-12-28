@@ -314,15 +314,15 @@ export type PersistSynthesisInput = {
     readonly synthesis: RunSynthesis;
 };
 
-export async function persistSynthesis(args: PersistSynthesisInput): Promise<{ readonly path: string; readonly sizeBytes: number }> {
+export async function persistSynthesis(args: PersistSynthesisInput): Promise<{ readonly path: string; readonly content: Buffer }> {
     // Confine to the run directory, not the whole workspace: synthesis.json sits
     // at runs/{runId}/, above any step's RW mount and never in the hard-linked
     // `data/` inputs.
     const runRoot = join(args.workspaceRoot, runDir(args.runId));
     const path = join(runRoot, SYNTHESIS_FILE);
-    const text = JSON.stringify(args.synthesis, null, 2);
-    await writeFileWithinRoot(runRoot, path, text);
-    return { path, sizeBytes: Buffer.byteLength(text) };
+    const content = Buffer.from(JSON.stringify(args.synthesis, null, 2), "utf8");
+    await writeFileWithinRoot(runRoot, path, content);
+    return { path, content };
 }
 
 /**

@@ -175,7 +175,7 @@ export type RequestHeaders = Readonly<Record<string, string>>;
  * One request with its redirects. The headers of `headersOf` depend on the host of the hop, thus a credential never
  * follows a redirect to another host. A connection that fails rejects.
  */
-async function openResponse(
+export async function openResponse(
     start: URL,
     headersOf: (host: string) => RequestHeaders,
     network: NetworkOpts,

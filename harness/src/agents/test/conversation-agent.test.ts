@@ -3,11 +3,12 @@ import { describe, test, expect } from "bun:test";
 import { inProcessSubAgent } from "../../loop/sub-agent.js";
 import { collapseWhitespace } from "../../lib/text.js";
 import { join } from "node:path";
-import { ok } from "neverthrow";
+import { ok, okAsync } from "neverthrow";
 import { z } from "zod";
 import { Pool } from "pg";
 
 import { EMPTY_TOOL_OUTPUT_STORE } from "../../tools/__fixtures__/tool-outputs.js";
+import { resolveReportAssetFromInstallation } from "../../report-render/asset-lookup.js";
 import { createConversationAgent, CONVERSATION_AGENT_ID, type ConversationAgentDeps, type HostToolTurn } from "../conversation-agent.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { conversationPrompt } from "../../prompts/conversation.js";
@@ -68,6 +69,7 @@ function makeAgentDeps(hostTools?: readonly Tool[], webSearch?: WebSearchEngine,
         resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
         embedding: unusedEmbedding,
         workspaceFs: makeFakeWorkspaceFs(),
+        canMakeRegion: () => okAsync(true),
         model: "anthropic/claude-opus-4-7",
         executeAnalysisWorkflow: refuseExecuteAnalysis,
         anchorReportSession: refuseAnchorReportSession,
@@ -79,6 +81,7 @@ function makeAgentDeps(hostTools?: readonly Tool[], webSearch?: WebSearchEngine,
         services: testCatalogServices(catalog, { citationResolver: unusedCitationResolver, toolOutputStore: EMPTY_TOOL_OUTPUT_STORE, webSearch }),
         hostTools: hostTools === undefined ? undefined : () => hostTools,
         toolOutputStore: EMPTY_TOOL_OUTPUT_STORE,
+        resolveReportAsset: resolveReportAssetFromInstallation,
     };
 }
 
@@ -89,6 +92,20 @@ function buildAgent(hostTools?: readonly Tool[], webSearch?: WebSearchEngine, ca
 const disabled = (id: "analogy" | "drug-analyst"): AgentEntry => ({ kind: "builtin", id, enabled: false, add: {}, remove: {} });
 
 describe("createConversationAgent", () => {
+    test("draw_chart asks the lookup of the host for the picture library, because a compiled binary has no installation", async () => {
+        const resolveReportAsset = (specifier: string): string => {
+            throw new Error(`the host has no ${specifier}`);
+        };
+        const agent = await createConversationAgent({ ...makeAgentDeps(), resolveReportAsset }).forTurn(testTurnScope());
+        const drawChart = agent.tools.find(({ id }) => id === "draw_chart");
+        const result = await drawChart?.execute({ spec: { series: [{ type: "bar", data: [1] }], xAxis: { data: ["a"] }, yAxis: {} } }, makeToolContext().ctx);
+
+        expect(result?._unsafeUnwrap()).toEqual({
+            outcome: "refused",
+            reason: "the picture library did not load: the host has no @resvg/resvg-wasm/index_bg.wasm",
+        });
+    });
+
     test("assembles the conversation AgentDefinition", async () => {
         expect(makeAgent().id).toBe(CONVERSATION_AGENT_ID);
         const agent = await buildAgent();
@@ -187,6 +204,8 @@ describe("createConversationAgent", () => {
             "workspace_search",
             "read_file",
             "grep",
+            "read_file_regions",
+            "draw_file_region",
             "render_template",
             "write_file",
             "edit_file",
@@ -413,7 +432,7 @@ describe("the catalogs of a chat turn", () => {
         }).forTurn(testTurnScope("a1", "u1"));
 
         expect(owners).toEqual([
-            { kind: "user", userId: "u1", analysisId: "a1" },
+            { kind: "user", orgId: "org-1", userId: "u1", analysisId: "a1" },
             { kind: "analysis", analysisId: "a1" },
         ]);
     });
@@ -434,7 +453,10 @@ describe("the host tools of a turn", () => {
         expect(turns).toEqual([
             {
                 session: scope.session,
-                owners: { user: { kind: "user", userId: "user-7", analysisId: "analysis-7" }, analysis: { kind: "analysis", analysisId: "analysis-7" } },
+                owners: {
+                    user: { kind: "user", orgId: "org-1", userId: "user-7", analysisId: "analysis-7" },
+                    analysis: { kind: "analysis", analysisId: "analysis-7" },
+                },
             },
         ]);
     });

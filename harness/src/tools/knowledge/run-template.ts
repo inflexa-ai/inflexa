@@ -461,7 +461,7 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
             if (result.exitCode !== 0) logger.info("a template run ended with a non-zero exit code", { template: render.template, exitCode: result.exitCode });
 
             const execResult = boundExecResult(result);
-            const note = execNote(execResult);
+            const note = execNote(execResult, result.provenance);
             const output: RunTemplateRan = {
                 status: "ran",
                 script_path: written.path,
@@ -492,15 +492,16 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
             };
             return ok(withToolCallRecord(output, record));
         },
-        foldCallRecord: (record) => {
-            deps.mutator.recordWrite(record.write);
-            for (const companion of record.companionWrites ?? []) deps.mutator.recordWrite(companion);
+        foldCallRecord: (record, by, session) => {
+            deps.mutator.recordWrite(record.write, by, session);
+            for (const companion of record.companionWrites ?? []) deps.mutator.recordWrite(companion, by, session);
             if (!deps.lineageCollector || !deps.mountRoot) return;
             try {
                 feedExecFrame({
                     collector: deps.lineageCollector,
                     mountRoot: deps.mountRoot,
                     command: record.command,
+                    by,
                     scriptPath: record.scriptPath,
                     exitCode: record.exitCode,
                     durationMs: record.durationMs,

@@ -102,7 +102,7 @@ empty or incoherent.
 
 ## The Synthesis
 
-Your synthesis is not shown directly to a person. Its job is to give the memory
+Your findings are not shown directly to a person. Their job is to give the memory
 fold structured facts to extract into analysis memory:
 
 1. **Findings** — each notable result with its \`title\` and \`description\` (claim),
@@ -112,6 +112,11 @@ fold structured facts to extract into analysis memory:
    and its backing \`files\` and \`deliverables\`.
 2. **Limitations** — concrete methodological caveats and unresolved gaps from
    which open questions can be extracted.
+
+One field is for a person: \`aboutLine\`, the line under the name of the analysis
+in a list. It says what the data and the question are, with the main result when
+there is one. It does not say that a run is complete, and it does not name the
+steps or the methods. When you have nothing good to say, leave it out.
 
 Keep every field concise and structured; do not write human-facing prose
 sections.

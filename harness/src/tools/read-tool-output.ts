@@ -12,6 +12,7 @@ import { unwrapOrThrow } from "../lib/result.js";
 import { pairSafeIndex } from "../lib/text.js";
 import { READ_TOOL_OUTPUT_TOOL_ID, TOOL_OUTPUT_KEEP_MAX, TOOL_RESULT_CAP, type ToolOutputStore } from "../loop/tool-output.js";
 import { defineTool, type Tool, type ToolError } from "./define-tool.js";
+import { DRAW_CHART_TOOL_ID } from "./display/draw-chart.js";
 
 const DEFAULT_PAGE_CHARS = 8 * 1024;
 const MAX_PAGE_CHARS = 16 * 1024;
@@ -155,7 +156,8 @@ export function createReadToolOutputTool(store: ToolOutputStore): Tool {
             // The analysis of the session scopes the read, thus a reference cannot reach a text of a different analysis.
             if (ctx.session.scope.kind !== "analysis") return ok({ status: "not_found", ref });
             const kept = unwrapOrThrow(await store.get(ctx.session.scope.analysisId, ref));
-            if (kept === null) return ok({ status: "not_found", ref });
+            // Each file of the view of a chart needs a decision, and this tool makes none.
+            if (kept === null || kept.toolName === DRAW_CHART_TOOL_ID) return ok({ status: "not_found", ref });
             const text = kept.content;
             if (offset >= text.length) return ok({ status: "out_of_range", ref, offset, keptLength: text.length });
             const start = pairSafeIndex(text, offset, -1);

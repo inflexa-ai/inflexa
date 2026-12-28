@@ -104,7 +104,7 @@ export function createPreviewReportTool(deps: PreviewReportToolDeps): Tool<Previ
                 logger.warn("the rendered view did not save", { threadId, analysisId, detail: shown.error });
                 return ok({ outcome: "save-failed", detail: shown.error });
             }
-            observe({ type: "preview", analysisId, threadId, documentHash });
+            observe({ type: "preview", analysisId, threadId, by: ctx.by, documentHash }, ctx.session);
 
             return ok({
                 outcome: "rendered",

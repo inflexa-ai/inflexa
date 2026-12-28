@@ -4,6 +4,7 @@ import {
     applyProvEventDelta,
     createProvDocumentModel,
     type JsonObject,
+    type ProvActModel,
     type ProvActor,
     type ProvCallRef,
     type ProvDigest,
@@ -16,6 +17,7 @@ import { Result } from "neverthrow";
 import type { ExecuteAnalysisFinalStatus } from "../workflows/execute-analysis.js";
 import { runStepDir } from "../workspace/paths.js";
 import { PROJECT_ROOT } from "../workspace/read-access.js";
+import type { AnsweredBy } from "./answered-by.js";
 import { callKeyOf, hashOf, idText, setOf } from "./event-id.js";
 import { type DownloadedFile, type FileRead, isUuid, type NamedFile, sourceOf, type WrittenFile } from "./file-name.js";
 import type { TemplateRender } from "./types.js";
@@ -35,8 +37,8 @@ type InTurn = {
     readonly stepId?: undefined;
 };
 
-/** What each tool call has. `model` is the id of the model that answered, and `atMs` the start of the call. */
-type Call = { readonly callId: string; readonly model: string; readonly atMs: number };
+/** What each tool call has. `atMs` is the start of the call. */
+type Call = AnsweredBy & { readonly callId: string; readonly atMs: number };
 type TurnCall = InTurn & Call & { readonly userId: string };
 type StepCall = InStep & Call;
 
@@ -63,7 +65,7 @@ export type ProvFact =
     | ({
           readonly type: "step_completed";
           readonly status: "completed" | "failed" | "canceled";
-          readonly models: readonly string[];
+          readonly models: readonly AnsweredBy[];
           readonly durationMs?: number;
           readonly atMs: number;
       } & InStep)
@@ -72,7 +74,6 @@ export type ProvFact =
     | ({
           readonly type: "command_executed";
           readonly callId: string;
-          readonly model: string;
           readonly command: string;
           readonly args?: readonly string[];
           /** `-1` when a signal ended the process, or when its machine died. */
@@ -82,12 +83,13 @@ export type ProvFact =
           readonly scriptPath?: string;
           readonly outputs: readonly NamedFile[];
           readonly inputs: readonly FileRead[];
-      } & InStep)
+      } & AnsweredBy &
+          InStep)
     | ({
           readonly type: "step_file_written";
           readonly file: WrittenFile;
           /** `command`: the entry of the command names the file as its output. `step`: nobody knows the command. */
-          readonly by: "command" | "step" | { readonly callId: string; readonly tool: string; readonly model: string; readonly template?: TemplateRender };
+          readonly by: "command" | "step" | (AnsweredBy & { readonly callId: string; readonly tool: string; readonly template?: TemplateRender });
       } & InStep)
     | ({ readonly type: "step_file_read"; readonly file: FileRead } & InStep)
     | ({ readonly type: "turn_file_written"; readonly tool: string; readonly file: WrittenFile; readonly template?: TemplateRender } & TurnCall)
@@ -109,7 +111,7 @@ export type ProvFact =
           readonly parentThreadId?: string;
           readonly userId: string;
           /** Absent for a session that a person opened. */
-          readonly model?: string;
+          readonly by?: AnsweredBy;
           readonly atMs: number;
       }
     | ({ readonly type: "report_block"; readonly act: keyof typeof BLOCK_EVENTS; readonly blockId: string; readonly blockKind: string } & TurnCall)
@@ -189,6 +191,10 @@ type Mapped = Name & { readonly event: "interrupted" | (() => ProvEvent) };
 function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
     const { analysisId } = fact;
     const modelOf = (modelId: string): ProvModelId => `${actors.providerOf(modelId) ?? "unknown"}/${modelId}`;
+    const madeBy = ({ model, askedModel }: AnsweredBy): ProvActModel => ({
+        model: model === null ? null : modelOf(model),
+        askedModel: askedModel === undefined ? undefined : modelOf(askedModel),
+    });
     const byPerson = (userId: string): { analysisId: string; actor: ProvActor } => ({ analysisId, actor: actors.person(userId) });
     const byStep = ({ runId, stepId }: InStep): { analysisId: string; actor: ProvActor; step: ProvStepRef } => ({
         analysisId,
@@ -196,10 +202,10 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
         step: { runId, stepId },
     });
     // A run agent acts for its run during the run, and the run of a host with no account names no person.
-    const byCall = (call: TurnCall): { analysisId: string; actor: ProvActor; model: ProvModelId } => ({
+    const byCall = (call: TurnCall): { analysisId: string; actor: ProvActor } & ProvActModel => ({
         analysisId,
         actor: call.runId === null ? actors.person(call.userId) : actors.starterOf(call.userId),
-        model: modelOf(call.model),
+        ...madeBy(call),
     });
 
     switch (fact.type) {
@@ -227,7 +233,11 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
             const outcome = { runId, stepId, status, completedAtMs: atMs, durationMs };
             return {
                 ...ofStep(fact, "end"),
-                event: () => ({ type: "step_completed", analysisId, actor: actors.program(), outcome, model: fact.models.map(modelOf) }),
+                event: () => {
+                    const models = fact.models.map(madeBy);
+                    const askedModel = models.flatMap((by) => by.askedModel ?? []);
+                    return { type: "step_completed", analysisId, actor: actors.program(), outcome, model: models.map(({ model }) => model), askedModel };
+                },
             };
         }
         case "step_reads":
@@ -239,7 +249,7 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
                 event: () => ({
                     type: "command_executed",
                     ...byStep(fact),
-                    model: modelOf(fact.model),
+                    ...madeBy(fact),
                     command: {
                         kind: "command",
                         callKey: callKeyOf(fact),
@@ -266,7 +276,7 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
             const { callId, tool, template } = by;
             const call = { callKey: callKeyOf({ ...fact, callId }), invocationId: callId, tool, template };
             const written = { ...file, producer: "file_tool" } as const;
-            return { ...name, event: () => ({ type: "file_written", ...byStep(fact), model: modelOf(by.model), file: written, generation: "call", call }) };
+            return { ...name, event: () => ({ type: "file_written", ...byStep(fact), ...madeBy(by), file: written, generation: "call", call }) };
         }
         case "step_file_read": {
             const { file } = fact;
@@ -310,21 +320,19 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
                 ...name,
                 event: () => {
                     const { step, ...by } = byStep(fact);
-                    return { type: "files_downloaded", ...by, model: modelOf(fact.model), download: { ...download, step } };
+                    return { type: "files_downloaded", ...by, ...madeBy(fact), download: { ...download, step } };
                 },
             };
         }
         case "session_created": {
-            const { threadId, kind, parentThreadId, model } = fact;
+            const { threadId, kind, parentThreadId, by } = fact;
             return {
                 eventId: `session:${idText(threadId)}/created`,
                 scope: scopeOfTurn({ threadId, runId: null }),
-                event: () => ({
-                    type: "session_created",
-                    ...byPerson(fact.userId),
-                    model: model === undefined ? undefined : modelOf(model),
-                    session: { threadId, kind, parentThreadId },
-                }),
+                event: () => {
+                    const created = { type: "session_created", ...byPerson(fact.userId), session: { threadId, kind, parentThreadId } } as const;
+                    return by === undefined ? created : { ...created, ...madeBy(by) };
+                },
             };
         }
         case "report_block": {
@@ -344,7 +352,7 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
             return {
                 eventId: `session:${idText(threadId)}/table:${hashOf(outputPath)}`,
                 scope: scopeOfTurn({ threadId, runId: null }),
-                event: () => ({ type: "report_derivation_run", ...byPerson(fact.userId), model: modelOf(fact.model), derivation }),
+                event: () => ({ type: "report_derivation_run", ...byPerson(fact.userId), ...madeBy(fact), derivation }),
             };
         }
         case "report_previewed": {

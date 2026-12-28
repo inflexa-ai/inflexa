@@ -59,8 +59,8 @@ export type ArtifactEntry = {
      * `null` when the server cannot locate the workspace folder of the analysis.
      */
     absolutePath: string | null;
-    /** Bytes. */
-    size: number;
+    /** Bytes. `null` for a synthesis whose size nobody recorded. */
+    size: number | null;
     fileType: string | null;
     /** The kind of the file name of `path`, from the map of the file system routes. `null` for a name that the map does not know. */
     kind: FileKind | null;

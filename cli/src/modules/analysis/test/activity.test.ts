@@ -90,7 +90,8 @@ describe("watchAnalysisActivity", () => {
             analysisId: ANALYSIS,
             actor: ACTOR,
             outcome: { runId: "r1", stepId: "s", status: "completed", completedAtMs: 50_000 },
-            model: "anthropic/claude-test",
+            model: ["anthropic/claude-test"],
+            askedModel: [],
         });
         Bus.emit("inflexa", runStarted(50_000, "no-such-analysis"));
         expect(activityAt()).toBe(CREATED);

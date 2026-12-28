@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { err, ok, okAsync } from "neverthrow";
 
 import { createConversationAgent } from "@inflexa-ai/harness/agents/conversation-agent.js";
+import { resolveReportAssetFromInstallation } from "@inflexa-ai/harness/report-render/asset-lookup.js";
 import { createReportSessionAgent } from "@inflexa-ai/harness/agents/report-session-agent.js";
 import { createNoopLogger } from "@inflexa-ai/harness/lib/console-logger.js";
 import { analogyAgentOf } from "@inflexa-ai/harness/tools/research/generate-analogy-report.js";
@@ -204,11 +205,13 @@ async function builtinSetup(role: SingleAgentRole): Promise<RoleSetup> {
 /** The conversation agent as the CLI composes it. */
 export function conversationAgent(): Promise<AgentDefinition> {
     return createConversationAgent({
+        resolveReportAsset: resolveReportAssetFromInstallation,
         provider: unusedChatProvider(),
         registerSubAgent: inProcessSubAgent,
         pool: unconnectedPool(),
         embedding: unusedEmbedding,
         workspaceFs: makeFakeWorkspaceFs(),
+        canMakeRegion: refuse,
         resolveProjectView: () => Promise.resolve(evalProjectView()),
         model: "eval",
         executeAnalysisWorkflow: (): Promise<ExecuteAnalysisResult> => refuse(),

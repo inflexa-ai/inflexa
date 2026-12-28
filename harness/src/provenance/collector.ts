@@ -9,6 +9,7 @@
  *     whose host-side reads no exec frame names
  */
 
+import type { AnsweredBy } from "./answered-by.js";
 import { RESERVED_RESOURCE_ID } from "../auth/scope.js";
 import type { ArtifactRecord } from "../execution/artifact-record.js";
 import { isSafeId } from "../workspace/paths.js";
@@ -309,7 +310,7 @@ export class ProvenanceCollector {
      * File tool writes are agent-authored content — not derived from input
      * files via execution — so no inputs are attributed.
      */
-    recordFileToolWrite(artifact: ArtifactRecord): void {
+    recordFileToolWrite(artifact: ArtifactRecord, by: AnsweredBy): void {
         // Normalize analysis-relative paths to step-relative (mirroring
         // recordCommandExecution) so file-tool and command records land in one
         // keyspace. Without this the cross-feed last-write-wins unlink dead-fires
@@ -329,6 +330,7 @@ export class ProvenanceCollector {
                 type: "file_tool",
                 tool: artifact.toolName ?? "unknown",
                 invocationId: artifact.invocationId,
+                by,
                 template: artifact.template,
             },
             inputs: [],
@@ -359,6 +361,7 @@ export class ProvenanceCollector {
         exitCode: number,
         durationMs: number,
         writes: ObservedWrite[],
+        by: AnsweredBy,
         scriptPath?: string,
         commandReads?: InputRef[],
     ): void {
@@ -374,6 +377,7 @@ export class ProvenanceCollector {
             exitCode,
             durationMs,
             timestamp,
+            by,
         };
 
         for (const write of writes) {
@@ -406,6 +410,16 @@ export class ProvenanceCollector {
     }
 
     /**
+     * A command with an unknown list of writes ran: it can have replaced each file of the step, thus no file keeps its
+     * writer. {@link keepUnchangedFileToolWrite} gives the writer back to a file that a tool wrote and that did not change.
+     */
+    supersedeAll(): void {
+        for (const outputPath of [...this.fileToolRecords.keys(), ...this.commandRecords.keys()]) this.supersede(outputPath);
+        this.fileToolRecords.clear();
+        this.commandRecords.clear();
+    }
+
+    /**
      * A read of a file of this step, with the hash of the latest version that a tool wrote at that path. A read of a
      * path that no record holds, or whose latest version has no hash yet, stays as it is.
      */
@@ -427,7 +441,7 @@ export class ProvenanceCollector {
      * bytes on disk after the step.
      */
     keepUnchangedFileToolWrite(outputPath: string, hash: string): void {
-        if (!this.commandRecords.has(outputPath)) return;
+        if (this.fileToolRecords.has(outputPath)) return;
         let at = this.supersededRecords.length - 1;
         while (at >= 0 && this.supersededRecords[at]?.outputPath !== outputPath) at--;
         const version = this.supersededRecords[at];

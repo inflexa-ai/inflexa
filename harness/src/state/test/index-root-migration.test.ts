@@ -9,7 +9,6 @@ import { Kysely, PostgresDialect } from "kysely";
 import type { Pool } from "pg";
 
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
-import { readIndexRootProfiles } from "../index-root-profiles.js";
 import { renameSourcesToIndexRoots } from "../migrations/20261217130000_rename_sources_to_index_roots.js";
 import { queryPausesOfWork } from "../paused-work.js";
 import { BEFORE_THE_LEASE_OBJECT, forgetMigrationsForReplay, migrateTo, renameIndexRootsBack, restoreTheOldLedgers } from "./migration-replay.js";
@@ -120,13 +119,20 @@ async function writeRowsOfTheSources(): Promise<void> {
     );
 }
 
-/** Each row of `writeRowsOfTheSources`, read back through the accessors of the index roots. */
+/** The status of each profile row. The accessors read a later schema than the one of this migration. */
+async function profileRows(on: Pool): Promise<{ index_root_id: string; status: string; ended: boolean }[]> {
+    const { rows } = await on.query<{ index_root_id: string; status: string; ended: boolean }>(
+        "SELECT index_root_id, status, completed_at IS NOT NULL AS ended FROM cortex_index_root_profiles ORDER BY index_root_id",
+    );
+    return rows;
+}
+
+/** Each row of `writeRowsOfTheSources`, under the names of the index roots. */
 async function expectTheRowsOfTheIndexRoots(): Promise<void> {
-    const profiles = (await readIndexRootProfiles(pool, ["s1", "s2", "s3"]))._unsafeUnwrap().sort((a, b) => a.indexRootId.localeCompare(b.indexRootId));
-    expect(profiles.map((profile) => [profile.indexRootId, profile.status, profile.completedAt !== null])).toEqual([
-        ["s1", "completed", true],
-        ["s2", "pending", false],
-        ["s3", "failed", true],
+    expect(await profileRows(pool)).toEqual([
+        { index_root_id: "s1", status: "completed", ended: true },
+        { index_root_id: "s2", status: "pending", ended: false },
+        { index_root_id: "s3", status: "failed", ended: true },
     ]);
     const generations = await pool.query<{ index_root_id: string; index_generation: string }>(
         "SELECT index_root_id, index_generation FROM cortex_index_root_profiles ORDER BY index_root_id",
@@ -165,7 +171,7 @@ describe("the rename of the sources to index roots", () => {
         expect(before.indexes.some((line) => line.startsWith("CREATE UNIQUE INDEX cortex_file_index_source_key "))).toBe(true);
     });
 
-    it("keeps each row of the earlier release, and the accessors of the index roots read it", async () => {
+    it("keeps each row of the earlier release, under the names of the index roots", async () => {
         await writeRowsOfTheSources();
 
         await runUp();
@@ -293,7 +299,7 @@ describe("a second run of the migration", () => {
         await migrateTo(pool, BEFORE_THE_LEASE_OBJECT);
 
         expect(await catalog()).toEqual(before);
-        expect((await readIndexRootProfiles(pool, ["s1"]))._unsafeUnwrap().map((profile) => profile.indexRootId)).toEqual(["s1"]);
+        expect((await profileRows(pool)).map((row) => row.index_root_id)).toEqual(["s1"]);
         expect((await pool.query("SELECT path FROM cortex_index_root_files WHERE index_root_id = 's1'")).rows).toEqual([{ path: "a.csv" }]);
     });
 });

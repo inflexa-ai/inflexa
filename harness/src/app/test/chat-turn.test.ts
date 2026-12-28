@@ -49,14 +49,14 @@ import type { ThreadAgentResolver } from "../../runtime/assemble.js";
 import { insertRun, seedStepExecutions, updateRunStatus } from "../../state/index.js";
 import { insertRunAgent } from "../../state/agent-instances.js";
 import { createToolOutputStore } from "../../state/tool-outputs.js";
-import type { SessionProvenanceEvent } from "../../provenance/seam.js";
+import type { ActSession, SessionProvenanceEvent } from "../../provenance/seam.js";
 import { callTools, reasoning, reply, scriptedModel, text, toolCall, type ScriptedModel, type ScriptedReply, type ScriptStep } from "../../testing.js";
 import { defineTool, type Tool } from "../../tools/define-tool.js";
 import { viewCode, viewFields, viewJson, viewText } from "../../tools/tool-view.js";
 import { createRememberTool } from "../../tools/memory/remember.js";
 import { createReadToolOutputTool } from "../../tools/read-tool-output.js";
 import { pauseReasonOf } from "../../workflows/pause.js";
-import { OUTPUT_LIMIT_REASON, prepareChatTurn, type RunChatTurnDeps } from "../chat-turn.js";
+import { OUTPUT_LIMIT_REASON, prepareChatTurn, readTurnContext, type RunChatTurnDeps } from "../chat-turn.js";
 import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 import { inProcessChatTurns, openInProcessTurn, runInProcessTurn, type InProcessTurnParams } from "../in-process-turn.js";
 
@@ -180,6 +180,36 @@ describe("prepareChatTurn", () => {
         expect(records).not.toContain("[Run Activity]");
         expect(records).toContain("[Analysis memory]");
         expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["project-map", "memory-card"]);
+    });
+
+    it("tells a new conversation what a person pinned in another analysis of the project, and tells no planner and no report", async () => {
+        const memory = createPostgresMemory({ pool });
+        const written = (
+            await memory.write({
+                scope: { kind: "analysis", analysisId: ANALYSIS_B },
+                draft: { kind: "entry", type: "finding", text: "MX1 rises 4-fold in treated cells.", verdict: "supported", confidence: "high" },
+                author: { kind: "agent", id: "conversation-agent" },
+            })
+        )._unsafeUnwrap();
+        if (!written.accepted) throw new Error(written.reason);
+        const findingId = presentFirst(written.entryIds);
+        const sibling = { analysisId: ANALYSIS_B, name: "Pilot cohort", output: null, outputsProtected: false };
+        const deps = {
+            pool,
+            resolveProjectView: () => Promise.resolve({ ...EMPTY_PROJECT_VIEW, siblings: [sibling] }),
+            listPinnedFindings: () => okAsync([{ analysisId: ANALYSIS_B, findingId }]),
+        };
+
+        const result = await prepareChatTurn(deps, { analysisId: ANALYSIS_A, threadId: "t-pins", userInput: "what do we know?" }, PERSON);
+
+        if (result.kind !== "ok") throw new Error(`expected ok, got ${result.kind}`);
+        expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["project-map", "pinned-findings", "memory-card"]);
+        expect(contentText(presentAt(result.contextRecords, 1).content)).toContain(
+            `- analysis /${ANALYSIS_B} "Pilot cohort", finding ${findingId}, supported: MX1 rises 4-fold in treated cells.`,
+        );
+        for (const threadType of ["planner", "report"] as const) {
+            expect((await readTurnContext(deps, PERSON, { threadId: `t-${threadType}`, threadType })).pinnedFindingsContext).toBeUndefined();
+        }
     });
 
     it("loads a stored thread with an analysis-context record, and adds no record of that kind", async () => {
@@ -361,15 +391,48 @@ describe("prepareChatTurn", () => {
 
     it("emits one create-session event when it writes a new conversation thread", async () => {
         const events: SessionProvenanceEvent[] = [];
+        const sessions: ActSession[] = [];
 
         const result = await prepareChatTurn(
-            { pool, resolveProjectView: NO_VIEW, provenance: { emitSessionEvent: (event) => events.push(event) } },
+            {
+                pool,
+                resolveProjectView: NO_VIEW,
+                provenance: {
+                    emitSessionEvent: (event, session) => {
+                        events.push(event);
+                        sessions.push(session);
+                    },
+                },
+            },
             { analysisId: ANALYSIS_A, threadId: "t-observed", userInput: "hello" },
             PERSON,
         );
 
         expect(result.kind).toBe("ok");
         expect(events).toEqual([{ type: "create-session", analysisId: ANALYSIS_A, threadId: "t-observed", sessionKind: "conversation" }]);
+        expect(sessions).toEqual([PERSON]);
+    });
+
+    it("emits nothing when another open makes the thread between its read and its insert", async () => {
+        const events: SessionProvenanceEvent[] = [];
+        const make = { userId: PERSON.identity.user, threadId: "t-raced", analysisId: ANALYSIS_A, title: "First" };
+        const raced: Querier & Connectable = {
+            query: async (textOrConfig, values) => {
+                const text = typeof textOrConfig === "string" ? textOrConfig : textOrConfig.text;
+                if (text.includes("INSERT INTO cortex_analysis_threads")) (await createThreadStore(pool).createThread(make))._unsafeUnwrap();
+                return await pool.query(textOrConfig, values);
+            },
+            connect: () => pool.connect(),
+        };
+
+        const result = await prepareChatTurn(
+            { pool: raced, resolveProjectView: NO_VIEW, provenance: { emitSessionEvent: (event) => events.push(event) } },
+            { analysisId: ANALYSIS_A, threadId: "t-raced", userInput: "hello" },
+            PERSON,
+        );
+
+        expect(result.kind).toBe("ok");
+        expect(events).toEqual([]);
     });
 
     it("emits nothing on a turn over a thread that the store already holds", async () => {

@@ -8,6 +8,9 @@ from data_reader.remote import Remote
 
 WIDTH, HEIGHT, COMPRESSION, COLORS, SAMPLES, STRIP_ROWS, PLANAR, TILE_WIDTH, TILE_HEIGHT = 256, 257, 259, 262, 277, 278, 284, 322, 323
 _NEEDED = {WIDTH, HEIGHT, COMPRESSION, COLORS, SAMPLES, STRIP_ROWS, PLANAR, TILE_WIDTH, TILE_HEIGHT}
+# The places of the restart marks in the one JPEG picture of a page of Hamamatsu. The library unpacks only the parts that a read needs.
+RESTARTS = 65426
+STRIPS = 273
 _FIRST_BYTES = (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+")
 _MOST_TAGS = 4096
 # Pages can lie over each other, thus a small file can have very many tags. 50,000 pages with 20 tags fit, also in a BigTIFF.
@@ -72,11 +75,23 @@ class Pages:
             raise self._remote.error
         return data[:size], self._place.unpack_from(data, size)[0]
 
+    def _is_there(self, form: int, length: int, value: bytes) -> bool:
+        """Whether the library can read these numbers. It leaves out a tag whose numbers are not in the file."""
+        if form not in self._forms:
+            return False
+        size = length * self._forms[form].size
+        return size <= len(value) or self._place.unpack(value)[0] + size <= self._remote.size
+
     def tags(self, place: int) -> dict[int, int]:
-        """The tags that the reader needs. The library could understand a doubtful one in another way, thus such a page is refused."""
+        """The tags that the reader needs, and the counts of the strips and of the restart marks. The library could understand a
+        doubtful tag in another way, thus such a page is refused."""
         entries = self._entries[place] if place in self._entries else self._page(place)[0]
         found: dict[int, int] = {}
         for tag, form, length, value in self._entry.iter_unpack(entries):
+            if tag in (RESTARTS, STRIPS):
+                if tag in found:
+                    raise ReadError("unsupported", "layout")
+                found[tag] = length if self._is_there(form, length, value) else 0
             if tag in _NEEDED:
                 if tag in found or form not in self._forms or length != 1:
                     raise ReadError("unsupported", "layout")

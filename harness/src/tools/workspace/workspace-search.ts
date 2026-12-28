@@ -18,7 +18,7 @@ import { createNoopLogger } from "../../lib/console-logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { Querier } from "../../state/db.js";
 import { FILE_HIT_TYPES, type FileHit, type FileHitType, type FilePlace } from "../../state/file-search.js";
-import type { DatasetKind } from "../../state/items.js";
+import type { DatasetKind } from "../../state/file-rows.js";
 import {
     isPattern,
     rootOf,

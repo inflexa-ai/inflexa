@@ -98,10 +98,12 @@ export type DataProfileMembers =
     | { kind: "slot"; template: string; slotIndex: number; values: string[] }
     | { kind: "paths"; paths: string[] };
 
+/** One file or one dataset, by its key and its path. `fileKey` is `null` for a file with no key, and for a folder that no metadata proves. */
+export type DataProfileFileTarget = { kind: "file" | "dataset"; path: string; fileKey: string | null };
+
 /** What an item is. `unclassified` is the rest: files that no note covers. */
 export type DataProfileTarget =
-    | { kind: "file"; path: string }
-    | { kind: "dataset"; path: string }
+    | DataProfileFileTarget
     | { kind: "group"; name: string; members: DataProfileMembers[] }
     /** At most a fixed count of paths. A file past it counts as new in the next profile. */
     | { kind: "unclassified"; paths: string[] };
@@ -185,6 +187,15 @@ export type DataProfileResult = {
     /** ISO 8601. */
     profiledAt: string;
 };
+
+/**
+ * Why a reader does not get words about files: a protected drive of its project holds one of them, or no drive of its
+ * project that it reads lists the file any more. The second reason is for one file or dataset only.
+ */
+export type WithheldReason = "protected_files" | "not_listed";
+
+/** What an agent reads in the place of the summary of a drive. */
+export const WITHHELD_SUMMARY = "This drive holds protected files, thus its summary and what varies in it are not shown.";
 
 /** The profile's lifecycle, as the ledger records it. */
 export type DataProfileLifecycleStatus = "pending" | "running" | "completed" | "failed";

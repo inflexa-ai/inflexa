@@ -179,18 +179,18 @@ describe("createMcpConnections", () => {
     it("keeps a connection for each owner: one owner never reaches the process of another", async () => {
         connections = createMcpConnections();
         const resolved = await resolveCatalog(createInMemoryCatalog({ mcpServers: [stdio("lims", "one")] }));
-        await connections.toolsFor(["lims"], resolved, { kind: "user", userId: "u1", analysisId: "analysis-1" });
-        await connections.toolsFor(["lims"], resolved, { kind: "user", userId: "u2", analysisId: "analysis-1" });
+        await connections.toolsFor(["lims"], resolved, { kind: "user", orgId: "org-1", userId: "u1", analysisId: "analysis-1" });
+        await connections.toolsFor(["lims"], resolved, { kind: "user", orgId: "org-1", userId: "u2", analysisId: "analysis-1" });
         expect(connections.size()).toBe(2);
-        await connections.toolsFor(["lims"], resolved, { kind: "user", userId: "u1", analysisId: "analysis-2" });
+        await connections.toolsFor(["lims"], resolved, { kind: "user", orgId: "org-1", userId: "u1", analysisId: "analysis-2" });
         expect(connections.size()).toBe(2);
     });
 
     it("closes the least recently used idle connection when the pool is full", async () => {
         connections = createMcpConnections({ maxConnections: 1 });
         const resolved = await resolveCatalog(createInMemoryCatalog({ mcpServers: [stdio("lims", "one")] }));
-        const first = await connections.toolsFor(["lims"], resolved, { kind: "user", userId: "u1", analysisId: "analysis-1" });
-        await connections.toolsFor(["lims"], resolved, { kind: "user", userId: "u2", analysisId: "analysis-1" });
+        const first = await connections.toolsFor(["lims"], resolved, { kind: "user", orgId: "org-1", userId: "u1", analysisId: "analysis-1" });
+        await connections.toolsFor(["lims"], resolved, { kind: "user", orgId: "org-1", userId: "u2", analysisId: "analysis-1" });
         expect(connections.size()).toBe(1);
         // The tool of the closed connection connects again at its next call.
         expect((await toolNamed(first.direct, "mcp__lims__whoami").execute({}, context))._unsafeUnwrap()).toMatchObject({ text: "one" });

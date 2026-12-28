@@ -67,6 +67,7 @@
  *      writes no message of a thread: a turn of the thread takes the item.
  */
 
+import type { AnsweredBy } from "../provenance/answered-by.js";
 import { hostFailureOf } from "../catalog/sign-in.js";
 import { describeFsError } from "../lib/fs-result.js";
 import { runOutside } from "../background/promote.js";
@@ -117,9 +118,11 @@ import {
     insertStepExecution,
     queryFilesNotStored,
     queryStepArtifactPaths,
+    queryStepModels,
     queryStepsByRun,
     seedStepExecutions,
     setRunSynthesisOutcome,
+    type SynthesisOutcome,
     sweepPendingStepExecutions,
     updateRunStatus,
     updateStepExecution,
@@ -127,9 +130,11 @@ import {
 import type { SynthesisStatus, UpdateStepExecutionInput } from "../state/index.js";
 import { addChatUsage, hasReportedUsage, type AgentRunUsage } from "../loop/metrics.js";
 import type { PauseWaiter, RunCompletedPart, RunSynthesisPart } from "../contracts/chat-parts.js";
+import type { StepExecutionStatus } from "../contracts/schemas/chat-parts.js";
 import type { TokenUsageRollup } from "../contracts/usage.js";
 import { loadStepSummaries, methodSourcesBlock, readRunSynthesis, type LoadedStepSummaries, type LoadStepSummariesInput } from "../execution/run-synthesis.js";
 import { readRunMethods } from "../execution/run-methods.js";
+import { shortLineOf } from "../execution/short-line.js";
 import { claimViewsOfGrounding } from "../execution/step-methods.js";
 import { MAX_UPSTREAM_ARTIFACTS, composeStepBriefing, emptyStepMemory, type StepBriefing, type UpstreamHandoff } from "../prompts/briefing.js";
 import { stepMemoryFromEntries } from "../memory/derive.js";
@@ -253,12 +258,6 @@ export type ExecuteAnalysisResult = {
 // ── Dep injection ─────────────────────────────────────────────────────
 
 /**
- * A step's in-run display state. Wider than the ledger's `StepExecutionStatus`: `skipped` is asserted
- * mid-run for a doomed dependent whose ledger row stays `pending` until the terminal sweep.
- */
-export type StepRuntimeStatus = "pending" | "running" | "completed" | "failed" | "skipped";
-
-/**
  * One step's state inside a {@link RunObservation}. `id` is the plan slug the ledger and the
  * dependency edges use; `name` is the human phrase the plan author wrote, which is the only field
  * that says what the step is FOR. `durationMs` and `error` appear only once the step has settled
@@ -268,7 +267,7 @@ export type RunStepObservation = {
     readonly id: string;
     readonly name: string;
     readonly agent: string;
-    readonly status: StepRuntimeStatus;
+    readonly status: StepExecutionStatus;
     readonly durationMs?: number;
     readonly error?: string;
 };
@@ -432,11 +431,24 @@ function emitProvenanceGuarded(deps: ExecuteAnalysisDeps, event: RunProvenanceEv
     }
 }
 
+/** The models that answered in an ended step. A failed read gives the entry of a model that nobody recorded, because a run must not fail on it. */
+async function modelsOfStep(deps: ExecuteAnalysisDeps, runId: string, stepId: string): Promise<readonly AnsweredBy[]> {
+    const unknown: readonly AnsweredBy[] = [{ model: null }];
+    return (await queryStepModels(deps.pool, runId, stepId)).match(
+        (models) => models ?? unknown,
+        (error) => {
+            const logger = (deps.logger ?? createNoopLogger()).named("executeAnalysis");
+            logger.error("the read of the models of a step failed", { runId, stepId, ...logger.errorFields(error) });
+            return unknown;
+        },
+    );
+}
+
 /**
  * The scheduler's live per-step state, keyed by step id. Named so the observation builder and the
  * scheduler loop share one shape rather than restating the inline literal at each site.
  */
-type StepRuntimeMap = Map<string, { status: StepRuntimeStatus; durationMs?: number; error?: string; startedAt?: string }>;
+type StepRuntimeMap = Map<string, { status: StepExecutionStatus; durationMs?: number; error?: string; startedAt?: string }>;
 
 /**
  * The operations that a run adds to its body to show the start of each step and the synthesis in the DAG: the
@@ -515,7 +527,7 @@ async function putStepWatchedEvent(
 
 /** The `synthesis` entry of a DAG snapshot: the in-run state of the synthesis. */
 type SynthesisDagState = {
-    readonly status: StepRuntimeStatus;
+    readonly status: StepExecutionStatus;
     readonly startedAt?: string;
     readonly durationMs?: number;
     readonly error?: string;
@@ -746,7 +758,7 @@ function stepSetupOf(input: Pick<ExecuteAnalysisInput, "setup">, agentId: string
  * from. All reads live here, so `composeStepBriefing` stays a pure renderer.
  *
  * Everything read is durable state: written by an already-settled child
- * (`summary.md`, `cortex_items`), by the profiler
+ * (`summary.md`, `cortex_outputs`), by the profiler
  * (`cortex_index_root_profiles`), or by the memory module (the goals and the
  * constraints, through `deps.memory`). The memory is read per dispatch, not once
  * per run, so an edit during a run reaches each later step, and two steps of one
@@ -1227,8 +1239,8 @@ async function endOfFailedBody(
 ): Promise<RunEnd> {
     const { stepStates } = progress;
     const { runId } = input.runSession.runFrame;
-    const stepsIn = (status: StepRuntimeStatus): Set<string> =>
-        new Set([...stepStates].filter(([, state]) => state.status === status).map(([stepId]) => stepId));
+    const stepsIn = (...statuses: readonly StepExecutionStatus[]): Set<string> =>
+        new Set([...stepStates].filter(([, state]) => statuses.includes(state.status)).map(([stepId]) => stepId));
     // The scheduler fills the map at its start. Before that, the run has no step and no turn of its run agent.
     if (stepStates.size > 0) {
         const cut = stepsIn("running");
@@ -1254,13 +1266,14 @@ async function endOfFailedBody(
                 for (const stepId of cut) recordStepCompleted({ agentId: input.agentByStepId[stepId] ?? DEFAULT_EXECUTOR_ID, status: "canceled" });
             }),
         );
-        for (const stepId of cut) stepStates.set(stepId, { status: "failed", error: RUN_BODY_FAILED });
+        for (const stepId of cut) stepStates.set(stepId, { status: "canceled", error: RUN_BODY_FAILED });
     }
     const completed = stepsIn("completed");
     return {
         startedAtMs: progress.startedAtMs ?? (await DBOS.now()),
         completed,
-        failed: stepsIn("failed"),
+        // Nobody canceled this run: its own failure cut the steps, thus a cut step counts as failed for the status of the run.
+        failed: stepsIn("failed", "blocked", "canceled"),
         canceled: new Set(),
         failureReason: RUN_BODY_FAILED,
         // A run with a completed step keeps the status of its steps, thus a retry of a partial run keeps that work.
@@ -1459,13 +1472,13 @@ async function runPlan(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, p
     let synthesisError: string | null = null;
     let synthesisFindings: readonly RunFinding[] = [];
     // Null when the run has no synthesis (an ad hoc run): the ledger columns stay NULL, and no row was seeded.
-    let synthesisOutcome: { status: SynthesisStatus; reason: string | null } | null = null;
+    let synthesisOutcome: SynthesisOutcome | null = null;
     if (outcome.status === "failed") {
         synthesisError = stripNulCharacters(outcome.reason ?? "The run agent failed.");
-        if (synthesisEnabled) synthesisOutcome = { status: "failed", reason: synthesisError };
+        if (synthesisEnabled) synthesisOutcome = { status: "failed", reason: synthesisError, aboutLine: null };
     } else if (synthesisEnabled) {
         if (outcome.status === "produced") {
-            synthesisOutcome = { status: "produced", reason: null };
+            synthesisOutcome = { status: "produced", reason: null, aboutLine: shortLineOf(outcome.aboutLine) ?? null };
             synthesisFindings = outcome.findings;
             let part: RunSynthesisPart | null = null;
             try {
@@ -1516,7 +1529,7 @@ async function runPlan(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, p
             }
         } else {
             const status = ended.summaries ? "skipped_blocker" : "skipped_no_summaries";
-            synthesisOutcome = { status, reason: outcome.reason ?? null };
+            synthesisOutcome = { status, reason: outcome.reason ?? null, aboutLine: null };
             logger.named("run-agent").warn("the run ended with no synthesis", { runId, reason: ended.summaries ? (outcome.reason ?? null) : "no-summaries" });
         }
     }
@@ -1716,7 +1729,7 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
     let failureReason: string | null = null;
 
     /** Set the settled state of a step. The start of the dispatch stays on it. */
-    const settleStep = (stepId: string, state: { status: StepRuntimeStatus; durationMs?: number; error?: string }): void => {
+    const settleStep = (stepId: string, state: { status: StepExecutionStatus; durationMs?: number; error?: string }): void => {
         const startedAt = stepRuntime.get(stepId)?.startedAt;
         stepRuntime.set(stepId, startedAt === undefined ? state : { ...state, startedAt });
     };
@@ -1863,7 +1876,7 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
             } else if (r.status === "canceled") {
                 canceled.add(settled.stepId);
                 settleStep(settled.stepId, {
-                    status: "failed",
+                    status: "canceled",
                     durationMs: r.durationMs,
                     error: r.error ?? "canceled",
                 });
@@ -1877,19 +1890,13 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
                 // deliver, so only its transitive dependents can never run. In-flight
                 // siblings and independent ready steps continue.
                 failed.add(settled.stepId);
-                failureReason ??= r.error ?? (r.status === "blocked" ? "step_blocked" : "step_failed");
-                settleStep(settled.stepId, {
-                    status: "failed",
-                    durationMs: r.durationMs,
-                    error: r.error ?? (r.status === "blocked" ? "step_blocked" : "step_failed"),
-                });
+                const error = r.error ?? (r.status === "blocked" ? "step_blocked" : "step_failed");
+                failureReason ??= error;
+                settleStep(settled.stepId, { status: r.status, durationMs: r.durationMs, error });
                 markDependentsSkipped(settled.stepId);
                 stepStatus = "failed";
                 stepDurationMs = r.durationMs;
-                stepEnd = {
-                    status: r.status === "blocked" ? "blocked" : "failed",
-                    error: r.error ?? (r.status === "blocked" ? "step_blocked" : "step_failed"),
-                };
+                stepEnd = { status: r.status, error };
                 await emitDagSnapshot();
                 await putRunAgentItem(
                     deps,
@@ -1950,6 +1957,8 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
         // timestamp replay-stable. Never-dispatched steps reach no settlement, so
         // they emit nothing by design.
         const settledAtMs = await DBOS.now();
+        // A read with no step: the row of an ended step does not change, thus a replay reads the same models.
+        const models = await modelsOfStep(deps, runId, settled.stepId);
         const stepAgent = input.setup.agents[input.agentByStepId[settled.stepId] ?? DEFAULT_EXECUTOR_ID]?.identity;
         emitProvenanceGuarded(
             deps,
@@ -1961,6 +1970,7 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
                 status: stepStatus,
                 durationMs: stepDurationMs,
                 agent: stepAgent === undefined ? undefined : { agentId: stepAgent.id, name: stepAgent.name, promptHash: stepAgent.promptHash },
+                models,
                 atMs: settledAtMs,
             },
             input.runSession,
@@ -2013,7 +2023,7 @@ type CollectAndCompleteArgs = {
      * Classified synthesis outcome to record on the run ledger. Null when
      * synthesis never ran — the columns stay NULL ("unknown").
      */
-    readonly synthesisOutcome: { status: SynthesisStatus; reason: string | null } | null;
+    readonly synthesisOutcome: SynthesisOutcome | null;
     readonly deps: ExecuteAnalysisDeps;
     /** True when the deps carry the inbox of the threads. */
     readonly itemsOn: boolean;
@@ -2184,7 +2194,7 @@ async function collectAndComplete(args: CollectAndCompleteArgs): Promise<Execute
     const outcome = args.synthesisOutcome;
     if (outcome !== null) {
         await ledgerStep(logger.with({ synthesisStatus: outcome.status }), "persist-synthesis-outcome", () =>
-            setRunSynthesisOutcome(deps.pool, runId, outcome.status, outcome.reason),
+            setRunSynthesisOutcome(deps.pool, runId, outcome),
         );
     }
 
@@ -2204,7 +2214,7 @@ async function collectAndComplete(args: CollectAndCompleteArgs): Promise<Execute
     if (status === "completed" || status === "partial") {
         const artifactCount = await DBOS.runStep(
             async () =>
-                await countArtifactsByRuns(deps.pool, input.analysisId, [runId])
+                await countArtifactsByRuns(deps.pool, input.analysisId, [runId], "step_output")
                     .map((counts) => counts[0]?.count ?? 0)
                     .unwrapOr(0),
             { name: "count-run-artifacts" },
