@@ -9,11 +9,11 @@ import { Hono } from "hono";
 import { err, ok } from "neverthrow";
 import { z } from "zod";
 
-import { insertAnchor } from "../../../db/primary_mutation.ts";
+import { insertAnchor, updateAnchorCachedPath } from "../../../db/primary_mutation.ts";
 import { env } from "../../../lib/env.ts";
 import { releaseInstanceLock } from "../../../lib/lock.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
+import { workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
@@ -67,7 +67,6 @@ function exportOf(thread: string, body: unknown): Response | Promise<Response> {
 
 beforeEach(async () => {
     freshDb();
-    invalidateWorkspaceRoot();
     current = true;
     // realpath so the paths match the canonical paths of the route (macOS /var -> /private/var).
     home = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-reports-")));
@@ -80,7 +79,6 @@ beforeEach(async () => {
 
 afterEach(() => {
     releaseInstanceLock("a1");
-    invalidateWorkspaceRoot();
     rmSync(home, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
 });
@@ -237,8 +235,22 @@ describe("POST /:threadId/export", () => {
         expect(readFileSync(victim, "utf8")).toBe("original");
     });
 
+    test("a report goes to the folder of the analysis now, after the folder changed", async () => {
+        const moved = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-reports-moved-")));
+        onTestFinished(() => rmSync(moved, { recursive: true, force: true }));
+        (await writeMarker(moved, "A1"))._unsafeUnwrap();
+        updateAnchorCachedPath("A1", moved)._unsafeUnwrap();
+
+        const response = await exportOf("t1", { format: "html" });
+
+        expect(response.status).toBe(200);
+        const path = join(moved, ".inflexa", "analyses", "a", "report-sessions", "t1", "report.html");
+        expect(await jsonBody(response)).toMatchObject({ path });
+        expect(existsSync(path)).toBe(true);
+        expect(existsSync(join(root, "report-sessions"))).toBe(false);
+    });
+
     test("an `output` is refused when the workspace is not available, because no check of its place is possible", async () => {
-        invalidateWorkspaceRoot();
         rmSync(home, { recursive: true, force: true });
         const output = join(outside, "x.html");
         expect((await exportOf("t1", { format: "html", output })).status).toBe(409);

@@ -9,15 +9,15 @@ import {
     archivedOutputSubdir,
     disposeWorkspace,
     ensureOutputDir,
-    invalidateWorkspaceRoot,
     locateExistingOutputDir,
     locateOrEnsureOutputDir,
+    readableWorkspaceRootForAnalysisId,
     resolveOutputDir,
     workspaceDataDir,
     workspaceRootForAnalysisId,
 } from "../output.ts";
 import { writeMarker } from "../../anchor/marker.ts";
-import { deleteAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
+import { deleteAnalysis, insertAnchor, updateAnchorCachedPath } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 
@@ -57,9 +57,6 @@ async function anchoredHome(): Promise<string> {
 
 beforeEach(() => {
     freshDb();
-    // The root memo is process state and outlives `freshDb()`; every test rebuilds its own anchor
-    // under a fresh tmpdir, so a carried-over entry would resolve onto the previous test's home.
-    invalidateWorkspaceRoot();
 });
 
 afterEach(() => {
@@ -195,21 +192,31 @@ describe("workspaceRootForAnalysisId", () => {
         expect((await workspaceRootForAnalysisId("ghost"))._unsafeUnwrapErr().type).toBe("workspace_unavailable");
     });
 
-    test("memoizes a resolved root, and `invalidateWorkspaceRoot` forces a re-derivation", async () => {
-        await anchoredHome();
+    test("scenario: The folder changes between two reads: the second read gives the new folder, and a deleted analysis gives none", async () => {
+        const home = await anchoredHome();
         insertTestAnalysis(analysis());
-        const first = (await workspaceRootForAnalysisId("ana1"))._unsafeUnwrap();
+        expect((await workspaceRootForAnalysisId("ana1"))._unsafeUnwrap()).toBe(join(home, ".inflexa", "analyses", "myslug"));
 
-        // Drop the row the derivation reads. Only a memo hit can still answer; a fresh derivation
-        // would report the analysis gone.
+        const { anchorId } = analysis();
+        const copy = tmp();
+        (await writeMarker(copy, anchorId))._unsafeUnwrap();
+        updateAnchorCachedPath(anchorId, copy)._unsafeUnwrap();
+        expect((await workspaceRootForAnalysisId("ana1"))._unsafeUnwrap()).toBe(join(copy, ".inflexa", "analyses", "myslug"));
+
         deleteAnalysis("ana1")._unsafeUnwrap();
-        expect((await workspaceRootForAnalysisId("ana1"))._unsafeUnwrap()).toBe(first);
-
-        invalidateWorkspaceRoot("ana1");
         expect((await workspaceRootForAnalysisId("ana1"))._unsafeUnwrapErr().type).toBe("workspace_unavailable");
     });
 
-    test("never caches a failure — the user may be fixing the folder between calls", async () => {
+    test("the id of a deleted analysis never gives the folder of an analysis with that name", async () => {
+        await anchoredHome();
+        insertTestAnalysis(analysis({ id: "ana2", name: asStr256("ana1"), slug: "ana1" }));
+
+        expect((await workspaceRootForAnalysisId("ana1"))._unsafeUnwrapErr().type).toBe("workspace_unavailable");
+        expect((await readableWorkspaceRootForAnalysisId("ana1"))._unsafeUnwrapErr().type).toBe("workspace_unavailable");
+        expect(await anchorPathForAnalysisId("ana1")).toBeNull();
+    });
+
+    test("a folder that the person repairs gives its root at the next read", async () => {
         const home = await anchoredHome();
         insertTestAnalysis(analysis());
         chmodSync(home, 0o555);

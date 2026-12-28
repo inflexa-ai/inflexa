@@ -21,7 +21,7 @@ The CLI MUST give `resolveProjectView` to the harness, and the port MUST read on
 
 The server MUST run the legacy move of each marked analysis in the background at its start, and of each marked sibling of the project at each open of an analysis chat, with one attempt in flight for each analysis and at most 4 at a time. An attempt MUST have at most one place in the queue, also when it waits on a disk and the person opens more chats. The move MUST read the marker `.inflexa/id` at the folder of the analysis, and MUST act only when the marker names the anchor of the analysis. It MUST rename `data/inputs` of the workspace to `.inflexa/legacy-inputs/<slug>` of that folder, or find none, and then delete the row. A missing or different marker, a failed rename, or a new folder of the analysis during the move MUST keep the row.
 
-The harness MUST get the workspace root of an analysis only when the analysis has no row: the port of the workspace root MUST run the legacy move of the own analysis first, or join the attempt that is in flight, for at most 5 seconds, also when the root holds no `data/inputs`. While the row stays, the port MUST reject with a message that names the folder, and each read after the 5 seconds MUST reject at once until the attempt settles. The port MUST give only the root that SQLite names at that time, and not a remembered root of an earlier folder or of an analysis whose anchor row is gone. Thus no move takes a folder that the agent made after it got the root. A `data/inputs` folder of an analysis with no row MUST stay.
+The harness MUST get the workspace root of an analysis only when the analysis has no row: the port of the workspace root MUST run the legacy move of the own analysis first, before it reads the folder, or join the attempt that is in flight, for at most 5 seconds, also when the root holds no `data/inputs`. While the row stays, the port MUST reject with a message that names the folder, and each read after the 5 seconds MUST reject at once until the attempt settles. The port MUST give only the root that SQLite names at that time, and the message MUST name the folder that SQLite names. The message MUST tell the person to move or delete `data/inputs` only when the marker of that folder named the anchor of the analysis. When it names another anchor or is missing, the port MUST look for the folder by its marker, as each resolution of an anchor, and then move the tree there. Thus no move takes a folder that the agent made after it got the root. A `data/inputs` folder of an analysis with no row MUST stay.
 
 #### Scenario: The view of an analysis
 
@@ -67,9 +67,21 @@ The harness MUST get the workspace root of an analysis only when the analysis ha
 
 #### Scenario: The folder of the analysis changes to a copy
 
-- **GIVEN** the marked analysis `a1` whose root in folder `A` is remembered, and folder `B` with the same marker, where both folders hold `data/inputs` of `a1`
+- **GIVEN** the marked analysis `a1` whose root was read in folder `A`, and folder `B` with the same marker, where both folders hold `data/inputs` of `a1`
 - **WHEN** the folder of `a1` in SQLite becomes `B`, and the harness asks for the workspace root of `a1`
 - **THEN** the port gives the root in `B`, and `data/inputs` is out of that root
+
+#### Scenario: Another folder at the path of the analysis
+
+- **GIVEN** the marked analysis `a1`, and a folder of another anchor at its stored path that holds `data/inputs` of the same slug
+- **WHEN** the harness asks for the workspace root of `a1`
+- **THEN** the port rejects because the folder of `a1` cannot be located, with no advice to delete a file, and the tree stays
+
+#### Scenario: The person moved the folder of a marked analysis
+
+- **GIVEN** the marked analysis `a1`, whose folder the person moved to a place that the search of the marker reads
+- **WHEN** the harness asks for the workspace root of `a1`
+- **THEN** the port gives the root in the new place, and `data/inputs` is out of that root
 
 #### Scenario: Opens of a chat while a disk does not answer
 

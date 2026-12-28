@@ -8,6 +8,7 @@ import {
     fileKeyOwnerColumn,
     folderAndAboveJson,
     ITEM_OVER_PATH_SQL,
+    type LegacyInputMove,
     PROJECT_COLS,
     projectFromRow,
     type ProjectRow,
@@ -1319,10 +1320,23 @@ export function clearProfilePending(sourceId: string): Result<number, DbError> {
     });
 }
 
-/** Deletes the legacy mark of an analysis, after its old tree moved or after its marker showed no tree. Returns rows changed. */
-export function deleteLegacyInputMove(analysisId: string): Result<number, DbError> {
+/**
+ * Deletes the legacy mark of the analysis of `move`, after its old tree moved or after its marker showed no tree, only
+ * while SQLite still names the slug and the anchor path of `move` for the analysis. Another process can change the
+ * folder after the move, and the tree of the new folder still needs the mark. The check is a part of the delete, thus no
+ * write can come between them. Returns rows changed: `0` when the folder changed, when the anchor row is gone, or when
+ * there is no mark.
+ */
+export function deleteLegacyInputMove(move: LegacyInputMove): Result<number, DbError> {
     return tryMutation("deleteLegacyInputMove", (conn) => {
-        return conn.query("DELETE FROM legacy_input_moves WHERE analysis_id = ?").run(analysisId).changes;
+        return conn
+            .query(
+                `DELETE FROM legacy_input_moves
+                 WHERE analysis_id = ?1
+                   AND EXISTS (SELECT 1 FROM analyses a JOIN anchors n ON n.id = a.anchor_id
+                               WHERE a.id = ?1 AND a.slug = ?2 AND n.cached_path = ?3)`,
+            )
+            .run(move.analysisId, move.slug, move.anchorPath).changes;
     });
 }
 

@@ -8,7 +8,7 @@ import type { Hono } from "hono";
 import type { ApiError } from "../../../api/common.ts";
 import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
+import { workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { errorBody } from "../../../test_support/response_body.ts";
@@ -42,8 +42,6 @@ let root = "";
 
 beforeEach(async () => {
     freshDb();
-    // The workspace-root memo is process state that outlives freshDb().
-    invalidateWorkspaceRoot();
     app = appWith();
     // realpath so the paths match the canonical paths of the route (macOS /var -> /private/var).
     home = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-files-route-")));
@@ -56,8 +54,6 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-    // The memo outlives this file: a root of a deleted folder must not reach the next test file.
-    invalidateWorkspaceRoot();
     rmSync(home, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
 });

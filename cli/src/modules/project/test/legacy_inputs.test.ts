@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,7 +10,7 @@ import { messageOf } from "../../../lib/cause.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
-import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../analysis/output.ts";
+import { workspaceRootForAnalysisId } from "../../analysis/output.ts";
 import { writeMarker } from "../../anchor/marker.ts";
 import { moveLegacyInputs, moveLegacySiblings, resolveWorkspaceRootPort, sweepLegacyInputs, type LegacyMoveOpts } from "../legacy_inputs.ts";
 
@@ -51,7 +51,6 @@ function marks(): string[] {
 }
 
 beforeEach(() => {
-    invalidateWorkspaceRoot();
     freshDb();
 });
 
@@ -136,25 +135,64 @@ describe("the workspace root of the harness", () => {
         const dir = tmp();
         const mark = await markedAnalysis(dir, "anc", "qc", false);
         const pipe = hungMarker(dir);
-        await moveLegacyInputs([mark], { deadlineMs: 50 });
-        // The read of the attempt waits on the pipe under its new name, and each later read finds the marker.
-        const waiting = join(dir, "waiting-read");
-        renameSync(pipe, waiting);
-        (await writeMarker(dir, "anc"))._unsafeUnwrap();
-        try {
-            const refusal = await Promise.resolve(resolveWorkspaceRootPort(mark.analysisId)).then(
+        const refusal = (): Promise<string> =>
+            Promise.resolve(resolveWorkspaceRootPort(mark.analysisId)).then(
                 () => "a root",
                 (cause: unknown) => messageOf(cause),
             );
-            expect(refusal).toContain(join(dir, ".inflexa", "analyses", "qc", "data", "inputs"));
+        const text = `waits for the folder ${join(dir, ".inflexa", "analyses", "qc")}, which does not answer`;
+        try {
+            for (const first of await Promise.all([refusal(), refusal()])) expect(first).toContain(text);
 
+            // A later read does not touch the disk that does not answer.
             const again = Date.now();
-            await expect(resolveWorkspaceRootPort(mark.analysisId)).rejects.toThrow("could not be moved out of the analysis");
+            expect(await refusal()).toContain(text);
             expect(Date.now() - again).toBeLessThan(1_000);
         } finally {
-            releaseHungMarker(waiting);
+            releaseHungMarker(pipe);
         }
     }, 15_000);
+
+    test("scenario: another folder at the path of the analysis: the refusal gives no advice to delete a file there", async () => {
+        const dir = tmp();
+        const mark = await markedAnalysis(dir, "anc", "qc", false);
+        (await writeMarker(dir, "another-anchor"))._unsafeUnwrap();
+        const tree = oldTree(dir, "qc");
+
+        const refusal = await Promise.resolve(resolveWorkspaceRootPort(mark.analysisId)).then(
+            () => "a root",
+            (cause: unknown) => messageOf(cause),
+        );
+
+        expect(refusal).toContain("its home folder cannot be located");
+        expect(refusal).not.toContain("elete the folder");
+        expect(existsSync(tree)).toBe(true);
+    });
+
+    test("scenario: the person moved the folder: the read finds it by its marker, and the old input tree moves there", async () => {
+        const [before, after] = [tmp(), tmp()];
+        const mark = await markedAnalysis(before, "anc", "qc", false);
+        (await writeMarker(after, "anc"))._unsafeUnwrap();
+        // The search looks at the folder of each known anchor.
+        insertAnchor({ id: "other", createdAt: 1, updatedAt: 1, cachedPath: after, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        const tree = oldTree(after, "qc");
+
+        expect(await resolveWorkspaceRootPort(mark.analysisId)).toBe(join(after, ".inflexa", "analyses", "qc"));
+        expect(existsSync(tree)).toBe(false);
+        expect(marks()).toEqual([]);
+    });
+
+    test("a refusal names the folder of the analysis now, and not an earlier one", async () => {
+        const [before, after] = [tmp(), tmp()];
+        const mark = await markedAnalysis(before, "anc", "qc");
+        (await workspaceRootForAnalysisId(mark.analysisId))._unsafeUnwrap();
+        (await writeMarker(after, "anc"))._unsafeUnwrap();
+        const tree = oldTree(after, "qc");
+        writeFileSync(join(after, ".inflexa", "legacy-inputs"), "a file at the name of the folder");
+        updateAnchorCachedPath("anc", after)._unsafeUnwrap();
+
+        await expect(resolveWorkspaceRootPort(mark.analysisId)).rejects.toThrow(`Move or delete the folder ${tree}`);
+    });
 
     test("scenario: the folder of the analysis changes to a copy: the harness gets the new folder, with no old input tree", async () => {
         const [before, after] = [tmp(), tmp()];

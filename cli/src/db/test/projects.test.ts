@@ -38,6 +38,7 @@ import {
     listLegacyInputMoves,
     listLegacyInputMovesOfProject,
     listProjectSiblings,
+    type LegacyInputMove,
 } from "../primary_query.ts";
 import { asStr256 } from "../../lib/types.ts";
 import type { Analysis } from "../../types/analysis.ts";
@@ -760,11 +761,44 @@ describe("the reads of the legacy move", () => {
         seed("a2", "anc", p1.id);
         conn.run("INSERT INTO legacy_input_moves (analysis_id) VALUES ('a1'), ('a2')");
 
-        expect(deleteLegacyInputMove("a1")._unsafeUnwrap()).toBe(1);
+        expect(deleteLegacyInputMove(moveOf("a1"))._unsafeUnwrap()).toBe(1);
+        expect(deleteLegacyInputMove(moveOf("a1"))._unsafeUnwrap()).toBe(0);
         expect(deleteAnalysis("a2")._unsafeUnwrap()).toBe(1);
 
         expect(count("SELECT COUNT(*) AS n FROM legacy_input_moves")).toBe(0);
     });
+
+    test.each([
+        ["the path of its anchor changed", () => conn.run("UPDATE anchors SET cached_path = '/data/moved' WHERE id = 'anc'")],
+        ["its slug changed", () => conn.run("UPDATE analyses SET slug = 'renamed' WHERE id = 'a1'")],
+        ["its anchor row is gone", () => dropAnchorRow("anc")],
+    ])("a mark stays when %s after the read of the move", (_, change) => {
+        const p1 = newProject("P1");
+        seed("a1", "anc", p1.id);
+        conn.run("INSERT INTO legacy_input_moves (analysis_id) VALUES ('a1')");
+        change();
+
+        expect(deleteLegacyInputMove(moveOf("a1"))._unsafeUnwrap()).toBe(0);
+
+        expect(count("SELECT COUNT(*) AS n FROM legacy_input_moves")).toBe(1);
+    });
+
+    test("the delete of a mark is one statement of key searches", () => {
+        const statements = statementsOf(() => deleteLegacyInputMove(moveOf("a1"))._unsafeUnwrap());
+
+        expect(statements).toHaveLength(1);
+        expect(planOf(statements[0] ?? "", "a1", "a1", "/data/trial")).toEqual([
+            "SEARCH legacy_input_moves USING PRIMARY KEY (analysis_id=?)",
+            "SCALAR SUBQUERY 1",
+            "SEARCH a USING INDEX sqlite_autoindex_analyses_1 (id=?)",
+            "SEARCH n USING INDEX sqlite_autoindex_anchors_1 (id=?)",
+        ]);
+    });
+
+    /** The move of an analysis that `seed` put at the anchor `anc`, as a read gave it before a change. */
+    function moveOf(id: string): LegacyInputMove {
+        return { analysisId: id, slug: id, anchorId: "anc", anchorPath: "/data/trial" };
+    }
 });
 
 describe("the count of a delete", () => {

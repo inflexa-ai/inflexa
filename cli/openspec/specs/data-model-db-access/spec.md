@@ -398,7 +398,7 @@ The DB layer MUST give `listProjectSiblings(projectId, analysisId, limit)`: at m
 
 ### Requirement: The reads of the legacy move
 
-The DB layer MUST give `listLegacyInputMoves(afterAnalysisId, limit)`: the marks after the given analysis id, in the order of the analysis id, at most `limit`, each with the slug and the anchor id of its analysis and the cached path of that anchor, in one statement on the primary key of `legacy_input_moves`. It MUST give `listLegacyInputMovesOfProject(projectId)` with the same fields for the marks of one project, in one statement. Each MUST leave out a mark whose anchor row is gone. It MUST give `getAnalysisPlace(analysisId)`: the current folder of one analysis, as the same fields and `isMarked`, whether `legacy_input_moves` holds it, or `null` when the analysis row or its anchor row is gone, in one statement that searches `analyses`, `anchors`, and `legacy_input_moves` by their keys and reads no range. It MUST give `deleteLegacyInputMove(analysisId)`.
+The DB layer MUST give `listLegacyInputMoves(afterAnalysisId, limit)`: the marks after the given analysis id, in the order of the analysis id, at most `limit`, each with the slug and the anchor id of its analysis and the cached path of that anchor, in one statement on the primary key of `legacy_input_moves`. It MUST give `listLegacyInputMovesOfProject(projectId)` with the same fields for the marks of one project, in one statement. Each MUST leave out a mark whose anchor row is gone. It MUST give `getAnalysisPlace(analysisId)`: the current folder of one analysis, as the same fields and `isMarked`, whether `legacy_input_moves` holds it, or `null` when the analysis row or its anchor row is gone, in one statement that searches `analyses`, `anchors`, and `legacy_input_moves` by their keys and reads no range. It MUST give `deleteLegacyInputMove(move)`: one statement that deletes the mark of the analysis of `move` only while `analyses`, joined to `anchors`, still names the slug and the anchor path of `move` for that analysis, and that searches each table by its key. It gives the count of the deleted rows, thus 0 when the folder changed, when the anchor row is gone, or when there is no mark.
 
 #### Scenario: The marks in pages
 
@@ -417,6 +417,12 @@ The DB layer MUST give `listLegacyInputMoves(afterAnalysisId, limit)`: the marks
 - **GIVEN** the marked analysis `a1`, the analysis `a2` with no mark, and the marked analysis `a3` whose anchor row is gone
 - **WHEN** `getAnalysisPlace` runs for `a1`, `a2`, `a3`, and an id that no analysis has
 - **THEN** `a1` and `a2` give their slug, their anchor id, and the cached path of their anchor, with `isMarked` true for `a1` and false for `a2`, and `a3` and the unknown id give `null`
+
+#### Scenario: The folder changes before the delete of a mark
+
+- **GIVEN** the read of the legacy move of the marked analysis `a1`, and a change of the cached path of its anchor after that read
+- **WHEN** `deleteLegacyInputMove` runs with that move
+- **THEN** it gives 0, and the mark of `a1` stays
 
 ### Requirement: Usage totals for a set of scope ids
 

@@ -8,7 +8,7 @@ import { z } from "zod";
 import { db } from "../../../db/primary.ts";
 import { insertAnchor, setDownloadDir } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
+import { workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
@@ -32,8 +32,6 @@ let workspace = "";
 
 beforeEach(async () => {
     freshDb();
-    // The workspace-root memo is process state that outlives freshDb().
-    invalidateWorkspaceRoot();
     base = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-fs-links-")));
     [home, study, outside] = [join(base, "home"), join(base, "study"), join(base, "outside")];
     downloads = join(study, "downloads");
@@ -50,7 +48,6 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-    invalidateWorkspaceRoot();
     rmSync(base, { recursive: true, force: true });
 });
 
@@ -170,7 +167,6 @@ describe("the folders and the links of the rule", () => {
         symlinkSync(join(outside, "table.csv"), join(workspace, "link.csv"));
         symlinkSync(join(outside, "table.csv"), join(study, "link.csv"));
         rmSync(join(home, ".inflexa", "id"));
-        invalidateWorkspaceRoot();
         expect(await answers(join(workspace, "link.csv"))).toEqual(REFUSED);
         expect(await answers(join(study, "link.csv"))).toEqual(REFUSED);
         expect(await answers(join(study, "table.csv"))).toEqual(OPENS);

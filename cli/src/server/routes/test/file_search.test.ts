@@ -10,7 +10,7 @@ import { z } from "zod";
 import { findProjectByRef, getProjectSource } from "../../../db/primary_query.ts";
 import { insertAnchor, removeItem } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
+import { workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { captureLog } from "../../../test_support/log_capture.ts";
 import { attachTestSource, freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
@@ -35,8 +35,6 @@ let workspace = "";
 
 beforeEach(async () => {
     freshDb();
-    // The workspace-root memo is process state that outlives freshDb().
-    invalidateWorkspaceRoot();
     base = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-file-search-")));
     const home = join(base, "home");
     mkdirSync(home);
@@ -49,7 +47,6 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-    invalidateWorkspaceRoot();
     rmSync(base, { recursive: true, force: true });
 });
 
@@ -240,7 +237,6 @@ describe("GET /projects/:projectId/files/search", () => {
 
     test("the search reads no disk: a folder of an analysis that is gone keeps its path, and an unknown analysis has none", async () => {
         rmSync(join(base, "home"), { recursive: true });
-        invalidateWorkspaceRoot();
         const unknown = hitOf({ owner: { kind: "analysis", analysisId: "gone" } });
         const body = pageBody.parse(await jsonBody(await appOf({ hits: [hitOf(), unknown] }).get("q=de&by=words")));
         expect(body.hits.map(({ path }) => path)).toEqual([join(workspace, OUTPUT), null]);
