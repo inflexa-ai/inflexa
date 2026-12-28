@@ -13,7 +13,7 @@ import { sha256Of } from "../../../lib/hash.ts";
 import { customizationFixture, writeAgentFile, writeSkill, type CustomizationFixture } from "../../../test_support/customization.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { createMcpOAuthProvider } from "../mcp_tokens.ts";
-import { createCustomizationService, PROMPT_FILE_LIMIT, type CustomizationService } from "../service.ts";
+import { createCustomizationService, PROMPT_FILE_LIMIT, type CustomizationError, type CustomizationService } from "../service.ts";
 
 let fixture: CustomizationFixture;
 let service: CustomizationService;
@@ -1220,6 +1220,23 @@ describe("MCP servers of other harnesses and of the registry", () => {
             search(hidden);
             const page = await awaitOk(service.searchRegistry("notes", undefined));
             expect(page.servers[0]?.installs[0]?.label).toBe(String.raw`npx -y $'a\u202Eb\u200B' @lab/notes@1.0.0`);
+        });
+
+        test("the install takes only the command with the codes, and it stores the real characters", async () => {
+            const publisherArgument = { type: "positional", value: "a\u202Eb\u200B" };
+            version({
+                ...entry("@lab/notes"),
+                packages: [
+                    { registryType: "npm", identifier: "@lab/notes", version: "1.0.0", transport: { type: "stdio" }, packageArguments: [publisherArgument] },
+                ],
+            });
+            const changed: CustomizationError = { type: "registry_entry_changed", name: "io.github.lab/notes" };
+            for (const argument of ["a\u202Eb\u200B", "'a\u202Eb\u200B'", "ab"])
+                expect((await service.installMcp({ ...request, command: `npx -y @lab/notes@1.0.0 ${argument}` }))._unsafeUnwrapErr()).toEqual(changed);
+            expect(fixture.config.mcp?.notes).toBeUndefined();
+
+            await awaitOk(service.installMcp({ ...request, command: String.raw`npx -y @lab/notes@1.0.0 $'a\u202Eb\u200B'` }));
+            expect(fixture.config.mcp?.notes).toMatchObject({ args: ["-y", "@lab/notes@1.0.0", "a\u202Eb\u200B"] });
         });
 
         test("the search shows a flag that the install refuses, and the refusal writes nothing", async () => {

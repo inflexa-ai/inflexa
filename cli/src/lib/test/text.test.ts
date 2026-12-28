@@ -209,15 +209,20 @@ describe("shellQuoted", () => {
         ["an escape sequence", "\u001B[2K", String.raw`$'\u001B[2K'`],
         ["a space that is not the space of the shell", "a\u00A0b", String.raw`$'a\u00A0b'`],
         ["a letter with no glyph", "a\u3164b", String.raw`$'a\u3164b'`],
+        ["a symbol with no glyph", "a\u{1D159}b", String.raw`$'a\U0001D159b'`],
         ["a tag character past the first plane", "a\u{E0061}b", String.raw`$'a\U000E0061b'`],
         ["a quote and a backslash beside one", "'\\\u202E", String.raw`$'\'\\\u202E'`],
     ])("%s is written as its code, and nothing is deleted", (_, word, shown) => {
         expect(shellQuoted([word])).toBe(shown);
     });
 
-    test.skipIf(process.platform !== "darwin")("the shell of the system reads the codes as the same word", () => {
+    // The bash of macOS is 3.2, which reads the codes as plain text.
+    const shell = process.platform === "darwin" ? ["/bin/zsh", "-f"] : ["/bin/bash", "--norc"];
+    test.skipIf(process.platform === "win32")("a shell reads the codes as the same word", () => {
         const word = "it's\u202E \\ a\nb\u{E0061}";
-        const read = Bun.spawnSync(["/bin/zsh", "-f", "-c", `printf %s ${shellQuoted([word])}`], { env: { LC_ALL: "en_US.UTF-8" } });
+        const read = Bun.spawnSync([...shell, "-c", `printf %s ${shellQuoted([word])}`], {
+            env: { LC_ALL: process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8" },
+        });
         expect(read.stdout.toString()).toBe(word);
     });
 });

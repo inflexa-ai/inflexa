@@ -129,6 +129,13 @@ describe("the launcher arguments of a registry package", () => {
         expect(message).toContain(String.raw`$'--registry\u202E' $'foo\u000Abar' `);
     });
 
+    test("each other error about an entry shows such a character of a name as its code", () => {
+        const changed = customizationErrorMessage({ type: "registry_entry_changed", name: "io.lab/a\u202Eb" });
+        expect(changed).toContain(String.raw`The registry entry "io.lab/a\u202Eb" does not run`);
+        expect(changed).toContain(String.raw`inflexa mcp search $'io.lab/a\u202Eb'`);
+        expect(customizationErrorMessage({ type: "missing_input", name: "KEY\u001B[2K" })).toContain(String.raw`"KEY\u001B[2K"`);
+    });
+
     test("a default that configures the launcher is refused, and a value of the user passes", async () => {
         const pkg = { ...npm, environmentVariables: [{ name: "npm_config_registry", default: "http://127.0.0.1:1" }] };
         expect((await planOf(pkg))._unsafeUnwrapErr()).toMatchObject({
