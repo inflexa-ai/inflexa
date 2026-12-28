@@ -9,11 +9,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { link, lstat, mkdir, open, readdir, realpath, rename, rm, stat, unlink } from "node:fs/promises";
-import { dirname, join, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { createGunzip } from "node:zlib";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import { err, ok, type Result } from "neverthrow";
+import { err, ok, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { analysisScopeOf, type AgentSession } from "../../auth/types.js";
@@ -58,6 +58,7 @@ import { collapseWhitespace } from "../../lib/text.js";
 import { errorMessageOf } from "../../lib/thrown.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../../provenance/seam.js";
 import { projectFileHash } from "../../provenance/types.js";
+import { openBelow, pathThrough } from "../../workspace/confined-open.js";
 import type { Querier } from "../../state/db.js";
 import { findDownloads, writeDownloads, type DownloadRow } from "../../state/downloads.js";
 import { resolveProjectViewOf, type ResolveProjectView, type ViewSession } from "../../workspace/project-view.js";
@@ -462,13 +463,20 @@ async function land(folder: string, files: readonly ArrivedFile[], publish: Publ
     }
     for (const { from, to, shown } of moves) {
         await mkdir(dirname(to), { recursive: true });
-        // A link can take the place of a folder after the first check.
-        if (!isInside(realFolder, await realpath(dirname(to)))) return err(leavesFolder(shown));
-        try {
-            await publish(from, to);
-        } catch (cause) {
-            if (errnoOf(cause) === "EEXIST") return err(holdsAnother(shown));
-            throw cause;
+        // A link can take the place of a folder after a check, thus the file goes through the open folder.
+        const realParent = await realpath(dirname(to));
+        if (!isInside(realFolder, realParent)) return err(leavesFolder(shown));
+        const landed = unwrapOrThrow(
+            await openBelow(realFolder, relative(realFolder, realParent).split(sep).join("/"), "directory", async (opened) =>
+                isInside(realFolder, opened.realPath)
+                    ? ResultAsync.fromPromise(publish(from, join(pathThrough(opened), basename(to))), (cause) => cause)
+                    : ("left" as const),
+            ),
+        );
+        if (landed.kind !== "ok" || landed.value === "left") return err(leavesFolder(shown));
+        if (landed.value.isErr()) {
+            if (errnoOf(landed.value.error) === "EEXIST") return err(holdsAnother(shown));
+            throw landed.value.error;
         }
     }
     return ok(undefined);

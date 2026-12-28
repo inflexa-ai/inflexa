@@ -1,6 +1,6 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -918,6 +918,21 @@ test("a file that comes to the target during the call stays as it is", async () 
     expect(item.status).toBe("failed");
     expect(item.error).toContain("never replaces a file");
     expect(await readFile(target, "utf8")).toBe("mine");
+});
+
+// Only Linux gives a path through an open folder.
+test.if(process.platform === "linux")("a download lands in the folder of its check, also when another folder takes the place", async () => {
+    serve("ftp.ensembl.org/a.txt", "download");
+    const [target, other] = [join(folder, "ftp.ensembl.org"), await mkdtemp(join(tmpdir(), "other-"))];
+    onTestFinished(() => rm(other, { recursive: true, force: true }));
+    const publish: PublishFile = async (from, to) => {
+        await rename(target, join(folder, "before"));
+        await symlink(other, target);
+        return publishFile(from, to);
+    };
+    await itemOf(urls("https://ftp.ensembl.org/a.txt"), toolWith({ publish }));
+    expect(await readdir(other)).toEqual([]);
+    expect(await readFile(join(folder, "before", "a.txt"), "utf8")).toBe("download");
 });
 
 test("on a disk with no links, a file moves to its target in one step, and never over another file", async () => {
