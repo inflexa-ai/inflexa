@@ -27,6 +27,12 @@ READS: list[dict[str, Any]] = [
     {"kind": "ion", "mz": [0, 1_000], "level": 1},
 ]
 
+NO_POINTS = [Scan(np.empty(0), np.empty(0, "f4"), time=1)] * 2
+
+
+def imaging(accession: str) -> str:
+    return f'<cvParam cvRef="IMS" accession="{accession}" name="a term of an imaging run" value=""/>'
+
 
 @pytest.fixture
 def run(reader: Reader, host: Host, files: Path) -> Iterator[RunFile]:
@@ -84,12 +90,34 @@ def test_an_optical_detector(run: RunFile) -> None:
     assert run.read("ion", mz=[0, 1_000], level=1).refusal == UNSUPPORTED
 
 
-def test_an_imaging_run(run: RunFile) -> None:
+@pytest.mark.parametrize("accession", ["IMS:1000030", " IMS:1000030", "&#9;IMS:1000030"])
+def test_an_imaging_run(run: RunFile, accession: str) -> None:
     """The points are in another file, and each spectrum would look empty."""
-    term = '<cvParam cvRef="IMS" accession="IMS:1000030" name="continuous" value=""/>'
-    head = f"<fileDescription><fileContent>{term}</fileContent></fileDescription>"
-    run.path.write_bytes(mzml([Scan(np.empty(0), np.empty(0, "f4"), time=1)] * 2, head=head))
+    head = f"<fileDescription><fileContent>{imaging(accession)}</fileContent></fileDescription>"
+    run.path.write_bytes(mzml(NO_POINTS, head=head))
     assert run.read("facts").refusal == UNSUPPORTED
+
+
+@pytest.mark.parametrize("before", ["", "<binary/>", "<peaks/>", "<x:binary/>"])
+def test_an_imaging_run_that_only_its_spectra_name(run: RunFile, before: str) -> None:
+    """Only the points of a scan end the look at its terms, and not an element with that name at another place."""
+    run.path.write_bytes(mzml(NO_POINTS, more=before + imaging("IMS:1000101")))
+    assert run.read("facts").refusal == UNSUPPORTED
+    whole = mzml(NO_POINTS, more=imaging("IMS:1000101"), has_index=False)
+    run.path.write_bytes(whole.replace(b"<spectrum ", before.encode() + b"<spectrum ", 1))
+    assert run.read("facts").refusal == UNSUPPORTED
+
+
+def test_a_first_scan_after_the_head(run: RunFile) -> None:
+    """The reader did not see the terms of a scan, thus it does not show the run."""
+    whole = mzml(NO_POINTS, more=imaging("IMS:1000101"), has_index=False)
+    run.path.write_bytes(whole.replace(b"<spectrum ", b"<!--" + b" " * (5 << 20) + b"--><spectrum ", 1))
+    assert run.read("facts").refusal == UNSUPPORTED
+
+
+def test_a_run_with_no_points_that_is_no_imaging_run(run: RunFile) -> None:
+    run.path.write_bytes(mzml(NO_POINTS))
+    assert run.read("facts").json["scans"] == len(NO_POINTS)
 
 
 def test_a_text_that_grows_without_end(run: RunFile) -> None:
@@ -192,6 +220,22 @@ def test_a_head_with_no_end(run: RunFile) -> None:
     before = run.reader.next_line()
     assert run.read("facts").refusal in REFUSALS
     assert run.reader.line(before)["storage_bytes"] < 10 << 20
+
+
+def test_a_name_that_is_as_long_as_the_head(run: RunFile) -> None:
+    """The time must not grow with the length of a name times the count of the elements in it."""
+    name = "a" * (2 << 20)
+    run.path.write_bytes(f"<{name}>{'<b/>' * 400_000}</{name}></mzML>".encode())
+    before = run.reader.next_line()
+    assert run.read("facts").refusal == UNSUPPORTED
+    assert run.reader.line(before)["decoder_ms"] < 5_000
+
+
+def test_elements_inside_of_elements_without_end(run: RunFile) -> None:
+    run.path.write_bytes(b"<a>" * 1_300_000 + b"</mzML>")
+    before = run.reader.next_line()
+    assert run.read("facts").refusal == UNSUPPORTED
+    assert run.reader.line(before)["memory_bytes"] < 150 << 20
 
 
 def test_a_file_with_its_own_entities(run: RunFile) -> None:

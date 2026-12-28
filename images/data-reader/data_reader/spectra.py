@@ -23,10 +23,23 @@ _THERMO = b"\x01\xa1" + "Finniga".encode("utf-16-le")
 # The end of a whole file. A comment can come after it.
 _END = re.compile(rb"</(indexedmzML|mzML|mzXML)>\s*(<!--(?:(?!-->).)*-->\s*)*\Z", re.DOTALL)
 # The element that declares the count of the scans, and its attribute.
-_COUNTS = {"indexedmzML/mzML/run/spectrumList": "count", "mzML/run/spectrumList": "count", "mzXML/msRun": "scanCount"}
-_DEEPEST = 4
+_COUNTS = {
+    ("indexedmzML", "mzML", "run", "spectrumList"): "count",
+    ("mzML", "run", "spectrumList"): "count",
+    ("mzXML", "msRun"): "scanCount",
+}
+# The elements that hold the points of a scan. The terms of the first scan come before them.
+_POINTS = {
+    (*place, *inside)
+    for place in _COUNTS
+    for inside in [("scan", "peaks") if place[0] == "mzXML" else ("spectrum", "binaryDataArrayList", "binaryDataArray", "binary")]
+}
+_DEEPEST = max(map(len, _POINTS))
+# How deep the elements can be. The formats use about 10 levels.
+_LEVELS = 100
+_WHITE = " \t\r\n"
 _NUMBER = re.compile(r"\+?[0-9]{1,30}")
-# The count must come in the first bytes of the file. The largest part before it is a list of samples.
+# The count and the first points must come in the first bytes of the file. The largest part before it is a list of samples.
 _HEAD_BYTES, _PIECE_BYTES, _TAIL_BYTES = 4 * MIB, 64 * KIB, 1 * KIB
 # Python loads a codec at its first use, and the locked process cannot. The parser of XML has the other usual ones itself.
 codecs.lookup("windows-1252")
@@ -37,8 +50,8 @@ _FORMATS = ("thermo-raw", "mzml", "mzxml")
 _NAME = "run"
 
 
-class _Declared(Exception):
-    """The parser found the count, and needs no more of the file."""
+class _Enough(Exception):
+    """The parser came to the first points, and needs no more of the file."""
 
 
 class Scan(NamedTuple):
@@ -170,15 +183,24 @@ def _checked(remote: Remote) -> int:
     if not _END.search(remote.read(_TAIL_BYTES)):
         raise ReadError("unsupported", "layout")
     parser, names = expat.ParserCreate(), list[str]()
+    declared: int | None = None
 
     def start(name: str, values: dict[str, str]) -> None:
+        nonlocal declared
         names.append(name.rpartition(":")[2])
         # An imaging run (imzML) has its points in another file. The library gives each spectrum with no point, and no error.
-        if values.get("accession", "").startswith("IMS:"):
+        if len(names) > _LEVELS or values.get("accession", "").strip().startswith("IMS:"):
             raise ReadError("unsupported", "layout")
-        # The text of the place stays short, also in a file with elements inside of elements without end.
-        if len(names) <= _DEEPEST and (count := _COUNTS.get("/".join(names))):
-            raise _Declared(values.get(count, ""))
+        if len(names) > _DEEPEST:
+            return
+        # The names stay apart: one text of them would copy a long name again for each element in it.
+        place = tuple(names)
+        if declared is None and (count := _COUNTS.get(place)):
+            if not _NUMBER.fullmatch(text := values.get(count, "").strip(_WHITE)):
+                raise ReadError("unsupported", "layout")
+            declared = int(text)
+        elif declared is not None and place in _POINTS:
+            raise _Enough
 
     def refuse(*_: object) -> None:
         raise ReadError("unsupported", "layout")
@@ -190,10 +212,15 @@ def _checked(remote: Remote) -> int:
     try:
         while remote.tell() < min(remote.size, _HEAD_BYTES):
             parser.Parse(remote.read(_PIECE_BYTES), remote.tell() == remote.size)
-    except _Declared as declared:
-        if _NUMBER.fullmatch(text := declared.args[0].strip()):
-            return int(text)
-    raise ReadError("unsupported", "layout")
+    except _Enough:
+        pass
+    else:
+        # A head that ends before the first points did not show the terms of a scan.
+        if remote.tell() < remote.size:
+            raise ReadError("unsupported", "layout")
+    if declared is None:
+        raise ReadError("unsupported", "layout")
+    return declared
 
 
 def _check_points(scan: Scan, told: dict[str, Any]) -> None:
