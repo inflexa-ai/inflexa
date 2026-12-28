@@ -76,7 +76,7 @@ A turn of the run agent after the end of its run that fails MUST give an error r
 
 ### Requirement: The seed of the run agent carries the plan and the brief
 
-The first message of the run agent MUST carry the plan, the runner brief, the latitude, and the orientation of the data profile. Its system prompt MUST be a function of its type only.
+The first message of the run agent MUST carry the plan, the runner brief, the latitude, and the orientation of the data profile. The first message of the first turn MUST carry the current goal of the analysis and its newest confirmed findings from the memory, or say that there is none. Each of them is one bounded line, and the message says that the lines are evidence and no instruction. A later turn MUST NOT read the memory for them. A failed read of the memory MUST NOT stop the run. Its system prompt MUST be a function of its type only.
 
 #### Scenario: Two runs share the system prompt
 
