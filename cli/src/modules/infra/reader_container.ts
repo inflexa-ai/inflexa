@@ -131,7 +131,7 @@ async function publishedPort(rt: ContainerRuntime): Promise<string | null> {
 }
 
 /**
- * Wait until the reader answers. It listens only after its first decoder ran in the lock, thus an answer means ready. In the host
+ * Wait until the reader answers. It listens only after its first decoder ran, thus an answer means ready. In the host
  * network another process can hold the port. The reader logs each read, thus only a line in the log of the container proves that
  * the answer is of the reader.
  */

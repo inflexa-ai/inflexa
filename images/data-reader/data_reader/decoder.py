@@ -1,4 +1,4 @@
-"""The process that decodes one file for one read. It has no file, no network, and no environment, and asks for bytes over one socket."""
+"""The process that decodes one file for one read. It asks for bytes over one socket, and the lock takes every other way away."""
 
 import dataclasses
 import json
@@ -12,7 +12,7 @@ from typing import Any
 
 from data_reader.errors import ReadError
 from data_reader.limits import ANSWER_BYTES, DECODER_MEMORY
-from data_reader.lock import keep_only, lock
+from data_reader.lock import bound, keep_only, lock, refused
 from data_reader.remote import Remote, write_all
 from data_reader.report import Report
 from data_reader.request import Read
@@ -31,7 +31,7 @@ def is_named_slide(path: str) -> bool:
     return path.casefold().endswith(_SLIDE_NAME)
 
 
-def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Read, memory: int) -> None:
+def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Read, memory: int, locked: bool) -> None:
     """`files` has the path and the size of each file that this decoder can read. Their bytes come as if they were one file."""
     # The service imports this module too, and it needs none of the libraries that decode.
     from data_reader.viewers import answer_of
@@ -57,13 +57,20 @@ def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Re
             raise ReadError("too-large", "answer_size")
         return body
 
-    _run(channel, answer, report, memory)
+    _run(channel, answer, report, memory, locked)
 
 
 def check_lock(channel: socket.socket) -> None:
-    """Try what the lock must refuse. The service starts only after this check."""
+    """Take the lock, and try what it must refuse. The service starts only after this check."""
 
     def answer() -> bytes:
+        rules = lock()
+        try:
+            rules.load()
+        except OSError:
+            if refused():
+                return b"refused"
+            raise
         attempts: list[Callable[[], Any]] = [lambda: os.open("/etc/passwd", os.O_RDONLY), socket.socket, os.fork]
         for attempt in attempts:
             try:
@@ -73,12 +80,14 @@ def check_lock(channel: socket.socket) -> None:
             raise ReadError("unsupported", "crash")
         return b"locked"
 
-    _run(channel, answer, Report(), DECODER_MEMORY)
+    _run(channel, answer, Report(), DECODER_MEMORY, False)
 
 
-def _run(channel: socket.socket, answer: Callable[[], bytes], report: Report, memory: int) -> None:
+def _run(channel: socket.socket, answer: Callable[[], bytes], report: Report, memory: int, locked: bool) -> None:
     keep_only(channel.detach())
-    lock(memory)
+    bound(memory)
+    if locked:
+        lock().load()
     body, failure = b"", None
     try:
         body = answer()

@@ -102,9 +102,10 @@ class Line:
 
 
 class Reader:
-    def __init__(self, keys: grant.Keys, http: storage.Http) -> None:
+    def __init__(self, keys: grant.Keys, http: storage.Http, locked: bool) -> None:
         self._keys = keys
         self._http = http
+        self._locked = locked
         self._room = Room(machine_memory())
 
     async def read(self, request: web.Request) -> web.StreamResponse:
@@ -159,7 +160,8 @@ class Reader:
             if named_r and file.size > READ_BYTES:
                 raise ReadError("too-large", "source_bytes", needed=file.size)
             async with self._room.place(memory):
-                return await _decode(storage.Source(self._http, files), files, read, memory, line)
+                asked = ([(file.path, file.size) for file in files], read, memory, self._locked)
+                return await _decode(storage.Source(self._http, files), asked, line)
         except ReadError as error:
             # Such a read can end before the decoder tells the format.
             if error.code == "too-large" and line.format is None:
@@ -198,11 +200,11 @@ async def _send(request: web.Request, body: bytes, kind: str, deadline: asyncio.
     return answer
 
 
-async def _decode(source: storage.Source, files: list[grant.GrantFile], read: Read, memory: int, line: Line) -> bytes:
+async def _decode(source: storage.Source, asked: tuple[Any, ...], line: Line) -> bytes:
     started = time.monotonic()
     try:
         async with asyncio.timeout(READ_SECONDS):
-            told, body = await _run(read_file, ([(file.path, file.size) for file in files], read, memory), source)
+            told, body = await _run(read_file, asked, source)
     except TimeoutError:
         raise ReadError("storage_failed", "storage") if source.waiting else ReadError("too-large", "time") from None
     finally:
@@ -217,12 +219,14 @@ async def _decode(source: storage.Source, files: list[grant.GrantFile], read: Re
     raise ReadError(told["error"], told["reason"], needed=_count(told.get("needed")))
 
 
-async def lock_works() -> bool:
-    """Whether the platform locks a decoder. This also starts the parent of the decoders."""
-    try:
-        _, body = await _run(check_lock, (), None)
-    except ReadError:
-        return False
+async def platform_locks() -> bool:
+    """Whether the platform permits the lock of a decoder. A ReadError means that no decoder started, or that its lock does not hold.
+
+    This also starts the parent of the decoders.
+    """
+    told, body = await _run(check_lock, (), None)
+    if told.get("error") is not None or body not in (b"locked", b"refused"):
+        raise ReadError("unsupported", "crash")
     return body == b"locked"
 
 
@@ -274,7 +278,7 @@ def _ms(seconds: float) -> int:
     return round(1000 * seconds)
 
 
-def application(keys_url: URL, origins: frozenset[str]) -> web.Application:
+def application(keys_url: URL, origins: frozenset[str], locked: bool) -> web.Application:
     async def cors(request: web.Request, answer: web.StreamResponse) -> None:
         answer.headers["Vary"] = "Origin"
         if (origin := request.headers.get("Origin")) in origins:
@@ -305,7 +309,7 @@ def application(keys_url: URL, origins: frozenset[str]) -> web.Application:
                             raise ValueError
                 return json.loads(body)
 
-            app[_READER] = Reader(grant.Keys(fetch), http)
+            app[_READER] = Reader(grant.Keys(fetch), http, locked)
             yield
 
     async def read(request: web.Request) -> web.StreamResponse:

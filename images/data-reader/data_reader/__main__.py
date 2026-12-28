@@ -1,17 +1,15 @@
-"""Start the service. The settings come from the environment, and no other process sees them."""
+"""Start the service. The settings come from the environment."""
 
 import asyncio
-import ctypes
 import os
 import sys
 from ipaddress import ip_address
 
 from aiohttp import web
 
+from data_reader.errors import ReadError
 from data_reader.grant import parsed_address
-from data_reader.service import application, lock_works
-
-_PR_SET_DUMPABLE = 4
+from data_reader.service import application, platform_locks
 
 
 def main() -> None:
@@ -29,12 +27,13 @@ def main() -> None:
     os.environ.clear()
     # Each thread of OpenBLAS, and each arena of the C library, reserves memory, which counts for the limit of a decoder.
     os.environ.update({"OPENBLAS_NUM_THREADS": "1", "MALLOC_ARENA_MAX": "2"})
-    # No other process of this user can then read the memory or the first environment of this one.
-    if ctypes.CDLL(None).prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
-        sys.exit("The platform does not let the service hide its memory.")
-    if not asyncio.run(lock_works()):
-        sys.exit("No decoder started, or the platform refused its lock (seccomp). The data reader does not start without the lock.")
-    web.run_app(application(keys_url, origins), host=host, port=port, access_log=None, handler_cancellation=True, print=None)
+    try:
+        locked = asyncio.run(platform_locks())
+    except ReadError:
+        sys.exit("No decoder started, or its lock does not hold. The data reader does not start.")
+    if not locked:
+        print("The platform refuses the lock (seccomp). The decoders run without the lock, with their limits.", file=sys.stderr, flush=True)
+    web.run_app(application(keys_url, origins, locked), host=host, port=port, access_log=None, handler_cancellation=True, print=None)
 
 
 def _is_plain_address(text: str) -> bool:

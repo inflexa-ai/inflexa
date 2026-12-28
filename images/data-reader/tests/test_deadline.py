@@ -78,7 +78,9 @@ async def asked(
     server, client = socket.create_server(("127.0.0.1", 0)), socket.socket()
     server.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SMALL_BUFFER)
     client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SMALL_BUFFER)
-    runner = web.AppRunner(service.application(URL(f"{scene.host.url}/keys"), frozenset()), handler_cancellation=True, access_log=None)
+    runner = web.AppRunner(
+        service.application(URL(f"{scene.host.url}/keys"), frozenset(), True), handler_cancellation=True, access_log=None
+    )
     await runner.setup()
     await web.SockSite(runner, server).start()
     client.connect(server.getsockname())
