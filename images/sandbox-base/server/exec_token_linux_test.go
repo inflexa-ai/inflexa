@@ -45,7 +45,8 @@ func startServer(t *testing.T) string {
 	}
 	t.Cleanup(func() {
 		cancel()
-		_ = server.Wait() // the cancel killed it, thus its error says nothing
+		// SAFETY: the cancel killed the server, thus its error says nothing.
+		_ = server.Wait()
 	})
 	t.Setenv("SERVER_PID", strconv.Itoa(server.Process.Pid))
 	addr := "http://127.0.0.1:" + port
@@ -70,7 +71,10 @@ func request(t *testing.T, method, url string, body []byte) (int, []byte) {
 	if err != nil {
 		return 0, nil
 	}
-	defer func() { _ = res.Body.Close() }()
+	defer func() {
+		// SAFETY: the read of the whole body gives each error that matters to the test.
+		_ = res.Body.Close()
+	}()
 	got, err := io.ReadAll(res.Body)
 	if err != nil {
 		t.Fatalf("read the answer: %v", err)
