@@ -4,7 +4,7 @@ const EMPTY_HEADING = /##[^\n]*\n\s*(\n|$)/;
 import { describe, expect, it } from "bun:test";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 
-import { DATA_PROFILE_ORIENTATION_MAX_CHARS } from "../../app/data-profile-orientation.js";
+import { DATA_PROFILE_ORIENTATION_MAX_CHARS, MAX_PROJECTED_INDEX_ROOTS } from "../../app/data-profile-orientation.js";
 import type { ProfiledIndexRoot } from "../../app/session-profiles.js";
 import { fileItem, overview, profileResult } from "../../contracts/__fixtures__/data-profile.js";
 import type { DataProfileResult } from "../../contracts/data-profile.js";
@@ -353,6 +353,17 @@ describe("renderOrientation", () => {
 
     it("omits the section cleanly when no index root has a profile yet", () => {
         expect(renderOrientation([])).toBe("");
+    });
+
+    it("sends the reader to the full profile only when that profile holds more", () => {
+        const more = "This is a bounded projection.";
+        const long = profileResult([fileItem("raw/counts.csv", { description: "z".repeat(1_100), kind: "count-matrix" })]);
+        const roots = Array.from({ length: MAX_PROJECTED_INDEX_ROOTS + 1 }, () => profilesOf(profile)).flat();
+        expect(renderOrientation(profilesOf(profile))).toContain("This section gives each item of the profile");
+        expect(renderOrientation(profilesOf(profile))).not.toContain(more);
+        expect(renderOrientation(profilesOf(long))).toContain(more);
+        expect(renderOrientation(roots.map((root, i) => ({ ...root, indexRootId: `src${i}` })))).toContain(more);
+        expect(renderOrientation(profilesOf(profile).map((root) => ({ ...root, status: "running" })))).toContain(more);
     });
 
     it("bounds a pathological profile to the orientation budget", () => {

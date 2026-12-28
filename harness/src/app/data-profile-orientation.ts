@@ -188,6 +188,18 @@ export const MAX_PROJECTED_INDEX_ROOTS = 4;
 /** The share of the bound that the names of the index roots past {@link MAX_PROJECTED_INDEX_ROOTS} can take. */
 const PAST_INDEX_ROOTS_SHARE = 0.25;
 
+const PAST_INDEX_ROOTS = "Other profiled index roots, by id and file count";
+
+const PROVISIONAL = "PROVISIONAL";
+
+/**
+ * Whether the full profile gives a reader nothing past `orientation`. Each cut of this module leaves an ellipsis, an index
+ * root past the bound stands in a list of its own, and a provisional profile can have a newer one.
+ */
+export function isWholeOrientation(orientation: string): boolean {
+    return !["…", PAST_INDEX_ROOTS, PROVISIONAL].some((mark) => orientation.includes(mark));
+}
+
 /** The ceiling of the head line of one index root: its path, its name, and why its profile can be old. */
 const MAX_INDEX_ROOT_HEAD_CHARS = 320;
 
@@ -200,7 +212,7 @@ export type OrientedIndexRoot = Pick<
 function indexRootHead(indexRoot: OrientedIndexRoot): string {
     const head = `Index root ${PROJECT_ROOT}/${indexRoot.indexRootId} ${JSON.stringify(indexRoot.name)}`;
     const reasons = profileStaleReasons(indexRoot);
-    return clip(reasons.length > 0 ? `${head} — PROVISIONAL: ${reasons.join("; ")}` : head, MAX_INDEX_ROOT_HEAD_CHARS);
+    return clip(reasons.length > 0 ? `${head} — ${PROVISIONAL}: ${reasons.join("; ")}` : head, MAX_INDEX_ROOT_HEAD_CHARS);
 }
 
 function fileCountText(count: number | null): string {
@@ -227,7 +239,7 @@ export function buildIndexRootProfilesOrientation(
         past.length === 0
             ? []
             : listSection(
-                  "Other profiled index roots, by id and file count",
+                  PAST_INDEX_ROOTS,
                   past.length,
                   past.map((indexRoot) => `- ${indexRoot.indexRootId}: ${fileCountText(indexRoot.fileCount)}`),
                   projected.length === 0 ? maxChars : Math.floor(maxChars * PAST_INDEX_ROOTS_SHARE),
