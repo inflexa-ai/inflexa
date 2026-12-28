@@ -22,6 +22,7 @@ import type { DownloadSource } from "../downloads/source.js";
 import type { AgentSession } from "../auth/types.js";
 import type { Logger } from "../lib/logger.js";
 import type { AuthoringBlock } from "../report-model/authoring-grammar.js";
+import { currentRootTurn } from "../loop/turn-credentials.js";
 import type { ExecuteAnalysisFinalStatus, ExecuteAnalysisInput } from "../workflows/execute-analysis.js";
 
 /**
@@ -252,7 +253,13 @@ export type ProvenanceSeam = {
 };
 
 /** The session of an act. The open of a chat has no agent yet, thus the session names none. */
-export type ActSession = Omit<AgentSession, "provenance">;
+export type ActSession = Omit<AgentSession, "provenance"> & {
+    /**
+     * The chat turn whose agent did the act. Background work keeps the turn that started it, also after a later turn of the
+     * thread started. Absent for an act outside a chat turn, for example an act of a step.
+     */
+    readonly turnId?: string;
+};
 
 /**
  * Bind the optional session emit and the logger of one site into a total emit.
@@ -264,14 +271,17 @@ export type ActSession = Omit<AgentSession, "provenance">;
  * realization reaches the log and stops there: an observation is a record of an act, and a defect in it
  * must never undo the act that already landed.
  */
-export function bindSessionEmit(seam: ProvenanceSeam | undefined, logger: Logger): (event: SessionProvenanceEvent, session: ActSession) => void {
+export function bindSessionEmit(
+    seam: ProvenanceSeam | undefined,
+    logger: Logger,
+): (event: SessionProvenanceEvent, session: Omit<ActSession, "turnId">) => void {
     const emit = seam?.emitSessionEvent;
     if (emit === undefined) {
         return () => undefined;
     }
     return (event, session) => {
         try {
-            emit(event, session);
+            emit(event, { ...session, turnId: currentRootTurn() });
         } catch (cause) {
             logger.error("the session emit of the provenance seam threw", {
                 analysisId: event.analysisId,
