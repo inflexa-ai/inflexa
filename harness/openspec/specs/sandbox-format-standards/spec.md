@@ -9,7 +9,7 @@ The step contract (`sandboxAnalysisStepStandardsPrompt`) holds what the harness
 and the later steps read back: the briefing, the scope, the output contract, the
 data containers, the five subdirectories, and the findings. It goes only to the
 plannable analysis-step agents (opt-out via `appendAnalysisStepStandards: false`).
-How an agent works (the language, the scripts, the figures) is in the body of
+How an agent works (the language, the scripts) is in the body of
 each step agent. The path model is in the descriptions of the file tools, which
 agents without a sandbox hold too.
 
@@ -45,7 +45,7 @@ when the method has no mature Python implementation.
 
 An image is pixel data or a label mask, and not a figure. The prompt MUST state that the metadata of the image file gives the names of the channels and the size of a pixel, when they are known.
 
-The prompt MUST name the cases that keep a different format: a format that the request or the next tool asks for, and a small table whose only reader is a person. The prompt MUST state that a step writes no CSV copy of a Parquet table, because an agent converts it when a person asks. The rule is about data, thus a figure and a report keep their own formats. A reader understands each file without the script that made it. The prompt MUST NOT give a list of fixed column names.
+The prompt MUST name the cases that keep a different format: a format that the request or the next tool asks for, and a small table whose only reader is a person. No file of a step is a copy of another, thus a step writes no CSV copy of a Parquet table. The rule is about data, and the picture rule below holds the format of a picture. A reader understands each file without the script that made it. The prompt MUST NOT give a list of fixed column names.
 
 A template step keeps the outputs of its template in the files and the formats that the template writes. The template-step section MUST state this.
 
@@ -68,6 +68,25 @@ A template step keeps the outputs of its template in the files and the formats t
 
 - **WHEN** the request asks for an Excel or a CSV file
 - **THEN** the step writes that file in the format of the request
+
+### Requirement: A step leaves a table for each chart, and a picture only when it must
+
+`sandboxAnalysisStepStandardsPrompt` MUST state that the app draws a live chart from a table, and that a step writes the data of a finding as such a table: one row for each point, with the names, the groups, and the marks as columns. A result that is larger than a chart can read stays whole, and the step writes the rows of the chart beside it. It MUST let a step make a picture file only when the task asks for one, or when no chart of the app can show it and it needs a library or a computation of the sandbox. Such a picture is one picture in one format: a PDF for a paper, else a PNG. The task can ask for more. The planner prompt MUST ask a step for a picture file under the same two conditions only.
+
+#### Scenario: A chart of the app can show the result
+
+- **WHEN** a step marks the samples with an unusual library size, and the task asks for no picture
+- **THEN** the step writes a table with the mark as a column, and no picture file
+
+#### Scenario: Only a library can draw the result
+
+- **WHEN** a step builds the tree of a set of isolates
+- **THEN** the step leaves one picture of the tree, in one format
+
+#### Scenario: A person asks for a figure for a paper
+
+- **WHEN** the request asks for a figure for a paper
+- **THEN** the step leaves that figure as one file
 
 ### Requirement: The agent gives its working directory its own structure
 

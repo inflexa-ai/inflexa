@@ -385,12 +385,17 @@ When a script derives a file, `run_script` MUST emit one `data-file-reference` c
 
 ### Requirement: run_script names its call
 
-The input of `run_script` MUST carry an optional one-line `description`. The detail of the call MUST be the description. The detail of the result MUST be the description and the tools that the script called.
+The input of `run_script` MUST carry a one-line `description` that is not empty. The harness MUST store the description as the title in the file note of the script and of each file that the script wrote. The title MUST have the redaction of secrets that the detail of a call has. A file whose bytes the session held already MUST keep its note. A failed store MUST NOT change the result of the script. The detail of the call MUST be the description. The detail of the result MUST be the description and the tools that the script called.
 
 #### Scenario: The description names the call
 
 - **WHEN** the agent runs a script with the description "Significant genes" that reads one table
 - **THEN** the detail of the call is "Significant genes", and the detail of the result is "Significant genes (read_table)"
+
+#### Scenario: The description names the files
+
+- **WHEN** a script with the description "Top genes by padj" writes `top.csv`
+- **THEN** the file notes of the script and of `top.csv` have the title "Top genes by padj"
 
 ### Requirement: run_script shows its code, its output, and its value
 

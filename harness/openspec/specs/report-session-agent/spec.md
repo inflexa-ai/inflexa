@@ -328,7 +328,7 @@ The prompt MUST carry the narrative spine. Before the first block, the agent com
 
 The prompt MUST carry the chart-first rule: prefer a chart block when a table artifact holds the data, and reach for a figure image only when no table does.
 
-The prompt MUST carry the headline obligations. The headline row leads with the cohort and the yield. When the pinned evidence gives no cohort value, the headline leads with what the evidence gives, and the agent says so. A caveated value is not a headline. A summary of fewer than three cards names why. The card set carries its own contrast, and the prose rounds to the short form that the look confirms.
+The prompt MUST carry the headline obligations. The headline row leads with the cohort and the yield. When the pinned evidence gives no cohort value, the headline leads with what the evidence gives, and the report leaves out the absent value. A caveated value is not a headline. A summary holds three cards or more, and with fewer than three values it holds no card row, unless the person asks for one. The card set carries its own contrast, and the prose rounds to the short form that the look confirms.
 
 The prompt MUST carry the second-session obligations:
 
