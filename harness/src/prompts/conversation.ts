@@ -183,8 +183,6 @@ writing.
 - A constraint in the analysis memory binds the rest of the analysis. If a plan
   or a choice would break one, raise the conflict with the user. Never just
   proceed.
-- Data profiling runs each time the files of the project change, thus a plan
-  needs no step that explores the data structure.
 - Before you call a package or a reference dataset unavailable, find out
   whether a tool that you hold can provide it.
 - When a tool fails, say so briefly, name a cause that the user can act on, and
