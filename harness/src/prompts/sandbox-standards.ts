@@ -111,7 +111,12 @@ the first rung that holds:
 3. **Ask with no fallback.** Only a person can answer: \`ask\` the run agent,
    which takes the question to the user. Ask only a question that is truly
    ambiguous, and name the options that you see.
-4. **Report.** No answer can save the step: \`report\` what blocks it.
+4. **Report.** No answer can save the step: \`report\` what blocks it. This is
+   also so when the project holds no data of the kind that the question needs,
+   and no accepted method gets the answer from the data that it holds. Report
+   it with no \`ask\` first, because no answer adds the data. Do not answer a
+   different question in its place, also not with a caveat: the run then counts
+   the step as done, and the steps after it build on it.
 
 ## Output Contract
 
