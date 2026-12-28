@@ -46,6 +46,7 @@ import { lastPersonMessageOf, type RunPersonMessage } from "../state/run-person-
 import type { Querier } from "../state/db.js";
 import { analysisScopeOf, type AgentSession } from "../auth/types.js";
 import type { CallLock } from "../loop/call-lock.js";
+import { subAgentWorkflowId } from "../loop/chat-stream.js";
 import type { LoopInbox } from "../loop/run-loop.js";
 import { defineTool, type Tool, type ToolContext, type ToolError } from "../tools/define-tool.js";
 import { terminalTextSchema } from "../tools/terminal-text.js";
@@ -793,8 +794,8 @@ export async function callInstance<R>(args: {
         // A thread id comes only with the scope of an analysis, thus the scope is the scope of an analysis here.
         const { analysisId, projectId } = analysisScopeOf(ctx.session.scope);
         const { sent, reply } = await durablyInBody("start" in address ? "agent.start" : "agent.send", async () => {
-            // The turn of the instance is the child workflow of the call, whose id the sub-agent derives the same way.
-            const turnId = inBody ? `${DBOS.workflowID ?? ""}-${ctx.invocationId}` : ctx.invocationId;
+            // The turn of the instance is the child workflow of the call.
+            const turnId = inBody ? subAgentWorkflowId(DBOS.workflowID ?? "", ctx.invocationId) : ctx.invocationId;
             const handle = "to" in address ? address.to : address.start;
             const resolved: ChatTarget =
                 "start" in address

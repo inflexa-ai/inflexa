@@ -2485,6 +2485,24 @@ describe("the promoted sub-agents of a chat turn workflow", () => {
         expect(steps.some((step) => step.name === "DBOS.getResult")).toBe(false);
     });
 
+    it("gives the frames of an ended sub-agent to a read from before the end of its call, and none to a read from after it", async () => {
+        childProvider = scriptedModel([callTools(toolCall("k1", "child_park", {})), reply([text("a report")])]).provider;
+        provider = scriptedModel([callTools(toolCall("e1", "research", { brief: "short" })), reply([text("Done.")])]).provider;
+        const turnId = await startTurn(`thread-${rig.nextWorkflowId()}`);
+        await DBOS.retrieveWorkflow(turnId).getResult();
+        const callsFrom = async (offset: number): Promise<string[]> => {
+            const calls: string[] = [];
+            for await (const frame of turns.read(turnId, { offset })) if (frame.type === "tool-started") calls.push(frame.toolUseId);
+            return calls;
+        };
+        let end = -1;
+        for await (const frame of turns.read(turnId)) if (frame.type === "tool-finished" && frame.toolUseId === "e1") end = frame.offset;
+
+        expect(end).toBeGreaterThan(0);
+        expect(await callsFrom(end)).toEqual(["k1"]);
+        expect(await callsFrom(end + 1)).toEqual([]);
+    });
+
     it("promotes a running sub-agent, the turn read ends with the turn, and the child puts its item with its usage", async () => {
         usageRows.length = 0;
         let childWaiting = false;

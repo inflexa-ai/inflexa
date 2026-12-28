@@ -37,6 +37,9 @@ export const SUB_AGENT_DETACHED_PART = "data-subagent-detached";
 
 const SubAgentDetachedFrameSchema = z.object({ type: z.literal(SUB_AGENT_DETACHED_PART), workflowId: z.string() });
 
+/** The id of the child workflow that runs a sub-agent call of a workflow. */
+export const subAgentWorkflowId = (callerId: string, toolUseId: string): string => `${callerId}-${toolUseId}`;
+
 const HARNESS_FRAME_CHUNK = "data-harness-frame";
 
 /**
@@ -344,8 +347,6 @@ export type TurnStreamStart = {
     readonly shownChars?: number;
 };
 
-const ACTIVE_CHILD_STATUSES: ReadonlySet<string> = new Set(["PENDING", "ENQUEUED"]);
-
 // The attempt of a model record is the text id of its execution. Each other record holds a number or nothing there.
 const RecordHeadSchema = z.looseObject({
     kind: z.string(),
@@ -357,8 +358,8 @@ const attemptOfRecord = (head: z.infer<typeof RecordHeadSchema>): string | undef
 /** What a read from an offset takes from the records of the turn before the offset. */
 type EarlierRecords = {
     readonly rootSource?: EventSource;
-    /** Each child that a record named, and that no later record detached. */
-    readonly children: readonly string[];
+    /** Each child whose call was open at the offset: a record named it, and no later record detached it or ended its call. */
+    readonly openChildren: readonly string[];
     /** The attempt of the last model record. */
     readonly lastAttempt?: string;
 };
@@ -382,9 +383,10 @@ async function earlierRecords(turnId: string, end: number, client: ChatStreamSou
             if (child.success) children.add(child.data.workflowId);
             const detached = SubAgentDetachedFrameSchema.safeParse(frame);
             if (detached.success) children.delete(detached.data.workflowId);
+            if (frame?.type === "tool-finished" && isRootFrame(frame)) children.delete(subAgentWorkflowId(turnId, frame.toolUseId));
         }
     }
-    return { rootSource, children: [...children], lastAttempt };
+    return { rootSource, openChildren: [...children], lastAttempt };
 }
 
 /** Whether a chunk is content of its record that can give a frame. Only such a chunk takes an index in the record. */
@@ -420,9 +422,9 @@ export async function* readChatTurn(turnId: string, options: ReadChatTurnOptions
  *
  * The read merges the stream of each sub-agent child that the turn names, in the order of arrival. A child stream
  * gives only the frames of the harness: the child ends before its caller continues, and the result of its tool call
- * tells its outcome. A read from an offset merges each child that a record before the offset named and that still
- * runs, from the start of the child. A part of a child is folded by its id, thus a repeat does no harm. The end frame of
- * the turn comes last.
+ * tells its outcome. A read from an offset merges each child whose call was open at the offset, from the start of the
+ * child, also when the child ended since then. A part of a child is folded by its id, thus a repeat does no harm. The
+ * end frame of the turn comes last.
  *
  * A read from an offset gets no text of an earlier record, thus `shownChars` gives the length of the text that the
  * client holds of the current attempt. A model step that a recovery runs again then gives a `text-superseded` frame of
@@ -466,9 +468,9 @@ export async function* readTurnStream(turnId: string, options: ReadChatTurnOptio
         // The body of a turn writes its first message-start before any step runs, thus the first record names the root.
         rootSource ??= earlier.rootSource;
         if (rootSource === undefined && start > 0) throw new Error("The records of the turn before the offset hold no frame of the harness.");
-        for (const child of earlier.children) {
-            const status = await client.retrieveWorkflow(child).getStatus();
-            if (status !== null && ACTIVE_CHILD_STATUSES.has(status.status)) openChild(child);
+        for (const child of earlier.openChildren) {
+            // A start that failed leaves a named child with no workflow, and the read of such a child waits for its start.
+            if ((await client.retrieveWorkflow(child).getStatus()) !== null) openChild(child);
         }
         const atStart = RecordHeadSchema.safeParse(await client.readStreamOffset(turnId, CHAT_STREAM_KEY, start, { timeoutSeconds: 0 }).catch(() => null));
         const startAttempt = atStart.success && atStart.data.kind === "model" && (options.afterIndex ?? -1) >= 0 ? attemptOfRecord(atStart.data) : undefined;

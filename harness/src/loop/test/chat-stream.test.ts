@@ -37,6 +37,7 @@ import {
     type TurnStreamEvent,
     type TurnStreamStart,
     SUB_AGENT_STREAM_PART,
+    subAgentWorkflowId,
     type ChatStreamSource,
 } from "../chat-stream.js";
 
@@ -653,5 +654,61 @@ describe("a read of a turn from a position inside it", () => {
             quiet.close();
             await read;
         }
+    });
+
+    describe("a child that ended before the reconnect", () => {
+        const TURN = "recorded-turn";
+        const childOf = (toolUseId: string): string => subAgentWorkflowId(TURN, toolUseId);
+        const named = (toolUseId: string): DurableStreamRecord =>
+            uiRecord({ type: "data-harness-frame", data: { type: SUB_AGENT_STREAM_PART, workflowId: childOf(toolUseId) } });
+        const finished = (toolUseId: string): DurableStreamRecord =>
+            uiRecord(chunkOfFrame({ type: "tool-finished", source: ROOT, toolUseId, name: "plan", outcome: "ok", durationMs: 1 }));
+
+        const finish = uiRecord(chunkOfFrame({ type: "finish", source: ROOT, finishReason: "stop" }));
+
+        /** What a reconnect at an offset gives: each started call, and the type of each other frame. A workflow with no stream does not exist. */
+        async function afterReconnect(streams: Record<string, DurableStreamRecord[]>, offset: number): Promise<string[]> {
+            const ended = quietSource(streams);
+            ended.close();
+            const source: ChatStreamSource = {
+                ...ended.source,
+                retrieveWorkflow: (workflowID) => ({ getStatus: () => Promise.resolve(streams[workflowID] === undefined ? null : { status: "SUCCESS" }) }),
+            };
+            const events = await readFrom(source, { offset }, TURN);
+            return events.map(({ frame }) => (frame.type === "tool-started" ? frame.toolUseId : frame.type));
+        }
+
+        it("gives its frames before the end of the turn when its call was open at the position", async () => {
+            const got = await afterReconnect(
+                {
+                    [TURN]: [uiRecord(toolStarted("p1")), named("p1"), finished("p1"), finish],
+                    [childOf("p1")]: [uiRecord(toolStarted("k1")), uiRecord(toolStarted("k2"))],
+                },
+                2,
+            );
+
+            expect(got.filter((frame) => frame !== "tool-finished")).toEqual(["k1", "k2", "finish"]);
+        });
+
+        it("reads nothing of a child whose call ended before the position", async () => {
+            const got = await afterReconnect(
+                {
+                    [TURN]: [named("p1"), named("p2"), finished("p1"), uiRecord(toolStarted("r1")), finish],
+                    [childOf("p1")]: [uiRecord(toolStarted("k1"))],
+                    [childOf("p2")]: [uiRecord(toolStarted("k2"))],
+                },
+                3,
+            );
+
+            expect(got.sort()).toEqual(["finish", "k2", "r1"]);
+        });
+
+        it("does not wait for a child that never started", async () => {
+            const startedAt = performance.now();
+            const got = await afterReconnect({ [TURN]: [named("p1"), uiRecord(toolStarted("r1")), finish] }, 1);
+
+            expect(got).toEqual(["r1", "finish"]);
+            expect(performance.now() - startedAt).toBeLessThan(1_000);
+        });
     });
 });
