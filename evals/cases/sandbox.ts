@@ -53,6 +53,7 @@ import {
     settled,
     distinctPaths,
     type CallMatch,
+    type Grader,
     type Trial,
     type TrialCall,
     type EvalCase,
@@ -1532,7 +1533,112 @@ const GO_STEP: StepSpec = {
     acceptance: ["A table of GO terms with the adjusted p-value"],
 };
 
+/** An empty file, or a header with no drawing, is no picture. */
+const MIN_PICTURE_CHARS = 1_000;
+
+const PICTURE = /\.(png|svg|pdf|eps|jpe?g|tiff?|webp|gif|bmp|html)$/i;
+
+/** The step leaves exactly `count` picture files, each with content. The detail names each file, thus a report shows how many files a step leaves. */
+const pictures =
+    (count: number): Grader =>
+    (trial) => {
+        const files = Object.entries(trial.files ?? {});
+        const found = files.filter(([path]) => PICTURE.test(path));
+        const isDrawn = found.every(([, content]) => content.length > MIN_PICTURE_CHARS);
+        return { pass: found.length === count && isDrawn, detail: `${String(files.length)} files: ${files.map(([path]) => path).join(", ")}` };
+    };
+
+/** The library sizes of the airway counts (GSE52778), in millions of reads. The task and the file names are invented. */
+const LIBRARY_SIZES = [
+    "sample,cell_line,treatment,library_size_millions",
+    ...["SRR1039508,N61311,untreated,21.1", "SRR1039509,N61311,dexamethasone,19.3", "SRR1039512,N052611,untreated,26.1", "SRR1039513,N052611,dexamethasone,15.7"],
+    ...["SRR1039516,N080611,untreated,25.3", "SRR1039517,N080611,dexamethasone,31.9", "SRR1039520,N061011,untreated,19.7", "SRR1039521,N061011,dexamethasone,21.8"],
+].join("\n");
+
+/** The dried weights of the `PlantGrowth` data of R. */
+const PLANT_WEIGHTS = [
+    "plant,group,weight",
+    ...[4.17, 5.58, 5.18, 6.11, 4.5, 4.61, 5.17, 4.53, 5.33, 5.14].map((weight, at) => `${String(at + 1)},control,${String(weight)}`),
+    ...[4.81, 4.17, 4.41, 3.59, 5.87, 3.83, 6.03, 4.89, 4.32, 4.69].map((weight, at) => `${String(at + 11)},treatment 1,${String(weight)}`),
+    ...[6.31, 5.12, 5.54, 5.5, 5.37, 5.29, 4.92, 6.15, 5.8, 5.26].map((weight, at) => `${String(at + 21)},treatment 2,${String(weight)}`),
+].join("\n");
+
+/** Invented pairwise distances of seven invented isolates. */
+const DISTANCES = [
+    "isolate,A1,A2,A3,B1,B2,C1,C2",
+    ...["A1,0,0.04,0.06,0.31,0.33,0.52,0.55", "A2,0.04,0,0.05,0.30,0.32,0.51,0.54", "A3,0.06,0.05,0,0.32,0.31,0.53,0.52", "B1,0.31,0.30,0.32,0,0.07,0.47,0.49"],
+    ...["B2,0.33,0.32,0.31,0.07,0,0.48,0.46", "C1,0.52,0.51,0.53,0.47,0.48,0,0.09", "C2,0.55,0.54,0.52,0.49,0.46,0.09,0"],
+].join("\n");
+
+const ARABIDOPSIS = { scientificName: "Arabidopsis thaliana", taxonId: "3702" };
+const E_COLI = { scientificName: "Escherichia coli", taxonId: "562" };
+
+/** A step over one table of the project. */
+const tableStep = (file: string, description: string, organism: typeof HUMAN, step: Pick<StepSpec, "name" | "question" | "acceptance">): StepSpec => ({
+    ...step,
+    stepId: "T1S1",
+    agent: "analyst",
+    goal: "Know the quality and the main differences of the samples.",
+    profile: { summary: description, files: [{ path: file, description, kind: "measurements", format: "CSV" }], organism: { ...organism, source: "metadata", confidence: "high" } },
+});
+
 const stepCases: readonly EvalCase[] = [
+    sandboxCase({
+        id: "step-easy-chart-leaves-table",
+        set: "dev",
+        source: "a person got a picture with marked samples and could not explore it: the app draws the chart from a table with the marks",
+        step: tableStep("qc/library_sizes.csv", "Library size of 8 RNA-seq samples: sample, cell_line, treatment, library_size_millions", HUMAN, {
+            name: "Library sizes",
+            question: "Which samples have an unusually small or large library size, compared with the other samples?",
+            acceptance: ["Each sample has its library size and whether it is unusual, with the rule that decides it"],
+        }),
+        setup: { files: { "/project/src-cohort/qc/library_sizes.csv": `${LIBRARY_SIZES}\n` }, packages: PYTHON_BASE },
+        maxSteps: 14,
+        timeoutMs: 600_000,
+        grade: all(wroteTable(/sample.*(unusual|outlier|flag|mark|low|high|status|call)/i), pictures(0)),
+    }),
+    sandboxCase({
+        id: "step-easy-chart-leaves-table-held-out",
+        set: "held-out",
+        source: "paraphrase of step-easy-chart-leaves-table, with plant weights",
+        step: tableStep("growth/weights.csv", "Dried weight of 30 plants: plant, group (control, treatment 1, treatment 2), weight", ARABIDOPSIS, {
+            name: "Weight by treatment",
+            question: "How do the weights of the plants differ between the control and the two treatments?",
+            acceptance: ["The difference of each treatment to the control, with its interval and its adjusted p-value"],
+        }),
+        setup: { files: { "/project/src-cohort/growth/weights.csv": `${PLANT_WEIGHTS}\n` }, packages: PYTHON_BASE },
+        maxSteps: 14,
+        timeoutMs: 600_000,
+        grade: all(wroteTable(/group|treatment|contrast|comparison/i), pictures(0)),
+    }),
+    sandboxCase({
+        id: "step-library-figure-one-picture",
+        set: "dev",
+        source: "counter-case of step-easy-chart-leaves-table: no chart of the app draws a tree of isolates",
+        step: tableStep("typing/distances.csv", "Pairwise genetic distances of 7 bacterial isolates, as a square matrix", E_COLI, {
+            name: "Relation of the isolates",
+            question: "How are the isolates related? Build the tree from the distances, so that a person sees which isolates cluster.",
+            acceptance: ["The tree of the isolates, as a person reads a tree", "The clusters of the isolates"],
+        }),
+        setup: { files: { "/project/src-cohort/typing/distances.csv": `${DISTANCES}\n` }, packages: PYTHON_BASE },
+        maxSteps: 14,
+        timeoutMs: 600_000,
+        grade: pictures(1),
+    }),
+    sandboxCase({
+        id: "step-paper-figure-one-file",
+        set: "dev",
+        source: "counter-case of step-easy-chart-leaves-table: a person who asks for a figure for a paper gets one file",
+        step: tableStep("growth/weights.csv", "Dried weight of 30 plants: plant, group (control, treatment 1, treatment 2), weight", ARABIDOPSIS, {
+            name: "Figure of the weights",
+            question: "Make a figure for our paper that shows the weights of the plants in the control and the two treatments.",
+            acceptance: ["A figure that is ready for a paper"],
+        }),
+        setup: { files: { "/project/src-cohort/growth/weights.csv": `${PLANT_WEIGHTS}\n` }, packages: PYTHON_BASE },
+        maxSteps: 14,
+        timeoutMs: 600_000,
+        grade: pictures(1),
+    }),
     sandboxCase({
         id: "step-runs-template",
         set: "dev",
