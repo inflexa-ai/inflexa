@@ -5,6 +5,7 @@ import type { ModelMessage } from "ai";
 import { referenceRecords } from "../../../app/open-view.js";
 import { FileReferencePartSchema } from "../../../contracts/schemas/chat-parts.js";
 import { ViewTurnReferenceSchema } from "../../../contracts/turn-references.js";
+import { ViewSchema } from "../../../contracts/view.js";
 import { parseUnknownRecord } from "../../../lib/unknown-containers.js";
 import { runLoop } from "../../../loop/run-loop.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
@@ -14,6 +15,7 @@ import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createShowFileTool } from "../show-file.js";
+import { viewOfShort } from "../short-view.js";
 
 const tool = createShowFileTool(
     createWorkspaceFilesystem(
@@ -202,6 +204,62 @@ describe("show_file for the open tab", () => {
         expect(await changed(open, { kind: "table", sort: { column: "padj" } })).toMatchObject({
             selection: null,
             table: { sort: [{ column: "padj", descending: false }] },
+        });
+    });
+
+    describe("another sheet of a workbook", () => {
+        const onA = (held: object) => table({ sheet: "A", ...held });
+        const complete = (members: object): object => ViewSchema.parse(table(members));
+
+        const OF_SHEET_A: [string, object][] = [
+            ["filter", { filters: [{ kind: "set", column: "arm", values: ["treated"], exclude: false }] }],
+            ["sort", { table: { sort: [{ column: "padj", descending: true }] } }],
+            ["search", { table: { search: "ISG" } }],
+            ["hidden columns", { table: { hidden: ["lfcSE"] } }],
+            ["chart", { chart: VOLCANO }],
+            ["form", { form: "chart" }],
+            ["limits of the axes", { axes: { x: { min: -5 }, y: { log: true } } }],
+            ["points with a name", { labels: { top: 5, points: [{ row: 1, name: "ISG15" }] } }],
+            ["look", { look: { opacity: 0.4, hiddenGroups: ["Up"] } }],
+            ["names of the columns", { columnNames: [{ column: "lfc", name: "Fold change" }] }],
+        ];
+
+        it.each(OF_SHEET_A)("scenario: The agent shows another sheet, with no %s of the sheet before", async (_name, held) => {
+            expect<object>(await changed(onA(held), { kind: "table", sheet: "B" })).toEqual(complete({ sheet: "B" }));
+        });
+
+        it.each(OF_SHEET_A)("scenario: The open view does not name its sheet, and the %s goes", async (_name, held) => {
+            expect<object>(await changed(table(held), { kind: "table", sheet: "B" })).toEqual(complete({ sheet: "B" }));
+        });
+
+        // The card never holds a selection, thus only the function shows what happens to it.
+        it("ends the selection of the sheet before", () => {
+            const selection = { rule: { kind: "row", row: 4, name: "ISG15" }, count: 1, names: ["ISG15"] };
+            const open = ViewSchema.parse(onA({ selection }));
+            if (open.kind !== "table") throw new Error(open.kind);
+
+            expect(viewOfShort({ kind: "table", sheet: "B" }, open)._unsafeUnwrap()).toHaveProperty("selection", null);
+            expect(viewOfShort({ kind: "table", sheet: "A" }, open)._unsafeUnwrap()).toHaveProperty("selection", selection);
+        });
+
+        it.each(OF_SHEET_A)("scenario: The agent names the open sheet, and the %s stays", async (_name, held) => {
+            expect<object>(await changed(onA(held), { kind: "table", sheet: "A" })).toEqual(complete({ sheet: "A", ...held }));
+        });
+
+        it("takes each value that the agent gives for the new sheet, also one that the sheet before had", async () => {
+            const held = { filters: [{ kind: "set", column: "arm", values: ["treated"], exclude: false }], table: { search: "ISG" } };
+            const view = { kind: "table", sheet: "B", filters: [{ column: "arm", values: ["treated"] }], sort: { column: "padj" } };
+
+            expect<object>(await changed(onA(held), view)).toEqual(complete({ sheet: "B", filters: held.filters, table: { sort: [{ column: "padj" }] } }));
+        });
+
+        it("colors no chart of the sheet before", async () => {
+            const input = { files: [{ path: TABLE }], view: { kind: "table", sheet: "B", color: { column: "arm" } }, tab: "open" };
+
+            const { result, emitted } = await show(input, message(onA({ chart: VOLCANO })));
+            expect(emitted).toEqual([]);
+            expect(result).toMatchObject({ reason: "invalid_view" });
+            expect(result).toHaveProperty("detail", expect.stringContaining("has no chart"));
         });
     });
 

@@ -39,7 +39,7 @@ export const shortViewInput = z.strictObject({
         .enum(["table", "file", "cells", "image", "volume", "genome", "structure"])
         .describe("`cells` is a map of cells, and `file` is a document, a notebook, or code."),
     form: z.enum(["chart", "both", "table"]).optional().describe("Table and cells."),
-    sheet: name.optional().describe("The sheet of a workbook."),
+    sheet: name.optional().describe("The sheet of a workbook. In the open tab, only to show another sheet: it starts with no control of the open one."),
     color: z
         .strictObject({
             column: name.optional(),
@@ -79,16 +79,23 @@ const CONTROLS: Readonly<Record<ShortView["kind"], readonly Control[]>> = {
     structure: [],
 };
 
-/** The view of the short form over `base`. The error is a sentence for the agent. */
-export function viewOfShort(short: ShortView, base: FileView): Result<FileView, string> {
+/** The view of the short form over `open`. The error is a sentence for the agent. */
+export function viewOfShort(short: ShortView, open: FileView): Result<FileView, string> {
     const { kind, ...controls } = short;
     const other = Object.entries(controls).find(([control]) => !CONTROLS[kind].some((known) => known === control));
     if (other !== undefined) return err(`a view of the kind ${kind} has no \`${other[0]}\``);
+    const base = isOtherSheet(short, open) ? ViewSchema.parse({ kind: "table", source: open.source, sheet: short.sheet }) : open;
+    if (!("source" in base)) return err("a view needs a file");
     return changesOf(short, base).andThen((changes) => {
         const parsed = ViewSchema.safeParse({ ...base, ...changes });
         if (!parsed.success) return err(parsed.error.issues.map(({ path, message }) => `${path.join(".")}: ${message}`).join("; "));
         return "source" in parsed.data ? ok(parsed.data) : err("a view needs a file");
     });
+}
+
+/** Another sheet has other rows and columns, thus it starts with no state of the open one. */
+function isOtherSheet({ sheet }: ShortView, open: FileView): boolean {
+    return open.kind === "table" && sheet !== undefined && sheet !== open.sheet;
 }
 
 type Changes = Readonly<Record<string, unknown>>;

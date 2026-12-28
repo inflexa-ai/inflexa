@@ -47,6 +47,8 @@ A filter MUST be one shape for tables and cells: a column with a set of values, 
 
 With the tab `open`, `show_file` MUST put the short form over the open view of the newest message of the person. When that message holds no view, no card MUST show, also when an older message holds one. Each member that the agent does not name MUST stay, also one end of an axis whose other end the agent gives. A limit of null MUST be the limit of the data. A new color MUST show each group again, and it MUST end the limits of the color scale, because both hold values of the color before. A slice MUST replace the point of the three planes. A filter MUST replace the filters of its column only, and a filter with a column and no condition MUST remove them. A color by genes MUST keep the mean of the genes. The newest message MUST include one that came during the request that made the call. When the open tab does not show this file, shows it as another kind, or shows a file that the person of the session cannot read, no card MUST show, and the result MUST say so. Two forms of one path MUST name the same file.
 
+Another sheet of a workbook MUST start with no state of the open sheet: no filter, sort, search, selection, chart, or other control of the open sheet MUST stay. Each control that the agent gives with the new sheet MUST apply. The name of the open sheet MUST change nothing. An open view with no name of its sheet shows the first sheet, and each name of a sheet is another sheet there, because the view does not hold the name of the first sheet.
+
 A color of a chart MUST change only the member that gives its colors. For a chart whose `group` also splits its rows, for example a Manhattan plot, no card MUST show, and the result MUST send the agent to `draw_chart`.
 
 #### Scenario: Color the open volcano by a column
@@ -60,6 +62,24 @@ A color of a chart MUST change only the member that gives its colors. For a char
 - **GIVEN** an open table with a filter by a lasso and a filter on `padj`
 - **WHEN** the agent sets another range on `padj`
 - **THEN** the view has the lasso and the new range
+
+#### Scenario: The agent shows another sheet
+
+- **GIVEN** an open sheet with a filter, a sort, a search, a selection, and a chart
+- **WHEN** the agent shows another sheet of the workbook
+- **THEN** the view has the new sheet, and nothing of the sheet before
+
+#### Scenario: The open view does not name its sheet
+
+- **GIVEN** an open workbook on its first sheet, with a filter and no name of the sheet in the view
+- **WHEN** the agent names a sheet
+- **THEN** the view has the named sheet, and no filter
+
+#### Scenario: The agent names the open sheet
+
+- **GIVEN** an open sheet with a filter, a sort, a search, and a chart
+- **WHEN** the agent changes the view and names the open sheet
+- **THEN** the filter, the sort, the search, and the chart stay
 
 #### Scenario: The newest message has no view
 
