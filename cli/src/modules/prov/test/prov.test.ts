@@ -1453,6 +1453,31 @@ describe("provenance recorder handles execution events (bus → flush → signed
             expect(entity).toContain("inflexa:producer");
         });
 
+        test("a repeat after an upgrade adds a new file, and does not name the new build as the actor of the act", async () => {
+            const wrote = (build: string, model: ProvModelId | null, name: string) =>
+                Bus.emit("inflexa", {
+                    type: "prov.file_written",
+                    analysisId: "a1",
+                    actor: { kind: "system", label: "inflexa cli", version: `${build}-version`, commit: `${build}-commit` },
+                    generation: "call",
+                    model,
+                    file: { path: name, hash: `hash-${name}`, size: 1, producer: "file_tool" },
+                    call: { tool: "run_template", invocationId: "c1", threadId: "t1" },
+                });
+            wrote("old", "anthropic/m", "volcano.py");
+            await endProcess();
+            wrote("new", null, "volcano.py");
+            wrote("new", null, "helpers.py");
+
+            const { provn } = await statementsOf();
+            const actor = present(provn.split("\n").find((line) => line.includes("agent(inflexa:agent-system")));
+            expect(actor).toContain('inflexa:version="old-version"');
+            expect(actor).toContain('inflexa:commit="old-commit"');
+            expect(actor).not.toContain("new-version");
+            expect(actor).not.toContain("new-commit");
+            expect(provn).toContain('inflexa:path="helpers.py"');
+        });
+
         test("each file of one call of a resumed turn is recorded, and an act with no id of its work names no model", async () => {
             const session = { ...buildChatSession("a1", "p1", "t1"), turnId: "turn-1" };
             const write = (path: string) =>
