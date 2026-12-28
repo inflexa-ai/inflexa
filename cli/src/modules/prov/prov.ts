@@ -1,5 +1,5 @@
 import { ok, err, type Result } from "neverthrow";
-import { ProvActivity, type ProvDocument } from "@inflexa-ai/tsprov";
+import { ProvActivity, ProvEntity, type ProvDocument } from "@inflexa-ai/tsprov";
 import { applyProvEvent, computeChainHash, signHexDigest, PROV_UNIFY_OPTIONS, type ProvEvent } from "@inflexa-ai/prov-kernel";
 import type { BusEvent, StampedEvent } from "../../types/events.ts";
 import type { ProvActor } from "../../types/prov.ts";
@@ -129,23 +129,28 @@ function toKernelEvent(event: StampedProvEvent): ProvEvent {
 }
 
 /**
- * True for an act with an unknown model that the document already holds. Recovered work emits its earlier acts again,
- * and their provider is not known then. A second record would say `modelRecorded = false` of an act whose model the first
- * record names. A step that ends again at another time is a new end, thus it is not a repeat.
+ * True for an act with an unknown model that the document already holds whole. Recovered work emits its earlier acts
+ * again, and their provider is not known then. A second record would say `modelRecorded = false` of an act whose model
+ * the first record names. A step that ends again with another time or status is a new end, and a call that writes another
+ * file is a new act under the id of the call, thus neither is a repeat.
  */
 function isRepeatWithUnknownModel(doc: ProvDocument, event: ProvEvent): boolean {
     if (!("model" in event) || event.model === undefined) return false;
     if (!(Array.isArray(event.model) ? event.model.includes(null) : event.model === null)) return false;
     const act = provModel.freshDocument({ analysisId: event.analysisId });
     applyProvEvent(provModel, act, event);
-    const endOf = (activity: ProvActivity): number => Date.parse(String(activity.getEndTime()));
-    return act.getRecords(ProvActivity).some(
-        (activity) =>
-            activity.identifier !== null &&
-            doc.getRecord(activity.identifier).some(
-                // The reads of a step declare its activity before its end, and only the end gives the type.
-                (held) => held instanceof ProvActivity && held.getAssertedTypes().length > 0 && Object.is(endOf(held), endOf(activity)),
-            ),
+    const endOf = (activity: ProvActivity): string => `${Date.parse(String(activity.getEndTime()))} ${activity.getAttribute("inflexa:status").join()}`;
+    const holdsEachEntity = act.getRecords(ProvEntity).every((entity) => entity.identifier !== null && doc.getRecord(entity.identifier).length > 0);
+    return (
+        holdsEachEntity &&
+        act.getRecords(ProvActivity).some(
+            (activity) =>
+                activity.identifier !== null &&
+                doc.getRecord(activity.identifier).some(
+                    // The reads of a step declare its activity before its end, and only the end gives the type.
+                    (held) => held instanceof ProvActivity && held.getAssertedTypes().length > 0 && endOf(held) === endOf(activity),
+                ),
+        )
     );
 }
 

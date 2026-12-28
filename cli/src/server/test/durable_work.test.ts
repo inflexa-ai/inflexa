@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 
 import { fakePool, type FakeQuery } from "../../test_support/fake_pool.ts";
-import { countLiveDurableWork, countLiveDurableWorkByAnalysis, listLiveRunIds, listLiveTurns } from "../durable_work.ts";
+import { countLiveDurableWork, countLiveDurableWorkByAnalysis, listLiveRunIds, listLiveTurns, listLiveWorkflowIds } from "../durable_work.ts";
 
 // No cli test reaches Postgres. The pool below records the query and answers with one row, thus the tests
 // pin the scope, the live status set, and the mapping of the counts.
@@ -180,5 +180,31 @@ describe("listLiveTurns", () => {
         const { pool } = recordingPool({ failure });
 
         expect((await listLiveTurns(pool, ["t1"]))._unsafeUnwrapErr()).toBe(failure);
+    });
+});
+
+describe("listLiveWorkflowIds", () => {
+    test("sends one query with each live DBOS status and no limit, and gives the ids", async () => {
+        const { pool, queries } = recordingPool({ row: { workflow_uuid: "w1" } });
+
+        expect((await listLiveWorkflowIds(pool))._unsafeUnwrap()).toEqual(["w1"]);
+        expect(queries).toHaveLength(1);
+        expect(queries[0]?.text).toContain("dbos.workflow_status");
+        expect(queries[0]?.text).not.toContain("LIMIT");
+        expect(queries[0]?.values).toEqual([["PENDING", "ENQUEUED", "DELAYED"]]);
+    });
+
+    test("a table that DBOS has not made yet gives an empty list", async () => {
+        const failure = Object.assign(new Error('relation "dbos.workflow_status" does not exist'), { code: "42P01" });
+        const { pool } = recordingPool({ failure });
+
+        expect((await listLiveWorkflowIds(pool))._unsafeUnwrap()).toEqual([]);
+    });
+
+    test("another failed read is the error, with its cause", async () => {
+        const failure = Object.assign(new Error("terminating connection due to administrator command"), { code: "57P01" });
+        const { pool } = recordingPool({ failure });
+
+        expect((await listLiveWorkflowIds(pool))._unsafeUnwrapErr()).toBe(failure);
     });
 });

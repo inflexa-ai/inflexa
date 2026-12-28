@@ -148,10 +148,12 @@ be constructed with one CONFIGURED fact: the model connection's `provider` slug 
 never a credential, and never a provider derived from the model id. The harness gives
 the model id of each reply, and the realization SHALL put the slug before it. No reply
 records its provider, and a change of the connection starts a new process. Thus the
-realization SHALL put the slug only before the replies of work that started in this
-process: a run by the time of its `run_started`, and a chat turn by the first start time
-that the turn hook gives. For work that a recovery resumes, it SHALL give a null model,
-and it MUST NOT guess the provider. A pause, an approval, and a change of the model of an
+realization SHALL give a null model for the replies of work that a recovery resumes, and
+it MUST NOT guess the provider. The boot SHALL read the ids of the live workflows before
+DBOS launches: a run or a chat turn with such an id is resumed work. Background work
+belongs to the turn that started it. After a failed read, the process SHALL name no
+model. Resumed work emits its earlier acts again: the recorder SHALL skip an act with no
+model only when the document holds the act with each of its files. A pause, an approval, and a change of the model of an
 agent start no new process, thus they change nothing. The
 realization MUST NOT read the configured model. The mapping SHALL use
 the harness-supplied `analysisId` unchanged and SHALL pass timestamps through without
@@ -187,7 +189,7 @@ re-reading any clock.
 
 - **GIVEN** a chat turn that wrote a file over `anthropic`
 - **WHEN** the connection changes to `openai`, and the recovery of the turn writes a second file
-- **THEN** the first write keeps its `anthropic` model, the second write names no model, and the next turn of the thread names its `openai` model
+- **THEN** the first write keeps its `anthropic` model, the second write names no model, also when background work of the turn makes it after the next turn started, and the next turn of the thread names its `openai` model
 
 #### Scenario: A run waits for a person
 

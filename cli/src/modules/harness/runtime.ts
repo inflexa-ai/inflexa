@@ -95,6 +95,7 @@ import { probeContextWindow, probedContextWindow, type ContextWindow } from "./m
 // embedded pack. That binding is the release-gated dynamic `import("./content.ts")` in the boot body
 // below, thus a dev run keeps the pack out of its module graph.
 import type { ContentError } from "./content_extract.ts";
+import { listLiveWorkflowIds } from "../../server/durable_work.ts";
 import { createRunInflexaTool } from "./inflexa_tool.ts";
 import { createLaunchDirTool } from "./launch_dir_tool.ts";
 import { createManageSourcesTool, DEFAULT_MANAGE_SOURCES_TOOL_OPTS } from "./sources_tool.ts";
@@ -494,6 +495,8 @@ export type BootSeams = {
      * purely so the offline boot test drives `beforeLaunch` with no live ledger. Real: {@link backfillMessageIds}.
      */
     readonly backfillMessageIds: typeof backfillMessageIds;
+    /** The workflows that the recovery of this start resumes, read before the launch. Real: {@link listLiveWorkflowIds}. */
+    readonly liveWorkflowIds: typeof listLiveWorkflowIds;
     /** Register the stale-notification sweep scheduled workflow. */
     readonly registerNotificationSweep: (deps: RegisterNotificationSweepDeps) => void;
     readonly probeEmbedding: typeof probeEmbeddingProvider;
@@ -514,6 +517,7 @@ const realSeams: BootSeams = {
     sweepEphemeral: sweepEphemeralWorkflows,
     sweepAsks: (gateway) => gateway.sweepExpired(),
     backfillMessageIds,
+    liveWorkflowIds: listLiveWorkflowIds,
     registerNotificationSweep,
     probeEmbedding: probeEmbeddingProvider,
 };
@@ -1218,9 +1222,9 @@ async function bootHarnessRuntimeOnce(
 
         // The ONE provenance seam of this boot. Each act names the model that answered it, thus the seam takes only the
         // vendor of the connection, and a live model switch changes nothing here.
-        const replyProvider = createReplyProvider(connection.provider);
+        let resumedWork: ReadonlySet<string> | null = null;
+        const replyProvider = createReplyProvider(connection.provider, () => resumedWork);
         const provenance = createProvenanceSeam(replyProvider);
-        const nameFromGoal = nameFromGoalAfterTurn(assembled.promise);
         // Install it before the cohort assembles. The run-engine deps read the installed seam as they
         // are built, and the chat turn reads it at each turn, thus one object answers each surface and
         // a created session carries one claim whichever surface drives it.
@@ -1418,6 +1422,13 @@ async function bootHarnessRuntimeOnce(
         // `Pool | null` local whose narrowing this deferred closure does not preserve.
         const beforeLaunch = async (): Promise<void> => {
             await seams.sweepEphemeral({ pool: composition.pool, logger, executorId: "local" });
+            // Each workflow that is live before the launch is one that the recovery resumes. After a failed read, no act names its model.
+            (await seams.liveWorkflowIds(composition.pool)).match(
+                (ids) => {
+                    resumedWork = new Set(ids);
+                },
+                (cause) => logger.warn("the live workflows could not be read; the provenance of this process names no model", logger.errorFields(cause)),
+            );
             await seams.sweepAsks(sweepGateway);
             const backfill = await seams.backfillMessageIds(composition.pool);
             if (backfill.isErr()) {
@@ -1491,10 +1502,7 @@ async function bootHarnessRuntimeOnce(
                 // One person owns a local install, and the local credential holds no secret, thus a turn
                 // that a recovery runs after a restart gets the same credential as a new turn.
                 credentialFor: () => ({ auth: makeLocalAuth(), identity: { user: "local", org: "local" } }),
-                onTurnStarted: (turn) => {
-                    replyProvider.workStarted(turn.threadId, turn.startedAtMs);
-                    return nameFromGoal(turn);
-                },
+                onTurnStarted: nameFromGoalAfterTurn(assembled.promise),
                 // The conversation agent and each step agent get `download`. Its files land in the download folder of the project.
                 projectDownloads:
                     sourceStage === undefined

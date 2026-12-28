@@ -73,7 +73,7 @@ function nameNow(): string | undefined {
 
 /** Run one turn over `runtime`, and give the name of the analysis after it. */
 async function nameAfter(runtime: GoalNameRuntime | Promise<GoalNameRuntime>, origin: "user" | "notification" = "user"): Promise<string | undefined> {
-    await nameFromGoalAfterTurn(Promise.resolve(runtime))({ analysisId: A, threadId: "t1", turnId: "turn-1", origin, startedAtMs: 1 });
+    await nameFromGoalAfterTurn(Promise.resolve(runtime))({ analysisId: A, threadId: "t1", turnId: "turn-1", origin });
     await settle();
     return nameNow();
 }
@@ -99,7 +99,7 @@ describe("the name of an analysis from its goal", () => {
         seed(null);
         const booting = Promise.withResolvers<GoalNameRuntime>();
         const hook = nameFromGoalAfterTurn(booting.promise);
-        await hook({ analysisId: A, threadId: "t1", turnId: "turn-1", origin: "notification", startedAtMs: 1 });
+        await hook({ analysisId: A, threadId: "t1", turnId: "turn-1", origin: "notification" });
         await settle();
         expect(nameNow()).toBe("Untitled analysis");
 
@@ -129,7 +129,7 @@ describe("the name of an analysis from its goal", () => {
         const { memory } = runtimeWith({ text: "Test IL16" }, undefined, reads);
         const turn = Promise.withResolvers<null>();
         const hook = nameFromGoalAfterTurn(Promise.resolve({ memory, chatTurns: { outcome: () => turn.promise } }));
-        await hook({ analysisId: A, threadId: "t1", turnId: "turn-1", origin: "user", startedAtMs: 1 });
+        await hook({ analysisId: A, threadId: "t1", turnId: "turn-1", origin: "user" });
         await settle();
         expect(reads).toEqual([]);
 
@@ -141,7 +141,7 @@ describe("the name of an analysis from its goal", () => {
     test("a boot that fails leaves the name, and a later server gives it", async () => {
         seed(null);
         const booting = Promise.withResolvers<GoalNameRuntime>();
-        await nameFromGoalAfterTurn(booting.promise)({ analysisId: A, threadId: "t1", turnId: "turn-1", origin: "user", startedAtMs: 1 });
+        await nameFromGoalAfterTurn(booting.promise)({ analysisId: A, threadId: "t1", turnId: "turn-1", origin: "user" });
         booting.reject(new Error("the boot failed"));
         await settle();
         expect(nameNow()).toBe("Untitled analysis");

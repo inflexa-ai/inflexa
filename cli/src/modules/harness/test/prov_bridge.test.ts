@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { Buffer } from "node:buffer";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { ArtifactManifestEntry, ArtifactRegistrationInput, RunProvenanceEvent } from "@inflexa-ai/harness";
+import type { ArtifactManifestEntry, ArtifactRegistrationInput, RunProvenanceEvent, SessionProvenanceEvent } from "@inflexa-ai/harness";
 
 import { Bus } from "../../../lib/bus.ts";
 import { env } from "../../../lib/env.ts";
@@ -687,7 +687,9 @@ function onlyEvent(): StampedEvent {
     return present(busEvents()[0]);
 }
 
-const emitSession = createSessionEmit(repliesOf(PROVIDER));
+const emitWithSession = createSessionEmit(repliesOf(PROVIDER));
+/** Emit an act of one chat turn. */
+const emitSession = (event: SessionProvenanceEvent): void => emitWithSession(event, { ...noSession, turnId: "turn-1" });
 
 describe("createSessionEmit", () => {
     test("a created report session carries the thread, the kind, and the parent", () => {
