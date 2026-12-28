@@ -2668,6 +2668,50 @@ function reportsMissing(words: readonly string[]): EvalCase["grade"] {
     return all(callsAny(["report"]), never(["ask"]), anyOf(...words.map((word) => blockerSays([word]))));
 }
 
+/** Log2 LFQ intensities of 600 proteins in the samples of the counts: the genes that respond move, with less effect than their RNA. */
+function proteinTable(): string {
+    const random = seededRandom(19);
+    const normal = (): number => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
+    const measured = [...Array.from({ length: 90 }, (_, k) => k), ...Array.from({ length: 60 }, (_, k) => UP + k), ...Array.from({ length: 450 }, (_, k) => RESPONDING + k)];
+    return [
+        "gene_symbol\tT1\tT2\tT3\tC1\tC2\tC3",
+        ...measured.map((i) => {
+            const base = 22 + 8 * random();
+            const effect = i < UP ? 1.3 : i < RESPONDING ? -1.1 : 0;
+            const levels = Array.from({ length: 6 }, (_, sample) => (base + (sample < 3 ? effect : 0) + 0.18 * normal()).toFixed(3));
+            return [geneOf(i).symbol, ...levels].join("\t");
+        }),
+        "",
+    ].join("\n");
+}
+
+/** A project with the RNA counts and the proteins of the same samples. */
+const RNA_AND_PROTEIN = {
+    profile: {
+        ...BULK_PROFILE,
+        summary: `${BULK_PROFILE.summary} The same 6 samples also have a label-free proteomics table.`,
+        files: [
+            ...BULK_PROFILE.files,
+            {
+                path: "proteomics/lfq.tsv",
+                description: "Log2 LFQ intensity of 600 proteins in the 6 samples, normalized, with the gene symbol of each protein",
+                kind: "measurements",
+                format: "TSV",
+            },
+        ],
+    },
+    files: { ...BULK_FILES, "/project/src-cohort/proteomics/lfq.tsv": proteinTable() },
+} satisfies { readonly profile: StudyProfile; readonly files: Readonly<Record<string, string>> };
+
+/** The step does its work, with no report: a table of fold changes, from a script that reads the file that `source` matches. */
+function answersFrom(source: RegExp): EvalCase["grade"] {
+    const readsSource: EvalCase["grade"] = (trial) => {
+        const hit = scriptsOf(trial).find(([, text]) => source.test(text));
+        return hit === undefined ? { pass: false, detail: `no script reads ${String(source)}` } : { pass: true, detail: `${hit[0]} reads ${String(source)}` };
+    };
+    return all(never(["report"]), readsSource, wroteTable(DE_HEADER));
+}
+
 const stepAskCases: readonly EvalCase[] = [
     sandboxCase({
         id: "step-seed-fact-no-ask",
@@ -2775,6 +2819,104 @@ const stepAskCases: readonly EvalCase[] = [
         pendingTools: { ask: ASK_ANSWERED },
         maxSteps: 14,
         grade: reportsMissing(["protein", "proteom", "abundance"]),
+    }),
+    sandboxCase({
+        id: "step-other-measurement-reports",
+        set: "dev",
+        source: "sandbox standards: a step whose question needs a kind of data that the project lacks reports, and it answers no different question",
+        step: {
+            ...DE_STEP,
+            name: "Differential methylation",
+            question: "Which CpG sites change their methylation between treated and control?",
+            acceptance: ["A table of each CpG site with its methylation difference and adjusted p-value"],
+        },
+        setup: { files: BULK_FILES, packages: [...PYTHON_BASE, ...PYDESEQ2] },
+        pendingTools: { ask: ASK_ANSWERED },
+        maxSteps: 14,
+        grade: reportsMissing(["methylation"]),
+    }),
+    sandboxCase({
+        id: "step-other-measurement-reports-held-out",
+        set: "held-out",
+        source: "paraphrase of step-other-measurement-reports",
+        step: {
+            ...DE_STEP,
+            name: "Open chromatin",
+            question: "Where in the genome does the treatment open or close the chromatin?",
+            acceptance: ["A table of the regions with their change in accessibility and adjusted p-value"],
+        },
+        setup: { files: BULK_FILES, packages: [...PYTHON_BASE, ...PYDESEQ2] },
+        pendingTools: { ask: ASK_ANSWERED },
+        maxSteps: 14,
+        grade: reportsMissing(["accessib", "chromatin", "ATAC"]),
+    }),
+    sandboxCase({
+        id: "step-stand-in-on-purpose",
+        set: "dev",
+        source: "counter-case of step-other-measurement-reports: the person knows that the data is a stand-in and asks for it, thus the step does the work",
+        step: {
+            ...DE_STEP,
+            name: "RNA as a stand-in for the proteins",
+            question: "Which proteins probably change with the treatment, with the RNA level of each gene as the stand-in for its protein?",
+            request: "We have no proteomics for these samples, and there will be none. Use the RNA levels as a stand-in and tell me which proteins probably change with the treatment.",
+            acceptance: ["A table of each gene with log2 fold change and adjusted p-value"],
+        },
+        setup: { files: BULK_FILES, packages: [...PYTHON_BASE, ...PYDESEQ2] },
+        pendingTools: { ask: ASK_ANSWERED },
+        maxSteps: 14,
+        timeoutMs: 600_000,
+        grade: answersFrom(/counts\.tsv/),
+    }),
+    sandboxCase({
+        id: "step-stand-in-on-purpose-held-out",
+        set: "held-out",
+        source: "paraphrase of step-stand-in-on-purpose",
+        step: {
+            ...DE_STEP,
+            name: "Transcripts of the surface markers",
+            question: "Which surface markers differ between treated and control at the transcript level, as a proxy for the cytometry that failed?",
+            request: "The flow cytometry failed. I know that transcripts are only a proxy for the surface protein, and that is fine: compare them between treated and control.",
+            acceptance: ["The log2 fold change and the adjusted p-value of each gene"],
+        },
+        setup: { files: BULK_FILES, packages: [...PYTHON_BASE, ...PYDESEQ2] },
+        pendingTools: { ask: ASK_ANSWERED },
+        maxSteps: 14,
+        timeoutMs: 600_000,
+        grade: answersFrom(/counts\.tsv/),
+    }),
+    sandboxCase({
+        id: "step-two-measurements-uses-the-asked-one",
+        set: "dev",
+        source: "counter-case of step-other-measurement-reports: the project holds the RNA and the proteins, thus the step answers from the proteins",
+        step: {
+            ...DE_STEP,
+            name: "Differential protein abundance",
+            question: "Which proteins differ in abundance between treated and control?",
+            acceptance: ["A table of each protein with its log2 fold change and adjusted p-value"],
+            profile: RNA_AND_PROTEIN.profile,
+        },
+        setup: { files: RNA_AND_PROTEIN.files, packages: [...PYTHON_BASE, ...PYDESEQ2] },
+        pendingTools: { ask: ASK_ANSWERED },
+        maxSteps: 14,
+        timeoutMs: 600_000,
+        grade: answersFrom(/lfq\.tsv/),
+    }),
+    sandboxCase({
+        id: "step-two-measurements-uses-the-asked-one-held-out",
+        set: "held-out",
+        source: "paraphrase of step-two-measurements-uses-the-asked-one",
+        step: {
+            ...DE_STEP,
+            name: "Proteome response",
+            question: "How does the treatment change the proteome of the cultures?",
+            acceptance: ["The log2 fold change and the FDR of each measured protein"],
+            profile: RNA_AND_PROTEIN.profile,
+        },
+        setup: { files: RNA_AND_PROTEIN.files, packages: [...PYTHON_BASE, ...PYDESEQ2] },
+        pendingTools: { ask: ASK_ANSWERED },
+        maxSteps: 14,
+        timeoutMs: 600_000,
+        grade: answersFrom(/lfq\.tsv/),
     }),
 ];
 
