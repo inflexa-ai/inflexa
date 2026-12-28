@@ -5,6 +5,8 @@ Define the standard for memory-heavy work in the host process of the harness. A 
 
 A decode past its limit ends only its decode worker. Its call fails, and the host process continues, under Node and under Bun. The limit covers the V8 heap and the typed arrays. A decode worker that gave an answer, and whose memory grew little, serves the next task of its slot. Each heavy worker starts from one worker entry, thus a bundled host embeds one file for all of them.
 
+A drawing needs more memory than a decode. It runs in a decode worker of its own with a larger limit, and the process draws one picture at a time.
+
 A heavy task waits for a slot in the queue of its kind, and each queue has a fixed width for the whole process. The host gives the memory that its workers hold together, and the harness fits its slots in that memory. Thus the host can size its own heap limit beside it. A nested result of a script has a JSON size limit before it goes into the VM.
 
 ## Requirements
@@ -70,11 +72,11 @@ Before the harness gives the result of a nested call to the VM, it MUST measure 
 
 ### Requirement: The host gives the memory of its heavy workers
 
-A host MUST be able to give the memory in MiB that the heavy workers of its process hold together, as `hostWorkerMemoryMib` of `assembleCoreRuntime`. The harness MUST fit its slots in that memory: a decode slot holds 512 MiB and a script slot holds 624 MiB, the sum of the limits of a script worker. Two fifths of the slots, rounded, MUST decode, and the others MUST run scripts. Each kind MUST get at least one slot, also when the memory holds fewer than two slots. With no memory, the harness MUST keep two decode slots and three script slots (2896 MiB). A memory that is not a number of MiB from 1 to 1,048,576 MUST fail the boot. The harness MUST log the slots and their memory at boot, and it MUST warn when the slots hold more than the host gave. A decode worker can pass its slot by the memory that it allocates in one sample of its memory thread before it ends, and a script worker can pass its slot by the buffers that its channel and its two isolates hold for one message (measured at 675 MiB peak for one 62 MiB UTF-16 nested result plus 160 MiB in the VM, and up to about 1050 MiB under repeated 62 MiB results in a Node probe, +51 to +425 MiB over the 624 MiB slot), thus the host MUST keep those margins for each slot in the memory of its container.
+A host MUST be able to give the memory in MiB that the heavy workers of its process hold together, as `hostWorkerMemoryMib` of `assembleCoreRuntime`. The harness MUST fit its slots in that memory: a decode slot holds 512 MiB, one decode slot holds 768 MiB in place of 512 MiB because a drawing can run in it, and a script slot holds 624 MiB, the sum of the limits of a script worker. Two fifths of the slots, rounded, MUST decode, and the others MUST run scripts. Each kind MUST get at least one slot, also when the memory holds fewer than two slots. With no memory, the harness MUST keep two decode slots and three script slots (3152 MiB). A memory that is not a number of MiB from 1 to 1,048,576 MUST fail the boot. The harness MUST log the slots and their memory at boot, and it MUST warn when the slots hold more than the host gave. A decode worker can pass its slot by the memory that it allocates in one sample of its memory thread before it ends, and a script worker can pass its slot by the buffers that its channel and its two isolates hold for one message (measured at 675 MiB peak for one 62 MiB UTF-16 nested result plus 160 MiB in the VM, and up to about 1050 MiB under repeated 62 MiB results in a Node probe, +51 to +425 MiB over the 624 MiB slot), thus the host MUST keep those margins for each slot in the memory of its container.
 
 #### Scenario: A small host
 
-- **WHEN** a host gives 1136 MiB
+- **WHEN** a host gives 1392 MiB
 - **THEN** the process runs one decode worker and one script worker at the same time
 
 #### Scenario: A large host
@@ -85,7 +87,52 @@ A host MUST be able to give the memory in MiB that the heavy workers of its proc
 #### Scenario: Less than the smallest budget
 
 - **WHEN** a host gives 100 MiB
-- **THEN** the process runs one decode worker and one script worker, and the boot log warns that the slots hold 1136 MiB
+- **THEN** the process runs one decode worker and one script worker, and the boot log warns that the slots hold 1392 MiB
+
+### Requirement: A drawing runs alone in a worker with a limit of its own
+
+A drawing is a task that makes a picture: the PNG of an SVG, the picture of a chart option, and the card of a view. The process MUST run one drawing at a time, and each other drawing MUST wait. A drawing MUST hold a decode slot while it runs. A drawing that waits for another drawing MUST hold no decode slot, and it MUST load no file. A cancel MUST take a drawing that waits out of the queue. The files of a view load while the drawing holds its slot. When they do not arrive in 30 s, or when the call is cancelled, the drawing MUST fail, and the next drawing MUST run when a decode slot is free. The decode slot of the drawing MUST stay held until its read of the files ends, thus the process holds the bytes of at most its decode slots. The worker of a drawing MUST be a new decode worker with a memory limit of 768 MiB, and it MUST end after its answer. When a drawing starts, one idle decode worker MUST exit before the worker of the drawing starts, thus the slot of the drawing holds one worker. The limit of each other decode MUST stay at 512 MiB.
+
+#### Scenario: Two drawings at one time
+
+- **GIVEN** a process with two decode slots, and a drawing that runs
+- **WHEN** a second drawing starts
+- **THEN** the second drawing loads no file until the first one ends
+- **AND** a decode of a table runs beside the first drawing
+
+#### Scenario: A cancel while a drawing waits
+
+- **GIVEN** a drawing that waits for another drawing
+- **WHEN** its call is cancelled
+- **THEN** it fails as `aborted`, and it loads no file
+
+#### Scenario: Files that do not arrive
+
+- **GIVEN** a view whose file the host does not give
+- **WHEN** 30 s pass, or the call is cancelled
+- **THEN** the drawing fails with the reason, and the next drawing gives its picture in another decode slot
+- **AND** the decode slot of the first drawing is free when its read of the files ends
+
+#### Scenario: A drawing past the memory of a decode
+
+- **WHEN** a drawing needs more than 512 MiB and less than 768 MiB
+- **THEN** it gives its picture
+
+#### Scenario: A drawing past its memory
+
+- **WHEN** a drawing needs more than 768 MiB
+- **THEN** it fails with the kind `out_of_memory`, and the next drawing gives its picture
+
+#### Scenario: A decode past the memory of a decode
+
+- **WHEN** a decode that is no drawing needs more than 512 MiB and less than 768 MiB
+- **THEN** it fails with the kind `out_of_memory`
+
+#### Scenario: A drawing after a small read
+
+- **GIVEN** a process with one decode slot, whose idle decode worker waits
+- **WHEN** a drawing runs
+- **THEN** no idle decode worker stays, and no decode gets the worker of the drawing
 
 ### Requirement: A decode worker has a wall-clock deadline
 

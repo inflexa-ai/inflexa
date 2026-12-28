@@ -33,7 +33,7 @@ import type { WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { normalizeEchartSpec } from "../display/normalize-echart-spec.js";
-import type { ArchiveEntryRef, HostTask, HostTaskAnswer, TableRefusal, ViewFile } from "../../workspace/decode-tasks.js";
+import type { ArchiveEntryRef, DecodeTask, HostTaskAnswer, TableRefusal, ViewFile } from "../../workspace/decode-tasks.js";
 import { ARCHIVE_SCAN_CAP_BYTES, archiveKindOf, gzipEntryName, type ArchiveEntry, type EntryRefusal } from "./archive.js";
 import { recordReadBytes, recordReadRefusal } from "./metrics.js";
 import type { ScratchFile, ScriptRead, ScriptScratch } from "./scratch.js";
@@ -124,7 +124,7 @@ async function readScriptFile(args: ScriptFileRead): Promise<Result<ReadBytes, s
  * decode. A read that waits for a slot thus holds no bytes. A copy of the bytes goes to the decode worker, and the
  * answer carries the size and the hash of the read, and not its bytes.
  */
-async function readAndDecode<T extends HostTask>(
+async function readAndDecode<T extends DecodeTask>(
     read: ScriptFileRead,
     signal: AbortSignal | undefined,
     taskOf: (bytes: ArrayBuffer, file: ReadBytes) => T,

@@ -97,17 +97,9 @@ export type RegionCountTask = {
 /** The columns and the count of the rows of a Parquet file, from the bytes of its footer. */
 export type ParquetColumnsTask = { readonly kind: "parquet-columns"; readonly bytes: ArrayBuffer };
 
-export type HostTask =
-    | TableTask
-    | ParquetColumnsTask
-    | ArchiveListTask
-    | PdfTextTask
-    | GzipStartsTask
-    | ContainerReadoutTask
-    | SvgPngTask
-    | CardPngTask
-    | ViewCardTask
-    | RegionCountTask;
+export type DecodeTask = TableTask | ParquetColumnsTask | ArchiveListTask | PdfTextTask | GzipStartsTask | ContainerReadoutTask | RegionCountTask;
+export type DrawTask = SvgPngTask | CardPngTask | ViewCardTask;
+export type HostTask = DecodeTask | DrawTask;
 
 /** A named entry that did not open. */
 export type EntryAnswer = { readonly kind: "entry"; readonly refusal: EntryRefusal };

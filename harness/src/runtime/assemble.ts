@@ -231,9 +231,9 @@ export type CoreRuntimeDeps = {
     readonly usageRecorder?: UsageRecorder;
     /**
      * The memory in MiB that the heavy workers of the process can hold together: the decode workers and the script
-     * VMs, each outside the main heap. The harness fits its slots in it, with at least one of each kind. A host sizes
-     * its main heap cap beside it. A decode worker can pass its slot by the memory that it allocates in one sample of
-     * its memory thread (10 ms, up to about 115 MiB in a probe) before it ends, and a script worker can pass its slot
+     * VMs, each outside the main heap. The harness fits its slots in it, with at least one of each kind, thus the
+     * smallest budget is 1392 MiB. A host sizes its main heap cap beside it. A decode worker can pass its slot by the
+     * memory that it allocates in one sample of its memory thread (10 ms, up to about 115 MiB in a probe) before it ends, and a script worker can pass its slot
      * by the buffers that its channel and its two isolates hold for one message (675 MiB peak for one 62 MiB UTF-16
      * nested result plus 160 MiB in the VM, and up to about 1050 MiB under repeated 62 MiB results in a Node probe,
      * +51 to +425 MiB over the 624 MiB slot), thus a host keeps those margins for each slot in the memory of its
@@ -501,7 +501,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     const workerLog = (conversation.logger ?? createNoopLogger()).named("host-workers");
     workerLog.info("the heavy workers are sized", { ...workerBudget, givenMib: deps.hostWorkerMemoryMib });
     if (deps.hostWorkerMemoryMib !== undefined && workerBudget.memoryMib > deps.hostWorkerMemoryMib) {
-        workerLog.warn("the worker memory holds less than one decode and one script slot; the slots can use more", {
+        workerLog.warn("the worker memory holds less than the smallest slots; the slots can use more", {
             givenMib: deps.hostWorkerMemoryMib,
             memoryMib: workerBudget.memoryMib,
         });

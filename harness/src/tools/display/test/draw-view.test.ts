@@ -590,7 +590,7 @@ describe("a view that does not draw", () => {
 
         const drawn = await drawView(tableView.parse(viewOf("genes.csv", VOLCANO)), undefined, {
             ...tools().files,
-            draw: createDrawView(resolveReportAssetFromInstallation, 1),
+            draw: createDrawView(resolveReportAssetFromInstallation, { drawMs: 1 }),
             signal: undefined,
         });
 

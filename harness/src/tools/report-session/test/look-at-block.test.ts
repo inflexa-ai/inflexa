@@ -7,6 +7,7 @@ import { join } from "node:path";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
 import { computeSha256 } from "../../../lib/fs-helpers.js";
+import { withDrawingSlot } from "../../../lib/host-workers.js";
 import type { DraftBlock, DraftDocument } from "../../../report-model/draft.js";
 import { createFixtureResolver } from "../../../report-model/fixture-resolver.js";
 import type { ReportSnapshot } from "../../../report-model/reference-resolver.js";
@@ -147,6 +148,20 @@ describe("the look at a block", () => {
         expect(readToolResultImages(result).map(({ label }) => label)).toEqual(["webp", "d", "c"]);
         expect(await chartsToLookAt(session)).toEqual([]);
     });
+
+    it("a cancel of a look that waits for a drawing of another one ends it", async () => {
+        const release = Promise.withResolvers<undefined>();
+        const held = withDrawingSlot(undefined, () => release.promise);
+        const controller = new AbortController();
+        const session = memorySession("t1", DRAFT, snapshot);
+        const looked = createLookAtBlockTool(over(session)).execute({ blockIds: ["c"] }, { ...sessionContext("t1").ctx, signal: controller.signal });
+        controller.abort();
+
+        const result = await Promise.race([looked, Bun.sleep(5_000)]);
+        release.resolve(undefined);
+        (await held)._unsafeUnwrap();
+        expect(result && detailOf(result._unsafeUnwrap())).toBe("the picture did not draw (aborted)");
+    }, 20_000);
 
     it("stops at the total size of one look, and a smaller picture after it still shows", async () => {
         const large = ["l1", "l2", "l3", "l4"].map((id) => figure(id, "figures/large.png"));

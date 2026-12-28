@@ -398,8 +398,9 @@ is an embedder concern.
   script worker as its own flags. A relay on its main thread passes the
   messages to the VM, which runs in a worker thread of that process. A heap
   flag of the host does not reach it. Each kind waits in a queue of fixed
-  width for the process. A decode past its limit fails its call, and the host
-  continues. A script past the heap of its VM fails alone too. A new tool that
+  width for the process. A drawing runs in a decode worker of its own with a
+  larger limit, and the process draws one picture at a time. A decode past
+  its limit fails its call, and the host continues. A script past the heap of its VM fails alone too. A new tool that
   decodes file content adds a task to `workspace/decode-tasks.ts`, and never
   decodes in the host process. The host gives the memory of its workers
   (`hostWorkerMemoryMib` of `assembleCoreRuntime`), and the harness fits its

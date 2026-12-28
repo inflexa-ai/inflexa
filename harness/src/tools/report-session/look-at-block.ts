@@ -102,8 +102,9 @@ export function createLookAtBlockTool(deps: LookAtBlockToolDeps): Tool<LookAtBlo
 
             const { values } = built.view;
             const ids = [...new Set(blockIds)];
+            const drawBlock: DrawSvg = (svg, widthPx) => draw(svg, widthPx, ctx.signal);
             const drawn = await allWithConcurrency(
-                ids.map((blockId) => () => pictureOf(draw, Object.hasOwn(values, blockId) ? values[blockId] : undefined, blockId)),
+                ids.map((blockId) => () => pictureOf(drawBlock, Object.hasOwn(values, blockId) ? values[blockId] : undefined, blockId)),
                 DRAWS_AT_ONCE,
             );
             const blocks: BlockLook[] = [];
