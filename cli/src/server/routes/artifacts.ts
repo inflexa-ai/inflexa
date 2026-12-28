@@ -107,7 +107,7 @@ const RESOLVE_WIDTH = 8;
  * The routes under `{A}/artifacts`.
  *
  * `GET /` lists the artifact ledger of the analysis, one page for each request. It needs the harness runtime.
- * `role` (`step_output` or `step_summary`), `runId`, `stepId`, `fileType`, `path` (an exact path), `q` (a part of the
+ * `role` (`step_output`, `step_summary`, or `synthesis`), `runId`, `stepId`, `fileType`, `path` (an exact path), `q` (a part of the
  * path), and `extension` (a list with a comma between the members) combine with AND. The response adds `extensionCounts` for the selected rows.
  * The cost of a request grows with the ledger of the one analysis, because the exact `total` reads each
  * filtered row. Each entry gets `absolutePath`: the canonical workspace root, located one time for each
@@ -134,8 +134,8 @@ export function artifactRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
         const roleValue = filterValue(c.req.query("role"));
         const role = roleValue === undefined ? undefined : ArtifactRole.safeParse(roleValue);
         if (role !== undefined && !role.success) {
-            return apiError(c, "validation_error", "`role` must be `step_output` or `step_summary`.", {
-                fieldErrors: { role: ["must be step_output or step_summary"] },
+            return apiError(c, "validation_error", "`role` must be `step_output`, `step_summary`, or `synthesis`.", {
+                fieldErrors: { role: ["must be step_output, step_summary, or synthesis"] },
             });
         }
         const runId = filterValue(c.req.query("runId"));
@@ -176,7 +176,7 @@ export function artifactRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
             { indexRoots: [], output: null, outputsProtected: false },
         );
         if (notes.isErr()) return internalError(c, notes.error, "read the notes of the artifacts");
-        const entries = listed.value.entries.map((entry): ArtifactEntry => {
+        const entries = listed.value.entries.map(({ fileKey: _fileKey, ...entry }): ArtifactEntry => {
             const note = notes.value.get(entry.path);
             return {
                 ...entry,

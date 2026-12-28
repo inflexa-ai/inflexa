@@ -222,7 +222,7 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     listThreadRuns: queryRunsByThread,
     listActiveRuns: queryActiveRunsByAnalysis,
     getRun: queryRun,
-    countArtifacts: countArtifactsByRuns,
+    countArtifacts: (pool, analysisId, runIds) => countArtifactsByRuns(pool, analysisId, runIds, "step_output"),
     countSteps: countStepsByRuns,
     countKeptSteps: countStepsKeptByRetry,
     readSynthesis: readSynthesisOf,

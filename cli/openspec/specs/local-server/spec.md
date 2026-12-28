@@ -2704,10 +2704,10 @@ A route MUST read the pending asks one time and the live turns one time for each
 - `path`, relative to the workspace folder of the analysis. The query value `path` takes the same form.
 - `absolutePath`: the canonical path of the workspace folder joined with `path`. `GET /api/v1/fs/read?path=` takes this form. It is `null` when the server cannot locate the workspace folder. When the located folder does not exist on disk, the server joins the path of the folder as it located it.
 - `dataset`: the same value as the `dataset` of an entry of the folder list, or `null` for a file.
-- `size`, in bytes
+- `size`, in bytes, or `null` for a synthesis whose size nobody recorded
 - `fileType`, or `null`
 - `kind` and `language`: the kind and the highlighter language of the file name of `path`, from the map of the file system routes. `kind` is `null` and `language` is `text` for a name that the map does not know.
-- `role`, `step_output` or `step_summary`: the kind of file
+- `role`, `step_output`, `step_summary`, or `synthesis`: the kind of file. The synthesis of a run has the owner `run` and no step.
 - `ownerKind`, `run`, `thread`, or `analysis`: the owner of the file, as the artifact list of Nexus gives it. A file that a session wrote outside a run has the owner `thread` or `analysis`.
 - `runId` and `stepId`, or `null`
 - `threadId`: the thread of a `thread` owner, else `null`
@@ -2731,7 +2731,7 @@ The query value `extension` MUST be a list of extensions with a comma between th
 
 The response MUST add `extensionCounts` to the list shape. It MUST give one entry `{ extension, count }` for each extension that a selected row has, in the order of the extension. It MUST give one last entry with `extension` `null` for the selected rows that have no extension. It MUST give no entry with a count of 0. The counts MUST sum to `total`, and they MUST NOT depend on the page.
 
-The query value `role` MUST select the rows with that role, `step_output` or `step_summary`. An absent or empty `role` MUST select each row. A different value MUST give 400 `validation_error` with the field error under `role`, and the server MUST then send no ledger read. The filter applies to `total` and to `extensionCounts`, as each filter does. A `step_output` row of a session carries no run. Thus with `role=step_output` and no `runId`, `total` is equal to the sum of the `artifactCount` of the runs of the analysis and the count of the `step_output` rows of the sessions.
+The query value `role` MUST select the rows with that role, `step_output`, `step_summary`, or `synthesis`. An absent or empty `role` MUST select each row. A different value MUST give 400 `validation_error` with the field error under `role`, and the server MUST then send no ledger read. The filter applies to `total` and to `extensionCounts`, as each filter does. A `step_output` row of a session carries no run. Thus with `role=step_output` and no `runId`, `total` is equal to the sum of the `artifactCount` of the runs of the analysis and the count of the `step_output` rows of the sessions.
 
 The `sort` query value MUST select the order. `path` orders by the path, and it is the default. `recent` orders by `createdAt`, newest first, and the path breaks a tie. An absent or empty `sort` MUST select the default. A different value MUST give 400 `validation_error` with the field error under `sort`.
 
@@ -2768,7 +2768,7 @@ Each request MUST send one paged read of the harness ledger, with the limit and 
 
 #### Scenario: The run outputs of an analysis
 
-- **GIVEN** analysis `a1` with one `input` row, two run outputs of run `r1`, and one run output of run `r2`
+- **GIVEN** analysis `a1` with two run outputs and the synthesis of run `r1`, and one run output of run `r2`
 - **WHEN** a client sends `GET /api/v1/analyses/a1/artifacts?role=step_output`
 - **THEN** the server sends one ledger read with the role `step_output`
 - **AND** it answers with the three run outputs, and `total` is 3

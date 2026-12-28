@@ -595,7 +595,7 @@ describe("GET /api/v1/fs/list isSource and origin", () => {
     test("gives isSource false and origin null for each entry without an analysis id (scenario: No analysis)", async () => {
         const output = seedOutput();
         declareSource(output, true);
-        rows = [{ path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1" }];
+        rows = [{ path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1", size: 1 }];
         const body = await listAs(readyBoot, output, "");
         expect(body.entries.map((e) => [e.name, e.isSource, e.origin])).toEqual([
             ["de.csv", false, null],
@@ -707,7 +707,7 @@ describe("GET /api/v1/fs/list isSource and origin", () => {
 
     test("gives the step that wrote a file, and null for a file with no ledger row", async () => {
         const output = seedOutput();
-        rows = [{ path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1" }];
+        rows = [{ path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1", size: 1 }];
         const body = await listAs(readyBoot, output, "&analysisId=a1");
         expect(body.entries.map((e) => [e.name, e.origin])).toEqual([
             ["de.csv", { runId: "r1", stepId: "s1" }],
@@ -718,8 +718,8 @@ describe("GET /api/v1/fs/list isSource and origin", () => {
     test("gives a null origin for a ledger row that has no run or no step", async () => {
         const output = seedOutput();
         rows = [
-            { path: "runs/r1/s1/output/de.csv", runId: null, stepId: null },
-            { path: "runs/r1/s1/output/other.csv", runId: "r1", stepId: null },
+            { path: "runs/r1/s1/output/de.csv", runId: null, stepId: null, size: 1 },
+            { path: "runs/r1/s1/output/other.csv", runId: "r1", stepId: null, size: 1 },
         ];
         const body = await listAs(readyBoot, output, "&analysisId=a1");
         expect(body.entries.map((e) => e.origin)).toEqual([null, null]);
@@ -739,7 +739,7 @@ describe("GET /api/v1/fs/list isSource and origin", () => {
         mkdirSync(join(workspace, "out"), { recursive: true });
         for (let i = 0; i < 5; i += 1) writeFileSync(join(workspace, "out", `hit${i}.csv`), "x");
         for (let i = 0; i < 20; i += 1) writeFileSync(join(workspace, `other${i}.txt`), "x");
-        rows = [{ path: "out/hit0.csv", runId: "r1", stepId: "s1" }];
+        rows = [{ path: "out/hit0.csv", runId: "r1", stepId: "s1", size: 1 }];
         const app = searchRoutes(readyBoot, {
             acquireLock: () => ({ acquired: true }),
             artifactOrigins: (_pool, analysisId, paths): ReturnType<FsRouteOpts["artifactOrigins"]> => {
@@ -834,7 +834,7 @@ describe("GET /api/v1/fs/list isSource and origin", () => {
 
     test("answers with null origins and sends no ledger read before the runtime boot is ready", async () => {
         const output = seedOutput();
-        rows = [{ path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1" }];
+        rows = [{ path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1", size: 1 }];
         const body = await listAs(idleBoot(), output, "&analysisId=a1");
         expect(body.entries.map((e) => e.origin)).toEqual([null, null]);
         expect(calls).toEqual([]);
@@ -2197,7 +2197,7 @@ describe("GET /api/v1/fs/recents isSource and origin", () => {
             artifactOrigins: (_pool, _analysisId, paths): ReturnType<FsRouteOpts["artifactOrigins"]> => {
                 originCalls += 1;
                 expect([...paths].sort()).toEqual(["runs/r1/s1/output/de.csv", "runs/r1/s1/output/other.csv"]);
-                return okAsync([{ path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1" }]);
+                return okAsync([{ path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1", size: 1 }]);
             },
         });
 
@@ -2579,7 +2579,7 @@ describe("GET /api/v1/fs/places", () => {
             mkdirSync(output, { recursive: true });
             writeFileSync(join(output, "de.csv"), "x");
             declare(join(output, "de.csv"));
-            originRows = [{ path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1" }];
+            originRows = [{ path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1", size: 1 }];
             runIds = ["r1", "r2"];
 
             const sources = sourcesOf(await places("?analysisId=a1"));
