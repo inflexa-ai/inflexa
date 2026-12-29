@@ -295,17 +295,17 @@ describe("analysis delete (client)", () => {
 
     function flow(out: { response?: DeleteAnalysisResponse; error?: ClientError; next?: Analysis | null } = {}): {
         opts: AnalysisDeleteOpts;
-        requests: { analysisId: string; workspace: WorkspaceDisposalMode }[];
+        requests: { analysisId: string; workspace: WorkspaceDisposalMode; folder?: "lost" }[];
         landed: string[];
         notices: Notice[];
     } {
-        const requests: { analysisId: string; workspace: WorkspaceDisposalMode }[] = [];
+        const requests: { analysisId: string; workspace: WorkspaceDisposalMode; folder?: "lost" }[] = [];
         const landed: string[] = [];
         const notices: Notice[] = [];
         const opts: AnalysisDeleteOpts = {
-            deleteAnalysis: (analysisId, workspace) => {
-                requests.push({ analysisId, workspace });
-                return out.error
+            deleteAnalysis: (analysisId, workspace, folder) => {
+                requests.push(folder === undefined ? { analysisId, workspace } : { analysisId, workspace, folder });
+                return out.error && folder === undefined
                     ? errAsync(out.error)
                     : okAsync(out.response ?? { deleted: true, workspace: { kind: "archived", path: ARCHIVE_PATH }, export: "written" });
             },

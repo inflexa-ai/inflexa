@@ -45,6 +45,7 @@ import {
     deleteAnalysis,
     fetchAnalyses,
     fetchAnalysis,
+    isFolderUnreachable,
     resolveAnalysisContext,
     toAnalysis,
     updateAnalysis,
@@ -60,6 +61,7 @@ import {
     type DeleteAnalysisResponse,
     type LinkProbeResult,
     type WorkspaceDisposalMode,
+    type WorkspaceDisposalView,
 } from "../api/analyses.ts";
 import type { ItemView } from "../api/sources.ts";
 import { displayPath } from "../lib/project_name.ts";
@@ -1479,8 +1481,8 @@ const DELETE_NEEDS_HARNESS =
 
 /** What the delete of an analysis drives in the client. Tests replace each one, thus the flow runs offline. */
 export type AnalysisDeleteOpts = {
-    /** `DELETE {A}`: the server runs the ordered delete. A kept folder gets a signed PROV-JSON export first. */
-    readonly deleteAnalysis: (analysisId: string, workspace: WorkspaceDisposalMode) => ResultAsync<DeleteAnalysisResponse, ClientError>;
+    /** `DELETE {A}`: the server runs the ordered delete. A kept folder gets a signed PROV-JSON export first, and a lost one a file elsewhere. */
+    readonly deleteAnalysis: (analysisId: string, workspace: WorkspaceDisposalMode, folder?: "lost") => ResultAsync<DeleteAnalysisResponse, ClientError>;
     /** The newest analysis that is left, to land on, or `null` when none is left or the read fails. */
     readonly nextAnalysis: () => Promise<Analysis | null>;
     /** Land the chat on a surviving analysis. Real: {@link openAnalysis}. */
@@ -1491,7 +1493,8 @@ export type AnalysisDeleteOpts = {
 
 /** The production {@link AnalysisDeleteOpts}. */
 export const DEFAULT_ANALYSIS_DELETE_OPTS: AnalysisDeleteOpts = {
-    deleteAnalysis: (analysisId, workspace) => deleteAnalysis(analysisId, { workspace, export: workspace === "keep" ? "prov-json" : "none" }),
+    deleteAnalysis: (analysisId, workspace, folder) =>
+        deleteAnalysis(analysisId, { workspace, export: workspace === "keep" || folder === "lost" ? "prov-json" : "none", folder }),
     nextAnalysis: async () =>
         (await fetchAnalyses({ page: 0, perPage: 1 })).match(
             (list) => (list.analyses[0] === undefined ? null : toAnalysis(list.analyses[0])),
@@ -1500,6 +1503,24 @@ export const DEFAULT_ANALYSIS_DELETE_OPTS: AnalysisDeleteOpts = {
     openAnalysis: (ws, a) => openAnalysis(ws, a),
     notify,
 };
+
+/** What the notice of a delete says about the files. */
+function folderFate(workspace: WorkspaceDisposalView, exportPath: string | undefined): string {
+    switch (workspace.kind) {
+        case "archived":
+            return `files kept at ${workspace.path}`;
+        case "deleted":
+            return "files deleted";
+        case "absent":
+            return "it had no files on disk";
+        case "left":
+            return exportPath === undefined ? "its folder was not touched" : `its folder was not touched, and its provenance is at ${exportPath}`;
+        default: {
+            const exhaustive: never = workspace;
+            throw new Error(`unhandled workspace disposal: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
 
 /**
  * Delete an analysis through the server, then land the chat on the newest analysis that is left, or quit
@@ -1510,16 +1531,36 @@ export const DEFAULT_ANALYSIS_DELETE_OPTS: AnalysisDeleteOpts = {
  * A damaged signing key refuses a delete that keeps the files. Each other failed export does not stop the delete: the user asked to delete the analysis, not to export
  * provenance. The fact rides the outcome notice of the delete, because the toast channel replaces what is
  * showing with the next arrival.
+ *
+ * A folder that cannot be reached refuses the delete. Then a second question offers the delete without the folder, for a
+ * drive that is lost: `folder` is the answer to it.
  */
 export async function deleteAnalysisWith(
     ctx: Workspace,
     a: Analysis,
     disposal: "archive" | "delete",
     opts: AnalysisDeleteOpts = DEFAULT_ANALYSIS_DELETE_OPTS,
+    folder?: "lost",
 ): Promise<void> {
-    const deleted = await opts.deleteAnalysis(a.id, disposal === "archive" ? "keep" : "delete");
+    const deleted = await opts.deleteAnalysis(a.id, disposal === "archive" ? "keep" : "delete", folder);
     if (deleted.isErr()) {
         const e = deleted.error;
+        if (folder === undefined && isFolderUnreachable(e)) {
+            ctx.openDialog(() => (
+                <ConfirmDialog
+                    title="The folder cannot be reached"
+                    tone="danger"
+                    message={`${clientErrorText(e)} Is the folder lost? You can delete the analysis without it. Files on the lost drive stay there.`}
+                    confirmLabel="folder is lost, delete"
+                    onCancel={() => ctx.closeDialog()}
+                    onConfirm={() => {
+                        ctx.closeDialog();
+                        void deleteAnalysisWith(ctx, a, disposal, opts, "lost");
+                    }}
+                />
+            ));
+            return;
+        }
         const code = e.type === "http" ? e.body.error : null;
         opts.notify({
             kind: code === "busy" || code === "not_found" || code === "unavailable" ? "warn" : "error",
@@ -1527,8 +1568,8 @@ export async function deleteAnalysisWith(
         });
         return;
     }
-    const { workspace, export: exported } = deleted.value;
-    const fate = workspace.kind === "archived" ? `files kept at ${workspace.path}` : workspace.kind === "deleted" ? "files deleted" : "it had no files on disk";
+    const { workspace, export: exported, exportPath } = deleted.value;
+    const fate = folderFate(workspace, exportPath);
     const provenanceNote =
         exported === "failed"
             ? ", but its provenance could not be exported"

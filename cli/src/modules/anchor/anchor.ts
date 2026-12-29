@@ -149,8 +149,9 @@ const pendingReads = new Map<string, Promise<AnchorMarker | null | "unreadable">
 /**
  * What a probe of the marker of a folder found. `unknown`: the read did not answer within
  * {@link MARKER_READ_LIMIT_MS}. The folder can hold the marker, thus no heal, no copy decision, and no count of
- * unique hits may act on it. `unreadable`: the read failed, or the marker is damaged. A resolve treats it as no match,
- * because it must not abort on an unrelated damaged marker, and a prune names the folder to the person.
+ * unique hits may act on it. `unreadable`: the read failed, or the marker is damaged. At the recorded folder it stops a
+ * resolve, as `unknown` does. At another candidate a resolve treats it as no match, because it must not abort on an
+ * unrelated damaged marker, and a prune names the folder to the person.
  */
 export type MarkerProbe = "match" | "no_match" | "unreadable" | "unknown";
 
@@ -196,8 +197,16 @@ function ancestorsOf(dir: string): string[] {
  * A resolved anchor and its current on-disk path (`null` when the folder can't be located). `notFound` is set only when a
  * search of this call found the marker at no place, and it names the places that gave no clear answer. Without it, a
  * `null` path can also be a remembered miss, a recorded folder that did not answer, or more than one folder with the marker.
+ *
+ * `unreachable` is set when the disk did not say that the folder is gone: the recorded folder gave no answer or an error, or
+ * a place of the search gave no answer. A caller that deletes data, or that tells the person of a deleted folder, must read it.
  */
-export type ResolvedAnchor = { anchor: Anchor; path: string | null; notFound?: { readonly unclear: readonly UnclearPlace[] } };
+export type ResolvedAnchor = {
+    anchor: Anchor;
+    path: string | null;
+    notFound?: { readonly unclear: readonly UnclearPlace[] };
+    unreachable?: true;
+};
 
 /** Best-effort path: the resolved on-disk path, falling back to the anchor's cached path, or `null` when the anchor row is missing. */
 export function resolvedPathOrCached(r: ResolvedAnchor | null): string | null {
@@ -278,7 +287,7 @@ async function resolveAnchorPath(
         return touch ? touchAnchor(anchorId).map(() => resolved) : ok(resolved);
     }
     // The cached path can still hold the marker: a hit anywhere else can be a copy, thus nothing heals.
-    if (cached === "unknown") return ok({ anchor, path: null });
+    if (cached === "unknown" || cached === "unreadable") return ok({ anchor, path: null, unreachable: true });
 
     const roots = await Promise.all((opts?.searchRoots ?? [process.cwd()]).map((r) => canonicalPathAsync(r)));
 
@@ -312,7 +321,7 @@ async function resolveAnchorPath(
     });
     const notFound = matches.length === 0 ? { unclear } : undefined;
     // An unknown candidate can be a second match, thus one hit is not unique, and `searchMisses` does not remember the search.
-    if (probes.includes("unknown")) return ok({ anchor, path: null, notFound });
+    if (probes.includes("unknown")) return ok({ anchor, path: null, notFound, unreachable: true });
     const unique = matches.length === 1 ? matches[0] : null;
     if (unique) return selfHeal(anchor, anchorId, unique);
     // Zero or multiple hits: do not guess — caller surfaces "run `inflexa relocate`".
