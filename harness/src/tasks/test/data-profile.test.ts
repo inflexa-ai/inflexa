@@ -177,7 +177,7 @@ async function start(script: (indexRootId: string) => readonly ScriptStep[], opt
         usageRecorder: opts.usageRecorder,
         pauseRetryDelaysMs: opts.pauseRetryDelaysMs ?? [1_000],
         runLauncher: createDbosRunLauncher({ pool: rig.pool }),
-        queue: { name: `${rig.schemaName}-profiles`, globalConcurrency: 4 },
+        queue: { name: `${rig.schemaName}-profiles`, workerConcurrency: 4 },
     });
     cases.set(indexRootId, depsOf());
     expect((await claimIndexRootProfile(rig.pool, indexRootId, workflowId))._unsafeUnwrap()).toEqual({ kind: "claimed", deadWorkflowId: null });
@@ -355,7 +355,7 @@ describe("the submission that the profile records", () => {
         const run = await profile(() => [reply([text("The inputs are a count table.")]), reply([text("Still no submission.")])]);
 
         expect(run.requests()).toHaveLength(2);
-        expect(run.end).toMatchObject({ status: "failed", error: "Data profiling failed: agent did not call submit_profile", result: null });
+        expect(run.end).toMatchObject({ status: "failed", error: "Data profiling failed: agent did not call submit_profile", result: { overview: null } });
         expect(run.revoked).toEqual(["data-profile-failed"]);
     }, 30_000);
 
@@ -371,14 +371,14 @@ describe("the submission that the profile records", () => {
                 pauseRetryDelaysMs: [],
             });
 
-            expect(run.end).toMatchObject({ status: "failed", error, result: null });
+            expect(run.end).toMatchObject({ status: "failed", error, result: { overview: null } });
             expect(run.revoked).toEqual(["data-profile-failed"]);
         }, 30_000);
     }
 
     it("fails the profile with the reason of a report, from the run or from its salvage", async () => {
         const reason = "The archive counts.tar.gz is corrupt: tar stops at an unexpected end of file.";
-        const failed = { status: "failed", error: `The profiler reported a problem: ${reason}`, result: null };
+        const failed = { status: "failed", error: `The profiler reported a problem: ${reason}`, result: { overview: null } };
 
         const direct = await profile(() => [report(reason)]);
         const salvaged = await profile(() => [reply([text("The files are not readable.")]), report(reason)]);
@@ -437,6 +437,81 @@ describe("the recovery of a profile", () => {
 
         expect(first).toContain("columns=gene, score, rank");
         expect(run.firstMessage()).toBe(first);
+    }, 30_000);
+
+    it("gives the facts no recorded header of a file that changed before the recovery", async () => {
+        const run = await profile(stop);
+        expect(JSON.stringify(run.end.result)).toContain("gene, count");
+        await writeFile(join(root, run.indexRootId, "files", "counts.csv"), "other\n1\n");
+        run.script(stop());
+
+        const recovered = await recoverBefore(run, "index-root-profile.facts");
+
+        expect(JSON.stringify(recovered.result)).not.toContain("gene, count");
+    }, 30_000);
+
+    it("reads no Parquet header again for the facts after a stop during the save of the facts", async () => {
+        const run = await profile(stop, { files });
+        const columnsOf = async (): Promise<unknown[]> =>
+            (
+                await rig.pool.query<{ path: string; columns: string[] | null }>(
+                    "SELECT path, columns FROM cortex_listed_files WHERE index_root_id = $1 ORDER BY path",
+                    [run.indexRootId],
+                )
+            ).rows;
+        const read = [
+            { path: "counts.csv", columns: ["gene", "count"] },
+            { path: "table.parquet", columns: ["gene", "score", "rank"] },
+        ];
+        expect(await columnsOf()).toEqual(read);
+        await rig.pool.query("UPDATE cortex_listed_files SET columns = NULL WHERE index_root_id = $1", [run.indexRootId]);
+        run.script(stop());
+
+        await recoverBefore(run, "index-root-profile.facts");
+
+        expect(await columnsOf()).toEqual([presentAt(read, 0), { path: "table.parquet", columns: null }]);
+    }, 30_000);
+
+    it("reads no Parquet header again for the notes after a stop during that read", async () => {
+        const table = { "table.parquet": PARQUET };
+        const run = await profile((id) => [submit("s1", id, "the accepted profile", "table.parquet"), done], { files: table });
+        const headerOf = async (): Promise<unknown[]> =>
+            (await rig.pool.query<{ header_columns: string[] | null }>("SELECT header_columns FROM cortex_group_notes WHERE owner_id = $1", [run.indexRootId]))
+                .rows;
+        expect(await headerOf()).toEqual([{ header_columns: ["gene", "score", "rank"] }]);
+
+        // The stop comes after the mark and before the end of the attempt.
+        const recovered = await recoverBefore(run, "index-root-profile.settle");
+
+        expect(recovered).toMatchObject({ status: "completed" });
+        expect(await headerOf()).toEqual([{ header_columns: null }]);
+        // Not a success, thus the next attempt reads the header again, with no model.
+        const { rows } = await rig.pool.query("SELECT attempt_failures, attempt_error FROM cortex_index_root_profiles WHERE index_root_id = $1", [
+            run.indexRootId,
+        ]);
+        expect(rows).toEqual([{ attempt_failures: 1, attempt_error: null }]);
+    }, 30_000);
+
+    it("continues a profile that an earlier release started, whose model began with no save of the facts", async () => {
+        const run = await profile(stop);
+        // The rows of a release that knows neither the step of the facts nor its patch.
+        const { rows } = await rig.pool.query<{ function_id: number }>(
+            `DELETE FROM dbos.operation_outputs
+             WHERE workflow_uuid = $1 AND (function_name = 'index-root-profile.facts' OR function_name LIKE '%profile-facts-first') RETURNING function_id`,
+            [run.workflowId],
+        );
+        const last = Math.max(...rows.map((row) => row.function_id));
+        for (const shift of [1_000_000, -1_000_000 - rows.length])
+            await rig.pool.query("UPDATE dbos.operation_outputs SET function_id = function_id + $2 WHERE workflow_uuid = $1 AND function_id > $3", [
+                run.workflowId,
+                shift,
+                last,
+            ]);
+        run.script((() => [report("the second look")])());
+
+        const recovered = await recoverBefore(run, "data-profiler.model");
+
+        expect(recovered).toMatchObject({ status: "failed", error: "The profiler reported a problem: the second look" });
     }, 30_000);
 
     it("records the same profile after a stop that follows the accepted submit, with no second submit", async () => {
@@ -555,6 +630,6 @@ describe("the pause and the cancel of a profile", () => {
         const deadline = Date.now() + 15_000;
         while (run.revoked.length === 0 && Date.now() < deadline) await sleep(25);
         expect(run.revoked).toEqual(["data-profile-stopped"]);
-        expect(await run.row()).toMatchObject({ status: "failed", workflowId: run.workflowId, result: null, completedAt: null });
+        expect(await run.row()).toMatchObject({ status: "failed", workflowId: run.workflowId, result: { overview: null }, completedAt: null });
     }, 30_000);
 });

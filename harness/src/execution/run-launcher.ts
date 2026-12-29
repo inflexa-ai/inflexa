@@ -10,9 +10,9 @@ import type { DbError, TransactionQuerier } from "../lib/db-result.js";
 export type LaunchOptions = {
     /** Caller-chosen durable workflow id (e.g. the runId). */
     readonly workflowId: string;
-    /** The queue of the workflow. Absent: the queue of the runs, whose limits belong to the operator. */
-    readonly queue?: LaunchQueue;
-    /** The place in the queue, 0 to 2,147,483,647. The lowest number starts first, and an absent priority is 0. */
+    /** Absent: the queue of the runs, whose limits belong to the operator. */
+    readonly place?: QueuePlace;
+    /** The order in the queue or in the partition, 0 to 2,147,483,647. The lowest number starts first, and an absent priority is 0. */
     readonly priority?: number;
     /** The paused run whose row `write` ended. The workflow that ends its work starts in the same transaction, under {@link runEndIdOf}. */
     readonly endsRunId?: string;
@@ -29,9 +29,12 @@ export function runEndIdOf(runId: string): string {
 /** A queue whose limit belongs to the host: the launcher writes it over a limit that the queue has. */
 export type LaunchQueue = {
     readonly name: string;
-    /** How many workflows of the queue run at one time, in all replicas. */
-    readonly globalConcurrency: number;
+    /** How many workflows of the queue run at one time on one server. */
+    readonly workerConcurrency: number;
 };
+
+/** The place of a workflow in a queue. One workflow of a partition runs at one time on one server. */
+export type QueuePlace = { readonly queue: LaunchQueue; readonly partitionKey: string };
 
 export type RunLauncher = {
     /**

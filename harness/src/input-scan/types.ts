@@ -66,6 +66,8 @@ export type HeaderReadout = {
     readonly fields: Readonly<Record<string, string | number | boolean>>;
     /** Why no readout is present, when the decode did not produce one. */
     readonly unavailable?: string;
+    /** The version of the file whose bytes gave the readout. Absent when no byte was read, and for a readout of a sandbox. */
+    readonly version?: string;
 };
 
 /**

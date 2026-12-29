@@ -3,10 +3,10 @@
  * them. A row holds no fact of a run, and no other record refers to it by its path. It goes with the profile row of its
  * index root.
  *
- * A file that leaves an index root with a stored result leaves a row in `cortex_left_files`, because the words of that
- * result can speak about it. A key that the index root lists has no row there, thus each write of a listed key deletes
- * it. A look writes the new row of a moved file before it deletes the old one, also in another page, thus a file that
- * only moved in its index root has no row at the end of the look.
+ * A file that leaves an index root leaves a row in `cortex_left_files` when its row names a group, or when the index root
+ * holds a result, because the stored words and headers can speak about it. A key that the index root lists has no row
+ * there, thus each write of a listed key deletes it. A look writes the new row of a moved file before it deletes the old
+ * one, also in another page, thus a file that only moved in its index root has no row at the end of the look.
  *
  * Order of the row locks of a write: the profile row of the index root (a key share), its listed rows by path, the marks
  * of the cleanup by key and organization, then the left files that it deletes by key, then those that it inserts or
@@ -83,11 +83,13 @@ function relistedSql(keys: string, after: string): string {
 
 /**
  * The left files of the listed rows of `gone` (`index_root_id`, `path`, `file_key`, `group_key`), which the statement
- * deletes or gives another key, as the common table expression `departed`. A key gets a row when the index root `$1`
- * holds a result, the path is outside the folders `folders` of the known analyses, and no listed row of the index root
- * outside `gone` has the key. Two names of one key in two groups shut each group. A left file that is still there keeps
- * its group, and it shuts each group when it or the new one does, or when their groups differ. It waits for the next
- * rewrite. The insert reads a count of `after`, thus it locks no left file before the locks of `after`.
+ * deletes or gives another key, as the common table expression `departed`. A key gets a row when its row names a group
+ * or the index root `$1` holds a result, the path is outside the folders `folders` of the known analyses, and no listed
+ * row of the index root outside `gone` has the key. Only a save of the facts or a profile sets a group, and a save of the
+ * facts writes the groups and their headers before the result. Two names of one key in two groups shut each group. A left
+ * file that is still there keeps its group, and it shuts each group when it or the new one does, or when their groups
+ * differ. It waits for the next rewrite. The insert reads a count of `after`, thus it locks no left file before the locks
+ * of `after`.
  *
  * The `OFFSET 0` keeps the index root out of the choice of the index.
  */
@@ -97,7 +99,7 @@ function departedSql(gone: string, folders: string, after: string): string {
         SELECT $1, g.file_key, min(g.group_key), bool_or(${anyGroupSql("g")}) OR count(DISTINCT g.group_key) > 1
         FROM ${gone} AS g
         WHERE g.file_key IS NOT NULL AND (SELECT count(*) FROM ${after}) >= 0
-          AND (SELECT p.result IS NOT NULL FROM cortex_index_root_profiles p WHERE p.index_root_id = $1)
+          AND (g.group_key IS NOT NULL OR (SELECT p.result IS NOT NULL FROM cortex_index_root_profiles p WHERE p.index_root_id = $1))
           AND ${outsideFoldersSql("g.path", folders)}
           AND NOT EXISTS (
               SELECT FROM (SELECT index_root_id, path FROM cortex_listed_files WHERE file_key = g.file_key OFFSET 0) AS o
@@ -291,12 +293,11 @@ const WRITE_LISTED_COLUMNS = `WITH input AS (SELECT * FROM json_to_recordset($2:
         ORDER BY l.path FOR NO KEY UPDATE OF l)
     UPDATE cortex_listed_files AS l SET columns = h.columns FROM held h WHERE l.index_root_id = $1 AND l.path = h.path`;
 
+/** The columns that a read of the header of one version of a file gave. */
+export type ListedColumns = { readonly path: string; readonly version: string; readonly columns: readonly string[] };
+
 /** Write the columns that a read of a header gave, only to the file that still has the version of the read. */
-export function writeListedColumns(
-    q: Querier,
-    indexRootId: string,
-    columns: readonly { readonly path: string; readonly version: string; readonly columns: readonly string[] }[],
-): ResultAsync<void, DbError> {
+export function writeListedColumns(q: Querier, indexRootId: string, columns: readonly ListedColumns[]): ResultAsync<void, DbError> {
     return eachPage(lastOfEachPath(columns), (page) =>
         tryMutation("listedFiles.writeColumns", async () => {
             const rows = page.map((row) => ({ path: row.path, version: row.version, columns: cleanColumns(row.columns) }));

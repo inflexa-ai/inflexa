@@ -303,18 +303,28 @@ describe("no reader of words is outside the list", () => {
 
     it("each read of these modules is known", () => {
         expect(readsOf("state/file-search.ts")).toEqual(["queryProjectAnalysisIds", "searchFiles"]);
-        // Only a profile of the drive itself reads with the others: `readProfileWords` for its replay, and the digests with no text.
-        expect(readsOf("state/file-notes.ts")).toEqual(["hasUnembeddedNote", "queryEmbeddedDigests", "queryFileNotes", "readProfileWords"]);
+        // Only a profile of the drive itself reads with the others: `readProfileWords` and `readDescribedGroups` for its replay, and
+        // the digests with no text.
+        expect(readsOf("state/file-notes.ts")).toEqual([
+            "hasUnembeddedNote",
+            "queryEmbeddedDigests",
+            "queryFileNotes",
+            "readDescribedGroups",
+            "readProfileWords",
+        ]);
         expect(readsOf("state/index-root-profiles.ts")).toEqual([
             "listIndexRootProfileIds",
             "queryUnreadIndexRoots",
             "readAttemptState",
             "readBoundedIndexRootProfiles",
+            "readFactsCover",
             "readIndexRootProfiles",
         ]);
     });
 
     it("only a writer of a profile calls a read with no rule", () => {
+        expect(filesWith("readDescribedGroups(")).toEqual(["state/file-notes.ts", "tasks/profile-notes.ts"]);
+        expect(filesWith("readWordsOnLostGroups(")).toEqual(["tasks/data-profile.ts", "tasks/profile-notes.ts"]);
         expect(filesWith("readProfileWords(", "readWordsOnFiles(")).toEqual([
             "state/file-notes.ts",
             "tasks/data-profile.ts",

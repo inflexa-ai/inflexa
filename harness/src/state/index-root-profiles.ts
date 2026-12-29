@@ -10,10 +10,16 @@
  * waits for a row lock sees the new row beside its old snapshot of `dbos.workflow_status`, thus a writer locks the row in
  * one statement and tests the workflow in the next one.
  *
+ * A write of facts ({@link updateIndexRootFacts}) writes the search rows in pages before the result, and each page takes a
+ * share lock of the row and tests that the writer still holds it. A page that fails stops the write before the result,
+ * thus {@link readFactsCover} does not take a partial write for a saved one. A refresh takes a notes generation of its own
+ * at its start, and its pages and its result need the row to hold that one, thus of two saves only the one that began
+ * last goes on.
+ *
  * Order of the row locks: the profile rows, by id; then what hangs on them. A removal and an empty completion take the
  * words by `file_key COLLATE "C"`, then the download rows in the same order. A removal then takes the left files by
  * `file_key COLLATE "C"`, then by index root, before the cascade, which would take them root by root. A claim of the
- * words that wait and an end take the left files by `file_key COLLATE "C"`.
+ * words that wait, an end, and a claim that gives back claims take the left files by `file_key COLLATE "C"`.
  *
  * The times are `TIMESTAMPTZ` from the database clock, and each accessor gives them as ISO 8601 text.
  */
@@ -26,8 +32,9 @@ import { presentFirst } from "../lib/present.js";
 import { storedJson } from "../lib/stored-json.js";
 import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "./db.js";
-import { deleteOlderProfileNotes } from "./file-notes.js";
+import { deleteOlderProfileNotes, writeFactsGroups, type FactsGroup, type GroupHeader, type PageGuard } from "./file-notes.js";
 import { outsideFoldersSql } from "./file-rows.js";
+import { writeListedColumns, type ListedColumns } from "./listed-files.js";
 import { queryShutParts, type AskedItem, type ShutParts, type ViewRoot } from "./word-rights.js";
 
 export type IndexRootProfileLifecycleStatus = "pending" | "running" | "completed" | "failed";
@@ -40,6 +47,8 @@ export type IndexRootProfile = {
     readonly startedAt: string | null;
     /** ISO 8601. */
     readonly completedAt: string | null;
+    /** `completedAt` with each digit of the database, as text with its offset. A write over a row that the caller saw names it. */
+    readonly revision: string | null;
     readonly result: DataProfileResult | null;
     /** The DBOS workflow of the attempt that holds the row. */
     readonly workflowId: string | null;
@@ -55,8 +64,9 @@ export type IndexRootProfileClaim =
     /** `deadWorkflowId`: the workflow of a `running` row that was dead, whose run session no code revoked. */
     | { readonly kind: "claimed"; readonly deadWorkflowId: string | null };
 
-/** What an empty completion did: the attempt that runs keeps the row, or the row is completed. */
+/** What an empty completion did: there is no row, or the row is not the one that the caller saw, or it is completed. */
 export type IndexRootProfileEmptyCompletion =
+    | { readonly kind: "absent" }
     | { readonly kind: "held" }
     /** `deadWorkflowId`: as in {@link IndexRootProfileClaim}. */
     | { readonly kind: "completed"; readonly deadWorkflowId: string | null };
@@ -68,11 +78,11 @@ export type AttemptedListing = { readonly digest: string; readonly listedAt: str
 export type LastProfileAttempt = {
     readonly digest: string;
     readonly failures: number;
-    /** Since the time of its listing, from the clock of the database. */
-    readonly hoursAgo: number;
-    /** `false` unless the attempt succeeded over the current digest and a listed item outside the output folders changed after the attempt's listing. */
+    /** The attempt left an error. A completion that did not succeed counts a failure and leaves none. */
+    readonly failed: boolean;
+    /** `false` unless the attempt covers the current digest and a listed item outside the output folders changed after the attempt's listing. */
     readonly hasNewerItem: boolean;
-    /** `false` unless the attempt succeeded over the current digest and words of the index root wait for a rewrite. */
+    /** `false` unless the attempt covers the current digest and words of the index root wait, unclaimed or claimed by the asking workflow. */
     readonly wordsWait: boolean;
 };
 
@@ -130,6 +140,11 @@ function waitsSql(left: string): string {
 
 const wordsWaitSql = (indexRootId: string): string => `EXISTS (SELECT FROM cortex_left_files f WHERE f.index_root_id = ${indexRootId} AND ${waitsSql("f")})`;
 
+/** Give back the claims of the workflow `$2` on the left files of the index root `$1`, thus these words wait again. */
+const GIVE_BACK_CLAIMS = `WITH held AS (
+        SELECT file_key FROM cortex_left_files WHERE index_root_id = $1 AND rewrite_id = $2 ORDER BY file_key COLLATE "C" FOR UPDATE)
+    UPDATE cortex_left_files SET rewrite_id = NULL WHERE index_root_id = $1 AND file_key = ANY(ARRAY(SELECT file_key FROM held))`;
+
 /** The CHECKs of the table type the status, and only the harness writes the result, from a `DataProfileResult`. */
 type ProfileRow = {
     index_root_id: string;
@@ -137,14 +152,15 @@ type ProfileRow = {
     error: string | null;
     started_at: Date | null;
     completed_at: Date | null;
+    revision: string | null;
     result: DataProfileResult | null;
     workflow_id: string | null;
     requested: boolean;
     words_wait: boolean;
 };
 
-const COLUMNS = `p.index_root_id, ${STATUS_READ}, p.started_at, p.completed_at, p.result, p.workflow_id, p.requested,
-                 ${wordsWaitSql("p.index_root_id")} AS words_wait`;
+const COLUMNS = `p.index_root_id, ${STATUS_READ}, p.started_at, p.completed_at, p.completed_at::text AS revision, p.result, p.workflow_id,
+                 p.requested, ${wordsWaitSql("p.index_root_id")} AS words_wait`;
 
 function profileOf(row: ProfileRow): IndexRootProfile {
     return {
@@ -153,6 +169,7 @@ function profileOf(row: ProfileRow): IndexRootProfile {
         error: row.error,
         startedAt: row.started_at?.toISOString() ?? null,
         completedAt: row.completed_at?.toISOString() ?? null,
+        revision: row.revision,
         result: row.result,
         workflowId: row.workflow_id,
         requested: row.requested,
@@ -205,6 +222,7 @@ export function claimIndexRootProfile(client: TransactionQuerier, indexRootId: s
                     await client.query("UPDATE cortex_index_root_profiles SET requested = true WHERE index_root_id = $1", [indexRootId]);
                     return { kind: "requested" };
                 }
+                await client.query(GIVE_BACK_CLAIMS, [indexRootId, row.workflow_id]);
             }
             await client.query(
                 `UPDATE cortex_index_root_profiles
@@ -257,7 +275,7 @@ const DELETE_REWRITTEN = `WITH held AS (
           AND (n.target = 'dimension' OR s.any_group OR n.key = ANY(s.groups)))
     DELETE FROM cortex_left_files WHERE index_root_id = $1 AND file_key = ANY(ARRAY(SELECT file_key FROM held))`;
 
-/** The delete of each left file of the index root `$1`, for a row with no result, which has no words. */
+/** The delete of each left file of the index root `$1`, for a row with no result, after its caller deleted the older notes. */
 const DELETE_LEFT = `WITH held AS (
         SELECT file_key FROM cortex_left_files WHERE index_root_id = $1 ORDER BY file_key COLLATE "C" FOR UPDATE)
     DELETE FROM cortex_left_files WHERE index_root_id = $1 AND file_key = ANY(ARRAY(SELECT file_key FROM held))`;
@@ -270,7 +288,8 @@ const DELETE_LEFT = `WITH held AS (
  *
  * A completed end with `rewritten` deletes the left files that the workflow claimed, and the notes that they shut
  * ({@link DELETE_REWRITTEN}). With no result, it deletes each left file of the index root. Each other end keeps them,
- * because its older notes can still be there, thus the words stay shut.
+ * because its older notes can still be there, thus the words stay shut. A failed end that counts against no listing
+ * gives back the claims of the workflow.
  */
 export function endIndexRootProfile(
     client: TransactionQuerier,
@@ -291,6 +310,7 @@ export function endIndexRootProfile(
             if (end.result === null) await client.query(DELETE_LEFT, [indexRootId]);
             else await client.query(DELETE_REWRITTEN, [indexRootId, workflowId]);
         }
+        if (end.status === "failed" && end.failedListing === null) await client.query(GIVE_BACK_CLAIMS, [indexRootId, workflowId]);
 
         const completed = end.status === "completed";
         const writesAttempt = completed || (end.status === "failed" && end.failedListing !== null);
@@ -335,35 +355,71 @@ export function endIndexRootProfile(
     });
 }
 
+/** Whether a listed item of the index root `$1`, outside the folders `folders`, changed after the time `at`. */
+function changedAfterSql(at: string, folders: string): string {
+    return `EXISTS (SELECT FROM cortex_listed_files i
+                    WHERE i.index_root_id = $1 AND i.changed_at > ${at} AND ${outsideFoldersSql("i.path", folders)})`;
+}
+
 /**
  * The time of the database, and the last attempt of the row: `null` for no row and for a row with no attempt.
  *
- * A success rests only while no listed item is newer than the listing of its attempt. The digest alone cannot tell: a
- * refresh with an old listing can delete an item, and its note goes by cascade, then the file comes back with the same
- * version. `changed_at` holds for this, because the database clock sets it at each insert and at each new version, thus
- * an item that comes back is newer. An item in one of `outputFolders` does not count. A success does not rest while words
- * wait, because a file that left changes no listed item.
+ * An attempt covers its listing only while no listed item is newer than it. The digest alone cannot tell: a refresh with
+ * an old listing can delete an item, and its note goes by cascade, then the file comes back with the same version.
+ * `changed_at` holds for this, because the database clock sets it at each insert and at each new version, thus an item
+ * that comes back is newer. An item in one of `outputFolders` does not count. Words that wait count too, because a file
+ * that left changes no listed item. A claim takes them out, thus they count one time. The words that `workflowId` claimed
+ * count for it, thus a step that claimed them and runs again does not rest.
  */
 export function readAttemptState(
     q: Querier,
     indexRootId: string,
-    listing: { readonly digest: string; readonly outputFolders: readonly string[] },
+    listing: { readonly digest: string; readonly outputFolders: readonly string[]; readonly workflowId: string },
 ): ResultAsync<{ readonly now: string; readonly last: LastProfileAttempt | null }, DbError> {
     return tryQuery("indexRootProfiles.readAttemptState", async () => {
         const { rows } = await q.query<{ now: string } & (LastProfileAttempt | { digest: null })>(
             // The check of the table makes the count and the time present with the digest.
             `SELECT clock_timestamp()::text AS now, p.attempt_digest AS digest, p.attempt_failures AS failures,
-                    (EXTRACT(EPOCH FROM clock_timestamp() - p.attempt_at) / 3600)::float8 AS "hoursAgo",
-                    CASE WHEN p.attempt_digest = $3 AND p.attempt_failures = 0 THEN EXISTS (
-                        SELECT FROM cortex_listed_files i
-                        WHERE i.index_root_id = $1 AND i.changed_at > p.attempt_at AND ${outsideFoldersSql("i.path", "$2")}
-                    ) ELSE false END AS "hasNewerItem",
-                    CASE WHEN p.attempt_digest = $3 AND p.attempt_failures = 0 THEN ${wordsWaitSql("$1")} ELSE false END AS "wordsWait"
+                    p.attempt_error IS NOT NULL AS failed,
+                    CASE WHEN p.attempt_digest = $3 THEN ${changedAfterSql("p.attempt_at", "$2")} ELSE false END AS "hasNewerItem",
+                    CASE WHEN p.attempt_digest = $3 THEN EXISTS (
+                        SELECT FROM cortex_left_files f
+                        WHERE f.index_root_id = $1 AND (f.rewrite_id = $4 OR (f.rewrite_id IS NULL AND ${waitsSql("f")}))
+                    ) ELSE false END AS "wordsWait"
              FROM (SELECT) AS one LEFT JOIN cortex_index_root_profiles p ON p.index_root_id = $1`,
-            [indexRootId, [...listing.outputFolders], listing.digest],
+            [indexRootId, [...listing.outputFolders], listing.digest, listing.workflowId],
         );
         const { now, ...last } = presentFirst(rows, "the row of a join over one row");
         return { now, last: last.digest === null ? null : last };
+    });
+}
+
+/**
+ * Whether the saved result of an index root covers a listing: it holds the digest of the listing, and no listed item
+ * outside `outputFolders` is newer than the save. A file that went and came back has a new row with no columns and no
+ * group, thus it counts. A row with no such time gives `false`.
+ *
+ * The time of the save is `completed_at`. An end of an attempt moves it past the write of the facts of that attempt,
+ * thus `attempt_at` bounds it when the last attempt covers the same digest: the time of the listing of that attempt, or
+ * of a later save that left nothing to describe. The row of an attempt that runs has no `completed_at`, and that bound
+ * alone holds.
+ */
+export function readFactsCover(
+    q: Querier,
+    indexRootId: string,
+    listing: { readonly digest: string; readonly outputFolders: readonly string[] },
+): ResultAsync<boolean, DbError> {
+    return tryQuery("indexRootProfiles.readFactsCover", async () => {
+        const saved = "LEAST(p.completed_at, CASE WHEN p.attempt_digest = $3 THEN p.attempt_at END)";
+        const { rows } = await q.query<{ covered: boolean }>(
+            `SELECT COALESCE((
+                 SELECT ${saved} IS NOT NULL AND p.result -> 'inputSignature' ->> 'digest' = $3
+                        AND NOT ${changedAfterSql(saved, "$2")}
+                 FROM cortex_index_root_profiles p WHERE p.index_root_id = $1
+             ), false) AS covered`,
+            [indexRootId, [...listing.outputFolders], listing.digest],
+        );
+        return presentFirst(rows, "the row of a select with no FROM").covered;
     });
 }
 
@@ -396,29 +452,41 @@ export function lockIndexRootProfiles(client: TransactionQuerier, indexRootIds: 
  * page of a replace that holds the share lock of the row, so a delete takes a new snapshot after that page commits. The
  * write takes a generation for the row, thus a replace of an earlier attempt that ends later writes nothing. A replace
  * that a later claim starts waits for the commit, then takes a newer generation and keeps its notes, because nothing
- * deletes after the completion. A row whose workflow runs keeps its attempt and its notes: `held`. A row whose workflow
- * is dead is completed too, because no trigger may follow to claim it.
+ * deletes after the completion. It completes only the revision that the caller `seen` before it read the files. A row
+ * with another revision, or whose workflow runs, keeps its attempt and its notes: `held`. A row whose workflow is dead is
+ * completed too, because no trigger may follow to claim it. It makes no row: `absent`.
  */
 export function completeEmptyIndexRootProfile(
     client: TransactionQuerier,
     indexRootId: string,
-    { keepsNotes, outputFolders }: { readonly keepsNotes: boolean; readonly outputFolders: readonly string[] },
+    { seen, keepsNotes, outputFolders }: { readonly seen: IndexRootProfile; readonly keepsNotes: boolean; readonly outputFolders: readonly string[] },
 ): ResultAsync<IndexRootProfileEmptyCompletion, DbError> {
-    return lockOrInsertRow(client, indexRootId).andThen((row) =>
-        tryMutation("indexRootProfiles.completeEmpty", async () => {
+    const unchanged = seenSql(seen);
+    const locked = tryMutation("indexRootProfiles.completeEmpty.lock", async () => {
+        const { rows } = await client.query<LockedRow>(
+            "SELECT status, workflow_id FROM cortex_index_root_profiles WHERE index_root_id = $1 FOR NO KEY UPDATE",
+            [indexRootId],
+        );
+        return rows[0];
+    });
+    return locked.andThen((row): ResultAsync<IndexRootProfileEmptyCompletion, DbError> => {
+        if (row === undefined) return okAsync({ kind: "absent" });
+        return tryMutation("indexRootProfiles.completeEmpty", async () => {
             const { rows } = await client.query<{ generation: string }>(
                 `UPDATE cortex_index_root_profiles AS p SET
                      status = 'completed', error = NULL, started_at = t.at, completed_at = t.at,
                      result = CASE WHEN $2::boolean THEN p.result ELSE NULL END, workflow_id = NULL, requested = false, ${NO_ATTEMPT},
                      notes_generation = GREATEST(p.notes_generation, nextval('cortex_notes_generation'))
                  FROM (SELECT clock_timestamp() AS at) AS t
-                 WHERE p.index_root_id = $1 AND ${NOT_HELD}
+                 WHERE p.index_root_id = $1 AND ${unchanged.sql(3)}
                  RETURNING p.notes_generation::text AS generation`,
-                [indexRootId, keepsNotes],
+                [indexRootId, keepsNotes, ...unchanged.values],
             );
+            if (rows[0] === undefined) return undefined;
             // A `running` row that the update takes is dead.
             const deadWorkflowId = row.status === "running" ? row.workflow_id : null;
-            return rows[0] === undefined ? undefined : { deadWorkflowId, generation: rows[0].generation };
+            if (deadWorkflowId !== null && keepsNotes) await client.query(GIVE_BACK_CLAIMS, [indexRootId, deadWorkflowId]);
+            return { deadWorkflowId, generation: rows[0].generation };
         }).andThen((completed): ResultAsync<IndexRootProfileEmptyCompletion, DbError> => {
             if (completed === undefined) return okAsync({ kind: "held" });
             const done = { kind: "completed", deadWorkflowId: completed.deadWorkflowId } as const;
@@ -426,61 +494,163 @@ export function completeEmptyIndexRootProfile(
             return deleteOlderProfileNotes(client, indexRootId, completed.generation, outputFolders)
                 .andThen(() => tryMutation("indexRootProfiles.completeEmpty.left", () => client.query(DELETE_LEFT, [indexRootId])))
                 .map(() => done);
-        }),
-    );
+        });
+    });
 }
 
 /**
- * Write the facts of an index root as the result of its profile, only when the row is still the one that the caller saw.
- * The caller reads the row, then reads the files for a long time with no lock, and `seen` is that read, or `undefined`
- * for no row. `completed_at` is the revision of the row: each end and each write of facts sets it. `ok(false)`: the
- * write changed nothing, because a workflow holds the row, or a later write set another revision, or a removal deleted
- * the row. For `seen` `undefined`, the write makes the row, and it writes over a row that appeared only when that row has
- * no revision.
+ * Who writes facts. A refresh gives the row that it `seen` before it read the files, `completeListing`: the listing that
+ * gave the facts reached its end, and `describesAll`: each item of the result has a note or is the rest, thus a model has
+ * nothing to do. An attempt gives its workflow, which holds the row.
+ */
+export type FactsHolder =
+    | { readonly seen: IndexRootProfile; readonly completeListing: boolean; readonly describesAll: boolean }
+    | { readonly workflowId: string };
+
+/** What a search reads of the facts from the rows of the listed files and of the groups. */
+export type FactsSearchRows = {
+    readonly columns: readonly ListedColumns[];
+    readonly groups: readonly FactsGroup[];
+    /** The group of each file that the facts put into one. */
+    readonly members: readonly { readonly path: string; readonly key: string }[];
+    /** The version of each header file of the groups with no words, by its path below the index root, as the facts read it. */
+    readonly versions: ReadonlyMap<string, string>;
+};
+
+/**
+ * The condition that the row `p` has the revision that `seen` holds, and no live workflow, as SQL from the parameter `at`.
+ * A claim gives the row another workflow, and each end, each empty completion, and each write of facts of a refresh gives
+ * it another revision. Both are columns of the row, thus a statement that waits for the lock sees their new values.
+ */
+function seenSql(seen: IndexRootProfile): PageGuard {
+    return {
+        sql: (at) => `p.completed_at IS NOT DISTINCT FROM $${at}::timestamptz
+                      AND p.workflow_id IS NOT DISTINCT FROM $${at + 1} AND ${NOT_HELD}`,
+        values: [seen.revision, seen.workflowId],
+    };
+}
+
+/** The condition on the row `p` that the holder holds, as SQL from the parameter `at`. */
+function holderSql(holder: FactsHolder): PageGuard {
+    if ("workflowId" in holder) return { sql: (at) => `p.status = 'running' AND p.workflow_id = $${at}`, values: [holder.workflowId] };
+    return seenSql(holder.seen);
+}
+
+/**
+ * Write the facts of an index root as the result of its profile, and its search rows, only while the holder holds the
+ * row. A refresh reads the row, then reads the files for a long time with no lock. `ok(false)`: the result did not
+ * change, because another workflow holds the row, or a later write set another revision, or there is no row. It makes
+ * no row.
  *
- * A `failed` row keeps its status and its error, because the next profile starts from that status. A `running` row here
- * is dead: it keeps its status and its workflow, thus it reads as `failed` and the next claim gets the id. Each other row
- * becomes `completed`.
+ * The columns and the groups go first, in pages that commit alone ({@link writeFactsGroups}), then the result. An item of a
+ * group with no words keeps its header only when the file of the header is in the group and has the version of
+ * `search.versions`. A replace of the notes of a profile that starts after the save began makes the later pages of the
+ * groups write nothing, and so does a later save of a refresh, whose result is then the one that lands. The columns need
+ * no such guard, because each one names the version of its file.
  *
- * Facts with another digest than the last attempt clear that attempt. Facts with the same digest keep it, thus a
- * refresh with no change does not end the wait after a failure.
+ * For a workflow, the row stays `running`, and only the result changes.
  *
- * `completeListing`: the listing that gave the facts reached its end.
+ * For a refresh, `completed_at`, the revision of the row, becomes the time when the save began, and with `describesAll`
+ * so does `attempt_at` of an attempt over the same digest, thus the files that came back are covered. A `failed` row keeps its
+ * status and its error, because the next profile starts from that status. A `running` row here is dead: it keeps its
+ * status and its workflow, thus it reads as `failed` and the next claim gets the id. Each other row becomes
+ * `completed`. Facts with another digest than the last attempt clear that attempt.
  */
 export function updateIndexRootFacts(
     pool: Querier & Connectable,
     indexRootId: string,
-    seen: IndexRootProfile | undefined,
+    holder: FactsHolder,
     result: DataProfileResult,
-    completeListing: boolean,
+    search: FactsSearchRows,
 ): ResultAsync<boolean, DbError> {
-    // `seen` holds the revision of the row with milliseconds, and the column holds microseconds.
+    const row = holderSql(holder);
+    const ofAttempt = "workflowId" in holder;
+    // A refresh takes a generation of its own, which also stops the later pages of a save that began before it. An
+    // attempt only reads the newest one: it runs no refresh beside it, and its replace must not stop.
+    const beginText = ofAttempt
+        ? `SELECT p.notes_generation::text AS generation, clock_timestamp()::text AS at
+           FROM cortex_index_root_profiles p WHERE p.index_root_id = $1 AND ${row.sql(2)}`
+        : `UPDATE cortex_index_root_profiles AS p SET notes_generation = GREATEST(p.notes_generation, nextval('cortex_notes_generation'))
+           WHERE p.index_root_id = $1 AND ${row.sql(2)}
+           RETURNING p.notes_generation::text AS generation, clock_timestamp()::text AS at`;
+    const start = tryMutation("indexRootProfiles.updateFacts.start", async () => {
+        const { rows } = await pool.query<{ generation: string; at: string }>(beginText, [indexRootId, ...row.values]);
+        return rows[0];
+    });
+    return start.andThen((begun) => {
+        if (begun === undefined) return okAsync(false);
+        const held: PageGuard = {
+            sql: (at) => `EXISTS (SELECT FROM cortex_index_root_profiles p
+                                  WHERE p.index_root_id = $1 AND p.notes_generation ${ofAttempt ? "<=" : "="} $${at}::bigint AND ${row.sql(at + 1)} FOR SHARE)`,
+            values: [begun.generation, ...row.values],
+        };
+        const headers = headersOf(indexRootId, result);
+        return writeListedColumns(pool, indexRootId, search.columns)
+            .andThen(() => writeFactsGroups(pool, indexRootId, begun.generation, held, search, headers))
+            .andThen((inGroup) => {
+                const own = withoutHeaders(result, new Set(headers.filter((header) => !inGroup(header)).map(({ key }) => key)));
+                return "workflowId" in holder
+                    ? writeAttemptFacts(pool, indexRootId, holder.workflowId, own)
+                    : writeRefreshFacts(pool, indexRootId, holder, own, begun);
+            });
+    });
+}
+
+/** The headers of the groups with no words of a result. The id of such an item is its group key. */
+function headersOf(indexRootId: string, result: DataProfileResult): GroupHeader[] {
+    return askedItems(indexRootId, result).flatMap((item) =>
+        item.kind === "group" && item.headerPath !== null ? [{ key: item.id, path: item.headerPath }] : [],
+    );
+}
+
+/** The result with no header on the items `ids`. */
+function withoutHeaders(result: DataProfileResult, ids: ReadonlySet<string>): DataProfileResult {
+    if (ids.size === 0) return result;
+    return { ...result, items: result.items.map((item) => (ids.has(item.id) ? { ...item, facts: { ...item.facts, header: null } } : item)) };
+}
+
+function writeAttemptFacts(q: Querier, indexRootId: string, workflowId: string, result: DataProfileResult): ResultAsync<boolean, DbError> {
+    return tryMutation("indexRootProfiles.updateFacts.write", async () => {
+        const { rowCount } = await q.query(
+            "UPDATE cortex_index_root_profiles SET result = $3::jsonb WHERE index_root_id = $1 AND status = 'running' AND workflow_id = $2",
+            [indexRootId, workflowId, storedJson(result)],
+        );
+        return (rowCount ?? 0) > 0;
+    });
+}
+
+/** `generation` and `at`: the notes generation of the save and the time when it began, from the database. */
+function writeRefreshFacts(
+    pool: Connectable,
+    indexRootId: string,
+    { seen, completeListing, describesAll }: Extract<FactsHolder, { readonly seen: IndexRootProfile }>,
+    result: DataProfileResult,
+    { generation, at }: { readonly generation: string; readonly at: string },
+): ResultAsync<boolean, DbError> {
+    const unchanged = seenSql(seen);
     // A dead attempt can have no start. After a complete listing, `listed_at` is then the start, because a later start
     // reads as an attempt that saved no listing. After a truncated listing, `listed_at` is of an earlier listing, thus the
     // start is the time of the write, and the index root stays `failed`.
     const text = `UPDATE cortex_index_root_profiles AS p SET
                       result = $2::jsonb,
                       status = CASE WHEN p.status IN ('failed', 'running') THEN p.status ELSE 'completed' END,
-                      started_at = COALESCE(p.started_at, CASE WHEN $4::boolean THEN p.listed_at END, clock_timestamp()),
-                      completed_at = clock_timestamp(),
+                      started_at = COALESCE(p.started_at, CASE WHEN $4::boolean THEN p.listed_at END, $3::timestamptz),
+                      completed_at = $3::timestamptz,
                       attempt_digest = CASE WHEN p.attempt_digest = $5 THEN p.attempt_digest END,
                       attempt_failures = CASE WHEN p.attempt_digest = $5 THEN p.attempt_failures END,
-                      attempt_at = CASE WHEN p.attempt_digest = $5 THEN p.attempt_at END,
+                      attempt_at = CASE WHEN p.attempt_digest = $5 THEN CASE WHEN $6::boolean THEN $3::timestamptz ELSE p.attempt_at END END,
                       attempt_error = CASE WHEN p.attempt_digest = $5 THEN p.attempt_error END
-                  WHERE p.index_root_id = $1 AND ${NOT_HELD}
-                    AND date_trunc('milliseconds', p.completed_at) IS NOT DISTINCT FROM $3::timestamptz`;
-    return withTransaction(pool, "indexRootProfiles.updateFacts", (client) => {
-        // A read that saw a row never makes one, because a removal can delete the row after the read.
-        const locked =
-            seen === undefined ? lockOrInsertRow(client, indexRootId).map(() => undefined) : lockIndexRootProfiles(client, [indexRootId]).map(() => undefined);
-        return locked.andThen(() =>
+                  WHERE p.index_root_id = $1 AND p.notes_generation = $7::bigint AND ${unchanged.sql(8)}`;
+    return withTransaction(pool, "indexRootProfiles.updateFacts", (client) =>
+        lockIndexRootProfiles(client, [indexRootId]).andThen(() =>
             tryMutation("indexRootProfiles.updateFacts.write", async () => {
-                const values = [indexRootId, storedJson(result), seen?.completedAt ?? null, completeListing, result.inputSignature.digest];
+                const digest = result.inputSignature.digest;
+                const values = [indexRootId, storedJson(result), at, completeListing, digest, describesAll, generation, ...unchanged.values];
                 const { rowCount } = await client.query(text, values);
                 return (rowCount ?? 0) > 0;
             }),
-        );
-    });
+        ),
+    );
 }
 
 /** The rows of the given index roots, in one statement, in the order of the index root id. A index root with no row is absent. */
@@ -496,14 +666,10 @@ export function readIndexRootProfiles(pool: Querier, indexRootIds: readonly stri
     });
 }
 
-/** The value of the host for the index root, as the last look got it. It makes the row when there is none. */
+/** The value of the host for the index root, as the last look got it. It makes no row. */
 export function setIndexRootProtected(q: Querier, indexRootId: string, isProtected: boolean): ResultAsync<void, DbError> {
     return tryMutation("indexRootProfiles.setProtected", async () => {
-        await q.query(
-            `INSERT INTO cortex_index_root_profiles AS p (index_root_id, status, protected) VALUES ($1, 'pending', $2)
-             ON CONFLICT (index_root_id) DO UPDATE SET protected = EXCLUDED.protected WHERE p.protected <> EXCLUDED.protected`,
-            [indexRootId, isProtected],
-        );
+        await q.query("UPDATE cortex_index_root_profiles SET protected = $2 WHERE index_root_id = $1 AND protected <> $2", [indexRootId, isProtected]);
     });
 }
 
@@ -590,7 +756,7 @@ export type BoundedIndexRootProfile = {
     readonly fileCount: number | null;
 };
 
-type BoundedRow = Omit<ProfileRow, "workflow_id" | "requested" | "words_wait"> & {
+type BoundedRow = Omit<ProfileRow, "revision" | "workflow_id" | "requested" | "words_wait"> & {
     has_result: boolean;
     kept_files: number | null;
 };
@@ -602,10 +768,12 @@ const WITHHELD_ERROR = "The last profile of this drive failed. This drive holds 
 /** The items of a result, as the rule of the words asks for them. A stored path starts with `/project/{indexRootId}/`. */
 function askedItems(indexRootId: string, { items }: DataProfileResult): AskedItem[] {
     const root = `/project/${indexRootId}/`;
-    return items.flatMap(({ id, target }): AskedItem[] => {
+    const below = (path: string): string => (path.startsWith(root) ? path.slice(root.length) : path);
+    return items.flatMap(({ id, target, facts, note }): AskedItem[] => {
         if (target.kind === "unclassified") return [];
-        if (target.kind === "group") return [{ id, kind: "group" }];
-        return [{ id, kind: "file", path: target.path.startsWith(root) ? target.path.slice(root.length) : target.path, fileKey: target.fileKey }];
+        // The words of an agent follow the group of each file. A header with no words has no such tie.
+        if (target.kind === "group") return [{ id, kind: "group", headerPath: note === null && facts.header !== null ? below(facts.header.path) : null }];
+        return [{ id, kind: "file", path: below(target.path), fileKey: target.fileKey }];
     });
 }
 

@@ -10,10 +10,12 @@ import type { DataProfileLifecycleStatus } from "../contracts/data-profile.js";
 export function profileStaleReasons(row: { readonly status: DataProfileLifecycleStatus; readonly error: string | null }): string[] {
     const reasons: string[] = [];
     if (row.status === "running" || row.status === "pending") {
-        reasons.push("a re-profile is in progress — this is the previous profile");
+        reasons.push("a profile is in progress, and new descriptions come at its end");
     }
     if (row.status === "failed") {
-        reasons.push(`the most recent profiling attempt failed (${row.error ?? "no reason recorded"}) — this is the previous profile`);
+        reasons.push(
+            `the last attempt to describe the files failed (${row.error ?? "no reason recorded"}), thus a file with no description has only its facts`,
+        );
     }
     return reasons;
 }

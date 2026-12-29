@@ -242,8 +242,8 @@ export type CoreRuntimeDeps = {
      */
     readonly hostWorkerMemoryMib?: number;
     /**
-     * How many data profiles run at one time in all replicas of the host. The others wait in the queue, in the order of
-     * their priority. Absent: `DEFAULT_PROFILE_CONCURRENCY`.
+     * How many data profiles run at one time on this server. One organization has at most one of them, and its others wait
+     * in the order of their priority. Absent: `DEFAULT_PROFILE_CONCURRENCY`.
      */
     readonly profileConcurrency?: number;
     /** Harness-owned citation capability configuration; no ambient lookup occurs. */

@@ -18,7 +18,9 @@
  * protected, and a dimension note when no output of the analysis is. A group note of an index root is open when the index
  * root is open and no protected index root of the reach lists the key of a file of the group, nor of a file of the index
  * root that `anyGroupSql` names, and a dimension note when none lists the key of a file of the index root. A file that
- * left the index root counts here as a file of it (`shutFilesSql`).
+ * left the index root counts here as a file of it (`shutFilesSql`). With a protected index root in the reach, a group
+ * note of an index root with no words and a header is open only when the index root lists the file of the header and no
+ * protected one lists its key, because a file can keep the group of older words while this note has its header.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -289,7 +291,15 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
     const openGroup = (alias: string): string => {
         const noteKey = keyOf(`${alias}.owner_id`, `${alias}.target`, `${alias}.key`);
         const shielded = shutRootIds.length === 0 ? "" : ` AND NOT ${inSet("shielded_roots", noteKey)}`;
-        const ofRoot = `(${alias}.owner_kind = 'index_root' AND ${alias}.owner_id = ANY(${openRoots})${shielded})`;
+        // A dimension note has no header. A scalar subquery is one probe of the primary key for each group, and a listed
+        // file with no key is in no protected index root.
+        const header =
+            shutRootIds.length === 0
+                ? ""
+                : ` AND (${alias}.words IS NOT NULL OR ${alias}.header_path IS NULL OR (
+                        SELECT true FROM cortex_listed_files hf
+                        WHERE hf.index_root_id = ${alias}.owner_id AND hf.path = ${alias}.header_path AND (${isShut("hf.file_key")}) IS NOT TRUE) IS NOT NULL)`;
+        const ofRoot = `(${alias}.owner_kind = 'index_root' AND ${alias}.owner_id = ANY(${openRoots})${shielded}${header})`;
         if (openAnalysisIds.length === 0) return ofRoot;
         return `(${ofRoot} OR (${alias}.owner_kind = 'analysis' AND ${alias}.owner_id = ANY(${openAnalyses})
                   AND NOT ${inSet("shielded", noteKey)}))`;

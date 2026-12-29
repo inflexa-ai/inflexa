@@ -6,8 +6,8 @@
  * A test-registered workflow runs the body of a source profile, and a next attempt starts that same workflow.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { lstat, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { lstat, mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -49,6 +49,7 @@ import {
     claimIndexRootProfile,
     deleteIndexRootProfiles,
     endIndexRootProfile,
+    ensureIndexRootRow,
     readBoundedIndexRootProfiles,
     readIndexRootProfiles,
     type IndexRootProfile,
@@ -60,6 +61,7 @@ import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../../works
 import { MAX_LIST_PAGE, type HostFiles } from "../../workspace/host-files.js";
 import type { ProjectView, ResolveProjectView } from "../../workspace/project-view.js";
 import {
+    indexRootProfileWorkflowId,
     profileQueueOf,
     removeIndexRootProfiles,
     runIndexRootProfileBody,
@@ -206,6 +208,8 @@ let triggerDeps: IndexRootProfileTriggerDeps;
 const held = new Set<string>();
 /** The index roots that the view gives as protected. */
 const protectedRoots = new Set<string>();
+/** The organization of a source. A source with no entry has an organization of its own, thus no test waits for another one. */
+const organizations = new Map<string, string>();
 /** The sources that each project attaches. */
 const projects = new Map<string, readonly string[]>();
 
@@ -253,7 +257,8 @@ let sessionCount = 0;
 const runAuthorizer: RunAuthorizer = {
     authorize: ({ auth, scope, provenance, frame }) => {
         const callPath = [...provenance.callPath, `session-${sessionCount++}`];
-        const runSession = { identity: { user: BACKGROUND_USER, org: "org-1" }, scope, provenance: { ...provenance, callPath }, runFrame: frame, auth };
+        const org = scope.kind === "index_root" ? (organizations.get(scope.indexRootId) ?? scope.indexRootId) : "org-1";
+        const runSession = { identity: { user: BACKGROUND_USER, org }, scope, provenance: { ...provenance, callPath }, runFrame: frame, auth };
         note(authorized, runSession);
         return okAsync({ runSession, mandateId: null });
     },
@@ -282,7 +287,7 @@ beforeAll(async () => {
         services: testCatalogServices(createInMemoryCatalog()),
         embedding,
         runLauncher: createDbosRunLauncher({ pool }),
-        queue: { name: `${rig.schemaName}-profiles`, globalConcurrency: 4 },
+        queue: { name: `${rig.schemaName}-profiles`, workerConcurrency: 4 },
     };
     triggerDeps = {
         logger: silentLogger,
@@ -587,7 +592,7 @@ describe("the profile of a source", () => {
         expect(row.result?.overview?.varies[0]?.seenIn[0]?.values).toEqual({ distinct: 2, sample: ["a", "b"], wholeFile: true });
 
         expect((await DBOS.getWorkflowStatus(workflowId))?.input?.[0]).toMatchObject({
-            runSession: { scope: { kind: "index_root", indexRootId }, identity: { user: BACKGROUND_USER, org: "org-1" } },
+            runSession: { scope: { kind: "index_root", indexRootId }, identity: { user: BACKGROUND_USER, org: indexRootId } },
         });
     }, 30_000);
 
@@ -690,25 +695,21 @@ describe("the profile of a source", () => {
         expect((await readIndexRootProfiles(pool, [indexRootId]))._unsafeUnwrap()[0]).toMatchObject({ status: "completed", result: first.result });
     }, 30_000);
 
-    it("A drive that always fails: no model call before the end of each wait, and one attempt after it", async () => {
+    it("A drive that always fails: no model call on the 10 days after, and its facts are there", async () => {
         const indexRootId = await newSource(READS);
-        const run = caseOf(
-            indexRootId,
-            Array.from({ length: 6 }, () => reported),
-        );
+        const run = caseOf(indexRootId, [reported]);
         const failed = { status: "failed", error: "The profiler reported a problem: The files hold no data." };
         const first = await day(indexRootId, run.calls);
         expect(first).toMatchObject({ row: failed, modelCalls: 1 });
 
-        for (const wait of [20, 44, 92, 164, 164]) {
-            await endedHoursAgo(indexRootId, wait - 1);
+        for (let days = 1; days <= 10; days++) {
+            await endedHoursAgo(indexRootId, 24 * days);
             expect(await day(indexRootId, run.calls)).toMatchObject({ row: failed, modelCalls: 0 });
-            await endedHoursAgo(indexRootId, wait);
-            expect(await day(indexRootId, run.calls)).toMatchObject({ row: failed, modelCalls: 1 });
         }
+        expect((await rowOf(indexRootId))?.result?.items.map(({ note }) => note)).toEqual([null, null]);
     }, 60_000);
 
-    it("A changed file ends the wait", async () => {
+    it("A changed file after a failure starts the model", async () => {
         const indexRootId = await newSource(READS);
         const run = caseOf(indexRootId, [reported, reported]);
         await day(indexRootId, run.calls);
@@ -740,7 +741,7 @@ describe("the profile of a source", () => {
         ["an outage after a reply with no tool call", [reply([text("I am done.")]), modelError(529)], 2, 0],
         ["a request that the model refuses", [modelError(400)], 1, 0],
     ])(
-        "After %s, the next trigger waits only when the files or a paid call count",
+        "After %s, the next trigger asks the model unless the files or a paid call count",
         async (_name, script, paid, next) => {
             const indexRootId = await newSource(READS);
             const run = caseOf(indexRootId, [...script, reported]);
@@ -811,6 +812,91 @@ describe("the profile of a source", () => {
         expect(JSON.stringify(run.calls.at(-1))).toContain(`- /project/${indexRootId}/meta/samples.csv`);
     }, 30_000);
 
+    it.each<[name: string, failure: ScriptStep]>([
+        ["counts", reported],
+        ["does not count", modelError(401)],
+    ])(
+        "A file with no key is away while a failure that %s ends the profile: the next profile that works writes its words again",
+        async (_name, failure) => {
+            const indexRootId = await newSource(READS);
+            const submit = submission(indexRootId, await setIdOf(indexRootId, "raw/"));
+            const done = reply([text("done")]);
+            const run = caseOf(indexRootId, [submit, done, failure, submit, done]);
+            const wordsOfSheet = ({ result }: IndexRootProfile): unknown =>
+                result?.items.find((item) => item.id === `/project/${indexRootId}/meta/samples.csv`)?.note?.description;
+            expect(wordsOfSheet((await dayOver(indexRootId, over(READS), run.calls)).row)).toBe("The samples.");
+            const away = await dayOver(indexRootId, over({ ...WITHOUT_SHEET, "notes/new.txt": "a new file" }), run.calls);
+            expect(away.row.status).toBe("failed");
+
+            const back = await dayOver(indexRootId, over(READS), run.calls);
+
+            expect(back.row.status).toBe("completed");
+            expect(back.modelCalls).toBeGreaterThan(0);
+            expect(wordsOfSheet(back.row)).toBe("The samples.");
+        },
+        30_000,
+    );
+
+    it("A restart after the end of a quiet attempt of an earlier release, which recorded no saved facts: the attempt ends", async () => {
+        const indexRootId = await newSource(READS);
+        const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
+        await day(indexRootId, run.calls);
+        const { row: quiet } = await day(indexRootId, run.calls);
+        const workflowId = quiet.workflowId ?? "";
+        const stepsOf = async (): Promise<unknown> => (await DBOS.listWorkflowSteps(workflowId))?.map(({ functionID, name }) => [functionID, name]);
+        const recorded = await stepsOf();
+        const { rowCount } = await rig.pool.query(
+            `UPDATE dbos.operation_outputs SET output = (output::jsonb #- '{json,hasFacts}')::text
+             WHERE workflow_uuid = $1 AND function_name = 'index-root-profile.items' AND output::jsonb #> '{json,hasFacts}' IS NOT NULL`,
+            [workflowId],
+        );
+        expect(rowCount).toBe(1);
+        // The crash comes after the record of the last step and before the end of the workflow.
+        await rig.pool.query("UPDATE dbos.workflow_status SET status = 'CANCELLED', output = NULL WHERE workflow_uuid = $1", [workflowId]);
+
+        await DBOS.resumeWorkflow(workflowId);
+
+        await DBOS.retrieveWorkflow(workflowId).getResult();
+        expect(await stepsOf()).toEqual(recorded);
+        expect(await rowOf(indexRootId)).toEqual(quiet);
+    }, 30_000);
+
+    it("A restart continues a profile of an earlier release that asks the model about files that its agent left out", async () => {
+        const indexRootId = await newSource(READS);
+        const lost = callTools(
+            toolCall("s1", "submit_profile", {
+                notes: [{ target: { kind: "file", path: `/project/${indexRootId}/gone.csv`, title: "Gone" }, description: "Nothing.", kind: "other" }],
+                summary: "Files that the agent cannot describe.",
+                varies: [],
+                organism: null,
+            }),
+        );
+        const done = reply([text("done")]);
+        caseOf(indexRootId, [lost, done, done]);
+        expect(await trigger(indexRootId)).toBe("started");
+        await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        await stage(indexRootId, { "raw/s1.fastq": fastq("s1 with a longer read") });
+        const held = gate();
+        caseOf(indexRootId, [held.step(reported), reported]);
+        const ended = bodyEnd(indexRootId);
+        const realPatch = DBOS.patch.bind(DBOS);
+        const earlier = spyOn(DBOS, "patch").mockImplementation((name) => (name === "profile-facts-first" ? Promise.resolve(false) : realPatch(name)));
+        const workflowId = await (async () => {
+            expect(await trigger(indexRootId)).toBe("started");
+            await held.entered;
+            return runningWorkflowOf(indexRootId);
+        })().finally(() => earlier.mockRestore());
+        // The cancel is the crash.
+        await DBOS.cancelWorkflow(workflowId);
+        held.open();
+        await ended;
+
+        await DBOS.resumeWorkflow(workflowId);
+
+        const row = await settled(indexRootId, workflowId);
+        expect(row).toMatchObject({ status: "failed", error: "The profiler reported a problem: The files hold no data." });
+    }, 30_000);
+
     /** A refresh that read the row, and that waits for its listing. `land` gives it the listing of `files` and waits for its end. */
     async function slowRefresh(indexRootId: string, files: Readonly<Record<string, string>>): Promise<{ readonly land: () => Promise<unknown> }> {
         const listed = gate();
@@ -836,6 +922,7 @@ describe("the profile of a source", () => {
             const indexRootId = await newSource(READS);
             const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
             cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs: over(READS, keysIn(indexRootId, READS)) });
+            (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
             const refresh = await slowRefresh(indexRootId, WITHOUT_SHEET);
             const embeddingHeld = moment === "during the write of the notes" ? holdNextEmbedding() : undefined;
             expect(await trigger(indexRootId)).toBe("started");
@@ -922,7 +1009,7 @@ describe("the profile of a source", () => {
         expect(rows).toEqual([`out/${analysisId}/cells`, `out/${analysisId}/t.csv`].map((path) => ({ path })));
     }, 30_000);
 
-    it("One refused embedding: after the wait only its text is embedded, with no model call, and the next day embeds nothing", async () => {
+    it("One refused embedding: the next attempt embeds only its text, with no model call, and the one after it embeds nothing", async () => {
         const indexRootId = await newSource(READS);
         const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         const vectors = async (): Promise<string[]> => (await profileWordsOf(pool, indexRootId)).filter(({ embedded }) => embedded).map(({ key }) => key);
@@ -932,14 +1019,8 @@ describe("the profile of a source", () => {
         });
         expect(first.row).toMatchObject({ status: "completed", error: null });
         expect(await vectors()).toEqual(["dimension/condition", "group/reads"]);
-        expect(await day(indexRootId, run.calls)).toMatchObject({
-            row: { status: "completed", error: null, result: first.row.result },
-            modelCalls: 0,
-            embedded: [],
-        });
         const quiet = { row: { status: "completed", error: null, result: { items: first.row.result?.items } }, modelCalls: 0, embedded: [] };
 
-        await endedHoursAgo(indexRootId, 20);
         expect(await day(indexRootId, run.calls)).toMatchObject({ ...quiet, embedded: [expect.stringContaining("The samples.")] });
 
         expect(await vectors()).toEqual(["dimension/condition", "group/reads", "meta/samples.csv"]);
@@ -1027,6 +1108,62 @@ describe("the profile of a source", () => {
         const status = await DBOS.getWorkflowStatus(next.workflowId ?? "");
         // A cancel or a delete of the ended attempt with its children must not reach the next attempt.
         expect(status?.parentWorkflowID).toBeUndefined();
+    }, 40_000);
+
+    /** The paths of the items, each with the columns of its header and whether it has a description. */
+    const factsOf = (row: IndexRootProfile | undefined): [path: string, columns: unknown, described: boolean][] =>
+        (row?.result?.items ?? []).map(({ facts, note }) => [facts.pattern.split("/").slice(3).join("/"), facts.header?.fields.columns ?? null, note !== null]);
+
+    it("The facts of a new drive are there while its model runs, for a reader and for a search, and they stay when it fails", async () => {
+        const indexRootId = await newSource(READS);
+        const held = gate();
+        caseOf(indexRootId, [held.step(reported)]);
+
+        expect(await trigger(indexRootId)).toBe("started");
+        await held.entered;
+
+        const running = await rowOf(indexRootId);
+        expect(running).toMatchObject({ status: "running", result: { overview: null } });
+        expect(factsOf(running)).toEqual([
+            ["raw/s<digits:1>.fastq", null, false],
+            ["meta/samples.csv", "sample, condition", false],
+        ]);
+        const { rows } = await pool.query(
+            "SELECT path, columns IS NOT NULL AS has_columns, group_key IS NOT NULL AS has_group FROM cortex_listed_files WHERE index_root_id = $1 ORDER BY path",
+            [indexRootId],
+        );
+        expect(rows).toEqual([
+            { path: "meta/samples.csv", has_columns: true, has_group: false },
+            { path: "raw/s1.fastq", has_columns: false, has_group: true },
+            { path: "raw/s2.fastq", has_columns: false, has_group: true },
+        ]);
+
+        held.open();
+        const failed = await settled(indexRootId, running?.workflowId ?? "");
+        expect(failed.status).toBe("failed");
+        expect(failed.error).toContain("The files hold no data");
+        expect(factsOf(failed)).toEqual(factsOf(running));
+    }, 30_000);
+
+    it("A renamed folder and a failed model: the next attempt gets the words of the lost group as a hint, and each other word stays", async () => {
+        const indexRootId = await newSource(READS);
+        caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
+        await trigger(indexRootId);
+        await settled(indexRootId, (await rowOf(indexRootId))?.workflowId ?? "");
+        const files = join(indexRootPath(indexRootId), "files");
+        await rename(join(files, "raw"), join(files, "lanes"));
+        caseOf(indexRootId, [reported]);
+        await trigger(indexRootId);
+        const failed = await settled(indexRootId, (await rowOf(indexRootId))?.workflowId ?? "");
+        expect(failed).toMatchObject({ status: "failed", result: { overview: { summary: "Raw reads of the samples." } } });
+        expect(failed.result?.items.flatMap(({ note }) => note?.description ?? [])).toEqual(["The samples."]);
+
+        await stage(indexRootId, { "lanes/s3.fastq": fastq("s3") });
+        const { calls } = caseOf(indexRootId, [reported]);
+        await trigger(indexRootId);
+        await settled(indexRootId, (await rowOf(indexRootId))?.workflowId ?? "");
+
+        expect(JSON.stringify(calls[0])).toContain("Raw reads of one sample.");
     }, 40_000);
 
     it("writes the notes of the profile under the source, and a second profile replaces them", async () => {
@@ -1323,9 +1460,14 @@ async function heldProfile(
     return { indexRootId, workflowId: await runningWorkflowOf(indexRootId), open: held.open };
 }
 
+/** The process of the test still runs a dead body, and it holds the one place of its organization. The process of a real dead workflow is gone. */
+function inAnotherPartition(indexRootId: string): void {
+    organizations.set(indexRootId, `${indexRootId}-next`);
+}
+
 /** A queue of one test. */
-function queueOf(globalConcurrency: number): LaunchQueue {
-    return { name: rig.nextWorkflowId("queue-"), globalConcurrency };
+function queueOf(workerConcurrency: number): LaunchQueue {
+    return { name: rig.nextWorkflowId("queue-"), workerConcurrency };
 }
 
 describe("the start of a profile", () => {
@@ -1352,6 +1494,7 @@ describe("the start of a profile", () => {
         const queue = queueOf(1);
         const first = await heldProfile({ queue });
         const [late, soon] = [await newSource({}), await newSource({})];
+        for (const id of [late, soon]) organizations.set(id, first.indexRootId);
         caseOf(late, []);
         caseOf(soon, []);
         expect((await triggerWith({ queue }, late, 5))._unsafeUnwrap()).toBe("started");
@@ -1369,6 +1512,38 @@ describe("the start of a profile", () => {
         expect(attempts.map(({ priority }) => priority)).toEqual([1, 1]);
         expect(attempts[0]?.startedAt).toBeLessThan((await attemptsOf(late))[0]?.startedAt ?? 0);
     }, 40_000);
+
+    it("A profile that waits in the queue of an earlier release runs, and its next attempt has the partition of its organization", async () => {
+        const indexRootId = await newSource({});
+        caseOf(indexRootId, []);
+        const earlier = await DBOS.registerQueue(rig.nextWorkflowId("earlier-"), { globalConcurrency: 4 });
+        const workflowId = indexRootProfileWorkflowId(indexRootId, "earlier");
+        (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
+        await pool.query("UPDATE cortex_index_root_profiles SET status = 'running', workflow_id = $2, requested = true WHERE index_root_id = $1", [
+            indexRootId,
+            workflowId,
+        ]);
+        const { runSession } = (
+            await runAuthorizer.authorize({
+                auth: makeLocalAuth(),
+                scope: { kind: "index_root", indexRootId },
+                provenance: { agentId: "test", callPath: ["test"] },
+                frame: { runId: "profile", stepId: "profile" },
+            })
+        )._unsafeUnwrap();
+        await DBOS.startWorkflow(sourceWorkflow, { workflowID: workflowId, queueName: earlier.name })({ indexRootId, runSession });
+
+        expect(await nextSettled(indexRootId, workflowId)).toMatchObject({ status: "completed" });
+
+        const { rows } = await pool.query(
+            "SELECT queue_name, queue_partition_key FROM dbos.workflow_status WHERE starts_with(workflow_uuid, $1) ORDER BY created_at",
+            [`indexrootprofile:${indexRootId}:`],
+        );
+        expect(rows).toEqual([
+            { queue_name: earlier.name, queue_partition_key: null },
+            { queue_name: triggerDeps.queue.name, queue_partition_key: indexRootId },
+        ]);
+    }, 30_000);
 
     /** The launcher commits, and the answer of the commit does not arrive. */
     const losesTheAnswer = (): RunLauncher => ({
@@ -1438,6 +1613,7 @@ describe("a profile whose workflow DBOS gave up", () => {
         expect(indexRootNeedsProfile(read)).toBe(true);
 
         await leaveOnlyOutputs(indexRootId);
+        inAnotherPartition(indexRootId);
         expect(await trigger(indexRootId)).toBe("started");
         expect(revoked.get(indexRootId)).toEqual([presentAt(authorized.get(indexRootId) ?? [], 0)]);
         const next = await nextSettled(indexRootId, dead.workflowId);
@@ -1609,7 +1785,7 @@ describe("a listing that is not complete deletes no note", () => {
         60_000,
     );
 
-    it("A drive that failed waits, also when each listing stops at another place, and a refresh between them does not end the wait", async () => {
+    it("A drive that failed asks no model again, also when each listing stops at another place, and after a refresh between them", async () => {
         const indexRootId = rig.nextWorkflowId("src-cut-");
         held.add(indexRootId);
         const run = caseOf(
@@ -1961,6 +2137,7 @@ describe("the words of a drive after a file left into a protected drive", () => 
         const workspaceFs = presentCase(indexRootId).workspaceFs;
         if (shared === undefined || workspaceFs === undefined) throw new Error("no drive to refresh");
         const deps = { logger: silentLogger, pool, workspaceFs, resolveProjectView, runAuthorizer };
+        (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
         const done = await refreshIndexRootFacts(deps, { identity: { user: BACKGROUND_USER, org: "org-1" }, auth: makeLocalAuth(), indexRootId });
         expect(done._unsafeUnwrap().kind).toBe("updated");
     }
@@ -2100,10 +2277,9 @@ describe("the words of a drive after a file left into a protected drive", () => 
         expect(await seen(first, drives)).toEqual({ summary: NEW.summary, varies: 1, reads: NEW.reads, tables: NEW.tables });
     }, 60_000);
 
-    it("The new profile fails: the words stay shut, and the next attempt after the wait writes them", async () => {
-        const { first, other, move, drives } = await twoDrives(3, "protected");
-        const steps: ScriptStep[] = [reported, reply([text("done")])];
-        const { run, leftFs } = move(["raw/x3.fastq"], steps);
+    it("The new profile fails: the words stay shut, no trigger asks the model again, and a changed file does", async () => {
+        const { first, other, move, drives } = await twoDrives(5, "protected");
+        const { run } = move(["raw/x5.fastq"], [reported]);
         for (const id of [first, other]) await refresh(id);
 
         expect((await profile(first)).status).toBe("failed");
@@ -2113,10 +2289,27 @@ describe("the words of a drive after a file left into a protected drive", () => 
         expect(run.calls).toHaveLength(requests);
         expect(await seen(first, drives)).toEqual(SHUT);
 
-        steps.splice(requests, steps.length, await wordsStep(first, leftFs, NEW), reply([text("done")]));
-        await pool.query("UPDATE cortex_index_root_profiles SET attempt_at = clock_timestamp() - interval '21 hours' WHERE index_root_id = $1", [first]);
+        const script: ScriptStep[] = [];
+        const { leftFs } = move(["raw/x5.fastq", "raw/x4.fastq"], script);
+        script.push(await wordsStep(first, leftFs, NEW), reply([text("done")]));
         expect((await profile(first)).status).toBe("completed");
         expect(await seen(first, drives)).toMatchObject({ summary: NEW.summary, reads: NEW.reads });
+    }, 60_000);
+
+    it("Words that start to wait with no changed file: the model runs one time, also when it fails", async () => {
+        const { first, other, move } = await twoDrives(5, "open");
+        const { run } = move(["raw/x5.fastq"], [reported, reported]);
+        for (const id of [first, other]) await refresh(id);
+        expect((await profile(first)).status).toBe("completed");
+        expect(run.calls).toHaveLength(0);
+
+        protectedRoots.add(other);
+        await refresh(other);
+        expect((await profile(first)).status).toBe("failed");
+        const { length: requests } = run.calls;
+        expect(requests).toBeGreaterThan(0);
+        expect((await profile(first)).status).toBe("failed");
+        expect(run.calls).toHaveLength(requests);
     }, 60_000);
 
     it("A move between two open drives starts no sandbox and asks no model, and a later protection of the other drive shuts the words", async () => {
@@ -2161,6 +2354,7 @@ describe("the facts of an index root whose workflow is dead", () => {
     const deadProfile = async (): Promise<Awaited<ReturnType<typeof heldProfile>>> => {
         const dead = await heldProfile();
         await pool.query("UPDATE dbos.workflow_status SET status = 'MAX_RECOVERY_ATTEMPTS_EXCEEDED' WHERE workflow_uuid = $1", [dead.workflowId]);
+        inAnotherPartition(dead.indexRootId);
         return dead;
     };
 
@@ -2414,7 +2608,7 @@ describe("the refusals of the trigger", () => {
 
     it("refuses a limit of the queue that is no positive whole number", () => {
         for (const concurrency of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) expect(() => profileQueueOf(concurrency)).toThrow("profileConcurrency");
-        expect(profileQueueOf(1).globalConcurrency).toBe(1);
+        expect(profileQueueOf(1).workerConcurrency).toBe(1);
     });
 
     it("refuses a source that the view of the source scope does not hold, and makes no row and no tree", async () => {

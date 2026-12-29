@@ -22,6 +22,7 @@ import {
     type Absorbed,
     type ProfileReplay,
     type WaitingItems,
+    type EarlierProfile,
     type WordsOnFile,
 } from "../data-profile-absorb.js";
 import { resolveProfile } from "../data-profile-resolve.js";
@@ -86,12 +87,13 @@ type Before = {
     readonly prior?: DataProfileResult | null;
     readonly words?: readonly WordsOnFile[];
     readonly keys?: ReadonlyMap<string, string>;
+    readonly groups?: EarlierProfile["groups"];
     readonly waiting?: WaitingItems;
 };
 
-function absorbTree({ detected, menu }: Tree, { prior = PRIOR, words = [], keys = KEYS, waiting = null }: Before = {}): Absorbed {
+function absorbTree({ detected, menu }: Tree, { prior = PRIOR, words = [], keys = KEYS, groups = [], waiting = null }: Before = {}): Absorbed {
     const result = prior === null ? null : followKeys(prior, keys);
-    return absorb(replayProfile({ result, words, waiting }, { detected, menu, columns: new Map(), fileKeys: keys }));
+    return absorb(replayProfile({ result, words, groups, waiting }, { detected, menu, columns: new Map(), fileKeys: keys }));
 }
 
 const absorbed = (files: ScannedFile[], before?: Before): Absorbed => absorbTree(treeOf(files), before);

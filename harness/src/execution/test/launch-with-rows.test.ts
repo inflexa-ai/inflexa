@@ -211,19 +211,19 @@ describe("RunLauncher.launchWith", () => {
         expect(await stored([runId])).toEqual({ runs: 1, workflows: 0 });
     });
 
-    it("runs at most the limit of a queue at one time, and the lowest priority number first", async () => {
-        const queue = { name: `limited-${randomUUID()}`, globalConcurrency: 2 };
-        const enter = async (id: string, priority: number): Promise<void> => {
-            const launched = await launcher.launchWith(hold, { workflowId: id, queue, priority }, () => okAsync(id));
+    it("runs at most the limit of a queue at one time, one for each partition, and the lowest priority number first", async () => {
+        const queue = { name: `limited-${randomUUID()}`, workerConcurrency: 2 };
+        const enter = async (id: string, partitionKey: string, priority: number): Promise<void> => {
+            const launched = await launcher.launchWith(hold, { workflowId: id, place: { queue, partitionKey }, priority }, () => okAsync(id));
             expect(launched._unsafeUnwrap()).toBe(true);
         };
         const ids = { first: randomUUID(), second: randomUUID(), late: randomUUID(), soon: randomUUID() };
-        await enter(ids.first, 0);
-        await enter(ids.second, 0);
+        await enter(ids.first, "a", 0);
+        await enter(ids.second, "b", 0);
         await DBOS.getEvent(ids.first, "held", 30);
         await DBOS.getEvent(ids.second, "held", 30);
-        await enter(ids.late, 5);
-        await enter(ids.soon, 1);
+        await enter(ids.late, "a", 5);
+        await enter(ids.soon, "a", 1);
 
         await DBOS.send(ids.first, "go", "release");
         await DBOS.getEvent(ids.soon, "held", 30);
@@ -236,13 +236,17 @@ describe("RunLauncher.launchWith", () => {
 
     it("writes the limit that the caller gives over the limit of an earlier host", async () => {
         const name = `limited-${randomUUID()}`;
-        const earlier = await DBOS.registerQueue(name, { globalConcurrency: 1 });
+        const earlier = await DBOS.registerQueue(name, { workerConcurrency: 1, partitionWorkerConcurrency: 1 });
         const id = randomUUID();
         (
-            await createDbosRunLauncher({ pool: rig.pool }).launchWith(hold, { workflowId: id, queue: { name, globalConcurrency: 3 } }, () => okAsync(id))
+            await createDbosRunLauncher({ pool: rig.pool }).launchWith(
+                hold,
+                { workflowId: id, place: { queue: { name, workerConcurrency: 3 }, partitionKey: "a" } },
+                () => okAsync(id),
+            )
         )._unsafeUnwrap();
 
-        expect(await earlier.getGlobalConcurrency()).toBe(3);
+        expect(await earlier.getWorkerConcurrency()).toBe(3);
         await DBOS.send(id, "go", "release");
         await waitForTerminal(id);
     });

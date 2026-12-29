@@ -43,6 +43,7 @@ import {
     claimWaitingWords,
     readIndexRootProfiles,
     readAttemptState,
+    readFactsCover,
     type AttemptedListing,
     type IndexRootProfileEnding,
     type LastProfileAttempt,
@@ -58,15 +59,23 @@ import { z } from "zod";
 
 import { ProfileSubmissionSchema, type ProfileSubmission } from "../schemas/data-profile-schemas.js";
 import { readHeaders } from "../input-scan/enrich.js";
-import { detectSets } from "../input-scan/detect-sets.js";
-import { buildSetMenu, renderSetMenu, type SetMenu } from "../input-scan/menu.js";
+import { renderSetMenu, type SetMenu } from "../input-scan/menu.js";
 import type { ReadoutTarget } from "../input-scan/readout-budget.js";
 import type { DetectedSets } from "../input-scan/set-types.js";
-import { MAX_SCANNED_FILES, scanListing, type TreeListing } from "../input-scan/scan.js";
+import { MAX_SCANNED_FILES, type TreeListing } from "../input-scan/scan.js";
 import type { HeaderReadout } from "../input-scan/types.js";
 import { fileKeysOf, keyedFilesOf, listIndexRoot, syncIndexRootItems, type IndexRootSyncFailure, type ListingSummary } from "./index-root-items.js";
 import { canonicalRootOf, provesGone } from "./listed-items.js";
-import { itemIdOf, readWordsOnFiles, withKeysOfNotedFiles, writeProfileNotes, type NotedProfile } from "./profile-notes.js";
+import { factsProfile, headersOfListing, scanFiles } from "./profile-facts.js";
+import {
+    itemIdOf,
+    readWordsOnFiles,
+    readWordsOnLostGroups,
+    saveProfileFacts,
+    withKeysOfNotedFiles,
+    writeProfileNotes,
+    type NotedProfile,
+} from "./profile-notes.js";
 import {
     absorb,
     followKeys,
@@ -364,20 +373,12 @@ function syncError(failure: IndexRootSyncFailure): Error {
 }
 
 /**
- * The hours between two attempts over the same files after one, two, three, and more failures: 1, 2, 4, and 7 days of a
- * daily trigger. Each is 4 hours less, because the listing of an attempt comes after its trigger, and the wait starts there.
- */
-const WAIT_HOURS = [20, 44, 92] as const;
-const LONGEST_WAIT_HOURS = 164;
-
-/**
- * Whether the files of the last attempt still have nothing to do: the attempt succeeded, each of its items is still
- * there, and no words wait for a rewrite, or its wait is not over.
+ * Whether the files of the last attempt still have nothing to do: nothing changed, and no words started to wait for a
+ * rewrite. A completed profile whose notes did not all land goes on, because its next attempt repairs them with no model.
  */
 function restsAfter(last: LastProfileAttempt | null, digest: string): boolean {
-    if (last === null || last.digest !== digest) return false;
-    if (last.failures === 0) return !last.hasNewerItem && !last.wordsWait;
-    return last.hoursAgo < (WAIT_HOURS[last.failures - 1] ?? LONGEST_WAIT_HOURS);
+    if (last === null || last.digest !== digest || last.hasNewerItem || last.wordsWait) return false;
+    return last.failures === 0 || last.failed;
 }
 
 /** The items whose words wait for this attempt, as the step of the look records them. */
@@ -396,11 +397,14 @@ function countsAsFailure(err: unknown, hasPaidCall: boolean): boolean {
 
 /**
  * Run one attempt: find and scan the files, absorb an earlier profile when it covers them, and run the profiler agent over
- * the files that no template absorbs. An attempt over the files of the last one starts no work, or it waits after a failure
- * ({@link restsAfter}). `settle` ends each path but a cancel.
+ * the files that no template absorbs. The facts of the files are saved before a model runs. An attempt over the files of the
+ * last one asks no model ({@link restsAfter}). `settle` ends each path but a cancel.
  */
 export async function runProfileBody({ indexRootId, runSession, workflowId, deps, logger, settle }: ProfileAttempt): Promise<void> {
-    const writeNotes = (profile: NotedProfile, older: { readonly keepsOlder: boolean; readonly outputFolders: readonly string[] }): Promise<boolean> =>
+    const writeNotes = (
+        profile: NotedProfile,
+        older: { readonly keepsOlder: boolean; readonly outputFolders: readonly string[]; readonly skipParquet?: boolean },
+    ): Promise<boolean> =>
         writeProfileNotes({
             pool: deps.pool,
             embedding: deps.embedding,
@@ -423,6 +427,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
                 ListingSummary & {
                     readonly listedAt?: string;
                     readonly rests?: boolean;
+                    readonly hasFacts?: boolean;
                     readonly outputFolders?: readonly string[];
                     readonly waiting?: ClaimedWords;
                 }
@@ -433,11 +438,12 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
                 ({ described } = synced.value);
                 const { summary, outputFolders } = synced.value;
                 const { digest } = summary.signature;
-                const { now, last } = unwrapOrThrow(await readAttemptState(deps.pool, indexRootId, { digest, outputFolders }));
+                const { now, last } = unwrapOrThrow(await readAttemptState(deps.pool, indexRootId, { digest, outputFolders, workflowId }));
                 const rests = restsAfter(last, digest);
                 // After the look, thus one attempt takes each file that left before it.
                 const waiting = rests ? null : unwrapOrThrow(await claimWaitingWords(deps.pool, indexRootId, workflowId));
-                return { ...summary, listedAt: now, rests, outputFolders, waiting: claimedWordsOf(indexRootId, waiting) };
+                const hasFacts = unwrapOrThrow(await readFactsCover(deps.pool, indexRootId, { digest, outputFolders }));
+                return { ...summary, listedAt: now, rests, hasFacts, outputFolders, waiting: claimedWordsOf(indexRootId, waiting) };
             },
             { name: "index-root-profile.items" },
         );
@@ -452,7 +458,8 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             await settle({ status: "completed", result: held ?? null, attempt: null, rewritten: landed && !older.keepsOlder });
             return;
         }
-        if (summary.rests) {
+        // The step of the earlier release recorded no `hasFacts`, and its attempt with nothing to do ended here.
+        if (summary.rests && summary.hasFacts !== false) {
             logger.info("the files did not change since the last attempt, thus the profile starts no work");
             await settle({ status: "unchanged" });
             return;
@@ -489,9 +496,8 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             // The notes come from this listing, thus it must prove the delete too.
             older = { keepsOlder: older.keepsOlder || !provesGone(listed.value.all), outputFolders: listed.value.places.map(({ folder }) => folder) };
         }
-        const scan = await scanListing({ session, fs: deps.workspaceFs, root: canonicalRootOf(indexRootId) }, described);
-        const detected = detectSets(scan.files);
-        const scannedMenu = buildSetMenu(detected, { truncated: scan.manifest.truncated });
+        const root = canonicalRootOf(indexRootId);
+        const { detected, menu: scannedMenu, truncated } = await scanFiles({ session, fs: deps.workspaceFs, root }, described);
         logger.info("input scan complete", {
             files: detected.fileCount,
             kept: detected.keptFileCount,
@@ -499,10 +505,12 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             listedSets: scannedMenu.sets.length,
             leftovers: detected.leftovers.memberCount,
             quarantined: detected.quarantine.count,
-            truncated: scan.manifest.truncated,
+            truncated,
         });
         const files = keyedFilesOf(indexRootId, described);
         const fileKeys = fileKeysOf(files);
+        let marksReads = false;
+        const readout = { first: false };
         const completeWith = async (
             resolution: ProfileResolution,
             monitoring: { readonly repairRounds: number; readonly absorb: AbsorbKind },
@@ -517,7 +525,19 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
                 files,
                 logger,
             });
-            const landed = await writeNotes({ result, memberPaths: resolution.memberPaths, madeKeys }, older);
+            // The same mark as before the readouts: a recovery that replays it comes after a stop in the reads below. An
+            // attempt of the earlier release has no such mark, and only the one of the readouts tells its recovery.
+            const reads = { first: !marksReads && readout.first };
+            if (marksReads) {
+                await DBOS.runStep(
+                    () => {
+                        reads.first = true;
+                        return Promise.resolve();
+                    },
+                    { name: PROFILE_NOTES_READ_STEP },
+                );
+            }
+            const landed = await writeNotes({ result, memberPaths: resolution.memberPaths, madeKeys }, { ...older, skipParquet: !reads.first });
             const succeeded = isWhole && landed;
             logProfileMonitoring(logger, { result, ...monitoring });
             await settle({ status: "completed", result, attempt: listing === null ? null : { ...listing, succeeded }, rewritten: rewrites && landed });
@@ -538,10 +558,14 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
         // A step, because the end of this attempt replaces the stored result and the words: a recovery after that write must
         // not read them as the earlier profile.
         const earlier = await DBOS.runStep(
-            async (): Promise<Omit<EarlierProfile, "waiting">> => ({
-                result: unwrapOrThrow(await readIndexRootProfiles(deps.pool, [indexRootId]))[0]?.result ?? null,
-                words: unwrapOrThrow(await readWordsOnFiles(deps.pool, indexRootId)),
-            }),
+            async (): Promise<Omit<EarlierProfile, "waiting" | "groups"> & { readonly groups?: EarlierProfile["groups"] }> => {
+                const result = unwrapOrThrow(await readIndexRootProfiles(deps.pool, [indexRootId]))[0]?.result ?? null;
+                return {
+                    result,
+                    words: unwrapOrThrow(await readWordsOnFiles(deps.pool, indexRootId)),
+                    groups: unwrapOrThrow(await readWordsOnLostGroups(deps.pool, indexRootId, result)),
+                };
+            },
             { name: "index-root-profile.earlier" },
         );
         const prior = earlier.result === null ? null : followKeys(earlier.result, fileKeys);
@@ -549,7 +573,6 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
         // The readouts run in the body, not in a step, and a step records their result. A recovery that replays the
         // step before them comes after a stop during or after them, thus it skips the host decode that can stop the
         // process. A recovery after their end gets the recorded result, thus the seed of the agent stays the same.
-        const readout = { first: false };
         await DBOS.runStep(
             () => {
                 readout.first = true;
@@ -564,16 +587,43 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
 
         // When the stored items of the earlier profile cover every kept file, the profile completes with no model.
         const scanned = { fs: deps.workspaceFs, session, detected };
-        const columns = await readColumns(scanned, namedColumns(prior?.overview?.varies ?? []));
+        const columns = await readColumns(scanned, namedColumns(prior?.overview?.varies ?? []), (path) => files.get(path)?.version);
         const claimed = summary.waiting ?? null;
         const waiting = claimed === null || claimed === "all" ? claimed : new Set(claimed);
-        const absorbed = absorb(replayProfile({ result: prior, words: earlier.words, waiting }, { detected, menu, columns, fileKeys }));
+        const replayed = { detected, menu, columns, fileKeys };
+        // A step of the earlier release recorded no groups.
+        const { words, groups = [] } = earlier;
+        const saveFacts = async (): Promise<void> => {
+            const facts = factsProfile({
+                prior: { result: prior, words, groups, waiting: null },
+                scanned: { ...replayed, menu: { ...menu, headers: headersOfListing(headers, files) } },
+                root,
+                inputSignature: summary.signature,
+                profiledAt: new Date().toISOString(),
+            });
+            const save = { pool: deps.pool, readAccess: deps.workspaceFs.readAccess, indexRootId, session, holder: { workflowId }, files, logger };
+            const skipParquet = !readout.first;
+            await DBOS.runStep(async () => void unwrapOrThrow(await saveProfileFacts({ ...save, skipParquet }, facts)), { name: "index-root-profile.facts" });
+        };
+        if (summary.rests) {
+            await saveFacts();
+            await settle({ status: "unchanged" });
+            return;
+        }
+        const savesFactsFirst = await DBOS.patch(FACTS_FIRST_PATCH);
+        marksReads = savesFactsFirst;
+        const replay = replayProfile({ result: prior, words, groups, waiting }, replayed);
+        // The earlier release asked the model about a drive with no described item, thus its attempt goes on with that request.
+        const asksAgain = !savesFactsFirst && replay?.replayed.entries.length === 0;
+        const absorbed: Absorbed = asksAgain ? { kind: "none", lostGroups: replay.lostGroups } : absorb(replay);
         if (absorbed.kind === "full") {
             const { resolution } = absorbed.replay;
             logger.info("absorbed the earlier profile", { items: resolution.items.length, keptFiles: resolution.partition.keptFiles });
             await completeWith(resolution, { repairRounds: 0, absorb: absorbed.kind }, false);
             return;
         }
+
+        if (savesFactsFirst) await saveFacts();
 
         // Only a call of the agent acquires the lease of the profile, by the key of this workflow.
         const bound = deps.leases.bind({
@@ -678,8 +728,14 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
     }
 }
 
+/** Set for a profile that saves the facts of its files before its model runs. */
+const FACTS_FIRST_PATCH = "profile-facts-first";
+
 /** The step that a run of the body records before its header readouts. */
 const PROFILE_HEADER_READOUT_STEP = "profile-header-readout";
+
+/** The step that a run of the body records before it reads the headers for the notes. */
+const PROFILE_NOTES_READ_STEP = "profile-notes-read";
 
 /** The step that records the result of the header readouts. */
 const PROFILE_HEADER_RESULT_STEP = "profile-header-result";

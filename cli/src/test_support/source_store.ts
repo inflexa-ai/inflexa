@@ -75,5 +75,6 @@ export function memoryProfileRows(): MemoryProfileRows {
                     .filter((id) => after === null || id > after)
                     .slice(0, limit),
             ),
+        ensure: () => okAsync(undefined),
     };
 }
