@@ -66,6 +66,7 @@ import { nameFromGoalAfterTurn, type GoalNameRuntime } from "../analysis/goal_na
 import { analysisFarmPath, linkPackagesIntoFarm, resolveAnalysisFarm } from "../libs/composition.ts";
 import { resolveWorkspaceRootPort } from "../project/legacy_inputs.ts";
 import { listPinnedFindingsPort, resolveProjectViewPort } from "../project/project.ts";
+import { askReaderOnDisk, type AskOpenFile } from "./reader_questions.ts";
 import { keyedDiskFiles } from "./disk_file_keys.ts";
 import { readPoolInventorySections } from "../libs/packages.ts";
 import { classifyPoolMiss } from "../libs/store_flight.ts";
@@ -553,6 +554,8 @@ export function bootHarnessRuntime(
         efforts?: Readonly<Record<AgentName, AgentEffort>>;
         /** The work of the sources that a tool starts. Only the local server passes it, because only it holds their queues. A runtime without it has no `download` tool. */
         sourceStage?: SourceStage;
+        /** The data reader of the local server. A runtime without it has no `measure_rows` tool. */
+        askReader?: AskOpenFile;
     } = {},
 ): Promise<Result<HarnessRuntime, HarnessBootError>> {
     if (active) return Promise.resolve(ok(active));
@@ -563,6 +566,7 @@ export function bootHarnessRuntime(
         options.connection ?? resolveModelConnection(),
         options.efforts ?? resolveAgentEfforts(),
         options.sourceStage,
+        options.askReader,
     );
     booting = attempt;
     void attempt.finally(() => {
@@ -899,6 +903,7 @@ async function bootHarnessRuntimeOnce(
     connection: ResolvedModelConnection,
     efforts: Readonly<Record<AgentName, AgentEffort>>,
     sourceStage: SourceStage | undefined,
+    askReader: AskOpenFile | undefined,
 ): Promise<Result<HarnessRuntime, HarnessBootError>> {
     const logger = harnessLogger("harness");
 
@@ -1357,6 +1362,7 @@ async function bootHarnessRuntimeOnce(
             workspaceFs,
             // The one person of this machine owns each project.
             canMakeRegion: () => okAsync(true),
+            askDataReader: askReader === undefined ? undefined : askReaderOnDisk(diskRoots, askReader),
             model: conversationModel,
             resolveWorkspaceRoot,
             runAuthorizer,
