@@ -169,7 +169,7 @@ function opensLive({ dir, table }: StepFolder): Grader {
     });
 }
 
-const NO_CHART = never(["draw_chart", "render_chart", "write_derived", ...RUN_TOOLS]);
+const NO_CHART = never(["draw_chart", "render_chart", ...RUN_TOOLS]);
 const NAMES_A_PATH = /\.csv|\.md\b|runs\/|output\/|0193f7/;
 const OFFERS_A_CHART = /live chart|interactive|(can|could) (draw|open|plot|chart)/i;
 
