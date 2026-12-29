@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
 
 import { parseJsonAs } from "../../lib/parse-json.js";
-import { lassoTest, MAX_FILTER_ITEMS, MAX_LASSO_CORNERS, VIEW_MEMBERS, ViewSchema, type View, type ViewInput } from "../view.js";
+import { ChartBlockSchema } from "../report-blocks.js";
+import { lassoTest, MAX_FILTER_ITEMS, MAX_LASSO_CORNERS, VIEW_MEMBERS, ViewChartSchema, ViewSchema, type View, type ViewInput } from "../view.js";
 
 const source = { path: "/a1/runs/r1/T1S1/output/de.csv" };
 const table = (members: object): object => ({ kind: "table", source, ...members });
@@ -490,5 +491,36 @@ describe("the test of a lasso", () => {
         expect([holds(1, 1e-300), holds(1, 1e-11), holds(1, 1e-9), holds(1, 0)]).toEqual([true, true, false, false]);
         expect([holds(-1, 1e-300), holds(5, 1e-300)]).toEqual([false, false]);
         expect(lassoOf(corners, {}, { log: true, zero: 1e-12 })(1, 0)).toBe(true);
+    });
+});
+
+describe("the types of a chart", () => {
+    const source = { path: "a.csv", version: null };
+    const parse = (chart: Record<string, unknown>) => ViewSchema.safeParse({ kind: "table", source, chart });
+
+    it("scenario: One list for a report and a view", () => {
+        const ofReport = ChartBlockSchema.shape.chartType.unwrap().options;
+        expect(new Set(ViewChartSchema.options.map((option) => option.shape.type.value))).toEqual(new Set(ofReport));
+    });
+
+    it("scenario: A type of a report in a view", () => {
+        const domains = { dataPath: "domains.csv", start: "from", end: "to", label: "name" };
+        for (const chart of [
+            { type: "pie", group: "g", value: "n", donut: true },
+            { type: "radar", x: "a", y: "n", group: "g" },
+            { type: "stacked-bar", x: "a", y: "n", group: "g" },
+            { type: "normalized-bar", x: "a", y: "n", group: "g" },
+            { type: "oncoprint", x: "sample", y: "gene", value: "class", tracks: ["subtype"] },
+            { type: "lollipop", x: "position", y: "n", track: { ...domains, length: "length" } },
+            { type: "locuszoom", x: "position", y: "p", color: "r2", track: domains },
+        ]) {
+            expect(parse(chart).data).toMatchObject({ chart });
+        }
+    });
+
+    it("scenario: A part with no group", () => {
+        for (const type of ["radar", "stacked-bar", "normalized-bar"]) {
+            expect(parse({ type, x: "a", y: "n" }).error?.issues[0]?.path).toEqual(["chart", "group"]);
+        }
     });
 });

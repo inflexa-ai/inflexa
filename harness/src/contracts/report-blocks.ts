@@ -15,6 +15,7 @@
  */
 
 import { z } from "zod";
+import { CHART_TYPES } from "./chart-types.js";
 import {
     ArtifactFileReferenceSchema,
     ArtifactTableReferenceSchema,
@@ -28,35 +29,7 @@ import {
  * The chart vocabulary. The first eleven values name one plot form each. Each value after them is a preset:
  * the canonical figure of one plot of a field, which the renderer derives from its own figure module.
  */
-const ChartTypeSchema = z.enum([
-    "bar",
-    "line",
-    "scatter",
-    "histogram",
-    "box",
-    "heatmap",
-    "pie",
-    "violin",
-    "stacked-bar",
-    "normalized-bar",
-    "radar",
-    "volcano",
-    "manhattan",
-    "ma",
-    "km",
-    "pca",
-    "embedding",
-    "dotplot",
-    "forest",
-    "roc",
-    "qq",
-    "gsea",
-    "oncoprint",
-    "lollipop",
-    "upset",
-    "sankey",
-    "locuszoom",
-]);
+const ChartTypeSchema = z.enum(CHART_TYPES);
 
 /** The per-row transforms of a channel. Each derived value comes from one cell. */
 const ChartTransformSchema = z.enum(["log10", "neg_log10", "abs", "rank"]);
@@ -635,7 +608,7 @@ export type ChartComposition = z.infer<typeof ChartCompositionSchema>;
 export type ChartStatistic = z.infer<typeof ChartStatisticSchema>;
 export type ChartTrack = z.infer<typeof ChartTrackSchema>;
 export type ChartTree = z.infer<typeof ChartTreeSchema>;
-export type ChartType = z.infer<typeof ChartTypeSchema>;
+export type { ChartType } from "./chart-types.js";
 export type TextList = z.infer<typeof TextListSchema>;
 export type TextBlock = z.infer<typeof TextBlockSchema>;
 export type ClaimBlock = z.infer<typeof ClaimBlockSchema>;

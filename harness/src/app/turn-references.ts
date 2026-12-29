@@ -41,6 +41,7 @@ import { holdsSecret, normalizeUnicode, redactSecrets } from "../input-sanitizat
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { REGION_UNITS } from "../prompts/region-units.js";
+import { chartParts } from "../report-render/view-rows.js";
 
 /** Heading of the synthetic per-turn context record carrying attached references. */
 export const TURN_REFERENCES_HEADER = "[Attached References]";
@@ -433,8 +434,7 @@ export function pathsOfReference({ active }: ViewTurnReference): string[] {
 
 export function pathsOfView(view: View): string[] {
     if (!("source" in view)) return [];
-    const chart = view.kind === "table" ? view.chart : null;
-    const trees = chart?.type === "heatmap" ? chart.trees : undefined;
-    const tests = chart?.type === "bar" || chart?.type === "box" ? chart.tests : undefined;
-    return [view.source.path, ...[trees?.x, trees?.y, tests].flatMap((file) => (file === undefined ? [] : [file.dataPath]))];
+    if (view.kind !== "table" || view.chart === null) return [view.source.path];
+    const { trees, tests, track } = chartParts(view.chart);
+    return [view.source.path, ...[trees?.x, trees?.y, tests, track].flatMap((file) => (file === undefined ? [] : [file.dataPath]))];
 }
