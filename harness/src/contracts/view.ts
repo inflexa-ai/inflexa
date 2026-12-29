@@ -23,6 +23,7 @@ import {
     isRising,
     lassoCorners,
     lassoRule,
+    nonEmpty,
     orNull,
     partRange,
     RANGE_ENDS,
@@ -44,7 +45,7 @@ export const MAX_VIEW_FILTERS = 32;
 /** The genes that the table of the cells shows as columns. */
 export const MAX_TABLE_GENES = 50;
 
-const id = z.string().min(1);
+const id = nonEmpty;
 const listOf = <Item extends z.ZodType>(item: Item, most: number): z.ZodDefault<z.ZodArray<Item>> => z.array(item).max(most).default([]);
 
 const significance = z.number().positive().max(1);
@@ -92,9 +93,9 @@ function oneColor({ group, color }: { readonly group?: string | undefined; reado
 }
 
 /** The columns of the two bars whose parts make one bar. */
-const parts = { x: column("The category."), y: column("The value of the part."), group: column("The part.") };
+const parts = { x: column("The category."), y: column("The value of the part."), group: column() };
 
-const track = { dataPath: column(), start: column(), end: column(), label: column("The name of the row.") };
+const track = { dataPath: column(), start: column(), end: column(), label: column() };
 
 /** Each type of a chart with the columns that it reads. An order of the categories is the order of the rows. */
 export const VIEW_CHARTS = {
@@ -293,7 +294,7 @@ export const VIEW_CHARTS = {
         .refine(categoryHasGroup, LONE_CATEGORY),
     pie: z.strictObject({
         type: z.literal("pie").describe("One row for each slice."),
-        group: column("The slice."),
+        group: column(),
         value: column(),
         donut: z.boolean().optional(),
     }),
@@ -315,7 +316,7 @@ export const VIEW_CHARTS = {
         type: z.literal("oncoprint").describe("One row for each alteration. A row with an empty `value` is a sample with none."),
         x: column("The sample."),
         y: column("The gene."),
-        value: column("The one class of the gene in the sample, for example `Missense_Mutation`, or `Multi_Hit` for more."),
+        value: column("The class, for example `Missense_Mutation`, or `Multi_Hit` for more than one."),
         tracks: z.array(column()).min(1).max(4).optional().describe("Strips over the matrix, for example the subtype of a sample."),
     }),
     lollipop: z.strictObject({
@@ -323,7 +324,7 @@ export const VIEW_CHARTS = {
         x: column("The position of the amino acid."),
         y: column("The count."),
         group: column("The class of the mutation.").optional(),
-        label: column("The change of the protein. The three largest counts show it.").optional(),
+        label: column("The change of the protein.").optional(),
         track: z
             .strictObject({ ...track, length: column("The length of the protein.").optional() })
             .optional()
@@ -334,11 +335,54 @@ export const VIEW_CHARTS = {
         x: column("The position in base pairs."),
         y: column("The p value itself."),
         color: column("The r² with the lead variant."),
-        label: column("The name of the variant. The lead shows.").optional(),
+        label: column("The name of the variant.").optional(),
         metric: column("The recombination rate.").optional(),
         group: column("The chromosome, one for all rows.").optional(),
         track: z.strictObject(track).optional().describe("The table of the genes."),
     }),
+    network: z
+        .strictObject({
+            type: z
+                .literal("network")
+                .describe("One row for each edge, for example of terms that share genes. A row with an empty `y` gives `size` and the color of the node `x`."),
+            x: column(),
+            y: column("The other node."),
+            value: column("The weight.").optional(),
+            size: column().optional(),
+            group: column().optional(),
+            color: column("A number, in place of `group`.").optional(),
+        })
+        .refine(oneColor, TWO_COLORS),
+    chord: z.strictObject({
+        type: z.literal("chord").describe("Flows inside one set, for example signals between cell types. The rows of one pair add up."),
+        x: column("The source."),
+        y: column("The target."),
+        value: column("Without it, a flow counts its rows.").optional(),
+    }),
+    waterfall: z.strictObject({
+        type: z.literal("waterfall").describe("The best response in a trial, one sorted bar for each patient."),
+        x: column(),
+        y: column("The change in percent."),
+        group: column().optional(),
+    }),
+    swimmer: z.strictObject({
+        type: z.literal("swimmer").describe("One row for each period or event of a patient. An empty `high` is an event at `low`."),
+        y: column("The patient."),
+        low: column("The start."),
+        high: column("The end."),
+        group: column("The kind of the period or event.").optional(),
+        censor: column("1 where the patient goes on after the end, else 0.").optional(),
+    }),
+    beeswarm: z
+        .strictObject({
+            type: z.literal("beeswarm").describe("One row for each point, for example each SHAP value."),
+            x: column("The value."),
+            y: column("The category, for example the feature."),
+            group: column().optional(),
+            color: column("A number, in place of `group`. For SHAP, the feature value from 0 to 1.").optional(),
+            label: column("On hover.").optional(),
+        })
+        .refine(oneColor, TWO_COLORS),
 } satisfies Record<ChartType, z.ZodType>;
 
 const { heatmap, ...others } = VIEW_CHARTS;
@@ -350,7 +394,7 @@ export type ViewChartType = ViewChart["type"];
  * A file that a tab shows. `path` is the path that an agent names, `/{analysisId}/...` or `/project/{indexRootId}/...`, thus it tells
  * whether the file is of the analysis or of the project. `version` is null when the host has none.
  */
-const source = z.strictObject({ path: z.string().min(1), version: orNull(z.string().min(1)) });
+const source = z.strictObject({ path: nonEmpty, version: orNull(nonEmpty) });
 
 /** A row by its place in the file, from 0, with the name that proves it, because two rows can have one name. */
 export const ViewRowSchema = z.strictObject({ row: z.int().min(0), name: z.string() });
@@ -405,7 +449,7 @@ export const ViewSelectionRuleSchema = z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("cell"), ...ViewRowSchema.shape, column: column() }),
     z.strictObject({ kind: z.literal("column"), column: column() }),
     valuesRule(MAX_VIEW_NAMES),
-    z.strictObject({ kind: z.literal("saved"), id, name: z.string().min(1) }).describe("A saved region of the table."),
+    z.strictObject({ kind: z.literal("saved"), id, name: nonEmpty }).describe("A saved region of the table."),
 ]);
 export type ViewSelectionRule = z.infer<typeof ViewSelectionRuleSchema>;
 
@@ -451,7 +495,7 @@ const tableState = z
     .strictObject({
         sort: listOf(z.strictObject({ column: column(), descending: z.boolean().default(false) }), 8).describe("The first key first."),
         hidden: listOf(column(), 1_000).describe("The hidden columns."),
-        search: orNull(z.string().min(1)),
+        search: orNull(nonEmpty),
     })
     .prefault({});
 
@@ -465,7 +509,7 @@ const chartCamera = orNull(z.strictObject({ x: lowToHigh, y: lowToHigh })).descr
 
 const hideRegions = z.boolean().default(false).describe("The saved regions on the content.");
 
-const saved = orNull(z.strictObject({ id, name: z.string().min(1) })).describe("The saved region that the shape shows. Null is a shape that nobody saved.");
+const saved = orNull(z.strictObject({ id, name: nonEmpty })).describe("The saved region that the shape shows. Null is a shape that nobody saved.");
 
 /** A place on one map of cells, in the values of its axes. */
 const cellRegion = z.discriminatedUnion("kind", [
@@ -486,7 +530,7 @@ const cellConditions = [
     z.strictObject({
         kind: z.literal("region").optional().default("region"),
         region: cellRegion,
-        map: z.string().min(1).describe("The map of the region, because the filter stays when another map shows."),
+        map: nonEmpty.describe("The map of the region, because the filter stays when another map shows."),
         exclude,
     }),
     ...columnFilters,
@@ -514,7 +558,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({
         kind: z.literal("table"),
         source,
-        sheet: orNull(z.string().min(1)).describe("The name of the sheet of a workbook. Null is its first sheet."),
+        sheet: orNull(nonEmpty).describe("The name of the sheet of a workbook. Null is its first sheet."),
         form,
         chart: orNull(ViewChartSchema).describe("Null lets the app pick the chart from the columns."),
         axes: z.strictObject({ x: axis, y: axis }).prefault({}),
@@ -529,7 +573,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
             .prefault({}),
         selection: orNull(ViewSelectionSchema),
         look,
-        columnNames: listOf(z.strictObject({ column: column(), name: z.string().min(1) }), 1_000).describe("The name that a person reads for a column."),
+        columnNames: listOf(z.strictObject({ column: column(), name: nonEmpty }), 1_000).describe("The name that a person reads for a column."),
     }),
     z.strictObject({
         kind: z.literal("file"),
@@ -554,13 +598,13 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         kind: z.literal("cells"),
         source,
         form,
-        map: orNull(z.string().min(1)).describe("The name of the map, for example of a UMAP."),
+        map: orNull(nonEmpty).describe("The name of the map, for example of a UMAP."),
         color: orNull(
             z.discriminatedUnion("by", [
                 z.strictObject({ by: z.literal("column"), column: column() }),
                 z.strictObject({
                     by: z.literal("genes"),
-                    genes: z.array(z.string().min(1)).min(1).max(3),
+                    genes: z.array(nonEmpty).min(1).max(3),
                     average: z.boolean().default(false).describe("One color for the mean of the genes, in place of one color for each gene."),
                 }),
             ]),
@@ -576,7 +620,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         labels: z.strictObject({ points: labelPoints }).prefault({}),
         filters: listOf(cellFilter, MAX_VIEW_FILTERS).describe(CELL_COLUMN),
         table: tableState.describe(CELL_COLUMN),
-        genes: listOf(z.string().min(1), MAX_TABLE_GENES).describe("The genes that the table shows as columns."),
+        genes: listOf(nonEmpty, MAX_TABLE_GENES).describe("The genes that the table shows as columns."),
         selection: orNull(
             z.strictObject({
                 rule: z.discriminatedUnion("kind", [...cellRegion.options, rowRule, rowsRule]).describe("A region of the shown map, or rows of the table."),
@@ -587,7 +631,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({
         kind: z.literal("image"),
         source,
-        image: orNull(z.string().min(1)).describe("The name of the image in the file. Null is its first image."),
+        image: orNull(nonEmpty).describe("The name of the image in the file. Null is its first image."),
         plane: orNull(z.int().min(0)),
         time: orNull(z.int().min(0)),
         channels: orNull(z.array(z.int().min(0)).max(8)).describe("The shown channels."),
@@ -618,7 +662,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({
         kind: z.literal("genome"),
         source,
-        locus: orNull(z.string().min(1)).describe("For example `chr17:7,661,779-7,687,550`."),
+        locus: orNull(nonEmpty).describe("For example `chr17:7,661,779-7,687,550`."),
         hiddenTracks: listOf(z.enum(GENOME_TRACKS), GENOME_TRACKS.length),
     }),
     z.strictObject({

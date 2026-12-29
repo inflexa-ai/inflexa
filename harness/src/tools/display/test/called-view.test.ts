@@ -26,6 +26,7 @@ beforeAll(async () => {
         "s1/files/de.csv": "gene,lfc,padj\n",
         "own/runs/r1/de.csv": "gene\n",
         "own/tree.csv": "parent,child,height\n",
+        "own/domains.csv": "from,to,name\n",
         "B/out/de.csv": "gene\n",
     });
 });
@@ -90,6 +91,18 @@ describe("the paths of a view", () => {
 
         const placed = { chart: { ...chart, trees: { x: { ...tree, dataPath: "/analysis-001/tree.csv" } } } };
         expect([view, update]).toMatchObject([placed, placed]);
+    });
+
+    it("scenario: The track of a lollipop is a file of the view", async () => {
+        const track = { dataPath: "domains.csv", start: "from", end: "to", label: "name" };
+        const chart = { type: "lollipop", x: "position", y: "n", track };
+
+        const { view, update } = (await call({ kind: "table", path: TABLE, chart }))._unsafeUnwrap();
+
+        const placed = { chart: { ...chart, track: { ...track, dataPath: "/analysis-001/domains.csv" } } };
+        expect([view, update]).toMatchObject([placed, placed]);
+        const gone = { ...chart, track: { ...track, dataPath: "gone.csv" } };
+        expect((await call({ kind: "table", path: TABLE, chart: gone }))._unsafeUnwrapErr()).toStartWith("gone.csv: no file");
     });
 
     it("a card names a file of another analysis by its path there, and a file of a drive by its canonical path", async () => {

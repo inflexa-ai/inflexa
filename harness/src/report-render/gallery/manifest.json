@@ -384,6 +384,37 @@
   },
   {
     "field": "singlecell",
+    "table": "monocyte_change",
+    "path": "data/singlecell/monocyte_change.csv",
+    "rows": 8,
+    "bytes": 164,
+    "sha256": "31ebc975b4aca0d1319800fb25d7cc54c7f47f786c643df9cb04df65980ea7da",
+    "columns": {
+      "sample": "donor id, as in composition.csv",
+      "change_percent": "100 * (stimulated - control) / control, where each side is the share of the CD14+ monocytes in the cells of the donor, with one decimal"
+    },
+    "dataset": {
+      "name": "Kang et al. 2018 IFN-beta stimulated vs control PBMCs (GSE96583), served via pertpy.data.kang_2018()",
+      "citation": "Kang HM, Subramaniam M, Targ S, et al. Multiplexed droplet single-cell RNA-sequencing using natural genetic variation. Nat Biotechnol 36, 89-94 (2018). PMID:29227470.",
+      "doi_or_url": "https://doi.org/10.1038/nbt.4042"
+    },
+    "license": {
+      "name": "NCBI/NLM public-domain data policy (GEO submission); MIT (pertpy loader code)",
+      "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE96583",
+      "quote": "Information that is created by or for the US government on this site is within the public domain. Public domain information on the National Library of Medicine (NLM) Web pages may be freely distributed and copied. [https://www.ncbi.nlm.nih.gov/home/about/policies/, general NLM/NCBI site policy applied to this NCBI GEO series]. pertpy LICENSE (github.com/scverse/pertpy/blob/main/LICENSE): MIT License, 'Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files... to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software'."
+    },
+    "source_urls": [
+      "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE96583",
+      "https://doi.org/10.1038/nbt.4042",
+      "https://scverse-exampledata.s3.eu-west-1.amazonaws.com/pertpy/kang_2018.h5ad",
+      "https://github.com/scverse/pertpy/blob/main/LICENSE"
+    ],
+    "script": "derive/waterfall_kang.py",
+    "derivation": "Reads composition.csv, the output of kang_composition.py, and keeps the CD14+ Monocytes, which are in both conditions of each of the 8 donors. One row for each donor, in the order of the donor id.",
+    "thinning": "None. The copy is the whole derived table."
+  },
+  {
+    "field": "singlecell",
     "table": "cells_by_condition_umap",
     "path": "data/singlecell/cells_by_condition_umap.csv",
     "rows": 6000,
@@ -1168,6 +1199,38 @@
     ],
     "script": "derive/locuszoom_gwas.py",
     "derivation": "One summary row of the same window as locus_fto.csv/locus_fto_genes.csv: lead_variant and the window bounds come from the min-p row of the raw GWAS file on chr16 (+/-400kb); ld_panel and build document how r2 and every position column were computed, for a chart author who has not read the other two tables' derivation text.",
+    "thinning": "None. The copy is the whole derived table."
+  },
+  {
+    "field": "cancer_mut",
+    "table": "followup_m3",
+    "path": "data/cancer_mut/followup_m3.csv",
+    "rows": 24,
+    "bytes": 755,
+    "sha256": "bab96bc24c8e473d424f0b7b63815fd65e829ad6363db69670c853c9a0a17e59",
+    "columns": {
+      "sample": "TCGA Tumor_Sample_Barcode",
+      "event": "Follow-up (a period) or Death (an event, with no end)",
+      "start": "days: 0 for the follow-up, the day of the last follow-up for a death",
+      "end": "days to the last follow-up; empty for a death",
+      "goes_on": "1 for the follow-up of a patient who is alive, else 0"
+    },
+    "dataset": {
+      "name": "TCGA LAML clinical annotation (maftools tcga_laml_annot)",
+      "citation": "Ley TJ, Miller C, Ding L, et al. Genomic and epigenomic landscapes of adult de novo acute myeloid leukemia. N Engl J Med. 2013;368(22):2059-74.",
+      "doi_or_url": "https://doi.org/10.1056/NEJMoa1301689"
+    },
+    "license": {
+      "name": "MIT License (maftools package, which redistributes this de-identified TCGA MAF as its example dataset)",
+      "url": "https://raw.githubusercontent.com/PoisonAlien/maftools/master/LICENSE",
+      "quote": "MIT License / Copyright (c) 2018 Anand Mayakonda / Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software... The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software."
+    },
+    "source_urls": [
+      "https://raw.githubusercontent.com/PoisonAlien/maftools/370258173301700aae282c70d725e5c59c02cdfe/inst/extdata/tcga_laml_annot.tsv",
+      "https://raw.githubusercontent.com/PoisonAlien/maftools/master/LICENSE"
+    ],
+    "script": "derive/swimmer_cancer_mut.py",
+    "derivation": "tcga_laml_annot.tsv has 21 patients with the FAB subtype M3, and 19 of them have a positive days_to_last_followup and a vital status. Each of the 19 has one Follow-up row from day 0, and each deceased patient (Overall_Survival_Status 1, read as in sankey_cancer_mut.py) has a Death row at the last follow-up. Row order: the longest follow-up first, then the barcode.",
     "thinning": "None. The copy is the whole derived table."
   }
 ]

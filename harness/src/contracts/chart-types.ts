@@ -32,6 +32,11 @@ export const CHART_TYPES = [
     "upset",
     "sankey",
     "locuszoom",
+    "network",
+    "chord",
+    "waterfall",
+    "swimmer",
+    "beeswarm",
 ] as const;
 
 export type ChartType = (typeof CHART_TYPES)[number];

@@ -29,6 +29,14 @@ export const CELL_GLYPH_RENDERER = "cell-glyph";
 /** The renderer name of one lollipop mutation: a stem from zero and a head at its count. */
 export const STEM_RENDERER = "stem";
 
+/** The renderer name of one period of a swimmer plot: a bar from its start to its end, with an arrow where the patient goes on. */
+export const PERIOD_RENDERER = "period";
+
+/** The part of its lane that a period fills, its largest height, and the length of its arrow, which stays inside the margin of the plot. */
+const PERIOD_SHARE = 0.6;
+const PERIOD_MAX_PX = 24;
+const PERIOD_ARROW_PX = 9;
+
 /** The gap between two oncoprint cells, in pixels. */
 export const CELL_GAP_PX = 1;
 
@@ -264,6 +272,25 @@ export function stemRenderer(params: RenderParams, api: RenderApi): RenderedElem
     };
 }
 
+/**
+ * Draw one period of a swimmer plot.
+ *
+ * An item is `[start, end, lane, goesOn]`. `lane` is the place of the patient on the category axis, and a `goesOn` of 1
+ * puts an arrow at the end of the bar.
+ */
+export function periodRenderer(_params: RenderParams, api: RenderApi): RenderedElement {
+    const from = api.coord([api.value(0), api.value(2)]);
+    const to = api.coord([api.value(1), api.value(2)]);
+    const height = Math.min(PERIOD_MAX_PX, api.size([0, 1])[1] * PERIOD_SHARE);
+    const color = api.visual("color");
+    // A period of one moment keeps a line that a person can see.
+    const end = Math.max(from[0] + 1, to[0]);
+    const [top, bottom] = [from[1] - height / 2, from[1] + height / 2];
+    const tip = api.value(3) === 1 ? [[end + PERIOD_ARROW_PX, from[1]]] : [];
+    const points = [[from[0], top], [end, top], ...tip, [end, bottom], [from[0], bottom]];
+    return { type: "polygon", shape: { points }, style: { fill: color } };
+}
+
 /** One renderer function: the parameters of its series and the part of the runtime that it reads. */
 export type ChartRenderer = (params: RenderParams, api: RenderApi) => RenderedElement;
 
@@ -279,6 +306,7 @@ export const CHART_RENDERERS: readonly ChartRendererEntry[] = [
     { name: OUTLINE_RENDERER, render: outlineRenderer },
     { name: CELL_GLYPH_RENDERER, render: cellGlyphRenderer },
     { name: STEM_RENDERER, render: stemRenderer },
+    { name: PERIOD_RENDERER, render: periodRenderer },
 ];
 
 /**

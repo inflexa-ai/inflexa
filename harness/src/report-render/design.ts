@@ -358,7 +358,7 @@ type ChartAxisTheme = {
     axisLine: { show: boolean; lineStyle: { color: string; width: number } };
     axisTick: { show: boolean; inside: boolean; lineStyle: { color: string; width: number } };
     axisLabel: { color: string; fontSize: number };
-    splitLine: { show: boolean };
+    splitLine: { show: boolean; lineStyle: { color: string } };
     nameTextStyle: { color: string; fontSize: number };
 };
 
@@ -403,17 +403,18 @@ type ChartTheme = {
  */
 export function chartTheme(textPx: number, style: ChartStyle): ChartTheme {
     const { ink, quiet, axisLine, fontFamily, tooltip } = style;
+    const web = styledColor(CHART_RADAR_WEB, style);
     const axis = {
         axisLine: { show: true, lineStyle: { color: axisLine, width: CHART_AXIS_LINE_PX } },
         axisTick: { show: true, inside: false, lineStyle: { color: axisLine, width: CHART_AXIS_LINE_PX } },
         axisLabel: { color: quiet, fontSize: textPx },
-        splitLine: { show: false },
+        // No axis shows a grid line, and a figure with lanes turns its lines on.
+        splitLine: { show: false, lineStyle: { color: web } },
         nameTextStyle: { color: quiet, fontSize: textPx },
     };
     // A value axis draws its line at the edge of the plot, thus the left and the bottom lines frame the figure.
     // A category axis keeps its line on the zero of the value axis, thus a bar stands on a zero baseline.
     const valueAxis = { ...axis, axisLine: { ...axis.axisLine, onZero: false } };
-    const web = styledColor(CHART_RADAR_WEB, style);
     return {
         darkMode: style.dark,
         color: CHART_PALETTE.map((color) => styledColor(color, style)),
