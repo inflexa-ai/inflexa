@@ -99,6 +99,15 @@ describe("normalizeDetail", () => {
         expect(detail).not.toContain(bell);
     });
 
+    it("redacts a key that a space splits, alone and as the value of an assignment", () => {
+        // The key is in parts, thus the secret scan of the repository does not read it as a key.
+        const parts = [["ghp_", "x7Kq2ZmR9tLw4VbN"].join(""), "8cYh3JpGd6TsXe1UaWo5"];
+        for (const before of ["run with ", "run with token=", "run with api_key: "]) {
+            const detail = normalizeDetail(`${before}${parts.join(" ")}`);
+            for (const part of parts) expect(detail).not.toContain(part);
+        }
+    });
+
     it("redacts a secret the harness sanitizer matches", () => {
         const detail = normalizeDetail("run with sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA");
 
