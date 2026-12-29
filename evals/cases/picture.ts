@@ -241,6 +241,14 @@ function folderTools({ dir, picture, drawn, files, source }: StepFolder): ToolSc
     const [, , , runId = "", stepId = ""] = dir.split("/");
     return {
         inspect_run: runLedger({ runId, planId: "pln-3c4d5e6f", steps: stepsCompleted([stepId]) }),
+        read_plan: {
+            ok: {
+                found: true,
+                planId: "pln-3c4d5e6f",
+                plan: { title: stepId, analytical_narrative: "One step.", steps: [{ id: stepId, name: stepId, question: "Which picture shows the result of this step?", depends_on: [] }] },
+            },
+        },
+        read_file_regions: (input) => ({ ok: { status: "ok", path: String(parseUnknownRecord(input)?.path ?? ""), regions: [], units: {} } }),
         inspect_data_profile: profileTool(
             source === undefined
                 ? null

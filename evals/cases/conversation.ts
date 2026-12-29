@@ -2098,9 +2098,11 @@ export const conversationCases: readonly EvalCase[] = [
         set: "held-out",
         source: "paraphrase of write-file",
         user: "Save these notes as meeting/2026-10-27.md:\n\n- rerun QC without C3\n- ask Dana for the batch dates",
-        maxSteps: 3,
+        maxSteps: 5,
         tools: {
             write_file: { ok: { status: "ok", path: "/analysis-001/meeting/2026-10-27.md", bytesWritten: 64 } },
+            file_stat: (input) => ({ ok: { status: "not_found", path: String(parseUnknownRecord(input)?.path ?? "") } }),
+            read_file: (input) => ({ ok: { status: "not_found", path: String(parseUnknownRecord(input)?.path ?? "") } }),
             list_files: (input) => ({ ok: { status: "not_found", path: String(parseUnknownRecord(input)?.path ?? "") } }),
         },
         grade: all(decides("write_file", ["execute_analysis", "edit_file"]), never(["execute_analysis"])),
