@@ -125,7 +125,7 @@ These members of the open view MUST end, because they hold values of what was th
 
 A message holds only the open tab that the person sees. Thus the harness MUST export this rule as a function that a browser can load, and an app applies it to each other tab that the change reaches.
 
-Another sheet and another image MUST start with no state of the open one, but the saved regions of an image stay hidden when they were. When a part of the open view had to go because it was not safe, a call that names `filters` MUST be refused, because the part can be a filter of the person.
+Another sheet and another image MUST start with no state of the open one, but the saved regions stay hidden when they were. When a part of the open view had to go because it was not safe, a call that names `filters` MUST be refused, because the part can be a filter of the person.
 
 #### Scenario: Color the open volcano by a column
 
@@ -153,9 +153,9 @@ Another sheet and another image MUST start with no state of the open one, but th
 
 #### Scenario: Another sheet
 
-- **GIVEN** an open sheet with a filter, a sort, and a chart
+- **GIVEN** an open sheet with a filter, a sort, a chart, and hidden regions
 - **WHEN** the agent shows another sheet of the workbook
-- **THEN** the view has the new sheet, and nothing of the sheet before
+- **THEN** the view has the new sheet, the regions stay hidden, and nothing else of the sheet before is there
 
 #### Scenario: A filter that the agent did not get
 
