@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js";
 import type { Accessor, JSX } from "solid-js";
 import type { BoxRenderable, CliRenderer, Renderable, TextareaRenderable, ScrollBoxRenderable } from "@opentui/core";
-import { useRenderer, useTerminalDimensions } from "@opentui/solid";
+import { usePaste, useRenderer, useTerminalDimensions } from "@opentui/solid";
 import type { AskReply } from "../api/conversation.ts";
 import { describeClientError } from "../client/api.ts";
 import { answerAsk as answerAskOnServer } from "../client/conversation.ts";
@@ -680,6 +680,12 @@ export function App(props: AppProps): JSX.Element {
     let textareaRef: TextareaRenderable | null = null;
     let scrollPaneRef: ScrollBoxRenderable | null = null;
     let detailPaneRef: ScrollBoxRenderable | null = null;
+    // The reasons to give the focus to the composer. Its focus clears them, thus a person who left it after the send stays where they are.
+    let pasteWaits = false;
+    // The draft that a paste made. It is a text, and it answers no approval.
+    let pastedDraft: string | null = null;
+    let answerCame = false;
+    let askedThread: string | null = null;
     // The docked approval prompt's focusable box, handed back via its onFocusReady. Null while no ask
     // is pending (the prompt is unmounted).
     let promptRef: BoxRenderable | null = null;
@@ -1210,6 +1216,40 @@ export function App(props: AppProps): JSX.Element {
         dialogPush(() => <FailedFlightDialog flight={flight} onClose={() => dialogClose()} />);
     }
 
+    /** Whether an approval or a pause waits for its keys. */
+    const promptIsDocked = (): boolean => activeAsk() !== null || shownPause() !== null;
+
+    /** Move the focus from the stream to the composer after a paste or an answer. The focus of a dialog, a prompt, or a pane stays. */
+    function returnToComposer(): void {
+        if (promptIsDocked()) return;
+        const answered = answerCame && askedThread === workspace.sessionId && chatStatus() !== "busy";
+        if ((pasteWaits || answered) && scrollPaneRef?.focused) textareaRef?.focus();
+    }
+
+    // The terminal gives a paste only to the focused widget, and nothing outside a text field takes one.
+    usePaste((event) => {
+        if (renderer.currentFocusedEditor !== null || textareaRef === null) return;
+        event.preventDefault();
+        textareaRef.gotoBufferEnd();
+        textareaRef.handlePaste(event);
+        pastedDraft = textareaRef.plainText.trim();
+        pasteWaits = true;
+        const isCovered = dialogIsOpen() || (detailOpen() && !isWide());
+        if (!isCovered && !promptIsDocked() && !runAskPromptRef?.focused) textareaRef.focus();
+    });
+
+    createEffect(
+        on(
+            chatStatus,
+            (status) => {
+                // The status turns busy only when the stream names the turn, thus a send alone is no answer.
+                if (status !== "busy" && askedThread === workspace.sessionId) answerCame = true;
+                queueMicrotask(returnToComposer);
+            },
+            { defer: true },
+        ),
+    );
+
     // The single root keyboard handler that drives the keymap engine. Every binding below is a
     // declarative layer; the dispatcher picks the winner — no hand-branched if/else here.
     useKeymapRoot();
@@ -1363,6 +1403,8 @@ export function App(props: AppProps): JSX.Element {
             const refocus = askDrainRefocusTarget(chatStatus() === "busy", scrollPaneRef, textareaRef);
             queueMicrotask(() => {
                 if (!(detailOpen() && !isWide())) refocus?.focus();
+                // A stream that holds the focus already gives no focus event.
+                returnToComposer();
             });
         }
     });
@@ -1492,7 +1534,10 @@ export function App(props: AppProps): JSX.Element {
         } else if (focusedPauseTurn !== null) {
             focusedPauseTurn = null;
             const refocus = askDrainRefocusTarget(chatStatus() === "busy", scrollPaneRef, textareaRef);
-            queueMicrotask(() => refocus?.focus());
+            queueMicrotask(() => {
+                refocus?.focus();
+                returnToComposer();
+            });
         }
     });
 
@@ -1749,7 +1794,7 @@ export function App(props: AppProps): JSX.Element {
         // queue is the source of truth that an answer is expected, and an ask only ever pends inside a
         // busy turn anyway. The precedence lives in the pure `askSubmitAction`; execute its verdict here.
         const head = activeAsk();
-        const action = askSubmitAction(text, head !== null, answerBusy());
+        const action: AskSubmitAction = head !== null && text === pastedDraft ? { kind: "refuse" } : askSubmitAction(text, head !== null, answerBusy());
         switch (action.kind) {
             case "swallow":
                 // The first answer is already in flight and the prompt renders its busy state, so a
@@ -1820,6 +1865,8 @@ export function App(props: AppProps): JSX.Element {
         // the scroll keys all live on the pane. Move focus now, at submit time — the `await` below resolves
         // only when the whole turn ends, far too late.
         scrollPaneRef?.focus();
+        askedThread = turn.sessionId;
+        answerCame = false;
 
         // The conversation store owns the request lifecycle (the turn-scoped AbortController + the
         // shared turn engine); resolve percent-encoded `@` references into canonical paths before send.
@@ -1906,7 +1953,11 @@ export function App(props: AppProps): JSX.Element {
                         <box flexDirection="column" flexGrow={1} minHeight={0} visible={!detailOpen() || isWide()}>
                             <box flexDirection="column" flexGrow={1} minHeight={0} visible={viewedAgent() === null}>
                                 <Chat
-                                    onScrollPaneRef={(r: ScrollBoxRenderable) => (scrollPaneRef = r)}
+                                    onScrollPaneRef={(r: ScrollBoxRenderable) => {
+                                        scrollPaneRef = r;
+                                        // A dialog, a prompt, or a pane that closes gives the focus back to the stream.
+                                        r.on("focused", () => queueMicrotask(returnToComposer));
+                                    }}
                                     onOpenPlan={openPlanInDetail}
                                     onRunPlan={(planId) => void runPlanFromCard(planId)}
                                     onOpenRun={openRunInDetail}
@@ -2036,7 +2087,13 @@ export function App(props: AppProps): JSX.Element {
                                 // Mirror the composer's focus (INSERT ↔ NORMAL) so `interruptHint` can pick the
                                 // INSERT vs NORMAL variant — the SAME `onFocusChange` seam the ChatBar footer reads
                                 // for its mode word.
-                                onFocusChange={setComposerFocused}
+                                onFocusChange={(focused) => {
+                                    setComposerFocused(focused);
+                                    if (!focused) return;
+                                    pasteWaits = false;
+                                    answerCame = false;
+                                    askedThread = null;
+                                }}
                                 scope={scopeWord()}
                                 interruptHint={interruptHint()}
                                 canRecall={recall.canRecall()}
