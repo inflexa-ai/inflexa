@@ -187,7 +187,13 @@ describe("a cancel at the same time as another writer", () => {
 
 describe("a cancel on a host whose transactions are REPEATABLE READ", () => {
     it("waits for the last write of a step, keeps its status, and ends the run (scenario: A step that settled first keeps its status)", async () => {
-        const pool = new Pool({ ...rig.pool.options, options: `${rig.pool.options.options ?? ""} -c default_transaction_isolation=repeatable\\ read` });
+        const { options } = rig.pool;
+        const pool = new Pool({
+            ...options,
+            // `pg` hides the password from a spread.
+            password: options.password,
+            options: `${options.options ?? ""} -c default_transaction_isolation=repeatable\\ read`,
+        });
         const { runId, logger, canceler } = await runningRun({ pool });
         const { client, pid } = await begin(rig.pool);
         try {

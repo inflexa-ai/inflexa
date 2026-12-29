@@ -237,7 +237,7 @@ const cancel = (run: RunCase) => cancelerOf(run).cancel(run.runId, { ...sessionO
 /** The end of the run in the engine, after its body left. The engine shows a cancel before the body leaves, and that body could still write. */
 async function endOf({ runId }: RunCase): Promise<string | undefined> {
     const end = await waitForTerminal(runId, 30_000);
-    await executionLeft(runId, 30_000);
+    await executionLeft(runId);
     return end?.status;
 }
 
@@ -541,6 +541,21 @@ describe("a run whose end throws", () => {
         expect((await cancel({ ...run, provRecorder: recorder })).finalStatus).toBe("canceled");
         expect((await keptFacts(rig.pool, run.analysisId)).at(-1)).toEqual(asKept([await externalEndOf(run, "canceled")])[0]);
     });
+
+    it("has five tries for the errors and the throws together (scenario: A defect at the end)", async () => {
+        let refusals = 0;
+        let throws = 0;
+        const pool = databaseWithout((statement) => isStatusWrite(statement) && ++refusals <= 4, REFUSED);
+        const recordIn = (): never => {
+            throws++;
+            throw new Error("a defect of the recorder");
+        };
+        const run = await launch({ done: "completes" }, { pool, provRecorder: { ...keepingRecorder(rig.pool), recordIn } });
+        expect(await endOf(run)).toBe("ERROR");
+
+        expect({ refusals: refusals - throws, throws }).toEqual({ refusals: 4, throws: 1 });
+        expect((await rowOf(run)).status).toBe("running");
+    });
 });
 
 describe("a run whose status write the database refuses for good", () => {
@@ -612,6 +627,7 @@ describe("a run that a person cancels", () => {
 
         await rig.pool.query("DROP TRIGGER refuse_step_end ON cortex_step_executions");
         expect(await work.stop(sessionOf(run), run.runId)).toMatchObject({ kind: "stopped" });
+        expect(await endOf(run)).toBe("CANCELLED");
         expect((await rowOf(run)).status).toBe("canceled");
         expect((await statusesOf(run)).cut).toBe("canceled");
         const facts = [startOf(run), ...(await stepEndOf(run, "cut", "canceled")), await externalEndOf(run, "canceled")];

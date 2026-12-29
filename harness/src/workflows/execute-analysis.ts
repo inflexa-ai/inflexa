@@ -2034,8 +2034,8 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
 export const SYNTHESIS_FAILED_NOTE = "The run agent failed after the steps. The step results are available.";
 
 /**
- * The waits between the tries of the status write. A run ends only when the database has its end, thus an error that a later try
- * can pass has no limit. The engine looks for a cancel before each try.
+ * The waits between the tries of the status write. A run ends only when the database has its end, thus an error that is known to
+ * pass has no limit. The engine looks for a cancel before each try.
  */
 const FINAL_STATUS_RETRY = { retriesAllowed: true, maxAttempts: Infinity, intervalSeconds: 1, backoffRate: 2, maxIntervalSeconds: 10 } as const;
 
@@ -2145,7 +2145,7 @@ async function collectAndComplete(args: CollectAndCompleteArgs): Promise<Execute
     let emittedInStep: boolean | undefined;
     let unwritten: Error | undefined;
     let otherTries = 0;
-    const isLastOtherTry = (): boolean => ++otherTries >= FINAL_STATUS_OTHER_TRIES;
+    const spendOtherTry = (): "left" | "last" => (++otherTries < FINAL_STATUS_OTHER_TRIES ? "left" : "last");
     const finalWrite = await DBOS.runStep(
         async (): Promise<"won" | "refused" | "failed"> => {
             const stepLog = logger.with({ status }).named("persist-final-status");
@@ -2164,7 +2164,7 @@ async function collectAndComplete(args: CollectAndCompleteArgs): Promise<Execute
             );
             if (written.isErr()) {
                 const failure = { error: describeDbError(written.error), ...stepLog.errorFields(written.error.cause) };
-                if (!canPassLater(written.error) && isLastOtherTry()) {
+                if (!canPassLater(written.error) && spendOtherTry() === "last") {
                     stepLog.error("ledger write failed", failure);
                     return "failed";
                 }
@@ -2183,7 +2183,7 @@ async function collectAndComplete(args: CollectAndCompleteArgs): Promise<Execute
             await revokeAuthorization();
             return "won";
         },
-        { name: "persist-final-status", ...FINAL_STATUS_RETRY, shouldRetry: (error) => error === unwritten || !isLastOtherTry() },
+        { name: "persist-final-status", ...FINAL_STATUS_RETRY, shouldRetry: (error) => error === unwritten || spendOtherTry() === "left" },
     );
 
     // A refused write leaves two owners. When the canceler won, its engine cancel came before its
