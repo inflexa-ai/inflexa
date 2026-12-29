@@ -126,6 +126,11 @@ gh attestation verify oci://ghcr.io/inflexa-ai/data-reader@<digest> --repo infle
   --signer-workflow inflexa-ai/inflexa/.github/workflows/data-reader-publish.yml --source-ref refs/heads/main
 ```
 
+AWS Lambda reads an image only from a private Amazon Elastic Container Registry (ECR). If the
+repository has the variables `DATA_READER_ECR_REPOSITORY` and `DATA_READER_ECR_ROLE`, the
+workflow also copies the arm64 image there, by its digest, with the tag `sha-<commit>`. If
+one of the variables is not there, the workflow skips the copy.
+
 ## Before a deployment
 
 Do a check of these points first:

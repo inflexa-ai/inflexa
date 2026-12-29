@@ -4,6 +4,10 @@ name: "Publish: data reader image"
 # multi-arch tag above them. A person starts it by hand. The CLI pins the digest of
 # the multi-arch tag, thus a publish changes nothing for a user before the pin moves.
 #
+# AWS Lambda reads an image only from a private ECR. With the repository variables
+# DATA_READER_ECR_REPOSITORY (<registry>/<repository>) and DATA_READER_ECR_ROLE (the ARN of
+# the role that can push there), the run also copies the arm64 image into this repository.
+#
 # A first publish makes a private package. A maintainer then sets it to public in the
 # package settings of the organization, because the CLI pulls with no login.
 on:
@@ -120,3 +124,42 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.join.outputs.digest }}
           push-to-registry: true
+
+  ecr:
+    needs: build
+    # A fork has no such variables.
+    if: vars.DATA_READER_ECR_REPOSITORY != '' && vars.DATA_READER_ECR_ROLE != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    env:
+      REPOSITORY: ${{ vars.DATA_READER_ECR_REPOSITORY }}
+    steps:
+      - name: Read the region from the name of the registry
+        id: registry
+        run: echo "region=$(cut -d . -f 4 <<< "$REPOSITORY")" >> "$GITHUB_OUTPUT"
+
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.DATA_READER_ECR_ROLE }}
+          aws-region: ${{ steps.registry.outputs.region }}
+          mask-aws-account-id: true
+
+      - name: Copy the arm64 image by its digest
+        env:
+          ARM64: ${{ needs.build.outputs.arm64 }}
+        run: |
+          tag="sha-${GITHUB_SHA::7}"
+          # A tag of this registry cannot move, and a second build of a commit has another digest.
+          published="$(aws ecr batch-get-image --repository-name "${REPOSITORY#*/}" --image-ids "imageTag=$tag" \
+            --query 'images[0].imageId.imageDigest' --output text)"
+          if [ "$published" != None ]; then
+            echo "::notice::The registry has $tag already, as $published. This run copies nothing."
+            exit 0
+          fi
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${REPOSITORY%%/*}"
+          # An index of one image is still an index, and Lambda refuses it.
+          docker buildx imagetools create --prefer-index=false --tag "$REPOSITORY:$tag" "$IMAGE@$ARM64"
+          test "$(docker buildx imagetools inspect "$REPOSITORY:$tag" --format '{{.Manifest.Digest}}')" = "$ARM64"
+          echo "Lambda: \`$tag@$ARM64\`" >> "$GITHUB_STEP_SUMMARY"
