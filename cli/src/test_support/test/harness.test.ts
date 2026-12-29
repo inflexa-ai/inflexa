@@ -1,9 +1,12 @@
+import type { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import { onCleanup } from "solid-js";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 
+import { db } from "../../db/primary.ts";
+import { migrations } from "../../db/primary_migrations.ts";
 import { env } from "../../lib/env.ts";
 import { runCli } from "../cli.ts";
 import { freshDb, resetDb } from "../db.ts";
@@ -19,6 +22,19 @@ describe("test preload (env sandbox)", () => {
         expect(env.dbPath.startsWith(tmpdir())).toBe(true);
     });
 });
+
+/** The schema, the number of the rows of each table, and the settings of the connection. Two migrated databases differ only in the times of their rows. */
+function contentOf(conn: Database): Record<"schema" | "versions" | "rows" | "settings", unknown[]> {
+    const tables = conn.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
+    return {
+        schema: conn.query("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name").all(),
+        versions: conn.query("SELECT version FROM _migrations ORDER BY version").all(),
+        rows: tables.map(({ name }) => [name, conn.query(`SELECT count(*) AS n FROM "${name}"`).get()]),
+        settings: ["journal_mode", "synchronous", "foreign_keys", "user_version", "busy_timeout", "cache_size"].map((name) =>
+            conn.query(`PRAGMA ${name}`).get(),
+        ),
+    };
+}
 
 describe("freshDb / resetDb", () => {
     // Leave no open handle or stray DB file for the sibling test files that share this process.
@@ -36,12 +52,22 @@ describe("freshDb / resetDb", () => {
         expect(tables).toContain("projects");
     });
 
+    test("a copy has what the migrations make", () => {
+        // An earlier test file can hold the bytes of the copy already, thus the reference comes from `db` and not from `freshDb`.
+        freshDb();
+        resetDb();
+        const migrated = contentOf(db()._unsafeUnwrap());
+
+        expect(migrated.versions).toHaveLength(migrations.length);
+        expect(contentOf(freshDb())).toEqual(migrated);
+    });
+
     test("wipes on-disk state between calls", () => {
         const first = freshDb();
         first.run("CREATE TABLE harness_probe (x INTEGER)");
         first.run("INSERT INTO harness_probe (x) VALUES (1)");
 
-        // Re-requesting resets: closes `first`, deletes the db file, reopens + re-migrates empty.
+        // Re-requesting resets: closes `first`, deletes the db file, opens an empty migrated one.
         const second = freshDb();
         const probe = second.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' AND name='harness_probe'").get();
         expect(probe).toBeNull();
