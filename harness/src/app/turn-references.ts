@@ -36,12 +36,11 @@ import {
     type ViewTurnReference,
 } from "../contracts/turn-references.js";
 import type { RegionPlace } from "../contracts/file-regions.js";
-import type { View } from "../contracts/view.js";
+import { pathsOfChart, type View } from "../contracts/view.js";
 import { holdsSecret, normalizeUnicode, redactSecrets } from "../input-sanitization.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { REGION_UNITS } from "../prompts/region-units.js";
-import { chartParts } from "../report-render/view-rows.js";
 
 /** Heading of the synthetic per-turn context record carrying attached references. */
 export const TURN_REFERENCES_HEADER = "[Attached References]";
@@ -445,7 +444,5 @@ export function pathsOfReference({ active }: ViewTurnReference): string[] {
 
 export function pathsOfView(view: View): string[] {
     if (!("source" in view)) return [];
-    if (view.kind !== "table" || view.chart === null) return [view.source.path];
-    const { trees, tests, track } = chartParts(view.chart);
-    return [view.source.path, ...[trees?.x, trees?.y, tests, track].flatMap((file) => (file === undefined ? [] : [file.dataPath]))];
+    return [view.source.path, ...(view.kind === "table" ? pathsOfChart(view.chart) : [])];
 }

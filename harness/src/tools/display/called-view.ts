@@ -11,7 +11,7 @@ import { pathsOfView } from "../../app/turn-references.js";
 import type { AgentSession } from "../../auth/types.js";
 import type { FileReferenceEntry } from "../../contracts/chat-parts.js";
 import { endedBy, isNew, type Members } from "../../contracts/view-ends.js";
-import { FileViewSchema, updateWith, ViewChartSchema, viewWith, ViewUpdateSchemas, type FileView, type ViewChart } from "../../contracts/view.js";
+import { FileViewSchema, pathsOfChart, updateWith, ViewChartSchema, viewWith, ViewUpdateSchemas, type FileView, type ViewChart } from "../../contracts/view.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { chartParts } from "../../report-render/view-rows.js";
 import { isSafeId, RUNS_ROOT, SYNTHESIS_STEP_ID } from "../../workspace/paths.js";
@@ -80,12 +80,6 @@ function startOf(open: FileView, asked: Members): FileView | undefined {
     const isOther = (open.kind === "table" && isNew(asked, "sheet", open.sheet)) || (open.kind === "image" && isNew(asked, "image", open.image));
     return isOther ? FileViewSchema.parse({ kind: open.kind, source: open.source, hideRegions: open.hideRegions }) : undefined;
 }
-
-const pathsOfChart = (chart: ViewChart | null): string[] => {
-    if (chart === null) return [];
-    const { trees, tests, track } = chartParts(chart);
-    return [trees?.x, trees?.y, tests, track].flatMap((file) => (file === undefined ? [] : [file.dataPath]));
-};
 
 /** Whether a path names a file of a step of a run, in the own analysis or in another one. Only a step writes there. */
 function isStepFile(path: string): boolean {

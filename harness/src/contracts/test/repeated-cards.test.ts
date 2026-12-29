@@ -53,16 +53,24 @@ describe("supersededFileReferences", () => {
         const TABLE = "conversation-sessions/t1/derived/counts.csv";
         const SCRIPT = "conversation-sessions/t1/scripts/c1.js";
 
-        function chartOf(path: string): PresentationPart {
-            const liveView = LiveViewSchema.parse({
-                version: VIEW_VERSION,
-                view: { kind: "table", source: { path }, chart: { type: "bar", x: "direction", y: "genes" } },
-            });
+        function chartOf(path: string, chart: object = { type: "bar", x: "direction", y: "genes" }): PresentationPart {
+            const liveView = LiveViewSchema.parse({ version: VIEW_VERSION, view: { kind: "table", source: { path }, chart } });
             return { type: "data-presentation", id: "pres-a", content: { kind: "svg", markup: "<svg/>" }, liveView };
         }
 
         test("the chart is the one card when the script wrote only its table", () => {
             expect([...supersededFileReferences([card("fr-a", TABLE, SCRIPT), chartOf(`/A/${TABLE}`)])]).toEqual([[0, null]]);
+        });
+
+        test("each table that the chart reads beside its own leaves the card too", () => {
+            const [first, second] = ["conversation-sessions/t1/derived/first.csv", "conversation-sessions/t1/derived/second.csv"];
+            const tree = (path: string) => ({ dataPath: `/A/${path}`, parent: "parent", child: "child", height: "height" });
+            const heatmap = { type: "heatmap", x: "sample", y: "gene", value: "z", trees: { x: tree(first), y: tree(second) } };
+            const track = { dataPath: `/A/${first}`, start: "from", end: "to", label: "domain" };
+            const lollipop = { type: "lollipop", x: "position", y: "count", track };
+
+            expect([...supersededFileReferences([card("fr-a", TABLE, first, second, SCRIPT), chartOf(`/A/${TABLE}`, heatmap)])]).toEqual([[0, null]]);
+            expect([...supersededFileReferences([card("fr-a", TABLE, first, SCRIPT), chartOf(`/A/${TABLE}`, lollipop)])]).toEqual([[0, null]]);
         });
 
         test("another file of the script keeps its card, with the script", () => {
