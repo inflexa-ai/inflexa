@@ -111,6 +111,8 @@ export type ReadBodyOpts = {
     readonly optional?: boolean;
     /** The byte limit of the body, for a route that states its own limit. The default is {@link MAX_BODY_BYTES}. */
     readonly maxBytes?: number;
+    /** The message for a person about a body that `schema` refuses, or `undefined` for the general one. */
+    readonly messageOf?: (error: z.ZodError) => string | undefined;
 };
 
 /**
@@ -133,7 +135,8 @@ export async function readBody<T>(c: Context, schema: ZodType<T>, opts: ReadBody
     const parsed = JSON.parseResult(opts.optional === true && body.text.trim() === "" ? "{}" : body.text, schema);
     if (parsed.isOk()) return ok(parsed.value);
     if (parsed.error.type === "malformed") return err(apiError(c, "invalid_json", "The body is not JSON."));
-    return err(apiError(c, "validation_error", "A field of the body is not correct.", z.flattenError(parsed.error.error)));
+    const refused = parsed.error.error;
+    return err(apiError(c, "validation_error", opts.messageOf?.(refused) ?? "A field of the body is not correct.", z.flattenError(refused)));
 }
 
 /**
