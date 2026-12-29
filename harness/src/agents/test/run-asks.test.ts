@@ -4,7 +4,8 @@ import type { Pool } from "pg";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { withTransaction } from "../../lib/db-result.js";
 import { insertRunAgent, runAgentThreadIdOf } from "../../state/agent-instances.js";
-import { openRunAsksOf, openRunAsksOfRuns, type RunAskDetail } from "../run-asks.js";
+import { createPool } from "../../lib/storage.js";
+import { createSuggestAnswerTool, openRunAsksOf, openRunAsksOfRuns, type RunAskDetail } from "../run-asks.js";
 
 const RUN_A = "11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const RUN_B = "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -78,5 +79,20 @@ describe("the open asks of the run agents", () => {
 
         expect((await openRunAsksOfRuns(pool, []))._unsafeUnwrap()).toEqual([]);
         expect((await openRunAsksOfRuns(pool, [], { analysisId: ANALYSIS_A }))._unsafeUnwrap()).toEqual([]);
+    });
+});
+
+describe("suggest_answer", () => {
+    it("takes only what the person sees on the card, because the run agent gets the same text", () => {
+        const { inputSchema } = createSuggestAnswerTool({
+            pool: createPool({ host: "127.0.0.1", port: "1", database: "none", user: "none", password: "none", sslMode: "disable" }),
+        });
+        const takes = (text: string): boolean => inputSchema.safeParse({ to: "run-3f9a1c2e", text }).success;
+
+        expect(takes("Drop C3.\nIts library is 40 % below the median.")).toBe(true);
+        expect(takes("Drop C3.\u200b")).toBe(false);
+        expect(takes("Keep C3.\rDrop C3.")).toBe(false);
+        expect(takes("Drop C3. \u202eevitan")).toBe(false);
+        expect(takes(`Drop C3.${String.fromCodePoint(0xe0041)}`)).toBe(false);
     });
 });

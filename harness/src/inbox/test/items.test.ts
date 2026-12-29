@@ -151,7 +151,7 @@ describe("the return of the items of a canceled turn", () => {
 describe("the kind registry", () => {
     it("opens each notification with the envelope that asks for an answer in proportion", () => {
         expect(NOTIFICATION_ENVELOPE).toBe(
-            "This is a system notification, not a message of the user. Answer in proportion to the conversation. If the result needs nothing more, say so in one or two sentences. Do not start new work that nobody asked for. When in doubt, do less.",
+            "This is a system notification, not a message of the user. Answer in proportion to the conversation. If the result needs nothing more, say so in one or two sentences. Do not start new work that nobody asked for. When something stopped, end with what you can do about it, or with what the person can give. When in doubt, do less.",
         );
     });
 
