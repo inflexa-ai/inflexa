@@ -1,0 +1,3177 @@
+{
+    "mkdir": {
+        "acts": [
+            {
+                "line": "mkdir -p output && echo 1 > output/x.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/output",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/output",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/output/x.csv",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/output": "folder",
+                    "runs/{run}/s/output/x.csv": "file:347348579:2:1798593176575077991:1798593176575077991"
+                }
+            },
+            {
+                "line": "echo hello",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/output",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/output": "folder"
+                }
+            },
+            {
+                "line": "mkdir empty",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/empty",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/output",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/empty",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/empty": "folder",
+                    "runs/{run}/s/output": "folder"
+                }
+            },
+            {
+                "line": "echo again",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/empty",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/output",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/empty": "folder",
+                    "runs/{run}/s/output": "folder"
+                }
+            }
+        ],
+        "results": {
+            "output/x.csv": "1\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/output": "folder",
+            "runs/{run}/s/output/x.csv": "file:347348579:2:1798593176575077991:1798593176575077991"
+        }
+    },
+    "folderMoveWriter": {
+        "acts": [
+            {
+                "line": "mkdir -p out && echo old > out/x.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out/x.csv",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/out": "folder",
+                    "runs/{run}/s/out/x.csv": "file:347348573:4:1798593176522521689:1798593176522521689"
+                }
+            },
+            {
+                "line": "mkdir -p tmpnew && echo new > tmpnew/x.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/tmpnew",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/tmpnew",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/tmpnew/x.csv",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/out": "folder",
+                    "runs/{run}/s/tmpnew": "folder",
+                    "runs/{run}/s/tmpnew/x.csv": "file:347348582:4:1798593176935049051:1798593176935049051"
+                }
+            },
+            {
+                "line": "mv out old && mv tmpnew out",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/old",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/tmpnew",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/old",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/tmpnew",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/tmpnew": "gone",
+                    "runs/{run}/s/old": "folder",
+                    "runs/{run}/s/out": "folder"
+                }
+            },
+            {
+                "line": "cat out/x.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/old",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out/x.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/old": "folder",
+                    "runs/{run}/s/out": "folder",
+                    "runs/{run}/s/out/x.csv": "file:347348582:4:1798593176935049051:1798593176935049051"
+                }
+            }
+        ],
+        "results": {
+            "out/x.csv": "new\n",
+            "old/x.csv": "old\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/old": "folder",
+            "runs/{run}/s/out": "folder",
+            "runs/{run}/s/out/x.csv": "file:347348582:4:1798593176935049051:1798593176935049051",
+            "runs/{run}/s/old/x.csv": "file:347348573:4:1798593176522521689:1798593176522521689"
+        }
+    },
+    "folderMoveRead": {
+        "acts": [
+            {
+                "line": "TOOL cfg/a.yaml A",
+                "path": "cfg/a.yaml",
+                "content": "A\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/cfg": "folder",
+                    "runs/{run}/s/cfg/a.yaml": "file:347348575:2:1798593176553530470:1798593176553713344"
+                }
+            },
+            {
+                "line": "mkdir n && echo B > n/a.yaml",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n/a.yaml",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/cfg": "folder",
+                    "runs/{run}/s/n": "folder",
+                    "runs/{run}/s/n/a.yaml": "file:347348577:2:1798593176563095979:1798593176563095979"
+                }
+            },
+            {
+                "line": "mv cfg cfg.old && mv n cfg",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg.old",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg.old",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/n": "gone",
+                    "runs/{run}/s/cfg": "folder",
+                    "runs/{run}/s/cfg.old": "folder"
+                }
+            },
+            {
+                "line": "cat cfg/a.yaml",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg.old",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg/a.yaml",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/cfg.old": "folder",
+                    "runs/{run}/s/cfg": "folder",
+                    "runs/{run}/s/cfg/a.yaml": "file:347348577:2:1798593176563095979:1798593176563095979"
+                }
+            }
+        ],
+        "results": {
+            "cfg/a.yaml": "B\n",
+            "cfg.old/a.yaml": "A\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/cfg": "folder",
+            "runs/{run}/s/cfg.old": "folder",
+            "runs/{run}/s/cfg/a.yaml": "file:347348577:2:1798593176563095979:1798593176563095979",
+            "runs/{run}/s/cfg.old/a.yaml": "file:347348575:2:1798593176553530470:1798593176553713344"
+        }
+    },
+    "background": {
+        "acts": [
+            {
+                "line": "(while [ ! -e /{analysis}/go ]; do sleep 0.1; done; echo from-c0 > bg.csv) >/dev/null 2>&1 &",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {}
+            },
+            {
+                "line": "touch /{analysis}/go; sleep 2; ls bg.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/bg.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/go",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/bg.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/bg.csv": "file:347348584:8:1798593177310743961:1798593177310743961"
+                }
+            },
+            {
+                "line": "cat bg.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/bg.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/bg.csv": "file:347348584:8:1798593177310743961:1798593177310743961"
+                }
+            }
+        ],
+        "results": {
+            "bg.csv": "from-c0\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/bg.csv": "file:347348584:8:1798593177310743961:1798593177310743961"
+        }
+    },
+    "backgroundBetween": {
+        "acts": [
+            {
+                "line": "(while [ ! -e /{analysis}/go ]; do sleep 0.1; done; echo late > x.csv) >/dev/null 2>&1 &",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {}
+            },
+            {
+                "line": "echo early > x.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/x.csv": "file:347350096:6:1798593181853262913:1798593181853262913"
+                }
+            },
+            {
+                "line": "cat x.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/x.csv": "file:347350096:5:1798593182552930434:1798593182552930434"
+                }
+            }
+        ],
+        "results": {
+            "x.csv": "late\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/x.csv": "file:347350096:5:1798593182552930434:1798593182552930434"
+        }
+    },
+    "link": {
+        "acts": [
+            {
+                "line": "echo one > a.csv && ln -s a.csv link.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.csv",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/link.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/a.csv": "file:347350071:4:1798593181480720964:1798593181480720964"
+                }
+            },
+            {
+                "line": "cat link.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/a.csv": "file:347350071:4:1798593181480720964:1798593181480720964"
+                }
+            },
+            {
+                "line": "echo two > a.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.csv",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/a.csv": "file:347350071:4:1798593182736873072:1798593182736873072"
+                }
+            },
+            {
+                "line": "cat link.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/a.csv": "file:347350071:4:1798593182736873072:1798593182736873072"
+                }
+            }
+        ],
+        "results": {
+            "a.csv": "two\n",
+            "link.csv": "two\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/a.csv": "file:347350071:4:1798593182736873072:1798593182736873072"
+        }
+    },
+    "linkWrite": {
+        "acts": [
+            {
+                "line": "echo one > a.csv && ln -s a.csv link.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.csv",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/link.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/a.csv": "file:347350075:4:1798593181559618167:1798593181559618167"
+                }
+            },
+            {
+                "line": "echo two > link.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.csv",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/a.csv": "file:347350075:4:1798593182200785879:1798593182200785879"
+                }
+            },
+            {
+                "line": "cat a.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/a.csv": "file:347350075:4:1798593182200785879:1798593182200785879"
+                }
+            }
+        ],
+        "results": {
+            "a.csv": "two\n",
+            "link.csv": "two\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/a.csv": "file:347350075:4:1798593182200785879:1798593182200785879"
+        }
+    },
+    "newFolderMove": {
+        "acts": [
+            {
+                "line": "mkdir -p fresh && echo five > part.tmp && mv part.tmp fresh/final.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/fresh",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/fresh",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/part.tmp",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/part.tmp",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/part.tmp": "gone",
+                    "runs/{run}/s/fresh": "folder"
+                }
+            },
+            {
+                "line": "cat fresh/final.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/fresh",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/fresh/final.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/fresh": "folder",
+                    "runs/{run}/s/fresh/final.csv": "file:347350095:5:1798593181783791762:1798593181784390388"
+                }
+            },
+            {
+                "line": "echo six > fresh/final.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/fresh",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/fresh/final.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/fresh/final.csv",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/fresh": "folder",
+                    "runs/{run}/s/fresh/final.csv": "file:347350095:4:1798593183052659798:1798593183052659798"
+                }
+            }
+        ],
+        "results": {
+            "fresh/final.csv": "six\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/fresh": "folder",
+            "runs/{run}/s/fresh/final.csv": "file:347350095:4:1798593183052659798:1798593183052659798"
+        }
+    },
+    "overwrite": {
+        "acts": [
+            {
+                "line": "TOOL s.sh echo 1 > out.csv",
+                "path": "s.sh",
+                "content": "echo 1 > out.csv\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/s.sh": "file:347353069:17:1798593187662622700:1798593187662703159"
+                }
+            },
+            {
+                "line": "sh s.sh",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/s.sh",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/out.csv": "file:347353072:2:1798593187667503080:1798593187667503080",
+                    "runs/{run}/s/s.sh": "file:347353069:17:1798593187662622700:1798593187662703159"
+                }
+            },
+            {
+                "line": "sh s.sh",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/s.sh",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/out.csv": "file:347353072:2:1798593188287533565:1798593188287533565",
+                    "runs/{run}/s/s.sh": "file:347353069:17:1798593187662622700:1798593187662703159"
+                }
+            }
+        ],
+        "results": {
+            "out.csv": "1\n",
+            "s.sh": "echo 1 > out.csv\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/out.csv": "file:347353072:2:1798593188287533565:1798593188287533565",
+            "runs/{run}/s/s.sh": "file:347353069:17:1798593187662622700:1798593187662703159"
+        }
+    },
+    "edited": {
+        "acts": [
+            {
+                "line": "TOOL s.sh cat in.txt > out.csv",
+                "path": "s.sh",
+                "content": "cat in.txt > out.csv\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/s.sh": "file:347353070:21:1798593187662944784:1798593187663104201"
+                }
+            },
+            {
+                "line": "echo in > in.txt",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/in.txt",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/in.txt",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/in.txt": "file:347353071:3:1798593187666888830:1798593187666888830"
+                }
+            },
+            {
+                "line": "sh s.sh",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/in.txt",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/s.sh",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/in.txt": "file:347353071:3:1798593187666888830:1798593187666888830",
+                    "runs/{run}/s/s.sh": "file:347353070:21:1798593187662944784:1798593187663104201",
+                    "runs/{run}/s/out.csv": "file:347353084:3:1798593188300544577:1798593188300544577"
+                }
+            },
+            {
+                "line": "TOOL s.sh cat in.txt in.txt > out.csv",
+                "path": "s.sh",
+                "content": "cat in.txt in.txt > out.csv\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/s.sh": "file:347353099:28:1798593188923304440:1798593188923425815"
+                }
+            },
+            {
+                "line": "sh s.sh",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/in.txt",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/s.sh",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/s.sh",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/s.sh",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/in.txt": "file:347353071:3:1798593187666888830:1798593187666888830",
+                    "runs/{run}/s/s.sh": "file:347353099:28:1798593188923304440:1798593188923425815",
+                    "runs/{run}/s/out.csv": "file:347353084:6:1798593188926170734:1798593188926170734"
+                }
+            }
+        ],
+        "results": {
+            "in.txt": "in\n",
+            "out.csv": "in\nin\n",
+            "s.sh": "cat in.txt in.txt > out.csv\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/in.txt": "file:347353071:3:1798593187666888830:1798593187666888830",
+            "runs/{run}/s/s.sh": "file:347353099:28:1798593188923304440:1798593188923425815",
+            "runs/{run}/s/out.csv": "file:347353084:6:1798593188926170734:1798593188926170734"
+        }
+    },
+    "chmod": {
+        "acts": [
+            {
+                "line": "TOOL s.sh echo hi > out.csv",
+                "path": "s.sh",
+                "content": "echo hi > out.csv\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/s.sh": "file:347353075:18:1798593187814417516:1798593187814521141"
+                }
+            },
+            {
+                "line": "chmod +x s.sh && ./s.sh",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/s.sh",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/out.csv": "file:347353076:3:1798593187818349062:1798593187818349062",
+                    "runs/{run}/s/s.sh": "file:347353075:18:1798593187814417516:1798593187817654144"
+                }
+            },
+            {
+                "line": "sh s.sh",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/s.sh",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/out.csv": "file:347353076:3:1798593188438713963:1798593188438713963",
+                    "runs/{run}/s/s.sh": "file:347353075:18:1798593187814417516:1798593187817654144"
+                }
+            }
+        ],
+        "results": {
+            "out.csv": "hi\n",
+            "s.sh": "echo hi > out.csv\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/out.csv": "file:347353076:3:1798593188438713963:1798593188438713963",
+            "runs/{run}/s/s.sh": "file:347353075:18:1798593187814417516:1798593187817654144"
+        }
+    },
+    "sedInPlace": {
+        "acts": [
+            {
+                "line": "TOOL de.R A",
+                "path": "de.R",
+                "content": "A\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/de.R": "file:347353077:2:1798593188046886078:1798593188046993245"
+                }
+            },
+            {
+                "line": "sed -i s/A/B/ de.R",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/de.R",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/de.R",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/sedqRnWqX",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/sedqRnWqX",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/sedqRnWqX": "gone",
+                    "runs/{run}/s/de.R": "file:347353078:2:1798593188053889876:1798593188054028710"
+                }
+            },
+            {
+                "line": "cat de.R",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/de.R",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/de.R": "file:347353078:2:1798593188053889876:1798593188054028710"
+                }
+            }
+        ],
+        "results": {
+            "de.R": "B\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/de.R": "file:347353078:2:1798593188053889876:1798593188054028710"
+        }
+    },
+    "restore": {
+        "acts": [
+            {
+                "line": "TOOL x A",
+                "path": "x",
+                "content": "A\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/x": "file:347353122:2:1798593189406079706:1798593189406225790"
+                }
+            },
+            {
+                "line": "TOOL x B",
+                "path": "x",
+                "content": "B\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/x": "file:347353123:2:1798593189413549755:1798593189413708297"
+                }
+            },
+            {
+                "line": "echo A > x",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/x": "file:347353123:2:1798593189425906726:1798593189425906726"
+                }
+            },
+            {
+                "line": "cat x",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/x": "file:347353123:2:1798593189425906726:1798593189425906726"
+                }
+            }
+        ],
+        "results": {
+            "x": "A\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/x": "file:347353123:2:1798593189425906726:1798593189425906726"
+        }
+    },
+    "tempFile": {
+        "acts": [
+            {
+                "line": "echo t > t.tmp && cat t.tmp > r.csv && rm t.tmp",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.csv",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t.tmp",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.csv",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t.tmp",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t.tmp",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/t.tmp": "gone",
+                    "runs/{run}/s/r.csv": "file:347353129:2:1798593189560807483:1798593189560807483"
+                }
+            },
+            {
+                "line": "cat r.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/r.csv": "file:347353129:2:1798593189560807483:1798593189560807483"
+                }
+            }
+        ],
+        "results": {
+            "r.csv": "t\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/r.csv": "file:347353129:2:1798593189560807483:1798593189560807483"
+        }
+    },
+    "python": {
+        "acts": [
+            {
+                "line": "python3 -c 'import os; os.makedirs(\"out\"); open(\"out/t.csv\",\"w\").write(\"1\\n\"); print(open(\"out/t.csv\").read())'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out/t.csv",
+                            "layers": ["preload", "python"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out/t.csv",
+                            "layers": ["preload", "python"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/out": "folder",
+                    "runs/{run}/s/out/t.csv": "file:347354551:2:1798593189918030876:1798593189918030876"
+                }
+            },
+            {
+                "line": "python3 -c 'print(open(\"out/t.csv\").read())'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out/t.csv",
+                            "layers": ["inotify", "preload", "python"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/out": "folder",
+                    "runs/{run}/s/out/t.csv": "file:347354551:2:1798593189918030876:1798593189918030876"
+                }
+            },
+            {
+                "line": "python3 -c 'open(\"out/t.csv\",\"w\").write(\"2\\n\")'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out/t.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out/t.csv",
+                            "layers": ["preload", "python"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/out": "folder",
+                    "runs/{run}/s/out/t.csv": "file:347354551:2:1798593191225606495:1798593191225606495"
+                }
+            }
+        ],
+        "results": {
+            "out/t.csv": "2\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/out": "folder",
+            "runs/{run}/s/out/t.csv": "file:347354551:2:1798593191225606495:1798593191225606495"
+        }
+    },
+    "r": {
+        "acts": [
+            {
+                "line": "Rscript -e 'write.csv(data.frame(a=1),\"r.csv\")'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/r.csv": "file:347354565:13:1798593190164462035:1798593190164462035"
+                }
+            },
+            {
+                "line": "Rscript -e 'x<-read.csv(\"r.csv\"); print(x)'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.csv",
+                            "layers": ["inotify", "preload", "r"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/r.csv": "file:347354565:13:1798593190164462035:1798593190164462035"
+                }
+            },
+            {
+                "line": "Rscript -e 'write.csv(data.frame(a=2),\"r.csv\")'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.csv",
+                            "layers": ["inotify", "r"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.csv",
+                            "layers": ["preload", "r"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/r.csv": "file:347354565:13:1798593191717240895:1798593191717240895"
+                }
+            },
+            {
+                "line": "Rscript -e 'x<-read.csv(\"r.csv\"); write.csv(x,\"r2.csv\")'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.csv",
+                            "layers": ["inotify", "preload", "r"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r2.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r2.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/r2.csv": "file:347357024:19:1798593192572961736:1798593192572961736",
+                    "runs/{run}/s/r.csv": "file:347354565:13:1798593191717240895:1798593191717240895"
+                }
+            }
+        ],
+        "results": {
+            "r.csv": "\"\",\"a\"\n\"1\",2\n",
+            "r2.csv": "\"\",\"X\",\"a\"\n\"1\",1,2\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/r.csv": "file:347354565:13:1798593191717240895:1798593191717240895",
+            "runs/{run}/s/r2.csv": "file:347357024:19:1798593192572961736:1798593192572961736"
+        }
+    },
+    "manyFolders": {
+        "acts": [
+            {
+                "line": "TOOL z/de.R A",
+                "path": "z/de.R",
+                "content": "A\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/z": "folder",
+                    "runs/{run}/s/z/de.R": "file:347355594:2:1798593191210589897:1798593191210688689"
+                }
+            },
+            {
+                "line": "sed -i s/A/B/ z/de.R",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/z/de.R",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/z": "folder",
+                    "runs/{run}/s/z/de.R": "file:347355597:2:1798593191273006250:1798593191273140958"
+                }
+            },
+            {
+                "line": "cat z/de.R",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/z/de.R",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/z": "folder",
+                    "runs/{run}/s/z/de.R": "file:347355597:2:1798593191273006250:1798593191273140958"
+                }
+            },
+            {
+                "line": "echo one > z/x.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/z/x.csv",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/z": "folder",
+                    "runs/{run}/s/z/x.csv": "file:347357026:4:1798593192634455297:1798593192634455297"
+                }
+            },
+            {
+                "line": "sed -i s/one/two/ z/x.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/z/x.csv",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/z": "folder",
+                    "runs/{run}/s/z/x.csv": "file:347357059:4:1798593193133283204:1798593193133419663"
+                }
+            }
+        ],
+        "results": {
+            "z/de.R": "B\n",
+            "z/x.csv": "two\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/z": "folder",
+            "runs/{run}/s/z/x.csv": "file:347357059:4:1798593193133283204:1798593193133419663",
+            "runs/{run}/s/z/de.R": "file:347355597:2:1798593191273006250:1798593191273140958"
+        }
+    },
+    "movedOver": {
+        "acts": [
+            {
+                "line": "TOOL x.csv A",
+                "path": "x.csv",
+                "content": "A\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/x.csv": "file:347355598:2:1798593191540537972:1798593191540651846"
+                }
+            },
+            {
+                "line": "echo B > t.csv && cat x.csv && mv t.csv x.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t.csv",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t.csv",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/t.csv": "gone",
+                    "runs/{run}/s/x.csv": "file:347355599:2:1798593191543430308:1798593191545288309"
+                }
+            },
+            {
+                "line": "cat x.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/x.csv": "file:347355599:2:1798593191543430308:1798593191545288309"
+                }
+            }
+        ],
+        "results": {
+            "x.csv": "B\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/x.csv": "file:347355599:2:1798593191543430308:1798593191545288309"
+        }
+    },
+    "append": {
+        "acts": [
+            {
+                "line": "TOOL log.txt A",
+                "path": "log.txt",
+                "content": "A\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/log.txt": "file:347357028:2:1798593192746941532:1798593192747115199"
+                }
+            },
+            {
+                "line": "echo B >> log.txt",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/log.txt",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/log.txt",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/log.txt": "file:347357028:4:1798593192794260121:1798593192794260121"
+                }
+            },
+            {
+                "line": "true >> log.txt",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/log.txt",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/log.txt",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/log.txt": "file:347357028:4:1798593192794260121:1798593192794260121"
+                }
+            },
+            {
+                "line": "cat log.txt",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/log.txt",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/log.txt": "file:347357028:4:1798593192794260121:1798593192794260121"
+                }
+            }
+        ],
+        "results": {
+            "log.txt": "A\nB\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/log.txt": "file:347357028:4:1798593192794260121:1798593192794260121"
+        }
+    },
+    "removeFolder": {
+        "acts": [
+            {
+                "line": "mkdir t && echo 1 > t/a",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t/a",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/t": "folder",
+                    "runs/{run}/s/t/a": "file:347357075:2:1798593193340985159:1798593193340985159"
+                }
+            },
+            {
+                "line": "cat t/a",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t/a",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/t": "folder",
+                    "runs/{run}/s/t/a": "file:347357075:2:1798593193340985159:1798593193340985159"
+                }
+            },
+            {
+                "line": "rm -r t",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t/a",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/t": "gone",
+                    "runs/{run}/s/t/a": "gone"
+                }
+            },
+            {
+                "line": "ls",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {}
+            },
+            {
+                "line": "mkdir -p a/b",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/a": "folder"
+                }
+            },
+            {
+                "line": "rm -r a",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a/b",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a/b",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/a": "gone",
+                    "runs/{run}/s/a/b": "gone"
+                }
+            }
+        ],
+        "results": {},
+        "looks": {}
+    },
+    "folderSwap": {
+        "acts": [
+            {
+                "line": "TOOL cfg/a.yaml A",
+                "path": "cfg/a.yaml",
+                "content": "A\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/cfg": "folder",
+                    "runs/{run}/s/cfg/a.yaml": "file:349567413:2:1798598214459270606:1798598214459447856"
+                }
+            },
+            {
+                "line": "mkdir n && echo B > n/a.yaml",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n/a.yaml",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/n": "folder",
+                    "runs/{run}/s/cfg": "folder",
+                    "runs/{run}/s/n/a.yaml": "file:349567419:2:1798598214471185457:1798598214471185457"
+                }
+            },
+            {
+                "line": "mv cfg old && mv n cfg && cat cfg/a.yaml && mv cfg n && mv old cfg",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg/a.yaml",
+                            "layers": ["preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n/a.yaml",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/old",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/old",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/old": "gone",
+                    "runs/{run}/s/n": "folder",
+                    "runs/{run}/s/cfg": "folder",
+                    "runs/{run}/s/n/a.yaml": "file:349567419:2:1798598214471185457:1798598214471185457",
+                    "runs/{run}/s/cfg/a.yaml": "file:349567413:2:1798598214459270606:1798598214459447856"
+                }
+            },
+            {
+                "line": "cat cfg/a.yaml",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg/a.yaml",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/cfg": "folder",
+                    "runs/{run}/s/n": "folder",
+                    "runs/{run}/s/cfg/a.yaml": "file:349567413:2:1798598214459270606:1798598214459447856"
+                }
+            }
+        ],
+        "results": {
+            "n/a.yaml": "B\n",
+            "cfg/a.yaml": "A\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/cfg": "folder",
+            "runs/{run}/s/n": "folder",
+            "runs/{run}/s/n/a.yaml": "file:349567419:2:1798598214471185457:1798598214471185457",
+            "runs/{run}/s/cfg/a.yaml": "file:349567413:2:1798598214459270606:1798598214459447856"
+        }
+    },
+    "fileToFolder": {
+        "acts": [
+            {
+                "line": "TOOL x A",
+                "path": "x",
+                "content": "A\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/x": "file:349163350:2:1798597034586033680:1798597034586119638"
+                }
+            },
+            {
+                "line": "cat x && rm x && mkdir x",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/x": "folder"
+                }
+            }
+        ],
+        "results": {},
+        "looks": {}
+    },
+    "staticThenMove": {
+        "acts": [
+            {
+                "line": "TOOL x.csv A",
+                "path": "x.csv",
+                "content": "A\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/x.csv": "file:349163086:2:1798596980336080366:1798596980336287450"
+                }
+            },
+            {
+                "line": "cc -static -o /tmp/rcat rcat.c",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {}
+            },
+            {
+                "line": "/tmp/rcat x.csv > t.csv && echo more >> t.csv && mv t.csv x.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t.csv",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t.csv",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t.csv",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/t.csv": "gone",
+                    "runs/{run}/s/x.csv": "file:349163102:7:1798596981752157296:1798596981769110695"
+                }
+            }
+        ],
+        "results": {
+            "x.csv": "A\nmore\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/x.csv": "file:349163102:7:1798596981752157296:1798596981769110695"
+        }
+    },
+    "sqliteSelect": {
+        "acts": [
+            {
+                "line": "python3 -c 'import sqlite3; c=sqlite3.connect(\"r.db\"); r=c.execute(\"create table t as select 7 as a\").fetchall(); c.commit()'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db-journal",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db-journal",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/r.db-journal": "gone",
+                    "runs/{run}/s/r.db": "file:349448843:8192:1798597526708780999:1798597526708780999"
+                }
+            },
+            {
+                "line": "python3 -c 'import sqlite3; c=sqlite3.connect(\"r.db\"); r=c.execute(\"select a from t\").fetchall(); c.commit(); open(\"out.csv\",\"w\").write(str(r))'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify", "preload", "python"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/out.csv": "file:349448864:6:1798597527332374001:1798597527332374001",
+                    "runs/{run}/s/r.db": "file:349448843:8192:1798597526708780999:1798597526708780999"
+                }
+            },
+            {
+                "line": "cat r.db > /dev/null",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/r.db": "file:349448843:8192:1798597526708780999:1798597526708780999"
+                }
+            }
+        ],
+        "results": {
+            "out.csv": "[(7,)]",
+            "r.db": "db"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/out.csv": "file:349448864:6:1798597527332374001:1798597527332374001",
+            "runs/{run}/s/r.db": "file:349448843:8192:1798597526708780999:1798597526708780999"
+        }
+    },
+    "sqliteInsert": {
+        "acts": [
+            {
+                "line": "python3 -c 'import sqlite3; c=sqlite3.connect(\"r.db\"); c.execute(\"create table t(a)\"); c.commit()'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db-journal",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db-journal",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db-journal",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/r.db-journal": "gone",
+                    "runs/{run}/s/r.db": "file:349163084:8192:1798596980334859239:1798596980334859239"
+                }
+            },
+            {
+                "line": "python3 -c 'import sqlite3; c=sqlite3.connect(\"r.db\"); c.execute(\"insert into t values(1)\"); c.commit()'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db",
+                            "layers": ["preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db-journal",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/r.db-journal",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/r.db-journal": "gone",
+                    "runs/{run}/s/r.db": "file:349163084:8192:1798596981010735139:1798596981010735139"
+                }
+            }
+        ],
+        "results": {
+            "r.db": "db"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/r.db": "file:349163084:8192:1798596981010735139:1798596981010735139"
+        }
+    },
+    "scriptOnlyWritten": {
+        "acts": [
+            {
+                "line": "echo 'print(1)' > gen.py",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/gen.py",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/gen.py",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/gen.py": "file:350663764:9:1798599660460830024:1798599660460830024"
+                }
+            },
+            {
+                "line": "true",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {}
+            }
+        ],
+        "results": {
+            "gen.py": "print(1)\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/gen.py": "file:350663764:9:1798599660460830024:1798599660460830024"
+        }
+    },
+    "scriptHeredocPy": {
+        "acts": [
+            {
+                "line": "cat > a.py <<'E'\nprint(1)\nE\npython3 a.py",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.py",
+                            "layers": ["inotify", "preload", "python"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.py",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/a.py": "file:350663763:9:1798599660461180899:1798599660461180899"
+                }
+            },
+            {
+                "line": "python3 a.py",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.py",
+                            "layers": ["inotify", "preload", "python"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/a.py": "file:350663763:9:1798599660461180899:1798599660461180899"
+                }
+            }
+        ],
+        "results": {
+            "a.py": "print(1)\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/a.py": "file:350663763:9:1798599660461180899:1798599660461180899"
+        }
+    },
+    "moveSelect": {
+        "acts": [
+            {
+                "line": "mkdir t && python3 -c 'import sqlite3; c=sqlite3.connect(\"t/r.db\"); r=c.execute(\"create table t as select 7 as a\").fetchall(); c.commit()' && mv t db",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t/r.db",
+                            "layers": ["preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t/r.db-journal",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t/r.db-journal",
+                            "layers": ["preload"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/t": "gone",
+                    "runs/{run}/s/db": "folder",
+                    "runs/{run}/s/t/r.db": "gone",
+                    "runs/{run}/s/t/r.db-journal": "gone"
+                }
+            },
+            {
+                "line": "python3 -c 'import sqlite3; c=sqlite3.connect(\"db/r.db\"); r=c.execute(\"select a from t\").fetchall(); c.commit(); open(\"out.csv\",\"w\").write(str(r))'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db/r.db",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db/r.db",
+                            "layers": ["preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify", "preload", "python"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/out.csv": "file:351023874:6:1798600756203359882:1798600756203359882",
+                    "runs/{run}/s/db": "folder",
+                    "runs/{run}/s/db/r.db": "file:351023869:8192:1798600755529057372:1798600755529057372"
+                }
+            }
+        ],
+        "results": {
+            "out.csv": "[(7,)]",
+            "db/r.db": "db"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/out.csv": "file:351023874:6:1798600756203359882:1798600756203359882",
+            "runs/{run}/s/db": "folder",
+            "runs/{run}/s/db/r.db": "file:351023869:8192:1798600755529057372:1798600755529057372"
+        }
+    },
+    "lateSwap": {
+        "acts": [
+            {
+                "line": "TOOL cfg/a.yaml A",
+                "path": "cfg/a.yaml",
+                "content": "A\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/cfg": "folder",
+                    "runs/{run}/s/cfg/a.yaml": "file:350699772:2:1798599862791674402:1798599862791865694"
+                }
+            },
+            {
+                "line": "mkdir n && echo B > n/a.yaml",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n/a.yaml",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/cfg": "folder",
+                    "runs/{run}/s/n": "folder",
+                    "runs/{run}/s/n/a.yaml": "file:350699774:2:1798599862799236951:1798599862799236951"
+                }
+            },
+            {
+                "line": "(mv cfg old; mv n cfg; sleep 4; mv cfg n; mv old cfg) >/dev/null 2>&1 & sleep 1",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/old",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/old",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/n": "gone",
+                    "runs/{run}/s/old": "folder",
+                    "runs/{run}/s/cfg": "folder"
+                }
+            },
+            {
+                "line": "LATE 6000 cat cfg/a.yaml > out.txt",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg/a.yaml",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/old",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.txt",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.txt",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/old": "gone",
+                    "runs/{run}/s/cfg": "folder",
+                    "runs/{run}/s/out.txt": "file:350699786:2:1798599865044627684:1798599865044627684",
+                    "runs/{run}/s/cfg/a.yaml": "file:350699772:2:1798599862791674402:1798599862791865694"
+                }
+            },
+            {
+                "line": "cat out.txt",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/cfg",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/n",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.txt",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/cfg": "folder",
+                    "runs/{run}/s/n": "folder",
+                    "runs/{run}/s/out.txt": "file:350699786:2:1798599865044627684:1798599865044627684"
+                }
+            }
+        ],
+        "results": {
+            "out.txt": "B\n",
+            "n/a.yaml": "B\n",
+            "cfg/a.yaml": "A\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/n": "folder",
+            "runs/{run}/s/cfg": "folder",
+            "runs/{run}/s/out.txt": "file:350699786:2:1798599865044627684:1798599865044627684",
+            "runs/{run}/s/n/a.yaml": "file:350699774:2:1798599862799236951:1798599862799236951",
+            "runs/{run}/s/cfg/a.yaml": "file:350699772:2:1798599862791674402:1798599862791865694"
+        }
+    },
+    "staticThenCp": {
+        "acts": [
+            {
+                "line": "TOOL x.csv A",
+                "path": "x.csv",
+                "content": "A\n",
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/x.csv": "file:350695847:2:1798599829288159572:1798599829288328947"
+                }
+            },
+            {
+                "line": "printf '#include <stdio.h>\\nint main(int c,char**v){FILE*f=fopen(v[1],\"r\");int x;while((x=getc(f))!=EOF)putchar(x);return 0;}' > /tmp/rcat.c && cc -static -o /tmp/rcat /tmp/rcat.c",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {}
+            },
+            {
+                "line": "/tmp/rcat x.csv > t.csv && echo more >> t.csv && cp t.csv x.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t.csv",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t.csv",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x.csv",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/x.csv": "file:350695847:7:1798599830108381308:1798599830108381308",
+                    "runs/{run}/s/t.csv": "file:350695854:7:1798599830105878266:1798599830105878266"
+                }
+            }
+        ],
+        "results": {
+            "t.csv": "A\nmore\n",
+            "x.csv": "A\nmore\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/x.csv": "file:350695847:7:1798599830108381308:1798599830108381308",
+            "runs/{run}/s/t.csv": "file:350695854:7:1798599830105878266:1798599830105878266"
+        }
+    },
+    "moveThenStatic": {
+        "acts": [
+            {
+                "line": "echo A > t.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t.csv",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/t.csv": "file:350695848:2:1798599829389895334:1798599829389895334"
+                }
+            },
+            {
+                "line": "printf '#include <stdio.h>\\nint main(int c,char**v){FILE*f=fopen(v[1],\"r\");int x;while((x=getc(f))!=EOF)putchar(x);return 0;}' > /tmp/rcat.c && cc -static -o /tmp/rcat /tmp/rcat.c",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [],
+                    "writes": [],
+                    "deletes": []
+                },
+                "looks": {}
+            },
+            {
+                "line": "mv t.csv x.csv && /tmp/rcat x.csv > out.csv",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/x.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t.csv",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/t.csv": "gone",
+                    "runs/{run}/s/x.csv": "file:350695848:2:1798599829389895334:1798599830708329975",
+                    "runs/{run}/s/out.csv": "file:350695867:2:1798599830708955100:1798599830708955100"
+                }
+            }
+        ],
+        "results": {
+            "out.csv": "A\n",
+            "x.csv": "A\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/out.csv": "file:350695867:2:1798599830708955100:1798599830708955100",
+            "runs/{run}/s/x.csv": "file:350695848:2:1798599829389895334:1798599830708329975"
+        }
+    },
+    "rmMvSelect": {
+        "acts": [
+            {
+                "line": "mkdir db && python3 -c 'import sqlite3; c=sqlite3.connect(\"db/r.db\"); r=c.execute(\"create table t as select 1 as a\").fetchall(); c.commit()'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db/r.db",
+                            "layers": ["preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db/r.db-journal",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db/r.db-journal",
+                            "layers": ["preload"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/db": "folder",
+                    "runs/{run}/s/db/r.db-journal": "gone",
+                    "runs/{run}/s/db/r.db": "file:352579102:8192:1798604756365262145:1798604756365262145"
+                }
+            },
+            {
+                "line": "rm -rf db",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db/r.db",
+                            "layers": ["inotify"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/db": "gone",
+                    "runs/{run}/s/db/r.db": "gone"
+                }
+            },
+            {
+                "line": "mkdir t && python3 -c 'import sqlite3; c=sqlite3.connect(\"t/r.db\"); r=c.execute(\"create table t as select 7 as a\").fetchall(); c.commit()' && mv t db",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t/r.db",
+                            "layers": ["preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t/r.db-journal",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/t/r.db-journal",
+                            "layers": ["preload"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/t": "gone",
+                    "runs/{run}/s/db": "folder",
+                    "runs/{run}/s/t/r.db": "gone",
+                    "runs/{run}/s/t/r.db-journal": "gone"
+                }
+            },
+            {
+                "line": "python3 -c 'import sqlite3; c=sqlite3.connect(\"db/r.db\"); r=c.execute(\"select a from t\").fetchall(); c.commit(); open(\"out.csv\",\"w\").write(str(r))'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db/r.db",
+                            "layers": ["inotify"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/db/r.db",
+                            "layers": ["preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["inotify", "preload", "python"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/db": "folder",
+                    "runs/{run}/s/out.csv": "file:352579569:6:1798604758319113212:1798604758319113212",
+                    "runs/{run}/s/db/r.db": "file:352579461:8192:1798604757647736687:1798604757647736687"
+                }
+            }
+        ],
+        "results": {
+            "out.csv": "[(7,)]",
+            "db/r.db": "db"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/db": "folder",
+            "runs/{run}/s/out.csv": "file:352579569:6:1798604758319113212:1798604758319113212",
+            "runs/{run}/s/db/r.db": "file:352579461:8192:1798604757647736687:1798604757647736687"
+        }
+    },
+    "writeRunWrite": {
+        "acts": [
+            {
+                "line": "echo 'print(1)' > a.py; python3 a.py > o.txt; echo 'print(2)' > a.py",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.py",
+                            "layers": ["inotify", "preload", "python"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/o.txt",
+                            "layers": ["inotify"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/a.py",
+                            "layers": ["inotify", "preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/o.txt",
+                            "layers": ["inotify", "preload"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/a.py": "file:352597394:9:1798604828891141597:1798604828891141597",
+                    "runs/{run}/s/o.txt": "file:352597395:2:1798604828887088469:1798604828887088469"
+                }
+            }
+        ],
+        "results": {
+            "a.py": "print(2)\n",
+            "o.txt": "1\n"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/a.py": "file:352597394:9:1798604828891141597:1798604828891141597",
+            "runs/{run}/s/o.txt": "file:352597395:2:1798604828887088469:1798604828887088469"
+        }
+    },
+    "manySwap": {
+        "acts": [
+            {
+                "line": "mkdir -p far/db && python3 -c 'import sqlite3; c=sqlite3.connect(\"far/db/r.db\"); r=c.execute(\"create table t as select 1 as a\").fetchall(); c.commit()'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/far",
+                            "layers": ["preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/far/db",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/far/db/r.db",
+                            "layers": ["preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/far/db/r.db-journal",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/far/db/r.db-journal",
+                            "layers": ["preload"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/far": "folder",
+                    "runs/{run}/s/far/db": "folder",
+                    "runs/{run}/s/far/db/r.db-journal": "gone",
+                    "runs/{run}/s/far/db/r.db": "file:355236015:8192:1798608351998845107:1798608351998845107"
+                }
+            },
+            {
+                "line": "mkdir -p far/t && python3 -c 'import sqlite3; c=sqlite3.connect(\"far/t/r.db\"); r=c.execute(\"create table t as select 7 as a\").fetchall(); c.commit()' && rm -rf far/db && mv far/t far/db",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/far/db",
+                            "layers": ["preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/far/t",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/far/t/r.db",
+                            "layers": ["preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/far/t/r.db-journal",
+                            "layers": ["preload"]
+                        }
+                    ],
+                    "deletes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/far/t/r.db-journal",
+                            "layers": ["preload"]
+                        }
+                    ]
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/far": "folder",
+                    "runs/{run}/s/far/t": "gone",
+                    "runs/{run}/s/far/db": "folder",
+                    "runs/{run}/s/far/t/r.db": "gone",
+                    "runs/{run}/s/far/t/r.db-journal": "gone"
+                }
+            },
+            {
+                "line": "python3 -c 'import sqlite3; c=sqlite3.connect(\"far/db/r.db\"); r=c.execute(\"select a from t\").fetchall(); c.commit(); open(\"out.csv\",\"w\").write(str(r))'",
+                "exitCode": 0,
+                "frame": {
+                    "reads": [],
+                    "writes": [
+                        {
+                            "path": "/{analysis}/runs/{run}/s/far/db/r.db",
+                            "layers": ["preload"]
+                        },
+                        {
+                            "path": "/{analysis}/runs/{run}/s/out.csv",
+                            "layers": ["preload", "python"]
+                        }
+                    ],
+                    "deletes": []
+                },
+                "looks": {
+                    "runs/{run}/s": "folder",
+                    "runs/{run}/s/far": "folder",
+                    "runs/{run}/s/out.csv": "file:355236042:6:1798608353403781853:1798608353403781853",
+                    "runs/{run}/s/far/db": "folder",
+                    "runs/{run}/s/far/db/r.db": "file:355236034:8192:1798608352686465236:1798608352686465236"
+                }
+            }
+        ],
+        "results": {
+            "out.csv": "[(7,)]",
+            "far/db/r.db": "db"
+        },
+        "looks": {
+            "runs/{run}/s": "folder",
+            "runs/{run}/s/out.csv": "file:355236042:6:1798608353403781853:1798608353403781853",
+            "runs/{run}/s/far": "folder",
+            "runs/{run}/s/far/db": "folder",
+            "runs/{run}/s/far/db/r.db": "file:355236034:8192:1798608352686465236:1798608352686465236"
+        }
+    }
+}

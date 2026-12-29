@@ -67,6 +67,10 @@ export type ProvLogStore = {
     readonly writeDocument: (analysisId: string, sha256: string, document: string) => ResultAsync<void, ProvLogRetry>;
 };
 
+/**
+ * The disk of the analyses must be a local one, or a network disk that asks the server at each open, as NFS does without `nocto`. Else a
+ * changed file can show its old version, and then a fact names wrong bytes.
+ */
 export type ProvenanceLogOpts = {
     readonly store: ProvLogStore;
     readonly signer: ProvSigner;
@@ -126,14 +130,21 @@ const ANALYSES_AT_ONCE = 4;
 /** For all analyses together, because a signer can be a service. */
 const SIGNATURES_AT_ONCE = 8;
 
-/** The first items that obey the limit, and one item at least. */
-function firstPage<T>(items: readonly T[], sizeOf: (item: T) => number, limit: PageLimit): T[] {
+/** The items in pages that obey the limit, with one item at least in each page. A page reads the items when somebody asks for it. */
+function* pagesOf<T>(items: Iterable<T>, sizeOf: (item: T) => number, limit: PageLimit): Generator<T[]> {
+    let page: T[] = [];
     let bytes = 0;
-    const end = items.findIndex((item, index) => {
-        bytes += sizeOf(item);
-        return index === limit.rows || (index > 0 && bytes > limit.bytes);
-    });
-    return items.slice(0, end === -1 ? items.length : end);
+    for (const item of items) {
+        const size = sizeOf(item);
+        if (page.length === limit.rows || (page.length > 0 && bytes + size > limit.bytes)) {
+            yield page;
+            page = [];
+            bytes = 0;
+        }
+        page.push(item);
+        bytes += size;
+    }
+    if (page.length > 0) yield page;
 }
 
 /**
@@ -179,22 +190,28 @@ export function createProvRecorder(deps: {
     const sentAt = new Map<string, number>();
     let isMakingSnapshot = false;
 
-    function rowsOf(facts: readonly ProvFact[]): ProvEventRow[] {
-        return facts.flatMap((fact): ProvEventRow[] => {
-            const entry = entryOf(fact, actors, digest);
-            const { analysisId, eventId, scope } = entry;
-            if (!isUuid(analysisId) || analysisId !== analysisId.toLowerCase()) {
-                logger.error("a fact is lost, because no log takes the id of its analysis", { analysisId, eventId });
-                return [];
-            }
-            if (entry.kind === "entry") return [{ analysisId, eventId, scope, delta: JSON.stringify(entry.delta), gap: null }];
-            // An interrupted call has no content that is lost here.
-            if (entry.reason !== "interrupted") {
-                const why = entry.reason === "refused" ? logger.errorFields(entry.cause) : {};
-                logger.error("a fact has no correct content, thus it is a gap", { analysisId, eventId, reason: entry.reason, ...why });
-            }
-            return [{ analysisId, eventId, scope, delta: null, gap: entry.reason }];
-        });
+    function rowOf(fact: ProvFact): ProvEventRow | undefined {
+        const entry = entryOf(fact, actors, digest);
+        const { analysisId, eventId, scope } = entry;
+        if (!isUuid(analysisId) || analysisId !== analysisId.toLowerCase()) {
+            logger.error("a fact is lost, because no log takes the id of its analysis", { analysisId, eventId });
+            return undefined;
+        }
+        if (entry.kind === "entry") return { analysisId, eventId, scope, delta: JSON.stringify(entry.delta), gap: null };
+        // An interrupted call has no content that is lost here.
+        if (entry.reason !== "interrupted") {
+            const why = entry.reason === "refused" ? logger.errorFields(entry.cause) : {};
+            logger.error("a fact has no correct content, thus it is a gap", { analysisId, eventId, reason: entry.reason, ...why });
+        }
+        return { analysisId, eventId, scope, delta: null, gap: entry.reason };
+    }
+
+    /** One row at a time, because a step can have a fact for each of many thousand files. */
+    function* rowsOf(facts: readonly ProvFact[]): Generator<ProvEventRow> {
+        for (const fact of facts) {
+            const row = rowOf(fact);
+            if (row !== undefined) yield row;
+        }
     }
 
     /** The first content of an `eventId` stays, thus a second one shows only here. A restart that reports its facts again is no error. */
@@ -247,17 +264,13 @@ export function createProvRecorder(deps: {
         );
 
     /** Keep the rows, and let a refused row cost only itself: a list goes row by row, and a row alone goes again as a gap. */
-    async function keep(insert: Insert, rows: readonly ProvEventRow[]): Promise<Result<void, DbError>> {
-        for (let left = rows; left.length > 0;) {
-            const page = firstPage(left, ({ delta }) => Buffer.byteLength(delta ?? ""), INSERT_PAGE);
-            left = left.slice(page.length);
-            const inserted = await insert(page);
-            if (inserted.isErr()) return err(inserted.error);
-            if (inserted.value === undefined) continue;
-            for (const row of page) {
-                const kept = await keepAlone(insert, row, inserted.value);
-                if (kept.isErr()) return kept;
-            }
+    async function keep(insert: Insert, page: readonly ProvEventRow[]): Promise<Result<void, DbError>> {
+        const inserted = await insert(page);
+        if (inserted.isErr()) return err(inserted.error);
+        if (inserted.value === undefined) return ok(undefined);
+        for (const row of page) {
+            const kept = await keepAlone(insert, row, inserted.value);
+            if (kept.isErr()) return kept;
         }
         return ok(undefined);
     }
@@ -280,11 +293,15 @@ export function createProvRecorder(deps: {
         return ok(undefined);
     }
 
-    function keepFacts(insert: Insert, facts: readonly ProvFact[]): ResultAsync<void, DbError> {
-        const rows = rowsOf(facts);
-        return new ResultAsync(keep(insert, rows)).map(() => {
-            for (const { analysisId } of rows) fresh.add(analysisId);
-        });
+    async function keepFacts(insert: Insert, facts: readonly ProvFact[]): Promise<Result<void, DbError>> {
+        const analysisIds = new Set<string>();
+        for (const page of pagesOf(rowsOf(facts), ({ delta }) => Buffer.byteLength(delta ?? ""), INSERT_PAGE)) {
+            const kept = await keep(insert, page);
+            if (kept.isErr()) return kept;
+            for (const { analysisId } of page) analysisIds.add(analysisId);
+        }
+        for (const analysisId of analysisIds) fresh.add(analysisId);
+        return ok(undefined);
     }
 
     /** The answer of the host. No answer in time is a `retry`, and after the end nobody asks the host. */
@@ -346,7 +363,7 @@ export function createProvRecorder(deps: {
         if (signedRows.isErr()) return err(signedRows.error);
         let parts = signedRows.value.flat();
         while (parts.length > 0) {
-            const request = firstPage(parts, ({ envelope }) => Buffer.byteLength(JSON.stringify(envelope)) + 1, REQUEST);
+            const [request = []] = pagesOf(parts, ({ envelope }) => Buffer.byteLength(JSON.stringify(envelope)) + 1, REQUEST);
             const answer = await answerOf(() =>
                 store.append(
                     analysisId,
@@ -508,8 +525,8 @@ export function createProvRecorder(deps: {
     }
 
     return {
-        record: (facts) => keepFacts(insertOrWait, facts),
-        recordIn: (client, facts) => keepFacts(insertIn(client), facts),
+        record: (facts) => new ResultAsync(keepFacts(insertOrWait, facts)),
+        recordIn: (client, facts) => new ResultAsync(keepFacts(insertIn(client), facts)),
         start: () => {
             running = loop();
         },

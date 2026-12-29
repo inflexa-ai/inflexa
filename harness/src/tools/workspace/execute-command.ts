@@ -24,16 +24,19 @@ import { posix as posixPath } from "node:path";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
+import { defineTool, withCallRecordOnFailure, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
+import { hasCommandStarted } from "../../sandbox/exec.js";
 import type { BoundLease } from "../../sandbox/leases.js";
 import type { ProvenanceFrame } from "../../sandbox/types.js";
 import type { ProvenanceCollector } from "../../provenance/collector.js";
-import { feedExecFrame, stripMountPrefix } from "../../provenance/exec-frame.js";
+import { feedExecFrame, framePaths, stripMountPrefix } from "../../provenance/exec-frame.js";
+import type { FileLooks, LookAtFiles } from "../../workspace/file-looks.js";
 import { EXEC_STREAM_BYTE_CAP, boundExecResult, type BoundedExecResult } from "./result-bounds.js";
 import { runSandboxExec } from "./run-exec.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { collapseWhitespace } from "../../lib/text.js";
 import type { Logger } from "../../lib/logger.js";
+import { toThrowable } from "../../lib/result.js";
 
 const ExecuteCommandInputSchema = z.object({
     command: z
@@ -97,6 +100,8 @@ type ExecCallRecord = {
     readonly exitCode: number | null;
     readonly durationMs: number | null;
     provenance?: ProvenanceFrame;
+    /** What was at each path of the frame directly after the exec. */
+    looks?: FileLooks;
 };
 
 type ExecuteCommandResult = { readonly status: "ok"; readonly note?: string } & BoundedExecResult;
@@ -153,6 +158,8 @@ export type ExecuteCommandDeps = {
     readonly lineageCollector?: ProvenanceCollector;
     /** Analysis resource mount root (`/{resourceId}`) — strips frame paths to relative. */
     readonly mountRoot?: string;
+    /** Absent on a host with no provenance log. */
+    readonly lookAtFiles?: LookAtFiles;
 };
 
 export function createExecuteCommandTool(
@@ -205,6 +212,7 @@ export function createExecuteCommandTool(
             const command = argvOf(input);
             const effectiveCwd = cwd === undefined ? defaultCwd : cwd.startsWith("/") ? cwd : posixPath.join(defaultCwd, cwd);
 
+            const scriptPath = mountRoot === undefined ? undefined : analysisScriptPath(command, effectiveCwd, mountRoot);
             const ran = await runSandboxExec({
                 lease,
                 command,
@@ -213,6 +221,10 @@ export function createExecuteCommandTool(
                 timeoutSeconds,
                 emit: ctx.emit,
                 invocationId: ctx.invocationId,
+            }).catch((cause: unknown) => {
+                const failure = toThrowable(cause);
+                if (!hasCommandStarted(failure) || lineageCollector === undefined) throw failure;
+                throw withCallRecordOnFailure(failure, { command, scriptPath, exitCode: null, durationMs: null } satisfies ExecCallRecord);
             });
             if (ran.isErr()) return err(ran.error);
             const result = ran.value;
@@ -220,31 +232,34 @@ export function createExecuteCommandTool(
             const execResult = boundExecResult(result);
             const note = execNote(execResult, result.provenance);
             const bounded: ExecuteCommandResult = note === undefined ? { status: "ok", ...execResult } : { status: "ok", ...execResult, note };
-            if (!lineageCollector || !mountRoot) return ok(bounded);
+            if (!lineageCollector || !mountRoot || result.hasStarted === false) return ok(bounded);
             const record: ExecCallRecord = {
                 command,
                 exitCode: result.exitCode,
                 durationMs: result.durationMs,
             };
             if (result.provenance) record.provenance = result.provenance;
-            const scriptPath = analysisScriptPath(command, effectiveCwd, mountRoot);
             if (scriptPath !== undefined) record.scriptPath = scriptPath;
+            const looks = await deps.lookAtFiles?.(framePaths(mountRoot, result.provenance));
+            if (looks !== undefined) record.looks = looks;
             return ok(withToolCallRecord(bounded, record));
         },
         // Best-effort: a collector failure must never fail the exec.
-        foldCallRecord: (record, by) => {
+        foldCallRecord: (record, by, _session, callId) => {
             if (!lineageCollector || !mountRoot) return;
             try {
                 feedExecFrame({
                     collector: lineageCollector,
                     mountRoot,
                     command: record.command,
+                    callId,
                     by,
                     scriptPath: record.scriptPath,
                     exitCode: record.exitCode,
                     durationMs: record.durationMs,
                     logger: deps.logger,
                     provenance: record.provenance,
+                    looks: record.looks,
                 });
             } catch (err) {
                 const logger = (deps.logger ?? createNoopLogger()).named("execute_command");

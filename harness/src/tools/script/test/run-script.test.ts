@@ -175,7 +175,7 @@ describe("run_script", () => {
         const result = (
             await tool.execute({ description: "A script.", code: 'await tools.lookup({ id: "a" }); await tools.lookup({ id: "b" });' }, makeToolContext().ctx)
         )._unsafeUnwrap();
-        tool.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" }, makeSession());
+        tool.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" }, makeSession(), "test-tool-call");
 
         expect(folded).toEqual([{ seen: "a" }, { seen: "b" }]);
     });
@@ -677,7 +677,7 @@ describe("run_script with a scratch directory", () => {
         const { tool, ctx } = setup();
 
         const result = (await tool.execute({ description: "Derives a table", code }, ctx))._unsafeUnwrap();
-        tool.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" }, makeSession());
+        tool.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" }, makeSession(), "test-tool-call");
 
         const dir = conversationSessionDir(THREAD);
         expect(events).toMatchObject([
@@ -707,7 +707,7 @@ describe("run_script with a scratch directory", () => {
             () => undefined,
             (failure: unknown) => failure,
         );
-        tool.foldCallRecord?.(readToolCallRecord(failed), { model: "test-model" }, makeSession());
+        tool.foldCallRecord?.(readToolCallRecord(failed), { model: "test-model" }, makeSession(), "test-tool-call");
 
         expect(failed).toMatchObject({ name: "HostOutage", message: "the vault does not answer" });
         const dir = conversationSessionDir(THREAD);
@@ -735,7 +735,7 @@ describe("run_script with a scratch directory", () => {
                 () => undefined,
                 (failure: unknown) => failure,
             );
-            tool.foldCallRecord?.(readToolCallRecord(failed), { model: "test-model" }, makeSession());
+            tool.foldCallRecord?.(readToolCallRecord(failed), { model: "test-model" }, makeSession(), "test-tool-call");
 
             expect(failed).toMatchObject({ name: "CredentialRefused", message: "the mandate is closed" });
             const dir = conversationSessionDir(THREAD);

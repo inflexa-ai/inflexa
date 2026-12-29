@@ -24,6 +24,7 @@ import { createWriteFileTool } from "../write-file.js";
 import { ProvenanceCollector } from "../../../provenance/collector.js";
 import type { ActSession, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import { computeSha256 } from "../../../lib/fs-helpers.js";
+import { createFileLooks } from "../../../workspace/file-looks.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { stepWritePrefix } from "../../../workspace/paths.js";
 import type { SessionFileWrite } from "../../../workspace/session-files.js";
@@ -98,6 +99,22 @@ describe("WorkspaceMutator provenance recording", () => {
         expect(rec.outputPath).toBe("work/output/x.csv");
     });
 
+    test("a write on a host with a provenance log holds what was at its path after the landing", async () => {
+        const workspaceRoot = join(basePath, ANALYSIS);
+        const folder = `runs/${RUN}/${STEP}`;
+        const collector = new ProvenanceCollector({ stepId: STEP, runId: RUN });
+        const lookAtFiles = createFileLooks({ root: workspaceRoot, folder });
+        const workingDir = stepWritePrefix({ workspaceRoot, runId: RUN, stepId: STEP });
+        const mutator = createWorkspaceMutator({ workspaceRoot, analysisId: ANALYSIS, workingDir, lineageCollector: collector, lookAtFiles });
+
+        await writeAndRecord(mutator, { path: "x.csv", content: "one", toolName: "write_file", invocationId: "inv-1", session });
+
+        const path = `${folder}/work/x.csv`;
+        const now = await lookAtFiles([path]);
+        expect(now[path]).toStartWith("file:");
+        expect(presentAt(collector.getActs(), 0).looks?.[path]).toBe(now[path]);
+    });
+
     test("out_of_scope and out_of_prefix writes record nothing", async () => {
         // Escapes the analysis tree entirely.
         const scopeCollector = new ProvenanceCollector({ stepId: STEP, runId: RUN });
@@ -145,7 +162,7 @@ describe("WorkspaceMutator provenance recording", () => {
         expect(out.status).toBe("ok");
         const foldCallRecord = tool.foldCallRecord?.bind(tool);
         if (foldCallRecord === undefined) throw new Error("the tool folds no call record");
-        foldCallRecord(readToolCallRecord(out), { model: "test-model" }, ctx.session);
+        foldCallRecord(readToolCallRecord(out), { model: "test-model" }, ctx.session, "test-tool-call");
 
         // The key a manifest entry would use — the path relative to the step directory, not a record-less leaf.
         const records = collector.getRecords();
@@ -773,7 +790,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         expect(written.status).toBe("ok");
         const foldWritten = writeTool.foldCallRecord?.bind(writeTool);
         if (foldWritten === undefined) throw new Error("the write tool folds no call record");
-        foldWritten(readToolCallRecord(written), { model: "test-model" }, ctx.session);
+        foldWritten(readToolCallRecord(written), { model: "test-model" }, ctx.session, "test-tool-call");
 
         const edited = (
             await editTool.execute({ path: "notes/draft.md", old_string: "beta", new_string: "gamma", replace_all: false, regex: false }, ctx)
@@ -781,7 +798,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         expect(edited.status).toBe("ok");
         const foldEdited = editTool.foldCallRecord?.bind(editTool);
         if (foldEdited === undefined) throw new Error("the edit tool folds no call record");
-        foldEdited(readToolCallRecord(edited), { model: "test-model" }, ctx.session);
+        foldEdited(readToolCallRecord(edited), { model: "test-model" }, ctx.session, "test-tool-call");
         expect(readFileSync(join(basePath, "analysis-001", "notes", "draft.md"), "utf8")).toBe("alpha gamma\n");
 
         expect(events.map((event) => (event.type === "write-file" ? event.tool : event.type))).toEqual(["write_file", "edit_file"]);

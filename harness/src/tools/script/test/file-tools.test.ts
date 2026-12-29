@@ -137,7 +137,7 @@ describe("read_pdf", () => {
 
         const code = 'return (await tools.read_pdf({ path: "data/inputs/f1/paper.pdf" })).totalPages;';
         const result = (await script.execute({ description: "A script.", code }, ctx()))._unsafeUnwrap();
-        script.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" }, ctx().session);
+        script.foldCallRecord?.(readToolCallRecord(result), { model: "test-model" }, ctx().session, "test-tool-call");
 
         expect(result).toMatchObject({ ok: true, value: 1 });
         expect(collector.getTrackedInputs().map(({ path, hash, size, source }) => ({ path, hash, size, source }))).toEqual([

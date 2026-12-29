@@ -551,6 +551,44 @@ describe("the content of an entry", () => {
         expect(new Set(names).size).toBe(2);
     });
 
+    test.each<[string, string[], string, string | undefined]>([
+        ["a flag", ["db", "--password", "hunter2", "--name", "x"], "db", "--password '[REDACTED: a secret and the text behind it]' --name x"],
+        ["a user", ["curl", "-u", "ana:hunter2"], "curl", "-u 'ana:[REDACTED: a secret and the text behind it]'"],
+        ["a connection", ["psql", "postgres://ana:hunter2@db/x"], "psql", "'[REDACTED: a secret and the text behind it]'"],
+        [
+            "a header in a shell line",
+            ["curl -H 'Authorization: Bearer hunter2' https://x.org && ls"],
+            "curl -H 'Authorization:[REDACTED: a secret and the text behind it]",
+            undefined,
+        ],
+        ["a variable in a shell line", ["API_TOKEN=hunter2 python3 a.py"], "API_TOKEN=[REDACTED: a secret and the text behind it]", undefined],
+        ["a key that a line break splits", ["x", "sk-ant-api03-Ab1Cd2Ef3Gh4\nIj5Kl6Mn7Op8Qr9"], "x", "'[REDACTED: a secret and the text behind it]'"],
+        ["no secret", ["python3", "a.py", "--max-tokens", "5", "A  B\n"], "python3", "a.py --max-tokens 5 'A  B\n'"],
+    ])("a command line keeps the count of its words, and no secret of a listed form: %s", (_name, [command = "", ...args], program, words) => {
+        const delta = deltaOf(entryOf({ ...golden.command_executed[0].fact, command, args }, accounts));
+
+        const commands = recordsOf(delta, "activity").filter(([id]) => id.startsWith("inflexa:cmd-"));
+        expect(commands.map(([, act]) => [act["inflexa:command"], act["inflexa:args"]])).toEqual([[program, words]]);
+    });
+
+    test("each text that a person or a model wrote has no secret of a listed form", () => {
+        const text = "password=hunter2 is new";
+        const render = { ...template, settings: [{ name: "note", value: text, source: "agent" }], overrides: [{ slot: "note", reason: text }] };
+        const facts: ProvFact[] = [
+            { ...golden.run_started[0].fact, planSummary: text },
+            { ...golden.report_title_set[0].fact, title: text },
+            { type: "step_file_written", ...step, file: script, by: { callId: "c", tool: "run_template", model: "m", template: render } },
+            { ...golden.turn_file_written[0].fact, template: render },
+        ];
+        const deltas = facts.map((fact) => JSON.stringify(deltaOf(entryOf(fact, accounts))));
+        expect(deltas.map((delta) => [delta.includes("hunter2"), delta.split("password=[REDACTED: a secret and the text behind it]").length - 1])).toEqual([
+            [false, 1],
+            [false, 1],
+            [false, 2],
+            [false, 2],
+        ]);
+    });
+
     test("a file of its own step that changed during a command keeps the reason", () => {
         const input = fileOf({ analysisId, path: scriptPath }, unidentified);
         const delta = deltaOf(entryOf({ ...golden.command_executed[0].fact, outputs: [], inputs: [input] }, accounts));

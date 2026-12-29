@@ -1,4 +1,7 @@
 import { singleCatalog } from "../../catalog/owner.js";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -138,6 +141,8 @@ describe("bootHarness", () => {
     describe("with a host process on a database of its own", () => {
         const HOST = fileURLToPath(new URL("../__fixtures__/prov-log-host.ts", import.meta.url));
         const analysisId = "aaaaaaaa-0000-4000-8000-000000000001";
+        const runId = "11111111-0000-4000-8000-000000000001";
+        const planId = "pln-0000000a";
         const TIMEOUT_MS = 60_000;
         let db: OwnDatabase;
         let host: HostProcess | undefined;
@@ -155,6 +160,23 @@ describe("bootHarness", () => {
         const waiting = async (): Promise<unknown[]> => {
             const { rows } = await db.pool.query<{ event_id: string }>("SELECT event_id FROM cortex_prov_events WHERE appended_at IS NULL ORDER BY seq");
             return rows.map(({ event_id }) => event_id);
+        };
+
+        const keepPlan = async (): Promise<void> => {
+            const step = {
+                id: "qc",
+                name: "qc",
+                track: "T1",
+                step_type: "analysis",
+                question: "do it",
+                acceptance_criteria: ["completes"],
+                depends_on: [],
+                agent: "analyst",
+                maxSteps: 10,
+            };
+            const plan = { title: "Plan", analytical_narrative: "n", created_at: "2026-01-01T00:00:00Z", steps: [step] };
+            (await upsertAnalysis(db.pool, analysisId))._unsafeUnwrap();
+            (await upsertPlan(db.pool, { planId, analysisId, plan }))._unsafeUnwrap();
         };
 
         it(
@@ -178,22 +200,7 @@ describe("bootHarness", () => {
         ])(
             "continues a run that the stop found while it waited for the store at its %s, and the log gets one start and one end (scenario: The harness stops while the store is away)",
             async (_place, refusedFact, refusals) => {
-                const runId = "11111111-0000-4000-8000-000000000001";
-                const planId = "pln-0000000a";
-                const step = {
-                    id: "qc",
-                    name: "qc",
-                    track: "T1",
-                    step_type: "analysis",
-                    question: "do it",
-                    acceptance_criteria: ["completes"],
-                    depends_on: [],
-                    agent: "analyst",
-                    maxSteps: 10,
-                };
-                const plan = { title: "Plan", analytical_narrative: "n", created_at: "2026-01-01T00:00:00Z", steps: [step] };
-                (await upsertAnalysis(db.pool, analysisId))._unsafeUnwrap();
-                (await upsertPlan(db.pool, { planId, analysisId, plan }))._unsafeUnwrap();
+                await keepPlan();
                 const statusOfWorkflow = async (): Promise<unknown> => {
                     const { rows } = await db.pool.query<{ status: string }>("SELECT status FROM dbos.workflow_status WHERE workflow_uuid = $1", [runId]);
                     return rows[0]?.status;
@@ -221,6 +228,36 @@ describe("bootHarness", () => {
 
                 const ofRun = [...first, ...second.lines()].filter((line) => line.startsWith(`entry run:${runId}/`) && !line.includes("/step:"));
                 expect(ofRun).toEqual([`entry run:${runId}/started`, `entry run:${runId}/end:body`]);
+            },
+            TIMEOUT_MS,
+        );
+
+        it(
+            "continues a step that the stop found while it waited for the store (scenario: The harness stops before the facts of a step are kept)",
+            async () => {
+                await keepPlan();
+                const workspace = await mkdtemp(join(tmpdir(), "prov-log-host-"));
+                try {
+                    await mkdir(join(workspace, "runs", runId, "qc"), { recursive: true });
+                    const env = { PROV_ANALYSIS_ID: analysisId, PROV_WORKSPACE: workspace };
+                    host = startHostProcess(HOST, db.pool, { ...env, PROV_PLAN_ID: planId, PROV_RUN_ID: runId, PROV_REFUSED_FACT: "/file:" });
+                    await host.said("refused 1");
+                    host.go();
+                    await host.said("stopped");
+                    const { rows } = await db.pool.query("SELECT status FROM cortex_step_executions WHERE run_id = $1 AND step_id = 'qc'", [runId]);
+                    expect(rows).toEqual([{ status: "running" }]);
+                    await host.kill();
+                    const first = host.lines();
+
+                    const second = startHostProcess(HOST, db.pool, env);
+                    host = second;
+                    const isOfFile = (line: string): boolean => line.startsWith(`entry run:${runId}/step:`) && line.includes("/file:");
+                    // The file of the agent, and the summary of the step.
+                    await until("the files of the step", () => second.lines().filter(isOfFile).length === 2);
+                    expect(first.filter(isOfFile)).toEqual([]);
+                } finally {
+                    await rm(workspace, { recursive: true, force: true });
+                }
             },
             TIMEOUT_MS,
         );

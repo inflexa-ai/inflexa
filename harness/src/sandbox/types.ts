@@ -147,6 +147,15 @@ export const ProvenanceFrameEntrySchema = z.object({
 export type ProvenanceFrameEntry = z.infer<typeof ProvenanceFrameEntrySchema>;
 
 /**
+ * A program in the sandbox can send a path with a NUL to the tracker. No disk has such a path, thus its entry goes here: a call record
+ * loses its NULs, and then the path is another one.
+ */
+const ProvenanceFrameEntriesSchema = z
+    .array(ProvenanceFrameEntrySchema)
+    .transform((entries) => entries.filter(({ path }) => !path.includes("\0")))
+    .default([]);
+
+/**
  * Runtime file-I/O frame sandbox-server attaches to the terminal result.
  * Mirrors Go's `provenancePayload` — every field is
  * `omitempty` on the wire, so each arm defaults so a completion that
@@ -156,15 +165,10 @@ export const ProvenanceFrameSchema = z.object({
     disabled: z.boolean().default(false),
     /** The host dropped the list, because the answer of the sandbox passed the limit. The command ran to its end. */
     truncated: z.boolean().optional(),
-    reads: z.array(ProvenanceFrameEntrySchema).default([]),
-    writes: z.array(ProvenanceFrameEntrySchema).default([]),
-    /**
-     * Reserved. All four sandbox capture layers report deletes per the
-     * sandbox-provenance-tracking spec, but the harness has no consumer —
-     * `feedExecFrame` reads only `reads`/`writes`. Kept on the wire for a
-     * future invalidation mapping.
-     */
-    deletes: z.array(ProvenanceFrameEntrySchema).default([]),
+    reads: ProvenanceFrameEntriesSchema,
+    writes: ProvenanceFrameEntriesSchema,
+    /** Only the looks at the files use them (`workspace/file-looks.ts`): the records of the registry hold no removal. */
+    deletes: ProvenanceFrameEntriesSchema,
 });
 export type ProvenanceFrame = z.infer<typeof ProvenanceFrameSchema>;
 
@@ -234,7 +238,8 @@ export const ExecResultSchema = z.object({
      */
     usage: ExecUsageSchema,
 });
-export type ExecResult = z.infer<typeof ExecResultSchema>;
+/** `hasStarted` is `false` when no machine took the command. Only the host knows it, thus the schema drops it from the answer of a sandbox. */
+export type ExecResult = z.infer<typeof ExecResultSchema> & { readonly hasStarted?: false };
 
 /**
  * One buffered progress event in a poll response: the sandbox's monotonic

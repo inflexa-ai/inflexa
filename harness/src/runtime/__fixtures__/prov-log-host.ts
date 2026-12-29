@@ -1,10 +1,11 @@
 /**
  * A host that boots with a provenance log, and shuts down at a byte of stdin. It launches the run `PROV_RUN_ID` of the plan
  * `PROV_PLAN_ID`, when the two are set. It says each entry that its log gets. Its database refuses each fact whose id contains
- * `PROV_REFUSED_FACT`.
+ * `PROV_REFUSED_FACT`. With `PROV_WORKSPACE`, the agent of a step writes one file below that folder, and the step completes.
  */
 
 import { once } from "node:events";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
@@ -19,15 +20,18 @@ import type { AgentSession } from "../../auth/types.js";
 import { createInMemoryCatalog } from "../../catalog/memory.js";
 import { singleCatalog } from "../../catalog/owner.js";
 import { createDbosRunLauncher } from "../../execution/dbos-run-launcher.js";
+import { createNoopArtifactRegistry } from "../../execution/noop-artifact-registry.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import { insertProvEvents } from "../../state/prov-events.js";
+import { callTools, reply, scriptedModel, text, toolCall } from "../../testing.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import type { CoreWorkflowDeps } from "../assemble.js";
 import { bootHarness } from "../boot.js";
 import { constructionSandbox, constructionWorkflows, conversationDeps } from "./construction-core.js";
 import { QUIET_LOOK } from "../../tasks/__fixtures__/look-ports.js";
 
 const { DB_PG_HOST = "", DB_PG_PORT = "", DB_PG_USER = "", DB_PG_PASSWORD = "", DB_PG_NAME = "" } = process.env;
-const { PROV_ANALYSIS_ID = "", PROV_PLAN_ID, PROV_RUN_ID, PROV_REFUSED_FACT } = process.env;
+const { PROV_ANALYSIS_ID = "", PROV_PLAN_ID, PROV_RUN_ID, PROV_REFUSED_FACT, PROV_WORKSPACE } = process.env;
 const pool = new Pool({ host: DB_PG_HOST, port: Number(DB_PG_PORT), user: DB_PG_USER, password: DB_PG_PASSWORD, database: DB_PG_NAME });
 const say = (line: string): void => void process.stdout.write(`${line}\n`);
 if (PROV_REFUSED_FACT !== undefined) {
@@ -57,6 +61,25 @@ const StatementSchema = z.object({ predicate: z.object({ eventId: z.string() }) 
 const eventIdOf = (envelope: string): string =>
     parseJsonAs(Buffer.from(parseJsonAs(envelope, EnvelopeSchema).payload, "base64").toString(), StatementSchema).predicate.eventId;
 
+function writesOneFile(workspace: string | undefined): Partial<CoreWorkflowDeps["sandboxStep"]> {
+    if (workspace === undefined) return {};
+    const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(workspace);
+    const { provider } = scriptedModel([
+        callTools(toolCall("c1", "write_file", { path: "notes.txt", content: "one" })),
+        reply([text("done")]),
+        reply([text("no notes")]),
+        callTools(toolCall("s1", "submit", { summary: "The notes are in notes.txt." })),
+        reply([text("done")]),
+    ]);
+    return {
+        provider,
+        resolveWorkspaceRoot,
+        resolveStepDir: ({ runId, stepId }) => Promise.resolve(join(workspace, "runs", runId, stepId)),
+        artifactRegistry: createNoopArtifactRegistry({ resolveWorkspaceRoot, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }),
+        embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
+    };
+}
+
 const workflows = constructionWorkflows();
 const { runtime, shutdown } = await bootHarness({
     core: {
@@ -66,7 +89,7 @@ const { runtime, shutdown } = await bootHarness({
         conversation: { ...conversationDeps(), pool, runLauncher: createDbosRunLauncher({ pool }) },
         workflows: {
             ...workflows,
-            sandboxStep: { ...workflows.sandboxStep, pool },
+            sandboxStep: { ...workflows.sandboxStep, pool, ...writesOneFile(PROV_WORKSPACE) },
             buildExecuteAnalysis: (sandboxStep) => ({ ...workflows.buildExecuteAnalysis(sandboxStep), pool, sandboxStepCallable: sandboxStep }),
         },
         sandbox: constructionSandbox(),

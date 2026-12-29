@@ -118,7 +118,7 @@ export type SandboxStepCallable = (input: SandboxStepInput) => Promise<SandboxSt
 export type CoreWorkflowDeps = {
     readonly sandboxStep: Omit<
         SandboxStepDeps,
-        "usageRecorder" | "services" | "toolOutputStore" | "runAuthorizer" | "leases" | "askGateway" | "agentDeps" | "instances"
+        "usageRecorder" | "services" | "toolOutputStore" | "runAuthorizer" | "leases" | "askGateway" | "agentDeps" | "instances" | "provRecorder"
     > & {
         readonly agentDeps: Omit<SandboxStepDeps["agentDeps"], "downloads">;
     };
@@ -601,6 +601,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps, provRecorder?: ProvFa
         pauseRetryDelaysMs,
         runAuthorizer: conversation.runAuthorizer,
         instances,
+        provRecorder,
     });
     const executeAnalysisDeps = wf.buildExecuteAnalysis(sandboxStep);
     // The model of each agent of a run, as the host serves it now. A launch keeps them in the setup of the run.

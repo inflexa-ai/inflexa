@@ -519,6 +519,7 @@ describe("the lineage of a download", () => {
                 collector,
                 mountRoot: `/${analysisId}`,
                 command: ["python3", "qc.py"],
+                callId: "c1",
                 exitCode: 0,
                 durationMs: 1,
                 by: { model: "step-model" },

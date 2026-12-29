@@ -70,6 +70,7 @@ async function setup(opts: { writeUpstream: boolean }) {
 
     const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001", dependsOn: ["qc"] });
     feedExecFrame({
+        callId: "c1",
         by: { model: "test-model" },
         collector,
         mountRoot: `/${RID}`,
@@ -107,6 +108,7 @@ async function reconcileStagedFrame(opts: {
 
     const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001", dependsOn: opts.dependsOn });
     feedExecFrame({
+        callId: "c1",
         by: { model: "test-model" },
         collector,
         mountRoot: `/${RID}`,
@@ -154,6 +156,7 @@ describe("the hashes of a step — input content attestation", () => {
 
             const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001" });
             feedExecFrame({
+                callId: "c1",
                 by: { model: "test-model" },
                 collector,
                 mountRoot: `/${RID}`,
@@ -276,6 +279,7 @@ describe("the hashes of a step — input content attestation", () => {
 
             const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001" });
             feedExecFrame({
+                callId: "c1",
                 by: { model: "test-model" },
                 collector,
                 mountRoot: `/${RID}`,
@@ -422,6 +426,7 @@ describe("the hashes of a step — input content attestation", () => {
 
             const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001", dependsOn: ["qc"] });
             feedExecFrame({
+                callId: "c1",
                 by: { model: "test-model" },
                 collector,
                 mountRoot: `/${RID}`,
@@ -632,6 +637,7 @@ describe("the hashes of a step — undeclared sibling reads", () => {
 
             const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001", dependsOn: ["qc"] });
             feedExecFrame({
+                callId: "c1",
                 by: { model: "test-model" },
                 collector,
                 mountRoot: `/${RID}`,

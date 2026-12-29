@@ -8,8 +8,11 @@ import { readToolCallRecord } from "../../define-tool.js";
 import { ProvenanceCollector } from "../../../provenance/collector.js";
 import type { SandboxClient } from "../../../sandbox/client.js";
 import type { ExecEmit, ExecRequest, ExecResult, SandboxRef } from "../../../sandbox/types.js";
+import { ExecTimeoutError } from "../../../sandbox/exec.js";
+import type { LookAtFiles } from "../../../workspace/file-looks.js";
 import { createExecuteCommandTool, execNote } from "../execute-command.js";
 import { leaseOverClient } from "../../../sandbox/__fixtures__/leases.js";
+import { execPastDeadline, execWithNoToken } from "../../../sandbox/__fixtures__/lost-exec.js";
 import { boundExecResult, EXEC_STREAM_BYTE_CAP } from "../result-bounds.js";
 import { presentAt } from "../../../lib/present.js";
 import { awaitOk } from "../../../lib/test/result-assert.js";
@@ -246,7 +249,7 @@ describe("execute_command lineage", () => {
         const out = (await tool.execute({ command: ["python", "scripts/de.py"] }, ctx))._unsafeUnwrap();
         const foldCallRecord = tool.foldCallRecord?.bind(tool);
         if (foldCallRecord === undefined) throw new Error("the tool folds no call record");
-        foldCallRecord(readToolCallRecord(out), { model: "test-model" }, ctx.session);
+        foldCallRecord(readToolCallRecord(out), { model: "test-model" }, ctx.session, "test-tool-call");
 
         expect(collector.getRecords().map((record) => [record.outputPath, record.scriptPath])).toEqual([["output/de.csv", "runs/run-abc/step1/scripts/de.py"]]);
     });
@@ -266,6 +269,61 @@ describe("execute_command lineage", () => {
         const out = (await makeTool(client, { lineageCollector: collector, mountRoot: "/analysis-001" }).execute(input, ctx))._unsafeUnwrap();
 
         expect(parseUnknownRecord(readToolCallRecord(out))?.scriptPath).toBe(expected);
+    });
+
+    it("looks at each path of the frame, also at a removed one, only on a host with a provenance log", async () => {
+        const deletes = [{ path: "/analysis-001/runs/run-abc/step1/output/old.csv", layers: ["inotify"] }];
+        const result = { execId: "wf1:7", exitCode: 0, stdout: "", stderr: "", durationMs: 5, timedOut: false, provenance: { ...frame, deletes } };
+        const lineageCollector = new ProvenanceCollector({ stepId: "step1", runId: "run-abc", dependsOn: [] });
+        const { ctx } = makeToolContext();
+        const recordOf = async (lookAtFiles?: LookAtFiles) => {
+            const tool = makeTool(makeFakeClient({ result }), { lineageCollector, mountRoot: "/analysis-001", lookAtFiles });
+            return parseUnknownRecord(readToolCallRecord((await tool.execute({ command: ["ls"] }, ctx))._unsafeUnwrap()));
+        };
+
+        const looked = await recordOf((paths) => Promise.resolve(Object.fromEntries(paths.map((path) => [path, "gone" as const]))));
+
+        expect(looked?.looks).toEqual({
+            "data/inputs/counts.csv": "gone",
+            "runs/run-abc/step1/output/de.csv": "gone",
+            "runs/run-abc/step1/output/old.csv": "gone",
+        });
+        expect(await recordOf()).not.toHaveProperty("looks");
+    });
+
+    it("puts a record with no end and no file on the failure of a command that started, and none on another failure", async () => {
+        const lineageCollector = new ProvenanceCollector({ stepId: "step1", runId: "run-abc", dependsOn: [] });
+        const { ctx } = makeToolContext();
+        const failureWith = async (exec: SandboxClient["exec"]): Promise<unknown> => {
+            const tool = makeTool({ ...makeFakeClient(), exec }, { lineageCollector, mountRoot: "/analysis-001" });
+            return tool.execute({ command: ["python3", "scripts/de.py"] }, ctx).then(
+                () => new Error("the call ended with a result"),
+                (cause: unknown) => cause,
+            );
+        };
+
+        const lost = await failureWith(execPastDeadline);
+        const notStarted = new Error("submit failed");
+
+        expect(lost).toBeInstanceOf(ExecTimeoutError);
+        expect(readToolCallRecord(lost)).toEqual({
+            command: ["python3", "scripts/de.py"],
+            scriptPath: "runs/run-abc/step1/scripts/de.py",
+            exitCode: null,
+            durationMs: null,
+        });
+        expect(await failureWith(() => Promise.reject(notStarted))).toBe(notStarted);
+        expect(readToolCallRecord(notStarted)).toBeUndefined();
+    });
+
+    it("carries no call record of a command that no machine took (scenario: A command that never started)", async () => {
+        const lineageCollector = new ProvenanceCollector({ stepId: "step1", runId: "run-abc", dependsOn: [] });
+        const tool = makeTool({ ...makeFakeClient(), exec: execWithNoToken }, { lineageCollector, mountRoot: "/analysis-001" });
+
+        const out = (await tool.execute({ command: ["ls"] }, makeToolContext().ctx))._unsafeUnwrap();
+
+        expect(out).toMatchObject({ syntheticFailure: { reason: "sandbox-no-exec-token" } });
+        expect(readToolCallRecord(out)).toBeUndefined();
     });
 
     it("carries no call record when no collector is wired", async () => {

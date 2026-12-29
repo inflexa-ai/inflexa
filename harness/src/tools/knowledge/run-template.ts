@@ -29,13 +29,16 @@ import { createNoopLogger } from "../../lib/console-logger.js";
 import type { Logger } from "../../lib/logger.js";
 import type { LoopStep } from "../../loop/run-loop.js";
 import { presentGet } from "../../lib/present.js";
+import { toThrowable } from "../../lib/result.js";
 import type { ProvenanceCollector } from "../../provenance/collector.js";
-import { feedExecFrame } from "../../provenance/exec-frame.js";
+import { feedExecFrame, framePaths } from "../../provenance/exec-frame.js";
 import type { TemplateRender } from "../../provenance/types.js";
+import { hasCommandStarted } from "../../sandbox/exec.js";
 import type { BoundLease } from "../../sandbox/leases.js";
 import type { ProvenanceFrame } from "../../sandbox/types.js";
+import type { FileLooks, LookAtFiles } from "../../workspace/file-looks.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
-import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
+import { defineTool, withCallRecordOnFailure, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { execNote } from "../workspace/execute-command.js";
 import type { WorkspaceMutator, WriteRecord } from "../workspace/mutator.js";
 import { boundExecResult, type BoundedExecResult } from "../workspace/result-bounds.js";
@@ -112,6 +115,8 @@ export type RunTemplateDeps = {
     readonly lineageCollector?: ProvenanceCollector;
     /** Analysis resource mount root (`/{resourceId}`). */
     readonly mountRoot?: string;
+    /** Absent on a host with no provenance log. */
+    readonly lookAtFiles?: LookAtFiles;
     /** Host path of the farm `inflexa.lock`, or its resolver for each analysis. Absent with no image record, the environment match reads as unknown. */
     readonly farmLockFile?: EnvironmentStorePaths["farmLockFile"];
     /** Host path of the `image-packages.json` of the store: the packages the sandbox image ships, among them the R packages of the R runtime. */
@@ -143,18 +148,21 @@ export type RunTemplateOutput =
     | KnowledgeRejected
     | KnowledgeSnapshotMismatch;
 
-/** What one call leaves for the fold: the write of the script (and any companion files), and the run. */
+/** What one call leaves for the fold, also when it failed: each file that landed, and the run. A paused step replays the records of an older release. */
 type RunTemplateCallRecord = {
     readonly write: WriteRecord;
     readonly companionWrites?: readonly WriteRecord[];
-    readonly command: readonly string[];
     readonly scriptPath: string;
-    readonly exitCode: number | null;
-    readonly durationMs: number | null;
+    /** Absent when the call ended before its command started. */
+    readonly command?: readonly string[];
+    readonly exitCode?: number | null;
+    readonly durationMs?: number | null;
     readonly provenance?: ProvenanceFrame;
+    /** What was at each path of the frame directly after the exec. */
+    readonly looks?: FileLooks;
 };
 
-type RunTemplateResult = RunTemplateOutput | WithToolCallRecord<RunTemplateRan, RunTemplateCallRecord>;
+type RunTemplateResult = RunTemplateOutput | WithToolCallRecord<RunTemplateOutput, RunTemplateCallRecord>;
 
 const RanValueSchema = z.looseObject({ status: z.literal("ran"), exitCode: z.literal(0) });
 
@@ -400,113 +408,130 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
                 return ok({ status: "write_refused", path: written.path, reason: written.status === "read_only" ? written.reason : written.status });
             }
 
-            const companionWrites: WriteRecord[] = [];
-            const companionPaths: string[] = [];
-            for (const file of answer.files ?? []) {
-                const companion = await deps.mutator.writeFile({
-                    path: file.path,
-                    content: file.content,
-                    toolName: RUN_TEMPLATE_TOOL_ID,
-                    invocationId: ctx.invocationId,
-                    session: ctx.session,
-                });
-                if (companion.status !== "ok") {
-                    return ok({
-                        status: "write_refused",
-                        path: companion.path,
-                        reason: companion.status === "read_only" ? companion.reason : companion.status,
-                    });
-                }
-                companionWrites.push(companion.record);
-                companionPaths.push(companion.path);
-            }
-
-            const runDir = cwd === undefined ? deps.workingDir : cwd.startsWith("/") ? cwd : posixPath.join(deps.workingDir, cwd);
-            if (cwd !== undefined && deps.workspaceFs !== undefined) {
-                const statted = await deps.workspaceFs.stat({ session: ctx.session, path: runDir });
-                if (statted.isErr()) {
-                    logger.info("run_template failed to stat cwd", { template: render.template, cwd: runDir, error: statted.error.type });
-                    return err({
-                        error: `Could not verify working directory "${runDir}" (${statted.error.type}). Omit cwd to run in ${deps.workingDir}.`,
-                        retryable: false,
-                    });
-                }
-                const stat = statted.value;
-                if (stat.kind === "not_found") {
-                    logger.info("run_template refused non-existent cwd", { template: render.template, cwd: runDir });
-                    return err({
-                        error: `Working directory "${runDir}" does not exist. Create the directory first or omit cwd to run in ${deps.workingDir}.`,
-                        retryable: true,
-                    });
-                }
-                if (stat.kind === "out_of_scope") {
-                    logger.info("run_template refused out-of-scope cwd", { template: render.template, cwd: runDir });
-                    return err({
-                        error: `Working directory "${runDir}" is outside the analysis workspace. Use a directory inside the analysis tree or omit cwd to run in ${deps.workingDir}.`,
-                        retryable: true,
-                    });
-                }
-                if (stat.type !== "directory") {
-                    logger.info("run_template refused non-directory cwd", { template: render.template, cwd: runDir, type: stat.type });
-                    return err({
-                        error: `Working directory "${runDir}" is a ${stat.type}, not a directory. Pass an existing directory or omit cwd to run in ${deps.workingDir}.`,
-                        retryable: true,
-                    });
-                }
-            }
-            const command = [language === "R" ? "Rscript" : "python3", written.path];
-            const ran = await runSandboxExec({ lease: deps.lease, command, cwd: runDir, timeoutSeconds, emit: ctx.emit, invocationId: ctx.invocationId });
-            if (ran.isErr()) return err(ran.error);
-            const result = ran.value;
-            if (result.exitCode !== 0) logger.info("a template run ended with a non-zero exit code", { template: render.template, exitCode: result.exitCode });
-
-            const execResult = boundExecResult(result);
-            const note = execNote(execResult, result.provenance);
-            const output: RunTemplateRan = {
-                status: "ran",
-                script_path: written.path,
-                companion_files: companionPaths.length > 0 ? companionPaths : undefined,
-                template: {
-                    id: answer.template.id,
-                    version: answer.template.version,
-                    label: answer.template.label,
-                    method: answer.template.method === undefined ? undefined : { id: answer.template.method.id, label: answer.template.method.label },
-                    substitute_for:
-                        answer.template.substitute_for === undefined
-                            ? undefined
-                            : { id: answer.template.substitute_for.id, label: answer.template.substitute_for.label },
-                },
-                environment_match: answer.environment?.match,
-                expected_outputs: answer.outputs,
-                ...execResult,
-                note,
-            };
-            const record: RunTemplateCallRecord = {
+            const record: { -readonly [K in keyof RunTemplateCallRecord]: RunTemplateCallRecord[K] } = {
                 write: written.record,
-                companionWrites: companionWrites.length > 0 ? companionWrites : undefined,
-                command,
                 scriptPath: written.record.path,
-                exitCode: result.exitCode,
-                durationMs: result.durationMs,
-                provenance: result.provenance,
             };
-            return ok(withToolCallRecord(output, record));
+            const runLanded = async (): Promise<Result<RunTemplateOutput, ToolError>> => {
+                const companionPaths: string[] = [];
+                for (const file of answer.files ?? []) {
+                    const companion = await deps.mutator.writeFile({
+                        path: file.path,
+                        content: file.content,
+                        toolName: RUN_TEMPLATE_TOOL_ID,
+                        invocationId: ctx.invocationId,
+                        session: ctx.session,
+                    });
+                    if (companion.status !== "ok") {
+                        return ok({
+                            status: "write_refused",
+                            path: companion.path,
+                            reason: companion.status === "read_only" ? companion.reason : companion.status,
+                        });
+                    }
+                    record.companionWrites = [...(record.companionWrites ?? []), companion.record];
+                    companionPaths.push(companion.path);
+                }
+
+                const runDir = cwd === undefined ? deps.workingDir : cwd.startsWith("/") ? cwd : posixPath.join(deps.workingDir, cwd);
+                if (cwd !== undefined && deps.workspaceFs !== undefined) {
+                    const statted = await deps.workspaceFs.stat({ session: ctx.session, path: runDir });
+                    if (statted.isErr()) {
+                        logger.info("run_template failed to stat cwd", { template: render.template, cwd: runDir, error: statted.error.type });
+                        return err({
+                            error: `Could not verify working directory "${runDir}" (${statted.error.type}). Omit cwd to run in ${deps.workingDir}.`,
+                            retryable: false,
+                        });
+                    }
+                    const stat = statted.value;
+                    if (stat.kind === "not_found") {
+                        logger.info("run_template refused non-existent cwd", { template: render.template, cwd: runDir });
+                        return err({
+                            error: `Working directory "${runDir}" does not exist. Create the directory first or omit cwd to run in ${deps.workingDir}.`,
+                            retryable: true,
+                        });
+                    }
+                    if (stat.kind === "out_of_scope") {
+                        logger.info("run_template refused out-of-scope cwd", { template: render.template, cwd: runDir });
+                        return err({
+                            error: `Working directory "${runDir}" is outside the analysis workspace. Use a directory inside the analysis tree or omit cwd to run in ${deps.workingDir}.`,
+                            retryable: true,
+                        });
+                    }
+                    if (stat.type !== "directory") {
+                        logger.info("run_template refused non-directory cwd", { template: render.template, cwd: runDir, type: stat.type });
+                        return err({
+                            error: `Working directory "${runDir}" is a ${stat.type}, not a directory. Pass an existing directory or omit cwd to run in ${deps.workingDir}.`,
+                            retryable: true,
+                        });
+                    }
+                }
+                const command = [language === "R" ? "Rscript" : "python3", written.path];
+                const ran = await runSandboxExec({
+                    lease: deps.lease,
+                    command,
+                    cwd: runDir,
+                    timeoutSeconds,
+                    emit: ctx.emit,
+                    invocationId: ctx.invocationId,
+                }).catch((cause: unknown) => {
+                    if (hasCommandStarted(toThrowable(cause))) record.command = command;
+                    throw cause;
+                });
+                if (ran.isErr()) return err(ran.error);
+                const result = ran.value;
+                const { exitCode, durationMs, provenance } = result;
+                const looks = deps.mountRoot === undefined ? undefined : await deps.lookAtFiles?.(framePaths(deps.mountRoot, provenance));
+                if (result.hasStarted !== false) Object.assign(record, { command, exitCode, durationMs, provenance, looks });
+                if (result.exitCode !== 0)
+                    logger.info("a template run ended with a non-zero exit code", { template: render.template, exitCode: result.exitCode });
+
+                const execResult = boundExecResult(result);
+                const note = execNote(execResult, result.provenance);
+                const output: RunTemplateRan = {
+                    status: "ran",
+                    script_path: written.path,
+                    companion_files: companionPaths.length > 0 ? companionPaths : undefined,
+                    template: {
+                        id: answer.template.id,
+                        version: answer.template.version,
+                        label: answer.template.label,
+                        method: answer.template.method === undefined ? undefined : { id: answer.template.method.id, label: answer.template.method.label },
+                        substitute_for:
+                            answer.template.substitute_for === undefined
+                                ? undefined
+                                : { id: answer.template.substitute_for.id, label: answer.template.substitute_for.label },
+                    },
+                    environment_match: answer.environment?.match,
+                    expected_outputs: answer.outputs,
+                    ...execResult,
+                    note,
+                };
+                return ok(output);
+            };
+            // The script is on the disk from here on, thus each end of the call carries the record.
+            const ended = await runLanded().catch((cause: unknown) => {
+                throw withCallRecordOnFailure(toThrowable(cause), record);
+            });
+            return ended.map((output) => withToolCallRecord(output, record)).mapErr((failure) => withCallRecordOnFailure(failure, record));
         },
-        foldCallRecord: (record, by, session) => {
+        foldCallRecord: (record, by, session, callId) => {
             deps.mutator.recordWrite(record.write, by, session);
             for (const companion of record.companionWrites ?? []) deps.mutator.recordWrite(companion, by, session);
-            if (!deps.lineageCollector || !deps.mountRoot) return;
+            if (record.command === undefined || !deps.lineageCollector || !deps.mountRoot) return;
             try {
                 feedExecFrame({
                     collector: deps.lineageCollector,
                     mountRoot: deps.mountRoot,
                     command: record.command,
+                    callId,
                     by,
                     scriptPath: record.scriptPath,
-                    exitCode: record.exitCode,
-                    durationMs: record.durationMs,
+                    exitCode: record.exitCode ?? null,
+                    durationMs: record.durationMs ?? null,
                     logger: deps.logger,
                     provenance: record.provenance,
+                    looks: record.looks,
                 });
             } catch (cause) {
                 logger.warn("provenance frame handling failed (non-fatal)", logger.errorFields(cause));

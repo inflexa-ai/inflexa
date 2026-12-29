@@ -327,7 +327,7 @@ describe("defineTool", () => {
             });
 
             const value = (await tool.execute({ id: "a1" }, makeToolContext().ctx))._unsafeUnwrap();
-            tool.foldCallRecord?.(readToolCallRecord(value), { model: "test-model" }, makeToolContext().ctx.session);
+            tool.foldCallRecord?.(readToolCallRecord(value), { model: "test-model" }, makeToolContext().ctx.session, "test-tool-call");
 
             expect(folded).toEqual(["a1"]);
         });

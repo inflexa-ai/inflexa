@@ -45,7 +45,7 @@ import { buildFileReferenceCardData, MAX_FILES } from "../../memory/card-builder
 import {
     defineTool,
     readToolCallRecord,
-    toolCallRecordKey,
+    withCallRecordOnFailure,
     readToolResultImages,
     withToolCallRecord,
     type Tool,
@@ -739,11 +739,11 @@ function buildRunScriptTool(
             const tools = result.calls.length === 0 ? undefined : result.calls.map((call) => call.tool).join(", ");
             return tools === undefined ? description : `${description} (${tools})`;
         },
-        foldCallRecord: (record, by, session) => {
+        foldCallRecord: (record, by, session, callId) => {
             if (record.run !== undefined) scratch?.recordRun(record.run, by, session);
             for (const entry of record.nested) {
                 try {
-                    byId.get(entry.tool)?.tool.foldCallRecord?.(entry.record, by, session);
+                    byId.get(entry.tool)?.tool.foldCallRecord?.(entry.record, by, session, callId);
                 } catch (err) {
                     log.error("the call record of a nested call did not fold", { tool: entry.tool, ...log.errorFields(err) });
                 }
@@ -991,7 +991,7 @@ function buildRunScriptTool(
                         hostFailure instanceof HostOutage
                             ? new HostOutage(hostFailure.message, { ...options, code: hostFailure.code })
                             : new CredentialRefused(hostFailure.message, options);
-                    throw Object.assign(own, { [toolCallRecordKey]: record });
+                    throw withCallRecordOnFailure(own, record);
                 }
                 const files = writes.length === 0 ? undefined : writes.map((write) => write.path);
                 const outcome: RunScriptOutput = result.ok

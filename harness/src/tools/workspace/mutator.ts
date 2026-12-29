@@ -53,6 +53,7 @@ import type { ProvenanceCollector } from "../../provenance/collector.js";
 import type { TemplateRender } from "../../provenance/types.js";
 import { bindSessionEmit, type ProvenanceSeam, type SessionProvenanceEvent } from "../../provenance/seam.js";
 import { NO_SYMLINK_FLAG, openBelow, pathThrough, type OpenedBelow } from "../../workspace/confined-open.js";
+import type { FileLooks, LookAtFiles } from "../../workspace/file-looks.js";
 import { syncWrittenFile, type SyncSessionFile } from "../../workspace/session-files.js";
 import {
     conversationSessionDir,
@@ -88,6 +89,8 @@ export type WriteRecord = {
     readonly invocationId: string;
     /** The facts of the render, on the write of a rendered template script. */
     readonly template?: TemplateRender;
+    /** What was at the path directly after the landing. A record from before the landing has none, for example the one of an edit intent. */
+    readonly looks?: FileLooks;
 };
 
 /** A write that lands: the result, and the record of the write for `recordWrite`. */
@@ -119,6 +122,8 @@ export type WorkspaceMutatorDeps = {
      * write itself proceeds unchanged.
      */
     readonly lineageCollector?: ProvenanceCollector;
+    /** Absent on a host with no provenance log. */
+    readonly lookAtFiles?: LookAtFiles;
     /** Absent: {@link DEFAULT_LANDING_FILES}. */
     readonly files?: LandingFiles;
 };
@@ -525,7 +530,9 @@ export function createWorkspaceMutator(deps: WorkspaceMutatorDeps): WorkspaceMut
                 files: deps.files,
             });
             if (landed.status !== "ok") return { ...landed, path };
-            return landedWrite(landed);
+            const write = landedWrite(landed);
+            const looks = await deps.lookAtFiles?.([write.record.path]);
+            return looks === undefined ? write : { ...write, record: { ...write.record, looks } };
         },
         recordWrite(record, by) {
             deps.lineageCollector?.recordFileToolWrite(
@@ -538,6 +545,7 @@ export function createWorkspaceMutator(deps: WorkspaceMutatorDeps): WorkspaceMut
                     template: record.template,
                 },
                 by,
+                record.looks,
             );
         },
     };

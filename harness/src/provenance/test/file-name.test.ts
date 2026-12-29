@@ -92,7 +92,7 @@ const project: FilePlace = { path: "/project/root-1/counts.csv" };
 
 type Item = Extract<Bytes, { kind: "read" }>["item"];
 type Read = { readonly version: string | null; readonly size: number | null; readonly item: Item; readonly reader?: string } & Omit<Received, "version">;
-const itemOf = (place: FilePlace, hash: string | null, sizeBytes: number): Item => ({ path: place.path, item: place.path, hash, sizeBytes });
+const itemOf = (place: FilePlace, hash: string | null, sizeBytes: number): Item => ({ item: place.path, hash, sizeBytes });
 const write = (place: typeof own, hash: `sha256:${string}`, isLast: boolean): WrittenFile => fileOf(place, { kind: "written", hash, size: 9, isLast });
 const read = (place: FilePlace, { item, size, reader = "r", ...received }: Read): FileRead => fileOf(place, { kind: "read", item, size, received, reader });
 
@@ -141,7 +141,7 @@ describe("the name of a file", () => {
 
     test("a member of a dataset has the name of its maker, and not the hash or the size of its folder", () => {
         const member = { analysisId: A, path: `runs/${R}/qc/output/x.zarr/0/0` };
-        const item = { path: member.path, item: `runs/${R}/qc/output/x.zarr`, hash: sha("0f"), sizeBytes: 4096 };
+        const item = { item: `runs/${R}/qc/output/x.zarr`, hash: sha("0f"), sizeBytes: 4096 };
 
         const seen = read(member, { version: "7", size: 10, item });
         expect(seen.identity).toEqual(write(member, sha("0a"), true).identity);
