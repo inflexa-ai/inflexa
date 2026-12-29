@@ -1221,7 +1221,7 @@ describe("generatePlan loop-driving tool", () => {
 
             const context = dataContextBlock(plannerSeed(model));
             expect(context).toContain("— PROVISIONAL");
-            expect(context).toContain("re-profile is in progress");
+            expect(context).toContain("a profile is in progress");
             expect(context).toContain("Homo sapiens (taxon 9606)");
         });
 

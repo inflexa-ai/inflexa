@@ -83,7 +83,7 @@ const left = (file_key: string, group_key: string | null, any_group = false, ind
     any_group,
 });
 
-const groupItem = (id: string): AskedItem => ({ id, kind: "group" });
+const groupItem = (id: string): AskedItem => ({ id, kind: "group", headerPath: null });
 const ITEMS = [groupItem("group/reads"), groupItem("group/tables")];
 
 /** The shut parts of `src`: whether its overview is, and its shut items. */
@@ -276,7 +276,17 @@ describe("the record of a file that left", () => {
         expect(await leftRows()).toEqual([left("a.csv", "g")]);
     });
 
-    it("is not written for an index root with no stored result, or for a file with no key", async () => {
+    // The first save of the facts sets the groups before it writes the result.
+    it("is written for a file that names a group, also with no stored result", async () => {
+        await list("clinic", ["c.csv", "d.csv"], "g");
+
+        await unlist("clinic", ["c.csv"]);
+        await list("clinic", { "d.csv": "new" });
+
+        expect(await leftRows()).toEqual([left("c.csv", "g", false, "clinic"), left("d.csv", "g", false, "clinic")]);
+    });
+
+    it("is not written for a file with no group of an index root with no stored result, or for a file with no key", async () => {
         await list("clinic", ["c.csv"]);
         await list("src", { "plain.csv": null });
 

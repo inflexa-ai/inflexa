@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { makeLocalAuth, INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS, type CoreRuntime } from "@inflexa-ai/harness";
 import type { DbError as HarnessDbError } from "@inflexa-ai/harness/lib/db-result.js";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
-import { INDEX_ROOT_ID_PAGE_MAX, listIndexRootProfileIds } from "@inflexa-ai/harness/state/index-root-profiles.js";
+import { ensureIndexRootRow, INDEX_ROOT_ID_PAGE_MAX, listIndexRootProfileIds } from "@inflexa-ai/harness/state/index-root-profiles.js";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 import PQueue from "p-queue";
 import { z } from "zod";
@@ -65,11 +65,17 @@ export type SourceProfileRows = {
     readonly status: ProfileStatusOf;
     /** The ids of the sources that have a row, after `after`, at most `limit`. */
     readonly ids: (after: string | null, limit: number) => ResultAsync<string[], HarnessDbError>;
+    /** Makes the row of a source that has none. The harness gives facts and items to a source with a row only. */
+    readonly ensure: (sourceId: string) => ResultAsync<void, HarnessDbError>;
 };
 
 /** The {@link SourceProfileRows} over the pool of the runtime. */
 export function sourceProfileRowsOf(pool: Querier): SourceProfileRows {
-    return { status: profileStatusOf(pool), ids: (after, limit) => listIndexRootProfileIds(pool, after, limit) };
+    return {
+        status: profileStatusOf(pool),
+        ids: (after, limit) => listIndexRootProfileIds(pool, after, limit),
+        ensure: (sourceId) => ensureIndexRootRow(pool, sourceId),
+    };
 }
 
 /** The profile of a source in the harness (contract H2). */
@@ -335,14 +341,24 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
         factsQueued.add(sourceId);
         void serialize(sourceId, async () => {
             factsQueued.delete(sourceId);
-            const { profiles } = await ready;
-            const facts = await profiles.refreshIndexRootFacts({ identity: { user: "local", org: "local" }, auth: makeLocalAuth(), indexRootId: sourceId });
+            const { profiles, rows } = await ready;
+            const state = getSourceState(sourceId);
+            if (state.isErr()) {
+                log.warn({ err: state.error, sourceId }, "the state of a source was not read, thus its facts were not refreshed");
+                return;
+            }
+            // A person can remove the source while a refresh waits, and the row must not come back.
+            if (state.value === null) return;
+            const facts = await rows
+                .ensure(sourceId)
+                .mapErr((cause) => ({ kind: "store_failed" as const, cause }))
+                .andThen(() => profiles.refreshIndexRootFacts({ identity: { user: "local", org: "local" }, auth: makeLocalAuth(), indexRootId: sourceId }));
             if (facts.isErr() && facts.error.kind === "emptied" && hasNoItem(sourceId)) {
                 const removed = await profiles.removeIndexRootProfiles({ indexRootIds: [sourceId] });
                 if (removed.isErr()) log.warn({ err: removed.error, sourceId }, "the profile of a source with no item was not removed");
             } else if (facts.isErr()) log.warn({ refusal: facts.error, sourceId }, "the facts of a source were not refreshed");
             else if (facts.value.kind === "running") opts.schedule(() => refreshFacts(sourceId), FACTS_RETRY_MS);
-            else factsFresh.add(sourceId);
+            else if (facts.value.kind !== "absent") factsFresh.add(sourceId);
         }).catch((cause: unknown) => log.error({ err: cause, sourceId }, "the refresh of the facts of a source threw"));
     }
 

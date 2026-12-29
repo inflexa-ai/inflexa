@@ -32,8 +32,19 @@ export type WordsOnFile = { readonly path: string; readonly isDataset: boolean; 
  */
 export type WaitingItems = ReadonlySet<string> | "all" | null;
 
-/** What the harness knows of a drive before an attempt: the stored result, and the words on the keys that the drive lists. */
-export type EarlierProfile = { readonly result: DataProfileResult | null; readonly words: readonly WordsOnFile[]; readonly waiting: WaitingItems };
+/** The words of an earlier profile about a group, with the id of its item. */
+export type WordsOnGroup = { readonly id: string; readonly name: string; readonly note: FileNote };
+
+/**
+ * What the harness knows of a drive before an attempt: the stored result, the words on the keys that the drive lists, and
+ * the words of the groups that the stored result does not describe, because they matched no file at the last save of the facts.
+ */
+export type EarlierProfile = {
+    readonly result: DataProfileResult | null;
+    readonly words: readonly WordsOnFile[];
+    readonly groups: readonly WordsOnGroup[];
+    readonly waiting: WaitingItems;
+};
 
 /** A scan of the files that a profile covers. */
 export type ReplayScan = {
@@ -189,7 +200,7 @@ export function replayReadoutTargets(detected: DetectedSets, prior: DataProfileR
  * Words that wait are not in the replay, also not as a hint. Then the replay has no overview, thus only an agent can
  * complete the profile.
  */
-export function replayProfile({ result, words, waiting }: EarlierProfile, { detected, menu, columns, fileKeys }: ReplayScan): ProfileReplay | null {
+export function replayProfile({ result, words, groups, waiting }: EarlierProfile, { detected, menu, columns, fileKeys }: ReplayScan): ProfileReplay | null {
     if (result === null || result.overview === null) return null;
     const { items, overview } = result;
     const kept = new Set(scanMembers(detected).keys());
@@ -197,13 +208,15 @@ export function replayProfile({ result, words, waiting }: EarlierProfile, { dete
     const worded = new Map(words.map((word) => [word.path, word]));
     const entries: NotedTarget[] = [];
     const lostGroups: LostGroup[] = [];
+    const isWaiting = (id: string): boolean => waiting !== null && (waiting === "all" || waiting.has(id));
+    for (const { id, name, note } of groups) if (!isWaiting(id)) lostGroups.push({ name, note });
     for (const item of items) {
         const { target } = item;
         const word = target.kind === "file" || target.kind === "dataset" ? worded.get(target.path) : undefined;
         if (word !== undefined) worded.delete(word.path);
         // A folder with no key has a group note over its files.
         const isGroup = target.kind === "group" || (target.kind === "dataset" && target.fileKey === null);
-        if (isGroup && waiting !== null && (waiting === "all" || waiting.has(item.id))) continue;
+        if (isGroup && isWaiting(item.id)) continue;
         const note = word?.note ?? item.note;
         if (note === null) continue;
         const now = replayTarget(ctx, item);
@@ -223,9 +236,9 @@ export function replayProfile({ result, words, waiting }: EarlierProfile, { dete
 /** Whether a replay completes the profile, or which files need the agent. */
 export function absorb(replay: ProfileReplay | null): Absorbed {
     if (replay === null) return { kind: "none", lostGroups: [] };
-    if (replay.replayed.entries.length === 0) return { kind: "none", lostGroups: replay.lostGroups };
     const delta = replay.resolution.unclaimed;
-    return delta.length === 0 && replay.replayed.overview !== null ? { kind: "full", replay } : { kind: "partial", replay, delta };
+    if (delta.length === 0 && replay.replayed.overview !== null) return { kind: "full", replay };
+    return replay.replayed.entries.length === 0 ? { kind: "none", lostGroups: replay.lostGroups } : { kind: "partial", replay, delta };
 }
 
 /** The part of the seed for a partial replay: the stored submission in the terms of the fresh menu, and the new files. */
@@ -249,11 +262,15 @@ export function renderAbsorbDelta({ replay: { replayed }, delta }: Extract<Absor
     ].join("\n");
 }
 
+/** The most described groups that the seed gives as a hint. */
+const MAX_LOST_GROUPS = 30;
+
 /** The words of the groups that match no file now, as a hint for the new files. */
 export function renderLostGroups(lostGroups: readonly LostGroup[]): string {
     return [
         "The earlier profile also described these groups, and none of them matches the files now. The files of a group can have a new place or a new name.",
         "Use the words again for new files that they fit:",
-        ...lostGroups.map(({ name, note }) => `- ${JSON.stringify({ name, ...note })}`),
+        ...lostGroups.slice(0, MAX_LOST_GROUPS).map(({ name, note }) => `- ${JSON.stringify({ name, ...note })}`),
+        ...(lostGroups.length > MAX_LOST_GROUPS ? [`- and ${lostGroups.length - MAX_LOST_GROUPS} more`] : []),
     ].join("\n");
 }

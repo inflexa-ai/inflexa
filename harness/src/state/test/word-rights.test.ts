@@ -53,7 +53,7 @@ async function list(indexRootId: string, files: Readonly<Record<string, string |
 }
 
 const file = (id: string, path: string, fileKey: string | null = null): AskedItem => ({ id, kind: "file", path, fileKey });
-const group = (id: string): AskedItem => ({ id, kind: "group" });
+const group = (id: string): AskedItem => ({ id, kind: "group", headerPath: null });
 
 type Answer = Record<string, [boolean, string[]]>;
 

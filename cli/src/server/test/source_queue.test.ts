@@ -230,11 +230,17 @@ describe("a source whose staged folder is empty", () => {
 });
 
 describe("the profile trigger of a source", () => {
-    test("scenario: an open starts the profile with no message, after the facts", async () => {
+    test("scenario: an open starts the profile with no message, after the row and the facts", async () => {
         const order: string[] = [];
         const work = createSourceWork(optsWith());
         await work.start({
-            rows,
+            rows: {
+                ...rows,
+                ensure: () => {
+                    order.push("row");
+                    return okAsync(undefined);
+                },
+            },
             profiles: {
                 ...profiles,
                 refreshIndexRootFacts: (params) => {
@@ -253,7 +259,7 @@ describe("the profile trigger of a source", () => {
         expect(timers.map((timer) => timer.ms)).toEqual([500]);
         await fireTimers();
 
-        expect(order).toEqual(["facts", "profile"]);
+        expect(order).toEqual(["row", "facts", "profile"]);
         expect(triggers).toEqual([id]);
         expect(gates).toEqual([{ sourceId: id, byPerson: false }]);
         expect(pending(id)).toBe(false);
@@ -501,6 +507,28 @@ describe("the profile trigger of a source", () => {
 
         expect(facts).toEqual([id, id]);
         expect(timers).toEqual([]);
+    });
+
+    test("a refresh that waits for a profile makes no row for a source that a person removed", async () => {
+        const made: string[] = [];
+        const work = createSourceWork(optsWith());
+        const ensure = (sourceId: string) => {
+            made.push(sourceId);
+            return okAsync(undefined);
+        };
+        await work.start({ rows: { ...rows, ensure }, profiles });
+        const { id, projectId } = folderSource();
+        factsOutcome = { kind: "running" };
+        (await work.pass(id, "add"))._unsafeUnwrap();
+        await Promise.sleep(20);
+        expect(made).toEqual([id]);
+
+        deleteProject(projectId)._unsafeUnwrap();
+        await work.remove(id);
+        await fireTimers();
+
+        expect(made).toEqual([id]);
+        expect(facts).toEqual([id]);
     });
 
     test("a burst of passes gives one trigger", async () => {

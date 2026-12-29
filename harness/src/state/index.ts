@@ -99,6 +99,8 @@ export {
 } from "./index-root-profiles.js";
 export type {
     BoundedIndexRootProfile,
+    FactsHolder,
+    FactsSearchRows,
     IndexRootProfile,
     IndexRootProfileClaim,
     IndexRootProfileEmptyCompletion,
@@ -107,6 +109,8 @@ export type {
     IndexRootProfileLifecycleStatus,
     LockedIndexRootProfile,
 } from "./index-root-profiles.js";
+export type { FactsGroup } from "./file-notes.js";
+export type { ListedColumns } from "./listed-files.js";
 
 export {
     queryDatasetTotalsByAnalyses,
