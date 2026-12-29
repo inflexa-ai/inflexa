@@ -50,7 +50,7 @@ DOWNLOADS=(
 )
 
 # The derivation scripts, in order: the enrichment reads the output of the bulk
-# RNA-seq script, trees_bulk_rnaseq.py re-derives the clustering behind its
+# RNA-seq script, waterfall_kang.py reads the output of kang_composition.py, trees_bulk_rnaseq.py re-derives the clustering behind its
 # heatmap/sample-distance order columns, and upset/sankey/locuszoom each read
 # the raw cancer_mut or gwas inputs directly.
 STEPS=(
@@ -59,6 +59,7 @@ STEPS=(
     enrichment_pasilla.py
     pbmc3k.py
     kang_composition.py
+    waterfall_kang.py
     survival_lung.R
     survival_roc.R
     gwas_bmi.py
@@ -66,6 +67,7 @@ STEPS=(
     tcga_laml.py
     upset_cancer_mut.py
     sankey_cancer_mut.py
+    swimmer_cancer_mut.py
 )
 
 fail() {

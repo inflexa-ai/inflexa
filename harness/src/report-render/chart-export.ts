@@ -326,6 +326,9 @@ function millimeterRoot(svg: string, size: ChartExportSize): string {
  * places of the tokens in document order in one pass, thus the style block, each clip path, each gradient,
  * and each element that names one of them agree.
  */
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the complement of the characters of XML 1.0, over a text of some megabytes
+const NOT_IN_XML = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu;
+
 function finishedSvg(svg: string, size: ChartExportSize): string {
     const tokens = new Map<string, string>();
     const renumber = (token: string): string => {
@@ -340,7 +343,7 @@ function finishedSvg(svg: string, size: ChartExportSize): string {
         return next;
     };
     return millimeterRoot(
-        svg.replace(TOKEN_PLACES, (place) => place.replace(INSTANCE_TOKEN, renumber)),
+        svg.replace(NOT_IN_XML, "\uFFFD").replace(TOKEN_PLACES, (place) => place.replace(INSTANCE_TOKEN, renumber)),
         size,
     );
 }

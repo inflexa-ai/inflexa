@@ -37,6 +37,11 @@ import { PCA_FIGURE } from "./pca.js";
 import { UPSET_FIGURE } from "./upset.js";
 import { SANKEY_FIGURE } from "./sankey.js";
 import { LOCUSZOOM_FIGURE } from "./locuszoom.js";
+import { NETWORK_FIGURE } from "./network.js";
+import { CHORD_FIGURE } from "./chord.js";
+import { WATERFALL_FIGURE } from "./waterfall.js";
+import { SWIMMER_FIGURE } from "./swimmer.js";
+import { BEESWARM_FIGURE } from "./beeswarm.js";
 
 /**
  * The presets that exist as a figure module alone. No composition expands them, thus each one draws only
@@ -55,6 +60,11 @@ export const FIGURE_PRESET_TYPES = [
     "upset",
     "sankey",
     "locuszoom",
+    "network",
+    "chord",
+    "waterfall",
+    "swimmer",
+    "beeswarm",
 ] as const;
 
 /** One preset that exists as a figure module alone. */
@@ -188,6 +198,11 @@ export const FIGURE_MODULES: FigureRegistry = {
     upset: UPSET_FIGURE,
     sankey: SANKEY_FIGURE,
     locuszoom: LOCUSZOOM_FIGURE,
+    network: NETWORK_FIGURE,
+    chord: CHORD_FIGURE,
+    waterfall: WATERFALL_FIGURE,
+    swimmer: SWIMMER_FIGURE,
+    beeswarm: BEESWARM_FIGURE,
 };
 
 /**
@@ -199,7 +214,7 @@ export const FIGURE_MEMBER_READERS: Readonly<
 > = {
     shape: ["pca", "scatter"],
     p: ["ma", "forest"],
-    censor: ["km"],
+    censor: ["km", "swimmer"],
     risk: ["km"],
     hit: ["gsea"],
     metric: ["gsea", "locuszoom"],

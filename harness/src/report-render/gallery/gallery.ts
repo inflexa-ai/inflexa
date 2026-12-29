@@ -69,6 +69,7 @@ const PINS = {
     "data/bulk_rnaseq/tree_top_genes_rows.csv": "sha256:00442be06720a0c2053ec958c3a3201db17aed6237bd1b756e7e6de4c5fc9898",
     "data/cancer_mut/domains_DNMT3A.csv": "sha256:4c4e5c135fe62246ffc64a5fbb34ea6ef588605a2d0c2f777fde08ad28f1f460",
     "data/cancer_mut/domains_FLT3.csv": "sha256:7b95261a8f15a068dea096cd6ad08acc5bbd42f7f23450d581bca68e4aec4dd6",
+    "data/cancer_mut/followup_m3.csv": "sha256:bab96bc24c8e473d424f0b7b63815fd65e829ad6363db69670c853c9a0a17e59",
     "data/cancer_mut/lollipop_DNMT3A.csv": "sha256:2aba5d19d15edd53aeec4debbf7c26f820f6736a75df829f17608e12f6aa84db",
     "data/cancer_mut/lollipop_FLT3.csv": "sha256:3f307ba4d663e79a23b35471562adfbf5ba24e3ef970bbf45da2d1d217bd0272",
     "data/cancer_mut/mutation_burden.csv": "sha256:893f4feab876331a6d23ef9ac0a4fcdffc96b9db37f6fbcf50a5cee0e5c37502",
@@ -87,6 +88,7 @@ const PINS = {
     "data/singlecell/cells_by_condition_umap.csv": "sha256:c3434d4425ac92306c67da966847db0014193b1973c46b54bb2bc12625cb8a90",
     "data/singlecell/composition.csv": "sha256:2f0c8a36d2240d16964b20436e90e86fa6ae5453a553b806320c285f2479617d",
     "data/singlecell/marker_dotplot.csv": "sha256:34959c80f988b1bd7ef19416f1f34febfaf39509aa96b51ebced33331a560345",
+    "data/singlecell/monocyte_change.csv": "sha256:31ebc975b4aca0d1319800fb25d7cc54c7f47f786c643df9cb04df65980ea7da",
     "data/survival/cox_forest.csv": "sha256:ed02ea350b6384a7083b37a8c8a5b8fec7f219c202a6c7790e24526918b85946",
     "data/survival/km_curve.csv": "sha256:e907cec595367a913503c3daac21ffd3c4fa2032f11ec1bffb93f889c9daf203",
     "data/survival/km_risk_table.csv": "sha256:3e9889f31c9f48d433374eaeffd2d88e80611420918657f89c9e3e9681a745f0",
@@ -176,7 +178,7 @@ const MARKER_DECLARATIONS: Declarations = {
     meanings: { cluster: "category", gene: "category" },
 };
 
-/** The declarations of the Kang composition table, shared by the two stacked forms. */
+/** The declarations of the Kang composition table, shared by the stacked forms and the beeswarm. */
 const COMPOSITION_DECLARATIONS: Declarations = {
     labels: { sample: "Donor", condition: "Condition", cell_type: "Cell type", n_cells: "Cells" },
     meanings: { sample: "identifier", n_cells: "count" },
@@ -538,6 +540,32 @@ const SINGLE_CELL_SECTION: ReportDocument["sections"][number] = {
             encoding: { x: "sample", y: "n_cells", group: "cell_type", facet: "condition" },
             caption: KANG,
         },
+        note("single-cell-shares-note", "The beeswarm shows the share of each cell type in each donor, with one point for each donor and condition."),
+        {
+            kind: "chart",
+            id: "single-cell-shares",
+            title: "Share of each cell type by condition",
+            binding: table("data/singlecell/composition.csv", {
+                labels: { ...COMPOSITION_DECLARATIONS.labels, proportion: "Share of the cells of the donor" },
+                meanings: COMPOSITION_DECLARATIONS.meanings,
+            }),
+            chartType: "beeswarm",
+            encoding: { x: "proportion", y: "cell_type", group: "condition", label: "sample" },
+            caption: KANG,
+        },
+        note("single-cell-monocytes-note", "The waterfall plot sorts the donors by the change of their share of CD14+ monocytes after the stimulation."),
+        {
+            kind: "chart",
+            id: "single-cell-monocytes",
+            title: "Change of the CD14+ monocytes by donor",
+            binding: table("data/singlecell/monocyte_change.csv", {
+                labels: { sample: "Donor", change_percent: "Change of the share (%)" },
+                meanings: { sample: "identifier" },
+            }),
+            chartType: "waterfall",
+            encoding: { x: "sample", y: "change_percent" },
+            caption: KANG,
+        },
         note(
             "single-cell-isg15-note",
             "The embedding of the Kang cells colors each cell by its ISG15 expression, with one panel for each condition. The interferon response raises ISG15 in each cell type.",
@@ -763,6 +791,51 @@ const MUTATION_SECTION: ReportDocument["sections"][number] = {
             }),
             chartType: "sankey",
             encoding: { x: "source", y: "target", value: "value" },
+            caption: LAML_CLINICAL,
+        },
+        note(
+            "mutations-network-note",
+            "The network joins each tumor to the genes that are mutated in it, for the most mutated genes. A tumor between two genes carries a mutation of each one.",
+        ),
+        {
+            kind: "chart",
+            id: "mutations-network",
+            title: "Tumors and their mutated genes",
+            binding: table("data/cancer_mut/upset_membership.csv", {
+                labels: { sample: "Tumor", gene: "Gene" },
+                meanings: { sample: "identifier", gene: "category" },
+            }),
+            chartType: "network",
+            encoding: { x: "sample", y: "gene" },
+            caption: LAML,
+        },
+        note("mutations-chord-note", "The chord diagram draws the flows of the Sankey diagram on one circle."),
+        {
+            kind: "chart",
+            id: "mutations-chord",
+            title: "Flows between subtype, FLT3 status, and vital status",
+            binding: table("data/cancer_mut/sankey_flows.csv", {
+                labels: { source: "From", target: "To", value: "Patients" },
+                meanings: { source: "category", target: "category", value: "count" },
+            }),
+            chartType: "chord",
+            encoding: { x: "source", y: "target", value: "value" },
+            caption: LAML_CLINICAL,
+        },
+        note(
+            "mutations-followup-note",
+            "The swimmer plot shows the follow-up of each patient with the subtype M3. An arrow marks a patient who is alive at the last follow-up, and a symbol marks a death.",
+        ),
+        {
+            kind: "chart",
+            id: "mutations-followup",
+            title: "Follow-up of the patients with subtype M3",
+            binding: table("data/cancer_mut/followup_m3.csv", {
+                labels: { sample: "Patient", event: "Event", end: "Days" },
+                meanings: { sample: "identifier", event: "category" },
+            }),
+            chartType: "swimmer",
+            encoding: { y: "sample", low: "start", high: "end", group: "event", censor: "goes_on" },
             caption: LAML_CLINICAL,
         },
         note("mutations-burden-note", "The histogram shows the count of somatic mutations in each tumor. Most tumors carry few mutations."),

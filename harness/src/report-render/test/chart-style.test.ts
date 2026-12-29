@@ -50,6 +50,14 @@ const CASES: Partial<Record<NonNullable<ChartBlock["chartType"]>, Case>> = {
         encoding: { x: "sample", y: "gene", value: "class" },
         rows: rowsOf(9, (i) => ({ sample: `s${String(i % 4)}`, gene: `g${String(i % 3)}`, class: i % 2 ? "Missense_Mutation" : "Nonsense_Mutation" })),
     },
+    network: { encoding: { x: "s", y: "t", size: "n" }, rows: [{ s: "a", t: "x" }, { s: "b", t: "x" }, { s: "a", n: 2 }] }, // prettier-ignore
+    chord: { encoding: { x: "s", y: "t" }, rows: [{ s: "a", t: "x" }, { s: "b", t: "x" }] }, // prettier-ignore
+    waterfall: { encoding: { x: "id", y: "v" }, rows: rowsOf(8, (i) => ({ id: `p${String(i)}`, v: 60 - i * 20 })) },
+    swimmer: {
+        encoding: { y: "id", low: "from", high: "to", group: "g", censor: "on" },
+        rows: rowsOf(8, (i) => ({ id: `p${String(i >> 1)}`, from: i, to: i % 2 ? "" : i + 4, g: groupOf(i), on: 1 })),
+    },
+    beeswarm: { encoding: { x: "v", y: "k", color: "c" }, rows: rowsOf(40, (i) => ({ v: wave(i), k: `k${String(i % 3)}`, c: i })) },
     sankey: { encoding: { x: "s", y: "t", value: "v" }, rows: [{ s: "a", t: "x", v: 3 }, { s: "b", t: "x", v: 2 }] }, // prettier-ignore
 };
 

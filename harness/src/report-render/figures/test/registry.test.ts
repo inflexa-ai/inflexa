@@ -234,7 +234,7 @@ describe("the members of the canonical figures on a chart type with no module", 
     it("refuses each new channel, and names the charts that read it", () => {
         const cases: Array<[ChartType, Encoding, string]> = [
             ["line", { x: "x", y: "y", shape: "g" }, 'The line chart takes no "shape" channel. The "shape" channel is legal on the pca and scatter charts.'],
-            ["bar", { x: "g", y: "y", censor: "x" }, 'The bar chart takes no "censor" channel. The "censor" channel is legal on the km charts.'],
+            ["bar", { x: "g", y: "y", censor: "x" }, 'The bar chart takes no "censor" channel. The "censor" channel is legal on the km and swimmer charts.'],
             ["line", { x: "x", y: "y", risk: "x" }, 'The line chart takes no "risk" channel. The "risk" channel is legal on the km charts.'],
             ["volcano", { x: "x", y: "y", hit: "x" }, 'The volcano chart takes no "hit" channel. The "hit" channel is legal on the gsea charts.'],
             [

@@ -114,6 +114,16 @@ export function toNumber(cell: unknown): number | null {
 }
 
 /**
+ * The name that a cell gives to a node, a patient, or a lane: the text exactly as the cell holds it, or `undefined` for an
+ * empty cell. Two names that differ only in their spaces stay apart, because a caller finds its rows by the name.
+ */
+export function cellName(cell: unknown): string | undefined {
+    // A row of a report is a plain object, thus a column with the name of a member of each object gives a function here.
+    const text = typeof cell === "string" || typeof cell === "number" ? String(cell) : "";
+    return text.trim() === "" ? undefined : text;
+}
+
+/**
  * The legend text of one category value: the value with each underscore as a space.
  *
  * An analysis column carries a machine category such as `up_in_nonresponders`, and a legend reads for a
@@ -557,6 +567,28 @@ export function categoryAxis(axis: "x" | "y", categories: readonly (Cell | undef
     return option;
 }
 
+/**
+ * The range of some values, widened to multiples of a round step.
+ *
+ * The step is one, two, two and a half, five, or ten times a power of ten, near one fifth of the range. A
+ * range of one value widens by a tenth of that value on each side. The ends round to twelve significant
+ * digits, thus a float residue never reaches an axis label.
+ */
+export function roundExtent(low: number, high: number): [number, number] {
+    let min = low;
+    let max = high;
+    if (min === max) {
+        const pad = min === 0 ? 1 : Math.abs(min) / 10;
+        min -= pad;
+        max += pad;
+    }
+    const raw = (max - min) / 5;
+    const base = Math.pow(10, Math.floor(Math.log10(raw)));
+    const fraction = raw / base;
+    const step = (fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 2.5 ? 2.5 : fraction <= 5 ? 5 : 10) * base;
+    return [Number((Math.floor(min / step) * step).toPrecision(12)), Number((Math.ceil(max / step) * step).toPrecision(12))];
+}
+
 // ── The guide lines ─────────────────────────────────────────────────────────
 
 /** The stroke of each guide line. */
@@ -811,6 +843,17 @@ export function categoricalPalette(count: number): readonly string[] {
     return count <= CHART_PALETTE.length ? CHART_PALETTE : CHART_WIDE_PALETTE;
 }
 
+/**
+ * The color of each group, and gray for the rows with no group. Two groups with one text in the legend have one color,
+ * because the legend shows one entry for them.
+ */
+export function groupColors(groups: readonly (string | undefined)[]): (group: string | undefined) => string {
+    const texts = firstAppearance(groups.flatMap((group) => (group === undefined ? [] : categoryName(group))));
+    const palette = categoricalPalette(texts.length);
+    const colors = new Map(texts.map((text, at) => [text, palette[at % palette.length]]));
+    return (group) => (group === undefined ? undefined : colors.get(categoryName(group))) ?? MUTED_CHART_COLOR;
+}
+
 /** The width of one character of the chart text, and the line pitch of a legend, as a share of the text size. */
 const LEGEND_CHARACTER_SHARE = 0.6;
 const LEGEND_LINE_SHARE = 1.25;
@@ -1009,11 +1052,17 @@ export function withFigureBody(option: EchartOption, bodyPx: number): EchartOpti
     return { ...option, [FIGURE_BODY_MEMBER]: Math.min(CHART_BODY_MAX_PX, Math.ceil(bodyPx)) };
 }
 
+/** The tooltip of an item with a name and no value: the runtime writes a dash for the value, and `{b}` is the name alone. */
+export const NAME_TOOLTIP = { formatter: "{b}" } as const;
+
 /**
  * The series member that gives the row of each item: `rows[i]` is the place of the item `i` in the rows of the chart.
  * The render takes the member off the option, and gives it beside the option.
  */
 export const SERIES_ROWS_MEMBER = "reportSeriesRows";
+
+/** The series member that gives the rows of each link of a series, as `SERIES_ROWS_MEMBER` gives the ones of each item. */
+export const SERIES_LINKS_MEMBER = "reportSeriesLinks";
 
 /**
  * The series member that gives the value of the group column of a series, or null for the rows with no value. Its name

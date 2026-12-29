@@ -11,10 +11,10 @@ import { err, ok, type Result } from "neverthrow";
 import { ViewSchema, type ViewChart, type ViewChartType } from "../contracts/view.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import { barSlot, boxSlot, roundExtent, slotAxis, type DerivedChart, type EchartOption, type SeriesRows } from "./chart.js";
+import { barSlot, boxSlot, slotAxis, type DerivedChart, type EchartOption, type SeriesRows } from "./chart.js";
 import { SIZED_SERIES_MEMBER } from "./chart-renderers.js";
 import { CHART_PAGE_TEXT_PX, SIZE_CHANNEL_RANGE_PX } from "./design.js";
-import { categoryName, itemPlace, toNumber } from "./figures/common.js";
+import { categoryName, itemPlace, roundExtent, toNumber } from "./figures/common.js";
 import { countText, guideBoxes, POINT_NAMES, pointNameSeries, seriesOf, sizedSeries } from "./figures/dense.js";
 import { placeLeaderNames, type NamedPoint, type NameFrame, type PlotRange } from "./figures/label-room.js";
 import { VOLCANO_NAME_SIDES } from "./figures/volcano.js";
@@ -23,11 +23,11 @@ import { LEFT_OUT, shortText, type ViewFacts } from "./view-facts.js";
 import { cellOf, chartParts, chartScale, checkedRows, type ChartView, type ViewTable } from "./view-rows.js";
 
 /** The charts of points on one pair of axes. */
-const POINT_CHARTS: ReadonlySet<ViewChartType> = new Set(["volcano", "ma", "scatter"]);
+const POINT_CHARTS: ReadonlySet<ViewChartType> = new Set(["volcano", "ma", "scatter", "beeswarm"]);
 
 /** The charts of marks. They draw no name of a point. A chart that is in neither list draws none of the settings. */
-type MarkChart = Extract<ViewChart, { type: "bar" | "stacked-bar" | "normalized-bar" | "line" | "histogram" | "box" }>;
-const MARK_CHARTS: ReadonlySet<ViewChartType> = new Set<MarkChart["type"]>(["bar", "stacked-bar", "normalized-bar", "line", "histogram", "box"]);
+type MarkChart = Extract<ViewChart, { type: "bar" | "stacked-bar" | "normalized-bar" | "waterfall" | "line" | "histogram" | "box" }>;
+const MARK_CHARTS: ReadonlySet<ViewChartType> = new Set<MarkChart["type"]>(["bar", "stacked-bar", "normalized-bar", "waterfall", "line", "histogram", "box"]);
 const isMarkChart = (chart: ViewChart): chart is MarkChart => MARK_CHARTS.has(chart.type);
 
 const markChartOf = (chart: ViewChart): MarkChart | undefined => (isMarkChart(chart) ? chart : undefined);
@@ -59,6 +59,8 @@ type LookInput = {
     readonly tests: readonly GroupTest[];
     readonly size: ChartSize | undefined;
 };
+
+const NO_LIMITS = { min: null, max: null, log: false } as const;
 
 /** A view that sets nothing, thus each member holds its default. */
 const PLAIN = ViewSchema.parse({ kind: "table", source: { path: "-" } });
@@ -97,7 +99,9 @@ function firstRow(rows: SeriesRows): number | undefined {
 /** Draw the settings of a view on its chart. The error is a sentence for the reader of a refusal. */
 export function drawSettings(derived: DerivedChart, input: LookInput): Result<LookedChart, string> {
     const { table } = input;
-    const view = onCamera(input.view);
+    const onView = onCamera(input.view);
+    const hasLanes = onView.chart.type === "beeswarm";
+    const view = hasLanes ? { ...onView, axes: { ...onView.axes, y: NO_LIMITS } } : onView;
     const seriesGroups = groupsOfSeries(derived, input);
     const set = setMembers(input.view);
     const leftOut = new Set(set);
@@ -118,7 +122,7 @@ export function drawSettings(derived: DerivedChart, input: LookInput): Result<Lo
     if (scaled?.isErr() === true) return err(scaled.error);
     const onAxes = scaled?._unsafeUnwrap();
     if (onAxes !== undefined) {
-        leftOut.delete("axes");
+        if (!hasLanes || JSON.stringify(input.view.axes.y) === JSON.stringify(NO_LIMITS)) leftOut.delete("axes");
         if (showsCamera(onAxes, view)) leftOut.delete("camera");
     }
 
@@ -259,7 +263,7 @@ function drawableAxes(
     };
     const drawable = (axis: AxisName): ChartView["axes"][AxisName] => {
         const set = view.axes[axis];
-        if (!isNumeric(axisIn(option, axis))) return { min: null, max: null, log: false };
+        if (!isNumeric(axisIn(option, axis))) return NO_LIMITS;
         return { ...set, log: set.log && hasLog() };
     };
     const axes = { x: drawable("x"), y: drawable("y") };
@@ -282,6 +286,7 @@ function markExtents(option: EchartOption, chart: MarkChart, { table, shown }: L
     const numberIn = (value: unknown): number => toNumber(value) ?? Number.NaN;
     switch (chart.type) {
         case "bar":
+        case "waterfall":
             return pairs
                 .flat()
                 .map((pair) => pair[isHorizontal(chart) ? 0 : 1])
@@ -387,7 +392,7 @@ function emptySeries({ markLine, ...entry }: EchartOption): EchartOption {
 
 function withStyle(option: EchartOption, view: ChartView): EchartOption {
     const { opacity, pointSize, textSize, hideGrid, hideGuides } = view.look;
-    const hasGuides = markChartOf(view.chart) === undefined;
+    const hasGuides = markChartOf(view.chart) === undefined || view.chart.type === "waterfall";
     const text = textSize === null ? undefined : { fontSize: VIEW_TEXT_PX[textSize] };
     const axis = (input: EchartOption): EchartOption => {
         const fields = { ...input };
