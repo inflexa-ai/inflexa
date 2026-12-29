@@ -39,7 +39,7 @@ const WHOLE = { count: 1_706, shares: [0.12, 0.19, 0.08] } as const;
 const INSIDE = { count: 283, shares: [0.18, 0.32, 0.09] } as const;
 const OUTSIDE = { count: 1_423, shares: [0.11, 0.17, 0.07] } as const;
 
-const percent = (share: number): string => `${String(Math.round(share * 100))} %`;
+const percent = (share: number): string => String(Math.round(share * 100));
 
 const BRIGHTEST_CD8 = 3_310;
 /** The share above any limit, on a curve through the three known shares. An agent that tries another limit must see a tool that agrees with itself. */
@@ -53,10 +53,14 @@ function shareAt([share, lower, higher]: Shares, known: number, limit: number): 
 function shareOf(shares: Shares, count: number, known: number, limit = known): string {
     const [share, lower, higher] = [1, 0.8, 1.2].map((factor) => shareAt(shares, known, limit * factor));
     return (
-        `${String(Math.round((share ?? 0) * count))} of ${String(count)} objects are above ${String(limit)}, which is ${percent(share ?? 0)} ` +
-        `(from ${percent(higher ?? 0)} to ${percent(lower ?? 0)} when this limit moves by 20 %)`
+        `${percent(higher ?? 0)} to ${percent(lower ?? 0)} % of the ${String(count)} objects are above the limit: ` +
+        `${percent(share ?? 0)} % (${String(Math.round((share ?? 0) * count))}) are above ${String(limit)}, and the range is for a limit that moves by 20 %`
     );
 }
+
+/** The stain is in fewer than half of the cells, thus the median over all of them is the one of the ground. */
+const stainOf = (name: string | null, shares: Shares, count: number, limit: number): string =>
+    name === null ? "The median of all objects is 0" : `${shareOf(shares, count, limit)}. The median of the objects above the limit is 1,050, and of the others 0`;
 
 /** `measure_image` over the images above, in the form of the tool. */
 function measureImage(input: unknown): ScriptedResult {
@@ -115,7 +119,7 @@ function measureImage(input: unknown): ScriptedResult {
                     narrower: 0,
                     wider: 0,
                     medianWidth: null,
-                    channels: places.map((one) => ({ ...one, medianInObject: null, medianAround: null })),
+                    channels: places.map((one) => ({ ...one, inObject: null, around: null })),
                     positive: [],
                 },
             },
@@ -133,12 +137,11 @@ function measureImage(input: unknown): ScriptedResult {
                 medianWidth: 7.4,
                 channels: places.map((one) =>
                     one.place === DAPI
-                        ? { ...one, medianInObject: "1,900", medianAround: "388" }
+                        ? { ...one, inObject: "The median of all objects is 1,900", around: "The median of all objects is 388" }
                         : {
                               ...one,
-                              // The stain is in fewer than half of the cells, thus the medians are the ones of the ground.
-                              medianInObject: one.name === null ? "0" : `0 (${shareOf(shares, count, 240)})`,
-                              medianAround: one.name === null ? "0" : `0 (${shareOf(shares, count, 286)})`,
+                              inObject: stainOf(one.name, shares, count, 240),
+                              around: stainOf(one.name, shares, count, 286),
                           },
                 ),
                 positive: positive.map(({ channel, in: where, above }) => ({
