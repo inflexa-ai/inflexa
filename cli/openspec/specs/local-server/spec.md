@@ -2737,6 +2737,8 @@ The query value `extension` MUST be a list of extensions with a comma between th
 
 The response MUST add `extensionCounts` to the list shape. It MUST give one entry `{ extension, count }` for each extension that a selected row has, in the order of the extension. It MUST give one last entry with `extension` `null` for the selected rows that have no extension. It MUST give no entry with a count of 0. The counts MUST sum to `total`, and they MUST NOT depend on the page.
 
+The response MUST also add `results` to the list shape: the count of the selected rows that are a result, with no regard to the page. Each row MUST carry `isResult`. The harness decides it, and the server MUST have no rule of its own.
+
 The query value `role` MUST select the rows with that role, `step_output`, `step_summary`, or `synthesis`. An absent or empty `role` MUST select each row. A different value MUST give 400 `validation_error` with the field error under `role`, and the server MUST then send no ledger read. The filter applies to `total` and to `extensionCounts`, as each filter does. A `step_output` row of a session carries no run. Thus with `role=step_output` and no `runId`, `total` is equal to the sum of the `artifactCount` of the runs of the analysis and the count of the `step_output` rows of the sessions.
 
 The `sort` query value MUST select the order. `path` orders by the path, and it is the default. `recent` orders by `createdAt`, newest first, and the path breaks a tie. An absent or empty `sort` MUST select the default. A different value MUST give 400 `validation_error` with the field error under `sort`.
@@ -2854,6 +2856,12 @@ Each request MUST send one paged read of the harness ledger, with the limit and 
 - **WHEN** the list of the artifacts is read and the read of the notes fails
 - **THEN** the server answers 500 `internal_error`
 
+#### Scenario: The results of an analysis
+
+- **GIVEN** a run with `de.csv`, `volcano.html`, `de.py`, and `params.json`
+- **WHEN** a client lists the artifacts of the analysis
+- **THEN** `total` is 4 and `results` is 2, and `isResult` is true for `de.csv` and `volcano.html` only
+
 ### Requirement: The run list finds the runs by a text
 
 `GET {A}/runs` MUST take the query value `q`. It MUST select the runs whose run id holds the text, and the runs whose plan title holds the text. The match MUST have no regard to case, and each character of `q` MUST match only itself. The plan title is the `title` of the stored plan of the run. Thus a run with no plan, or with a plan that is gone, matches by its run id only. An absent or empty `q` MUST select each run.
@@ -2905,9 +2913,9 @@ The harness ledger MUST do the filter. The route MUST NOT read a run that `q` do
 
 ### Requirement: A run summary gives the artifact count of the run
 
-Each run of `GET {A}/runs` and the run of `GET {A}/run/:runId` MUST carry `artifactCount`, the count of the step outputs that the run registered. A run with no step output MUST give 0. This is the count of the run-completed card.
+Each run of `GET {A}/runs` and the run of `GET {A}/run/:runId` MUST carry `artifactCount`, the count of the step outputs that the run registered. A run with no step output MUST give 0. This is the count of the run-completed card. Each run MUST also carry `resultCount`, the count of these outputs that are a result.
 
-The runs of one page MUST get their counts from one grouped read of the harness, whatever the page size. A failed count read MUST NOT fail the response. Then `artifactCount` MUST be absent on each run of the response, and the failure MUST go to the log.
+The runs of one page MUST get their counts from one grouped read of the harness, whatever the page size. A failed count read MUST NOT fail the response. Then `artifactCount` and `resultCount` MUST be absent on each run of the response, and the failure MUST go to the log.
 
 #### Scenario: The counts of a page of runs
 

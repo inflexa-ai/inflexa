@@ -456,7 +456,7 @@ Each helper of the items takes a `Querier` first and gives a `ResultAsync<…, D
 
 ### Requirement: One read gives the artifact count of each run of a list
 
-The state module MUST give a grouped read that takes a `Querier`, an analysis id, a list of run ids, and a role or `undefined`. It MUST give one entry `{ runId, count }` for each run of the list that has a row of the role. `undefined` MUST count each row of the run. A run with no such row MUST have no entry, and a caller reads it as 0. The count of a run MUST be equal to the `total` that the paged read gives for the same run and the same role. A run id that the list holds more than one time MUST give one entry.
+The state module MUST give a grouped read that takes a `Querier`, an analysis id, a list of run ids, and a role or `undefined`. It MUST give one entry `{ runId, count, results }` for each run of the list that has a row of the role. `results` is the count of these rows that are a result. `undefined` MUST count each row of the run. A run with no such row MUST have no entry, and a caller reads it as 0. The `count` and the `results` of a run MUST be equal to the `total` and the `results` that the paged read gives for the same run and the same role. A run id that the list holds more than one time MUST give one entry.
 
 The read MUST send one SQL statement for a list that fits in one page of ids. An empty list MUST give an empty result and send no query. A failed query MUST ride the error channel as a `DbError`.
 
@@ -473,6 +473,12 @@ The run-completed card MUST get its artifact count from this read, with the one 
 
 - **WHEN** the read runs for a list of 20 run ids
 - **THEN** it sends one query
+
+#### Scenario: A run with only scripts
+
+- **GIVEN** run `r2` whose step outputs are `a.py` and `b.sh`
+- **WHEN** the read runs for `[r2]` with the role `step_output`
+- **THEN** it gives `r2` with the count 2 and 0 results
 
 ### Requirement: One read gives the origin of each path of a list
 
@@ -537,7 +543,7 @@ The state module MUST give a delete of the session rows (the owner is a thread o
 
 ### Requirement: One read gives a page of the files of an analysis
 
-The state module MUST give a paged read of the artifact ledger. The read takes a `Querier`, an analysis id, the filters, a sort, a limit, and an offset. It MUST give the entries of one page, `total`, and `extensionCounts`. `total` is the exact count of the rows that the filters select.
+The state module MUST give a paged read of the artifact ledger. The read takes a `Querier`, an analysis id, the filters, a sort, a limit, and an offset. It MUST give the entries of one page, `total`, `results`, and `extensionCounts`. `total` is the exact count of the rows that the filters select. `results` is the exact count of these rows that are a result. The two do not depend on the sort, the limit, or the offset.
 
 The read MUST give each ledger row of the analysis that the filters select. This includes a file of a step, a file of a session, and the synthesis of a run. Each entry MUST carry these fields:
 
@@ -551,6 +557,7 @@ The read MUST give each ledger row of the analysis that the filters select. This
 - `threadId`, the owner id of a thread owner, else `null`
 - `createdAt`, as the ledger stores it
 - `dataset`, the kind, the count of the files, the size, and `otherFiles` of a folder that is one dataset, as `queryDatasets` gives them, or `null` for a file
+- `isResult`, whether the file is a result
 
 The extension of a path is the text after the last dot of the file name, in lower case. The file name is the part of the path after the last `/`. A file name has no extension in each of these cases:
 
@@ -575,7 +582,7 @@ The filters MUST combine with AND. A filter that is absent MUST select each row:
 
 The sort `path` MUST order the entries by path. The sort `recent` MUST order the entries by `created_at`, newest first, and the path MUST break a tie. The read MUST give at most `limit` entries, from the position `offset` of the sort.
 
-The read MUST send at most two statements, whatever the filters, the limit, and the size of the ledger. Each statement MUST select the rows of the one analysis through the leading column of the primary key. Thus the read never visits a row of a different analysis. A failed query MUST ride the error channel as a `DbError`.
+The read MUST send one statement, whatever the filters, the limit, and the size of the ledger. Thus the counts and the entries always agree. The statement MUST select the rows of the one analysis through the leading column of the primary key. Thus the read never visits a row of a different analysis. A failed query MUST ride the error channel as a `DbError`.
 
 #### Scenario: The figures that match a text
 
@@ -661,8 +668,8 @@ The read MUST send at most two statements, whatever the filters, the limit, and 
 
 #### Scenario: The statement count does not grow with the page
 
-- **WHEN** the read runs with a limit of 1, and again with a limit of 200 and each filter
-- **THEN** each read sends the same count of statements, and the count is at most 2
+- **WHEN** the read runs with a limit of 1, with a limit of 200 and each filter, and with an offset past the end
+- **THEN** each read sends one statement
 
 #### Scenario: A session file gives its owner
 
@@ -678,6 +685,12 @@ The read MUST send at most two statements, whatever the filters, the limit, and 
 - **GIVEN** a step that wrote `output/de.csv` and the store `output/cells.zarr` of 21 files
 - **WHEN** the read runs for the step
 - **THEN** it gives two entries, and only the entry of the store has a `dataset`, with the kind `zarr` and 21 files
+
+#### Scenario: The results of a run
+
+- **GIVEN** run `r1` of analysis `a1` with `runs/r1/s1/output/de.csv`, `runs/r1/s1/output/volcano.html`, `runs/r1/s1/scripts/de.py`, and `runs/r1/s1/output/params.json`
+- **WHEN** the read runs with `runId` `r1` and a limit of 1
+- **THEN** `total` is 4, and `results` is 2
 
 ### Requirement: A step owns each path that it registers
 
@@ -921,3 +934,57 @@ The harness SHALL export a realization of `versionsRead` and `resultsOf` for a h
 - **GIVEN** a folder of a step with a file, a link to it, and a file below `node_modules`
 - **WHEN** the harness asks for the results
 - **THEN** the answer has only the file
+
+### Requirement: One rule tells the results of an analysis
+
+The harness MUST decide with one rule whether a file of the artifact ledger is a result, which is a file that a person opens. The paged read and the grouped run count MUST use the same rule. A host and an app MUST have no rule of their own. A file is a result, unless its name or its folder makes it a working file.
+
+#### Scenario: The row and the count agree
+
+- **GIVEN** an analysis with results and with scripts
+- **WHEN** a host reads each page of its files
+- **THEN** the number of the entries with `isResult` true is equal to `results`
+
+### Requirement: The name or the folder of a file makes it a working file
+
+A file MUST be a working file when its extension is the one of a script, a notebook, a log, or a data file of a program, with no regard to case. One constant of the state module holds the list. Some whole names with no such extension MUST also be in it. A file in `scripts` or `derived` of a chat session or a report session MUST be a working file, at any depth.
+
+#### Scenario: A script, a log, and an interactive plot
+
+- **GIVEN** a step with the outputs `volcano.html`, `de.csv`, `README`, `de.R`, `report.Rmd`, `notes.qmd`, `run.log`, `params.json`, `config.yaml`, `list.txt`, `Makefile`, and `nextflow.config`
+- **WHEN** a host reads the files of the analysis
+- **THEN** only `volcano.html`, `de.csv`, and `README` are results
+
+#### Scenario: The working files of a chat
+
+- **GIVEN** the files `conversation-sessions/t1/scripts/plot.py`, `conversation-sessions/t1/derived/table.csv`, and `conversation-sessions/t1/table.csv`
+- **WHEN** a host reads the files of the analysis
+- **THEN** only `conversation-sessions/t1/table.csv` is a result
+
+### Requirement: A finding or a dataset makes a file a result
+
+A file that a finding of the same analysis names with a `file` link MUST be a result, whatever its name, its folder, and the state of the finding. A `deliverable` link MUST NOT change the answer, because it also names the script and the log that support the finding. A folder that is one dataset MUST be a result.
+
+#### Scenario: A finding names a working file
+
+- **GIVEN** `runs/r1/s1/output/scores.json` in analysis `a1` and in analysis `a2`, and a finding of `a1` that names it
+- **WHEN** a host reads the files of the two analyses
+- **THEN** the file is a result in `a1`, and it is no result in `a2`
+
+#### Scenario: The script and the log of a finding
+
+- **GIVEN** a finding with `deliverable` links to `de.csv`, `de.R`, and `run.log`
+- **WHEN** a host reads the files of the analysis
+- **THEN** only `de.csv` is a result
+
+#### Scenario: A caveat names a working file
+
+- **GIVEN** `runs/r1/s1/output/run.log`, and an entry of the type `caveat` that names it
+- **WHEN** a host reads the files of the analysis
+- **THEN** the file is no result
+
+#### Scenario: A folder that is one dataset
+
+- **GIVEN** the dataset `runs/r1/s1/output/cells.zarr`
+- **WHEN** a host reads the files of the analysis
+- **THEN** the dataset is a result
