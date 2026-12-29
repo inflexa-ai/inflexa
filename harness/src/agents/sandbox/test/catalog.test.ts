@@ -126,6 +126,12 @@ describe("the sandbox agents of the catalog", () => {
         }
     });
 
+    it("each agent that runs commands leaves the label of a slide closed", () => {
+        for (const [id, { systemPrompt }] of Object.entries(agents)) {
+            expect(systemPrompt.replaceAll("\n", " "), id).toContain("Never open, print, or save the label or the macro image of a slide");
+        }
+    });
+
     it("no agent's systemPrompt carries a per-step value — the whole catalog is cacheable", () => {
         // Composition is a pure function of the agent type: the fixture's analysis,
         // run, and step coordinates must reach no agent's prefix. One leak (an id, a
