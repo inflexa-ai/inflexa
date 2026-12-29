@@ -18,7 +18,7 @@ import { z } from "zod";
 import { parseJsonAs } from "../lib/parse-json.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import { collapseWhitespace, splitLines } from "../lib/text.js";
+import { collapseWhitespace, cutText, splitLines } from "../lib/text.js";
 import { presentAt, presentFirst } from "../lib/present.js";
 import { delimitedTable, READOUT_TEXT_BYTES, textPrefix, type TextPrefix } from "./delimited-table.js";
 
@@ -28,7 +28,6 @@ export const READOUT_PREFIX_BYTES = 262_144;
 /** Header lines scanned for a format's declared metadata. */
 const MAX_META_LINES = 200;
 const MAX_COLUMNS_REPORTED = 12;
-const MAX_COLUMN_NAME_CHARS = 24;
 const MAX_FIELD_CHARS = 200;
 const MAX_LINE_CHARS = 120;
 const MAX_RECORD_CHARS = 80;
@@ -202,13 +201,7 @@ function delimitedFields(prefix: TextPrefix, format: string, linesInPrefix: numb
     const fields: ReadoutFields = {
         delimiter: delimiter.name,
         columnCount: header.length,
-        columns: clip(
-            header
-                .slice(0, MAX_COLUMNS_REPORTED)
-                .map((name) => name.slice(0, MAX_COLUMN_NAME_CHARS))
-                .join(", "),
-            MAX_FIELD_CHARS,
-        ),
+        columns: joinKeys(header),
         headerRow: looksLikeHeader(header),
         linesInPrefix,
     };
@@ -321,13 +314,7 @@ function parseJson(text: string): unknown {
 }
 
 export function joinKeys(keys: readonly string[]): string {
-    return clip(
-        keys
-            .slice(0, MAX_COLUMNS_REPORTED)
-            .map((key) => key.slice(0, MAX_COLUMN_NAME_CHARS))
-            .join(", "),
-        MAX_FIELD_CHARS,
-    );
+    return clip(keys.slice(0, MAX_COLUMNS_REPORTED).join(", "), MAX_FIELD_CHARS);
 }
 
 function countPrefixed(lines: readonly string[], prefix: string): number {
@@ -335,5 +322,5 @@ function countPrefixed(lines: readonly string[], prefix: string): number {
 }
 
 function clip(text: string, limit: number): string {
-    return collapseWhitespace(text).slice(0, limit);
+    return cutText(collapseWhitespace(text), limit);
 }

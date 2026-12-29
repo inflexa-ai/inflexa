@@ -59,7 +59,7 @@ import type {
     UserPreference,
 } from "./port.js";
 import { MAX_FINDING_REFS } from "./port.js";
-import { MAX_CARD_PREFERENCES, MEMORY_TURN_RECALL_LIMIT, renderMemoryCard, renderMemoryDelta } from "./render.js";
+import { CARD_PREFERENCES_READ, MEMORY_TURN_RECALL_LIMIT, renderMemoryCard, renderMemoryDelta } from "./render.js";
 
 const MAX_ENTRY_CHARS = 4_000;
 const DEFAULT_RECALL_LIMIT = 10;
@@ -434,7 +434,7 @@ export function createPostgresMemory(deps: PostgresMemoryDeps): MemoryPort {
             let preferences: UserPreference[] = [];
             const orgId = input.orgId?.trim();
             if (orgId !== undefined && orgId.length > 0) {
-                const newest = await loadNewestPreferences(deps.pool, { orgId, userId: input.userId }, { limit: MAX_CARD_PREFERENCES });
+                const newest = await loadNewestPreferences(deps.pool, { orgId, userId: input.userId }, { limit: CARD_PREFERENCES_READ });
                 if (newest.isErr()) return err(newest.error);
                 preferences = [...newest.value].reverse();
             }

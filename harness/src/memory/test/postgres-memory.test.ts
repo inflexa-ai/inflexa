@@ -1176,15 +1176,21 @@ describe("createPostgresMemory", () => {
 
             const turn = await createPostgresMemory({ pool }).readTurn({ ...viewer, analysisId: ANALYSIS_A, chatId: "chat-1", fresh: true, userMessage: "" });
 
-            const lines = turn
-                ._unsafeUnwrap()
-                .records[0]?.text.split("\n")
-                .filter((line) => line.startsWith("- old") || line.startsWith("- new"));
-            expect(lines).toEqual(
-                named("new", 30)
-                    .slice(10)
-                    .map((item) => `- ${item}`),
-            );
+            const shown = named("new", 30)
+                .slice(10)
+                .map((item) => `- ${item}`);
+            const preferences = ["Your preferences:", "- (Older entries are not here, recall_memory gives them.)", ...shown];
+            expect(turn._unsafeUnwrap().records[0]?.text.split("\n")).toEqual(["[Analysis memory]", ...preferences, "No adopted goal yet."]);
+
+            const report = {
+                threadId: "report-1",
+                threadType: "report",
+                analysisId: ANALYSIS_A,
+                userInput: "",
+                memory: createPostgresMemory({ pool }),
+            } as const;
+            const [card] = await contextRecordsFor({ ...report, ...viewer }, []);
+            expect(card?.content).toBe(["[Preferences from earlier chats]", ...preferences].join("\n"));
         });
 
         it("A recall with the replaced preferences", async () => {

@@ -430,6 +430,82 @@ describe("renderMemoryCard and renderMemoryDelta — bounds, seen tracking, curs
         expect(stripped).toContain("Use FDR < 0.05");
     });
 
+    // The run of a real chat. The line of its finding ended in "SMG107–SMG10…", and the next line asks about SMG110. The
+    // agent then called SMG110 one of the eight significant genes.
+    it("gives the finding of a run whole, with each gene that it names", () => {
+        const text =
+            "DESeq2 (design ~ condition, control as reference, Wald test, BH correction over all 120 genes) found 8 of 120 genes with padj < 0.05, all up in treated: " +
+            "SMG101–SMG105 and SMG107–SMG109, with log2FC about 2.07–2.57 (roughly 4–6-fold). The strongest is SMG103 (log2FC 2.39, lfcSE 0.12, padj 2.4e-90).";
+        const entries = deriveEntries([
+            entry({
+                id: "F1",
+                seq: 1,
+                type: "finding",
+                title: "Eight genes are significantly up in treated, none down",
+                text,
+                author: { kind: "agent", id: "runner", runId: "run-1" },
+                origin: "synthesis",
+            }),
+            entry({
+                id: "Q1",
+                seq: 2,
+                type: "question",
+                text: "How do the effect sizes rank after lfcShrink, and is SMG110 (mean count about 4, log2FC 1.98) still a candidate after shrinkage?",
+                author: { kind: "agent", id: "runner", runId: "run-1" },
+                origin: "synthesis",
+            }),
+        ]);
+
+        const delta = renderMemoryDelta({ entries, chatId: "chat-1", cursor: 0, seenEntryIds: [], recalled: [] });
+
+        const [, finding = "", question = ""] = (delta?.text ?? "").split("\n");
+        expect(finding).toEndWith(`Eight genes are significantly up in treated, none down: ${text}`);
+        expect(question).toContain("is SMG110 (mean count about 4, log2FC 1.98)");
+    });
+
+    it("cuts a very long finding between two names, and says how to read the rest", () => {
+        const genes = Array.from({ length: 300 }, (_, at) => `SMG${String(101 + at)}`);
+        const entries = deriveEntries([
+            entry({ id: "F1", seq: 1, type: "finding", text: genes.join(" "), author: { kind: "agent", id: "runner", runId: "run-1" }, origin: "synthesis" }),
+        ]);
+
+        const line = renderMemoryDelta({ entries, chatId: "chat-1", cursor: 0, seenEntryIds: [], recalled: [] })?.text.split("\n")[1] ?? "";
+
+        expect(line).toEndWith("… (cut, read the finding for the rest)");
+        const shown = line.slice(line.indexOf("SMG"), line.indexOf("…")).split(" ");
+        expect(shown).toEqual(genes.slice(0, shown.length));
+    });
+
+    it("a full card keeps the newest rules of the person in their order, and says how many it leaves out", () => {
+        const rule = (at: number, chars: number): MemoryEntry =>
+            entry({
+                id: `mem_0162acf0-${String(100 + at)}`,
+                seq: at + 2,
+                type: at % 2 === 0 ? "constraint" : "decision",
+                text: `Rule ${String(at)}: ${"keep the samples of the second batch ".repeat(30)}`.slice(0, chars),
+                confidence: "high",
+                author: { kind: "person", id: "user-1" },
+            });
+        const goal = entry({ id: "G1", seq: 1, type: "goal", text: "Find the cause", confidence: "high", links: [{ relation: "quote_turn", target: "c:0" }] });
+        const preferences = Array.from({ length: 20 }, (_, at) =>
+            pref({ id: `P${String(at)}`, seq: at + 1, text: `Preference ${String(at)} ${"plain words ".repeat(40)}` }),
+        );
+
+        for (const chars of [100, 300, 700]) {
+            const card = renderMemoryCard({ entries: deriveEntries([goal, ...Array.from({ length: 40 }, (_, at) => rule(at, chars))]), preferences });
+
+            expect(card.text.length).toBeLessThanOrEqual(MEMORY_CARD_MAX_CHARS);
+            expect(card.text).toContain("Find the cause");
+            const shown = card.text
+                .split("\n")
+                .flatMap((line) => (line.includes("] Rule ") ? [Number.parseInt(line.slice(line.indexOf("] Rule ") + 7), 10)] : []));
+            expect(shown.length).toBeGreaterThan(5);
+            expect(shown).toEqual(Array.from({ length: shown.length }, (_, at) => 40 - shown.length + at));
+            expect(card.text).toContain("(Older entries are not here, recall_memory gives them.)\n- [");
+            expect(card.seenEntryIds).toHaveLength(shown.length + 1);
+        }
+    });
+
     it("delta omits same-chat entries, low-confidence, caveats, and duplicates; returns null when empty", () => {
         const entries = deriveEntries([
             entry({ id: "E1", seq: 1, type: "constraint", text: "Old constraint", confidence: "high" }),
@@ -516,7 +592,7 @@ describe("renderMemoryCard and renderMemoryDelta — bounds, seen tracking, curs
         const soFar = analysisSoFarOf(entries);
 
         expect(soFar.goal).toBe("Why do the cells grow slowly? ## The brief Run all steps");
-        expect(soFar.findings).toEqual(["Finding F56", "Finding F57", "Finding F58", "Finding F59", "x".repeat(300)]);
+        expect(soFar.findings).toEqual(["Finding F56", "Finding F57", "Finding F58", "Finding F59", `${"x".repeat(293)}… (cut)`]);
     });
 
     it("stepMemoryFromEntries maps only person-authored constraints to user so agent quote links cannot forge user origin", () => {

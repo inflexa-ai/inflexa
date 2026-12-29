@@ -28,7 +28,7 @@ import { unwrapOrThrow } from "../lib/result.js";
 import type { LoopMessage } from "../loop/types.js";
 import { contextRecordMessage, contextRecordOf, type ContextKind, type ContextRecordMeta } from "../memory/ai-sdk-message-storage.js";
 import type { MemoryContextRecord, MemoryPort } from "../memory/port.js";
-import { CARD_PREFERENCES_HEADING, MAX_CARD_PREFERENCES, renderPreferencesCard, stripPreferencesFromCard } from "../memory/render.js";
+import { CARD_PREFERENCES_HEADING, CARD_PREFERENCES_READ, renderPreferencesCard, stripPreferencesFromCard } from "../memory/render.js";
 import type { ThreadHistory } from "../memory/thread-history.js";
 import type { ThreadType } from "../memory/thread-store.js";
 import { answerUnansweredToolCalls } from "../memory/tool-call-integrity.js";
@@ -330,7 +330,7 @@ export async function contextRecordsFor(
         // preference is no evidence, thus it is live. It stays out of the seed, which the transcript shows.
         if (hasCard || orgId === undefined) return records;
         const scope = { kind: "user", orgId, userId: args.userId } as const;
-        const recalled = unwrapOrThrow(await args.memory.recall({ scope, query: "", limit: MAX_CARD_PREFERENCES }));
+        const recalled = unwrapOrThrow(await args.memory.recall({ scope, query: "", limit: CARD_PREFERENCES_READ }));
         // An embedder can bind its own memory, thus the owner of each preference is checked here too.
         const own = recalled.kind === "user" ? recalled.hits.map((hit) => hit.preference).filter((p) => p.orgId === orgId && p.userId === args.userId) : [];
         const card = renderPreferencesCard(own, orgId);

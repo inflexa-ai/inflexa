@@ -9,6 +9,7 @@ from container_readout import (
     clip,
     describe,
     hdf5_fields,
+    join_names,
     main,
     pdf_fields,
     reader_for,
@@ -157,5 +158,18 @@ def test_main_returns_zero_when_every_path_fails(tmp_path, capsys):
 
 def test_clip_collapses_whitespace_and_bounds_length():
     assert clip("  a\n\tb   c  ") == "a b c"
-    assert clip("x" * 500) == "x" * 200
-    assert clip("abcdef", 3) == "abc"
+    assert clip("x" * 500) == "x" * 193 + "… (cut)"
+    assert clip("x" * 200) == "x" * 200
+
+
+def test_names_are_whole_and_a_cut_list_says_so():
+    names = [f"layer_of_the_normalized_counts_{at}" for at in range(12)]
+    joined = join_names(names)
+    assert len(joined) <= 200
+    assert joined.endswith("… (cut)")
+    shown = [name.strip() for name in joined.removesuffix("… (cut)").split(",") if name.strip()]
+    assert shown == names[: len(shown)]
+
+
+def test_a_text_with_no_space_near_the_limit_keeps_its_start():
+    assert clip("a" * 300, 100) == "a" * 93 + "… (cut)"

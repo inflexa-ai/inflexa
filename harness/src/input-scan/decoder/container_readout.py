@@ -22,10 +22,10 @@ HDF5_MAGIC = b"\x89HDF\r\n\x1a\n"
 HDF5_SUFFIXES = (".h5", ".hdf5", ".h5ad", ".h5mu", ".h5seurat", ".loom", ".cool", ".mcool")
 
 MAX_FIELD_CHARS = 200
-MAX_NAME_CHARS = 24
 MAX_NAMES_REPORTED = 12
 MAX_ROOT_KEYS = 20
 MAX_REASON_CHARS = 80
+CUT_MARK = "… (cut)"
 
 PDF_MAGIC = b"%PDF-"
 
@@ -36,7 +36,13 @@ HDF5_PROBES = ("X", "obs", "var", "matrix", "layers")
 
 
 def clip(text: str, limit: int = MAX_FIELD_CHARS) -> str:
-    return " ".join(str(text).split())[:limit]
+    """One line, cut at a space with a mark, by the rule of `cutText` in `lib/text.ts`."""
+    line = " ".join(str(text).split())
+    if len(line) <= limit:
+        return line
+    head = line[: limit - len(CUT_MARK)]
+    space = len(head) if line[len(head)] == " " else head.rfind(" ")
+    return (head[:space] if space >= len(head) // 2 else head).rstrip() + CUT_MARK
 
 
 def reason(exc: BaseException) -> str:
@@ -44,7 +50,7 @@ def reason(exc: BaseException) -> str:
 
 
 def join_names(names: list) -> str:
-    return clip(", ".join(str(name)[:MAX_NAME_CHARS] for name in names[:MAX_NAMES_REPORTED]))
+    return clip(", ".join(str(name) for name in names[:MAX_NAMES_REPORTED]))
 
 
 def hdf5_fields(path: str) -> dict:

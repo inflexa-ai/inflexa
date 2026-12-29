@@ -220,6 +220,22 @@ A tool result can carry an ordered list of pictures beside its data. When the pr
 - **WHEN** a tool returns two pictures
 - **THEN** the model gets the data with a sentence that says that it saw no picture, and one warn gives the count 2
 
+### Requirement: A cut text for a model divides no word and says that it is cut
+
+One function, `cutText`, MUST cut a line of the analysis memory and a field of a header readout that is longer than its limit. The cut MUST be at a space, and the text MUST end with `… (cut)`. When the reader has a way to the whole text, the mark can name it, for example `… (cut, read the finding for the rest)`. The mark counts toward the limit. A model completes a divided name: from `SMG107–SMG10` it made the name of a different gene. When no space is near the limit, as in a sequence, the cut MUST be at the limit and MUST have the mark.
+
+#### Scenario: The line of a finding in the memory delta
+
+- **GIVEN** a finding of more than 800 characters whose limit is inside the name of a gene
+- **WHEN** the memory delta renders
+- **THEN** the line holds no part of the name, and it ends with `… (cut, read the finding for the rest)`
+
+#### Scenario: The columns of a wide table
+
+- **GIVEN** a table with long column names that together pass the limit of the header readout
+- **WHEN** the readout gives the columns
+- **THEN** each shown name is whole, and the text ends with `… (cut)`
+
 ### Requirement: A long tool result is cut to an excerpt
 
 When the text of a tool result is longer than the cap of its tool, the model MUST get an excerpt. The cap is 32,768 characters, and a tool can declare a different cap. The excerpt holds a line that states the cut and the cap, and the reference when the text is kept. Then it holds the first 4,096 characters, a marker with the count of the characters left out, and the last 8,192 characters. A denial keeps its text. The excerpt depends only on the text, the cap, the reference, and the choice to keep.
