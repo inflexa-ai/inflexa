@@ -240,7 +240,8 @@ export type LaunchPlanRunDeps = Pick<
     readonly provenance?: ProvenanceSeam;
     /**
      * Keeps the approval of a plan, and the end of the paused run that a retry continues. Absent: the host has no log. No later
-     * writer keeps the two, thus a host with a log starts a retry through `CoreRuntime.retryRun`, which has the recorder.
+     * writer keeps the two, thus a host with a log starts a run through `CoreRuntime.approvePlan`, `CoreRuntime.launchPlanRun`,
+     * or `CoreRuntime.retryRun`, which have the recorder.
      */
     readonly provRecorder?: ProvFactKeeper;
 };
