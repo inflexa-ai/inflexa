@@ -26,7 +26,7 @@ import { allCases } from "./cases/index.js";
 import { evalRun } from "./lib/runner.js";
 import { evalAgents, exposed, runnerAgent, TOOL_EXPOSURES, type StaticAgentKind, type ToolExposure } from "./lib/agent.js";
 import type { EvalCase } from "./lib/case.js";
-import { cliProvider, identityOf, providerOf, readProviderFile } from "./lib/provider.js";
+import { cliProvider, identityOf, pictureRefusal, providerOf, readProviderFile } from "./lib/provider.js";
 import { buildReport, compareReports, comparisonTable, regressions, reportTable, reportText, ReportSchema, trialsPath, partialReport, familyTable, keptResult, type Report, type ReportMeta } from "./lib/report.js";
 import { promptDigest, runCases } from "./lib/run.js";
 import { openSandboxTrial } from "./lib/sandbox.js";
@@ -49,7 +49,8 @@ With no --provider, the run uses the conversation model that the CLI configures.
 --exec scripted answers each command from the rules of the case, with no container. A case with scriptedOnly runs scripted in each mode.
 The report is written again after each trial, thus a run that stops keeps a partial report of the trials that finished.
 compare refuses two reports of different models. families lists the cases that one model passes in each trial and the other does not.
-A provider file holds an AiSdkProviderConfig: kind, model, baseURL, reasoning, and apiKey or apiKeyEnv.`;
+A provider file holds an AiSdkProviderConfig: kind, model, baseURL, reasoning, imageToolResults, and apiKey or apiKeyEnv.
+A chat case and a report case need a connection with \`imageToolResults\`, because their agents look at pictures.`;
 
 function fail(message: string): never {
     process.stderr.write(`${message}\n\n${USAGE}\n`);
@@ -126,6 +127,8 @@ async function run(args: readonly string[]): Promise<void> {
         values.provider === undefined
             ? await cliProvider(logger, "conversation", values.model)
             : await readProviderFile(values.provider).then((file) => ({ provider: providerOf(file, process.env, logger), identity: identityOf(file) }));
+    const refusal = pictureRefusal(cases, provider);
+    if (refusal !== undefined) fail(refusal);
     // A sandbox case runs on the sandbox model of the CLI. A provider file serves each case.
     const sandboxCases = cases.filter((c) => c.agent === "sandbox");
     const sandbox = sandboxCases.length === 0 || values.provider !== undefined ? undefined : await cliProvider(logger, "sandbox", values.model);

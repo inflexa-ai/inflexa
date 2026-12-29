@@ -84,6 +84,11 @@ credential of the CLI.
 A trial that reaches its time bound is an error, not a failed grade. A stalled
 provider gives no reply, and an error fails the gate of `compare`.
 
+A run with a chat case or a report case refuses to start on a connection that carries
+no pictures. The agents of these cases can look at a picture in each case, also when
+the question names none. In a provider file, `imageToolResults` says that the
+endpoint takes a picture in a tool result. Set it only for an endpoint that does.
+
 With no `--provider`, a run uses the conversation model of the CLI configuration.
 The conversation agent holds the host tools of the CLI. Thus the CLI must resolve
 the harness of this checkout. If the run refuses the CLI, run `bun run
