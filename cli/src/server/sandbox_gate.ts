@@ -105,7 +105,7 @@ export const DEFAULT_MACHINE_SANDBOX_READINESS_OPTS: MachineSandboxReadinessOpts
             const engine = await resolveRuntime();
             return engine.isErr() ? null : resolveImageTotalBytes(engine.value.runtime, image);
         },
-        store: () => catalogDownloadBytes((input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(STORE_SIZE_TIMEOUT_MS) })),
+        store: () => catalogDownloadBytes(STORE_SIZE_TIMEOUT_MS),
         now: () => Date.now(),
     }),
 };

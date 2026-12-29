@@ -22,7 +22,7 @@ The system SHALL provide exactly one conversation-agent tool (`run_inflexa`) tha
 
 ### Requirement: Introspection is auto-allowed; every action is approval-gated
 
-The tool SHALL classify each argv before running it. An argv that classification resolves to help or version output — running no action — SHALL run WITHOUT an approval prompt, so the agent explores the CLI surface freely. Every other argv SHALL raise `ctx.ask`; the tool SHALL spawn only on approval, and a rejection SHALL end the turn through the harness denial path. The approval prompt is the security boundary: there is no separate allowlist deciding which non-introspection commands may run.
+The tool SHALL classify each argv before running it. An argv that classification resolves to help or version output — running no action — SHALL run WITHOUT an approval prompt, so the agent explores the CLI surface freely. Every other argv SHALL raise `ctx.ask`; the tool SHALL spawn only on approval, and a rejection SHALL end the turn through the harness denial path. The approval prompt is the security boundary: there is no separate allowlist deciding which non-introspection commands may run. The approval of `store download` SHALL name the size of the full download. When the registry does not give the size in 5 seconds, the prompt SHALL show without it.
 
 #### Scenario: A help invocation runs without a prompt
 
@@ -33,6 +33,16 @@ The tool SHALL classify each argv before running it. An argv that classification
 
 - **WHEN** the tool is invoked with an argv that classification resolves to an action (e.g. `["geo", "download", "GSE12345"]`)
 - **THEN** it raises an approval request and does not spawn until the user approves
+
+#### Scenario: The approval of a store download names its size
+
+- **WHEN** the tool is invoked with `["store", "download"]`
+- **THEN** the approval names the size of the full download
+
+#### Scenario: A registry that does not answer holds the approval for 5 seconds only
+
+- **WHEN** the tool is invoked with `["store", "download"]` and the registry gives no size in 5 seconds
+- **THEN** the approval shows without a size
 
 #### Scenario: A rejection ends the turn without spawning
 

@@ -47,11 +47,13 @@ import {
     leavesWorkspace,
 } from "../../cli/agent_policy.ts";
 import { buildProgram } from "../../cli/index.ts";
+import { formatIecBytes } from "../../lib/bytes.ts";
 import { env } from "../../lib/env.ts";
 import { hasWhitespace } from "../../lib/text.ts";
 import { runAfter } from "../../lib/timer.ts";
 import { findAnalysesByRef } from "../../db/primary_query.ts";
 import { anchorPathForAnalysisId } from "../analysis/output.ts";
+import { catalogDownloadBytes } from "../libs/store_download.ts";
 import { classifyInflexaArgv, toEffectiveArgv, type Classification } from "./inflexa_classify.ts";
 
 /** Combined cap on a run's captured output (stdout and stderr together), so one runaway command cannot overflow the turn's context. */
@@ -92,6 +94,8 @@ const FLUSH_GRACE_MS = 1_000;
  * hold `exited` open forever and the timeout would bound nothing.
  */
 const KILL_GRACE_MS = 2_000;
+
+const DOWNLOAD_SIZE_TIMEOUT_MS = 5_000;
 
 const SUBCOMMAND_GRANT_DETAIL = 'Approving "always" lets this inflexa subcommand run again in this analysis without asking each time.';
 const EXACT_GRANT_DETAIL = 'Approving "always" lets this exact command run again in this analysis without asking. A different argument asks again.';
@@ -520,6 +524,8 @@ export type RunInflexaToolDeps = {
     readonly resolveAnalysisFolder?: ResolveAnalysisFolder;
     /** The id of the analysis that an id or a name names, or `undefined` for no analysis. */
     readonly analysisIdOf?: (ref: string) => string | undefined;
+    /** The bytes that `store download` gets for this machine, or `null` when the registry does not give them. */
+    readonly storeDownloadBytes?: () => Promise<number | null>;
 };
 
 /** What {@link collectCapped} and {@link truncateOutput} put at the end of an output that they cut. */
@@ -562,6 +568,7 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
                 (rows) => rows[0]?.id,
                 () => undefined,
             ));
+    const storeDownloadBytes = deps.storeDownloadBytes ?? (() => catalogDownloadBytes(DOWNLOAD_SIZE_TIMEOUT_MS));
     // The digest of the text of each agent that a chat read or wrote last, by analysis, thread, and agent. It is in
     // memory only: after a restart of the server, a chat reads an agent again before it changes it.
     const lastRead = new Map<string, string>();
@@ -638,13 +645,15 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
             );
             if (decision.kind !== "ask") return undefined;
             const exact = isExactGrantPolicy(c.policy);
+            const grantDetail = exact ? EXACT_GRANT_DETAIL : SUBCOMMAND_GRANT_DETAIL;
+            const bytes = c.grantKey === "inflexa store download" ? await storeDownloadBytes() : null;
             return {
                 title: "Run inflexa command",
                 // The EXACT argv that will run — what the user approves is precisely what
                 // executes, nothing hidden. Spaced elements render quoted so the word
                 // boundaries the user reads are the word boundaries that spawn.
                 command: ["inflexa", ...c.argv.map(displayArgvElement)].join(" "),
-                detail: exact ? EXACT_GRANT_DETAIL : SUBCOMMAND_GRANT_DETAIL,
+                detail: bytes === null ? grantDetail : `The full download is about ${formatIecBytes(bytes)}. ${grantDetail}`,
                 // Trade-off accepted here: the standing grant keys on the bare subcommand PATH, not this exact
                 // argv, so an "always" on a benign `inflexa X` also blesses a later, more dangerous flag variant
                 // (`inflexa X --destructive`) of the same subcommand without a fresh prompt. That is tolerable
