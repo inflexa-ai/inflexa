@@ -23,6 +23,8 @@ _R_NAMES = (".rds", ".rdata", ".rda")
 # A format that is a folder has one of these names for its first file: a slide of 3DHISTECH, and a matrix of 10x.
 _SLIDE_NAME = ".mrxs"
 _MATRIX_NAME = re.compile(r"(.*)matrix\.mtx(?:\.gz)?", re.IGNORECASE | re.DOTALL)
+# The letter between the columns of a text file, by the end of its name.
+DELIMITERS = {"csv": ",", "tsv": "\t", "tab": "\t", "txt": "\t", "maf": "\t"}
 _INDEX_ENDINGS = (".bai", ".csi", ".tbi")
 _TABLE_NAMES = re.compile(r"(?:barcodes|features|genes)\.tsv(?:\.gz)?", re.IGNORECASE)
 
@@ -33,8 +35,7 @@ def is_named_r(path: str) -> bool:
 
 def delimiter_of(path: str) -> str | None:
     """The letter between the columns of a text file. No first byte tells that a file is one, thus only its name does."""
-    ending = path.casefold().removesuffix(".gz").rpartition(".")[2]
-    return "," if ending == "csv" else "\t" if ending in ("tsv", "tab", "txt") else None
+    return DELIMITERS.get(path.casefold().removesuffix(".gz").rpartition(".")[2])
 
 
 def is_named_scan(path: str) -> bool:

@@ -40,6 +40,17 @@ type ReadRequest = {
         filters: CellFilter[] // 0 to 33, and a row passes each one
         part: number // 0 to parts - 1
       }
+    | {
+        kind: 'alterations'
+        table: '' // the one table of a Parquet or of a text file
+        sample: string // a column, as the next two
+        gene: string
+        value: string // the class of an alteration, for example Missense_Mutation
+        tracks: string[] // 0 to 4 columns with one value for each sample
+        genes: string[] | null // 1 to 60 different names, or null for the `most` genes with the most altered samples
+        most: number // 1 to 60
+        filters: CellFilter[] // as in `aggregate`
+      }
     // The place in `resolutions`, and the bins of the columns and of the rows, from 0 and without the last number.
     | { kind: 'contacts'; resolution: number; x: [number, number]; y: [number, number]; balanced: boolean }
     | {
@@ -126,7 +137,7 @@ type TextTest = 'contains' | 'notContains' | 'equals' | 'notEqual' | 'startsWith
 
 ### The answers
 
-`facts`, `features`, `rows`, `aggregate`, `trace`, `pairs`, `coverage`, `variants`, `volume`, and `measure` are `application/json`. The facts name the viewer, and each viewer has its own facts and reads:
+`facts`, `features`, `rows`, `aggregate`, `alterations`, `trace`, `pairs`, `coverage`, `variants`, `volume`, and `measure` are `application/json`. The facts name the viewer, and each viewer has its own facts and reads:
 
 ```ts
 type Facts = Cells | Tables | Tiles | Spectra | Contacts | Alignments | Variants | Volume | Summary
@@ -155,6 +166,18 @@ type Aggregate = {
     // A number that is not finite is null. `spread` is null for a group with no number, and for an answer with more than one part.
     measures: { count: number; sum: number | null; above: number; spread: { min: number | null; median: number | null; max: number | null } | null }[]
   }[] // only the groups with a row
+}
+
+type Alterations = {
+  rows: number // in the file
+  matching: number // the rows that pass the filters. All that follows is about them
+  geneCount: number // the different genes
+  genes: { name: string | null; samples: number }[] // the drawn ones, in the asked order or the most altered first, with their altered samples
+  samples: (string | null)[] // each sample, in the order of its first row
+  classes: string[] // in the order of their first row
+  cells: number[][] // [gene, sample, class, ...]: the places in the lists, for each altered pair of a drawn gene, with each of its classes
+  counts: [sample: number, class: number, rows: number][] // the altered rows of all genes, not only of the drawn ones
+  tracks: (string | null)[][] // for each track, the value of each sample
 }
 
 type Measure = {
@@ -300,9 +323,20 @@ An `aggregate` counts all rows of a table, or all cells of a file of cells, and 
 - A name of a column wins over a feature with the same name.
 - A filter that the reader does not know, a condition that does not fit the kind of its column, and a `part` after the last one give 400. A name that the file does not have gives 404.
 
+### The altered samples of genes
+
+`alterations` counts all rows of a table with one alteration in each row, for example a MAF file. It does not use `limit` and `region` of the request.
+
+- A row is an alteration when its class is not missing, and not only spaces. A row with no class names a sample with no alteration. This sample is in `samples`, because a share needs it: `genes[i].samples / samples.length`.
+- A missing sample or gene has the name `null`. Genes with the same count of altered samples are in the order of their names.
+- A name in `genes` that the table does not have comes back with 0 samples.
+- A track with two values for one sample gives 400.
+- More than 100,000 samples, more than 50 classes, and an answer above 5 MB give `too-large`.
+- Only a Parquet file and a text file have this read. Each other file and each other `table` give 404.
+
 ### The tables
 
-The files with a table are RDS and RData files with a data frame or a matrix, workbooks (XLSX, XLSM, XLSB, XLS, and ODS), Parquet files, text files (CSV and TSV), and the data files of SAS (SAS7BDAT and XPT), SPSS (SAV and ZSAV), and Stata (DTA).
+The files with a table are RDS and RData files with a data frame or a matrix, workbooks (XLSX, XLSM, XLSB, XLS, and ODS), Parquet files, text files (CSV, TSV, and MAF), and the data files of SAS (SAS7BDAT and XPT), SPSS (SAV and ZSAV), and Stata (DTA).
 
 - In a table of R, the names of the rows are the first column, with the name `""`. Rows without names have no such column. Two columns can have one name, thus a read names a column by its place, from 0. A read names each place one time.
 - `from` is the first row, from 0. The answer has at most 5 MB, thus `count` of the answer can be smaller than the asked one. The next read starts at `from + count`. A row that alone is larger than 5 MB gives `too-large`. A `from` after the last row gives 0 rows.
@@ -311,9 +345,11 @@ The files with a table are RDS and RData files with a data frame or a matrix, wo
 - An entry of a type that the reader does not know is the name of the type, for example `<list>`. It is never a number.
 - Each read unpacks the whole file, which can take seconds. Read only the rows that a person sees.
 
-A Parquet file and a text file have one table with the name `""`. They have the facts and `aggregate`, and no `rows`, because a page reads their rows itself.
+A Parquet file and a text file have one table with the name `""`. They have the facts, `aggregate`, and `alterations`, and no `rows`, because a page reads their rows itself.
 
-- The first record of a text file has the names of the columns. Each record has the same count of entries. The text is UTF-8, plain or in gzip. The letter between the columns is a comma for `.csv`, and a tab for `.tsv`, `.tab`, and `.txt`. Another form gives `unsupported`.
+- The first record of a text file has the names of the columns, below the comments. Lines that start with `#` can be above the table, with empty lines between them. The ones right above the first line with no `#` belong to the table when they have as many entries as that line, and the first of these has the names, for example `#chrom`. Each other one is a comment, for example `#version 2.4`. A `#` in a later line is data.
+- A comment with a quote at the start of an entry, and a comment whose line has another end than the line of the names, give `unsupported`. A line with another quote does too when it has as many entries as the names, because it can be a row. The same is true for comments that take the first 4 MiB of the text.
+- Each record has the same count of entries. The text is UTF-8, plain or in gzip. The letter between the columns is a comma for `.csv`, and a tab for `.tsv`, `.tab`, `.txt`, and `.maf`. Another form gives `unsupported`.
 - A column of a text file is one of numbers only when each entry is a number or missing. A question looks at each entry of its columns. The facts look at the first 4 MiB of the text. Thus a text further down makes a question about numbers `bad_request`, and the facts then have the kind `number` or `integer`. A text file of 512 MiB or more gives `too-large`.
 - A Parquet file keeps its types, and a text there stays text. A question takes a column with an integer above 2^53 as text, and the facts tell only its type, `integer`. A date and a time are `2026-01-31T12:00:00.000Z`. A list, a record, and bytes are missing entries. A question reads only the columns that it names, at most 512 MiB of them.
 
@@ -591,7 +627,7 @@ A host signs the grant after it checked the right of the person. It is a JWT, si
 - `files` has 1 to 1,000 entries: one for a file, and all members for a dataset. `path` is relative to the artifact, with no `..`, no backslash, and no control character. The first entry is the file that the person opened, or the entry point of the dataset. The reader uses only this file, except for these kinds. For a file of a genome, the second entry is its index. For a DICOM series, each entry is a slice. For a volume with a mask, the last entry is the mask. For a matrix folder of 10x, it is the `.mtx` file, and the other entries are the two tables beside it. For an MRXS slide, it is the `.mrxs` file, and the other entries are the files of its folder, for example `scan/slide.mrxs` and then `scan/slide/Slidedat.ini`. The letters of a name can be small or large, but two files with one name give `unsupported`.
 - **The count of the files does not bound the size of the grant.** Each address of a cloud holds the session token of the host, which has no fixed length. For 1,000 files with a path of 100 characters, a request has 3.8 MB with a token of 2,000 characters, and 6.7 MB with one of 4,096. A host must thus refuse a grant that gives a request above 6 MB. The client then asks for fewer files.
 - `url` and `headers` are a signed download of one exact version. The host is responsible for the address. An `http` address must be in a private network of IPv4 (10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16). It can also be on the machine of the reader (loopback or 0.0.0.0/8), but only at the origin of `GRANT_KEYS_URL`: `http`, the same port, and the host in exactly the same text. `localhost` and `127.0.0.1` are two hosts. `https` never goes to this machine. Each other storage needs `https`, with a certificate that proves its name. The reader connects to no link-local address. The reader sends exactly these headers and `Range`.
-- The grant names no format. The reader finds it from the content. Only some kinds of files need their name. For a file of R, `path` ends with `.rds`, `.rda`, or `.RData`, in small or large letters. When the name is of R and the content is not, or the other way around, the answer is `unsupported`. For a text file, `path` ends with `.csv`, `.tsv`, `.tab`, or `.txt`, also with `.gz` after it. A large Parquet file needs the memory that a `path` with `.parquet` gets. For an MRXS slide, `path` ends with `.mrxs`, because this file itself is only a small JPEG picture. For a matrix folder of 10x, `path` ends with `matrix.mtx` or `matrix.mtx.gz`.
+- The grant names no format. The reader finds it from the content. Only some kinds of files need their name. For a file of R, `path` ends with `.rds`, `.rda`, or `.RData`, in small or large letters. When the name is of R and the content is not, or the other way around, the answer is `unsupported`. For a text file, `path` ends with `.csv`, `.tsv`, `.tab`, `.txt`, or `.maf`, also with `.gz` after it. A large Parquet file needs the memory that a `path` with `.parquet` gets. For an MRXS slide, `path` ends with `.mrxs`, because this file itself is only a small JPEG picture. For a matrix folder of 10x, `path` ends with `matrix.mtx` or `matrix.mtx.gz`.
 - The reader knows the key set from the setting `GRANT_KEYS_URL`. For a `kid` that it does not know, it fetches the set again, at most one time in 10 seconds. A new key can thus sign at once. It also fetches a set again that is older than 300 seconds. A key that the host removed thus opens nothing after this time.
 
 A range must give 206 with a `Content-Range` that is exactly the asked range of `size` bytes. A 404 or a 412, or another full size, is `file_changed`. Each other answer is `storage_failed`.

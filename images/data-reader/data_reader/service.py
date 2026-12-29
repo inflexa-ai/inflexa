@@ -15,7 +15,7 @@ from aiohttp import web
 from yarl import URL
 
 from data_reader import grant, storage
-from data_reader.decoder import check_lock, is_named_r, is_named_scan, members, read_file
+from data_reader.decoder import DELIMITERS, check_lock, is_named_r, is_named_scan, members, read_file
 from data_reader.errors import REASONS, Code, ReadError
 from data_reader.limits import (
     ANSWER_BYTES,
@@ -58,7 +58,7 @@ _ENDINGS = {
     ".rda": "rdata",
     ".h5": "10x",
     ".raw": "thermo-raw",
-    **{f".{name}{packed}": "csv" for name in ("csv", "tsv", "tab", "txt") for packed in ("", ".gz")},
+    **{f".{name}{packed}": "csv" for name in DELIMITERS for packed in ("", ".gz")},
     "matrix.mtx": "10x-folder",
     "matrix.mtx.gz": "10x-folder",
     ".zsav": "sav",
@@ -69,7 +69,7 @@ _ENDINGS = {
     **{f".{name}": name for name in _FORMATS},
 }
 _LAYOUTS = ("by_cell", "by_feature", "dense", "none", "tiles", "strips", "planes", "made")
-_JSON_READS = ("facts", "features", "rows", "aggregate", "trace", "pairs", "coverage", "variants", "volume", "measure")
+_JSON_READS = ("facts", "features", "rows", "aggregate", "alterations", "trace", "pairs", "coverage", "variants", "volume", "measure")
 _DECODER_ERRORS = ("bad_request", "not_found", "too-large", "unsupported")
 _RANGES = 16_384
 _TOLD_BYTES = 10_000

@@ -9,7 +9,8 @@ import gzip
 import io
 import json
 import math
-from collections.abc import Iterable
+import re
+from collections.abc import Iterable, Sequence
 from typing import Any, NamedTuple
 
 import duckdb
@@ -17,11 +18,25 @@ from fsspec import AbstractFileSystem
 
 from data_reader.aggregate import corner, finite, named, refuse
 from data_reader.errors import ReadError
-from data_reader.limits import GROUPS, HEAD_BYTES, READ_BYTES, SCAN_MEMORY
+from data_reader.limits import ALTERED_CLASSES, ALTERED_GENES, ALTERED_SAMPLES, ANSWER_BYTES, GROUPS, HEAD_BYTES, READ_BYTES, SCAN_MEMORY
 from data_reader.remote import Remote
 from data_reader.report import Report
-from data_reader.request import Axis, Filter, InPlane, InRange, InRegion, InSet, IsBlank, NumberIs, OfColumn, Read, Shape, TextIs
-from data_reader.table_cell import EXACT, INFINITE, INTEGER, MISSING, NOT_ZERO, NUMERAL, number_of
+from data_reader.request import (
+    Alterations,
+    Axis,
+    Filter,
+    InPlane,
+    InRange,
+    InRegion,
+    InSet,
+    IsBlank,
+    NumberIs,
+    OfColumn,
+    Read,
+    Shape,
+    TextIs,
+)
+from data_reader.table_cell import EXACT, INFINITE, INTEGER, MISSING, NOT_ZERO, NUMERAL, SPACES, number_of
 from data_reader.tables import place_of
 
 _FILE = "remote://file"
@@ -60,6 +75,10 @@ _TEXT_TESTS = {
 }
 
 
+_FIRST_ROWS = 1_000
+_LINE_END = re.compile(r"\r\n|\r|\n")
+
+
 def _lower(entry: str) -> str:
     """The small letters as a page has them. The engine knows no final sigma, and it makes one letter of `İ`."""
     return f"CASE WHEN regexp_matches({entry}, '[Σİ]') THEN {_LOWER}({entry}) ELSE lower({entry}) END"
@@ -78,8 +97,12 @@ class Column(NamedTuple):
     is_number: str
 
 
+def _is_whole(number: str) -> str:
+    return f"abs({number}) <= {EXACT} AND trunc({number}) = {number}"
+
+
 def _whole(number: str) -> str:
-    return f"coalesce(bool_and(abs({number}) <= {EXACT} AND trunc({number}) = {number}), true)"
+    return f"coalesce(bool_and({_is_whole(number)}), true)"
 
 
 def _of_text(name: str, entry: str) -> Column:
@@ -196,11 +219,11 @@ class Scan:
             first = remote.read(2)
             remote.seek(0)
             is_packed = first == b"\x1f\x8b"
-            header, *self._first = _first_records(remote, is_packed, delimiter)
+            above, (header, *self._first) = _first_records(remote, is_packed, delimiter)
             typed = ", ".join(f"'c{at}': 'VARCHAR'" for at in range(len(header)))
             self._source = (
-                f"read_csv('{_FILE}', auto_detect = false, header = true, delim = '{delimiter}', quote = '\"', escape = '\"', "
-                f"compression = '{'gzip' if is_packed else 'none'}', columns = {{{typed}}})"
+                f"read_csv('{_FILE}', auto_detect = false, header = true, skip = {above}, delim = '{delimiter}', "
+                f"quote = '\"', escape = '\"', compression = '{'gzip' if is_packed else 'none'}', columns = {{{typed}}})"
             )
             if len(header) == 1:
                 # An empty line is no row, and in a file with one column it looks like a missing entry.
@@ -216,6 +239,8 @@ class Scan:
                 if read.part:
                     refuse()
                 return json.dumps(self._aggregate(read)).encode()
+            case "alterations" if read.table == "" and isinstance(read.about, Alterations):
+                return json.dumps(self._alterations(read.about, read.filters), separators=(",", ":")).encode()
             case _:
                 raise ReadError("not_found", "name")
 
@@ -259,22 +284,9 @@ class Scan:
         return {"viewer": "table", "tables": [{"name": "", "rows": rows, "columns": described}]}
 
     def _aggregate(self, read: Read) -> dict[str, Any]:
-        groups = [one.rule.group[0] for one in read.filters if isinstance(one.rule, OfColumn) and one.rule.group]
-        asked = [*([] if read.by is None else [read.by]), *read.measures, *groups, *(name for one in read.filters for name in named(one))]
-        names = [column.name for column in self._columns]
-        used = {name: self._columns[place_of(names, name)] for name in asked}
-        columns = [*used.values()]
-        is_group = "true" if read.by is None else _whole(f"({used[read.by].number})")
-        [(rows, is_whole, *numbers)] = self._ask(
-            f"SELECT {', '.join(['count(*)', is_group, *(one.is_number for one in columns)])} FROM {self._source}"
-        )
-        self._numbers = {name for name, is_number in zip(used, numbers, strict=True) if is_number}
-        self._places = {name: f"v{at}" for at, name in enumerate(used)}
+        rows, is_whole, kept = self._kept([*([] if read.by is None else [read.by]), *read.measures], read.filters, read.by)
         if not self._numbers.issuperset(read.measures) or (read.by in self._numbers and not is_whole):
             refuse()
-
-        kept = " AND ".join(self._passing(one) for one in read.filters) or "true"
-        entries = ", ".join(f"{one.number if one.name in self._numbers else one.text} AS {self._places[one.name]}" for one in columns)
         measured = [
             f"count({v}), sum({v}), count(*) FILTER ({v} > 0), min({v}), median({v}), max({v})"
             for v in (self._places[name] for name in read.measures)
@@ -284,8 +296,7 @@ class Scan:
             group = f"CAST(CAST({group} AS BIGINT) AS VARCHAR)"
         most = GROUPS // max(1, len(read.measures))
         found = self._ask(
-            f"SELECT {', '.join([group, 'count(*)', *measured])} FROM (SELECT {entries or '1'} FROM {self._source}) WHERE {kept} "
-            f"GROUP BY {group} ORDER BY 1 NULLS FIRST LIMIT {most + 1}"
+            f"SELECT {', '.join([group, 'count(*)', *measured])} FROM {kept} GROUP BY {group} ORDER BY 1 NULLS FIRST LIMIT {most + 1}"
         )
         if len(found) > most:
             raise ReadError("too-large", "answer_size")
@@ -298,6 +309,100 @@ class Scan:
                 for name, count, *numbers in found
             ],
         }
+
+    def _kept(self, asked: Iterable[str], filters: Sequence[Filter], by: str | None = None) -> tuple[int, bool, str]:
+        """The count of all rows, whether `by` has only whole numbers, and SQL for the entries of the rows that pass the filters."""
+        groups = [one.rule.group[0] for one in filters if isinstance(one.rule, OfColumn) and one.rule.group]
+        names = [column.name for column in self._columns]
+        used = {name: self._columns[place_of(names, name)] for name in [*asked, *groups, *(name for one in filters for name in named(one))]}
+        # One text tells that a column has no numbers, and the test of each entry takes longer than all the rest.
+        tests = [one.is_number for one in used.values()]
+        [(_, *can_be)] = self._ask(f"SELECT {', '.join(['count(*)', *tests])} FROM (SELECT * FROM {self._source} LIMIT {_FIRST_ROWS})")
+        tests = [test if is_number else "false" for test, is_number in zip(tests, can_be, strict=True)]
+        is_group = "true" if by is None else _whole(f"({used[by].number})")
+        [(rows, is_whole, *numbers)] = self._ask(f"SELECT {', '.join(['count(*)', is_group, *tests])} FROM {self._source}")
+        self._numbers = {name for name, is_number in zip(used, numbers, strict=True) if is_number}
+        self._places = {name: f"v{at}" for at, name in enumerate(used)}
+        passes = " AND ".join(self._passing(one) for one in filters) or "true"
+        entries = ", ".join(f"{one.number if one.name in self._numbers else one.text} AS {self._places[one.name]}" for one in used.values())
+        return rows, is_whole, f"(SELECT {entries or '1'} FROM {self._source}) WHERE {passes}"
+
+    def _alterations(self, about: Alterations, filters: Sequence[Filter]) -> dict[str, Any]:
+        """The altered samples of some genes. No entry is an empty text, thus an empty one stands for a missing sample, gene, or class."""
+        rows, _, kept = self._kept([about.sample, about.gene, about.value, *about.tracks], filters)
+        spaces = self._bound(SPACES)
+        tracks = [f"nullif(trim({self._word(name)}, {spaces}), '')" for name in about.tracks]
+        ends = [f"{end}({track}) AS {end}{at}" for at, track in enumerate(tracks) for end in ("min", "max")]
+        self._ask(
+            f"CREATE TEMP TABLE pairs AS SELECT coalesce({self._word(about.sample)}, '') AS sample, coalesce({self._word(about.gene)}, '') "
+            f"AS gene, coalesce(trim({self._word(about.value)}, {spaces}), '') AS class, "
+            f"{', '.join(['count(*) AS rows', 'min(spot) AS spot', *ends])} "
+            f"FROM (SELECT *, row_number() OVER () AS spot FROM {kept}) GROUP BY 1, 2, 3"
+        )
+        self._values = []
+        columns = "".join(f", min(min{at}) AS track{at}, min(min{at}) <> max(max{at}) AS clash{at}" for at in range(len(tracks)))
+        for sql in (
+            f"samples AS SELECT sample, row_number() OVER (ORDER BY min(spot)) - 1 AS place{columns} FROM pairs GROUP BY sample",
+            "classes AS SELECT class, row_number() OVER (ORDER BY min(spot)) - 1 AS place FROM pairs WHERE class <> '' GROUP BY class",
+            "genes AS SELECT gene, count(DISTINCT sample) FILTER (class <> '') AS samples FROM pairs GROUP BY gene",
+        ):
+            self._ask(f"CREATE TEMP TABLE {sql}")
+        if about.genes is None:
+            order = "ORDER BY samples DESC, gene = '', gene"
+            drawn = f"SELECT *, row_number() OVER ({order}) - 1 AS place FROM genes ORDER BY place LIMIT {about.most}"
+        else:
+            named_ones = f"(SELECT unnest({self._bound([*about.genes])}::VARCHAR[]) AS gene, unnest(range({len(about.genes)})) AS place)"
+            drawn = f"SELECT gene, coalesce(samples, 0) AS samples, place FROM {named_ones} LEFT JOIN genes USING (gene)"
+        self._ask(f"CREATE TEMP TABLE drawn AS {drawn}")
+        self._values = []
+
+        genes = self._named("drawn", ["gene"], ALTERED_GENES, "samples")
+        samples = self._named("samples", ["sample", *(f"track{at}" for at in range(len(tracks)))], ALTERED_SAMPLES)
+        classes = self._named("classes", ["class"], ALTERED_CLASSES)
+        if tracks and self._ask(f"SELECT 1 FROM samples WHERE {' OR '.join(f'clash{at}' for at in range(len(tracks)))} LIMIT 1"):
+            refuse()
+        places = "FROM pairs JOIN samples USING (sample) JOIN classes USING (class)"
+        self._ask(
+            f"CREATE TEMP TABLE cells AS SELECT drawn.place AS gene, samples.place AS sample, list_sort(list(classes.place)) AS found "
+            f"{places} JOIN drawn USING (gene) GROUP BY 1, 2"
+        )
+        self._ask(
+            "CREATE TEMP TABLE counts AS SELECT samples.place AS sample, classes.place AS class, sum(rows)::BIGINT AS n "
+            f"{places} GROUP BY 1, 2"
+        )
+        # An entry of `cells` takes at least 6 bytes of the answer and 2 for each class, and one of `counts` takes 8.
+        [(least,)] = self._ask("SELECT (SELECT coalesce(sum(6 + 2 * len(found)), 0) FROM cells) + (SELECT 8 * count(*) FROM counts)")
+        if least > ANSWER_BYTES:
+            raise ReadError("too-large", "answer_size")
+        cells = self._ask("FROM cells ORDER BY gene, sample")
+        counts = self._ask("FROM counts ORDER BY sample, class")
+        [(matching, gene_count)] = self._ask("SELECT coalesce(sum(rows), 0)::BIGINT, (SELECT count(*) FROM genes) FROM pairs")
+        return {
+            "rows": rows,
+            "matching": matching,
+            "geneCount": gene_count,
+            "genes": [{"name": name or None, "samples": count} for name, count in genes],
+            "samples": [name or None for name, *_ in samples],
+            "classes": [name for (name,) in classes],
+            "cells": [[gene, sample, *words] for gene, sample, words in cells],
+            "counts": counts,
+            "tracks": [[values[at] for _, *values in samples] for at in range(len(tracks))],
+        }
+
+    def _named(self, table: str, texts: list[str], most: int, *more: str) -> list[tuple[Any, ...]]:
+        """The rows of a table in their order. Its texts come from the file, and they must fit into the answer before they come here."""
+        size = " + ".join(f"coalesce(strlen({one}), 0)" for one in texts)
+        [(count, letters)] = self._ask(f"SELECT count(*), coalesce(sum({size}), 0) FROM {table}")
+        if count > most or letters > ANSWER_BYTES:
+            raise ReadError("too-large", "answer_size")
+        return self._ask(f"SELECT {', '.join([*texts, *more])} FROM {table} ORDER BY place")
+
+    def _word(self, name: str) -> str:
+        """An entry as a name. A page has `1.0` and `1` as one number, and it writes no fraction for a whole one."""
+        place = self._places[name]
+        if name not in self._numbers:
+            return place
+        return f"CASE WHEN {_is_whole(place)} THEN CAST(CAST({place} AS BIGINT) AS VARCHAR) ELSE CAST({place} AS VARCHAR) END"
 
     def _passing(self, one: Filter) -> str:
         """SQL that is true or false for each row. A missing entry passes only the condition that asks for it."""
@@ -379,15 +484,17 @@ def _measure(count: int, total: float | None, above: int, low: float | None, med
     }
 
 
-def _first_records(remote: Remote, is_packed: bool, delimiter: str) -> list[list[str]]:
-    """The records at the start of a text file. The first one has the names of the columns."""
+def _first_records(remote: Remote, is_packed: bool, delimiter: str) -> tuple[int, list[list[str]]]:
+    """The count of the lines above the table of a text file, and the records at its start. The first one has the names of the columns."""
     with gzip.open(_Bytes(remote)) if is_packed else _Bytes(remote) as file:
         head = file.read(HEAD_BYTES) or b""
     is_cut = len(head) == HEAD_BYTES
-    records: list[list[str]] = []
+    text = head.decode("utf-8-sig", "replace")
     csv.field_size_limit(HEAD_BYTES)
+    start, body = _table_start(text, delimiter)
+    records: list[list[str]] = []
     try:
-        for record in csv.reader(io.StringIO(head.decode("utf-8-sig", "replace"), newline=""), delimiter=delimiter, strict=True):
+        for record in csv.reader(io.StringIO(text[start:], newline=""), delimiter=delimiter, strict=True):
             if record:
                 records.append(record)
     except csv.Error:
@@ -397,9 +504,57 @@ def _first_records(remote: Remote, is_packed: bool, delimiter: str) -> list[list
     else:
         if is_cut:
             records.pop()
-    if not records:
+    # The names can be after a cut that is inside of the lines above them.
+    if not records or (is_cut and body == len(text)):
         raise ReadError("unsupported", "layout")
-    return records
+    above = _LINE_END.split(text[:start])[:-1]
+    names = _record(text, start, delimiter)
+    ends = {*_LINE_END.findall(text, 0, start), *(_LINE_END.findall(text, names[1], names[1] + 2)[:1] if names else [])}
+    # The engine takes a quote at the start of an entry, or the other end of a line, as a part of the table. Then it leaves out rows with
+    # no error. A line with another quote can be a row of the table, when it has as many entries.
+    if above and (
+        names is None
+        or len(ends) > 1
+        or any(re.search(rf'{delimiter}\s*"', line) for line in above)
+        or any(_record(line, 0, delimiter) is None and line.count(delimiter) + 1 == names[0] for line in above)
+    ):
+        raise ReadError("unsupported", "layout")
+    return len(above), records
+
+
+def _table_start(text: str, delimiter: str) -> tuple[int, int]:
+    """The places of the names of the columns and of the first line with no hash. The rule is `tableStart` of the harness: the lines with
+    a hash right above that line belong to the table when they have as many entries, and each other one is a comment."""
+
+    def width(text: str, at: int = 0) -> int | None:
+        found = _record(text, at, delimiter)
+        return found and found[0]
+
+    at, run = 0, None
+    while at < len(text):
+        end = _LINE_END.search(text, at)
+        line, after = (text[at : end.start()], end.end()) if end else (text[at:], len(text))
+        if line.startswith("#"):
+            mine = width(line)
+            if run is None or run[1] != mine:
+                run = at, mine
+        elif line:
+            break
+        at = after
+    is_table = run and (at == len(text) or width(text, at) in (None, run[1]))
+    return (run[0] if run and is_table else at), at
+
+
+def _record(text: str, at: int, delimiter: str) -> tuple[int, int] | None:
+    """The count of the entries of the record at a place, and the place of its end, or None for a broken quote. The grammar is the one of
+    `delimitedRecords` in the harness."""
+    entry = re.compile(rf'(?:"(?:[^"]|"")*+"|[^"\r\n{delimiter}]*+)({delimiter}|(?=[\r\n])|\Z)')
+    count = 0
+    while found := entry.match(text, at):
+        count, at = count + 1, found.end()
+        if found[1] != delimiter:
+            return count, at
+    return None
 
 
 def is_parquet(first: bytes) -> bool:

@@ -89,6 +89,11 @@ SET_VALUES = 1_000
 CORNERS = 64
 # The groups of one answer, each counted one time for each of its measures. A measure takes at least 50 bytes of the answer.
 GROUPS = 100_000
+# The genes, the samples, and the classes of one picture of alterations, and the columns that tell more of each sample.
+ALTERED_GENES = 60
+ALTERED_SAMPLES = 100_000
+ALTERED_CLASSES = 50
+SAMPLE_TRACKS = 4
 # The start of a text file, which tells the names and the kinds of its columns.
 HEAD_BYTES = 4 * MIB
 # The numbers of the features that one read holds at the same time, each with at most 8 bytes.
