@@ -72,13 +72,13 @@ Two structural properties SHALL be preserved by this layout. The prompt's outer 
 ### Requirement: The prompt captures the decision with focus-gated keys
 
 While the prompt is visible it SHALL hold input focus, which gates the
-composer (the textarea is blurred; a submit while an ask is docked either
-answers the ask — when the buffer is an answer token — or is refused with a
-transient notice — quit aliases and in-flight repeats keep their own
-precedence — per the composer answer path requirement). Its key layer
+composer (the textarea is blurred; a submit while an ask is docked is refused
+per the requirement "Only a key press on the prompt answers an ask"). Its key layer
 SHALL be gated on the prompt's own focus target so its
 bare keys never steal characters from a focused editor. Choice mode SHALL
-offer approve-once (`y`), approve-always (`a`), and reject (`n`); reject SHALL
+offer approve-once (`y`), approve-always (`a`), and reject (`n`); approve-always
+SHALL enter a second step that shows the command again, where enter confirms and
+escape returns to choice mode; reject SHALL
 enter a feedback mode with a text input where enter submits (an empty entry
 means no feedback) and escape returns to choice mode. When the ask queue
 drains, the refocus target SHALL be busy-aware: while the turn still runs,
@@ -92,6 +92,12 @@ remain reachable while the prompt is focused.
 - **GIVEN** a docked prompt for a pending ask
 - **WHEN** the user presses `y`
 - **THEN** the ask is answered approve-once, the suspended tool proceeds, and the turn continues
+
+#### Scenario: Always needs its second step
+
+- **GIVEN** a docked prompt for a pending ask
+- **WHEN** the user presses `a`
+- **THEN** nothing is approved, and the prompt asks for enter; enter records the standing grant, and escape returns to the choices
 
 #### Scenario: Draining mid-turn returns focus to the pane
 
@@ -121,6 +127,12 @@ Each choice option rendered by the docked prompt (`y` approve, `a` always, `n` r
 - **WHEN** the user clicks the `y approve` option without any prior focusing click on the card
 - **THEN** the ask is answered approve-once, exactly as if `y` had been pressed while the prompt held focus
 
+#### Scenario: Clicking always asks for the second step
+
+- **GIVEN** a docked prompt in choice mode
+- **WHEN** the user clicks the `a always` option
+- **THEN** the prompt shows the second step, identical to pressing `a`, and a click on `enter approve always` records the standing grant; a double click on `a always` does not, and a release alone does not
+
 #### Scenario: Clicking reject enters feedback mode
 
 - **GIVEN** a docked prompt in choice mode
@@ -139,27 +151,29 @@ Each choice option rendered by the docked prompt (`y` approve, `a` always, `n` r
 - **WHEN** an option in an exhibit is clicked
 - **THEN** no callback fires, the exhibit does not switch modes, and gallery focus is not stolen
 
-### Requirement: The composer answers the head ask while one is docked
+### Requirement: Only a key press on the prompt answers an ask
 
-While an ask is docked, the chat composer SHALL act as a second answer path: submitting a buffer that is exactly `y`, `a`, or `n` after trimming, matched case-insensitively, SHALL answer the head ask through the same gateway funnel as the prompt's keys (`y` approve-once, `a` approve-always, `n` reject with no feedback), and SHALL clear the buffer when the answer settles — a failed gateway write keeps the token so the user can retry. The token set SHALL mirror the prompt's rendered key hints exactly — no synonyms. Post-answer focus and mode transitions SHALL be left entirely to the existing settle/drain choreography (the composer path adds no focus moves of its own). Slash-command quit aliases keep their existing precedence ahead of the answer path — they are commands, not answer text, and are neither intercepted nor refused. Submitting any other text while an ask is docked SHALL be refused with the draft preserved, and SHALL surface a transient notice naming the `y`/`a`/`n` answer path. While an answer is already in flight, a repeated submit SHALL be swallowed without a notice. The composer path SHALL NOT carry reject feedback — the prompt's feedback mode remains the only feedback surface.
+An approval is a decision of a person, thus a text SHALL never answer an ask. The keys and the mouse targets of the docked prompt SHALL be the only answer path. A submit of the composer while an ask is docked SHALL send nothing and answer nothing, whatever the text is: the draft stays, a transient notice names the approval, and the focus goes to the prompt. While an answer is already in flight, such a submit SHALL be dropped without a notice. Slash-command quit aliases keep their precedence, because they are commands.
 
-#### Scenario: Composer y approves, clears, and lands in NORMAL
+A deciding key of the prompt SHALL act only when it stands alone, thus a text that reaches the prompt decides nothing. This applies to each key of the choices, to the enter of the always step, and to the enter of the feedback. Such a key SHALL act only while the focus stays on the prompt, and only when no answer is in flight.
 
-- **GIVEN** a docked prompt for a pending ask and the user focused in the composer with `y` typed
-- **WHEN** the user submits
-- **THEN** the ask is answered approve-once, the buffer is cleared, and when the queue drains mid-turn focus lands on the stream pane with the footer showing NORMAL
+#### Scenario: The composer answers nothing
 
-#### Scenario: Tokens are trimmed and case-insensitive, and n rejects bare
+- **GIVEN** a docked prompt for a pending ask and the user focused in the composer
+- **WHEN** the user submits a text there
+- **THEN** no answer is sent, the draft stays, a notice names the approval, and the prompt has the focus
 
-- **GIVEN** a docked prompt for a pending ask
-- **WHEN** the user submits `  N  `
-- **THEN** the ask is answered reject with no feedback
+#### Scenario: A text that reaches the prompt decides nothing
 
-#### Scenario: Non-answer text is refused with a notice
+- **GIVEN** a docked prompt that has the focus
+- **WHEN** a text reaches the prompt
+- **THEN** no answer is sent, the prompt stays in its mode, and a later key that the user presses decides
 
-- **GIVEN** a docked prompt for a pending ask and a composer buffer holding `rerun it with more threads`
-- **WHEN** the user submits
-- **THEN** no answer is sent, the buffer keeps the draft, and a transient notice names the `y`/`a`/`n` answer path
+#### Scenario: A text that reaches the feedback rejects nothing
+
+- **GIVEN** a docked prompt in feedback mode
+- **WHEN** a text reaches the feedback input
+- **THEN** no answer is sent, the input holds the text, and an enter that the user presses rejects with it
 
 #### Scenario: No interception without a docked ask
 

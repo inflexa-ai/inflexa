@@ -3,6 +3,7 @@ import { testRender } from "@opentui/solid";
 
 import type { SendMessageResponse, ThreadSummary } from "../../api/conversation.ts";
 import { DEFAULT_CLIENT_OPTS } from "../../client/api.ts";
+import { present } from "../../lib/present.ts";
 import { asStr256 } from "../../lib/types.ts";
 import { appRenderLifecycle } from "../../test_support/app_render.ts";
 import { fakeClient } from "../../test_support/fake_client.ts";
@@ -92,7 +93,13 @@ async function mountApp(width = 100) {
         expect(modeOf(await screen())).toBe("NORMAL");
         setChatStatus("busy");
     };
-    return { input: setup.mockInput, screen, mode: async () => modeOf(await screen()), ask, destroy: () => setup.renderer.destroy() };
+    const click = async (label: string): Promise<void> => {
+        const lines = (await screen()).split("\n");
+        const y = lines.findIndex((line) => line.includes(label));
+        expect(y).toBeGreaterThanOrEqual(0);
+        await setup.mockMouse.click(present(lines[y]).indexOf(label), y);
+    };
+    return { input: setup.mockInput, screen, click, mode: async () => modeOf(await screen()), ask, destroy: () => setup.renderer.destroy() };
 }
 
 describe("a paste is never lost", () => {
@@ -186,30 +193,29 @@ describe("a paste is never lost", () => {
         }
     });
 
-    test("scenario: A draft that a paste made is never the answer to an approval", async () => {
+    test.each(["a", "y", "n"])("scenario: The composer answers nothing (%#)", async (text) => {
         const app = await mountApp();
         try {
-            await app.screen();
-            // The composer opens the pane, thus the close gives the focus back to it.
-            openDetail({ kind: "run", runId: "run-a" });
-            await app.screen();
-            await app.input.pasteBracketedText("a");
+            await app.ask("why?");
             pushAsk({ askId: "ask-4", title: "Run a command", command: "ls" });
             await app.screen();
-            closeDetail();
+            await app.click("Type a message");
             expect(await app.mode()).toBe("INSERT");
-            app.input.pressEnter();
+            await app.input.pasteBracketedText(text);
             await app.screen();
-            expect(answered).toBe(0);
-
-            app.input.pressBackspace();
-            await app.input.typeText("y");
             app.input.pressEnter();
+            const refused = await app.screen();
+            expect(answered).toBe(0);
+            expect(sent).toHaveLength(1);
+            expect(refused).toContain("An approval waits.");
+            expect(await app.mode()).toBe("NORMAL");
+
+            // The refused submit gave the focus to the approval, thus its key works now.
+            app.input.pressKey("y");
             await app.screen();
             expect(answered).toBe(1);
         } finally {
             settleAsk("ask-4");
-            closeDetail();
             app.destroy();
         }
     });
