@@ -3,7 +3,7 @@ import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import type { Pool } from "pg";
 
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
-import { withSchema } from "../../__tests__/setup/postgres.js";
+import { withSchemaBesideEngine } from "../../__tests__/setup/postgres.js";
 import { noDeadRun, recordingRunLauncher, START_REFUSED } from "../../__tests__/setup/run-launcher.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createInMemoryCatalog, testCatalogServices, TEST_RUN_MODELS } from "../../catalog/memory.js";
@@ -60,7 +60,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-    ({ pool, drop } = await withSchema("retry_run"));
+    ({ pool, drop } = await withSchemaBesideEngine("retry_run"));
     (await upsertAnalysis(pool, ANALYSIS_ID))._unsafeUnwrap();
     (await upsertAnalysis(pool, OTHER_ANALYSIS_ID))._unsafeUnwrap();
     (await createThreadStore(pool).createThread({ userId: OWNER.user, threadId: THREAD_ID, analysisId: ANALYSIS_ID }))._unsafeUnwrap();

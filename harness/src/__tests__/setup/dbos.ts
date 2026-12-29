@@ -20,7 +20,7 @@
  *         `launchDbos()` builds its `systemDatabaseUrl` from the test DB
  *      3. calls the existing `launchDbos()`, and makes the polls of the engine
  *         short
- *      4. carves out a fresh per-test cortex schema via `withSchema()`
+ *      4. carves out a fresh per-test cortex schema via `withSchemaBesideEngine()`
  *      5. returns the per-test pool for explicit injection (`rig.pool`)
  *
  *  - Subsequent `withDbos` calls: reuse the same DBOS engine, return a
@@ -46,7 +46,7 @@ import { silentLogger } from "./logger.js";
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 
-import { getTestPool, withSchema } from "./postgres.js";
+import { getTestPool, withSchemaBesideEngine } from "./postgres.js";
 import { launchDbos, shutdownDbos } from "../../runtime/dbos.js";
 
 /**
@@ -235,7 +235,7 @@ export async function setupDbosForTests(testName: string): Promise<DbosTestRig> 
     const basePool = await getTestPool();
     await ensureDbosLaunched(basePool);
 
-    const { pool, schemaName, drop } = await withSchema(testName);
+    const { pool, schemaName, drop } = await withSchemaBesideEngine(testName);
 
     let dropped = false;
     const safeDrop = async (): Promise<void> => {
