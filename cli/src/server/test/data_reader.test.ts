@@ -1050,7 +1050,7 @@ esac
         writeFileSync(calls, "");
         const script = `
             await import(${JSON.stringify(srcPath("extensions/index.ts"))});
-            const { READER_CONTAINER_NAME, READER_HAS_AGGREGATE, startReaderContainer } = await import(${JSON.stringify(srcPath("modules/infra/reader_container.ts"))});
+            const { READER_CONTAINER_NAME, startReaderContainer } = await import(${JSON.stringify(srcPath("modules/infra/reader_container.ts"))});
             const steps = [];
             const ended = new AbortController();
             const started = await startReaderContainer(1, ended.signal, (step) => {
@@ -1061,7 +1061,7 @@ esac
             });
             require("node:fs").writeFileSync(process.env.FAKE_CALLS + ".ended", "");
             await Bun.sleep(Number(process.env.FAKE_LATE_MS ?? 0));
-            console.log(JSON.stringify({ reason: started.isErr() ? started.error.reason : "started", name: READER_CONTAINER_NAME, steps, answersAgents: READER_HAS_AGGREGATE }));
+            console.log(JSON.stringify({ reason: started.isErr() ? started.error.reason : "started", name: READER_CONTAINER_NAME, steps }));
             process.exit(0);
         `;
         const child = await runStackChild(script, {
@@ -1069,9 +1069,9 @@ esac
             configText,
             killAfterMs: 20_000,
         });
-        const printed = z.object({ reason: z.string(), name: z.string(), steps: z.array(z.json()), answersAgents: z.boolean() });
-        const { reason, name: container, steps, answersAgents } = present(JSON.parseWith(child.stdout, printed), child.stderr);
-        return { reason, container, steps, answersAgents, calls: readFileSync(calls, "utf8").trim().split("\n") };
+        const printed = z.object({ reason: z.string(), name: z.string(), steps: z.array(z.json()) });
+        const { reason, name: container, steps } = present(JSON.parseWith(child.stdout, printed), child.stderr);
+        return { reason, container, steps, calls: readFileSync(calls, "utf8").trim().split("\n") };
     }
 
     test("each reason (scenarios: No container engine, A stopped engine)", async () => {
@@ -1098,13 +1098,6 @@ esac
         const [name, digest = ""] = image.split("@sha256:");
         expect([name?.startsWith("ghcr.io/inflexa-ai/data-reader:"), digest.length]).toEqual([true, 64]);
         expect(calls).toContain(`image inspect ${image}`);
-    }, 30_000);
-
-    test("only the image with no read for the questions of an agent stops them", async () => {
-        const [pinned, own] = await Promise.all([startWith("pinned", { INFLEXA_DATA_READER_IMAGE: "" }), startWith("own")]);
-        // Each later image has the read `aggregate`. If this fails after a new pin, remove READER_HAS_AGGREGATE and this test.
-        const hasAggregate = !imageOfRun(pinned.calls).endsWith("@sha256:5786c7eb643b2211f0b6149507400322e0a17c9cfa9e8875a4b64cc41e4919ef");
-        expect([pinned.answersAgents, own.answersAgents]).toEqual([hasAggregate, true]);
     }, 30_000);
 
     test("a start tells its download with the size, and then the start of the container (scenarios: A download of the image, A download with no known size)", async () => {

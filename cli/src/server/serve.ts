@@ -29,7 +29,6 @@ import { onShutdown, setSignalStop, shutdown, shutdownStarted, SIGINT_EXIT_CODE 
 import { runEvery } from "../lib/timer.ts";
 import { watchAnalysisActivity } from "../modules/analysis/activity.ts";
 import { mcpRecordsOf } from "../modules/customization/catalog.ts";
-import { READER_HAS_AGGREGATE } from "../modules/infra/reader_container.ts";
 import { watchPendingFlush } from "../modules/libs/store.ts";
 import { ownInstall, stableExecutable } from "../modules/update/channel.ts";
 import { buildApp } from "./app.ts";
@@ -108,7 +107,7 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
     const reader = createDataReader();
     const boot = createServerBoot(startedAt, {
         ...DEFAULT_SERVER_BOOT_OPTS,
-        boot: (progress, startEngine) => bootServerRuntime(READER_HAS_AGGREGATE ? reader.ask : undefined, progress, startEngine),
+        boot: (progress, startEngine) => bootServerRuntime(reader.ask, progress, startEngine),
         missingSetup: () => setup.missing(),
         postgresJob: () => setup.postgresJob(),
         onSettle: printBootOutcome,

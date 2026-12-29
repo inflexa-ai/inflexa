@@ -23,13 +23,7 @@ import { sleepUntilAbort } from "../../lib/timer.ts";
 export const READER_CONTAINER_NAME = `${env.stackName}-reader`;
 
 // The digest is of the multi-platform index. A new image must know the setting HOST, which {@link readerRunArgs} gives for the host network.
-const DATA_READER_IMAGE = "ghcr.io/inflexa-ai/data-reader:20261228-9420ad0@sha256:5786c7eb643b2211f0b6149507400322e0a17c9cfa9e8875a4b64cc41e4919ef";
-
-/**
- * Whether the reader knows the read `aggregate`, which the questions of an agent need. {@link DATA_READER_IMAGE} does not know it, thus
- * each question would fail. Remove this constant with the pin of an image that knows it.
- */
-export const READER_HAS_AGGREGATE = env.dataReaderImage !== undefined;
+const DATA_READER_IMAGE = "ghcr.io/inflexa-ai/data-reader:20261229-75f83b5@sha256:65497f66382449d77abfd33a4364332cab43174fa463d9810f6ebe80a0aed75c";
 
 const READER_PORT = 8080;
 const READER_MEMORY_GB = 4;
