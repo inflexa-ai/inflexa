@@ -51,6 +51,7 @@ folder make the storage as slow as a real one.
 | `ORIGINS` | The origins that can call the reader from a browser, with a comma between them. Empty: none. |
 | `PORT` | The port of the service. 8080 if it is not set. |
 | `HOST` | The IP address that the service listens on. Each address if it is not set. With `127.0.0.1`, only the same machine reaches the service. Use it with the network of the host. In a network of its own, a container with `127.0.0.1` gets nothing through a published port. |
+| `LOCK` | With `required`, the service does not start on a platform that refuses the lock of the decoders. Without this setting it starts, see "A platform without the lock". It has no other value. |
 
 The bounds are constants in [`limits.py`](./data_reader/limits.py). They are not
 settings.
@@ -72,7 +73,7 @@ file that controls it can thus only give a wrong answer for itself.
 
 The lock is a filter of system calls (seccomp). Some platforms refuse it. The service makes
 a check at its start. When the platform refuses the lock, the service writes one line to its
-log, and it starts. Then this is true:
+log, and it starts. With `LOCK=required`, it does not start. Without the lock, this is true:
 
 - Each read still has a process of its own, with an empty environment. The limits of its
   memory and of its time stay. They are limits of one process.

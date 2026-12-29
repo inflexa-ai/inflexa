@@ -240,3 +240,22 @@ def test_the_service_does_not_start_with_a_lock_that_does_not_hold_or_fails(answ
     ended = subprocess.run([sys.executable, "-m", "tests.other_platform"], env=settings, capture_output=True, text=True, timeout=10)
     assert ended.returncode == 1
     assert "its lock does not hold" in ended.stderr
+
+
+@pytest.mark.parametrize(
+    ("lock", "told"),
+    [("required", "The platform refuses the lock (seccomp), and LOCK requires it."), ("yes", "LOCK is not `required`.")],
+)
+def test_the_service_does_not_start_without_the_lock_that_its_host_requires(lock: str, told: str) -> None:
+    settings = {"GRANT_KEYS_URL": "http://127.0.0.1:1/keys", "ANSWER": str(errno.EPERM), "LOCK": lock}
+    ended = subprocess.run([sys.executable, "-m", "tests.other_platform"], env=settings, capture_output=True, text=True, timeout=10)
+    assert (ended.returncode, ended.stdout) == (1, "")
+    assert told in ended.stderr
+
+
+def test_the_service_starts_with_the_lock_that_its_host_requires(host: Host) -> None:
+    reader = Reader(f"{host.url}/keys", "tests.hostile_reader", LOCK="required")
+    try:
+        assert attempt(reader, host, "file") == (200, "refused")
+    finally:
+        reader.close()

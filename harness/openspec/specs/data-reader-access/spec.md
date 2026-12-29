@@ -124,7 +124,7 @@ Each range that the reader fetches SHALL be exactly the asked range of the versi
 
 ### Requirement: A hostile file reaches nothing
 
-The code that decodes a file SHALL run in a process of its own for each read. This process SHALL have no way to open a file, to open a network connection, to start a program, or to see the environment of the service. It SHALL get bytes only from the file versions of the grant. When the platform refuses the lock that takes these ways away, the reader SHALL say so in one line of its log and SHALL start. The process of a read then has no lock, but it SHALL keep an empty environment and its own limits of memory and time. A process that it starts can stay after the read. The reader SHALL NOT start with a lock that does not hold.
+The code that decodes a file SHALL run in a process of its own for each read. This process SHALL have no way to open a file, to open a network connection, to start a program, or to see the environment of the service. It SHALL get bytes only from the file versions of the grant. When the platform refuses the lock that takes these ways away, the reader SHALL say so in one line of its log and SHALL start, unless its host requires the lock. A host that requires it SHALL get a reader that does not start and says why. The process of a read then has no lock, but it SHALL keep an empty environment and its own limits of memory and time. A process that it starts can stay after the read. The reader SHALL NOT start with a lock that does not hold.
 
 #### Scenario: A file that names another file
 - **WHEN** an HDF5 file stores its map as external data in `/etc/passwd`
@@ -133,6 +133,10 @@ The code that decodes a file SHALL run in a process of its own for each read. Th
 #### Scenario: The platform refuses the lock
 - **WHEN** the platform refuses the lock of the process
 - **THEN** the log has one line that says so, the reads give the same answers, and a read that takes too much memory or time still ends alone
+
+#### Scenario: A host that requires the lock
+- **WHEN** a host sets `LOCK=required`, and the platform refuses the lock
+- **THEN** the service does not start, and it says why
 
 #### Scenario: A lock that does not hold
 - **WHEN** the platform says that the lock is there, but the process can still open a file, or the lock fails for another reason than a refusal
