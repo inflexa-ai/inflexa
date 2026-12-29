@@ -12,12 +12,11 @@ import type { OpenFile } from "../../server/routes/files.ts";
 /** An open file, whose stat is `facts`. The reader sees it as `name`. */
 export type AskedFile = { readonly handle: OpenFile; readonly facts: BigIntStats; readonly name: string };
 
-/** Ask one read about some open files, in the order of the contract of the reader. */
-export type AskOpenFiles = (
-    files: readonly [AskedFile, ...AskedFile[]],
-    read: DataReaderRead,
-    signal: AbortSignal,
-) => Promise<Result<unknown, DataReaderFault>>;
+/** Some open files, in the order of the contract of the reader. */
+export type AskedFiles = readonly [AskedFile, ...AskedFile[]];
+
+/** Ask one read about some open files. */
+export type AskOpenFiles = (files: AskedFiles, read: DataReaderRead, signal: AbortSignal) => Promise<Result<unknown, DataReaderFault>>;
 
 /** The cause can name a path of this machine, thus it goes to the log and not to the agent. */
 function unreadable(cause: unknown): Result<never, DataReaderFault> {
@@ -59,7 +58,7 @@ export function askReaderOnDisk(roots: DiskRootsDeps, ask: AskOpenFiles): AskDat
         };
         const [first, ...others] = files;
         // Each file stays open until the answer is there, thus the open of one is inside of the open of the one before.
-        const withOthers = (opened: readonly [AskedFile, ...AskedFile[]]): Promise<Result<unknown, DataReaderFault>> => {
+        const withOthers = (opened: AskedFiles): Promise<Result<unknown, DataReaderFault>> => {
             const next = others[opened.length - 1];
             return next === undefined ? ask(opened, read, signal) : withFile(next, (file) => withOthers([...opened, file]));
         };

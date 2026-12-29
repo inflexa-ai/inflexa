@@ -2,22 +2,22 @@
 
 /** The body of `POST /api/v1/reader/grants`. */
 export type ReaderGrantRequest = {
-    /** The absolute path of the file. */
+    /** The absolute path of a file, or of the folder of a 10x matrix, whose three files the grant then opens. */
     path: string;
     /** The rule for the links of this analysis applies, as for `GET /api/v1/fs/read`. */
     analysisId?: string;
-    /** The absolute folder that the file must stay in. */
+    /** The absolute folder that each file must stay in. */
     within?: string;
-    /** The version that the client has open. The answer is 409 when the file has a different one. */
+    /** The version that the client has open. The answer is 409 when a file has a different one. */
     versionTag?: string;
 };
 
-/** A grant for one file. */
+/** A grant for one file, or for the files of one 10x matrix. */
 export type ReaderGrant = {
     /** Where to send the reads, a path at the origin of the page. */
     readerUrl: string;
     grant: string;
-    /** The version of the granted file, equal to the `ETag` of `GET /api/v1/fs/read`. */
+    /** The version of what the grant opens. The one of a file is equal to the `ETag` of `GET /api/v1/fs/read`. */
     versionTag: string;
     /** The end of the grant, as ISO 8601. */
     expiresAt: string;

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createPublicKey, randomBytes, verify } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -8,6 +8,7 @@ import { delimiter, join } from "node:path";
 import { diskVersionOf } from "@inflexa-ai/harness/workspace/confined-open.js";
 import type { AskDataReader, DataReaderQuestion } from "@inflexa-ai/harness/workspace/data-reader.js";
 import type { ViewSession } from "@inflexa-ai/harness/workspace/project-view.js";
+import { Hono } from "hono";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
@@ -27,7 +28,9 @@ import { idleAppDeps, idleBoot } from "../../test_support/server.ts";
 import { runStackChild, srcPath } from "../../test_support/stack_child.ts";
 import { buildApp } from "../app.ts";
 import { createDataReader, DEFAULT_DATA_READER_OPTS, type DataReader, type DataReaderOpts } from "../data_reader.ts";
-import { fsRoutes } from "../routes/fs.ts";
+import type { ServerEnv } from "../http.ts";
+import { fsRoutes, openTarget, readRootOf } from "../routes/fs.ts";
+import { DEFAULT_READER_ROUTE_OPTS, readerRoutes, type ReaderRouteOpts } from "../routes/reader.ts";
 
 const TOKEN = "a".repeat(64);
 const CONTENT = "cell,count\na,1\nb,2\n";
@@ -174,11 +177,12 @@ describe("the grant", () => {
 
     test("a name that the contract refuses keeps only its extension", async () => {
         const handle = await open(file);
-        const granted = await client(standIn().opts).reader.grant(handle, await handle.stat({ bigint: true }), "a\\b\n.rds");
+        const granted = await client(standIn().opts).reader.grant([{ handle, facts: await handle.stat({ bigint: true }), name: "a\\b\n.rds" }]);
         expect(claimsOf(granted._unsafeUnwrap().grant).files[0].path).toBe("a_b_.rds");
     });
 
-    test("a link of an agent out of the project (scenario: A link that leads outside the project)", async () => {
+    /** The workspace of the analysis `a1`, whose project has one source. */
+    async function workspaceOfAnalysis(): Promise<string> {
         const home = join(folder, "home");
         const study = join(folder, "study");
         for (const path of [home, study]) mkdirSync(path);
@@ -188,6 +192,11 @@ describe("the grant", () => {
         attachTestSource("a1", study, true);
         const workspace = (await workspaceRootForAnalysisId("a1"))._unsafeUnwrap();
         mkdirSync(workspace, { recursive: true });
+        return workspace;
+    }
+
+    test("a link of an agent out of the project (scenario: A link that leads outside the project)", async () => {
+        const workspace = await workspaceOfAnalysis();
         symlinkSync(file, join(workspace, "link.h5ad"));
         const response = await client(standIn().opts).grant({ path: join(workspace, "link.h5ad"), analysisId: "a1" });
         expect(response.status).toBe(403);
@@ -209,6 +218,217 @@ describe("the grant", () => {
         expect(await refusal({ path: file, analysisId: "absent" })).toEqual([404, "not_found"]);
         const same = await app.opened(file);
         expect((await app.grant({ path: file, within: folder, versionTag: same.versionTag })).status).toBe(200);
+    });
+
+    const MATRIX_FILES = { "barcodes.tsv.gz": "cells", "genes.tsv": "genes", "matrix.mtx": "%%MatrixMarket" };
+
+    function writeFolder(path: string, files: Readonly<Record<string, string>>): string {
+        mkdirSync(path, { recursive: true });
+        for (const [name, text] of Object.entries(files)) writeFileSync(join(path, name), text);
+        return path;
+    }
+
+    test("the folder of a 10x matrix gives its three files and no other one (scenario: The folder of a 10x matrix)", async () => {
+        const path = writeFolder(join(folder, "matrix"), { ...MATRIX_FILES, "README.md": "secret", "cells.h5ad": "secret" });
+        const { files } = claimsOf((await client(standIn().opts).opened(path)).grant);
+        const texts = await Promise.all(files.map(async (one) => [one.path, one.size, await (await fetch(one.url)).text()]));
+        expect(texts).toEqual([
+            ["matrix.mtx", 14, "%%MatrixMarket"],
+            ["barcodes.tsv.gz", 5, "cells"],
+            ["genes.tsv", 5, "genes"],
+        ]);
+    });
+
+    test("a change of each file of a 10x matrix is another version (scenario: Another version of a 10x matrix)", async () => {
+        const app = client(standIn().opts);
+        const path = writeFolder(join(folder, "matrix"), MATRIX_FILES);
+        for (const name of Object.keys(MATRIX_FILES)) {
+            const { versionTag } = await app.opened(path);
+            expect((await app.grant({ path, versionTag })).status).toBe(200);
+            writeFileSync(join(path, name), "another text");
+            const response = await app.grant({ path, versionTag });
+            expect({ name, status: response.status, error: (await errorBody(response)).error }).toEqual({ name, status: 409, error: "conflict" });
+        }
+    });
+
+    test("a matrix that lost a file is another version, and no matrix for a new client (scenario: A 10x matrix that lost a file)", async () => {
+        const app = client(standIn().opts);
+        const path = writeFolder(join(folder, "matrix"), MATRIX_FILES);
+        const { versionTag } = await app.opened(path);
+        rmSync(join(path, "genes.tsv"));
+        expect((await errorBody(await app.grant({ path, versionTag }))).error).toBe("conflict");
+        expect((await errorBody(await app.grant({ path }))).error).toBe("validation_error");
+    });
+
+    test("a folder with the name of a file does not count as one of the three (scenario: The folder of a 10x matrix)", async () => {
+        const path = writeFolder(join(folder, "matrix"), MATRIX_FILES);
+        mkdirSync(join(path, "features.tsv"));
+        const { files } = claimsOf((await client(standIn().opts).opened(path)).grant);
+        expect(files.map((one) => one.path)).toEqual(["matrix.mtx", "barcodes.tsv.gz", "genes.tsv"]);
+    });
+
+    test("a folder that a link replaces after the first test gives no file of the other folder", async () => {
+        const path = writeFolder(join(folder, "matrix"), MATRIX_FILES);
+        const other = writeFolder(join(folder, "other"), MATRIX_FILES);
+        const app = new Hono<ServerEnv>().get("/", async (c) => {
+            const root = (await readRootOf(c, path, path))._unsafeUnwrap();
+            renameSync(path, join(folder, "moved"));
+            symlinkSync(other, path);
+            const opened = await openTarget(c, DEFAULT_READER_ROUTE_OPTS, join(path, "matrix.mtx"), { analysisId: undefined, root }, () => c.body(null, 400));
+            return opened.match(
+                () => c.body("open", 200),
+                (refused) => refused,
+            );
+        });
+        expect((await app.request("/")).status).toBe(403);
+    });
+
+    test("a folder that is no 10x matrix gives no grant (scenario: A folder)", async () => {
+        const app = client(standIn().opts);
+        const { "genes.tsv": genes, ...noGenes } = MATRIX_FILES;
+        const folders = {
+            "no genes": noGenes,
+            "two matrices": { ...MATRIX_FILES, "matrix.mtx.gz": "" },
+            "two tables of genes": { ...MATRIX_FILES, "features.tsv.gz": genes },
+            "names with more in front": Object.fromEntries(Object.entries(MATRIX_FILES).map(([name, text]) => [`GSM1_${name}`, text])),
+        };
+        for (const [name, files] of Object.entries(folders)) {
+            const response = await app.grant({ path: writeFolder(join(folder, name), files) });
+            expect({ name, status: response.status, error: (await errorBody(response)).error }).toEqual({ name, status: 400, error: "validation_error" });
+        }
+    });
+
+    test("each file of a 10x matrix needs its own right (scenario: A file of a 10x matrix that leads outside)", async () => {
+        const workspace = await workspaceOfAnalysis();
+        const app = client(standIn().opts);
+        const outside = join(folder, "secret");
+        writeFileSync(outside, "secret");
+        for (const name of Object.keys(MATRIX_FILES)) {
+            const path = writeFolder(join(workspace, `with ${name}`), MATRIX_FILES);
+            expect((await app.grant({ path, analysisId: "a1", within: path })).status).toBe(200);
+            rmSync(join(path, name));
+            symlinkSync(outside, join(path, name));
+            const inProject = await app.grant({ path, analysisId: "a1" });
+            expect({ name, status: inProject.status, body: await errorBody(inProject) }).toMatchObject({
+                name,
+                status: 403,
+                body: { error: "forbidden", details: { code: "outside_project" } },
+            });
+            const inFolder = await app.grant({ path, within: path });
+            expect({ name, status: inFolder.status, error: (await errorBody(inFolder)).error }).toEqual({ name, status: 403, error: "forbidden" });
+        }
+    });
+
+    test("a link of an agent to the folder gives no file that leads outside", async () => {
+        const workspace = await workspaceOfAnalysis();
+        const app = client(standIn().opts);
+        // The person made this link in their own folder, thus the path of the folder itself is good.
+        const path = writeFolder(join(folder, "study", "matrix"), MATRIX_FILES);
+        const outside = join(folder, "secret");
+        writeFileSync(outside, "secret");
+        const link = join(workspace, "link");
+        symlinkSync(path, link);
+        expect((await app.grant({ path: link, analysisId: "a1" })).status).toBe(200);
+        rmSync(join(path, "genes.tsv"));
+        symlinkSync(outside, join(path, "genes.tsv"));
+        expect((await app.grant({ path, analysisId: "a1" })).status).toBe(200);
+
+        for (const asked of [join(link, "genes.tsv"), link]) {
+            const response = await app.grant({ path: asked, analysisId: "a1" });
+            expect({ asked, status: response.status, body: await errorBody(response) }).toMatchObject({
+                status: 403,
+                body: { error: "forbidden", details: { code: "outside_project" } },
+            });
+        }
+    });
+
+    /** The answer to a grant for `path`, with the count of the opens and of the handles that stay open. `onOpen` runs before each open. */
+    async function countedGrant(path: string, onOpen: (real: string) => void = () => undefined, onOpened: () => void = () => undefined) {
+        let opens = 0;
+        let held = 0;
+        const counted: ReaderRouteOpts = {
+            ...DEFAULT_READER_ROUTE_OPTS,
+            open: async (real, flags) => {
+                onOpen(real);
+                const handle = await open(real, flags);
+                opens += 1;
+                held += 1;
+                onOpened();
+                return {
+                    stat: (options) => handle.stat(options),
+                    read: (buffer, offset, length, position) => handle.read(buffer, offset, length, position),
+                    close: async () => {
+                        held -= 1;
+                        await handle.close();
+                    },
+                };
+            },
+        };
+        const { reader } = client(standIn().opts);
+        const response = await readerRoutes(reader, counted).request("/grants", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path }),
+        });
+        return { status: response.status, opens, held };
+    }
+
+    test("a refused file closes the other files of its matrix", async () => {
+        const path = writeFolder(join(folder, "matrix"), MATRIX_FILES);
+        const inner = writeFolder(join(folder, "inner"), {});
+        rmSync(join(path, "genes.tsv"));
+        symlinkSync(inner, join(path, "genes.tsv"));
+        // The folder, the matrix, the cells, and the folder in the place of the features.
+        expect(await countedGrant(path)).toEqual({ status: 400, opens: 4, held: 0 });
+    });
+
+    test("a folder that another one replaces during the grant gives no mix of both", async () => {
+        const path = writeFolder(join(folder, "matrix"), MATRIX_FILES);
+        const other = writeFolder(join(folder, "other"), MATRIX_FILES);
+        let isMoved = false;
+        const answer = await countedGrant(path, (real) => {
+            if (isMoved || !real.endsWith("matrix.mtx")) return;
+            isMoved = true;
+            renameSync(path, join(folder, "moved"));
+            renameSync(other, path);
+        });
+        expect(answer).toEqual({ status: 403, opens: 4, held: 0 });
+    });
+
+    test("a folder that comes back after the open of another one gives no mix of both", async () => {
+        const path = writeFolder(join(folder, "matrix"), MATRIX_FILES);
+        const other = writeFolder(join(folder, "other"), MATRIX_FILES);
+        const moved = join(folder, "moved");
+        let opens = 0;
+        const answer = await countedGrant(
+            path,
+            (real) => {
+                if (!real.endsWith("matrix.mtx") || existsSync(moved)) return;
+                renameSync(path, moved);
+                renameSync(other, path);
+            },
+            () => {
+                opens += 1;
+                if (opens < 4) return;
+                renameSync(path, other);
+                renameSync(moved, path);
+            },
+        );
+        expect(answer).toEqual({ status: 409, opens: 4, held: 0 });
+    });
+
+    test("a file of a matrix that goes away during the grant is no missing path (scenario: A 10x matrix that lost a file)", async () => {
+        const path = writeFolder(join(folder, "matrix"), MATRIX_FILES);
+        const answer = await countedGrant(path, (real) => {
+            if (real.endsWith("genes.tsv")) rmSync(real);
+        });
+        expect(answer).toEqual({ status: 400, opens: 3, held: 0 });
+    });
+
+    test.skipIf(process.platform === "win32")("a pipe with the name of a file does not count as one of the three", async () => {
+        const path = writeFolder(join(folder, "matrix"), MATRIX_FILES);
+        expect(Bun.spawnSync(["mkfifo", join(path, "features.tsv")]).exitCode).toBe(0);
+        expect(await countedGrant(path)).toEqual({ status: 200, opens: 4, held: 3 });
     });
 });
 
@@ -364,6 +584,19 @@ describe("the bytes of a granted file", () => {
         expect(statuses).toEqual([409, 200, 200]);
     });
 
+    test("a matrix after 63 files closes only the two oldest ones (scenario: More than 64 open files)", async () => {
+        const app = client(standIn().opts);
+        const grants: string[] = [];
+        for (let i = 0; i < 63; i += 1) grants.push((await app.opened(file)).grant);
+        const matrix = join(folder, "matrix");
+        mkdirSync(matrix);
+        for (const name of ["matrix.mtx", "barcodes.tsv", "features.tsv"]) writeFileSync(join(matrix, name), name);
+        const opened = claimsOf((await app.opened(matrix)).grant).files;
+        const statuses = await Promise.all([0, 1, 2].map(async (i) => (await app.read(grants[i] ?? "")).status));
+        expect(statuses).toEqual([409, 409, 200]);
+        expect(await Promise.all(opened.map(async ({ url }) => (await fetch(url)).status))).toEqual([200, 200, 200]);
+    });
+
     test("one stat gives the check and the version of a range", async () => {
         const app = client(standIn().opts);
         const handle = await open(file);
@@ -373,7 +606,7 @@ describe("the bytes of a granted file", () => {
         const later = await handle.stat({ bigint: true });
         const stats = [facts, later];
         const changing = { stat: () => Promise.resolve(stats.shift() ?? later), read: handle.read.bind(handle), close: () => Promise.resolve() };
-        const { grant, versionTag } = (await app.reader.grant(changing, facts, "study.h5ad"))._unsafeUnwrap();
+        const { grant, versionTag } = (await app.reader.grant([{ handle: changing, facts, name: "study.h5ad" }]))._unsafeUnwrap();
         expect((await fetch(claimsOf(grant).files[0].url)).headers.get("ETag")).toBe(versionTag);
     });
 
@@ -495,7 +728,7 @@ describe("the life of the container", () => {
         await app.opened(file);
         const handle = await open(file);
         const facts = await handle.stat({ bigint: true });
-        const grant = app.reader.grant(handle, facts, "study.h5ad");
+        const grant = app.reader.grant([{ handle, facts, name: "study.h5ad" }]);
         await app.reader.stop();
         expect((await grant)._unsafeUnwrapErr()).toMatchObject({ type: "unavailable", fault: { reason: "start_failed" } });
         expect(handle.fd).toBe(-1);
@@ -963,7 +1196,7 @@ test.skipIf(env.dataReaderImage === undefined)(
                 return started;
             } });
             const handle = await open(${JSON.stringify(file)});
-            const { grant } = (await reader.grant(handle, await handle.stat({ bigint: true }), "study.h5ad"))._unsafeUnwrap();
+            const { grant } = (await reader.grant([{ handle, facts: await handle.stat({ bigint: true }), name: "study.h5ad" }]))._unsafeUnwrap();
             const body = JSON.stringify({ grant, limit: 1, read: { kind: "facts" } });
             const answer = (await reader.read(new Request("http://127.0.0.1/", { method: "POST", headers: { "Content-Type": "application/json" }, body })))._unsafeUnwrap();
             const read = [answer.status, await answer.json()];

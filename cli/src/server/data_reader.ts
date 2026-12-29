@@ -1,5 +1,4 @@
 import { generateKeyPair, randomBytes, sign, type KeyObject } from "node:crypto";
-import type { BigIntStats } from "node:fs";
 import { basename } from "node:path";
 import { promisify } from "node:util";
 
@@ -15,7 +14,7 @@ import { getLogger } from "../lib/log.ts";
 import { present } from "../lib/present.ts";
 import { runAfter, withinDeadline } from "../lib/timer.ts";
 import { removeReaderContainer, startReaderContainer, type OnReaderStep, type ReaderFault, type RunningReader } from "../modules/infra/reader_container.ts";
-import type { AskedFile, AskOpenFiles } from "../modules/harness/reader_questions.ts";
+import type { AskedFile, AskedFiles, AskOpenFiles } from "../modules/harness/reader_questions.ts";
 import type { ServerEnv } from "./http.ts";
 import { closeHandle, DEFAULT_FILE_ROUTE_OPTS, serveHandle, versionTagOf, type OpenFile } from "./routes/files.ts";
 
@@ -65,10 +64,10 @@ export type ReaderUseError =
 /** The data reader of one server process: its container, and the files that it can read. */
 export type DataReader = {
     /**
-     * A grant for the open file `handle`, whose stat is `facts`. The reader takes the handle: it closes it at the end of the
-     * grant, or at once for an error. `name` is the file name that the reader sees.
+     * A grant for some open files, in the order of the contract of the reader. The reader takes the handles: it closes them at
+     * the end of the grant, or at once for an error.
      */
-    grant(handle: OpenFile, facts: BigIntStats, name: string): Promise<Result<ReaderGrant, ReaderUseError>>;
+    grant(files: AskedFiles): Promise<Result<ReaderGrant, ReaderUseError>>;
     /**
      * The answer to one question of an agent about some open files. The caller keeps their handles, and no read uses one after
      * the promise settles. Thus the many reads of an agent never close a file that a page has open.
@@ -97,6 +96,11 @@ type FileListener = {
 };
 
 const base64url = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString("base64url");
+
+/** The version of all files together: another one when one of them changes. */
+export function versionTagOfFiles(files: AskedFiles): string {
+    return files.map(({ facts }) => versionTagOf(facts)).join(",");
+}
 
 /** `name` with `_` for each character that the grant contract refuses in a path. The reader uses the name only for its extension. */
 function grantName(name: string): string {
@@ -263,9 +267,9 @@ export function createDataReader(opts: DataReaderOpts = DEFAULT_DATA_READER_OPTS
         return outcome.value.mapErr((fault) => ({ type: "unavailable", fault }));
     }
 
-    /** A grant for some files, and its end before its time. The version tag is the one of the first file. */
+    /** A grant for some files, and its end before its time. */
     async function granted(
-        opened: readonly [AskedFile, ...AskedFile[]],
+        opened: AskedFiles,
         by: "files" | "asked",
     ): Promise<Result<{ readonly grant: ReaderGrant; readonly end: () => Promise<void> }, ReaderUseError>> {
         const closeAll = async (): Promise<void> => {
@@ -288,9 +292,8 @@ export function createDataReader(opts: DataReaderOpts = DEFAULT_DATA_READER_OPTS
             files.set(secret, { handle, versionTag: versionTagOf(facts), name, cancelEnd });
             return secret;
         });
-        const [oldest] = files.keys();
         // The files of a question end with it, and one question can need more files than this.
-        if (by === "files" && files.size > MAX_OPEN_FILES && oldest !== undefined) await closeFile(files, oldest);
+        if (by === "files") await Promise.all([...files.keys()].slice(0, Math.max(0, files.size - MAX_OPEN_FILES)).map((oldest) => closeFile(files, oldest)));
 
         const issued = Math.floor(Date.now() / 1000);
         const ends = issued + opts.grantSeconds;
@@ -303,7 +306,7 @@ export function createDataReader(opts: DataReaderOpts = DEFAULT_DATA_READER_OPTS
         const content = `${base64url({ alg: "RS256", typ: "JWT", kid: keyId })}.${base64url({ aud: "data-reader", iat: issued, exp: ends, files: claimed })}`;
         const grant = `${content}.${sign("RSA-SHA256", Buffer.from(content), key).toString("base64url")}`;
         return ok({
-            grant: { readerUrl: READER_READ_PATH, grant, versionTag: versionTagOf(opened[0].facts), expiresAt: new Date(ends * 1000).toISOString() },
+            grant: { readerUrl: READER_READ_PATH, grant, versionTag: versionTagOfFiles(opened), expiresAt: new Date(ends * 1000).toISOString() },
             end: async () => {
                 await Promise.all(secrets.map((secret) => closeFile(files, secret)));
             },
@@ -340,8 +343,8 @@ export function createDataReader(opts: DataReaderOpts = DEFAULT_DATA_READER_OPTS
     }
 
     return {
-        async grant(handle, facts, name) {
-            return (await granted([{ handle, facts, name }], "files")).map(({ grant }) => grant);
+        async grant(files) {
+            return (await granted(files, "files")).map(({ grant }) => grant);
         },
 
         async ask([first, ...others], read, signal) {

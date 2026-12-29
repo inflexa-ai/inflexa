@@ -51,6 +51,18 @@ const TENX_ROLES: readonly ReadonlySet<string>[] = [
     new Set(["features.tsv", "features.tsv.gz", "genes.tsv", "genes.tsv.gz"]),
 ];
 
+/** Each name that a file of a 10x matrix can have. */
+export const TENX_NAMES: readonly string[] = TENX_ROLES.flatMap((names) => [...names]);
+
+/** The files of a 10x matrix among the files of one folder: the matrix, the cells, and the features. A role with no file or with two gives `undefined`. */
+export function tenxFilesOf<F extends { readonly path: string }>(files: readonly F[]): readonly [matrix: F, barcodes: F, features: F] | undefined {
+    const [matrix, barcodes, features] = TENX_ROLES.map((names) => {
+        const [found, ...others] = files.filter((file) => names.has(basenameOf(file.path)));
+        return others.length === 0 ? found : undefined;
+    });
+    return matrix === undefined || barcodes === undefined || features === undefined ? undefined : [matrix, barcodes, features];
+}
+
 /** Whether a file is a member of a dataset, by its path below the folder of the dataset. */
 export function isMemberOf(shape: FolderShape, below: string): boolean {
     switch (shape.dataset) {
@@ -173,9 +185,8 @@ function candidatesOf<F extends { readonly path: string }>(root: string, files: 
     const last: Candidate<F>[] = [];
     for (const [path, held] of folders) {
         const rest = held.filter((file) => !inStore.has(file));
-        const roles = TENX_ROLES.map((names) => rest.filter((file) => names.has(basenameOf(file.path))));
-        if (roles.every((found) => found.length === 1)) {
-            const members = roles.flat();
+        const members = tenxFilesOf(rest);
+        if (members !== undefined) {
             candidates.push({ kind: "10x", path, members, probes: members.slice(0, 1), proves: isMatrixMarket });
             continue;
         }
