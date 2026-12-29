@@ -792,3 +792,49 @@ describe("setChildren", () => {
         expect(draft).toEqual(before);
     });
 });
+
+describe("the genes of a new oncoprint", () => {
+    const oncoprint = (more: object = {}) => ({
+        kind: "chart",
+        id: "onco",
+        binding: { kind: "artifact-table", path: OUTPUT_PATH },
+        chartType: "oncoprint",
+        encoding: { x: "sample", y: "gene", value: "class" },
+        ...more,
+    });
+    const genesOf = (draft: DraftDocument) => {
+        const block = sectionBlocks(draft, 0).find(({ id }) => id === "onco");
+        if (block?.kind !== "chart") throw new Error("the draft holds no oncoprint");
+        return block.genes;
+    };
+    const added = (block: unknown) => addBlock(baseDraft(), { block, destination: { parentId: "sec-1" } }, snapshot)._unsafeUnwrap();
+    const changed = (draft: DraftDocument, block: unknown) => changeBlock(draft, { targetId: "onco", block }, snapshot)._unsafeUnwrap();
+    /** A draft with an oncoprint of before, whose block says nothing of its genes. */
+    const older = (): DraftDocument => {
+        const draft = baseDraft();
+        const binding = tableReference();
+        sectionBlocks(draft, 0).push({ kind: "chart", id: "onco", binding, chartType: "oncoprint", encoding: { x: "sample", y: "gene", value: "class" } });
+        return draft;
+    };
+
+    it("are the most altered ones when the author names none", () => {
+        expect(genesOf(added(oncoprint()))).toBe("most altered");
+        const section = { kind: "section", id: "sec-3", title: "Third", blocks: [oncoprint()] };
+        expect(sectionBlocks(addBlock(baseDraft(), { block: section }, snapshot)._unsafeUnwrap(), 2)[0]).toMatchObject({ genes: "most altered" });
+    });
+
+    it("are the ones that the author names", () => {
+        expect(genesOf(added(oncoprint({ genes: ["TP53", "FLT3"] })))).toEqual(["TP53", "FLT3"]);
+        expect(genesOf(changed(older(), oncoprint({ genes: ["TP53"] })))).toEqual(["TP53"]);
+    });
+
+    it("stay as they were when a change of an older block does not name them", () => {
+        expect(genesOf(changed(older(), oncoprint({ caption: "The cohort." })))).toBeUndefined();
+        expect(genesOf(changed(added(oncoprint()), oncoprint({ caption: "The cohort." })))).toBe("most altered");
+    });
+
+    it("are refused on another chart", () => {
+        const block = { ...oncoprint(), chartType: "heatmap", genes: ["TP53"] };
+        expect(addBlock(baseDraft(), { block, destination: { parentId: "sec-1" } }, snapshot)._unsafeUnwrapErr().reason).toBe("malformed-block");
+    });
+});
