@@ -120,3 +120,11 @@ export type PruneAnchorsResponse = {
     /** The analyses whose stored conversations and run history the prune erased. */
     purged: number;
 };
+
+/**
+ * The way forward for a folder whose original cannot be read. The form with `--from` matches the recorded path as text. The
+ * form with two folders reads the real path of the original first, thus it can wait for a drive with no end.
+ */
+export function describeUnverifiedFolder({ dir, original }: { readonly dir: string; readonly original: string }): string {
+    return `${dir} holds the marker of ${original}, which cannot be read now, thus it can be a copy or a move. Connect its drive or make it readable, then try again. If the folder moved, run \`inflexa relocate --from <old> --to <new>\` with these two paths.`;
+}

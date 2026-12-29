@@ -82,10 +82,15 @@ export function insertAnchor(anchor: Anchor): Result<Anchor, DbError> {
     });
 }
 
-/** Re-points an anchor at `cachedPath`. A real data edit, so it bumps `updatedAt`; the `lastSeen` heartbeat stays separate. Returns rows changed — `0` when no such anchor exists. */
-export function updateAnchorCachedPath(id: string, cachedPath: string): Result<number, DbError> {
+/**
+ * Re-points an anchor from `from` to `to`, only while its `cachedPath` is still `from`. A caller reads the disk between
+ * its read of the row and this write, and the condition keeps a relocation that a person makes in that time. A real data
+ * edit, so it bumps `updatedAt`; the `lastSeen` heartbeat stays separate. Returns rows changed — `0` when no such anchor
+ * exists, or when its folder changed since the read.
+ */
+export function updateAnchorCachedPath(id: string, from: string, to: string): Result<number, DbError> {
     return tryMutation("updateAnchorCachedPath", (conn) => {
-        return conn.query("UPDATE anchors SET cached_path = ?, updated_at = ? WHERE id = ?").run(cachedPath, Date.now(), id).changes;
+        return conn.query("UPDATE anchors SET cached_path = ?, updated_at = ? WHERE id = ? AND cached_path = ?").run(to, Date.now(), id, from).changes;
     });
 }
 

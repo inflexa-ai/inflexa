@@ -1,17 +1,19 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { errAsync } from "neverthrow";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { errAsync, okAsync } from "neverthrow";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { freshDb } from "../../../test_support/db.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
 import { anchorNewFolder, classifyMarkerSighting, getOrCreateAnchorForCwd, giveCopyNewIdentity, resolveAnchor } from "../anchor.ts";
+import * as fs from "../../../lib/fs.ts";
 import { canonicalPathAsync, markerPath } from "../../../lib/paths.ts";
+import * as markers from "../marker.ts";
 import { readMarker, writeMarker } from "../marker.ts";
 import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { getAnchor, listAnchors } from "../../../db/primary_query.ts";
-import { reclaimDeadAnchors } from "../backstop.ts";
+import { reclaimDeadAnchors, relocateAnchorPrefix, repairAnchorAt } from "../backstop.ts";
 import type { Anchor, AnchorMarker } from "../../../types/anchor.ts";
 
 const created: string[] = [];
@@ -111,7 +113,7 @@ describe("classifyMarkerSighting", () => {
     });
 
     test("ok — the marker is sighted at the anchor's known location", async () => {
-        const dir = tmp();
+        const dir = await canonicalPathAsync(tmp());
         insertAnchorRow("A1", dir);
         expect((await classifyMarkerSighting(dir, marker("A1")))._unsafeUnwrap()).toEqual({ kind: "ok" });
     });
@@ -121,14 +123,14 @@ describe("classifyMarkerSighting", () => {
         const copy = tmp();
         (await writeMarker(original, "A1"))._unsafeUnwrap();
         insertAnchorRow("A1", original);
-        expect((await classifyMarkerSighting(copy, marker("A1")))._unsafeUnwrap()).toEqual({ kind: "copy", original: await canonicalPathAsync(original) });
+        expect((await classifyMarkerSighting(copy, marker("A1")))._unsafeUnwrap()).toEqual({ kind: "copy", original });
     });
 
     test("move — a new folder at the old path, with no marker, is not the original", async () => {
         const reused = tmp();
         const moved = tmp();
         insertAnchorRow("A1", reused);
-        expect((await classifyMarkerSighting(moved, marker("A1")))._unsafeUnwrap()).toEqual({ kind: "move" });
+        expect((await classifyMarkerSighting(moved, marker("A1")))._unsafeUnwrap()).toEqual({ kind: "move", from: reused });
     });
 
     test("move — the original cached path is gone", async () => {
@@ -136,7 +138,54 @@ describe("classifyMarkerSighting", () => {
         const moved = tmp();
         insertAnchorRow("A1", gone);
         rmSync(gone, { recursive: true, force: true });
-        expect((await classifyMarkerSighting(moved, marker("A1")))._unsafeUnwrap()).toEqual({ kind: "move" });
+        expect((await classifyMarkerSighting(moved, marker("A1")))._unsafeUnwrap()).toEqual({ kind: "move", from: gone });
+    });
+
+    test("move, not copy — the recorded path is another path of the same folder", async () => {
+        const dir = await canonicalPathAsync(tmp());
+        (await writeMarker(dir, "A1"))._unsafeUnwrap();
+        const alias = join(tmp(), "alias");
+        symlinkSync(dir, alias);
+        insertAnchorRow("A1", alias);
+        expect((await classifyMarkerSighting(dir, marker("A1")))._unsafeUnwrap()).toEqual({ kind: "move", from: alias });
+        expect((await giveCopyNewIdentity(dir))._unsafeUnwrapErr()).toEqual({ type: "not_a_copy", dir });
+        expect((await getOrCreateAnchorForCwd(dir))._unsafeUnwrap()).toMatchObject({ id: "A1", cachedPath: dir });
+    });
+
+    test.each([
+        ["gives no answer", () => new Promise<null>(() => undefined)],
+        ["gives an error", () => Promise.resolve(null)],
+    ])(
+        "unverified — the real path of the recorded folder %s after its marker did, thus no marker is replaced",
+        async (_state, answer) => {
+            const dir = await canonicalPathAsync(tmp());
+            (await writeMarker(dir, "A1"))._unsafeUnwrap();
+            const alias = join(tmp(), "alias");
+            symlinkSync(dir, alias);
+            insertAnchorRow("A1", alias);
+            const spy = spyOn(fs, "realPathOf").mockImplementation(answer);
+            const outcome = await giveCopyNewIdentity(dir);
+            spy.mockRestore();
+            expect(outcome._unsafeUnwrapErr()).toEqual({ type: "original_unverified", dir, original: alias });
+            expect((await readMarker(dir))._unsafeUnwrap()).toEqual(marker("A1"));
+        },
+        10_000,
+    );
+
+    test("copy — the drive of the original connects while the look at the original runs", async () => {
+        const disk = tmp();
+        const original = join(disk, "study");
+        mkdirSync(original);
+        (await writeMarker(original, "A1"))._unsafeUnwrap();
+        insertAnchorRow("A1", original);
+        renameSync(original, `${disk}-away`);
+        created.push(`${disk}-away`);
+        const spy = spyOn(fs, "isEmptyFolder").mockImplementation(() => {
+            renameSync(`${disk}-away`, original);
+            spy.mockRestore();
+            return okAsync(false);
+        });
+        expect((await classifyMarkerSighting(tmp(), marker("A1")))._unsafeUnwrap()).toEqual({ kind: "copy", original });
     });
 });
 
@@ -223,20 +272,62 @@ describe("a marker read that does not answer", () => {
         expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(original);
     }, 10_000);
 
-    test.each([
-        ["gives an error", (original: string) => chmodSync(original, 0o000)],
-        ["has a damaged marker", (original: string) => writeFileSync(join(original, ".inflexa", "id"), "{")],
-    ])("a resolve from inside the copy does not heal the row while the original %s", async (_state, spoil) => {
-        const original = await canonicalPathAsync(tmp());
-        (await writeMarker(original, "A1"))._unsafeUnwrap();
-        insertAnchorRow("A1", original);
-        const copy = await canonicalPathAsync(tmp());
-        (await writeMarker(copy, "A1"))._unsafeUnwrap();
-        spoil(original);
-        const resolved = (await resolveAnchor("A1", { searchRoots: [copy] }))._unsafeUnwrap();
-        chmodSync(original, 0o755);
-        expect(resolved).toMatchObject({ path: null, unreachable: true });
-        expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(original);
+    // The original is on a drive, and a link to nothing stands for a drive that is not connected.
+    describe.each<[string, (disk: string) => void, (disk: string) => void]>([
+        ["gives an error", (disk) => chmodSync(join(disk, "study"), 0o000), (disk) => chmodSync(join(disk, "study"), 0o755)],
+        ["has a damaged marker", (disk) => writeFileSync(markerPath(join(disk, "study")), "{"), () => undefined],
+        ["is on a drive that is not connected", (disk) => renameSync(disk, `${disk}-away`), (disk) => renameSync(`${disk}-away`, disk)],
+    ])("while the original %s", (_state, spoil, restore) => {
+        let disk = "";
+        let original = "";
+        let copy = "";
+
+        beforeEach(async () => {
+            disk = tmp();
+            const drive = join(tmp(), "drive");
+            symlinkSync(disk, drive);
+            original = join(drive, "study");
+            mkdirSync(original);
+            (await writeMarker(original, "A1"))._unsafeUnwrap();
+            insertAnchorRow("A1", original);
+            copy = await canonicalPathAsync(tmp());
+            (await writeMarker(copy, "A1"))._unsafeUnwrap();
+            spoil(disk);
+        });
+
+        afterEach(() => {
+            restore(disk);
+        });
+
+        test("a resolve from inside the copy does not heal the row", async () => {
+            expect((await resolveAnchor("A1", { searchRoots: [copy] }))._unsafeUnwrap()).toMatchObject({ path: null, unreachable: true });
+            expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(original);
+        });
+
+        test("a search that finds only the copy does not heal the row", async () => {
+            insertAnchorRow("B1", copy);
+            expect((await resolveAnchor("A1", { searchRoots: [tmp()] }))._unsafeUnwrap()).toMatchObject({ path: null, unreachable: true });
+            expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(original);
+        });
+
+        test("the sighting of the copy is unverified, not a move", async () => {
+            expect((await classifyMarkerSighting(copy, marker("A1")))._unsafeUnwrap()).toEqual({ kind: "unverified", original });
+        });
+
+        test("the ensure, a repair, and a new identity of the copy are refused, and nothing changes", async () => {
+            const before = listAnchors()._unsafeUnwrap();
+            const refused = { type: "original_unverified", dir: copy, original } as const;
+            expect((await getOrCreateAnchorForCwd(copy))._unsafeUnwrapErr()).toEqual(refused);
+            expect((await repairAnchorAt(copy, { dryRun: false }))._unsafeUnwrapErr()).toEqual(refused);
+            expect((await giveCopyNewIdentity(copy))._unsafeUnwrapErr()).toEqual(refused);
+            expect(listAnchors()._unsafeUnwrap()).toEqual(before);
+            expect((await readMarker(copy))._unsafeUnwrap()?.anchorId).toBe("A1");
+        });
+
+        test("a relocation by the recorded path points the anchor at the folder", () => {
+            relocateAnchorPrefix(original, copy, { dryRun: false })._unsafeUnwrap();
+            expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(copy);
+        });
     });
 
     test("the search does not count a single hit as unique while a candidate is unknown", async () => {
@@ -286,6 +377,61 @@ describe("a marker read that does not answer", () => {
         writeFileSync(pipe, JSON.stringify(marker("A1")));
         expect((await resolveAnchor("A1", { searchRoots: [tmp()] }))._unsafeUnwrap()?.path).toBeNull();
     }, 10_000);
+});
+
+describe("a relocation while the original is read", () => {
+    /** The folder of A1 left `from`. In the time of the first read of `from`, a person relocates it to `chosen`, which has no marker. `other` has one. */
+    async function relocatedDuringRead(): Promise<{ chosen: string; other: string }> {
+        const from = await canonicalPathAsync(tmp());
+        insertAnchorRow("A1", from);
+        const chosen = await canonicalPathAsync(tmp());
+        const other = await canonicalPathAsync(tmp());
+        (await writeMarker(other, "A1"))._unsafeUnwrap();
+        relocateOnRead(from, chosen);
+        return { chosen, other };
+    }
+
+    function relocateOnRead(from: string, to: string): void {
+        const read = markers.readMarkerStrict;
+        const spy = spyOn(markers, "readMarkerStrict").mockImplementation((dir) => {
+            if (dir === from) {
+                relocateAnchorPrefix(from, to, { dryRun: false })._unsafeUnwrap();
+                spy.mockRestore();
+            }
+            return read(dir);
+        });
+    }
+
+    test("the ensure of the other folder is refused, and the relocation stays (scenario: A relocation while the original is read)", async () => {
+        const { chosen, other } = await relocatedDuringRead();
+        expect((await getOrCreateAnchorForCwd(other))._unsafeUnwrapErr()).toEqual({ type: "original_unverified", dir: other, original: chosen });
+        expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(chosen);
+    });
+
+    test("a repair of the other folder is refused, and the relocation stays", async () => {
+        const { chosen, other } = await relocatedDuringRead();
+        expect((await repairAnchorAt(other, { dryRun: false }))._unsafeUnwrapErr()).toEqual({ type: "original_unverified", dir: other, original: chosen });
+        expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(chosen);
+    });
+
+    test("a resolve from inside the other folder does not heal, and the relocation stays", async () => {
+        const { chosen, other } = await relocatedDuringRead();
+        expect((await resolveAnchor("A1", { searchRoots: [other] }))._unsafeUnwrap()).toMatchObject({
+            anchor: { cachedPath: chosen },
+            path: null,
+            unreachable: true,
+        });
+        expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(chosen);
+    });
+
+    test("a relocation to the same folder is no conflict", async () => {
+        const from = await canonicalPathAsync(tmp());
+        insertAnchorRow("A1", from);
+        const moved = await canonicalPathAsync(tmp());
+        (await writeMarker(moved, "A1"))._unsafeUnwrap();
+        relocateOnRead(from, moved);
+        expect((await getOrCreateAnchorForCwd(moved))._unsafeUnwrap().cachedPath).toBe(moved);
+    });
 });
 
 describe("a new identity for a copy", () => {

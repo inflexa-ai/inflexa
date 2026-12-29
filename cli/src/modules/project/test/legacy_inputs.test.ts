@@ -208,7 +208,7 @@ describe("the workspace root of the harness", () => {
         (await writeMarker(after, "anc"))._unsafeUnwrap();
         const tree = oldTree(after, "qc");
         writeFileSync(join(after, ".inflexa", "legacy-inputs"), "a file at the name of the folder");
-        updateAnchorCachedPath("anc", after)._unsafeUnwrap();
+        updateAnchorCachedPath("anc", before, after)._unsafeUnwrap();
 
         await expect(resolveWorkspaceRootPort(mark.analysisId)).rejects.toThrow(`Move or delete the folder ${tree}`);
     });
@@ -220,7 +220,7 @@ describe("the workspace root of the harness", () => {
         expect((await workspaceRootForAnalysisId(mark.analysisId))._unsafeUnwrap()).toBe(join(before, ".inflexa", "analyses", "qc"));
         (await writeMarker(after, "anc"))._unsafeUnwrap();
         const tree = oldTree(after, "qc");
-        updateAnchorCachedPath("anc", after)._unsafeUnwrap();
+        updateAnchorCachedPath("anc", before, after)._unsafeUnwrap();
 
         expect(await resolveWorkspaceRootPort(mark.analysisId)).toBe(join(after, ".inflexa", "analyses", "qc"));
         expect(existsSync(tree)).toBe(false);
@@ -234,7 +234,7 @@ describe("the workspace root of the harness", () => {
         const tree = oldTree(after, "qc");
         // The attempt starts in this call, thus the folder changes while the attempt reads the earlier one.
         const move = moveLegacyInputs([mark], OPTS);
-        updateAnchorCachedPath("anc", after)._unsafeUnwrap();
+        updateAnchorCachedPath("anc", before, after)._unsafeUnwrap();
         await move;
 
         expect(existsSync(earlier)).toBe(false);

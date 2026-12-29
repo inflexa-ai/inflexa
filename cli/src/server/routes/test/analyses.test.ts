@@ -28,7 +28,16 @@ import type { BusyReason } from "../../../api/analyses.ts";
 import type { ServerBootState } from "../../../api/server.ts";
 import type { DbError } from "../../../db/errors.ts";
 import { createProject, insertAnchor, recordAnalysisActivity, updateAnalysisProvenance, upsertLlmUsage } from "../../../db/primary_mutation.ts";
-import { findProjectByRef, getAnalysis, getAnalysisProvenance, getAnchor, listAnalyses, listAnchors, listItemsOfSource } from "../../../db/primary_query.ts";
+import {
+    listAnalysesByAnchor,
+    findProjectByRef,
+    getAnalysis,
+    getAnalysisProvenance,
+    getAnchor,
+    listAnalyses,
+    listAnchors,
+    listItemsOfSource,
+} from "../../../db/primary_query.ts";
 import { env } from "../../../lib/env.ts";
 import * as fs from "../../../lib/fs.ts";
 import { instanceLockPath, processIdentity } from "../../../lib/lock.ts";
@@ -262,6 +271,25 @@ describe("POST /api/v1/analyses/resolve", () => {
             releaseHungMarker(pipe);
         }
     }, 10_000);
+
+    test("a copy of a folder on a drive that is not connected resolves to `unverified`, and gets no analysis (scenario: The drive of the original is not connected)", async () => {
+        const drive = join(tmp(), "drive");
+        symlinkSync(join(tmp(), "gone"), drive);
+        const original = join(drive, "study");
+        const anchorId = randomUUIDv7();
+        insertAnchor({ id: anchorId, createdAt: 1, updatedAt: 1, cachedPath: original, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        const copy = tmp();
+        (await writeMarker(copy, anchorId))._unsafeUnwrap();
+
+        const view = await jsonBody(appWith(idleBoot()).request("/api/v1/analyses/resolve", json("POST", { cwd: copy })));
+        expect(view).toMatchObject({ kind: "unverified", cwd: copy, dir: copy, original });
+
+        const refused = await appWith(idleBoot()).request("/api/v1/analyses", json("POST", { name: "QC", folder: copy }));
+        expect(refused.status).toBe(400);
+        expect((await errorBody(refused)).message).toContain("`inflexa relocate --from <old> --to <new>`");
+        expect(getAnchor(anchorId)._unsafeUnwrap()?.cachedPath).toBe(original);
+        expect(listAnalysesByAnchor(anchorId)._unsafeUnwrap()).toEqual([]);
+    });
 
     test("an untracked folder resolves to `empty`, and a relative cwd is a 400", async () => {
         const dir = tmp();

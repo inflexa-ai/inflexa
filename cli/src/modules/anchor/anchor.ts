@@ -7,10 +7,11 @@ import type { Anchor, AnchorMarker } from "../../types/anchor.ts";
 import type { DbError } from "../../db/errors.ts";
 import { getAnchor, listAnchors } from "../../db/primary_query.ts";
 import { insertAnchor, touchAnchor, updateAnchorCachedPath } from "../../db/primary_mutation.ts";
-import { isDirWritable, mkdirNewAsync } from "../../lib/fs.ts";
+import { isDirWritable, lookAtPath, mkdirNewAsync, realPathOf } from "../../lib/fs.ts";
 import { canonicalPathAsync, markerPath } from "../../lib/paths.ts";
 import { withinDeadline } from "../../lib/timer.ts";
 import { findMarkerUpwards, readMarker, readMarkerStrict, replaceMarker, writeMarker, writeNewMarker, type MarkerError } from "./marker.ts";
+import { missingDriveAt } from "./missing_drive.ts";
 
 /** Bridge a marker-layer failure into the db-layer error type so callers that return `Result<T, DbError>` can propagate it without widening their error union. */
 function markerToDbError(op: string, e: MarkerError, kind: "query_failed" | "mutation_failed" = "query_failed"): DbError {
@@ -32,8 +33,8 @@ async function makeAnchor(id: string, dir: string, markerWritten: boolean): Prom
  *
  * - `folder_is_copy`: the marker of `dir` names an anchor whose known folder `original` still holds the same
  *   marker, thus `dir` is a copy and must not take the identity of the original.
- * - `original_unverified`: the read of the marker at `original` did not answer, thus `dir` can be a copy or
- *   a move, and neither a heal nor a copy decision is safe.
+ * - `original_unverified`: `original` gave no answer or an error, or its drive is not connected, thus `dir` can be a
+ *   copy or a move, and neither a heal nor a copy decision is safe.
  * - `marker_unreadable`: the marker of `dir` exists, and the user cannot read it, for example a file of a
  *   different user. A new marker would take the identity of a folder that is not theirs.
  */
@@ -86,17 +87,25 @@ async function getOrCreateAnchor(dir: string): Promise<Result<Anchor, AnchorEnsu
         // Marker on disk but no DB row (DB reset, or folder authored on another
         // machine): re-establish the row keyed on the existing UUID to keep identity.
         if (!existing.value) return insertAnchor(await makeAnchor(anchorId, abs, true));
-        // Self-heal a drifted cached path, but only for a move: a cached path that still holds this marker is
-        // the original, and a heal would give its identity to the copy.
-        if (existing.value.cachedPath !== abs) {
-            const original = existing.value.cachedPath;
-            const probe = await probeMarker(original, anchorId);
-            if (probe === "match") return err({ type: "folder_is_copy", dir: abs, original });
-            if (probe === "unknown") return err({ type: "original_unverified", dir: abs, original });
-            const healed: Anchor = { ...existing.value, cachedPath: abs };
-            return updateAnchorCachedPath(anchorId, abs).map(() => healed);
+        const sighting = await sightingOf(abs, existing.value);
+        switch (sighting.kind) {
+            case "ok":
+                return ok(existing.value);
+            case "copy":
+                return err({ type: "folder_is_copy", dir: abs, original: sighting.original });
+            case "unverified":
+                return err({ type: "original_unverified", dir: abs, original: sighting.original });
+            case "move": {
+                const pointed = pointAnchorAt(anchorId, sighting.from, abs);
+                if (pointed.isErr()) return err(pointed.error);
+                if (pointed.value?.cachedPath === abs) return ok(pointed.value);
+                return err({ type: "original_unverified", dir: abs, original: pointed.value?.cachedPath ?? sighting.from });
+            }
+            default: {
+                const exhaustive: never = sighting;
+                throw new Error(`unhandled marker sighting: ${JSON.stringify(exhaustive)}`);
+            }
         }
-        return ok(existing.value);
     }
 
     return mintAnchor(abs, (anchorId) => writeMarker(abs, anchorId));
@@ -150,8 +159,8 @@ const pendingReads = new Map<string, Promise<AnchorMarker | null | "unreadable">
  * What a probe of the marker of a folder found. `unknown`: the read did not answer within
  * {@link MARKER_READ_LIMIT_MS}. The folder can hold the marker, thus no heal, no copy decision, and no count of
  * unique hits may act on it. `unreadable`: the read failed, or the marker is damaged. At the recorded folder it stops a
- * resolve, as `unknown` does. At another candidate a resolve treats it as no match, because it must not abort on an
- * unrelated damaged marker, and a prune names the folder to the person.
+ * resolve, a heal, and a copy decision, as `unknown` does. At another candidate a resolve treats it as no match,
+ * because it must not abort on an unrelated damaged marker, and a prune names the folder to the person.
  */
 export type MarkerProbe = "match" | "no_match" | "unreadable" | "unknown";
 
@@ -170,6 +179,31 @@ export async function probeMarker(dir: string, anchorId: string): Promise<Marker
     if (answer.kind === "timeout") return "unknown";
     if (answer.value === "unreadable") return "unreadable";
     return answer.value?.anchorId === anchorId ? "match" : "no_match";
+}
+
+/**
+ * Whether the recorded folder `path` of an anchor still holds its marker. `left`: the disk says that it does not, thus the
+ * anchor can get another folder. `unclear`: the folder can still hold it, because it gave no answer or an error, or
+ * because its drive is not connected.
+ */
+async function lookAtOriginal(path: string, anchorId: string): Promise<"holds" | "left" | "unclear"> {
+    const probe = await probeMarker(path, anchorId);
+    if (probe !== "no_match") return probe === "match" ? "holds" : "unclear";
+    const missing = await missingDriveAt(path, lookAtPath);
+    // An empty folder does not refuse: a person who moves their only project leaves one.
+    if (missing !== null && missing.reason !== "empty_folder") return "unclear";
+    // The drive can connect during the walk, and then the walk ends at a folder that is there.
+    const again = await probeMarker(path, anchorId);
+    if (again === "match") return "holds";
+    return again === "no_match" ? "left" : "unclear";
+}
+
+/**
+ * Point the anchor at `to`, only while its folder is still `from`, and give its row of now. A row with another folder means
+ * that a person relocated the anchor while the disk was read. That folder wins, also with no marker in it.
+ */
+export function pointAnchorAt(anchorId: string, from: string, to: string): Result<Anchor | null, DbError> {
+    return updateAnchorCachedPath(anchorId, from, to).andThen(() => getAnchor(anchorId));
 }
 
 /**
@@ -198,8 +232,9 @@ function ancestorsOf(dir: string): string[] {
  * search of this call found the marker at no place, and it names the places that gave no clear answer. Without it, a
  * `null` path can also be a remembered miss, a recorded folder that did not answer, or more than one folder with the marker.
  *
- * `unreachable` is set when the disk did not say that the folder is gone: the recorded folder gave no answer or an error, or
- * a place of the search gave no answer. A caller that deletes data, or that tells the person of a deleted folder, must read it.
+ * `unreachable` is set when the disk did not say that the folder is gone: the recorded folder gave no answer or an error,
+ * its drive is not connected and another folder holds the marker, or a place of the search gave no answer. A caller that
+ * deletes data, or that tells the person of a deleted folder, must read it.
  */
 export type ResolvedAnchor = {
     anchor: Anchor;
@@ -213,10 +248,14 @@ export function resolvedPathOrCached(r: ResolvedAnchor | null): string | null {
     return r ? (r.path ?? r.anchor.cachedPath) : null;
 }
 
-async function selfHeal(anchor: Anchor, anchorId: string, dir: string): Promise<Result<ResolvedAnchor, DbError>> {
+/** Point `anchor` at `dir`, which holds its marker, when its recorded folder does not hold the marker any more. */
+async function selfHeal(anchor: Anchor, dir: string): Promise<Result<ResolvedAnchor | null, DbError>> {
     const canonical = await canonicalPathAsync(dir);
-    const healed: Anchor = { ...anchor, cachedPath: canonical };
-    return updateAnchorCachedPath(anchorId, canonical).map(() => ({ anchor: healed, path: canonical }));
+    if ((await lookAtOriginal(anchor.cachedPath, anchor.id)) !== "left") return ok({ anchor, path: null, unreachable: true });
+    return pointAnchorAt(anchor.id, anchor.cachedPath, canonical).map((now) => {
+        if (now === null) return null;
+        return now.cachedPath === canonical ? { anchor: now, path: canonical } : { anchor: now, path: null, unreachable: true };
+    });
 }
 
 /**
@@ -296,7 +335,7 @@ async function resolveAnchorPath(
         const hit = await findMatchingMarkerUpwards(root, anchorId);
         if (hit) {
             searchMisses.delete(anchorId);
-            return selfHeal(anchor, anchorId, hit);
+            return selfHeal(anchor, hit);
         }
     }
 
@@ -323,7 +362,7 @@ async function resolveAnchorPath(
     // An unknown candidate can be a second match, thus one hit is not unique, and `searchMisses` does not remember the search.
     if (probes.includes("unknown")) return ok({ anchor, path: null, notFound, unreachable: true });
     const unique = matches.length === 1 ? matches[0] : null;
-    if (unique) return selfHeal(anchor, anchorId, unique);
+    if (unique) return selfHeal(anchor, unique);
     // Zero or multiple hits: do not guess — caller surfaces "run `inflexa relocate`".
     const misses = searchMisses.get(anchorId) ?? new Set<string>();
     misses.add(key);
@@ -332,10 +371,12 @@ async function resolveAnchorPath(
 }
 
 /**
- * What a marker sighting at a folder is. `copy`: `original` is the known folder of the anchor, and it still holds
- * the same marker. `unverified`: the read of `original` did not answer, thus the sighting can be a copy or a move.
+ * What a marker sighting at a folder is. `copy`: `original` is the recorded folder of the anchor, and it still holds
+ * the same marker. `move`: the recorded folder `from` does not hold it any more, or `from` is another path of the same
+ * folder. `unverified`: `original` gave no answer or an error, or its drive is not connected, thus the sighting can be a
+ * copy or a move.
  */
-export type MarkerSighting = { kind: "ok" } | { kind: "move" } | { kind: "copy"; original: string } | { kind: "unverified"; original: string };
+export type MarkerSighting = { kind: "ok" } | { kind: "move"; from: string } | { kind: "copy"; original: string } | { kind: "unverified"; original: string };
 
 /**
  * Classify a marker sighting at `dir` against the UUID's known location. Only classifies;
@@ -350,22 +391,30 @@ async function classifySighting(dir: string, marker: AnchorMarker): Promise<Resu
     const anchor = getAnchor(marker.anchorId);
     if (anchor.isErr()) return err(anchor.error);
     if (!anchor.value) return ok({ kind: "ok" }); // no existing identity to conflict with
-    const cached = await canonicalPathAsync(anchor.value.cachedPath);
-    if (cached === abs) return ok({ kind: "ok" });
-    // A folder that exists at the cached path is not proof of a copy: a moved project can leave a new, empty
+    return ok(await sightingOf(abs, anchor.value));
+}
+
+/** The sighting of the marker of `anchor` at the canonical folder `dir`. */
+async function sightingOf(dir: string, anchor: Anchor): Promise<MarkerSighting> {
+    const recorded = anchor.cachedPath;
+    if (recorded === dir) return { kind: "ok" };
+    // A folder that exists at the recorded path is not proof of a copy: a moved project can leave a new, empty
     // folder at its old path. Only the same marker there makes `dir` a copy.
-    const probe = await probeMarker(cached, marker.anchorId);
-    switch (probe) {
-        case "match":
-            return ok({ kind: "copy", original: cached });
-        case "unknown":
-            return ok({ kind: "unverified", original: cached });
-        case "unreadable":
-        case "no_match":
-            return ok({ kind: "move" });
+    const look = await lookAtOriginal(recorded, anchor.id);
+    switch (look) {
+        case "holds": {
+            const real = await withinDeadline(realPathOf(recorded), MARKER_READ_LIMIT_MS, { unref: true });
+            // With no real path, another path of the same folder reads as a copy, and a new identity then replaces the marker of the original.
+            if (real.kind === "timeout" || real.value === null) return { kind: "unverified", original: recorded };
+            return real.value === dir ? { kind: "move", from: recorded } : { kind: "copy", original: recorded };
+        }
+        case "unclear":
+            return { kind: "unverified", original: recorded };
+        case "left":
+            return { kind: "move", from: recorded };
         default: {
-            const exhaustive: never = probe;
-            throw new Error(`unhandled marker probe: ${JSON.stringify(exhaustive)}`);
+            const exhaustive: never = look;
+            throw new Error(`unhandled look at the original: ${JSON.stringify(exhaustive)}`);
         }
     }
 }
