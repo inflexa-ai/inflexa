@@ -4,13 +4,16 @@ import { useRenderer } from "@opentui/solid";
 import type { BoxRenderable } from "@opentui/core";
 
 import { GLYPHS } from "../../lib/design_system.ts";
+import { useLoneKey } from "../hooks/lone_key.ts";
 import { useBindings, KEYS, MODE_BASE } from "../keymap.ts";
 import { PromptFrame } from "./prompt_frame.tsx";
 import { TextInput } from "./text_input.tsx";
 import { Bold, Fg } from "./emphasis.tsx";
 
 /** Which decision surface the prompt is currently showing. */
-type PromptMode = "choice" | "feedback";
+type PromptMode = "choice" | "always" | "feedback";
+
+const LEFT_BUTTON = 0;
 
 /** Props for {@link AskPrompt}. */
 export type AskPromptProps = {
@@ -63,18 +66,20 @@ export type AskPromptProps = {
  * blocks above it align to, so the dock reads as one more block in that column rather than a
  * differently-indented strip. The caution glyph sits in that gutter — OUTSIDE the mode switch — for
  * two reasons: it marks the whole ask rather than decorating the title line, and holding it still
- * across both modes keeps the content from shifting horizontally as the user toggles with `n`/`esc`.
+ * across the modes keeps the content from shifting horizontally as the user toggles with `n`/`esc`.
  *
- * It captures one decision at a time across two local modes:
- *   - **choice** — the box itself holds focus; bare `y` / `a` / `n` are approve-once, approve-always,
- *     and reject.
+ * It captures one decision at a time across three local modes:
+ *   - **choice** — the box itself holds focus; bare `y` approves once, `a` goes to the always step, and
+ *     `n` rejects.
+ *   - **always** — the second step of a standing grant: enter confirms, esc returns to choice.
  *   - **feedback** — reached from `n`: a {@link TextInput} for optional reject feedback; enter submits
  *     (an empty entry means no feedback), esc returns to choice.
  *
  * Its ONE key layer is gated on the prompt's own focus `target` (the outer box, of which the feedback
  * input is a descendant), which is the only thing that makes bare printable keys legal — a layer that
  * can coexist with a focused editor must never bind bare printables. The bindings switch on mode so
- * feedback mode binds only esc, leaving every typed character to the input. Pure props + callbacks:
+ * feedback mode binds only esc, leaving every typed character to the input. Each deciding key goes through
+ * {@link useLoneKey}, because a text must never answer. Pure props + callbacks:
  * the widget knows nothing about the harness, the gateway, or the pending-asks store.
  */
 export function AskPrompt(props: AskPromptProps): JSX.Element {
@@ -88,11 +93,24 @@ export function AskPrompt(props: AskPromptProps): JSX.Element {
     // For the choice-option click guard: reading the LIVE selection is how a drag-release is told from a
     // click (see onOptionClick). The same dependency run_block.tsx (also a components/ widget) takes.
     const renderer = useRenderer();
+    const onLoneKey = useLoneKey();
+    // A release alone is no click: a standing grant needs a left button that went down on its option.
+    let confirmIsDown = false;
+
+    /** Act on a deciding key. A key that comes while an answer is in flight is lost, also when that answer fails at once. */
+    function decide<Args extends unknown[]>(run: (...args: Args) => void, ...args: Args): void {
+        if (!props.busy) onLoneKey(run, ...args);
+    }
 
     function approve(kind: "once" | "always"): void {
         // busy = an answer is already in flight; swallow further presses until the gateway resolves.
         if (props.busy) return;
         props.onApprove(kind);
+    }
+
+    function enterAlways(): void {
+        if (props.busy) return;
+        setMode("always");
     }
 
     function enterFeedback(): void {
@@ -116,7 +134,7 @@ export function AskPrompt(props: AskPromptProps): JSX.Element {
 
     // A click on a choice option routes into the SAME handler its key would (`approve`/`enterFeedback`),
     // so click and key can never drift — the `busy` gate lives inside those handlers and is inherited for
-    // free. Two guards fire before it:
+    // free. Its guards:
     //   - inert: a gallery exhibit must not answer. A click needs no focus, so the focus-target gate that
     //     neuters the bare keys does nothing here — without this an exhibit click on `n` flips it into
     //     feedback mode and its auto-focusing input steals the gallery pane's focus.
@@ -125,11 +143,13 @@ export function AskPrompt(props: AskPromptProps): JSX.Element {
     //     ENDS on an option fires that mouse-up too. Reading the renderer's LIVE selection distinguishes
     //     the two: a real click carries none. Read live, never press state remembered on mouse-down — a
     //     flag can outlive its gesture (the reasoning documented at run_block.tsx:226-234).
-    function onOptionClick(action: "once" | "always" | "reject"): void {
+    //   - one action for each step: a second click on the option that opens the always step must never confirm it.
+    function onOptionClick(action: "once" | "always" | "reject" | "confirm-always"): void {
         if (props.inert) return;
         if (renderer.getSelection()?.getSelectedText()) return;
         if (action === "reject") enterFeedback();
-        else approve(action);
+        else if (action === "always") enterAlways();
+        else approve(action === "once" ? "once" : "always");
     }
 
     // ONE layer, gated on the prompt's focus target. Bare y/a/n are legal ONLY because of that gate:
@@ -142,11 +162,14 @@ export function AskPrompt(props: AskPromptProps): JSX.Element {
         bindings:
             mode() === "choice"
                 ? [
-                      { chord: { key: "y" }, run: () => approve("once"), desc: "Approve", group: "Approval" },
-                      { chord: { key: "a" }, run: () => approve("always"), desc: "Approve always", group: "Approval" },
-                      { chord: { key: "n" }, run: enterFeedback, desc: "Reject", group: "Approval" },
+                      { chord: { key: "y" }, run: () => decide(approve, "once"), desc: "Approve", group: "Approval" },
+                      { chord: { key: "a" }, run: () => decide(enterAlways), desc: "Approve always", group: "Approval" },
+                      { chord: { key: "n" }, run: () => decide(enterFeedback), desc: "Reject", group: "Approval" },
                   ]
-                : [{ chord: KEYS.escape, run: backToChoice, desc: "Back", group: "Approval" }],
+                : [
+                      { chord: KEYS.escape, run: backToChoice, desc: "Back", group: "Approval" },
+                      ...(mode() === "always" ? [{ chord: KEYS.enter, run: () => decide(approve, "always"), desc: "Approve always", group: "Approval" }] : []),
+                  ],
     }));
 
     return (
@@ -158,7 +181,7 @@ export function AskPrompt(props: AskPromptProps): JSX.Element {
             }}
         >
             <Show
-                when={mode() === "choice"}
+                when={mode() !== "feedback"}
                 fallback={
                     <>
                         <text>
@@ -169,7 +192,7 @@ export function AskPrompt(props: AskPromptProps): JSX.Element {
                             placeholder="feedback"
                             autoFocus={!(props.inert ?? false)}
                             busy={props.busy}
-                            onSubmit={(v: string) => submitFeedback(v)}
+                            onSubmit={(v: string) => decide(submitFeedback, v)}
                         />
                         <text>
                             <Fg role="fgMuted">{`enter submit ${GLYPHS.middot} esc back`}</Fg>
@@ -182,7 +205,7 @@ export function AskPrompt(props: AskPromptProps): JSX.Element {
                     theme's raised panel. */}
                 <text>
                     <Fg role="fg">
-                        <Bold>{props.title}</Bold>
+                        <Bold>{mode() === "always" ? "Approve always?" : props.title}</Bold>
                     </Fg>
                 </text>
                 <text>
@@ -202,7 +225,29 @@ export function AskPrompt(props: AskPromptProps): JSX.Element {
                     per-option split exists only to attach mouse handlers, never to change the rendered
                     row. The options are `selectable={false}` — they are buttons, not prose, so a press
                     must not highlight the label as if the click did something other than answer. */}
-                <box flexDirection="row">
+                <Show when={mode() === "always"}>
+                    <box flexDirection="row">
+                        {/* The words before the option keep it out of the cells of `a always`, thus a double click there never confirms. */}
+                        <text>
+                            <Fg role="fgMuted">{`esc back to the choices ${GLYPHS.middot} `}</Fg>
+                        </text>
+                        <text
+                            selectable={false}
+                            onMouseDown={(event) => (confirmIsDown = event.button === LEFT_BUTTON)}
+                            onMouseOut={() => (confirmIsDown = false)}
+                            onMouseUp={() => {
+                                if (confirmIsDown) onOptionClick("confirm-always");
+                                confirmIsDown = false;
+                            }}
+                        >
+                            <Fg role="accent">
+                                <Bold>enter</Bold>
+                            </Fg>
+                            <Fg role="fgMuted"> approve always</Fg>
+                        </text>
+                    </box>
+                </Show>
+                <box flexDirection="row" visible={mode() === "choice"}>
                     <text selectable={false} onMouseUp={() => onOptionClick("once")}>
                         <Fg role="accent">
                             <Bold>y</Bold>
