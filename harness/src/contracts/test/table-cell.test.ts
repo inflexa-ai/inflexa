@@ -14,6 +14,12 @@ const OddCells = z.array(
 );
 
 describe("scenario: An odd file", () => {
+    it("the data reader has the same odd cells", async () => {
+        const textOf = (path: string): Promise<string> => readFile(new URL(path, import.meta.url), "utf8");
+        const mine = await textOf("../__fixtures__/odd-cells.json");
+        expect(await textOf("../../../../images/data-reader/tests/fixtures/odd-cells.json")).toBe(mine);
+    });
+
     it("reads each odd cell as the fixture says", async () => {
         const cells = parseJsonAs(await readFile(new URL("../__fixtures__/odd-cells.json", import.meta.url), "utf8"), OddCells);
 

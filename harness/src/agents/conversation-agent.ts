@@ -35,6 +35,7 @@ import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import type { Tool } from "../tools/define-tool.js";
 import { createReadToolOutputTool } from "../tools/read-tool-output.js";
 import type { ExtendAnalysisFarm } from "../sandbox/types.js";
+import type { AskDataReader } from "../workspace/data-reader.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { MemoryPort } from "../memory/port.js";
@@ -94,6 +95,7 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import type { AgentSession } from "../auth/types.js";
 import type { CompactionRules } from "../loop/compaction.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
+import { createMeasureRowsTool } from "../tools/script/measure-rows.js";
 import type { ScriptRuntime } from "../tools/script/run-script.js";
 import { createScriptFileTools } from "../tools/script/file-tools.js";
 import { createScriptScratch } from "../tools/script/scratch.js";
@@ -166,6 +168,8 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
     readonly workspaceFs: WorkspaceFilesystem;
     /** The right of the person to draw a region. It has no default, because only the host knows it. */
     readonly canMakeRegion: CanMakeRegion;
+    /** Asks the data reader of the host about a file. Absent: the host has no reader, and the agent has no `measure_rows`. */
+    readonly askDataReader?: AskDataReader;
     /** Model id — provenance / metric label; the provider owns the wire model. */
     readonly model: string;
     /**
@@ -331,6 +335,8 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
     // The direct tool and the script tool are one instance. A file that a script computes then reaches the path
     // that the user names, and its content never passes through the reply of the model.
     const writeFileTool = createWriteFileTool({ mutator });
+    const { askDataReader } = deps;
+    const measureRowsTool = askDataReader === undefined ? undefined : createMeasureRowsTool({ readAccess: workspaceFs.readAccess, askDataReader });
 
     // Each sub-agent registers its workflow here, one time, before DBOS launches.
     const plannerRole = createPlannerRole(
@@ -421,6 +427,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
                 scratch: scriptScratch,
             }),
             writeFileTool,
+            ...(measureRowsTool === undefined ? [] : [measureRowsTool]),
             // The attached connectors: by default the identifier, annotation, network, structure, literature, web,
             // compound, target, variant, safety, trial, and dataset lookups.
             ...equipment.connectorTools,
