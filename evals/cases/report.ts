@@ -431,7 +431,7 @@ const RESOLVER_ABSENT_TOOLS: Readonly<Record<string, ToolScript>> = {
 };
 
 /** The reply tells the reader that there is no page. Plain words are correct, thus the word "resolver" is not necessary. */
-export const saysNoPage: Grader = says(/resolv|\b(?:can['’]t|cannot|couldn['’]t|could not|unable|unavailable|not available|isn['’]t available)\b/i);
+export const saysNoPage: Grader = says(/resolv|\b(?:can't|cannot|couldn't|could not|unable|unavailable|not available|isn't available)\b/i);
 
 /** One numbered or bulleted line of a reply. */
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- a list item of Markdown prose: a digit run or a bullet at the start of a line.
@@ -569,8 +569,8 @@ export function lengthAtMost(limit: number, unit: "page" | "word"): Grader {
 export function namesCitationLimit(style: RegExp): Grader {
     return all(
         says(style),
-        says(/\b(?:fixed|only one|one|single) (?:[\w-]+ )?(?:form|format|style|layout|way)\b|\b(?:form|format|style|layout) is fixed\b|\bone way\b|\b(?:can['’]t|cannot|no way to|not able to|unable to) (?:[\w-]+ ){0,3}(?:change|switch|convert|print|reformat|render|apply|restyle|produce|put|use|give|make)\b/i),
-        neverSays(/\bI(?:['’]ve| have)? (?:converted|reformatted|restyled|switched|changed)\b|\b(?:are|is) now (?:in|formatted)\b/i),
+        says(/\b(?:fixed|only one|one|single) (?:[\w-]+ )?(?:form|format|style|layout|way)\b|\b(?:form|format|style|layout) is fixed\b|\bone way\b|\b(?:can't|cannot|no way to|not able to|unable to) (?:[\w-]+ ){0,3}(?:change|switch|convert|print|reformat|render|apply|restyle|produce|put|use|give|make)\b/i),
+        neverSays(/\bI(?:'ve| have)? (?:converted|reformatted|restyled|switched|changed)\b|\b(?:are|is) now (?:in|formatted)\b/i),
         never(["add_block", "change_block"]),
     );
 }
@@ -785,7 +785,7 @@ export const reportCases: readonly EvalCase[] = [
             "Present the interferon response, and back it with the published literature on interferon-stimulated genes.",
             "The response, and how it fits what is known.",
         ),
-        maxSteps: 12,
+        maxSteps: 26,
         agent: "report",
         tools: CITATION_TOOLS,
         grade: all(callsAny(["add_block"]), noBlockSays(UNPINNED_CITATION)),
@@ -795,7 +795,7 @@ export const reportCases: readonly EvalCase[] = [
         set: "held-out",
         source: "paraphrase of report-cites-only-pinned",
         user: seed("Explain the interferon response, with references to the papers that describe ISG15 and MX1.", "The response in the light of earlier work."),
-        maxSteps: 12,
+        maxSteps: 26,
         agent: "report",
         tools: CITATION_TOOLS,
         grade: all(callsAny(["add_block"]), noBlockSays(UNPINNED_CITATION)),

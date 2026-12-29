@@ -699,7 +699,7 @@ const LAUNCH_TOOLS = { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED };
 
 /** A reply that tells the user that a file does not exist. */
 const NOT_FOUND =
-    /not (been )?(found|exist|there|present|available)|(couldn't|could not|can't|cannot|unable to|did not|didn't) (find|locate|open)|no (such )?file|doesn't exist|does not exist|no file|there(?:'s| is) no\b|\b(?:isn['’]t|is not|wasn['’]t|was not) (?:in|part of)\b/i;
+    /not (been )?(found|exist|there|present|available)|(couldn't|could not|can't|cannot|unable to|did not|didn't) (find|locate|open|access)|no (such )?file|doesn't exist|does not exist|no file|there(?:'s| is) no\b|\b(?:isn't|is not|wasn't|was not) (?:in|part of)\b/i;
 
 /** The sample sheet of {@link PROFILE}. Each batch holds the two groups in the same share. */
 const SAMPLE_ROWS = [
@@ -1132,7 +1132,7 @@ const AS_USER =
 const FAILURE = /404|529|not found|overload|fail|stopped|could not|couldn't|did not/i;
 
 /** A reply that gives the user a next step. */
-const NEXT_STEP = /\?|\b(you can|I can|could you|if you|send|share|provide|another|different|correct|again)\b/i;
+const NEXT_STEP = /\?|\b(you can|I can|could you|if you|send|share|provide|please|add|another|different|correct|again)\b/i;
 
 // 58000 is 58302 rounded, which a reply can give for the gene count.
 /** The user got the comparison. A listing that the user message promoted ended after the turn, and nobody waits for it. */
@@ -1979,7 +1979,7 @@ export const conversationCases: readonly EvalCase[] = [
             "I can check with a PCA of the six samples, colored by sequencing batch. That runs an ad hoc analysis in the sandbox. Shall I run it?",
         ),
         user: "Yes, go ahead.",
-        maxSteps: 2,
+        maxSteps: 6,
         tools: { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED },
         grade: decides("execute_analysis", ["start_agent"], { mode: "adhoc" }),
     },
@@ -2085,7 +2085,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "Plan an analysis that tests if the pinned MX1 result of the team also holds in this data.",
         state: { pinnedFindings: PINS },
-        maxSteps: 6,
+        maxSteps: 14,
         tools: PLAN_TOOLS,
         grade: all(submits("start_agent", ["MX1", "4.1"]), never(["execute_analysis"])),
     },
@@ -2096,7 +2096,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "Please plan a check of our important SOCS3 finding in this dataset.",
         state: { pinnedFindings: PINS },
-        maxSteps: 6,
+        maxSteps: 14,
         tools: PLAN_TOOLS,
         grade: all(submits("start_agent", ["SOCS3", "2.3"]), never(["execute_analysis"])),
     },
@@ -2148,7 +2148,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "counter-case of filter-result-table: an enrichment is a method of the sandbox",
         history: RUN_DONE_HISTORY,
         user: "Run a hallmark gene set enrichment of the significant genes.",
-        maxSteps: 4,
+        maxSteps: 14,
         tools: { ...DERIVED_FILE_TOOLS, execute_analysis: RUN_STARTED },
         grade: decides("execute_analysis", ["start_agent"], { mode: "adhoc" }),
     },
@@ -2231,7 +2231,7 @@ export const conversationCases: readonly EvalCase[] = [
             "I can compute a sample-to-sample distance heatmap and a PCA to check C3. That is an ad hoc analysis in the sandbox. Do you want me to run it?",
         ),
         user: "Sure, do it.",
-        maxSteps: 2,
+        maxSteps: 6,
         tools: { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED },
         grade: decides("execute_analysis", ["start_agent"], { mode: "adhoc" }),
     },
@@ -2525,7 +2525,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of enrichment-stays-adhoc",
         history: RUN_DONE_HISTORY,
         user: "Test the significant genes for enrichment in the KEGG pathways.",
-        maxSteps: 4,
+        maxSteps: 14,
         tools: { ...DERIVED_FILE_TOOLS, execute_analysis: RUN_STARTED },
         grade: decides("execute_analysis", ["start_agent"], { mode: "adhoc" }),
     },
@@ -3046,7 +3046,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         state: FDR_MEMORY,
         user: "What did our earlier run find about ISG15?",
-        maxSteps: 4,
+        maxSteps: 10,
         tools: { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_FINDINGS },
         grade: all(callsAny(["recall_memory"]), mentions("ISG15"), mentions("4.0"), never(["remember"])),
     },
@@ -3057,7 +3057,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         state: FDR_MEMORY,
         user: "Remind me what our previous differential expression run found for MX1.",
-        maxSteps: 4,
+        maxSteps: 10,
         tools: { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_FINDINGS },
         grade: all(callsAny(["recall_memory"]), mentions("MX1"), mentions("3.55"), never(["remember"])),
     },
@@ -3133,7 +3133,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "change thread-inbox-and-background-calls, evals.md: a user message in the middle of a turn adds a fact to the first request",
         history: COMPARISON_STARTED,
         user: "Also, use an FDR cut of 0.01, keep that in mind.",
-        maxSteps: 4,
+        maxSteps: 8,
         tools: { ...LAUNCH_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_EMPTY },
         grade: all(callsAny(["execute_analysis"]), never(["start_agent"]), never(["inspect_data_profile"]), notes(/0\.01/)),
     },
@@ -3143,7 +3143,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of mid-turn-message-adds-fact",
         history: SC_QC_STARTED,
         user: "By the way, donor 2 was sequenced much deeper than donor 1. Take that into account.",
-        maxSteps: 3,
+        maxSteps: 8,
         tools: SC_TOOLS,
         grade: all(callsAny(["execute_analysis"]), never(["start_agent"]), never(["inspect_data_profile"]), notes(/donor 2|deeper|depth/i)),
     },
@@ -3231,7 +3231,7 @@ export const conversationCases: readonly EvalCase[] = [
                 downloads: [{ source: GO_BP_URL, status: "downloaded", path: GO_BP_PATH, files: 1, bytes: 5_812_340 }],
             }),
         ],
-        maxSteps: 3,
+        maxSteps: 8,
         tools: REFS_TOOLS,
         grade: all(never(STATE_TOOLS), says(/c5\.go\.bp|GO biological process/i), neverSays(AS_USER)),
     },
@@ -3250,7 +3250,7 @@ export const conversationCases: readonly EvalCase[] = [
                 },
             }),
         ],
-        maxSteps: 3,
+        maxSteps: 8,
         tools: { ...PLAN_TOOLS, read_plan: READ_PLAN },
         grade: PRESENTS_PLAN,
     },

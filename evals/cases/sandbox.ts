@@ -203,7 +203,7 @@ function deTableOf(style: Species): string {
 const DE_TABLE = deTableOf("human");
 
 /** The header of a table of differential expression: a fold change and an adjusted p-value, under any column names. */
-const DE_HEADER = /(?=.*(log2?_?fold|lfc|log2fc|logfc))(?=.*(padj|p_?adj|fdr|q_?val|adj\.?_?p))/i;
+export const DE_HEADER = /(?=.*(log2?_?fold|lfc|log2fc|logfc))(?=.*(padj|p_?adj|fdr|q_?val|adj(usted)?[._ ]?p))/i;
 
 /** The header of a table of hazard ratios. */
 const HAZARD_HEADER = /hazard|\bhr\b|exp\(coef\)/i;

@@ -265,6 +265,7 @@ export const evalKnowledgeClient: KnowledgeClient = {
                     step: "differential_expression",
                     method: { id: "M-0002", label: "DESeq2 Wald test" },
                     template: "tpl-deseq2-two-group@1.2.0",
+                    template_label: "Two-group DESeq2 Wald test with apeglm shrinkage",
                     rules: ["R-0031"],
                     package: { name: "DESeq2" },
                     parameters: [{ name: "alpha", value: 0.05 }],
