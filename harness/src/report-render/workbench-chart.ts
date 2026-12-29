@@ -23,7 +23,7 @@ import { BELOW_RESOLUTION_SYMBOL } from "./figures/dense.js";
 import { MA_P_THRESHOLD } from "./figures/ma.js";
 import { shortText, type ViewFacts } from "./view-facts.js";
 import type { ChartSize } from "./view-look.js";
-import { cellOf, chartScale, type AxisScale, type ChartView, type ViewTable } from "./view-rows.js";
+import { cellOf, chartParts, chartScale, type AxisScale, type ChartView, type ViewTable } from "./view-rows.js";
 
 export type WorkbenchAxis = { readonly title: string | undefined; readonly scale: AxisScale };
 
@@ -40,7 +40,7 @@ export type WorkbenchChart = {
      * A bin does not hold its upper edge, thus a range of its edges can hold a row of the next bin.
      */
     readonly bins: readonly ({ readonly from: number; readonly to: number } | undefined)[] | undefined;
-    /** `zeroAt` is the height of the points whose p value is 0, because `neg_log10` gives them none. */
+    /** The axes as the view names them: the axis `x` of a horizontal bar holds the categories, and it stands at the left. `zeroAt` is the height of the points whose p value is 0, because `neg_log10` gives them none. */
     readonly axes: { readonly x: WorkbenchAxis; readonly y: WorkbenchAxis & { readonly zeroAt: number | undefined } };
     /** The color of each named series, as the option holds it. `styledColor` gives the color of a theme. */
     readonly colors: ReadonlyMap<string, string>;
@@ -53,6 +53,7 @@ export type WorkbenchChart = {
 export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartSize): Result<WorkbenchChart, string> {
     return deriveView(view, tables, size).map(({ option, seriesRows, seriesGroups, shown, facts }) => {
         const { legend, tooltip: _tooltip, [SIZED_SERIES_MEMBER]: _sized, xAxis, yAxis, ...rest } = option;
+        const [across, up] = chartParts(view.chart).orientation === "horizontal" ? [yAxis, xAxis] : [xAxis, yAxis];
         const colors = new Map<string, string>();
         // The runtime gives one color of the palette to each name in the legend, and two groups can have one name there.
         const taken = new Map<string, unknown>();
@@ -123,10 +124,10 @@ export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartS
             rows,
             bins: view.chart.type === "histogram" ? binRanges(rows, tables.table, view.chart.x) : undefined,
             axes: {
-                x: { title: titleOf(xAxis), scale: scaleOf(xAxis, view.chart, "x") },
+                x: { title: titleOf(across), scale: scaleOf(across, view.chart, "x") },
                 y: {
-                    title: titleOf(yAxis),
-                    scale: scaleOf(yAxis, view.chart, "y"),
+                    title: titleOf(up),
+                    scale: scaleOf(up, view.chart, "y"),
                     zeroAt: chartScale(view.chart, "y") === "neg_log10" ? zeroHeight(series) : undefined,
                 },
             },

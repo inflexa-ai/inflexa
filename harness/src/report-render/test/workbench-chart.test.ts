@@ -13,6 +13,8 @@ import type { ChartRow, EchartOption } from "../chart.js";
 import { viewTable, type ChartView, type ViewTable } from "../view-rows.js";
 import { workbenchChart, type WorkbenchChart } from "../workbench-chart.js";
 import { optionArray, optionAt, optionList, pointRows, seriesOf } from "./options.js";
+import { loadChartRuntime } from "../chart-export.js";
+import { drawnLayout } from "./drawn-layout.js";
 
 type TableInput = Extract<ViewInput, { kind: "table" }>;
 
@@ -752,6 +754,52 @@ describe("the types that only a report had", () => {
 
         expect(facts.cut).toBe("the 518 most altered of 1611 genes");
         expect(facts.rows).toEqual({ file: 1611, shown: 1611 });
+    });
+
+    describe("a horizontal bar", () => {
+        const rows = [
+            { set: "HALLMARK_EPITHELIAL_MESENCHYMAL_TRANSITION", score: 1.4 },
+            { set: "HALLMARK_PEROXISOME", score: -1.2 },
+        ];
+        const chart = { type: "bar", x: "set", y: "score", orientation: "horizontal" } as const;
+
+        it("scenario: The names of the categories stand at the left", () => {
+            const { option, axes, rows: places } = chartOf(viewOf(chart), rows);
+
+            expect(parseUnknownRecord(option.yAxis)).toMatchObject({ type: "category", data: rows.map(({ set }) => set) });
+            expect(parseUnknownRecord(option.xAxis)?.type).toBe("value");
+            expect([axes.x.title, axes.y.title]).toEqual([undefined, "score"]);
+            expect(places).toEqual([[Uint32Array.of(0), Uint32Array.of(1)]]);
+        });
+
+        it("scenario: 24 long names show whole", async () => {
+            const long = Array.from({ length: 24 }, (_, index) => ({
+                set: `HALLMARK_EPITHELIAL_MESENCHYMAL_TRANSITION_${String(index + 10)}`,
+                score: index - 9.5,
+            }));
+            const { option } = deriveView(viewOf(chart), { table: tableOf(long), trees: {} })._unsafeUnwrap();
+            const { texts } = drawnLayout(await loadChartRuntime(), option, { widthPx: 600, heightPx: 400 });
+            const names = texts.filter(({ text }) => text.startsWith("HALLMARK"));
+
+            expect(names.map(({ text }) => text).sort()).toEqual(long.map(({ set }) => set));
+            expect(names.filter(({ box }) => box.left < 0 || box.right > 600 || box.bottom < 0 || box.top > 400)).toEqual([]);
+        });
+
+        it("the limits of y are the ones of the values", () => {
+            const view = viewOf(chart, { axes: { y: { min: 0, max: 2 } } });
+            const { option, facts } = chartOf(view, rows);
+
+            expect(parseUnknownRecord(option.xAxis)).toMatchObject({ min: 0, max: 2 });
+            expect(facts.leftOut).toEqual([]);
+            const outside = deriveView(viewOf(chart, { axes: { y: { min: 5 } } }), { table: tableOf(rows), trees: {} });
+            expect(outside._unsafeUnwrapErr()).toContain("no mark is inside the limits of the axes");
+        });
+
+        it("two rows of one category are refused, because a mean draws upright", () => {
+            const drawn = deriveView(viewOf(chart), { table: tableOf([...rows, ...rows]), trees: {} });
+
+            expect(drawn._unsafeUnwrapErr()).toContain("one row for each bar");
+        });
     });
 
     it.each<NonNullable<TableInput["chart"]>>([
