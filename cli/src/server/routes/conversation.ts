@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { ok, Result, ResultAsync } from "neverthrow";
+import { ok, okAsync, Result, ResultAsync } from "neverthrow";
 import { z } from "zod";
 import {
     createThreadHistory,
@@ -201,15 +201,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
     const routes = new Hono<ServerEnv<ConversationRuntime<P>>>();
     const runtime = requireRuntime(boot);
 
-    /** The conversation of the analysis. The one call that makes it records the start of the session. */
-    const conversationOf = (pool: P, analysisId: string): ResultAsync<Thread, DbError> =>
-        opts
-            .threads(pool)
-            .resolveConversationThread(analysisId, "local")
-            .map(({ thread, created }) => {
-                if (created) opts.emitSessionEvent({ type: "create-session", analysisId, threadId: thread.threadId, sessionKind: "conversation" });
-                return thread;
-            });
+    const conversationOf = (pool: P, analysisId: string): ResultAsync<Thread, DbError> => currentConversation(opts.threads(pool), analysisId, opts);
 
     routes.get("/:analysisId/conversation", runtime, async (c) => {
         const analysisId = c.req.param("analysisId");
@@ -780,6 +772,34 @@ function deadLoginMessage(provider: string): string {
 /** The live thread of the analysis, or `null` when it is absent, archived, or of a different analysis. */
 function liveThreadOf(store: ThreadStore, analysisId: string, threadId: string): ResultAsync<Thread | null, DbError> {
     return store.getThread(threadId).map((thread) => (thread !== null && thread.analysisId === analysisId ? thread : null));
+}
+
+/** The current conversation of the analysis. The one call that makes it records the start of the session. */
+function currentConversation(store: ThreadStore, analysisId: string, opts: Pick<ConversationRouteOpts, "emitSessionEvent">): ResultAsync<Thread, DbError> {
+    return store.resolveConversationThread(analysisId, "local").map(({ thread, created }) => {
+        if (created) opts.emitSessionEvent({ type: "create-session", analysisId, threadId: thread.threadId, sessionKind: "conversation" });
+        return thread;
+    });
+}
+
+/**
+ * The thread that a new run reports to: `threadId`, or the current conversation when the request names no thread. An
+ * older conversation gives `null`, like an absent thread: the newest activity selects the current conversation, thus one
+ * record in an older one would hide the conversation that the person uses.
+ */
+export function threadOfNewRun(
+    store: ThreadStore,
+    analysisId: string,
+    threadId: string | undefined,
+    opts: Pick<ConversationRouteOpts, "emitSessionEvent"> = DEFAULT_CONVERSATION_ROUTE_OPTS,
+): ResultAsync<string | null, DbError> {
+    const current = (): ResultAsync<string, DbError> => currentConversation(store, analysisId, opts).map((thread) => thread.threadId);
+    if (threadId === undefined) return current();
+    return liveThreadOf(store, analysisId, threadId).andThen((thread) => {
+        if (thread === null) return okAsync(null);
+        if (thread.threadType !== "conversation") return okAsync(threadId);
+        return current().map((id) => (id === threadId ? id : null));
+    });
 }
 
 function threadNotFound(c: Context): Response {

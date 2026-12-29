@@ -148,6 +148,8 @@ const UNEXPECTED: RunRoutesOpts<Runtime> = {
     healFarm: failing("healFarm"),
     approvePlan: failing("approvePlan"),
     retryRun: failing("retryRun"),
+    // An analysis whose current chat is "current" and which has an older chat "older".
+    threadOfNewRun: (_runtime, _analysisId, threadId) => okAsync(threadId === "older" ? null : (threadId ?? "current")),
     // The legacy move reads the disk; a test that asks for it replaces this.
     moveLegacySiblings: () => undefined,
     passSources: () => Promise.resolve(),
@@ -1969,6 +1971,17 @@ describe("POST {A}/plans/:planId/approve", () => {
         expect(inputs).toEqual([]);
     });
 
+    test("an approval for an older chat of the analysis gives 404, and starts no run", async () => {
+        const analysisId = seedAnalysis();
+        const { app, inputs } = approvalApp(() => okAsync(startedApproval));
+
+        const response = await approve(app, analysisId, { threadId: "older", newestRunId: null });
+
+        expect(response.status).toBe(404);
+        expect(await jsonBody(response)).toMatchObject({ error: "not_found", message: "Thread not found." });
+        expect(inputs).toEqual([]);
+    });
+
     test("the default binding calls the approval of the runtime", async () => {
         const analysisId = seedAnalysis();
         const calls: ApprovePlanInput[] = [];
@@ -2005,10 +2018,14 @@ describe("POST {A}/run/:runId/retry", () => {
         __resetTurnsForTest();
     });
 
-    /** The route over a fake retry that records its inputs and gives `outcome`. */
-    function retryApp(outcome: () => ResultAsync<RunRetry, RetryRunRefusal>): { app: Hono<ServerEnv<Runtime>>; inputs: RetryRunInput[] } {
+    /** The route over a fake retry that records its inputs and gives `outcome`. `attempt` is the run that an earlier request with the same attempt id started. */
+    function retryApp(
+        outcome: () => ResultAsync<RunRetry, RetryRunRefusal>,
+        attempt: CortexRunRow | null = null,
+    ): { app: Hono<ServerEnv<Runtime>>; inputs: RetryRunInput[] } {
         const inputs: RetryRunInput[] = [];
         const app = appWith({
+            getRun: (_pool, runId) => okAsync(runId === attemptId ? attempt : null),
             retryRun: (_runtime, input) => {
                 inputs.push(input);
                 return outcome();
@@ -2041,7 +2058,7 @@ describe("POST {A}/run/:runId/retry", () => {
         expect(response.status).toBe(201);
         expect(await jsonBody(response)).toEqual(retried);
         expect(inputs).toMatchObject([{ attemptId, analysisId, projectId: "p1", runId: "r1", identity: { user: "local", org: "local" } }]);
-        expect(inputs[0]?.threadId).toBeUndefined();
+        expect(inputs[0]?.threadId).toBe("current");
         expect(present(activityOf(analysisId))).toBeGreaterThan(before);
     });
 
@@ -2055,7 +2072,7 @@ describe("POST {A}/run/:runId/retry", () => {
 
         expect((await retryRun(analysisId, "r1", { attemptId }, optsOf(app)))._unsafeUnwrap()).toEqual(retried);
         expect(inputs).toMatchObject([{ attemptId, analysisId, runId: "r1" }]);
-        expect(inputs[0]?.threadId).toBeUndefined();
+        expect(inputs[0]?.threadId).toBe("current");
 
         const busy = retryApp(() => errAsync({ type: "plan_already_running", planId: "pln-1", activeRunId: "r2" }));
         const refused = (await retryRun(analysisId, "r1", { attemptId }, optsOf(busy.app)))._unsafeUnwrapErr();
@@ -2069,6 +2086,42 @@ describe("POST {A}/run/:runId/retry", () => {
 
         expect((await retry(app, analysisId, { attemptId, threadId: "t1" })).status).toBe(201);
         expect(inputs[0]?.threadId).toBe("t1");
+    });
+
+    test("the same request again gets to the retry with its own thread, also after a different chat became the current one", async () => {
+        const analysisId = seedAnalysis();
+        const { app, inputs } = retryApp(() => okAsync(retried), runRow({ runId: attemptId, analysisId, threadId: "older" }));
+
+        expect((await retry(app, analysisId)).status).toBe(201);
+        expect((await retry(app, analysisId, { attemptId, threadId: "older" })).status).toBe(201);
+        expect(inputs.map((input) => input.threadId)).toEqual([undefined, "older"]);
+    });
+
+    test("a run of a different analysis with the attempt id is no earlier request, thus an older chat still gives 404", async () => {
+        const analysisId = seedAnalysis();
+        const { app, inputs } = retryApp(() => okAsync(retried), runRow({ runId: attemptId, analysisId: "another", threadId: "older" }));
+
+        expect((await retry(app, analysisId, { attemptId, threadId: "older" })).status).toBe(404);
+        expect(inputs).toEqual([]);
+    });
+
+    test("an attempt id in upper case finds its earlier request", async () => {
+        const analysisId = seedAnalysis();
+        const { app, inputs } = retryApp(() => okAsync(retried), runRow({ runId: attemptId, analysisId, threadId: "older" }));
+
+        expect((await retry(app, analysisId, { attemptId: attemptId.toUpperCase(), threadId: "older" })).status).toBe(201);
+        expect(inputs).toMatchObject([{ attemptId, threadId: "older" }]);
+    });
+
+    test("a retry for an older chat of the analysis gives 404, and starts no run", async () => {
+        const analysisId = seedAnalysis();
+        const { app, inputs } = retryApp(() => okAsync(retried));
+
+        const response = await retry(app, analysisId, { attemptId, threadId: "older" });
+
+        expect(response.status).toBe(404);
+        expect(await jsonBody(response)).toMatchObject({ error: "not_found", message: "Thread not found." });
+        expect(inputs).toEqual([]);
     });
 
     test("the retry starts the run under the lock of the project, and releases it after a refusal", async () => {

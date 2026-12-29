@@ -44,10 +44,12 @@ import {
     conversationRoutes,
     credentialRemedy,
     DEFAULT_CONVERSATION_ROUTE_OPTS,
+    threadOfNewRun,
     type ConversationRouteOpts,
     type ConversationRuntime,
 } from "../conversation.ts";
 import { anyOf } from "../../../test_support/matchers.ts";
+import { awaitOk } from "../../../test_support/result.ts";
 import { present } from "../../../lib/present.ts";
 
 // The routes alone, with no app and no bearer check: `app.test.ts` covers those. No cli test reaches Postgres
@@ -687,6 +689,23 @@ describe("the thread routes", () => {
                 expect(await response.json()).toMatchObject({ error: "internal_error" });
             }
         });
+    });
+
+    test("a new run reports to the current conversation or to a report, and never to an older conversation", async () => {
+        const store = memoryStore([
+            conversationThread({ threadId: "current" }),
+            conversationThread({ threadId: "older" }),
+            conversationThread({ threadId: "report", threadType: "report" }),
+            conversationThread({ threadId: "foreign", analysisId: "another" }),
+        ]);
+        const target = async (threadId?: string): Promise<string | null> => awaitOk(threadOfNewRun(store, A, threadId));
+
+        expect(await target()).toBe("current");
+        expect(await target("current")).toBe("current");
+        expect(await target("report")).toBe("report");
+        expect(await target("older")).toBeNull();
+        expect(await target("foreign")).toBeNull();
+        expect(await target("absent")).toBeNull();
     });
 
     test("GET {T}/messages gives the newest turns, in chat order, with a cursor for the next older page", async () => {

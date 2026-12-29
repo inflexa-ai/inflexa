@@ -11,6 +11,7 @@ import {
     countStepsKeptByRetry,
     countRunsByAnalysis,
     createRunEventStream,
+    createThreadStore,
     FARM_LOCK_FILE,
     loadPlan,
     loadPlanRecord,
@@ -120,7 +121,7 @@ import {
 } from "../http.ts";
 import { readSandboxReadiness } from "../sandbox_gate.ts";
 import { newTurnsRefused, runningTurnsByThread } from "../turns.ts";
-import { workspaceRoot } from "./conversation.ts";
+import { threadOfNewRun, workspaceRoot } from "./conversation.ts";
 
 /**
  * How many plans one runs page loads at the same time. A page holds up to 200 runs, and each distinct plan is
@@ -190,6 +191,8 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly moveLegacySiblings: (projectId: string) => void;
     /** Queue a pass of each source of a project that a sandbox mounts, at the open of a chat. Real: the queues of the sources. */
     readonly passSources: (projectId: string) => Promise<void>;
+    /** The thread that a new run reports to, or `null` when the analysis takes no work on the thread. Real: `threadOfNewRun`. */
+    readonly threadOfNewRun: (runtime: R, analysisId: string, threadId: string | undefined) => ResultAsync<string | null, DbError>;
     /** Approve a stored plan and start its run with no model call. Each outcome rides the `Result`. */
     readonly approvePlan: (runtime: R, input: ApprovePlanInput) => ResultAsync<PlanApproval, ApprovePlanRefusal>;
     /** Retry a run with its stored plan and no model call. Each outcome rides the `Result`. */
@@ -240,6 +243,7 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     answerRunAsk: (runtime: Pick<HarnessRuntime, "runs">, input) => runtime.runs.answerAsk(input),
     readiness: readSandboxReadiness,
     healFarm: healAnalysisFarm,
+    threadOfNewRun: (runtime: Pick<HarnessRuntime, "pool">, analysisId, threadId) => threadOfNewRun(createThreadStore(runtime.pool), analysisId, threadId),
     approvePlan: (runtime: Pick<HarnessRuntime, "approvePlan">, input) => runtime.approvePlan(input),
     retryRun: (runtime: Pick<HarnessRuntime, "retryRun">, input) => runtime.retryRun(input),
     moveLegacySiblings: (projectId) => void moveLegacySiblings(projectId),
@@ -417,6 +421,9 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         const { projectId, release } = held.value;
         let approval: Result<PlanApproval, ApprovePlanRefusal>;
         try {
+            const thread = await opts.threadOfNewRun(c.get("runtime"), analysisId, threadId);
+            if (thread.isErr()) return internalError(c, thread.error, "read the thread");
+            if (thread.value === null) return apiError(c, "not_found", "Thread not found.");
             const { identity, auth } = buildChatSession(analysisId, projectId, threadId);
             approval = await opts.approvePlan(c.get("runtime"), { analysisId, projectId, threadId, planId, newestRunId, identity, auth });
         } finally {
@@ -553,9 +560,9 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
             return apiError(c, "draining", "The Inflexa server is stopping and starts no run. Retry the run again after the server starts again.");
         const analysisId = analysisParam(c);
         const runId = c.req.param("runId");
-        const body = await readBody<RetryRunBody>(c, z.object({ attemptId: z.uuid(), threadId: threadIdOfBody.optional() }));
+        const body = await readBody<RetryRunBody>(c, z.object({ attemptId: z.uuid().toLowerCase(), threadId: threadIdOfBody.optional() }));
         if (body.isErr()) return body.error;
-        const { attemptId, threadId } = body.value;
+        const { attemptId } = body.value;
 
         // The lock of the project holds while the retry starts the run, as for the approval of a plan.
         const held = await lockProjectOfAnalysis(analysisId);
@@ -564,6 +571,16 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         const { projectId, release } = held.value;
         let retried: Result<RunRetry, RetryRunRefusal>;
         try {
+            // The same request again must give the same run, also when a different conversation is the current one by then.
+            const attempt = await opts.getRun(c.get("runtime").reads, attemptId);
+            if (attempt.isErr()) return internalError(c, attempt.error, "read the attempt");
+            let { threadId } = body.value;
+            if (attempt.value?.analysisId !== analysisId) {
+                const thread = await opts.threadOfNewRun(c.get("runtime"), analysisId, threadId);
+                if (thread.isErr()) return internalError(c, thread.error, "read the thread");
+                if (thread.value === null) return apiError(c, "not_found", "Thread not found.");
+                threadId = thread.value;
+            }
             const { identity, auth } = buildChatSession(analysisId, projectId, threadId);
             retried = await opts.retryRun(c.get("runtime"), { attemptId, analysisId, projectId, runId, threadId, identity, auth });
         } finally {
