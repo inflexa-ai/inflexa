@@ -307,6 +307,14 @@ A whole-table binding MUST also admit an optional row bound as content: the top 
 - **WHEN** a declaration names a column that the artifact does not hold
 - **THEN** the render proceeds, and the stray key has no effect
 
+#### Scenario: A bar chart takes its top rows
+- **WHEN** a bar chart with no `orderBy` binds a table with a row bound of the top 10 rows by the value of the bars
+- **THEN** the resolved rows are in the order of that value, and the bars stand in it
+
+#### Scenario: A saved report draws again
+- **WHEN** a saved version of a report with a bar chart draws again
+- **THEN** the bars stand as they stood when the version was recorded, also when the version has no saved view and its chart comes from the pins
+
 #### Scenario: A bounded binding validates
 
 - **WHEN** the author binds a table with a row bound of the top 20 rows by a p-value column

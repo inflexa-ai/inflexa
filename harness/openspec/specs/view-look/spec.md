@@ -186,6 +186,21 @@ When each bar of a view has one row, the chart MUST be the bar chart of the cell
 - **WHEN** a view names `low` and `high`, and a category has three rows
 - **THEN** the result is a reason with the name of the category, and nothing is drawn
 
+### Requirement: The bars take the sort of the view
+The bars of a chart of the type `bar` MUST stand in the order of the rows. When the view has a sort by columns that the chart reads, the bars MUST take that order: a bar stands where the first of the rows that it draws stands. Texts MUST compare as in the table of an app, thus `Day 2` comes before `Day 10`. The sort MUST NOT change the color of a group or the rows of a bar. A bar with no value in the sorted column comes last. Where the chart draws the rows with no category, their bar comes after it.
+
+#### Scenario: The top genes by their value
+- **WHEN** a view of a bar chart over genes sorts by the value of the bars, the largest first
+- **THEN** the axis lists the gene with the largest value first, in the app and in the picture of the agent
+
+#### Scenario: A view with no sort
+- **WHEN** a view of a bar chart has no sort
+- **THEN** the axis lists the bars in the order of the rows, whatever their names and their values are
+
+#### Scenario: A sort by a column that the chart does not read
+- **WHEN** a view sorts by a column that is not in its chart
+- **THEN** the bars keep the order of the rows
+
 ### Requirement: A person shows or hides the samples
 
 A bar chart of means and a box plot MUST draw one point for each row over the marks when `samples` is true, and none when it is false. A null MUST draw them when each category, or each group in it, has at most 200 rows. A box plot with no samples MUST draw its outliers. The radius and the opacity of the look MUST apply to the samples.

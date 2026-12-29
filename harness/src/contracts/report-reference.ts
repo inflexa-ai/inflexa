@@ -112,7 +112,11 @@ export const ColumnMeaningSchema = z.enum(["p-value", "effect", "count", "identi
  */
 export const RowBoundSchema = z.strictObject({
     column: z.string().min(1).describe("The column that ranks the rows. The artifact must hold it, and the bound refuses a name that it does not."),
-    count: z.number().int().positive().describe("How many rows to keep. The bound takes the first rows of the ranked order."),
+    count: z
+        .number()
+        .int()
+        .positive()
+        .describe("How many rows to keep. The bound takes the first rows of the ranked order, and a `bar` chart with no `orderBy` draws its bars in it."),
     order: z
         .enum(["desc", "asc"])
         .optional()
