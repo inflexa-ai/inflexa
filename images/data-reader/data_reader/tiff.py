@@ -7,7 +7,8 @@ from data_reader.limits import MIB
 from data_reader.remote import Remote
 
 WIDTH, HEIGHT, COMPRESSION, COLORS, SAMPLES, STRIP_ROWS, PLANAR, TILE_WIDTH, TILE_HEIGHT = 256, 257, 259, 262, 277, 278, 284, 322, 323
-_NEEDED = {WIDTH, HEIGHT, COMPRESSION, COLORS, SAMPLES, STRIP_ROWS, PLANAR, TILE_WIDTH, TILE_HEIGHT}
+PURPOSE = 254
+_NEEDED = {PURPOSE, WIDTH, HEIGHT, COMPRESSION, COLORS, SAMPLES, STRIP_ROWS, PLANAR, TILE_WIDTH, TILE_HEIGHT}
 # The places of the restart marks in the one JPEG picture of a page of Hamamatsu. The library unpacks only the parts that a read needs.
 RESTARTS = 65426
 STRIPS = 273
