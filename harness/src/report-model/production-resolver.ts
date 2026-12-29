@@ -26,6 +26,7 @@ import { DEFAULT_PARSERS } from "hyparquet/src/convert.js";
 import { z } from "zod";
 
 import type { ArtifactFileReference, ArtifactTableReference, ArtifactValueReference, Reference, UnresolvedReference } from "../contracts/report-reference.js";
+import { tableStart } from "../input-scan/delimited-table.js";
 import { delimitedRecords } from "../lib/delimited.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { ownBuffer, withDecodeSlot } from "../lib/host-workers.js";
@@ -192,6 +193,7 @@ export function detectFormat(path: string): TabularFormat | undefined {
         case ".csv":
             return "csv";
         case ".tsv":
+        case ".maf":
             return "tsv";
         case ".json":
             return "json";
@@ -326,7 +328,7 @@ function setCell(row: Row, column: string, value: string | number): void {
  * before, and a refusal drops them and gives the exact cells. The walk holds no more than the budget.
  */
 function decodeDelimited(text: string, delimiter: string, options: TableDecodeOptions): TableDecode {
-    const records = delimitedRecords(text, delimiter);
+    const records = delimitedRecords(text.slice(tableStart(text, delimiter).header), delimiter);
     const first = records.next();
     if (first.done === true) return { kind: "rows", columns: [], rows: [], totalRows: 0, cut: false };
     const header = first.value;
@@ -381,7 +383,7 @@ function decodeDelimited(text: string, delimiter: string, options: TableDecodeOp
 }
 
 /**
- * Parse a delimited file into rows. The first record is the header. A ragged record and a repeated header
+ * Parse a delimited file into rows. The first record below the comments is the header. A ragged record and a repeated header
  * name are structural doubt, thus each gives back `undefined` and the file falls through.
  */
 export function parseDelimited(text: string, delimiter: string): Row[] | undefined {

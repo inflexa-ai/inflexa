@@ -20,18 +20,22 @@ export function textPrefix(bytes: Uint8Array, more: boolean): TextPrefix | undef
     return { text: new TextDecoder().decode(window), cut: more || bytes.length > window.length };
 }
 
-export type Delimiter = { readonly char: string; readonly name: string; /** The format whose name states this delimiter. */ readonly format?: string };
+export type Delimiter = {
+    readonly char: string;
+    readonly name: string;
+    /** The formats whose names state this delimiter. */ readonly formats?: readonly string[];
+};
 
 const DELIMITERS: readonly Delimiter[] = [
-    { char: ",", name: "comma", format: "csv" },
-    { char: "\t", name: "tab", format: "tsv" },
+    { char: ",", name: "comma", formats: ["csv"] },
+    { char: "\t", name: "tab", formats: ["tsv", "maf"] },
     { char: ";", name: "semicolon" },
     { char: "|", name: "pipe" },
 ];
 
 /** Whether the name of a format says that its files are delimited tables. */
 export function isDelimitedFormat(format: string | undefined): boolean {
-    return format !== undefined && DELIMITERS.some((delimiter) => delimiter.format === format);
+    return format !== undefined && DELIMITERS.some(({ formats }) => formats?.includes(format));
 }
 
 export type DelimitedTable = {
@@ -49,7 +53,11 @@ export type DelimitedTable = {
 
 /** The table at the start of a text, or `undefined` for a text that is no table. */
 export function delimitedTable({ text, cut }: TextPrefix, format: string): DelimitedTable | undefined {
-    const { comments, body } = belowComments(text);
+    let [commentLines, marked]: [number, string | undefined] = [0, undefined];
+    const above = hashLines(text);
+    let next = above.next();
+    for (; next.done !== true; next = above.next()) [commentLines, marked] = [commentLines + 1, next.value.line];
+    const body = text.slice(next.value);
     const delimiter = delimiterOf(body, format);
     if (delimiter === undefined) return undefined;
 
@@ -65,27 +73,48 @@ export function delimitedTable({ text, cut }: TextPrefix, format: string): Delim
     const names = first ?? part?.slice(0, -1) ?? [];
     if (names.length === 0) return undefined;
 
-    const marked = comments.at(-1);
     const markedNames = marked === undefined ? undefined : hashHeaderOf(marked, delimiter, names.length);
     const header = markedNames ?? names;
     const records = markedNames === undefined || first === undefined ? below : [first, ...below];
     const whole = (cut || !broken) && records.every((record) => record.length === header.length);
-    return { delimiter, commentLines: comments.length - (markedNames === undefined ? 0 : 1), header, records: whole ? records : undefined };
+    return { delimiter, commentLines: commentLines - (markedNames === undefined ? 0 : 1), header, records: whole ? records : undefined };
 }
 
-/** The lines with a hash at the start of a text, and the text below them. Empty lines between them belong to neither. */
-function belowComments(text: string): { readonly comments: readonly string[]; readonly body: string } {
-    const comments: string[] = [];
+/** Each line with a hash at the start of a text, with its place. The return value is the place of the text below them. Empty lines between them belong to neither. */
+function* hashLines(text: string): Generator<{ readonly line: string; readonly start: number }, number> {
     let start = 0;
     while (start < text.length) {
         let end = start;
         while (end < text.length && text[end] !== "\n" && text[end] !== "\r") end++;
         const line = text.slice(start, end);
-        if (line.startsWith("#")) comments.push(line);
+        if (line.startsWith("#")) yield { line, start };
         else if (line.trim() !== "") break;
         start = end + 1;
     }
-    return { comments, body: text.slice(start) };
+    return start;
+}
+
+/**
+ * The places of the header line and of the first line with no hash, for a reader of the whole table. The lines with a hash
+ * right above that line belong to the table when they have as many cells: `numpy.savetxt` writes its header as `# a,b`,
+ * and a name of a first row can start with a hash too.
+ */
+export function tableStart(text: string, delimiter: string): { readonly header: number; readonly body: number } {
+    const widthOf = (part: string): number | undefined => {
+        const [first] = delimitedRecords(part, delimiter);
+        return first?.length;
+    };
+    let run: { readonly start: number; readonly width: number | undefined } | undefined;
+    const lines = hashLines(text);
+    let next = lines.next();
+    while (next.done !== true) {
+        const width = widthOf(next.value.line);
+        if (run === undefined || run.width !== width) run = { start: next.value.start, width };
+        next = lines.next();
+    }
+    const body = next.value;
+    const width = widthOf(text.slice(body));
+    return { header: run !== undefined && (width === undefined || width === run.width) ? run.start : body, body };
 }
 
 /** The names of a header that starts with a hash, for example `#chrom`. A hash before a space or a hash opens a comment. */
@@ -104,7 +133,7 @@ function delimiterOf(body: string, format: string): Delimiter | undefined {
         const [first] = delimitedRecords(body, char);
         return first?.length ?? 0;
     };
-    const stated = DELIMITERS.find((delimiter) => delimiter.format === format);
+    const stated = DELIMITERS.find(({ formats }) => formats?.includes(format));
     if (stated !== undefined && widthOf(stated) > 1) return stated;
     let best: { readonly delimiter: Delimiter; readonly width: number } | undefined;
     for (const delimiter of DELIMITERS) {
