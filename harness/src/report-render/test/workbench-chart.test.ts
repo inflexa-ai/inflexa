@@ -577,3 +577,204 @@ describe("the paint of many points", () => {
         expect(paintOf({ type: "scatter", x: "x", y: "y", color: "depth" }, rows(12_000))).toEqual([false]);
     });
 });
+
+describe("the types that only a report had", () => {
+    const PARTS: readonly ChartRow[] = [
+        { sample: "gone", cells: 9, kind: "T_cell" },
+        { sample: "S1", cells: 30, kind: "T_cell" },
+        { sample: "S1", cells: 10, kind: "B_cell" },
+        { sample: "S2", cells: 15, kind: "B_cell" },
+        { sample: "S2", kind: "T_cell" },
+    ];
+    const filters: TableInput["filters"] = [{ kind: "set", column: "sample", values: ["gone"], exclude: true }];
+    const marksOf = ({ rows }: WorkbenchChart): unknown[] => rows.map((marks) => (marks instanceof Uint32Array ? [...marks] : marks?.map((mark) => [...mark])));
+
+    it.each(["stacked-bar", "normalized-bar"] as const)("scenario: The rows of the parts of a %s", (type) => {
+        const chart = chartOf(viewOf({ type, x: "sample", y: "cells", group: "kind" }, { filters }), PARTS);
+
+        expect(marksOf(chart)).toEqual([
+            [[1], []],
+            [[2], [3]],
+        ]);
+        expect([...chart.colors.keys()]).toEqual(["T_cell", "B_cell"]);
+        expect(seriesOf(chart.option).map(({ name }) => name)).toEqual(["T_cell", "B_cell"]);
+    });
+
+    it("scenario: The rows of a polygon of a radar", () => {
+        const chart = chartOf(viewOf({ type: "radar", x: "sample", y: "cells", group: "kind" }, { filters }), PARTS);
+
+        expect(marksOf(chart)).toEqual([[[1], [2, 3]]]);
+        expect(chart.colors).toEqual(
+            new Map([
+                ["T_cell", CHART_PALETTE[0]],
+                ["B_cell", CHART_PALETTE[1]],
+            ]),
+        );
+    });
+
+    it("scenario: The slices of a pie and of a donut", () => {
+        const slices: readonly ChartRow[] = [
+            { sample: "gone", kind: "NK", cells: 1 },
+            { sample: "S1", kind: "T_cell", cells: 5 },
+            { sample: "S1", kind: "B_cell", cells: 3 },
+        ];
+        const pie = { type: "pie", group: "kind", value: "cells" } as const;
+        const [full, donut] = [pie, { ...pie, donut: true }].map((chart) => chartOf(viewOf(chart, { filters }), slices));
+
+        expect(full && marksOf(full)).toEqual([[[1], [2]]]);
+        expect([...(full?.colors.keys() ?? [])]).toEqual(["T_cell", "B_cell"]);
+        expect(seriesOf(full?.option ?? {})[0]?.radius).toBe("55%");
+        expect(seriesOf(donut?.option ?? {})[0]?.radius).toEqual(["35%", "55%"]);
+        expect(donut && marksOf(donut)).toEqual(full && marksOf(full));
+    });
+
+    it("scenario: The row of the head of a lollipop", () => {
+        const mutations: readonly ChartRow[] = [
+            { position: 100, count: 2, change: "R100*" },
+            { position: 600, count: 40, change: "V600E" },
+            { position: 469, change: "G469A" },
+            { position: 12, count: 7, change: "G12D" },
+        ];
+
+        expect(
+            pointsOf(chartOf(viewOf({ type: "lollipop", x: "position", y: "count", label: "change" }), mutations)).map(({ row, pair }) => ({ row, pair })),
+        ).toEqual([
+            { row: 1, pair: { name: "V600E", value: [600, 40] } },
+            { row: 3, pair: { name: "G12D", value: [12, 7] } },
+            { row: 0, pair: { name: "R100*", value: [100, 2] } },
+        ]);
+    });
+
+    it("scenario: A place on a locus plot is a p value", () => {
+        const variants: readonly ChartRow[] = [
+            { position: 1_300_000, p: 0.001, r2: 1 },
+            { position: 1_000_000, p: 0.01 },
+            { position: 1_200_000, p: 0.1, r2: 0.2 },
+            { position: 1_100_000, p: 0, r2: 0.9 },
+        ];
+        const chart = chartOf(viewOf({ type: "locuszoom", x: "position", y: "p", color: "r2" }), variants);
+        const drawn = pointsOf(chart).map(({ row, pair }) => [row, optionList(parseUnknownRecord(pair)?.value ?? pair)[0]]);
+
+        expect(chart.axes.y.scale).toBe("neg_log10");
+        expect(new Set(drawn.map(([row]) => row))).toEqual(new Set([0, 1, 2, 3]));
+        for (const [row, position] of drawn) expect(position).toBe(variants[Number(row)]?.position);
+    });
+
+    it("a mark that does not draw has no row", () => {
+        const none: readonly ChartRow[] = [
+            { sample: "S1", kind: "T_cell", cells: 0 },
+            { sample: "S1", kind: "B_cell", cells: 0 },
+            { sample: "S2", kind: "T_cell", cells: 4 },
+        ];
+        expect(marksOf(chartOf(viewOf({ type: "normalized-bar", x: "sample", y: "cells", group: "kind" }), none))).toEqual([
+            [[], [2]],
+            [[], []],
+        ]);
+        const slices: readonly ChartRow[] = [{ kind: "T_cell", cells: 4 }, { kind: "B_cell" }, { kind: "NK", cells: 0 }];
+        expect(marksOf(chartOf(viewOf({ type: "pie", group: "kind", value: "cells" }), slices))).toEqual([[[0], [], []]]);
+    });
+
+    it("a pie of only zeros draws no slice", () => {
+        const picture = deriveView(viewOf({ type: "pie", group: "kind", value: "cells" }), {
+            table: tableOf([{ kind: "a", cells: 0 }]),
+            trees: {},
+        })._unsafeUnwrap();
+
+        expect(seriesOf(picture.option)[0]).toMatchObject({ type: "pie", stillShowZeroSum: false });
+    });
+
+    it("the lead of a locus keeps its name", () => {
+        const variants = [
+            { position: 1_000_000, p: 1e-9, r2: 1, rs: "rs7" },
+            { position: 1_200_000, p: 0.1, r2: 0.2, rs: "rs8" },
+        ];
+        const { option } = chartOf(viewOf({ type: "locuszoom", x: "position", y: "p", color: "r2", label: "rs" }), variants);
+        const lead = seriesOf(option).find(({ name }) => name === "Lead variant");
+
+        expect(optionList(lead?.data)[0]).toMatchObject({ name: "rs7" });
+    });
+
+    it("a value of a track does not change the color of a class with its name", () => {
+        const rows = ["one", "two"].map((kind, index) => ({
+            sample: `S${String(index)}`,
+            gene: "TP53",
+            kind,
+            arm: "one",
+        }));
+        const chart = { type: "oncoprint", x: "sample", y: "gene", value: "kind" } as const;
+        const colorOf = (view: ChartView): unknown => chartOf(view, rows).colors.get("one");
+
+        expect(colorOf(viewOf({ ...chart, tracks: ["arm"] }))).toBe(colorOf(viewOf(chart)));
+    });
+
+    it("two names with one text in the legend have one color, as the agent sees them", () => {
+        const rows = ["A_b", "A b", "C"].map((kind) => ({ sample: "S1", kind, cells: 3 }));
+        const { colors } = chartOf(viewOf({ type: "radar", x: "sample", y: "cells", group: "kind" }), rows);
+
+        expect([...colors.values()]).toEqual([CHART_PALETTE[0], CHART_PALETTE[0], CHART_PALETTE[1]]);
+    });
+
+    it("a category with a control character finds its own row", () => {
+        const [first, second] = [
+            { sample: "a\0string:b", kind: "c" },
+            { sample: "a", kind: "b\0string:c" },
+        ];
+        const rows = [
+            { ...first, cells: 1 },
+            { ...second, cells: 2 },
+        ];
+
+        expect(marksOf(chartOf(viewOf({ type: "stacked-bar", x: "sample", y: "cells", group: "kind" }), rows))).toEqual([
+            [[0], []],
+            [[], [1]],
+        ]);
+    });
+
+    it("scenario: The classes of an oncoprint have their colors", () => {
+        const rows = [
+            { sample: "S1", gene: "TP53", class: "Missense_Mutation" },
+            { sample: "S2", gene: "TP53", class: "Nonsense_Mutation" },
+        ];
+        const { colors, option } = chartOf(viewOf({ type: "oncoprint", x: "sample", y: "gene", value: "class" }), rows);
+
+        expect([...colors.keys()]).toEqual(["Missense Mutation", "Nonsense Mutation"]);
+        expect<unknown[]>([...colors.values()]).toEqual(
+            seriesOf(option)
+                .filter(({ type }) => type === "bar")
+                .slice(0, 2)
+                .map(({ itemStyle }) => parseUnknownRecord(itemStyle)?.color),
+        );
+    });
+
+    it.each<NonNullable<TableInput["chart"]>>([
+        { type: "oncoprint", x: "sample", y: "gene", value: "class" },
+        { type: "lollipop", x: "place", y: "place", group: "class" },
+        { type: "oncoprint", x: "sample", y: "gene", value: "gene", tracks: ["class"] },
+    ])("a $type with a class for each row gives a reason", (chart) => {
+        const rows = Array.from({ length: 51 }, (_, index) => ({ sample: `S${String(index)}`, gene: "TP53", class: `C${String(index)}`, place: index + 1 }));
+        const drawn = deriveView(viewOf(chart), { table: tableOf(rows), trees: {} });
+
+        expect(drawn._unsafeUnwrapErr()).toContain("51 classes");
+    });
+
+    it("scenario: A share stays the share of the whole when a part is hidden", () => {
+        const view = viewOf({ type: "normalized-bar", x: "sample", y: "cells", group: "kind" }, { filters, look: { hiddenGroups: ["T_cell"] } });
+        const picture = deriveView(view, { table: tableOf(PARTS), trees: {} })._unsafeUnwrap();
+
+        for (const { option, facts } of [chartOf(view, PARTS), picture]) {
+            const [hidden, shown] = seriesOf(option).map(({ data }) => data);
+            expect(isUnknownArray(hidden) && hidden.every((part) => typeof part !== "number")).toBe(true);
+            expect(shown).toEqual([0.25, 1]);
+            expect(facts.leftOut).toEqual([]);
+        }
+    });
+
+    it("scenario: A hidden part and a limit of a stacked bar", () => {
+        const chart = { type: "stacked-bar", x: "sample", y: "cells", group: "kind" } as const;
+        const { option, facts, rows } = chartOf(viewOf(chart, { filters, look: { hiddenGroups: ["T_cell"] }, axes: { y: { max: 20 } } }), PARTS);
+
+        expect(rows[0]?.every((mark) => typeof mark !== "number" && mark.length === 0)).toBe(true);
+        expect(option.yAxis).toMatchObject({ max: 20 });
+        expect(facts.leftOut).toEqual([]);
+    });
+});

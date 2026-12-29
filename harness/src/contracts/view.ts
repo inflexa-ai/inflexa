@@ -330,35 +330,8 @@ export const VIEW_CHARTS = {
     }),
 } satisfies Record<ChartType, z.ZodType>;
 
-export const ViewChartSchema = z.discriminatedUnion("type", [
-    VIEW_CHARTS.heatmap,
-    VIEW_CHARTS.upset,
-    VIEW_CHARTS.km,
-    VIEW_CHARTS.violin,
-    VIEW_CHARTS.forest,
-    VIEW_CHARTS.dotplot,
-    VIEW_CHARTS.volcano,
-    VIEW_CHARTS.ma,
-    VIEW_CHARTS.manhattan,
-    VIEW_CHARTS.qq,
-    VIEW_CHARTS.pca,
-    VIEW_CHARTS.roc,
-    VIEW_CHARTS.gsea,
-    VIEW_CHARTS.sankey,
-    VIEW_CHARTS.scatter,
-    VIEW_CHARTS.embedding,
-    VIEW_CHARTS.bar,
-    VIEW_CHARTS.line,
-    VIEW_CHARTS.histogram,
-    VIEW_CHARTS.box,
-    VIEW_CHARTS.pie,
-    VIEW_CHARTS.radar,
-    VIEW_CHARTS["stacked-bar"],
-    VIEW_CHARTS["normalized-bar"],
-    VIEW_CHARTS.oncoprint,
-    VIEW_CHARTS.lollipop,
-    VIEW_CHARTS.locuszoom,
-]);
+const { heatmap, ...others } = VIEW_CHARTS;
+export const ViewChartSchema = z.discriminatedUnion("type", [heatmap, ...Object.values(others)]);
 export type ViewChart = z.infer<typeof ViewChartSchema>;
 export type ViewChartType = ViewChart["type"];
 

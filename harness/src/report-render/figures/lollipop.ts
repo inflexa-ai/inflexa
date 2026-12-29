@@ -30,9 +30,10 @@ import {
     toNumber,
     valueAxis,
     valueAxisTitle,
+    SERIES_ROWS_MEMBER,
 } from "./common.js";
 import type { FigureContext, FigureModule, FigureTrack } from "./index.js";
-import { classColors, classOf, legendClasses } from "./oncoprint.js";
+import { classColors, classFault, classOf, legendClasses } from "./oncoprint.js";
 
 /** The semantic title of the position axis and of the count axis. */
 const POSITION_TITLE = "Amino-acid position";
@@ -71,6 +72,8 @@ export const LOLLIPOP_FIGURE: FigureModule = { reads: new Set(["x", "y", "group"
 /** One plotted mutation: the row, its position, and its count. */
 type Stem = {
     readonly row: ChartRow;
+    /** The place of the row in the rows of the chart. */
+    readonly index: number;
     readonly x: number;
     readonly y: number;
 };
@@ -106,30 +109,27 @@ function deriveLollipop(block: ChartBlock, rows: readonly ChartRow[], context: F
     }
 
     const stems: Stem[] = [];
-    for (const row of rows) {
+    for (const [index, row] of rows.entries()) {
         const x = toNumber(row[position.value]);
         const y = toNumber(row[count.value]);
         // A row with no class falls in no stem series, thus it takes no label and no room on the axis either.
-        if (x !== null && y !== null && (group === undefined || classOf(row, group) !== undefined)) stems.push({ row, x, y });
+        if (x !== null && y !== null && (group === undefined || classOf(row, group) !== undefined)) stems.push({ row, index, x, y });
     }
     const boxes = context.track === undefined ? ok(undefined) : domainBoxes(context.blockId, context.track);
     if (boxes.isErr()) return err(boxes.error);
     const length = axisLength(stems, context.track, boxes.value);
 
     const classes = group === undefined ? [] : legendClasses(rows, group);
+    const tooMany = group === undefined ? undefined : classFault(context.blockId, group, classes);
+    if (tooMany !== undefined) return err(tooMany);
+    const stemsOf = new Map<string, Stem[]>(classes.map((name) => [name, []]));
+    if (group !== undefined) for (const stem of stems) stemsOf.get(classOf(stem.row, group) ?? "")?.push(stem);
     const colors = classColors(classes);
     const stemTitle = valueAxisTitle(context.labels, count.value, COUNT_TITLE);
     const series: EchartOption[] =
         group === undefined
             ? [stemSeries(stemTitle, CHART_PALETTE[0], stems, label)]
-            : classes.map((name, index) =>
-                  stemSeries(
-                      categoryName(name),
-                      colors[index] ?? CHART_PALETTE[0],
-                      stems.filter((stem) => classOf(stem.row, group) === name),
-                      label,
-                  ),
-              );
+            : classes.map((name, index) => stemSeries(categoryName(name), colors[index] ?? CHART_PALETTE[0], stemsOf.get(name) ?? [], label));
     if (label !== undefined) series.push(labelSeries(stems, label));
 
     const positionTitle = valueAxisTitle(context.labels, position.value, POSITION_TITLE);
@@ -231,6 +231,7 @@ function byCount(stems: readonly Stem[]): Stem[] {
 
 /** One series of stems through the stem renderer, in one color. Each item names its row by the label column. */
 function stemSeries(name: string, color: string, stems: readonly Stem[], label: string | undefined): EchartOption {
+    const drawn = byCount(stems);
     return {
         type: "custom",
         name,
@@ -238,7 +239,8 @@ function stemSeries(name: string, color: string, stems: readonly Stem[], label: 
         encode: { x: 0, y: 1 },
         itemStyle: { color },
         tooltip: { formatter: "{a}<br/>{b}" },
-        data: byCount(stems).map((stem) => ({ name: label === undefined ? "" : String(stem.row[label] ?? ""), value: [stem.x, stem.y] })),
+        [SERIES_ROWS_MEMBER]: Uint32Array.from(drawn, (stem) => stem.index),
+        data: drawn.map((stem) => ({ name: label === undefined ? "" : String(stem.row[label] ?? ""), value: [stem.x, stem.y] })),
     };
 }
 

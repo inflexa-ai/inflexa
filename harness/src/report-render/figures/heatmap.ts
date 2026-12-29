@@ -143,7 +143,8 @@ function present(blockId: string, rows: readonly ChartRow[], context: FigureCont
 
 /** The key of one pair. The key carries the type of each cell, thus the number `1` and the text `"1"` stay two categories. */
 function pairKey(xCell: Cell | undefined, yCell: Cell | undefined): string {
-    return `${cellKey(xCell)} ${cellKey(yCell)}`;
+    const key = cellKey(xCell);
+    return `${key.length}:${key} ${cellKey(yCell)}`;
 }
 
 /** The key of one cell. */
