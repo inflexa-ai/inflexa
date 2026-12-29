@@ -13,6 +13,7 @@ from data_reader.limits import GENOME_HEAD_BYTES, GENOTYPES, MIB
 from data_reader.remote import Range, Remote
 from data_reader.report import Report
 from data_reader.request import Place, Read, Variants
+from data_reader.short import short
 
 _FIRST = b"##fileformat=VCF"
 _PIECE_BYTES = 8 * MIB
@@ -21,8 +22,6 @@ _FIXED = 8
 _CONTIG = re.compile(r"##contig=<(.*)>")
 _ID, _LENGTH = re.compile(r"(?:^|,)ID=([^,]+)"), re.compile(r"(?:^|,)length=([0-9]{1,18})(?:,|$)")
 _END = re.compile(rb"(?:^|;)END=([0-9]{1,18})(?:;|$)")
-# The text of an allele or of an ID can have a million bases. An answer has this many of its letters.
-_TEXT = 100
 # The other alleles of one variant that an answer names.
 _SHOWN = 10
 _ALLELES = re.compile(rb"[/|]")
@@ -184,13 +183,13 @@ class _Record:
     def told(self, shown: dict[str, int]) -> dict[str, Any]:
         return {
             "position": self.first,
-            "id": None if self._id == "." else _short(self._id),
-            "ref": _short(self._ref),
-            "alts": [_short(alt) for alt in self._alts[:_SHOWN]],
+            "id": None if self._id == "." else short(self._id),
+            "ref": short(self._ref),
+            "alts": [short(alt) for alt in self._alts[:_SHOWN]],
             "altCount": len(self._alts),
             "kind": self.kind,
             "quality": self._quality,
-            "filter": None if self._filter == "." else _short(self._filter),
+            "filter": None if self._filter == "." else short(self._filter),
             "genotypes": self._counts(),
             "samples": {name: self._genotype(self._fields[at]) for name, at in shown.items()},
         }
@@ -213,15 +212,11 @@ class _Record:
 
         depths = told.get(b"AD", b"").split(b",")
         return {
-            "genotype": _short(told[b"GT"].decode("latin-1")) if b"GT" in told else None,
+            "genotype": short(told[b"GT"].decode("latin-1")) if b"GT" in told else None,
             "depth": number(b"DP"),
             "quality": number(b"GQ"),
             "alleleDepths": [int(one) for one in depths[: _SHOWN + 1]] if all(one.isdigit() and len(one) < 16 for one in depths) else None,
         }
-
-
-def _short(text: str) -> str:
-    return text if len(text) <= _TEXT else f"{text[:_TEXT]}…"
 
 
 def _genotype_of(text: bytes) -> str:

@@ -344,6 +344,17 @@ def test_a_series_with_its_segments(volumes: Volumes, form: UID) -> None:
         np.testing.assert_allclose(part["volume"], held.sum() * 0.9 * 0.7 * 2)
 
 
+def test_a_long_name_of_a_segment(volumes: Volumes) -> None:
+    """A model completed a name that ended with no sign to a wrong one."""
+    series = slices(stored())
+    names = save(volumes, series)
+    made = segments(series, np.ones((*stored().shape, 1), "u1"))
+    made.SegmentSequence[0].SegmentLabel = "Lesion in the upper lobe of the left lung " * 4
+    made.save_as(volumes.folder / "seg.dcm")
+    [part] = volumes.parts(*names, "seg.dcm", mask=True)
+    assert part["name"] == "Lesion in the upper lobe of the left lung Lesion in the upper lobe of the left lung Lesion in… (cut)"
+
+
 def test_a_mask_on_each_second_slice(volumes: Volumes) -> None:
     """The gaps between its frames are two steps, and the volume is still the one of its voxels."""
     values = stored()

@@ -501,7 +501,7 @@ type VariantsAnswer = {
 ```
 
 - `coverage` counts as `samtools depth` does: a read covers its own bases, and not the ones of a deletion or of an intron. The two reads of one pair that overlap count two times. All places together have at most 10,000,000 bases.
-- A text of an allele, an ID, or a filter with more than 100 characters ends with `…`.
+- A text of an allele, an ID, a filter, or a genotype has at most 100 characters. A longer one ends with `… (cut)`, and the name of a segment too.
 - A place gets each line whose bases touch it, from `POS` to the end of `REF` or to `END`.
 - A sequence that a BAM file does not have, and a sample that a VCF file does not have, give `not_found`. A VCF file does not name each of its sequences, thus a place there with no line has zeros. When its head names none, the facts have the ones of its index or of its lines, with a `length` of `null`. A place after the end of a sequence of a BAM file gives 400.
 - A file with no end block (one that is cut), a block with a wrong checksum, an index that does not end at the last record of the file, a quality that is no number, a CRAM file, and a read with its steps in a tag give `unsupported`.
