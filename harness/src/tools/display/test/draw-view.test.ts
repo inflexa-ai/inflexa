@@ -602,7 +602,7 @@ describe("a view that does not draw", () => {
             signal: undefined,
         });
 
-        expect(drawn._unsafeUnwrapErr()).toEqual({ kind: "no_picture", reason: "the picture did not draw (timed out); plot fewer points" });
+        expect(drawn._unsafeUnwrapErr()).toEqual({ kind: "no_picture", reason: `the chart has more marks than a picture can hold; ${LESS}` });
     });
 
     describe("the host reads the answer of the worker as data from outside", () => {
@@ -778,7 +778,117 @@ describe("the check of the input", () => {
     });
 });
 
+const LESS = "nothing was drawn, and you did not see a picture; add a filter, keep the top rows in a smaller table, or show the table itself";
+
 describe("a view has a bounded draw", () => {
+    /** The columns hold the row, its half and its quarter, a group of two, and a number. */
+    const manyRows = (count: number, nameChars = 0): string =>
+        csvOf(
+            Array.from({ length: count }, (_, i) => ({
+                name: `N${String(i)}`.padEnd(nameChars, "x"),
+                pair: `P${String(Math.floor(i / 2))}`.padEnd(nameChars, "x"),
+                arm: i % 2 === 0 ? "a" : "b",
+                place: i,
+                from: (i % 2) * 10,
+                to: (i % 2) * 10 + 8,
+                value: 1 + ((i * 7919) % 997) / 100,
+                low: 0,
+                high: 12,
+            })),
+        );
+    const BARS = { x: "pair", y: "value", group: "arm" };
+    const LIMITED: ReadonlyArray<readonly [string, object, number]> = [
+        ["bar chart has %s bars", { type: "bar", x: "name", y: "value" }, 30_000],
+        ["bar chart has %s bars with an error bar", { type: "bar", x: "name", y: "value", low: "low", high: "high" }, 10_000],
+        ["stacked bar chart has %s parts", { type: "stacked-bar", ...BARS }, 30_000],
+        ["normalized bar chart has %s parts", { type: "normalized-bar", ...BARS }, 30_000],
+        ["waterfall plot has %s bars", { type: "waterfall", x: "name", y: "value" }, 30_000],
+        ["dot plot has %s dots", { type: "dotplot", x: "arm", y: "pair", size: "value" }, 7_500],
+        ["lollipop plot has %s mutations", { type: "lollipop", x: "place", y: "value" }, 20_000],
+        ["swimmer plot has %s periods and events", { type: "swimmer", y: "pair", low: "from", high: "to" }, 10_000],
+        ["Sankey diagram has %s flows", { type: "sankey", x: "name", y: "arm", value: "value" }, 5_000],
+        ["pie has %s slices", { type: "pie", group: "name", value: "value" }, 5_000],
+        ["radar chart has %s corners", { type: "radar", x: "pair", y: "value", group: "arm" }, 5_000],
+        ["forest plot has %s terms", { type: "forest", y: "name", x: "value", low: "low", high: "high" }, 3_000],
+    ];
+
+    it.each(LIMITED)("scenario: A chart with more marks than a picture shows: the %s", async (marks, chart, most) => {
+        const path = `over-${String(most)}.csv`;
+        await writeFile(join(root, path), manyRows(most + 2));
+
+        expect(await refusalOf(viewOf(path, chart))).toBe(
+            `the ${marks.replace("%s", (most + 2).toLocaleString("en-US"))}, and a picture shows at most ${most.toLocaleString("en-US")}; ${LESS}`,
+        );
+    });
+
+    it.each(LIMITED)("scenario: A chart with as many marks as a picture shows, and long names: the %s", async (_marks, chart, most) => {
+        const path = `at-${String(most)}.csv`;
+        await writeFile(join(root, path), manyRows(most, 40));
+
+        expect((await tools().draw(viewOf(path, chart))).shown).toBe(true);
+    });
+
+    it("the corners that have no value count, because each one has a place in the drawing", async () => {
+        // 200 polygons over 400 axes, with one value on each axis.
+        const rows = Array.from({ length: 400 }, (_, i) => ({ axis: `A${String(i)}`, polygon: `P${String(i % 200)}`, value: 1 }));
+        await writeFile(join(root, "sparse.csv"), csvOf(rows));
+
+        expect(await refusalOf(viewOf("sparse.csv", { type: "radar", x: "axis", y: "value", group: "polygon" }))).toBe(
+            `the radar chart has 80,000 corners, and a picture shows at most 5,000; ${LESS}`,
+        );
+    });
+
+    it("the error bar of a mean counts no bar", async () => {
+        const rows = Array.from({ length: 20_000 }, (_, i) => ({ name: `N${String(i % 10_000)}`, value: 1 + (i % 7) + Math.floor(i / 10_000) }));
+        await writeFile(join(root, "many-means.csv"), csvOf(rows));
+
+        expect((await tools().draw(viewOf("many-means.csv", { type: "bar", x: "name", y: "value" }, { look: { samples: false } }))).shown).toBe(true);
+    });
+
+    it.each(["stacked-bar", "scatter", "line"])("scenario: A chart with too many groups: a %s", async (type) => {
+        const rows = Array.from({ length: 1_001 }, (_, i) => ({ x: 1, y: 1 + (i % 9), group: `G${String(i)}` }));
+        await writeFile(join(root, "groups.csv"), csvOf(rows));
+
+        expect(await refusalOf(viewOf("groups.csv", { type, x: "x", y: "y", group: "group" }))).toBe(
+            `the chart has 1,001 groups, and a picture shows at most 1,000; ${LESS}`,
+        );
+    });
+
+    it("groups that draw nothing count too", async () => {
+        const rows = Array.from({ length: 1_001 }, (_, i) => ({ x: "a", y: 0, group: `G${String(i)}` }));
+        await writeFile(join(root, "empty-groups.csv"), csvOf(rows));
+
+        expect(await refusalOf(viewOf("empty-groups.csv", { type: "normalized-bar", x: "x", y: "y", group: "group" }))).toBe(
+            `the chart has 1,001 groups, and a picture shows at most 1,000; ${LESS}`,
+        );
+    });
+
+    it("scenario: A heatmap with a side that no image has", async () => {
+        await writeFile(join(root, "long.csv"), csvOf(heatmapRows(16_001, 1)));
+
+        expect(await refusalOf(viewOf("long.csv", HEATMAP))).toBe(`the heatmap has 16,001 rows or columns, and a picture shows at most 16,000; ${LESS}`);
+    });
+
+    it("a bar that is the mean of its rows counts one time", async () => {
+        await writeFile(join(root, "means.csv"), manyRows(60_000));
+
+        expect((await drawnCard(viewOf("means.csv", { type: "bar", x: "arm", y: "value" }))).facts.rows.shown).toBe(60_000);
+    });
+
+    it("scenario: A heatmap of 1,000 genes and 100 samples", async () => {
+        const rows = heatmapRows(1_000, 100).map((row, i) => ({ ...row, z: i === 100 ? "" : (row.z ?? ""), arm: i % 100 < 50 ? "control" : "treated" }));
+        await writeFile(join(root, "expression.csv"), csvOf(rows));
+
+        const { facts, markup, figure } = await drawnCard(viewOf("expression.csv", { ...HEATMAP, tracks: ["arm"] }));
+
+        expect(facts.rows).toEqual({ file: 100_000, shown: 100_000 });
+        expect(figure).toBeUndefined();
+        // The names and the scale stay text, and only the cells are a picture.
+        for (const text of ["GENE0", "control", "treated"]) expect(markup).toContain(`>${text}</text>`);
+        expect(markup.split('href="data:image/png;base64,')).toHaveLength(2);
+        expect(Buffer.byteLength(markup)).toBeLessThan(700_000);
+    });
+
     it("scenario: A figure of many marks does not stop the host", async () => {
         const rows = Array.from({ length: 12_000 }, (_, i) => `term ${String(i)},${String(1 + (i % 9) / 10)},0.5,2.5`);
         await writeFile(join(root, "many.csv"), ["term,ratio,low,high", ...rows].join("\n"));
@@ -793,7 +903,7 @@ describe("a view has a bounded draw", () => {
 
         try {
             const result = await draw(viewOf("many.csv", { type: "forest", y: "term", x: "ratio", low: "low", high: "high" }));
-            expect(result).toEqual({ shown: false, reason: "the picture did not draw (out of memory); plot fewer points" });
+            expect(result).toEqual({ shown: false, reason: `the forest plot has 12,000 terms, and a picture shows at most 3,000; ${LESS}` });
         } finally {
             clearInterval(beat);
         }
@@ -836,12 +946,12 @@ describe("a view has a bounded draw", () => {
             signal: undefined,
         });
 
-        expect(drawn._unsafeUnwrapErr().reason).toBe("the picture of the figure is too large for the chat; plot fewer rows");
+        expect(drawn._unsafeUnwrapErr()).toEqual({ kind: "no_picture", reason: `the picture of the chart is too large for the chat; ${LESS}` });
     });
 
     it.each([
         ["scenario: A heatmap of 100 genes and 100 samples", 100, true],
-        ["scenario: A heatmap of 200 genes and 100 samples", 200, false],
+        ["scenario: A heatmap of 200 genes and 100 samples", 200, true],
     ])("%s", async (_name, genes, interactive) => {
         await writeFile(join(root, `large-${String(genes)}.csv`), csvOf(heatmapRows(genes, 100)));
 
