@@ -424,7 +424,7 @@ describe("createReportSessionAgent", () => {
     test("the prompt proposes an outline for a brief with no findings, and adds no block before the answer", () => {
         expect(reportSessionPrompt).toContain("When the brief has no Findings section, the brief is thin.");
         expect(reportSessionPrompt).toContain("propose an outline");
-        expect(reportSessionPrompt).toContain("Then end your turn, and add no block.");
+        expect(reportSessionPrompt).toContain("Ask if it is right, end your turn, and add no block.");
         expect(reportSessionPrompt).toContain("never each result of the");
     });
 

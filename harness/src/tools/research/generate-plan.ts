@@ -88,7 +88,7 @@ import { DEFAULT_SANDBOX_MAX_STEPS } from "../../config/resource-limits.js";
 import { plannerSystemPrompt } from "../../prompts/planner.js";
 import { hydratePlanSteps, PlannerPlanSchema, type GeneratePlanOutput, type PlannerPlan, type PlanningAgentOutput } from "../../schemas/plan-schemas.js";
 import { claimTitlesOf, planOutline } from "../../schemas/plan-view.js";
-import { ClaimViewSchema, RunnerBriefSchema, type ClaimView, AnalysisPlanSchema } from "../../schemas/workflow-state.js";
+import { ClaimViewSchema, RunnerBriefSchema, type ClaimView } from "../../schemas/workflow-state.js";
 import { validatePlan } from "../../schemas/validate-plan.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import type { LogFields, Logger } from "../../lib/logger.js";
@@ -404,36 +404,6 @@ export function plannerSalvage(terminal: readonly Pick<Tool, "id">[], stopsAtPla
         hasOutcome: (steps) => selectedOutcomeOf(steps) !== null,
         stopWhen: stopsAtPlan ? endsWithAcceptedPlan : undefined,
     };
-}
-
-// ── Prior plan serialization (iteration context) ───────────────────
-
-/**
- * Format a loaded prior plan as a markdown block the planner can read —
- * narrative + one line per step. Used only when `parentPlanId` is set.
- */
-export function formatPriorPlan(parentPlanId: string, plan: unknown): string | null {
-    const parsed = AnalysisPlanSchema.safeParse(plan);
-    if (!parsed.success) return null;
-    const p = parsed.data;
-
-    const stepLines = p.steps.map((s) => {
-        const deps = s.depends_on.length ? ` [deps: ${s.depends_on.join(", ")}]` : "";
-        const agent = s.agent ? ` (${s.agent})` : "";
-        return `- **${s.id}**${agent}: ${s.name} — ${s.question}${deps}`;
-    });
-
-    return [
-        `## Prior Plan (${parentPlanId} — being iterated)`,
-        "",
-        ...(p.analytical_narrative ? [`**Analytical narrative:** ${p.analytical_narrative}`, ""] : []),
-        "**Steps:**",
-        ...stepLines,
-        "",
-        "The user is revising this plan, not asking for a new one. The changes are in `## User Constraints`. " +
-            "Each step keeps its id, its agent, and its order, also a step that the user asked to change: apply the change to that step. " +
-            "Thus `depends_on` and the stored artifacts survive. Give a new id to new work only.",
-    ].join("\n");
 }
 
 // ── Data context (server-derived, never model-authored) ────────────
@@ -1399,22 +1369,13 @@ export function buildPlannerSearchTools(
  * and then what the caller gave. Each block is optional where the call holds none.
  */
 export function composePlannerSeed(parts: {
-    readonly priorPlanBlock: string | null;
     readonly dataContextBlock: string;
     readonly groundingBlock: string;
     readonly budget: PlannerBudget;
     readonly input: PlannerStart;
 }): string {
-    const { priorPlanBlock, dataContextBlock, groundingBlock, budget, input } = parts;
-    return [
-        ...(priorPlanBlock ? [priorPlanBlock, ""] : []),
-        ...(dataContextBlock ? [dataContextBlock, ""] : []),
-        groundingBlock,
-        "",
-        renderPlannerBudget(budget),
-        "",
-        composePlannerRequest(input),
-    ].join("\n");
+    const { dataContextBlock, groundingBlock, budget, input } = parts;
+    return [...(dataContextBlock ? [dataContextBlock, ""] : []), groundingBlock, "", renderPlannerBudget(budget), "", composePlannerRequest(input)].join("\n");
 }
 
 /** What a step can import: the block of the seed. `census` is the listing of `list_available_packages`. */
@@ -1469,7 +1430,7 @@ type PlannerSeed =
           /** The request that the plan stores: the question of the call, else the request of the plan that it revises. */
           readonly request: string;
           readonly grounding: DataGrounding["kind"];
-          readonly chars: { readonly priorPlan: number; readonly dataContext: number; readonly packages: number; readonly downloads: number };
+          readonly chars: { readonly dataContext: number; readonly packages: number; readonly downloads: number };
       };
 
 /** The planner role of `start_agent`, bound to its provider and pool. */
@@ -1544,10 +1505,8 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
             };
 
             const seed = await durably("planner.seed", async (): Promise<PlannerSeed> => {
-                // If iterating, load the parent plan so the planner sees what it is
-                // revising. Fails fast with the sanitized message submit would
-                // have surfaced — saves a wasted planner run.
-                let priorPlanBlock: string | null = null;
+                // A later turn holds the last plan in its history. The load gives the request of that plan, and it fails
+                // fast with the sanitized message that submit would give.
                 let priorRequest: string | undefined;
                 if (parentPlanId) {
                     try {
@@ -1565,15 +1524,8 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                                 },
                             };
                         }
-                        priorPlanBlock = formatPriorPlan(parentPlanId, priorPlan);
                         const stored = z.looseObject({ request: z.string() }).safeParse(priorPlan);
                         priorRequest = stored.success ? stored.data.request : undefined;
-                        // `formatPriorPlan` returns null on a stored plan that no longer parses as an
-                        // `AnalysisPlan`. Iteration then silently becomes generation-from-scratch, and
-                        // the user gets a plan that ignored everything they asked to keep.
-                        if (priorPlanBlock === null) {
-                            logger.warn("prior plan did not parse — iterating without it", { parentPlanId });
-                        }
                     } catch (err) {
                         logger.error("parent plan could not be loaded", { parentPlanId, ...logger.errorFields(err) });
                         return {
@@ -1639,7 +1591,6 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                 const groundingBlock = [packagesBlock, downloadsBlock].join("\n\n");
 
                 const prompt = composePlannerSeed({
-                    priorPlanBlock,
                     dataContextBlock,
                     groundingBlock,
                     budget: { ...PLANNER_BUDGET, timeoutMs: effectiveDeadlineMs(deps.conversation.provider, PLAN_TIMEOUT_MS) },
@@ -1650,7 +1601,6 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                     request: input.request ?? priorRequest ?? "",
                     grounding: grounding.kind,
                     chars: {
-                        priorPlan: priorPlanBlock?.length ?? 0,
                         dataContext: dataContextBlock.length,
                         packages: packagesBlock.length,
                         downloads: downloadsBlock.length,
