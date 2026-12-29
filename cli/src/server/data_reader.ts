@@ -3,6 +3,7 @@ import type { BigIntStats } from "node:fs";
 import { basename } from "node:path";
 import { promisify } from "node:util";
 
+import { dataReaderAnswer, dataReaderBody, type DataReaderFault } from "@inflexa-ai/harness/workspace/data-reader.js";
 import { randomUUIDv7 } from "bun";
 import { Hono } from "hono";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
@@ -14,6 +15,7 @@ import { getLogger } from "../lib/log.ts";
 import { present } from "../lib/present.ts";
 import { runAfter, withinDeadline } from "../lib/timer.ts";
 import { removeReaderContainer, startReaderContainer, type OnReaderStep, type ReaderFault, type RunningReader } from "../modules/infra/reader_container.ts";
+import type { AskOpenFile } from "../modules/harness/reader_questions.ts";
 import type { ServerEnv } from "./http.ts";
 import { closeHandle, DEFAULT_FILE_ROUTE_OPTS, serveHandle, versionTagOf, type OpenFile } from "./routes/files.ts";
 
@@ -67,6 +69,11 @@ export type DataReader = {
      * grant, or at once for an error. `name` is the file name that the reader sees.
      */
     grant(handle: OpenFile, facts: BigIntStats, name: string): Promise<Result<ReaderGrant, ReaderUseError>>;
+    /**
+     * The answer to one question of an agent about the open file `handle`. The caller keeps the handle, and no read uses it after
+     * the promise settles. Thus the many reads of an agent never close a file that a page has open.
+     */
+    ask: AskOpenFile;
     /** Send a read to the container. `gone` tells that the container did not answer, and the next use starts a new one. */
     read(request: Request): Promise<Result<Response, ReaderUseError | { readonly type: "gone" }>>;
     /** Remove the container that a killed server left. Each start waits for it. */
@@ -82,8 +89,10 @@ type FileListener = {
     readonly port: number;
     readonly key: KeyObject;
     readonly keyId: string;
-    /** The granted files by their secret, the oldest first. */
+    /** The granted files of the pages by their secret, the oldest first. */
     readonly files: Map<string, GrantedFile>;
+    /** The files of the questions of the agents. Each one ends with its answer, thus they are few, and they take no place of a page. */
+    readonly asked: Map<string, GrantedFile>;
     close(): Promise<void>;
 };
 
@@ -100,16 +109,40 @@ function grantName(name: string): string {
         .join("");
 }
 
+/** Why an agent gets no answer now. A start and a container that ended are each worth a new try. */
+function faultOf(error: ReaderUseError | { readonly type: "gone" }): DataReaderFault {
+    switch (error.type) {
+        case "gone":
+            return { type: "busy", message: "The data reader ended, and it starts again." };
+        case "starting":
+            return {
+                type: "busy",
+                message:
+                    error.step.reason === "download"
+                        ? "The first use downloads the data reader. Ask again in a minute."
+                        : "The data reader starts. Ask again in a moment.",
+            };
+        case "unavailable":
+            return { type: "unavailable", message: error.fault.message };
+        default: {
+            const exhaustive: never = error;
+            throw new Error(`unhandled reader error: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
+
 async function openFileListener(): Promise<FileListener> {
     const { publicKey, privateKey } = await promisify(generateKeyPair)("rsa", { modulusLength: 2048 });
     const keyId = randomUUIDv7();
     const keys = { keys: [{ ...publicKey.export({ format: "jwk" }), kid: keyId, use: "sig", alg: "RS256" }] };
     const files = new Map<string, GrantedFile>();
+    const asked = new Map<string, GrantedFile>();
 
     const app = new Hono<ServerEnv>();
     app.get("/keys", (c) => c.json(keys));
     app.get("/files/:secret", async (c) => {
-        const file = files.get(c.req.param("secret"));
+        const secret = c.req.param("secret");
+        const file = files.get(secret) ?? asked.get(secret);
         if (file === undefined) return c.body(null, 404);
         const facts = await ResultAsync.fromPromise(file.handle.stat({ bigint: true }), (cause) => cause);
         // The reader reads 412 as a file that changed.
@@ -131,9 +164,10 @@ async function openFileListener(): Promise<FileListener> {
         key: privateKey,
         keyId,
         files,
+        asked,
         close: async () => {
             await server.stop(true);
-            await Promise.all([...files.keys()].map((secret) => closeFile(files, secret)));
+            await Promise.all([files, asked].flatMap((some) => [...some.keys()].map((secret) => closeFile(some, secret))));
         },
     };
 }
@@ -229,58 +263,93 @@ export function createDataReader(opts: DataReaderOpts = DEFAULT_DATA_READER_OPTS
         return outcome.value.mapErr((fault) => ({ type: "unavailable", fault }));
     }
 
+    /** A grant for a file, and its end before its time. */
+    async function granted(
+        handle: OpenFile,
+        facts: BigIntStats,
+        name: string,
+        by: "files" | "asked",
+    ): Promise<Result<{ readonly grant: ReaderGrant; readonly end: () => Promise<void> }, ReaderUseError>> {
+        const reader = await use();
+        if (reader.isErr() || listener === null) {
+            await closeHandle(handle);
+            return reader.isErr() ? err(reader.error) : err({ type: "starting", step: begun.step });
+        }
+        const { [by]: files, key, keyId } = await listener;
+        // The stop closes the files of the listener one time, thus no file may come after it.
+        if (stopping.signal.aborted) {
+            await closeHandle(handle);
+            return err({ type: "unavailable", fault: SERVER_STOPS });
+        }
+        const secret = randomBytes(32).toString("base64url");
+        const versionTag = versionTagOf(facts);
+        const cancelEnd = runAfter((opts.grantSeconds + opts.fileGraceSeconds) * 1000, () => void closeFile(files, secret), { unref: true });
+        files.set(secret, { handle, versionTag, name, cancelEnd });
+        const [oldest] = files.keys();
+        if (files.size > MAX_OPEN_FILES && oldest !== undefined) await closeFile(files, oldest);
+
+        const issued = Math.floor(Date.now() / 1000);
+        const ends = issued + opts.grantSeconds;
+        const file = { path: grantName(name), url: `${reader.value.storageOrigin}/files/${secret}`, headers: {}, size: Number(facts.size) };
+        const content = `${base64url({ alg: "RS256", typ: "JWT", kid: keyId })}.${base64url({ aud: "data-reader", iat: issued, exp: ends, files: [file] })}`;
+        const grant = `${content}.${sign("RSA-SHA256", Buffer.from(content), key).toString("base64url")}`;
+        return ok({
+            grant: { readerUrl: READER_READ_PATH, grant, versionTag, expiresAt: new Date(ends * 1000).toISOString() },
+            end: () => closeFile(files, secret),
+        });
+    }
+
+    async function send(
+        body: ReadableStream | string | null,
+        contentType: string,
+        signal: AbortSignal,
+    ): Promise<Result<Response, ReaderUseError | { readonly type: "gone" }>> {
+        const pending = use();
+        // `use` sets `running` before its first wait, thus this is the container that the read goes to.
+        const used = running;
+        const reader = await pending;
+        if (reader.isErr()) return err(reader.error);
+        const answer = await ResultAsync.fromPromise(
+            fetch(`${reader.value.baseUrl}/read`, {
+                method: "POST",
+                // The answer passes with its `Content-Length`, thus no coding may change its length on the way.
+                headers: { "Content-Type": contentType, "Accept-Encoding": "identity" },
+                body,
+                redirect: "error",
+                signal,
+            }),
+            (cause) => cause,
+        );
+        if (answer.isOk()) return ok(answer.value);
+        if (!signal.aborted) {
+            getLogger("reader").warn({ err: answer.error }, "the data reader did not answer, the next use starts it again");
+            if (running === used) running = null;
+        }
+        return err({ type: "gone" });
+    }
+
     return {
         async grant(handle, facts, name) {
-            const reader = await use();
-            if (reader.isErr() || listener === null) {
-                await closeHandle(handle);
-                return reader.isErr() ? err(reader.error) : err({ type: "starting", step: begun.step });
-            }
-            const { files, key, keyId } = await listener;
-            // The stop closes the files of the listener one time, thus no file may come after it.
-            if (stopping.signal.aborted) {
-                await closeHandle(handle);
-                return err({ type: "unavailable", fault: SERVER_STOPS });
-            }
-            const secret = randomBytes(32).toString("base64url");
-            const versionTag = versionTagOf(facts);
-            const cancelEnd = runAfter((opts.grantSeconds + opts.fileGraceSeconds) * 1000, () => void closeFile(files, secret), { unref: true });
-            files.set(secret, { handle, versionTag, name, cancelEnd });
-            const [oldest] = files.keys();
-            if (files.size > MAX_OPEN_FILES && oldest !== undefined) await closeFile(files, oldest);
-
-            const issued = Math.floor(Date.now() / 1000);
-            const ends = issued + opts.grantSeconds;
-            const file = { path: grantName(name), url: `${reader.value.storageOrigin}/files/${secret}`, headers: {}, size: Number(facts.size) };
-            const content = `${base64url({ alg: "RS256", typ: "JWT", kid: keyId })}.${base64url({ aud: "data-reader", iat: issued, exp: ends, files: [file] })}`;
-            const grant = `${content}.${sign("RSA-SHA256", Buffer.from(content), key).toString("base64url")}`;
-            return ok({ readerUrl: READER_READ_PATH, grant, versionTag, expiresAt: new Date(ends * 1000).toISOString() });
+            return (await granted(handle, facts, name, "files")).map(({ grant }) => grant);
         },
 
-        async read(request) {
-            const pending = use();
-            // `use` sets `running` before its first wait, thus this is the container that the read goes to.
-            const used = running;
-            const reader = await pending;
-            if (reader.isErr()) return err(reader.error);
-            const answer = await ResultAsync.fromPromise(
-                fetch(`${reader.value.baseUrl}/read`, {
-                    method: "POST",
-                    // The answer passes with its `Content-Length`, thus no coding may change its length on the way.
-                    headers: { "Content-Type": request.headers.get("Content-Type") ?? "", "Accept-Encoding": "identity" },
-                    body: request.body,
-                    redirect: "error",
-                    signal: request.signal,
-                }),
-                (cause) => cause,
-            );
-            if (answer.isOk()) return ok(answer.value);
-            if (!request.signal.aborted) {
-                getLogger("reader").warn({ err: answer.error }, "the data reader did not answer, the next use starts it again");
-                if (running === used) running = null;
+        async ask({ handle, facts, name }, read, signal) {
+            const lent: OpenFile = {
+                stat: (options) => handle.stat(options),
+                read: (buffer, offset, length, position) => handle.read(buffer, offset, length, position),
+                close: () => Promise.resolve(),
+            };
+            const file = await granted(lent, facts, name, "asked");
+            if (file.isErr()) return err(faultOf(file.error));
+            try {
+                const answer = await send(dataReaderBody(file.value.grant.grant, read), "application/json", signal);
+                return answer.isErr() ? err(faultOf(answer.error)) : await dataReaderAnswer(answer.value);
+            } finally {
+                await file.value.end();
             }
-            return err({ type: "gone" });
         },
+
+        read: (request) => send(request.body, request.headers.get("Content-Type") ?? "", request.signal),
 
         removeLeftover() {
             leftover = opts.remove();
