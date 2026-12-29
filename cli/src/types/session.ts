@@ -148,7 +148,7 @@ export type PlanCardSourceView = {
 };
 
 /**
- * The text-shaped body of an inline `show_user` presentation, rendered through the `<markdown>`
+ * The text-shaped body of an inline presentation, rendered through the `<markdown>`
  * renderable. Primitive fields only (strings and string arrays), extracted at the read so the view
  * holds no harness object. `echart`/`svg` are pixel-shaped and become {@link OpenableEntry} rows
  * instead, so they are absent from this union.

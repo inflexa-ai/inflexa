@@ -338,8 +338,8 @@ describe("MessageBlock repeated cards", () => {
         return frame.split(needle).length - 1;
     }
 
-    test("a show_plan card of the plan that a planner showed in the turn renders nothing", async () => {
-        const parts: Part[] = [plan, { type: "tool-call", toolCallId: "c2", toolName: "show_plan", outcome: "ok" }, plan];
+    test("a card of `show` with the plan that a planner showed in the turn renders nothing", async () => {
+        const parts: Part[] = [plan, { type: "tool-call", toolCallId: "c2", toolName: "show", outcome: "ok" }, plan];
         const frame = await frameWith(
             () => <MessageBlock index={1} role="assistant" parts={parts} streamPartId={() => null} streamText={() => ""} />,
             "Interferon plan",

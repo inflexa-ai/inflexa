@@ -739,8 +739,8 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                         />
                     </DialogShowcase>
                 </State>
-                <State n="19" label="inline presentation — text-shaped show_user (markdown / code / table)">
-                    {/* Text-shaped `show_user` content rendered inline through the <markdown> renderable. */}
+                <State n="19" label="inline presentation — text-shaped (markdown / code / table)">
+                    {/* Text-shaped content rendered inline through the <markdown> renderable. */}
                     <PresentationBlock
                         title="Key finding"
                         body={{ kind: "markdown", body: "**TP53** is significantly upregulated (log2FC 2.4, _padj_ 3e-8)." }}

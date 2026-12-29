@@ -84,7 +84,7 @@ renders a compact card carrying the plan id, semantic title, step count, a flagg
 cue, and direct actions (`View plan`, `Run plan` or `Open run`, and `@`) without any ASCII
 dependency graph; opening the plan inspects its topological layers (`L1`, `L2`, …) and step details
 in the common detail pane. The presentation block renders text-shaped
-`show_user` content inline through the existing `<markdown>` renderable (`markdown` bodies
+content inline through the existing `<markdown>` renderable (`markdown` bodies
 directly; `code` as a fenced block; `table` as a markdown table). The openable-card block renders
 pixel-shaped content as a card: optional title, one row per entry (the open-affordance marker from
 `GLYPHS`, name, optional caption), the resolved path, and a degraded state for missing entries — the
@@ -125,12 +125,17 @@ fails compilation. New block visuals SHALL enter the design gallery.
 
 #### Scenario: A synthesized table renders inline
 
-- **WHEN** the agent calls `show_user(kind: "table")` with headers and rows
+- **WHEN** a presentation part holds a table with headers and rows
 - **THEN** the stream renders the table inline through the markdown renderable, with no open step
+
+#### Scenario: A structure renders as its link
+
+- **WHEN** a presentation part holds a structure of AlphaFold DB
+- **THEN** the stream names its accession and gives the URL of its model, because the terminal draws no molecule
 
 #### Scenario: A chart renders as an openable card
 
-- **WHEN** the agent calls `show_user(kind: "echart")`
+- **WHEN** a presentation part holds a chart
 - **THEN** the stream shows an openable card with the title and resolved presentations-file path, and the design gallery carries an exhibit of the card's states (openable, missing, degraded)
 
 ### Requirement: Reasoning is collapsed by default

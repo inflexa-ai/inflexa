@@ -154,13 +154,13 @@ Diagnostics go to stderr. Only the conversation goes to stdout.
 
 #### Scenario: A plan part renders readably
 
-- **WHEN** the agent presents a plan through `show_plan`
+- **WHEN** the agent presents a plan through `show`
 - **THEN** stdout renders the plan id, the title, and the step dependency graph as plain text
 - **AND** it falls back to a per-step list when the plan has no steps, or when the graph fails to render
 
 #### Scenario: An openable renders as a linked path
 
-- **WHEN** the agent shows a file through `show_file`
+- **WHEN** the agent shows a file through `show`
 - **THEN** stdout prints one line for each file, with its caption and resolved absolute path
 - **AND** the path is hyperlinked through OSC 8 and stays readable as plain text
 

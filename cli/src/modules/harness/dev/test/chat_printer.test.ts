@@ -219,7 +219,7 @@ describe("createChatPrinter", () => {
         expect(h.out()).toContain("\x1b]8;;file:///srv/ws/presentations/pres-chart.html");
     });
 
-    test("show_file openables print one line per entry with an OSC 8 file:// link and the plain path visible", async () => {
+    test("the files of a card print one line per entry with an OSC 8 file:// link and the plain path visible", async () => {
         const h = harness({ analysisId: "a1", client: serverResolving("workspace-file", "/ws/figures/volcano.png") });
         await h.emitCard({
             type: "data-file-reference",
