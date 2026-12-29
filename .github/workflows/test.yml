@@ -153,6 +153,12 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # The database lives as long as the job, thus a crash can lose nothing. With
+      # fsync on, the first DROP DATABASE of a part waits until the disk has the
+      # files of each schema that the tests made before it, about one minute.
+      - name: Let the test database not wait for the disk
+        run: psql "$CORTEX_TEST_PG_URL" -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET fsync = off" -c "SELECT pg_reload_conf()"
+
       # Bun cuts the sorted list of test files into parts of equal time, thus each
       # file runs in exactly one part. A file that test-timings.json does not name
       # counts with the median time. An old number makes the parts uneven, but it
