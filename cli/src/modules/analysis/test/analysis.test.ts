@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { makeBaseSlug, createAnalysis } from "../analysis.ts";
 import { readMarker } from "../../anchor/marker.ts";
-import { archivedOutputSubdir, defaultOutputSubdir, disposeWorkspace, resolveOutputDir } from "../output.ts";
+import { archivedOutputSubdir, defaultOutputSubdir, disposeWorkspace, resolveOutputDir, workspaceToRetire } from "../output.ts";
 import { env } from "../../../lib/env.ts";
 import { freshDb, itemsOf } from "../../../test_support/db.ts";
 import { createProject, deleteAnalysis, deleteProject } from "../../../db/primary_mutation.ts";
@@ -187,7 +187,7 @@ describe("delete → recreate does not inherit the previous analysis's artifacts
         writeFileSync(join(firstRoot, "runs", "run-1", "result.csv"), "old,data");
 
         // The delete command's order: retire the tree, then drop the row.
-        (await disposeWorkspace(first, "archive"))._unsafeUnwrap();
+        (await workspaceToRetire(first).andThen((found) => disposeWorkspace(first, found, "archive")))._unsafeUnwrap();
         deleteAnalysis(first.id)._unsafeUnwrap();
 
         const second = (await createAnalysis({ cwd: dir, name: str256("Trial")._unsafeUnwrap() }))._unsafeUnwrap().analysis;

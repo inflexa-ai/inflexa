@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
+import { stringContaining } from "../../../test_support/matchers.ts";
 import {
     anchorPathForAnalysisId,
     archivedOutputSubdir,
@@ -15,9 +17,11 @@ import {
     resolveOutputDir,
     workspaceDataDir,
     workspaceRootForAnalysisId,
+    workspaceToRetire,
 } from "../output.ts";
 import { writeMarker } from "../../anchor/marker.ts";
 import { deleteAnalysis, insertAnchor, updateAnchorCachedPath } from "../../../db/primary_mutation.ts";
+import * as fs from "../../../lib/fs.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 
@@ -89,6 +93,25 @@ describe("resolveOutputDir", () => {
         insertAnchorAt("A1", gone);
         rmSync(gone, { recursive: true, force: true }); // anchor can no longer be located
         expect((await resolveOutputDir(analysis()))._unsafeUnwrapErr().type).toBe("workspace_unavailable");
+    });
+});
+
+describe("the message of a home folder that is not located", () => {
+    test("a folder that the disk does not show was deleted", async () => {
+        const home = await anchoredHome();
+        rmSync(home, { recursive: true });
+        const refused = (await resolveOutputDir(analysis()))._unsafeUnwrapErr();
+        expect(refused).toMatchObject({ type: "workspace_unavailable", message: stringContaining("the folder was deleted") });
+    });
+
+    test("a folder that gives an error cannot be reached now, also at a second read", async () => {
+        const home = await anchoredHome();
+        chmodSync(home, 0o000);
+        for (let read = 1; read <= 2; read++) {
+            const refused = (await resolveOutputDir(analysis()))._unsafeUnwrapErr();
+            expect(refused).toMatchObject({ type: "workspace_unavailable", message: stringContaining(`${home} cannot be reached now`) });
+            expect(refused).not.toMatchObject({ message: stringContaining("deleted") });
+        }
     });
 });
 
@@ -228,6 +251,10 @@ describe("workspaceRootForAnalysisId", () => {
 });
 
 describe("disposeWorkspace", () => {
+    const retire = (target: Analysis, mode: "archive" | "delete") => workspaceToRetire(target).andThen((found) => disposeWorkspace(target, found, mode));
+
+    const UNREACHABLE = "The folder of this analysis cannot be reached now. Connect the drive, then delete it again.";
+
     /** Seed a live workspace tree with one run artifact in it. Returns the anchor home. */
     async function seedWorkspace(): Promise<string> {
         const home = await anchoredHome();
@@ -241,7 +268,7 @@ describe("disposeWorkspace", () => {
     test("archive moves the tree out of analyses/ and keeps its contents", async () => {
         const home = await seedWorkspace();
 
-        const outcome = (await disposeWorkspace(analysis(), "archive"))._unsafeUnwrap();
+        const outcome = (await retire(analysis(), "archive"))._unsafeUnwrap();
         expect(outcome.kind).toBe("archived");
 
         expect(existsSync(join(home, ".inflexa", "analyses", "myslug"))).toBe(false);
@@ -252,18 +279,18 @@ describe("disposeWorkspace", () => {
     // The whole point: a freed slug must not resolve onto its predecessor's artifacts.
     test("after archiving, the live slug path is free for a new analysis of the same name", async () => {
         const home = await seedWorkspace();
-        (await disposeWorkspace(analysis(), "archive"))._unsafeUnwrap();
+        (await retire(analysis(), "archive"))._unsafeUnwrap();
         expect(existsSync(join(home, ".inflexa", "analyses", "myslug", "runs"))).toBe(false);
     });
 
     test("archiving the same slug twice suffixes rather than clobbering the first archive", async () => {
         const home = await seedWorkspace();
-        (await disposeWorkspace(analysis(), "archive"))._unsafeUnwrap();
+        (await retire(analysis(), "archive"))._unsafeUnwrap();
 
         // A second analysis takes the freed slug, then is itself deleted.
         mkdirSync(join(home, ".inflexa", "analyses", "myslug"), { recursive: true });
         writeFileSync(join(home, ".inflexa", "analyses", "myslug", "second.txt"), "second");
-        const outcome = (await disposeWorkspace(analysis(), "archive"))._unsafeUnwrap();
+        const outcome = (await retire(analysis(), "archive"))._unsafeUnwrap();
 
         expect(outcome.kind === "archived" && outcome.path.endsWith("myslug-2")).toBe(true);
         // The first archive is untouched.
@@ -274,7 +301,7 @@ describe("disposeWorkspace", () => {
     test("delete removes the tree and archives nothing", async () => {
         const home = await seedWorkspace();
 
-        expect((await disposeWorkspace(analysis(), "delete"))._unsafeUnwrap().kind).toBe("deleted");
+        expect((await retire(analysis(), "delete"))._unsafeUnwrap().kind).toBe("deleted");
         expect(existsSync(join(home, ".inflexa", "analyses", "myslug"))).toBe(false);
         expect(existsSync(join(home, ".inflexa", "analyses_archived"))).toBe(false);
     });
@@ -282,14 +309,68 @@ describe("disposeWorkspace", () => {
     test("a never-created tree is `absent`, not an error", async () => {
         await anchoredHome();
         insertTestAnalysis(analysis());
-        expect((await disposeWorkspace(analysis(), "archive"))._unsafeUnwrap().kind).toBe("absent");
+        expect((await retire(analysis(), "archive"))._unsafeUnwrap().kind).toBe("absent");
     });
 
     test("an unlocatable anchor is `absent` — the tree lived inside the folder that vanished", async () => {
         const gone = tmp();
         insertAnchorAt("A1", gone);
         rmSync(gone, { recursive: true, force: true });
-        expect((await disposeWorkspace(analysis(), "archive"))._unsafeUnwrap().kind).toBe("absent");
+        expect((await retire(analysis(), "archive"))._unsafeUnwrap().kind).toBe("absent");
+    });
+
+    test("a home folder that gives an error is an err, and never `absent`", async () => {
+        const home = await seedWorkspace();
+        chmodSync(home, 0o000);
+        const refused = (await retire(analysis(), "archive"))._unsafeUnwrapErr();
+        chmodSync(home, 0o755);
+        expect(refused).toEqual({ type: "workspace_unavailable", message: UNREACHABLE });
+        expect(existsSync(join(home, ".inflexa", "analyses", "myslug", "runs", "run-1", "result.csv"))).toBe(true);
+    });
+
+    test("a home folder that does not answer is an err, and never `absent`", async () => {
+        const home = await seedWorkspace();
+        rmSync(join(home, ".inflexa", "id"));
+        const pipe = hungMarker(home);
+        try {
+            const refused = (await retire(analysis(), "delete"))._unsafeUnwrapErr();
+            expect(refused).toEqual({ type: "workspace_unavailable", message: UNREACHABLE });
+        } finally {
+            releaseHungMarker(pipe);
+        }
+        expect(existsSync(join(home, ".inflexa", "analyses", "myslug", "runs", "run-1", "result.csv"))).toBe(true);
+    });
+
+    test("a workspace folder that gives an error is an err, and never `absent`", async () => {
+        const home = await seedWorkspace();
+        const analyses = join(home, ".inflexa", "analyses");
+        chmodSync(analyses, 0o000);
+        const refused = (await retire(analysis(), "delete"))._unsafeUnwrapErr();
+        chmodSync(analyses, 0o755);
+        expect(refused).toEqual({ type: "workspace_unavailable", message: UNREACHABLE });
+        expect(existsSync(join(analyses, "myslug", "runs", "run-1", "result.csv"))).toBe(true);
+    });
+
+    test.each(["archive", "delete"] as const)("a folder that goes away after the look fails the disposal %s", async (mode) => {
+        const home = await seedWorkspace();
+        const found = (await workspaceToRetire(analysis()))._unsafeUnwrap();
+        rmSync(join(home, ".inflexa", "analyses", "myslug"), { recursive: true });
+        expect((await disposeWorkspace(analysis(), found, mode))._unsafeUnwrapErr().type).toBe("mutation_failed");
+    });
+
+    test("a marker that comes back during the look gives the folder, and never counts as the marker of another anchor", async () => {
+        const home = await seedWorkspace();
+        const id = join(home, ".inflexa", "id");
+        const text = readFileSync(id, "utf-8");
+        rmSync(id);
+        const look = fs.lookAtPath;
+        const spy = spyOn(fs, "lookAtPath").mockImplementation((path) => {
+            writeFileSync(id, text);
+            return look(path);
+        });
+        const found = (await workspaceToRetire(analysis()))._unsafeUnwrap();
+        spy.mockRestore();
+        expect(found).toEqual({ home, root: join(home, ".inflexa", "analyses", "myslug") });
     });
 
     // The delete flow disposes BEFORE dropping the row precisely so this failure changes nothing.
@@ -298,7 +379,7 @@ describe("disposeWorkspace", () => {
         // Read-only `.inflexa/` blocks both the archive mkdir and the rename out of `analyses/`.
         chmodSync(join(home, ".inflexa"), 0o555);
         try {
-            expect((await disposeWorkspace(analysis(), "archive"))._unsafeUnwrapErr().type).toBe("mutation_failed");
+            expect((await retire(analysis(), "archive"))._unsafeUnwrapErr().type).toBe("mutation_failed");
             expect(existsSync(join(home, ".inflexa", "analyses", "myslug", "runs", "run-1", "result.csv"))).toBe(true);
         } finally {
             chmodSync(join(home, ".inflexa"), 0o755);

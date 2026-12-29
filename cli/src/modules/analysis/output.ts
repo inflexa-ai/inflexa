@@ -3,8 +3,11 @@ import { err, errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow
 import type { Analysis } from "../../types/analysis.ts";
 import type { DbError } from "../../db/errors.ts";
 import { getAnalysis } from "../../db/primary_query.ts";
-import { isDirWritable, mkdirResultAsync, pathExistsAsync, renameResultAsync, rmResultAsync, type FsError } from "../../lib/fs.ts";
-import { resolveAnchor } from "../anchor/anchor.ts";
+import { isDirWritable, lookAtPath, mkdirResultAsync, pathExistsAsync, renameResultAsync, rmResultAsync, type FsError, type PathLook } from "../../lib/fs.ts";
+import { withinDeadline } from "../../lib/timer.ts";
+import { MARKER_READ_LIMIT_MS, resolveAnchor } from "../anchor/anchor.ts";
+import { missingDriveAt } from "../anchor/backstop.ts";
+import { readMarkerStrict } from "../anchor/marker.ts";
 
 /**
  * Why an analysis's workspace cannot be used. `workspace_unavailable` is the
@@ -54,11 +57,19 @@ function locateAnchorPath(analysis: Analysis): ResultAsync<string, WorkspaceErro
     // harness's per-read path, where a heartbeat write would be both meaningless and hot.
     return resolveAnchor(analysis.anchorId, { touch: false }).andThen((resolved) => {
         const path = resolved?.path ?? null;
+        if (path === null && resolved?.unreachable) {
+            return errAsync<string, WorkspaceError>({
+                type: "workspace_unavailable",
+                message:
+                    `analysis "${analysis.slug}": its home folder ${resolved.anchor.cachedPath} cannot be reached now. ` +
+                    `Connect its drive, or make the folder and its .inflexa/id marker readable, then try again.`,
+            });
+        }
         if (path === null) {
             return errAsync<string, WorkspaceError>({
                 type: "workspace_unavailable",
                 message:
-                    `analysis "${analysis.slug}": its home folder cannot be located (the folder was deleted or its .inflexa/id marker is gone). ` +
+                    `analysis "${analysis.slug}": its home folder cannot be located (the folder was deleted, its drive is not connected, or its .inflexa/id marker is gone). ` +
                     `Restore the folder or create the analysis again in a reachable location.`,
             });
         }
@@ -175,11 +186,72 @@ export function workspaceRootForAnalysisId(analysisId: string): ResultAsync<stri
     });
 }
 
+/** The workspace folder `root` of an analysis on disk, in its home folder `home`. */
+export type WorkspaceFolder = { readonly home: string; readonly root: string };
+
+/** How long the search for the folder of a delete can take. The delete holds the lock of its project, thus a disk that hangs must end it. */
+const RETIRE_SEARCH_LIMIT_MS = 10_000;
+
+/**
+ * The workspace folder that a delete of the analysis retires, with its home folder. `null` only when the disk says that it
+ * is not there. A folder that gives no answer or an error, and a folder on a drive that is not connected, is an err: the
+ * delete ends with the row, which holds the only copy of the signed history, and it must not end so while the folder can
+ * still be there.
+ */
+export function workspaceToRetire(analysis: Analysis): ResultAsync<WorkspaceFolder | null, WorkspaceError> {
+    const search = async (): Promise<Result<WorkspaceFolder | null, WorkspaceError>> => {
+        const answer = await withinDeadline(findWorkspaceToRetire(analysis), RETIRE_SEARCH_LIMIT_MS, { unref: true });
+        return answer.kind === "timeout" ? unreachableForDelete() : answer.value;
+    };
+    return new ResultAsync(search());
+}
+
+function unreachableForDelete(): Result<never, WorkspaceError> {
+    return err({ type: "workspace_unavailable", message: "The folder of this analysis cannot be reached now. Connect the drive, then delete it again." });
+}
+
+async function findWorkspaceToRetire(analysis: Analysis): Promise<Result<WorkspaceFolder | null, WorkspaceError>> {
+    const lookAt = async (path: string): Promise<PathLook> => {
+        const look = await withinDeadline(lookAtPath(path), MARKER_READ_LIMIT_MS, { unref: true });
+        return look.kind === "timeout" ? "unreadable" : look.value;
+    };
+
+    const search = await resolveAnchor(analysis.anchorId, { touch: false });
+    if (search.isErr()) return err(search.error);
+    const resolved = search.value;
+    if (resolved === null) return ok(null);
+    if (resolved.unreachable) return unreachableForDelete();
+
+    const home = resolved.path ?? resolved.anchor.cachedPath;
+    const root = join(home, defaultOutputSubdir(analysis.slug));
+    const look = await lookAt(root);
+    if (look === "unreadable") return unreachableForDelete();
+    if (look === "gone") {
+        const drive = await missingDriveAt(root, lookAt);
+        // The drive can connect during the walk, and then the walk ends at a folder that is there.
+        if ((await lookAt(root)) !== "gone") return unreachableForDelete();
+        // An empty folder above does not refuse: a person who deletes their only project leaves one.
+        return drive === null || drive.reason === "empty_folder" ? ok(null) : unreachableForDelete();
+    }
+    if (resolved.path !== null) return ok({ home, root });
+    // The workspace is at the recorded folder, and the resolve found no marker of the analysis there. With the marker of another
+    // anchor, the workspace belongs to another analysis.
+    const marker = await readMarkerStrict(home);
+    if (marker.isErr()) return unreachableForDelete();
+    if (marker.value === null) {
+        return err({
+            type: "workspace_unavailable",
+            message: `The folder ${home} has no .inflexa/id marker now. Restore the marker, then delete the analysis again.`,
+        });
+    }
+    return ok(marker.value.anchorId === analysis.anchorId ? { home, root } : null);
+}
+
 /** What happened to an analysis's on-disk workspace when the analysis was deleted. */
 export type WorkspaceDisposal =
     | { kind: "archived"; path: string }
     | { kind: "deleted"; path: string }
-    /** There was no tree to dispose of — never created, already removed, or its folder is gone. */
+    /** There was no tree to dispose of — never created, already removed, or the disk says that its folder is gone. */
     | { kind: "absent" };
 
 /** First unused `.inflexa/analyses_archived/<slug>` name, so archiving the same slug twice never clobbers. */
@@ -200,35 +272,32 @@ async function freeArchivePath(anchorPath: string, slug: string): Promise<string
  * onto its predecessor's `runs/`, `previews/`, and provenance exports. The tree must leave
  * `analyses/` either way; `archive` keeps the bytes (the default — a run's artifacts are the
  * user's, not ours to destroy), `delete` does not.
+ *
+ * `found` is the answer of {@link workspaceToRetire}, which the caller read before its export. The disposal looks for no folder
+ * itself: a drive that connects or goes away in between would give it another answer than the export had. A `found` folder
+ * that went away fails the disposal.
  */
 export function disposeWorkspace(
     analysis: Analysis,
+    found: WorkspaceFolder | null,
     mode: "archive" | "delete",
     removeTree: (path: string) => ResultAsync<void, FsError> = (path) => rmResultAsync(path, "disposeWorkspace:delete"),
-): ResultAsync<WorkspaceDisposal, WorkspaceError> {
-    return resolveAnchor(analysis.anchorId, { touch: false }).andThen((resolved): ResultAsync<WorkspaceDisposal, WorkspaceError> => {
-        const anchorPath = resolved?.path ?? null;
-        // The tree lived inside the anchor folder, so an unlocatable folder took it along.
-        if (anchorPath === null) return okAsync({ kind: "absent" });
+): ResultAsync<WorkspaceDisposal, DbError> {
+    if (found === null) return okAsync({ kind: "absent" });
+    const { home, root } = found;
+    const failed = (e: FsError): DbError => ({ type: "mutation_failed", op: "disposeWorkspace", cause: e.cause });
 
-        const root = join(anchorPath, defaultOutputSubdir(analysis.slug));
-        return ResultAsync.fromSafePromise(pathExistsAsync(root)).andThen((exists): ResultAsync<WorkspaceDisposal, WorkspaceError> => {
-            if (!exists) return okAsync({ kind: "absent" });
+    if (mode === "delete")
+        return removeTree(root)
+            .map((): WorkspaceDisposal => ({ kind: "deleted", path: root }))
+            .mapErr(failed);
 
-            if (mode === "delete") {
-                return removeTree(root)
-                    .map((): WorkspaceDisposal => ({ kind: "deleted", path: root }))
-                    .mapErr((e): WorkspaceError => ({ type: "mutation_failed", op: "disposeWorkspace", cause: e.cause }));
-            }
-
-            return ResultAsync.fromSafePromise(freeArchivePath(anchorPath, analysis.slug)).andThen((dest) =>
-                mkdirResultAsync(dirname(dest), "disposeWorkspace:mkdir")
-                    .andThen(() => renameResultAsync(root, dest, "disposeWorkspace:archive"))
-                    .map((): WorkspaceDisposal => ({ kind: "archived", path: dest }))
-                    .mapErr((e): WorkspaceError => ({ type: "mutation_failed", op: "disposeWorkspace", cause: e.cause })),
-            );
-        });
-    });
+    return ResultAsync.fromSafePromise(freeArchivePath(home, analysis.slug)).andThen((dest) =>
+        mkdirResultAsync(dirname(dest), "disposeWorkspace:mkdir")
+            .andThen(() => renameResultAsync(root, dest, "disposeWorkspace:archive"))
+            .map((): WorkspaceDisposal => ({ kind: "archived", path: dest }))
+            .mapErr(failed),
+    );
 }
 
 /**

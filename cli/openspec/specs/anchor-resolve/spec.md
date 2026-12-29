@@ -38,7 +38,7 @@ The system SHALL provide `getOrCreateAnchorForCwd(dir)` returning `ResultAsync<A
 
 The system SHALL provide `resolveAnchor(anchorId, opts?)` returning `ResultAsync<{ anchor: Anchor; path: string | null }, DbError>` that reconciles the id to its live path via a three-step lazy algorithm, in order: (1) if the marker at the row's `cachedPath` matches the id, touch the anchor (`last_seen`) and return `cachedPath`; (2) if a search root (default cwd) or an ancestor holds a marker with the id, self-heal `cachedPath` to that directory and return it without scanning; (3) otherwise perform a bounded search over the search roots and known anchor cached paths, returning a unique hit (self-healed) or `path: null` for zero or multiple hits. The marker reads SHALL run off the event loop. The bounded search SHALL read each candidate, with a fixed count of reads in flight, so a candidate on a hung mount holds one slot and the reads of a large anchor set do not fill the thread pool of the server.
 
-Each marker read of a resolve MUST have a time limit. The answer of a read MUST be one of three values: match, no match, or unknown. A read that does not answer in the limit MUST be unknown, thus a folder on a hung share cannot stop a resolve. No heal, no copy decision, and no count of unique hits MUST act on an unknown answer: an unknown `cachedPath` stops the resolve with `path: null` before step 2, and an unknown candidate stops the bounded search with `path: null`. While a read of a folder waits, a probe of the same folder MUST join that read and MUST NOT start a second read. A bounded search that reads each candidate and finds no unique folder MUST be remembered for the life of the server. A search with an unknown candidate MUST NOT be remembered. A prune of an anchor MUST drop its remembered misses. A later search of the same anchor over the same set of candidate folders MUST NOT read the folders again, and it gives `path: null`. Steps 1 and 2 still run, and a hit in them clears the misses of the anchor.
+Each marker read of a resolve MUST have a time limit. The answer of a read MUST be one of three values: match, no match, or unknown. A read that does not answer in the limit MUST be unknown, thus a folder on a hung share cannot stop a resolve. No heal, no copy decision, and no count of unique hits MUST act on an unknown answer: an unknown `cachedPath` stops the resolve with `path: null` before step 2, and an unknown candidate stops the bounded search with `path: null`. A `cachedPath` whose marker cannot be read, or is damaged, MUST stop the resolve in the same way, because the folder can still be there. Each of these answers MUST carry `unreachable: true`, thus a caller can tell a folder that the disk does not show from a folder that cannot be reached now. A message to the person MUST say that a folder was deleted only when `unreachable` is absent. While a read of a folder waits, a probe of the same folder MUST join that read and MUST NOT start a second read. A bounded search that reads each candidate and finds no unique folder MUST be remembered for the life of the server. A search with an unknown candidate MUST NOT be remembered. A prune of an anchor MUST drop its remembered misses. A later search of the same anchor over the same set of candidate folders MUST NOT read the folders again, and it gives `path: null`. Steps 1 and 2 still run, and a hit in them clears the misses of the anchor.
 
 #### Scenario: Cached path still valid
 
@@ -55,6 +55,12 @@ Each marker read of a resolve MUST have a time limit. The answer of a read MUST 
 - **GIVEN** an anchor whose `cachedPath` is on a share that does not answer
 - **WHEN** `resolveAnchor` runs from inside a copy of the folder
 - **THEN** the read of that folder is unknown after the time limit, the resolve gives `path: null`, and the row stays at the `cachedPath`
+
+#### Scenario: A folder that gives an error does not lose its identity to a copy
+
+- **GIVEN** an anchor whose `cachedPath` cannot be read, and a copy of the folder
+- **WHEN** `resolveAnchor` runs from inside the copy
+- **THEN** the resolve gives `path: null` with `unreachable: true`, and the row stays at the `cachedPath`
 
 #### Scenario: A remembered miss
 

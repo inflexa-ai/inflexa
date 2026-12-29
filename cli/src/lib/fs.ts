@@ -107,8 +107,8 @@ export function mkdirResult(path: string, op: string): Result<void, FsError> {
 }
 
 /** {@link mkdirResult} off the event loop, for a caller that must not stop on a hung mount. */
-export function mkdirResultAsync(path: string, op: string): ResultAsync<void, FsError> {
-    return ResultAsync.fromPromise(mkdir(path, { recursive: true }), (cause): FsError => ({ type: "io_failed", op, cause })).map(() => undefined);
+export function mkdirResultAsync(path: string, op: string, mode?: number): ResultAsync<void, FsError> {
+    return ResultAsync.fromPromise(mkdir(path, { recursive: true, mode }), (cause): FsError => ({ type: "io_failed", op, cause })).map(() => undefined);
 }
 
 /**
@@ -187,12 +187,9 @@ export function unlinkResultAsync(path: string, op: string): ResultAsync<void, F
     );
 }
 
-/**
- * Recursively remove a path off the event loop, wrapping the `rm` rejection into `ResultAsync`. An absent
- * path is a success. The server uses this form, because `rmSync` of a large tree stops each other request.
- */
+/** Remove the file or the folder at `path` with all that it holds. An absent `path` is an err: a folder on a drive that went away was not removed. */
 export function rmResultAsync(path: string, op: string): ResultAsync<void, FsError> {
-    return ResultAsync.fromPromise(rm(path, { recursive: true, force: true }), (cause): FsError => ({ type: "io_failed", op, cause }));
+    return ResultAsync.fromPromise(rm(path, { recursive: true }), (cause): FsError => ({ type: "io_failed", op, cause }));
 }
 
 /** Stat a path, wrapping `statSync` throws into `Result`. */

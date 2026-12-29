@@ -160,8 +160,17 @@ export type WorkspaceDisposalMode = "keep" | "delete";
 /** The provenance export that `DELETE {A}` writes into a kept workspace folder before it moves the folder. */
 export type DeleteExportFormat = "none" | "prov-json" | "prov-n";
 
-/** What happened to the workspace folder of a deleted analysis. `absent`: no folder existed, or its anchor folder is gone. */
-export type WorkspaceDisposalView = { kind: "archived"; path: string } | { kind: "deleted"; path: string } | { kind: "absent" };
+/**
+ * What happened to the workspace folder of a deleted analysis. `absent`: no folder existed, or its anchor folder is gone.
+ * `left`: the person deleted the analysis without its folder, which could not be reached. Only a delete with `folder=lost` gives it.
+ */
+export type WorkspaceDisposalView = { kind: "archived"; path: string } | { kind: "deleted"; path: string } | { kind: "absent" } | { kind: "left" };
+
+/**
+ * The `details` of the 409 `conflict` of `DELETE {A}` for a folder that cannot be reached. Nothing was deleted. When the person
+ * says that the folder is lost, a second delete with `folder=lost` deletes the analysis without it.
+ */
+export type DeleteConflict = { reason: "folder_unreachable" };
 
 /**
  * The provenance export of a delete:
@@ -169,7 +178,7 @@ export type WorkspaceDisposalView = { kind: "archived"; path: string } | { kind:
  * - `none` — no export was asked for, or no workspace folder existed to hold one.
  * - `written` — the document and its attestation are in the kept folder.
  * - `written_unflushed` — written, but the recorder flush before it failed, thus the last activity can be missing.
- * - `failed` — nothing was written. The delete continued. A damaged signing key does not give it: the delete then refuses with 409 `conflict`.
+ * - `failed` — nothing was written. The delete continued. A damaged signing key, or a folder that did not take the export, does not give it: the delete then refuses with 409 `conflict`.
  */
 export type DeleteExportOutcome = "none" | "written" | "written_unflushed" | "failed";
 
@@ -178,6 +187,8 @@ export type DeleteAnalysisResponse = {
     deleted: true;
     workspace: WorkspaceDisposalView;
     export: DeleteExportOutcome;
+    /** The export of a delete with `folder=lost`, which has no workspace folder to hold it. */
+    exportPath?: string;
 };
 
 /** The body of `POST /api/v1/analyses/resolve`. */
