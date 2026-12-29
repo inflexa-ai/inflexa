@@ -163,14 +163,14 @@ const MeasureImageOutputSchema = z.object({
                 .array(
                     z.object({
                         ...channelOut,
-                        medianInObject: z.string().nullable(),
-                        medianAround: z.string().nullable(),
+                        inObject: z.string().nullable(),
+                        around: z.string().nullable(),
                     }),
                 )
                 .describe(
-                    "Each object has one number, its mean brightness, and another one for the ring around it. These are the medians over all objects: name them medians, and no means. " +
-                        "Beside the median is the count of the bright objects, above a limit that the tool takes. Always give both, because a stain in fewer than half of the objects leaves the median near 0. " +
-                        "The channel of the objects and a channel with no name have no count.",
+                    "Each object has one number, its mean brightness, and another one for the ring around it. " +
+                        "A stain has the share of the bright objects, above a limit that the tool takes, and the median of each side of this limit. " +
+                        "The channel of the objects and a channel with no name have only the median over all objects. Name each one a median, and no mean.",
                 ),
             positive: z
                 .array(
@@ -309,20 +309,33 @@ function positiveOf(
 
 const shown = (value: number): string => Number(value.toPrecision(3)).toLocaleString("en-US");
 
-function medianText(values: readonly number[], hasCount: boolean): string | null {
-    const middle = median(values);
-    if (middle === null) return null;
-    return hasCount ? `${shown(middle)} (${shareText(values, splitOf(values))})` : shown(middle);
+/**
+ * A stain in fewer than half of the objects has a median of 0 over all of them. An agent gives that 0 as the brightness, and the
+ * person reads that the stain is absent. Thus a stain has the median of each side of its limit, and none over all objects.
+ */
+function brightnessText(values: readonly number[], hasCount: boolean): string | null {
+    if (values.length === 0) return null;
+    const medianOf = (side: readonly number[]): string => {
+        const middle = median(side);
+        return middle === null ? "none" : shown(middle);
+    };
+    if (!hasCount) return `The median of all objects is ${medianOf(values)}`;
+    const limit = splitOf(values);
+    const share = shareText(values, limit);
+    if (limit === null) return share;
+    const [above, others] = [medianOf(values.filter((value) => value > limit)), medianOf(values.filter((value) => value <= limit))];
+    return `${share}. The median of the objects above the limit is ${above}, and of the others ${others}`;
 }
 
 function shareText(values: readonly number[], limit: number | null): string {
     if (values.length === 0) return "No object has a number there, thus there is no share.";
     if (limit === null) return `All ${String(values.length)} objects have the same number there, ${shown(values[0] ?? 0)}, thus no limit splits them.`;
     const above = (other: number): number => values.filter((value) => value > limit + other * Math.abs(limit)).length;
-    const percent = (count: number): string => `${String(Math.round((count / values.length) * 1_000) / 10)} %`;
+    const percent = (count: number): string => String(Math.round((count / values.length) * 1_000) / 10);
+    // An agent leaves out what stands in brackets after a number, and a share with no range is a wrong answer. Thus the range is first.
     return (
-        `${String(above(0))} of ${String(values.length)} objects are above ${shown(limit)}, which is ${percent(above(0))} ` +
-        `(from ${percent(above(OTHER_LIMIT))} to ${percent(above(-OTHER_LIMIT))} when this limit moves by 20 %)`
+        `${percent(above(OTHER_LIMIT))} to ${percent(above(-OTHER_LIMIT))} % of the ${String(values.length)} objects are above the limit: ` +
+        `${percent(above(0))} % (${String(above(0))}) are above ${shown(limit)}, and the range is for a limit that moves by 20 %`
     );
 }
 
@@ -366,7 +379,7 @@ function objectsOf(parts: readonly Part[], channels: readonly Channel[], perUnit
         channels: channels.map((channel, at) => {
             const [inObject, around] = [measuredIn("object", at), measuredIn("around", at)];
             const hasCount = channel.name !== null && channel.place !== objects?.channel;
-            return { ...channel, medianInObject: medianText(inObject, hasCount), medianAround: medianText(around, hasCount) };
+            return { ...channel, inObject: brightnessText(inObject, hasCount), around: brightnessText(around, hasCount) };
         }),
         positive: positive.map((one) => positiveOf(one, channels, measuredIn)),
         each: each ? found : undefined,
@@ -491,7 +504,7 @@ export function createMeasureImageTool(
             "Measure a fluorescence image (OME-TIFF, TIFF, CZI, ND2, LIF, or a fluorescence slide), in the whole image or in the region that a person drew on it, in seconds and with no run. " +
             "It answers how bright a channel is inside and outside of a region, how many nuclei are in it and how large they are, and which share of the cells is positive for a stain. " +
             "With only a `path`, it gives the images, the channels, and the size of a pixel: do this first when you do not know them. " +
-            "Your reply must hold the range beside each share, for example `41 % (35 to 48 %)`, and the limit: a share with no range is a wrong answer. With the brightness of a channel in the objects, always tell the person how many objects are bright in it, and not only the median. Say `about` with a count of objects. " +
+            "Your reply must hold the range beside each share, for example `41 % (35 to 48 %)`, and the limit: a share with no range is a wrong answer. With the brightness of a stain in the objects, always tell the person how many objects are bright in it, and how bright these are. Say `about` with a count of objects. " +
             "The usual error of a count is 5 to 22 % when the range of the widths fits the objects, and up to 50 % when it does not. Small nuclei with bright spots can count twice. It does not find whole cells that touch: find their nuclei and measure `around` them. " +
             "It has no numbers for stained tissue such as H&E. A channel of white light (bright field, phase contrast, DIC) looks like any other channel to it and gives wrong objects: never use it there. " +
             "It gives no cell type and no diagnosis, and no p value. " +
