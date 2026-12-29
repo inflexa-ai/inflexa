@@ -5,8 +5,6 @@
  * from a person or from a run.
  */
 
-import { createHash } from "node:crypto";
-
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
@@ -20,9 +18,10 @@ import { defineTool, type Tool, type WithToolCallRecord } from "../define-tool.j
 import {
     answerAboutFiles,
     answerList,
+    datasetOf,
     DEFAULT_DATA_READER_TOOL_OPTS,
+    filesIn,
     findOneFile,
-    NO_FILE,
     pathOf,
     refusal,
     type AskedFiles,
@@ -36,8 +35,6 @@ import type { ScriptFileEffect } from "./file-tools.js";
 
 const MAX_LABELS = 500;
 const MAX_LABEL = 65_535;
-/** The most entries of a folder that the search for slices goes through. */
-const MAX_FOLDER_ENTRIES = 5_000;
 
 const sides = z.tuple([z.number(), z.number(), z.number()]);
 const numberOrNull = z.number().nullable();
@@ -141,25 +138,6 @@ const MeasureVolumeOutputSchema = z.object({
 });
 type MeasureVolumeOutput = z.infer<typeof MeasureVolumeOutputSchema>;
 
-type NamedFile = { readonly path: string; readonly file: ReadableFile };
-
-/** Each file of a folder. */
-async function filesIn(readAccess: Pick<ReadAccess, "list">, session: AgentSession, folder: string): Promise<Result<NamedFile[], Failure>> {
-    const files: NamedFile[] = [];
-    let seen = 0;
-    let cursor: string | null = null;
-    do {
-        const listed: Awaited<ReturnType<ReadAccess["list"]>> = await readAccess.list(session, folder, { cursor });
-        const page = unwrapOrThrow(listed);
-        if (page.kind !== "ok") return err(page.kind === "not_found" ? refusal(NO_FILE) : { type: page.kind });
-        for (const entry of page.entries) if (entry.type === "file") files.push({ path: entry.name, file: entry.file });
-        seen += page.entries.length;
-        cursor = page.nextCursor;
-        if (cursor !== null && seen >= MAX_FOLDER_ENTRIES) return err(refusal("the folder has too many files for one series; an analysis run reads it"));
-    } while (cursor !== null);
-    return ok(files);
-}
-
 /** The slices of the series in a folder, with no mask among them. */
 async function slicesIn(
     readAccess: Pick<ReadAccess, "list">,
@@ -204,7 +182,7 @@ async function isPartOfSeries({ readAccess }: DataReaderToolDeps, session: Agent
     if (!isSliceName(canonical.slice(at + 1))) return undefined;
     const folder = canonical.slice(0, at);
     const files = await filesIn(readAccess, session, folder);
-    // A folder with too many files for one series gets its refusal when somebody gives the folder.
+    // A folder with too many files for one dataset gets its refusal when somebody gives the folder.
     return files.isErr() || slicesOf(files.value).length > 1 ? folder : undefined;
 }
 
@@ -228,16 +206,10 @@ async function answerOf(ask: AskFile, files: AskedFiles, question: Question): Pr
         return err(answer.error.type === "not_found" ? refusal("the file is no volume: the tool reads NIfTI files and DICOM series") : answer.error);
     const { size, voxel, unit, maskVoxel, isSameGrid, found, parts } = answer.value;
     const marks = mask === undefined ? undefined : files.at(-1);
-    const scan = marks === undefined ? files : files.slice(0, -1);
-    const [first] = files;
+    const [first, ...others] = files;
+    const scan: AskedFiles = marks === undefined ? files : [first, ...others.slice(0, -1)];
     return ok({
-        path: scan.length === 1 ? pathOf(first) : pathOf(first).slice(0, pathOf(first).lastIndexOf("/")),
-        version:
-            scan.length === 1
-                ? first.version
-                : `sha256:${createHash("sha256")
-                      .update(scan.map((file) => `${file.target.canonical}\n${file.version}\n`).join(""))
-                      .digest("hex")}`,
+        ...datasetOf(scan),
         exact: true,
         size,
         voxelMm: voxel,

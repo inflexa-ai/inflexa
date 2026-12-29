@@ -23,6 +23,7 @@ import {
     DEFAULT_DATA_READER_TOOL_OPTS,
     ERROR_NAMES,
     findImage,
+    findRows,
     namesText,
     quoted,
     READS_AT_ONCE,
@@ -115,7 +116,7 @@ export async function drawReaderFile(
                 ? () => filesOfScan(deps, ctx.session, path, undefined)
                 : view.kind === "image"
                   ? () => findImage(deps, ctx.session, path)
-                  : undefined,
+                  : () => findRows(deps, ctx.session, path),
         answerOf: (ask, asked) => {
             files = asked;
             switch (view.kind) {

@@ -31,6 +31,9 @@ beforeAll(async () => {
         "own/ct/IM2.dcm": "DICM",
         "own/ct/notes.txt": "a note",
         "own/study.h5ad": "HDF",
+        "own/filtered/barcodes.tsv.gz": "gz",
+        "own/filtered/genes.tsv": "a gene",
+        "own/filtered/matrix.mtx.gz": "gz",
         "own/figure.png": "PNG",
         "own/slides/S01.svs": "II*",
         "own/slides/S01_label.tif": "II*",
@@ -467,6 +470,15 @@ describe("look at a map of cells", () => {
             leftOut: [],
         });
         expect(result.outcome === "looked" && result.cells?.sample).toBeUndefined();
+    });
+
+    it("scenario: The matrix folder of 10x", async () => {
+        const { result, asked } = await look({ kind: "cells", path: "filtered" }, cells());
+
+        expect(result).toMatchObject({ outcome: "looked", cells: { map: "X_umap" } });
+        expect(new Set(asked.map(({ files }) => files.map(({ path }) => path).join(" ")))).toEqual(
+            new Set(["filtered/matrix.mtx.gz filtered/barcodes.tsv.gz filtered/genes.tsv"]),
+        );
     });
 
     it("scenario: A gene on the cells of a filter", async () => {
