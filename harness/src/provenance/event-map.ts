@@ -14,12 +14,13 @@ import {
 } from "@inflexa-ai/prov-kernel";
 import { Result } from "neverthrow";
 
+import { isUuid } from "../lib/uuid.js";
 import type { ExecuteAnalysisFinalStatus } from "../workflows/execute-analysis.js";
 import { runStepDir } from "../workspace/paths.js";
 import { PROJECT_ROOT } from "../workspace/read-access.js";
 import type { AnsweredBy } from "./answered-by.js";
 import { callKeyOf, hashOf, idText, setOf } from "./event-id.js";
-import { type DownloadedFile, type FileRead, isUuid, type NamedFile, sourceOf, type WrittenFile } from "./file-name.js";
+import { type DownloadedFile, type FileRead, type NamedFile, sourceOf, type WrittenFile } from "./file-name.js";
 import type { TemplateRender } from "./types.js";
 
 type InRun = { readonly analysisId: string; readonly runId: string };

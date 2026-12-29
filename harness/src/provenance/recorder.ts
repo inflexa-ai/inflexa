@@ -15,6 +15,7 @@ import { type Connectable, type DbError, tryMutation, type TransactionQuerier } 
 import type { Logger } from "../lib/logger.js";
 import { parseJsonAs } from "../lib/parse-json.js";
 import { errorNameOf } from "../lib/thrown.js";
+import { isUuid } from "../lib/uuid.js";
 import type { Querier } from "../state/db.js";
 import {
     insertProvEvents,
@@ -27,7 +28,6 @@ import {
     type WaitingProvEvent,
 } from "../state/prov-events.js";
 import { entryOf, type ProvActors, type ProvFact } from "./event-map.js";
-import { isUuid } from "./file-name.js";
 
 /** No answer, or an answer that a later try can pass. The facts wait. */
 export type ProvLogRetry = { readonly type: "retry"; readonly cause: unknown };
@@ -40,7 +40,10 @@ export type ProvLogError =
      */
     | { readonly type: "refused"; readonly entry: number; readonly reason: "bad-entry" | "too-large" | "replay-differs" };
 
-/** The provenance log of a host. */
+/**
+ * The provenance log of a host. It answers for a purged analysis too: a fact that waits at the purge keeps its content until the
+ * log has the fact or refuses it.
+ */
 export type ProvLogStore = {
     /** The origin of the log that holds an analysis. */
     readonly originOf: (analysisId: string) => ResultAsync<string, ProvLogRetry>;
@@ -161,6 +164,7 @@ type Part = { readonly row: WaitingProvEvent; readonly envelope: string };
 type Page = { readonly origin: string; failure: { readonly error: unknown } | null };
 
 export function createProvRecorder(deps: {
+    /** The caller gives this pool to `listenToSessions` first, else a session that the server ends during an insert stops the process. */
     readonly pool: Querier & Connectable;
     readonly logger: Logger;
     readonly log: ProvenanceLogOpts;
@@ -297,7 +301,7 @@ export function createProvRecorder(deps: {
         return { kind: "gap", predicate: { origin, analysisId, eventId, reason, eventIds: [eventId], scope, orders: [ord] } };
     }
 
-    /** Give a row a gap in the place of its content, which stays in the table. The result is `undefined` when another process sent the row. */
+    /** Give a row a gap in the place of its content, which stays in the table until a purge. The result is `undefined` when another process sent the row. */
     function asGap(row: WaitingProvEvent, reason: string, why: string): ResultAsync<WaitingProvEvent | undefined, unknown> {
         const { analysisId, eventId } = row;
         return turnProvEventIntoGap(pool, analysisId, eventId, reason).map((gap) => {

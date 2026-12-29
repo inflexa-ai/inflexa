@@ -4,13 +4,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { searchedText } from "../../__tests__/setup/search-query.js";
-import type { WorkflowPurger } from "../../execution/workflow-purger.js";
+import { NO_WORKFLOWS } from "../../__tests__/setup/workflow-purger.js";
 import { replaceProfileNotes, setListedGroups, setOutputGroups, upsertStepNotes, type NoteWrite, type ProfileNote, type StepNote } from "../file-notes.js";
 import {
     fileSearchStatement,
@@ -1269,12 +1268,7 @@ describe("the rights on the words of a file come from the drives that list it no
         await notes(purged, [itemNote(DE, "treated cells")]);
         await stored("purged", "d1", [DE]);
 
-        const workflows: WorkflowPurger = {
-            findByIdPrefix: () => okAsync([]),
-            cancel: () => okAsync(undefined),
-            deleteWorkflows: () => okAsync(0),
-        };
-        (await createAnalysisPurge({ pool, workflows }).purgeAnalysis("purged"))._unsafeUnwrap();
+        (await createAnalysisPurge({ pool, workflows: NO_WORKFLOWS }).purgeAnalysis("purged"))._unsafeUnwrap();
 
         const view = { ...reach, analysisIds: ["purged"] };
         expect(await found(view, "treated")).toEqual([]);

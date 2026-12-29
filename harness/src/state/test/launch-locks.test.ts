@@ -6,6 +6,7 @@ import type { Pool, PoolClient } from "pg";
 
 import { awaitOk } from "../../lib/test/result-assert.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { NO_WORKFLOWS } from "../../__tests__/setup/workflow-purger.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { putRunItem } from "../../inbox/run-items.js";
 import { presentAt } from "../../lib/present.js";
@@ -15,7 +16,7 @@ import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
 import { insertRunAgent } from "../agent-instances.js";
 import { upsertAnalysis } from "../analyses.js";
 import { lockForLaunch, upsertPlan } from "../plans.js";
-import { createAnalysisPurge, type AnalysisPurgeDeps } from "../purge-analysis.js";
+import { createAnalysisPurge } from "../purge-analysis.js";
 import { subscribersOf, subscribeThread } from "../run-subscriptions.js";
 import { insertRun, queryNewestPlanRun } from "../runs.js";
 
@@ -324,12 +325,6 @@ describe("lockForLaunch and the purge of the analysis", () => {
             .andThen(() => insertRunAgent(client, { runId, analysisId: plan.analysisId, userId: thread.userId }))
             .andThen(() => subscribeThread(client, { runId, threadId: thread.threadId, mode: "wake" }));
     }
-
-    const NO_WORKFLOWS: AnalysisPurgeDeps["workflows"] = {
-        findByIdPrefix: () => okAsync([]),
-        cancel: () => okAsync(undefined),
-        deleteWorkflows: () => okAsync(0),
-    };
 
     function purge(analysisId: string, workflows = NO_WORKFLOWS) {
         return createAnalysisPurge({ pool, workflows }).purgeAnalysis(analysisId);

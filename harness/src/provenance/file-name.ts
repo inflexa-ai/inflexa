@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import type { DownloadSource } from "../downloads/source.js";
 import { CONVERSATION_SESSIONS_ROOT } from "../lib/session-dirs.js";
+import { isUuid } from "../lib/uuid.js";
 import { isSafeId, REPORT_SESSIONS_ROOT, RUNS_ROOT } from "../workspace/paths.js";
 import type { ProjectView } from "../workspace/project-view.js";
 import { parseReadPath } from "../workspace/read-access.js";
@@ -26,10 +27,6 @@ export type FileRead = NamedFile & { readonly read: ProvReadFacts; readonly down
 
 /** A path in the tree of an analysis, or the canonical `/project/...` path of a file of the project. */
 export type FilePlace = { readonly analysisId?: string; readonly path: string };
-
-export function isUuid(id: string): boolean {
-    return z.guid().safeParse(id).success;
-}
 
 /** The run that made a file, from its path in the tree of its analysis. */
 function runOf(path: string): string | undefined {

@@ -18,7 +18,7 @@ import { poolConnectionEnv } from "../../__tests__/setup/dbos.js";
 import { createCapturingLogger, type CapturingLogger } from "../../__tests__/setup/logger.js";
 import { newDatabase } from "../../__tests__/setup/own-database.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import type { WorkflowPurger } from "../../execution/workflow-purger.js";
+import { NO_WORKFLOWS } from "../../__tests__/setup/workflow-purger.js";
 import { type Connectable, withTransaction } from "../../lib/db-result.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import { listenToSessions } from "../../lib/storage.js";
@@ -541,8 +541,7 @@ describe("a wait", () => {
 
     test("A transaction loses its connection: the act fails", async () => {
         const own = new Pool(pool.options);
-        // The driver throws the error of a lost client that has no listener.
-        own.on("connect", (client) => client.on("error", () => undefined));
+        listenToSessions(own);
         const recorder = recorderOf();
         const act = await withTransaction(own, "test", (client) =>
             ResultAsync.fromSafePromise(client.query("SELECT pg_terminate_backend(pg_backend_pid())").catch(() => undefined)).andThen(() =>
@@ -565,17 +564,43 @@ describe("the numbers", () => {
         expect(await waitingRows()).toBe(0);
     }, 60_000);
 
+    async function purge(): Promise<void> {
+        (await createAnalysisPurge({ pool, workflows: NO_WORKFLOWS }).purgeAnalysis(A))._unsafeUnwrap();
+    }
+
     test("A purge between two facts: the numbers go on, and an earlier fact adds nothing to the log", async () => {
         const sent = [started(), reads("s1"), reads("s2")] as const;
         (await recorderOf().record(sent))._unsafeUnwrap();
         await sendAll();
         (await recorderOf().record([ended]))._unsafeUnwrap();
 
-        const noWorkflows: WorkflowPurger = { cancel: () => okAsync(undefined), deleteWorkflows: () => okAsync(0), findByIdPrefix: () => okAsync([]) };
-        (await createAnalysisPurge({ pool, workflows: noWorkflows }).purgeAnalysis(A))._unsafeUnwrap();
+        await purge();
         (await recorderOf().record([sent[0]]))._unsafeUnwrap();
         await sendAll();
         expect(await leavesOf()).toEqual([...sent, ended].map((fact, index) => `${String(index)} ${idOf(fact)}`));
+    });
+
+    test("A refusal after the purge: the log gets a gap, and the row has no content", async () => {
+        const contents = async (): Promise<unknown[]> =>
+            (await pool.query<Record<string, unknown>>("SELECT gap, delta IS NOT NULL AS content FROM cortex_prov_events ORDER BY seq")).rows;
+        (await recorderOf().record([started(), ended]))._unsafeUnwrap();
+        await purge();
+        expect(await contents()).toEqual([
+            { gap: null, content: true },
+            { gap: null, content: true },
+        ]);
+
+        let refusals = 0;
+        const refusing = storeOf(log, {
+            append: (analysisId, envelopes) =>
+                refusals++ === 0 ? errAsync({ type: "refused", entry: 0, reason: "too-large" }) : storeOf(log).append(analysisId, envelopes),
+        });
+        await sendAll({ store: refusing });
+        expect(await leavesOf()).toEqual([`[0] ${idOf(started())} gap too-large`, `1 ${idOf(ended)}`]);
+        expect(await contents()).toEqual([
+            { gap: "too-large", content: false },
+            { gap: null, content: false },
+        ]);
     });
 });
 
