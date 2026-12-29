@@ -4,15 +4,16 @@ import { errAsync, ok, okAsync, Result, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { describeBusyReason, type BusyReason } from "../../api/analyses.ts";
-import type {
-    DeadAnchorView,
-    FolderBusyReason,
-    NewIdentityResponse,
-    PruneAnchorsResponse,
-    RelocateAnchorResponse,
-    RepairAnchorResponse,
-    SkippedAnchorView,
-    UnclearPlace,
+import {
+    describeUnverifiedFolder,
+    type DeadAnchorView,
+    type FolderBusyReason,
+    type NewIdentityResponse,
+    type PruneAnchorsResponse,
+    type RelocateAnchorResponse,
+    type RepairAnchorResponse,
+    type SkippedAnchorView,
+    type UnclearPlace,
 } from "../../api/anchors.ts";
 import type { DbError } from "../../db/errors.ts";
 import { getProjectSource, getProjectWithCount, listAnalysesByProject, listAnchorHomes, listProjectIdsUnderPrefix } from "../../db/primary_query.ts";
@@ -214,11 +215,7 @@ export function anchorRoutes<R>(boot: ServerBoot<R>, opts: AnchorRouteOpts<R>): 
             (e) => {
                 switch (e.type) {
                     case "original_unverified":
-                        return apiError(
-                            c,
-                            "conflict",
-                            `${e.original} does not answer, thus ${e.dir} can be a copy or a move. Nothing was changed. Try again when ${e.original} answers.`,
-                        );
+                        return apiError(c, "conflict", `Nothing was changed. ${describeUnverifiedFolder(e)}`);
                     case "not_a_copy":
                         return apiError(c, "conflict", `${e.dir} is not a copy of a tracked folder. Nothing was changed.`);
                     case "marker_unreadable":
@@ -380,11 +377,7 @@ function repairRefused(c: Context, e: RepairError): Response {
         case "marker_unreadable":
             return apiError(c, "conflict", `Could not read the marker at ${e.dir} (corrupt?).`);
         case "original_unverified":
-            return apiError(
-                c,
-                "conflict",
-                `${e.original} does not answer, thus ${e.dir} can be a copy or a move. Nothing was changed. Try again when ${e.original} answers.`,
-            );
+            return apiError(c, "conflict", `Nothing was changed. ${describeUnverifiedFolder(e)}`);
         case "folder_is_copy":
             return apiError(
                 c,

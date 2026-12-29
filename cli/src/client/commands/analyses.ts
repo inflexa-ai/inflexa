@@ -1,4 +1,5 @@
 import type { AnalysisSummary, AnalysisView } from "../../api/analyses.ts";
+import { describeUnverifiedFolder } from "../../api/anchors.ts";
 import { MAX_PER_PAGE } from "../../api/common.ts";
 import { confirm, fail, promptText, select } from "../../lib/cli.ts";
 import { revealExternal } from "../../lib/open_external.ts";
@@ -27,11 +28,6 @@ import { fetchItems, fetchSources, probeNewAnalysisSources } from "../sources.ts
 
 /** The flags that name an analysis or a project instead of the folder, each by id or by name. */
 export type ContextFlags = { analysis?: IdOrName; project?: IdOrName };
-
-/** The way forward for a folder whose original does not answer: no command acts on it until the original answers. */
-export function unverifiedFolder(ctx: { dir: string; original: string }): string {
-    return `${ctx.dir} holds the marker of ${ctx.original}, which does not answer, thus it can be a copy or a move. Try again when ${ctx.original} answers.`;
-}
 
 /** What the renderer needs to open a chat: its working folder and the analysis it belongs to. */
 export type ChatTarget = {
@@ -207,7 +203,7 @@ export async function resolveDefaultTarget(flags: ContextFlags, opts: ClientOpts
             return resolveDefaultTarget(flags, opts);
         }
         case "unverified":
-            return fail(unverifiedFolder(ctx));
+            return fail(describeUnverifiedFolder(ctx));
         default: {
             const exhaustive: never = ctx;
             throw new Error(`unhandled context kind: ${JSON.stringify(exhaustive)}`);
@@ -250,7 +246,7 @@ export async function resolveSingleAnalysisOrFail(
         case "copy":
             return fail(`${ctx.dir} is a copy of ${ctx.original}. Run \`inflexa\` there to give the copy a new identity first.`);
         case "unverified":
-            return fail(unverifiedFolder(ctx));
+            return fail(describeUnverifiedFolder(ctx));
         default: {
             const exhaustive: never = ctx;
             throw new Error(`unhandled context kind: ${JSON.stringify(exhaustive)}`);
@@ -335,7 +331,7 @@ export async function analysisStatus(flags: ContextFlags, opts: ClientOpts = DEF
             console.log(`  copied folder: ${ctx.dir} is a copy of ${ctx.original} — run \`inflexa\` there to give it a new identity`);
             return;
         case "unverified":
-            console.log(`  unverified folder: ${unverifiedFolder(ctx)}`);
+            console.log(`  unverified folder: ${describeUnverifiedFolder(ctx)}`);
             return;
         default: {
             const exhaustive: never = ctx;

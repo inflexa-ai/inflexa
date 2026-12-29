@@ -123,10 +123,20 @@ describe("a heal does not move an item", () => {
         anchor("anc", "/data/trial");
         add(p1, "/data/trial/counts");
 
-        updateAnchorCachedPath("anc", "/data/trial-v1")._unsafeUnwrap();
+        expect(updateAnchorCachedPath("anc", "/data/trial", "/data/trial-v1")._unsafeUnwrap()).toBe(1);
 
         expect(getAnchor("anc")._unsafeUnwrap()?.cachedPath).toBe("/data/trial-v1");
         expect(rows()).toEqual([{ path: "/data/trial/counts", entry: "trial/counts", removed_at: null }]);
+    });
+
+    test("updateAnchorCachedPath changes nothing when the folder of the row is no longer the one that the caller read", () => {
+        anchor("anc", "/data/trial");
+        relocateAnchors([{ id: "anc", path: "/archive/trial" }], "/data/trial", "/archive/trial")._unsafeUnwrap();
+        const relocated = getAnchor("anc")._unsafeUnwrap();
+
+        expect(updateAnchorCachedPath("anc", "/data/trial", "/data/trial-v1")._unsafeUnwrap()).toBe(0);
+
+        expect(getAnchor("anc")._unsafeUnwrap()).toEqual(relocated);
     });
 });
 

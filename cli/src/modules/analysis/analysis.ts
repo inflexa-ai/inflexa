@@ -3,6 +3,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { err, ok, Result, ResultAsync } from "neverthrow";
+import { describeUnverifiedFolder } from "../../api/anchors.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import type { Project, ProjectId } from "../../types/project.ts";
 import type { ItemRef } from "../../types/source.ts";
@@ -304,7 +305,7 @@ async function createInFolder(
             case "original_unverified":
                 return err({
                     type: "workspace_unavailable",
-                    message: `${e.dir} holds the marker of ${e.original}, which does not answer, thus it can be a copy or a move. Try again when ${e.original} answers.`,
+                    message: describeUnverifiedFolder(e),
                 });
             case "marker_unreadable":
                 return err({

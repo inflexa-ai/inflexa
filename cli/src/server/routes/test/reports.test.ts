@@ -239,7 +239,7 @@ describe("POST /:threadId/export", () => {
         const moved = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-reports-moved-")));
         onTestFinished(() => rmSync(moved, { recursive: true, force: true }));
         (await writeMarker(moved, "A1"))._unsafeUnwrap();
-        updateAnchorCachedPath("A1", moved)._unsafeUnwrap();
+        updateAnchorCachedPath("A1", home, moved)._unsafeUnwrap();
 
         const response = await exportOf("t1", { format: "html" });
 

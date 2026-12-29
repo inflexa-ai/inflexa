@@ -17,7 +17,8 @@ import * as fs from "../../../lib/fs.ts";
 import type { PathLook } from "../../../lib/fs.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { canonicalPathAsync } from "../../../lib/paths.ts";
-import { missingDriveAt, reclaimDeadAnchors, stillDeadAnchors, type PurgeAnalysisFn } from "../backstop.ts";
+import { reclaimDeadAnchors, stillDeadAnchors, type PurgeAnalysisFn } from "../backstop.ts";
+import { missingDriveAt } from "../missing_drive.ts";
 import { writeMarker } from "../marker.ts";
 
 const created: string[] = [];
@@ -224,7 +225,7 @@ describe("stillDeadAnchors", () => {
         const listed = listAnchorHomes(ids)._unsafeUnwrap();
         const lookAt = (path: string): Promise<PathLook> => {
             if (path === "/x/hung") return new Promise<PathLook>(() => undefined);
-            if (path === "/x/repaired") updateAnchorCachedPath("repaired", "/x/new")._unsafeUnwrap();
+            if (path === "/x/repaired") updateAnchorCachedPath("repaired", "/x/repaired", "/x/new")._unsafeUnwrap();
             if (path === "/x/locked") return Promise.resolve("unreadable");
             return Promise.resolve(path === "/x/back" ? "there" : "gone");
         };

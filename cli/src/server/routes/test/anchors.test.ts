@@ -184,10 +184,32 @@ describe("a folder whose original does not answer", () => {
             for (const path of ["/repair", "/new-identity"]) {
                 const refused = await post(routes, path, { path: copy });
                 expect(refused.status).toBe(409);
-                expect((await errorBody(refused)).message).toContain(`${original} does not answer`);
+                expect((await errorBody(refused)).message).toContain(`${original}, which cannot be read now`);
             }
             expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(original);
             expect((await readMarker(copy))._unsafeUnwrap()?.anchorId).toBe("A1");
+        } finally {
+            releaseHungMarker(pipe);
+        }
+    }, 10_000);
+
+    test("the message gives a command that relocates the folder and reads no original (scenario: An original that cannot be read)", async () => {
+        const original = tmp();
+        const pipe = hungMarker(original);
+        const link = join(tmp(), "share");
+        symlinkSync(original, link);
+        insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: link, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        const copy = join(tmp(), "my study");
+        mkdirSync(copy);
+        (await writeMarker(copy, "A1"))._unsafeUnwrap();
+        const routes = anchorRoutes(idleBoot<Handle>(), opts().opts);
+        try {
+            const refused = await post(routes, "/repair", { path: copy });
+            expect(refused.status).toBe(409);
+            expect((await errorBody(refused)).message).toContain("`inflexa relocate --from <old> --to <new>`");
+
+            await jsonBody(post(routes, "/relocate", { from: link, to: copy }));
+            expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(copy);
         } finally {
             releaseHungMarker(pipe);
         }
@@ -623,7 +645,7 @@ describe("POST /api/v1/anchors/prune", () => {
             busyReasons: () => Promise.resolve(purged.length > 0 ? ["chat_turn"] : []),
             purgeFor: () => (analysisId) => {
                 purged.push(analysisId);
-                updateAnchorCachedPath("D1", "/back/D1")._unsafeUnwrap();
+                updateAnchorCachedPath("D1", "/gone/D1", "/back/D1")._unsafeUnwrap();
                 return okAsync<AnalysisPurgeOutcome, PgError>(PURGED);
             },
         };
