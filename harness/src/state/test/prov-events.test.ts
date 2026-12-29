@@ -60,7 +60,7 @@ async function transaction(from = pool): Promise<PoolClient> {
 
 /** A pool whose connections have other defaults than the ones of the test. */
 function poolWith(...settings: string[]): Pool {
-    const other = new Pool({ ...pool.options, options: [pool.options.options ?? "", ...settings].join(" -c ") });
+    const other = new Pool({ ...pool.options, password: pool.options.password, options: [pool.options.options ?? "", ...settings].join(" -c ") });
     pools.push(other);
     return other;
 }
