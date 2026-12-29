@@ -72,6 +72,7 @@ import {
     type IndexRootProfileWorkflowInput,
 } from "../index-root-profile.js";
 import { profileWordsOf } from "../__fixtures__/profile-words.js";
+import rowsOf069 from "../__fixtures__/rows-of-0.69.0.json" with { type: "json" };
 import { indexRootNeedsProfile, refreshIndexRootFacts, type IndexRootFactsDeps } from "../index-root-facts.js";
 import { diskReads, endlessHost, memoryHost, PATH_KEYS, pathKeyOf } from "../../workspace/__fixtures__/read-access.js";
 
@@ -443,8 +444,8 @@ async function rowOf(indexRootId: string): Promise<IndexRootProfile | undefined>
     return (await readIndexRootProfiles(pool, [indexRootId]))._unsafeUnwrap()[0];
 }
 
-/** Trigger the profile of a source with no file to describe, and give its row once the profile ended. */
-async function emptied(indexRootId: string): Promise<IndexRootProfile> {
+/** Trigger the profile of a source that asks no model, and give its row once the profile ended. */
+async function profiled(indexRootId: string): Promise<IndexRootProfile> {
     expect(await trigger(indexRootId)).toBe("started");
     const row = await rowOf(indexRootId);
     if (row === undefined || row.workflowId === null) throw new Error(`no profile of ${indexRootId}`);
@@ -1083,7 +1084,7 @@ describe("the profile of a source", () => {
 
         const onlyOutputs = await newSource(stored);
         const none = caseOf(onlyOutputs, []);
-        expect(await emptied(onlyOutputs)).toMatchObject({ status: "completed", result: null });
+        expect(await profiled(onlyOutputs)).toMatchObject({ status: "completed", result: null });
         expect(none.calls).toHaveLength(0);
         expect(none.leases.bindings).toHaveLength(0);
     }, 30_000);
@@ -1295,11 +1296,11 @@ describe("the profile of a source", () => {
             await rm(files, { recursive: true });
             if (isThere) await mkdir(files);
 
-            expect(await emptied(indexRootId)).toMatchObject({ status: "failed", error, result: first.result });
+            expect(await profiled(indexRootId)).toMatchObject({ status: "failed", error, result: first.result });
             expect(await heldNow()).toEqual(before);
 
             await stage(indexRootId, READS);
-            expect((await emptied(indexRootId)).status).toBe("completed");
+            expect((await profiled(indexRootId)).status).toBe("completed");
             expect(await heldNow()).toEqual(before);
             expect(run.calls).toHaveLength(calls);
         },
@@ -1315,7 +1316,7 @@ describe("the profile of a source", () => {
 
         await leaveOnlyOutputs(indexRootId);
 
-        expect(await emptied(indexRootId)).toMatchObject({ status: "completed", result: null });
+        expect(await profiled(indexRootId)).toMatchObject({ status: "completed", result: null });
         expect(await notesOf(indexRootId)).toEqual([]);
         expect((await pool.query("SELECT path FROM cortex_listed_files WHERE index_root_id = $1 AND path !~ '^out/'", [indexRootId])).rows).toEqual([]);
         expect((await pool.query("SELECT words FROM cortex_file_notes WHERE index_root_id = $1", [indexRootId])).rows).toEqual([{ words: "The samples." }]);
@@ -1346,7 +1347,7 @@ describe("the profile of a source", () => {
         await settled(completedId, completedWorkflow);
         const emptyId = await newSource({});
         caseOf(emptyId, []);
-        await emptied(emptyId);
+        await profiled(emptyId);
         const waiting = gate();
         caseOf(runningId, [waiting.step(submission(runningId, await setIdOf(runningId, "raw/"))), reply([text("done")])]);
         expect(await trigger(runningId)).toBe("started");
@@ -2634,10 +2635,92 @@ describe("the work of an analysis", () => {
     it("holds no source profile", async () => {
         const indexRootId = await newSource({});
         caseOf(indexRootId, []);
-        await emptied(indexRootId);
+        await profiled(indexRootId);
 
         const { rows } = await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM cortex_analysis_state");
         expect(rows).toEqual([{ n: 0 }]);
         expect(presentAt((await readIndexRootProfiles(pool, [indexRootId]))._unsafeUnwrap(), 0).indexRootId).toBe(indexRootId);
+    });
+});
+
+/**
+ * `rows-of-0.69.0.json` is a dump of the rows that harness 0.69.0 wrote for these files, one drive for each end of a profile
+ * with a scripted model.
+ */
+describe("the first look at a drive that harness 0.69.0 profiled", () => {
+    const TABLE = "gene,s1,s2\nTP53,1,2\n";
+    const FILES: Record<string, string> = {
+        ...Object.fromEntries([1, 2, 3].map((n) => [`raw/s${n}.fastq`, fastq(`s${n}`)])),
+        ...Object.fromEntries([1, 2, 3].map((n) => [`counts/c${n}.csv`, TABLE])),
+        "meta/samples.csv": "sample,condition\ns1,a\ns2,b\n",
+        "extra.csv": "left,out\n1,2\n",
+    };
+
+    beforeAll(async () => {
+        for (const [table, rows] of Object.entries(rowsOf069)) {
+            const columns = Object.keys(rows[0] ?? {}).join(", ");
+            await pool.query(`INSERT INTO ${table} (${columns}) SELECT ${columns} FROM json_populate_recordset(NULL::${table}, $1)`, [JSON.stringify(rows)]);
+        }
+    });
+
+    /** The groups of the drive with their words and columns, and the same of each file that is in no group. */
+    async function searchFactsOf(
+        indexRootId: string,
+    ): Promise<Record<string, { readonly files: number; readonly words: string | null; readonly columns: readonly string[] | null }>> {
+        const { rows } = await pool.query<{ place: string; files: number; words: string | null; columns: string[] | null }>(
+            `SELECT COALESCE(g.name, l.path) AS place, count(*)::int AS files,
+                    COALESCE(g.words, min(n.words)) AS words, COALESCE(g.header_columns, min(l.columns)) AS columns
+             FROM cortex_listed_files l
+             LEFT JOIN cortex_group_notes g ON g.owner_id = l.index_root_id AND g.owner_kind = 'index_root' AND g.target = 'group' AND g.key = l.group_key
+             LEFT JOIN cortex_file_notes n ON n.file_key = l.file_key
+             WHERE l.index_root_id = $1 GROUP BY 1, g.words, g.header_columns ORDER BY 1`,
+            [indexRootId],
+        );
+        return Object.fromEntries(rows.map(({ place, ...facts }) => [place, facts]));
+    }
+
+    const samples = { files: 1, words: "The samples.", columns: ["sample", "condition"] };
+    const reads = { files: 3, words: "The reads.", columns: null };
+    const counts = { files: 3, words: "The counts.", columns: ["gene", "s1", "s2"] };
+
+    it.each([
+        // The agent left out `extra.csv`, thus a profile gives it no columns.
+        ["described", "completed", FILES, { reads, counts, "meta/samples.csv": samples, "extra.csv": { files: 1, words: null, columns: null } }],
+        [
+            "failed",
+            "failed",
+            FILES,
+            {
+                "raw/s<digits:1>.fastq": { ...reads, words: null },
+                "counts/c<digits:1>.csv": { ...counts, words: null },
+                "meta/samples.csv": { ...samples, words: null },
+                "extra.csv": { files: 1, words: null, columns: ["left", "out"] },
+            },
+        ],
+        [
+            "changed-failed",
+            "failed",
+            { ...FILES, "late/dose.csv": "sample,dose\ns1,5\n" },
+            {
+                reads,
+                counts,
+                "meta/samples.csv": samples,
+                "extra.csv": { files: 1, words: null, columns: null },
+                "late/dose.csv": { files: 1, words: null, columns: ["sample", "dose"] },
+            },
+        ],
+    ] as const)("gives a search the columns and the groups of the drive %s, with no model and no sandbox", async (indexRootId, status, files, expected) => {
+        held.add(indexRootId);
+        const run = caseOf(indexRootId, []);
+        const keys = Object.fromEntries(Object.keys(files).map((path) => [path, `${indexRootId}:${path}`]));
+        const workspaceFs = createWorkspaceFilesystem({ files: memoryHost(files, {}, keys).host, resolveProjectView });
+        cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs });
+
+        const row = await profiled(indexRootId);
+
+        expect(await searchFactsOf(indexRootId)).toEqual(expected);
+        expect(row.status).toBe(status);
+        expect(run.calls).toEqual([]);
+        expect(run.leases.bindings).toEqual([]);
     });
 });
