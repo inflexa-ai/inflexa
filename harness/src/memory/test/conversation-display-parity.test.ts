@@ -172,10 +172,10 @@ describe("the live path and the replay of one turn", () => {
         round([
             { type: "text-delta", text: "Here is the plan." },
             { type: "iteration", source: ROOT, index: 1, final: false },
-            { type: "tool-started", source: ROOT, toolUseId: "t3", name: "show_plan" },
+            { type: "tool-started", source: ROOT, toolUseId: "t3", name: "show" },
             { type: "tool-started", source: ROOT, toolUseId: "t4", name: "grep", detail: "TP53", input: GREP_INPUT },
             { type: "data-plan", source: ROOT, data: { id: "plan-card", planId: "pln-0a1b2c3d", title: "Differential expression" } },
-            { type: "tool-finished", source: ROOT, toolUseId: "t3", name: "show_plan", outcome: "ok" },
+            { type: "tool-finished", source: ROOT, toolUseId: "t3", name: "show", outcome: "ok" },
             {
                 type: "tool-finished",
                 source: ROOT,
@@ -242,7 +242,7 @@ describe("the live path and the replay of one turn", () => {
                 dropped: 0,
             },
             { type: "text", text: "Here is the plan." },
-            { type: "tool-call", toolCallId: "t3", toolName: "show_plan", outcome: "ok" },
+            { type: "tool-call", toolCallId: "t3", toolName: "show", outcome: "ok" },
             { type: "tool-call", toolCallId: "t4", toolName: "grep", outcome: "error", detail: "TP53", durationMs: 3, input: GREP_INPUT, error: GREP_ERROR },
             { type: "data-plan", id: "plan-card", planId: "pln-0a1b2c3d", title: "Differential expression" },
             { type: "tool-call", toolCallId: "t5", toolName: "execute_plan", outcome: "ok", detail: "pln-0a1b2c3d", durationMs: 95 },

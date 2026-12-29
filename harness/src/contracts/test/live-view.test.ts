@@ -1,20 +1,24 @@
 import { describe, expect, it } from "bun:test";
 
-import { FileViewSchema, LiveViewSchema, VIEW_MEMBERS, viewWith, ViewUpdateSchemas, type FileView, type LiveView } from "../view.js";
+import { KINDS } from "../../tools/display/called-view.js";
+import { FileViewSchema, LiveViewSchema, VIEW_MEMBERS, viewWith, ViewUpdateSchemas, type LiveView } from "../view.js";
 
 const source = { path: "/a1/runs/r1/T1S1/output/de.csv", version: null };
-const kinds = Object.keys(VIEW_MEMBERS).map((kind) => kind as FileView["kind"]); // The keys of the table are the kinds.
 const read = (view: object, update?: unknown): LiveView => LiveViewSchema.parse({ version: 1, view: { source, ...view }, update });
 const table = (update: unknown, view: object = {}): LiveView => read({ kind: "table", ...view }, update);
 
 describe("the update of a live view", () => {
-    it.each(kinds)("scenario: Each member that the agent can name, of %s", (kind) => {
+    it("the agent can name each kind of a file", () => {
+        expect(Object.keys(VIEW_MEMBERS).sort()).toEqual([...KINDS].sort());
+    });
+
+    it.each([...KINDS])("scenario: Each member that the agent can name, of %s", (kind) => {
         const ofAgent = Object.entries<{ readonly set: string }>(VIEW_MEMBERS[kind]).flatMap(([member, { set }]) => (set === "agent" ? [member] : []));
 
         expect(Object.keys(ViewUpdateSchemas[kind].shape).sort()).toEqual(ofAgent.sort());
     });
 
-    it.each(kinds)("scenario: An update that names nothing, of %s", (kind) => {
+    it.each([...KINDS])("scenario: An update that names nothing, of %s", (kind) => {
         const live: unknown = read({ kind }, {});
 
         expect(live).toEqual({ version: 1, view: FileViewSchema.parse({ kind, source }), update: {} });
@@ -32,7 +36,7 @@ describe("the update of a live view", () => {
             { table: { sort: [{ column: "padj", descending: false }] } },
         ];
 
-        for (const update of named) expect<unknown>(table(update).update).toEqual(update);
+        for (const update of named) expect(table(update).update).toEqual(update);
     });
 
     it("scenario: A present value that the agent named", () => {

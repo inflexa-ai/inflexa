@@ -533,7 +533,7 @@ describe("generatePlan loop-driving tool", () => {
         });
     });
 
-    it("shows no card of a completed plan: the chat shows it with show_plan", async () => {
+    it("shows no card of a completed plan: the chat shows it with show", async () => {
         const analysisId = "an-card";
         await seedAnalysis(pool, analysisId);
         const emitted: unknown[] = [];

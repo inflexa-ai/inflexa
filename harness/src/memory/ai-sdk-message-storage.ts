@@ -103,6 +103,12 @@ export const VIEW_PATHS_KEY = "viewPaths";
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the view of the open tab of an `open-view` record. */
 export const OPEN_VIEW_KEY = "openView";
 
+/** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the second side of the open tab, when it compares two views. */
+export const BESIDE_VIEW_KEY = "besideView";
+
+/** The {@link HARNESS_PROVIDER_NAMESPACE} key that says that a part of the open view had to go, because it was not safe. */
+const OPEN_VIEW_CUT_KEY = "openViewIsCut";
+
 const ContextKindSchema = z.enum(CONTEXT_KINDS);
 
 /** The kinds of per-turn context that a chat turn stores after its user message. */
@@ -115,6 +121,8 @@ export type ContextRecordMeta = {
     readonly inboxItemId?: string;
     readonly viewPaths?: readonly string[];
     readonly openView?: View;
+    readonly besideView?: View;
+    readonly openViewIsCut?: boolean;
 };
 
 /**
@@ -130,6 +138,8 @@ export function contextRecordMessage(kind: ContextKind, text: string, meta?: Con
     if (meta?.inboxItemId !== undefined && meta.inboxItemId.length > 0) harness[CONTEXT_INBOX_ITEM_ID_KEY] = meta.inboxItemId;
     if (meta?.viewPaths !== undefined) harness[VIEW_PATHS_KEY] = [...meta.viewPaths];
     if (meta?.openView !== undefined) harness[OPEN_VIEW_KEY] = parseJsonAs(JSON.stringify(meta.openView), z.json());
+    if (meta?.besideView !== undefined) harness[BESIDE_VIEW_KEY] = parseJsonAs(JSON.stringify(meta.besideView), z.json());
+    if (meta?.openViewIsCut === true) harness[OPEN_VIEW_CUT_KEY] = true;
     return {
         role: "user",
         content: text,
@@ -148,6 +158,8 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
           readonly inboxItemId?: string;
           readonly viewPaths?: readonly string[];
           readonly openView?: View;
+          readonly besideView?: View;
+          readonly openViewIsCut?: boolean;
       }
     | undefined {
     const harness = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE];
@@ -163,6 +175,7 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
     const inboxItemId = typeof rawInboxItemId === "string" && rawInboxItemId.length > 0 ? rawInboxItemId : undefined;
     const viewPaths = z.array(z.string()).safeParse(harness?.[VIEW_PATHS_KEY]);
     const openView = ViewSchema.safeParse(harness?.[OPEN_VIEW_KEY]);
+    const besideView = ViewSchema.safeParse(harness?.[BESIDE_VIEW_KEY]);
     const record: {
         kind: ContextKind;
         hash: string;
@@ -172,6 +185,8 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
         inboxItemId?: string;
         viewPaths?: readonly string[];
         openView?: View;
+        besideView?: View;
+        openViewIsCut?: boolean;
     } = {
         kind: kind.data,
         hash,
@@ -180,9 +195,12 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
     if (parsedSeen.success) record.seenEntryIds = parsedSeen.data;
     if (memoryOrgId !== undefined) record.memoryOrgId = memoryOrgId;
     if (inboxItemId !== undefined) record.inboxItemId = inboxItemId;
-    // Without its view, nobody can say that the list of the files is complete. A record with no list is withheld.
-    if (viewPaths.success && (openView.success || harness?.[OPEN_VIEW_KEY] === undefined)) record.viewPaths = viewPaths.data;
+    // Without each of its views, nobody can say that the list of the files is complete. A record with no list is withheld.
+    const hasEachView = (openView.success || harness?.[OPEN_VIEW_KEY] === undefined) && (besideView.success || harness?.[BESIDE_VIEW_KEY] === undefined);
+    if (viewPaths.success && hasEachView) record.viewPaths = viewPaths.data;
     if (openView.success) record.openView = openView.data;
+    if (besideView.success) record.besideView = besideView.data;
+    if (harness?.[OPEN_VIEW_CUT_KEY] === true) record.openViewIsCut = true;
     return record;
 }
 

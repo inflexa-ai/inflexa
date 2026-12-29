@@ -79,7 +79,7 @@ describe("stored conversation display envelope", () => {
 
     it("scenario: A reload", async () => {
         const view = { kind: "cells", source: { path: "/a1/runs/r1/s1/cells.zarr" }, color: { by: "genes", genes: ["ISG15"] } };
-        const liveView = LiveViewSchema.parse({ version: 1, view, tab: "new" });
+        const liveView = LiveViewSchema.parse({ version: 1, view, update: { hideNames: true } });
         const cards = [
             { type: "data-file-reference", id: "files-1", files: [{ path: "runs/r1/s1/cells.zarr" }], liveView } satisfies FileReferencePart,
             { type: "data-presentation", id: "pres-1", content: { kind: "svg", markup: "<svg/>" }, liveView } satisfies PresentationPart,

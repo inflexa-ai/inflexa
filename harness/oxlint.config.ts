@@ -81,7 +81,8 @@ const config = typescript({
     restrictedImports: [
         {
             group: ["@inflexa-ai/tsprov", "@inflexa-ai/tsprov/*"],
-            message: "Give an event to `applyProvEventDelta` of @inflexa-ai/prov-kernel. The kernel owns each PROV statement, and the harness never uses tsprov.",
+            message:
+                "Give an event to `applyProvEventDelta` of @inflexa-ai/prov-kernel. The kernel owns each PROV statement, and the harness never uses tsprov.",
         },
     ],
     overrides: [
@@ -302,15 +303,10 @@ const config = typescript({
             //   `omicsType`/`omicsSubtype`), which `z.json()` refuses. The header
             //   checks presence only; `validateUIMessages` and the `dataSchemas` own
             //   the shape check.
-            // - src/tools/display/show-user.ts — the `spec` member of the tool input:
-            //   the model sends the input as JSON text, so `z.json()` refuses nothing
-            //   more, and its recursive `$defs` reach each model backend as a `$ref`
-            //   that an OpenAI-compatible backend can refuse. The presentation schema
-            //   in `contracts/` keeps `z.json()` for the stored card, because no model
-            //   reads it.
-            // - src/tools/script/file-tools.ts — the `spec` member of `render_chart`, for
-            //   the reason of `show_user`: the catalog of `run_script` renders the input
-            //   schema as a signature, and a recursive `z.json()` renders as `$ref` noise.
+            // - src/tools/script/file-tools.ts — the `spec` member of `render_chart`: the
+            //   script sends JSON, so `z.json()` refuses nothing more, and the catalog of
+            //   `run_script` renders the input schema as a signature, where its recursive
+            //   `$defs` read as `$ref` noise.
             // - src/tools/script/test/run-script.test.ts — a union with `z.unknown()`, the
             //   shape of `add_block`, for the test of how the catalog shows that union.
             files: [
@@ -322,7 +318,6 @@ const config = typescript({
                 "src/tools/report-authoring/authoring-tools.ts",
                 "src/tools/research/generate-plan.ts",
                 "src/memory/conversation-display-storage.ts",
-                "src/tools/display/show-user.ts",
                 "src/tools/script/file-tools.ts",
                 "src/tools/script/test/run-script.test.ts",
             ],

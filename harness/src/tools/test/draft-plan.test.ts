@@ -16,7 +16,9 @@ import { makeToolContext } from "../__fixtures__/tool-context.js";
 import type { ToolContext } from "../define-tool.js";
 import { createExecuteAnalysisTool } from "../execute-analysis.js";
 import { createReadPlanTool } from "../workspace/read-plan.js";
-import { createShowPlanTool } from "../workspace/show-plan.js";
+import { createShowTool } from "../display/show.js";
+import { resolveReportAssetFromInstallation } from "../../report-render/asset-lookup.js";
+import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
 
 const ANALYSIS_ID = "a-draft";
 const DRAFT = "pln-0000000a";
@@ -87,7 +89,9 @@ async function runOfDraft(): Promise<void> {
 async function answersOf(user: string): Promise<{ found: boolean; shown: boolean; cards: number }> {
     const { ctx, emitted } = contextOf(user);
     const read = (await createReadPlanTool(pool).execute({ planId: DRAFT }, ctx))._unsafeUnwrap();
-    const shown = (await createShowPlanTool(pool).execute({ planId: DRAFT }, ctx))._unsafeUnwrap();
+    const shown = (
+        await createShowTool({ pool, workspaceFs: makeFakeWorkspaceFs(), resolveAsset: resolveReportAssetFromInstallation }).execute({ plan: DRAFT }, ctx)
+    )._unsafeUnwrap();
     return { found: read.found, shown: shown.shown, cards: emitted.length };
 }
 

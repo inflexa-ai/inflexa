@@ -1,15 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { ModelMessage } from "ai";
 import { ok } from "neverthrow";
-import type { Pool } from "pg";
 import { z } from "zod";
 
-import { withSchema } from "../../../__tests__/setup/postgres.js";
-import { NOT_IN_THE_OPEN_TAB, referenceRecords } from "../../../app/open-view.js";
+import { referenceRecords } from "../../../app/open-view.js";
 import { formatOpenView, sanitizeTurnReferences } from "../../../app/turn-references.js";
 import type { PresentationPart } from "../../../contracts/chat-parts.js";
 import { ChartBlockSchema } from "../../../contracts/report-blocks.js";
@@ -24,35 +22,39 @@ import { decodeTable } from "../../../report-model/production-resolver.js";
 import { deriveChartOption, type ChartRow } from "../../../report-render/chart.js";
 import { resolveReportAssetFromInstallation } from "../../../report-render/asset-lookup.js";
 import { createDrawView, type DrawView } from "../../../report-render/picture.js";
-import { createToolOutputStore } from "../../../state/tool-outputs.js";
 import type { HostTaskAnswer, ViewCardTask } from "../../../workspace/decode-tasks.js";
-import { diskReads, refusingReadAccess } from "../../../workspace/__fixtures__/read-access.js";
+import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
-import type { ReadAccess } from "../../../workspace/read-access.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolResultImages } from "../../define-tool.js";
-import { createDrawChartTool } from "../draw-chart.js";
-import { drawView, tableView } from "../draw-view.js";
+import { FileViewSchema, type ViewOf } from "../../../contracts/view.js";
+import { CalledViewSchema } from "../called-view.js";
+import { drawView } from "../draw-view.js";
+import { createShowTool } from "../show.js";
+import type { PlanRowQuerier } from "../../../state/plans.js";
 import { optionArray, seriesOf } from "../../../report-render/test/options.js";
 import { contrastRows, FIGURE_CASES, type FigureCase } from "../__fixtures__/figures.js";
-import { createShowUserTool } from "../show-user.js";
 
 const GROUND = '<rect width="100%" height="100%" fill="#ffffff"/>';
 
-let pool: Pool;
-let drop: () => Promise<void>;
 let root: string;
 
 beforeAll(async () => {
-    ({ pool, drop } = await withSchema("draw_view"));
     root = await mkdtemp(join(tmpdir(), "draw-view-"));
 });
 
 afterAll(async () => {
-    await drop();
     await rm(root, { recursive: true, force: true });
 });
+
+const NO_PLANS: PlanRowQuerier = { query: () => Promise.resolve({ rows: [], rowCount: 0 }) };
+
+function tableView(view: ViewText): ViewOf<"table"> {
+    const parsed = FileViewSchema.parse(view);
+    if (parsed.kind !== "table") throw new Error("the test needs a table");
+    return parsed;
+}
 
 function csvOf(rows: readonly ChartRow[]): string {
     const columns = Object.keys(rows[0] ?? {});
@@ -62,47 +64,44 @@ function csvOf(rows: readonly ChartRow[]): string {
 function tools() {
     const { ctx: base, emitted } = makeToolContext();
     const ctx = { ...base, session: makeSession({ scope: { kind: "analysis", analysisId: "analysis-a", projectId: "p1", threadId: "t1" } }) };
-    const toolOutputStore = createToolOutputStore(pool);
     const workspaceFs = createWorkspaceFilesystem(
         diskReads({ resolveWorkspaceRoot: () => Promise.resolve(root), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }),
     );
-    const drawChart = createDrawChartTool({ workspaceFs, toolOutputStore, resolveAsset: resolveReportAssetFromInstallation });
-    const showUser = createShowUserTool({ toolOutputStore, readAccess: workspaceFs.readAccess });
+    const show = createShowTool({ pool: NO_PLANS, workspaceFs, resolveAsset: resolveReportAssetFromInstallation });
     return {
-        drawChart,
-        showUser,
-        toolOutputStore,
-        ctx,
-        emitted,
         files: { workspaceFs, session: ctx.session },
-        draw: async (view: unknown, title?: string) => (await drawChart.execute(drawChart.inputSchema.parse({ title, view }), ctx))._unsafeUnwrap(),
-        show: async (chartId: string) => {
-            (await showUser.execute({ kind: "echart", chartId }, ctx))._unsafeUnwrap();
-            const part = PresentationPartSchema.parse({ type: "data-presentation", ...parseUnknownRecord(parseUnknownRecord(emitted.at(-1))?.data) });
-            if (part.content.kind !== "svg") throw new Error(`the card has the kind ${part.content.kind}`);
-            return { title: part.title, ...part.content };
-        },
+        emitted,
+        draw: async (view: ViewText, title?: string, messages: readonly ModelMessage[] = []) =>
+            (await show.execute(show.inputSchema.parse({ views: [{ view: calledOf(view), title }] }), { ...ctx, messages }))._unsafeUnwrap(),
     };
 }
+
+type ViewText = { readonly kind: string; readonly source: { readonly path: string }; readonly [member: string]: unknown };
+/** The view as the agent names it: with the path in place of the source. */
+const calledOf = ({ kind, source, ...members }: ViewText) => ({ kind, path: source.path, ...members });
 
 /** The view of one file, with what a test adds to it. */
 function viewOf(path: string, chart: unknown, more: Readonly<Record<string, unknown>> = {}) {
     return { kind: "table", source: { path }, chart, ...more };
 }
 
-async function refusalOf(view: unknown): Promise<string> {
+async function refusalOf(view: ViewText): Promise<string> {
     const result = await tools().draw(view);
-    if (result.outcome !== "refused") throw new Error("the view drew");
+    if (result.shown) throw new Error("the view drew");
     return result.reason;
 }
 
-async function drawnCard(view: unknown, title?: string) {
-    const { draw, show } = tools();
-    const result = await draw(view, title);
-    if (result.outcome !== "drawn") throw new Error(`the view did not draw: ${result.reason}`);
-    if (result.facts === undefined) throw new Error("a drawn view has no facts");
+async function drawnCard(view: ViewText, title?: string, messages?: readonly ModelMessage[]) {
+    const { draw, emitted } = tools();
+    const result = await draw(view, title, messages);
+    if (!result.shown) throw new Error(`the view did not draw: ${result.reason}`);
+    const facts = result.views?.[0]?.facts;
+    if (facts === undefined) throw new Error("a drawn view has no facts");
     expect(readToolResultImages(result).map(({ mediaType }) => mediaType)).toEqual(["image/png"]);
-    return { ...(await show(result.chartId)), facts: result.facts };
+    const part = PresentationPartSchema.parse({ type: "data-presentation", ...parseUnknownRecord(parseUnknownRecord(emitted.at(-1))?.data) });
+    if (part.content.kind !== "svg") throw new Error(`the card has the kind ${part.content.kind}`);
+    const { kind: _kind, ...content } = part.content;
+    return { title: part.title, ...content, facts };
 }
 
 async function writeCase({ files }: FigureCase): Promise<void> {
@@ -133,7 +132,7 @@ function heatmapRows(genes: number, samples: number): ChartRow[] {
 
 const HEATMAP = { type: "heatmap", x: "sample", y: "gene", value: "z" } as const;
 
-describe("draw_chart with a view", () => {
+describe("the chart of a view", () => {
     it.each(FIGURE_CASES.map((one) => [one.view.chart.type, one] as const))("draws a %s, and its card has the picture and the option", async (type, one) => {
         await writeCase(one);
 
@@ -152,7 +151,7 @@ describe("draw_chart with a view", () => {
     it.each(FIGURE_CASES.map((one) => [one.view.chart.type, one] as const))("the fixture of the %s part is what the tools give", async (type, one) => {
         await writeCase(one);
         const { title, facts: _facts, ...content } = await drawnCard(one.view, `A ${type} figure`);
-        const part = PresentationPartSchema.parse({ type: "data-presentation", id: `figure-${type}`, title, content });
+        const part = PresentationPartSchema.parse({ type: "data-presentation", id: `figure-${type}`, title, content: { kind: "svg", ...content } });
         const file = new URL(`../__fixtures__/figure-parts/${type}.json`, import.meta.url);
         if (process.env.WRITE_FIGURE_PARTS === "1") await writeFile(file, `${JSON.stringify(part, null, 4)}\n`);
 
@@ -201,16 +200,6 @@ describe("draw_chart with a view", () => {
         const { markup } = await drawnCard(km.view);
 
         for (const text of ["treated", "control", "97", "88"]) expect(markup).toContain(`>${text}</text>`);
-    });
-
-    it("scenario: The agent shows a drawn view after its file changed", async () => {
-        await writeFile(join(root, "moves.csv"), csvOf(heatmapRows(3, 3)));
-        const { draw, show } = tools();
-        const result = await draw(viewOf("moves.csv", HEATMAP));
-        await writeFile(join(root, "moves.csv"), "gone\n1\n");
-        if (result.outcome !== "drawn") throw new Error(result.reason);
-
-        expect((await show(result.chartId)).markup).toContain(">GENE2</text>");
     });
 
     it("a cell of the file is text in the picture, never markup", async () => {
@@ -388,7 +377,10 @@ describe("the rows and the facts of a view", () => {
             },
             screen: { theme: "dark", width: 900, height: 600 },
         });
-        const { active } = parseJsonAs(viewText(reference), z.object({ active: z.object({ view: z.looseObject({ kind: z.string() }) }) }));
+        const { active } = parseJsonAs(
+            viewText(reference),
+            z.object({ active: z.object({ view: z.looseObject({ kind: z.string(), source: z.object({ path: z.string() }) }) }) }),
+        );
 
         const { facts, figure } = await drawnCard(active.view);
 
@@ -459,16 +451,20 @@ describe("the rows and the facts of a view", () => {
 
     it("scenario: A member that the picture leaves out", async () => {
         await writeFile(join(root, "genes.csv"), csvOf(GENE_ROWS));
-        const set = {
-            axes: { x: { min: -2, max: 2 } },
-            labels: { top: 3 },
-            look: { hiddenGroups: ["Up"] },
-            selection: { rule: { kind: "row", row: 0, name: "UP1" } },
-        };
+        const set = { axes: { x: { min: -2, max: 2 } }, labels: { top: 3 }, look: { hiddenGroups: ["Up"] } };
+        const selection = { rule: { kind: "row", row: 0, name: "UP1" } };
+        const open = ViewTurnReferenceSchema.parse({
+            kind: "view",
+            version: 1,
+            active: { tab: "t", view: viewOf("/analysis-a/genes.csv", VOLCANO, { selection }) },
+            screen: { theme: "dark", width: 900, height: 600 },
+        });
+        const messages: ModelMessage[] = [{ role: "user", content: "Hide the ones that go up" }, ...referenceRecords([open])];
 
-        expect((await drawnCard(viewOf("genes.csv", VOLCANO, set))).facts.leftOut).toEqual(["selection"]);
+        expect((await drawnCard(viewOf("genes.csv", VOLCANO, set))).facts.leftOut).toEqual([]);
+        expect((await drawnCard(viewOf("genes.csv", VOLCANO, set), undefined, messages)).facts.leftOut).toEqual(["selection"]);
         const bar = { type: "bar", x: "gene", y: "effect" };
-        expect((await drawnCard(viewOf("genes.csv", bar, set))).facts.leftOut).toEqual(["axes", "labels", "selection"]);
+        expect((await drawnCard(viewOf("genes.csv", bar, set))).facts.leftOut).toEqual(["axes", "labels"]);
         expect((await drawnCard(viewOf("genes.csv", bar, { axes: set.axes }))).facts.leftOut).toEqual(["axes"]);
     });
 
@@ -506,7 +502,9 @@ describe("a view that does not draw", () => {
         await writeFile(join(root, "wrong.csv"), csvOf(heatmapRows(2, 2)));
         const tree = { dataPath: "wrong.csv", parent: "from", child: "gene", height: "z" };
 
-        expect(await refusalOf(viewOf("wrong.csv", { ...HEATMAP, value: "score" }))).toBe("wrong.csv has no column score; its columns are gene, sample, z");
+        expect(await refusalOf(viewOf("wrong.csv", { ...HEATMAP, value: "score" }))).toBe(
+            "/analysis-a/wrong.csv has no column score; its columns are gene, sample, z",
+        );
         expect(await refusalOf(viewOf("wrong.csv", { ...HEATMAP, tracks: ["arm"] }))).toContain("has no column arm");
         expect(await refusalOf(viewOf("wrong.csv", { ...HEATMAP, trees: { y: tree } }))).toContain("has no column from");
         expect(await refusalOf(viewOf("wrong.csv", HEATMAP, { filters: [{ kind: "blank", column: "batch" }] }))).toContain("has no column batch");
@@ -519,8 +517,8 @@ describe("a view that does not draw", () => {
         const result = await tools().draw(viewOf("over.csv", VOLCANO));
 
         expect(result).toEqual({
-            outcome: "refused",
-            reason: "over.csv has 200000 rows with 600000 cells in the used columns, over the limit of 500000 cells; nothing was drawn, and you did not see a picture; make a smaller table with a run, or name fewer columns",
+            shown: false,
+            reason: "/analysis-a/over.csv has 200000 rows with 600000 cells in the used columns, over the limit of 500000 cells; nothing was drawn, and you did not see a picture; make a smaller table with a run, or name fewer columns",
         });
         expect(readToolResultImages(result)).toEqual([]);
     });
@@ -532,7 +530,7 @@ describe("a view that does not draw", () => {
 
         expect((await drawnCard(viewOf("at.csv", { type: "histogram", x: "v" }))).facts.rows).toEqual({ file: 500_000, shown: 500_000 });
         expect(await refusalOf(viewOf("past.csv", { type: "histogram", x: "v" }))).toStartWith(
-            "past.csv has 500001 rows with 500001 cells in the used columns, over the limit of 500000 cells; nothing was drawn",
+            "/analysis-a/past.csv has 500001 rows with 500001 cells in the used columns, over the limit of 500000 cells; nothing was drawn",
         );
     });
 
@@ -542,7 +540,7 @@ describe("a view that does not draw", () => {
         await writeFile(join(root, "past.csv"), paddedCsv(heatmapRows(300, 300), 16 * MIB + 1));
 
         expect((await drawnCard(viewOf("at.csv", chart))).facts.rows.shown).toBe(90_000);
-        expect(await refusalOf(viewOf("past.csv", chart))).toStartWith("past.csv is 16777217 bytes, over the 16 MiB cap");
+        expect(await refusalOf(viewOf("past.csv", chart))).toStartWith("/analysis-a/past.csv is 16777217 bytes, over the 16 MiB cap");
     });
 
     const SHARED = "the files of the view hold at most 16 MiB together; nothing was drawn, and you did not see a picture";
@@ -557,7 +555,9 @@ describe("a view that does not draw", () => {
 
         expect((await drawnCard(heatmapWith("wide.csv", "rest.csv"))).facts.rows.shown).toBe(10_000);
         // The host reads no more of a file than the rest of the limit.
-        expect(await refusalOf(heatmapWith("wide.csv", "past.csv"))).toStartWith(`past.csv is 7340033 bytes, over the 7 MiB cap of a script read; ${SHARED}`);
+        expect(await refusalOf(heatmapWith("wide.csv", "past.csv"))).toStartWith(
+            `/analysis-a/past.csv is 7340033 bytes, over the 7 MiB cap of a script read; ${SHARED}`,
+        );
     });
 
     it("a lollipop and its track share the limit of the bytes", async () => {
@@ -581,7 +581,7 @@ describe("a view that does not draw", () => {
     it("a gzip file over the limit of the bytes is not read", async () => {
         await writeFile(join(root, "large.csv.gz"), Buffer.alloc(16 * MIB + 1));
 
-        expect(await refusalOf(viewOf("large.csv.gz", HEATMAP))).toStartWith("large.csv.gz is 16777217 bytes, over the 16 MiB cap");
+        expect(await refusalOf(viewOf("large.csv.gz", HEATMAP))).toStartWith("/analysis-a/large.csv.gz is 16777217 bytes, over the 16 MiB cap");
     });
 
     it("a table and its trees share the limit of the cells", async () => {
@@ -596,13 +596,13 @@ describe("a view that does not draw", () => {
     it("a draw that passes its time gives this as the reason", async () => {
         await writeFile(join(root, "genes.csv"), csvOf(GENE_ROWS));
 
-        const drawn = await drawView(tableView.parse(viewOf("genes.csv", VOLCANO)), undefined, {
+        const drawn = await drawView(tableView(viewOf("genes.csv", VOLCANO)), undefined, {
             ...tools().files,
             draw: createDrawView(resolveReportAssetFromInstallation, { drawMs: 1 }),
             signal: undefined,
         });
 
-        expect(drawn._unsafeUnwrapErr()).toBe("the picture did not draw (timed out); plot fewer points");
+        expect(drawn._unsafeUnwrapErr()).toEqual({ kind: "no_picture", reason: "the picture did not draw (timed out); plot fewer points" });
     });
 
     describe("the host reads the answer of the worker as data from outside", () => {
@@ -611,8 +611,8 @@ describe("a view that does not draw", () => {
         const good = { kind: "card", card: JSON.stringify({ markup: "<svg/>" }), png, facts };
         const errorOf = async (answer: unknown, path = "genes.csv"): Promise<string> => {
             const draw: DrawView = () => Promise.resolve(ok(AnyAnswer.parse(answer)));
-            const drawn = await drawView(tableView.parse(viewOf(path, VOLCANO)), undefined, { ...tools().files, draw, signal: undefined });
-            return drawn.isErr() ? drawn.error : "drawn";
+            const drawn = await drawView(tableView(viewOf(path, VOLCANO)), undefined, { ...tools().files, draw, signal: undefined });
+            return drawn.isErr() ? drawn.error.reason : "drawn";
         };
 
         it("an answer in its form passes", async () => {
@@ -689,16 +689,23 @@ describe("a view that does not draw", () => {
     it("a view with no chart gives a reason", async () => {
         await writeFile(join(root, "genes.csv"), csvOf(GENE_ROWS));
 
-        expect(await refusalOf({ kind: "table", source: { path: "genes.csv" } })).toStartWith("the view names no chart");
+        const drawn = await drawView(tableView(viewOf("genes.csv", null)), undefined, {
+            ...tools().files,
+            draw: createDrawView(resolveReportAssetFromInstallation),
+            signal: undefined,
+        });
+
+        expect(drawn._unsafeUnwrapErr().reason).toStartWith("the view names no chart");
     });
 
     it.each([
         ["empty.csv", "the file has 0 rows"],
-        ["none.csv", "none.csv does not exist"],
-        ["../outside.csv", "../outside.csv is outside this analysis"],
+        ["none.csv", "none.csv: no file is there"],
+        ["../outside.csv", "../outside.csv: the path has a `..` segment"],
         ["cells.h5ad", "cells.h5ad has no table format"],
     ])("a file that gives no rows: %s", async (path, reason) => {
         await writeFile(join(root, "empty.csv"), "gene,sample,z\n");
+        await writeFile(join(root, "cells.h5ad"), "HDF");
 
         expect(await refusalOf(viewOf(path, HEATMAP))).toContain(reason);
     });
@@ -732,7 +739,7 @@ describe("a view that does not draw", () => {
 });
 
 describe("the check of the input", () => {
-    const issuesOf = (chart: unknown) => tools().drawChart.inputSchema.safeParse({ view: viewOf("a.csv", chart) }).error?.issues;
+    const issuesOf = (chart: unknown) => CalledViewSchema.safeParse(calledOf(viewOf("a.csv", chart))).error?.issues;
 
     it("a lone confidence limit and a tree with no axis fail", () => {
         const km = { type: "km", x: "months", y: "survival" };
@@ -748,10 +755,10 @@ describe("the check of the input", () => {
         const volcano = { type: "volcano", x: "effect", y: "p" };
         const pathsOf = (thresholds: unknown) => issuesOf({ ...volcano, thresholds })?.map(({ path }) => path.join("."));
 
-        expect(pathsOf({ effect: 1 })).toEqual(["view.chart.thresholds.significance"]);
-        expect(pathsOf({ significance: 0.05 })).toEqual(["view.chart.thresholds.effect"]);
+        expect(pathsOf({ effect: 1 })).toEqual(["chart.thresholds.significance"]);
+        expect(pathsOf({ significance: 0.05 })).toEqual(["chart.thresholds.effect"]);
         expect(pathsOf({ significance: 0.05, effect: 1 })).toBeUndefined();
-        for (const significance of [0, 1.1]) expect(pathsOf({ significance, effect: 1 })).toEqual(["view.chart.thresholds.significance"]);
+        for (const significance of [0, 1.1]) expect(pathsOf({ significance, effect: 1 })).toEqual(["chart.thresholds.significance"]);
         expect(pathsOf({ significance: 1, effect: 1 })).toBeUndefined();
     });
 
@@ -768,23 +775,6 @@ describe("the check of the input", () => {
 
     it("scenario: A column that a figure does not read", () => {
         expect(issuesOf({ type: "roc", x: "fpr", y: "tpr", label: "sample" })?.map(({ code }) => code)).toEqual(["unrecognized_keys"]);
-    });
-
-    it("scenario: Both forms in one call, or none", () => {
-        const { inputSchema } = tools().drawChart;
-        const view = viewOf("a.csv", HEATMAP);
-
-        expect(inputSchema.safeParse({ view }).success).toBe(true);
-        for (const input of [{}, { spec: {}, view }, { view, dataPath: "a.csv" }]) {
-            expect(inputSchema.safeParse(input).error?.issues.map(({ code }) => code)).toEqual(["custom"]);
-        }
-    });
-
-    it("the model can leave out each member with a default", () => {
-        const { jsonSchema } = tools().drawChart;
-        const required = z.object({ properties: z.object({ view: z.object({ required: z.array(z.string()) }) }) }).parse(jsonSchema);
-
-        expect(required.properties.view.required).toEqual(["kind", "source"]);
     });
 });
 
@@ -803,7 +793,7 @@ describe("a view has a bounded draw", () => {
 
         try {
             const result = await draw(viewOf("many.csv", { type: "forest", y: "term", x: "ratio", low: "low", high: "high" }));
-            expect(result).toEqual({ outcome: "refused", reason: "the picture did not draw (out of memory); plot fewer points" });
+            expect(result).toEqual({ shown: false, reason: "the picture did not draw (out of memory); plot fewer points" });
         } finally {
             clearInterval(beat);
         }
@@ -840,13 +830,13 @@ describe("a view has a bounded draw", () => {
         await writeFile(join(root, "small.csv"), csvOf(heatmapRows(4, 4)));
         const draw = createDrawView(resolveReportAssetFromInstallation);
 
-        const drawn = await drawView(tableView.parse(viewOf("small.csv", HEATMAP)), undefined, {
+        const drawn = await drawView(tableView(viewOf("small.csv", HEATMAP)), undefined, {
             ...tools().files,
             draw: (view, readFiles, signal) => draw({ ...view, limits: { ...view.limits, markupBytes: 1_000 } }, readFiles, signal),
             signal: undefined,
         });
 
-        expect(drawn._unsafeUnwrapErr()).toBe("the picture of the figure is too large for the chat; plot fewer rows");
+        expect(drawn._unsafeUnwrapErr().reason).toBe("the picture of the figure is too large for the chat; plot fewer rows");
     });
 
     it.each([
@@ -891,10 +881,12 @@ describe("the tests of a run on a plot", () => {
         "runs/r1/tests.csv",
         "runs/r1/synthesis/tests.csv",
         "runs/r 1/T1S1/tests.csv",
-        "runs/../tests.csv",
         "/analysis-a/tests.csv",
-        "/project/runs/runs/r1/T1S1/tests.csv",
     ])("scenario: A table that the agent wrote, at %s", async (path) => {
+        const file = join(root, path.replace("/analysis-a/", ""));
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, "a,b,p\nctrl,drug,0.003\n");
+
         expect(await refusalOf(boxWith(path))).toContain("a file of a step of a run");
     });
 
@@ -929,138 +921,5 @@ describe("the tests of a run on a plot", () => {
         const view = viewOf("values.csv", { type: "box", x: "arm", y: "value", tests: { dataPath: `${STEP}/tests.csv`, first: "a", second: "b", p: "padj" } });
 
         expect(await refusalOf(view)).toContain("padj");
-    });
-});
-
-describe("the live view of a drawn chart", () => {
-    const filters = [{ kind: "text", column: "gene", test: "contains", value: "IS" }];
-    const view = viewOf("live.csv", { type: "scatter", x: "x", y: "y", label: "gene" }, { filters });
-    const OWN = "/analysis-a/live.csv";
-
-    async function shown(
-        input: { readonly tab?: "new" | "open" },
-        messages: readonly ModelMessage[] = [],
-        drawn: { view?: unknown; spec?: object } = { view },
-    ) {
-        await writeFile(join(root, "live.csv"), "gene,x,y\nISG15,1,2\nMYC,2,3\n");
-        const { drawChart, showUser, ctx, emitted } = tools();
-        const result = (await drawChart.execute(drawChart.inputSchema.parse(drawn), ctx))._unsafeUnwrap();
-        if (result.outcome !== "drawn") throw new Error(result.reason);
-        const answer = (await showUser.execute({ kind: "echart", chartId: result.chartId, ...input }, { ...ctx, messages }))._unsafeUnwrap();
-        const data = parseUnknownRecord(parseUnknownRecord(emitted.at(0))?.data);
-        return { answer, part: data && PresentationPartSchema.parse({ type: "data-presentation", ...data }) };
-    }
-
-    function openTab(path: string, compare?: object): ModelMessage[] {
-        const active = { tab: "t", view: { kind: "table", source: { path } }, compare: compare && { view: compare } };
-        const reference = ViewTurnReferenceSchema.parse({ kind: "view", version: 1, active, screen: { theme: "dark", width: 800, height: 600 } });
-        return [{ role: "user", content: "Make it a scatter plot" }, ...referenceRecords([reference])];
-    }
-
-    const noTab = (): ModelMessage[] => {
-        const reference = ViewTurnReferenceSchema.parse({ kind: "view", version: 1, screen: { theme: "dark", width: 800, height: 600 } });
-        return [{ role: "user", content: "whats this based on?" }, ...referenceRecords([reference])];
-    };
-
-    it.each(["new", "open"] as const)("scenario: A client with no views gets a card (%s)", async (tab) => {
-        const { answer, part } = await shown({ tab }, [{ role: "user", content: "whats this based on?" }]);
-
-        expect(answer).toMatchObject({ personGot: "a card in the chat: nothing is open until they open it" });
-        expect(part?.liveView).toMatchObject({ tab: null, view: { source: { path: OWN } } });
-    });
-
-    it("scenario: A drawn view opens beside the chat", async () => {
-        const { answer, part } = await shown({ tab: "new" }, noTab());
-
-        expect(answer).toMatchObject({ personGot: "a view that opened beside the chat" });
-        expect(part?.content.kind).toBe("svg");
-        expect(part?.liveView).toMatchObject({
-            version: 1,
-            tab: "new",
-            view: { source: { path: OWN, version: null }, chart: { type: "scatter" }, filters },
-        });
-        expect((await shown({})).part?.liveView?.tab).toBeNull();
-    });
-
-    it("names each file of the view by its canonical path", async () => {
-        await writeFile(join(root, "tree.csv"), "parent,child,height\nr,a,1\nr,b,1\n");
-        await writeFile(join(root, "matrix.csv"), "sample,gene,z\na,G1,1\nb,G1,2\n");
-        const tree = { dataPath: "tree.csv", parent: "parent", child: "child", height: "height" };
-        const heatmap = viewOf("matrix.csv", { type: "heatmap", x: "sample", y: "gene", value: "z", trees: { x: tree } });
-
-        expect((await shown({ tab: "new" }, [], { view: heatmap })).part?.liveView?.view).toMatchObject({
-            source: { path: "/analysis-a/matrix.csv" },
-            chart: { trees: { x: { ...tree, dataPath: "/analysis-a/tree.csv" } } },
-        });
-    });
-
-    it("scenario: The track of a lollipop is a file of the view", async () => {
-        await writeFile(join(root, "mutations.csv"), "position,n\n600,40\n469,5\n");
-        await writeFile(join(root, "domains.csv"), "from,to,name,length\n155,227,RBD,766\n457,717,Kinase,766\n");
-        const track = { dataPath: "domains.csv", start: "from", end: "to", label: "name", length: "length" };
-        const lollipop = (more: object) => viewOf("mutations.csv", { type: "lollipop", x: "position", y: "n", track: { ...track, ...more } });
-
-        const { part } = await shown({ tab: "new" }, [], { view: lollipop({}) });
-        expect(JSON.stringify(part?.content)).toContain("Kinase");
-        expect(part?.liveView?.view).toMatchObject({ chart: { track: { ...track, dataPath: "/analysis-a/domains.csv" } } });
-        expect(await refusalOf(lollipop({ label: "domain" }))).toBe("domains.csv has no column domain; its columns are from, to, name, length");
-        expect(await refusalOf(lollipop({ dataPath: "gone.csv" }))).toContain("gone.csv");
-    });
-
-    it("changes the open tab only when it shows the table", async () => {
-        expect((await shown({ tab: "open" }, openTab(OWN))).part?.liveView?.tab).toBe("open");
-        expect(await shown({ tab: "open" }, openTab("/analysis-a/other.csv"))).toEqual({
-            answer: { shown: false, ...NOT_IN_THE_OPEN_TAB },
-            part: undefined,
-        });
-    });
-
-    it("changes no tab with a file that the person cannot read", async () => {
-        const hidden = { kind: "table", source: { path: "/project/s-clinic/treated.csv" } };
-
-        expect(await shown({ tab: "open" }, openTab(OWN, hidden))).toEqual({ answer: { shown: false, ...NOT_IN_THE_OPEN_TAB }, part: undefined });
-    });
-
-    const lostAccess = (access: ReadAccess): ReadAccess => ({ ...access, allows: (session, paths) => refusingReadAccess.allows(session, paths) });
-
-    it("scenario: The person cannot read the file of a drawn chart", async () => {
-        await writeFile(join(root, "live.csv"), "gene,x,y\nISG15,1,2\nMYC,2,3\n");
-        const { files, toolOutputStore, draw, ctx, emitted } = tools();
-        const kept = await draw(view);
-        if (kept.outcome !== "drawn") throw new Error(kept.reason);
-        const showUser = createShowUserTool({ toolOutputStore, readAccess: lostAccess(files.workspaceFs.readAccess) });
-
-        expect((await showUser.execute({ kind: "echart", chartId: kept.chartId }, ctx))._unsafeUnwrap()).toEqual({ shown: false, reason: "chart_not_drawn" });
-        expect(emitted).toEqual([]);
-    });
-
-    it("keeps no chart when the person loses a file during the drawing", async () => {
-        await writeFile(join(root, "live.csv"), "gene,x,y\nISG15,1,2\nMYC,2,3\n");
-        const { files, toolOutputStore, ctx } = tools();
-        const workspaceFs = { ...files.workspaceFs, readAccess: lostAccess(files.workspaceFs.readAccess) };
-        const drawChart = createDrawChartTool({ workspaceFs, toolOutputStore, resolveAsset: resolveReportAssetFromInstallation });
-
-        expect((await drawChart.execute(drawChart.inputSchema.parse({ view }), ctx))._unsafeUnwrap()).toEqual({
-            outcome: "refused",
-            reason: "the person cannot read a file of the view",
-        });
-    });
-
-    it("gives a card an id that says nothing about its view", async () => {
-        const other = { ...view, filters: [{ ...filters[0], value: "SG" }] };
-
-        expect((await shown({}, [], { view: other })).part?.id).toBe((await shown({})).part?.id ?? "");
-    });
-
-    it("refuses a view whose card passes the limit of the store", async () => {
-        const columnNames = Array.from({ length: 1_000 }, () => ({ column: "x", name: "n".repeat(TOOL_OUTPUT_KEEP_MAX / 1_000) }));
-
-        expect(await refusalOf({ ...view, columnNames })).toContain(`over the limit of ${String(TOOL_OUTPUT_KEEP_MAX)}`);
-    });
-
-    it("scenario: A tab for a chart of an option", async () => {
-        const spec = { xAxis: { type: "category", data: ["a"] }, yAxis: {}, series: [{ type: "bar", data: [1] }] };
-
-        expect(await shown({ tab: "new" }, noTab(), { spec })).toEqual({ answer: { shown: false, reason: "chart_has_no_view" }, part: undefined });
     });
 });

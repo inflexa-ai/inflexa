@@ -14,9 +14,8 @@ import { createExecuteAnalysisTool } from "../execute-analysis.js";
 import { createPubMedTool } from "../bio/pubmed.js";
 import { searchGeneTool } from "../bio/search-gene.js";
 import { resolveReportAssetFromInstallation } from "../../report-render/asset-lookup.js";
-import { createDrawChartTool } from "../display/draw-chart.js";
-import { createShowUserTool } from "../display/show-user.js";
-import { EMPTY_TOOL_OUTPUT_STORE } from "../__fixtures__/tool-outputs.js";
+import { createLookTool } from "../display/look.js";
+import { createShowTool } from "../display/show.js";
 import { createRecallMemoryTool, createRememberTool } from "../memory/index.js";
 import { createPlannerRole } from "../research/generate-plan.js";
 import { createAgentTools } from "../agents.js";
@@ -32,8 +31,6 @@ import { createExecuteCommandTool } from "../workspace/execute-command.js";
 import { createGrepTool } from "../workspace/grep.js";
 import { createListFilesTool } from "../workspace/list-files.js";
 import { createReadFileTool } from "../workspace/read-file.js";
-import { createShowFileTool } from "../workspace/show-file.js";
-import { createShowPlanTool } from "../workspace/show-plan.js";
 import { createReadPlanTool } from "../workspace/read-plan.js";
 import { createWorkspaceSearchTool } from "../workspace/workspace-search.js";
 import { createWriteFileTool } from "../workspace/write-file.js";
@@ -51,8 +48,6 @@ import type { EmbeddingProvider } from "../../providers/types.js";
 import type { SandboxRef } from "../../sandbox/types.js";
 import type { WorkspaceMutator } from "../workspace/mutator.js";
 import type { Tool } from "../define-tool.js";
-
-const showFileTool = createShowFileTool(makeFakeWorkspaceFs());
 
 /** A dep member describeCall never reaches. */
 function refuse(dep: string): never {
@@ -300,12 +295,6 @@ describe("describeCall — conversation roster", () => {
         expect(normalizeDetail(detail)).toBe(detail);
     });
 
-    it("show_plan names the plan", () => {
-        const tool = createShowPlanTool(notDrivenQuerier);
-
-        expect(describeCall(tool, { planId: "pln-1a2b3c4d", title: "Revised plan" })).toBe("pln-1a2b3c4d");
-    });
-
     it("read_plan names the plan, and the step when it reads one", () => {
         const tool = createReadPlanTool(notDrivenQuerier);
 
@@ -313,31 +302,15 @@ describe("describeCall — conversation roster", () => {
         expect(describeCall(tool, { planId: "pln-1a2b3c4d", stepId: "T1S2" })).toBe("pln-1a2b3c4d: T1S2");
     });
 
-    it("show_file names the one file, or counts the group", () => {
-        expect(describeCall(showFileTool, { files: [{ path: "runs/run-abc/step-1/figures/volcano.png" }] })).toBe("runs/run-abc/step-1/figures/volcano.png");
-        expect(
-            describeCall(showFileTool, {
-                title: "QC figures",
-                files: [{ path: "figures/a.png" }, { path: "figures/b.png" }, { path: "figures/c.png" }],
-            }),
-        ).toBe("3 files");
-    });
+    it("look and show name the file, the count of the files, or the plan", () => {
+        const deps = { workspaceFs: makeFakeWorkspaceFs(), resolveAsset: resolveReportAssetFromInstallation };
+        const show = createShowTool({ ...deps, pool: notDrivenQuerier });
+        const viewOf = (path: string) => ({ view: { kind: "file" as const, path } });
 
-    it("show_user names the kind, plus the title when the call carries one", () => {
-        const tool = createShowUserTool({ toolOutputStore: EMPTY_TOOL_OUTPUT_STORE, readAccess: refusingReadAccess });
-        expect(describeCall(tool, { kind: "markdown", body: "## Results" })).toBe("markdown");
-        expect(describeCall(tool, { kind: "markdown", title: "Results", body: "b" })).toBe("markdown: Results");
-        expect(describeCall(tool, { kind: "echart", title: "Results", chartId: "chart_1" })).toBe("echart");
-    });
-
-    it("draw_chart names the title, or says that it is a chart", () => {
-        const tool = createDrawChartTool({
-            workspaceFs: makeFakeWorkspaceFs(),
-            toolOutputStore: EMPTY_TOOL_OUTPUT_STORE,
-            resolveAsset: resolveReportAssetFromInstallation,
-        });
-        expect(describeCall(tool, { title: "PCA by batch", spec: {} })).toBe("PCA by batch");
-        expect(describeCall(tool, { spec: {} })).toBe("chart");
+        expect(describeCall(createLookTool(deps), viewOf("figures/volcano.png"))).toBe("figures/volcano.png");
+        expect(describeCall(show, { views: [viewOf("figures/volcano.png")] })).toBe("figures/volcano.png");
+        expect(describeCall(show, { views: [viewOf("a.png"), viewOf("b.png"), viewOf("c.png")] })).toBe("3 files");
+        expect(describeCall(show, { plan: "pln-1a2b3c4d" })).toBe("pln-1a2b3c4d");
     });
 });
 

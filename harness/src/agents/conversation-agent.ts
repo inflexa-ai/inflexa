@@ -70,13 +70,11 @@ import {
     createReadFileTool,
     createSessionWorkspaceMutator,
     createReadPlanTool,
-    createShowPlanTool,
     createWorkspaceSearchTool,
     createWriteFileTool,
-    createShowFileTool,
     type CanMakeRegion,
 } from "../tools/workspace/index.js";
-import { createDrawChartTool, createShowUserTool } from "../tools/display/index.js";
+import { createLookTool, createShowTool } from "../tools/display/index.js";
 import { createRecallMemoryTool, createRememberTool } from "../tools/memory/index.js";
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import { createListAvailablePackagesTool } from "../tools/sandbox/list-available-packages.js";
@@ -140,9 +138,9 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
      * Omitted falls back to the no-op recorder.
      */
     readonly usageRecorder?: UsageRecorder;
-    /** Holds the drawn charts and the long tool results. Each loop-driving tool gives the same store to its sub-agent. */
+    /** Holds the long tool results. Each loop-driving tool gives the same store to its sub-agent. */
     readonly toolOutputStore: ToolOutputStore;
-    /** Finds the files of the picture library for `draw_chart`. It has no default, because only the host knows if its process has an installation. */
+    /** Finds the files of the picture library for `look` and `show`. It has no default, because only the host knows if its process has an installation. */
     readonly resolveReportAsset: ResolveReportAsset;
     /**
      * The agent catalog. Each turn reads it: the connectors, the skills, and the MCP servers of the agent, the
@@ -459,11 +457,9 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
                 logger: deps.logger,
             }),
             // Display.
-            createDrawChartTool({ workspaceFs, toolOutputStore, resolveAsset: deps.resolveReportAsset }),
-            createShowUserTool({ toolOutputStore, readAccess: workspaceFs.readAccess }),
-            createShowPlanTool(pool),
+            createLookTool({ workspaceFs, resolveAsset: deps.resolveReportAsset }),
+            createShowTool({ pool, workspaceFs, resolveAsset: deps.resolveReportAsset }),
             createReadPlanTool(pool),
-            createShowFileTool(workspaceFs),
             // Workspace semantic search + raw read/grep over the read seam.
             createWorkspaceSearchTool(pool, embedding, workspaceFs.readAccess, { logger: deps.logger }),
             createReadFileTool(workspaceFs),
