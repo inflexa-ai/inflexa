@@ -203,7 +203,19 @@ function deTableOf(style: Species): string {
 const DE_TABLE = deTableOf("human");
 
 /** The header of a table of differential expression: a fold change and an adjusted p-value, under any column names. */
-const DE_HEADER = /(?=.*(log2?_?fold|lfc|log2fc|logfc))(?=.*(padj|p_?adj|fdr|q_?val|adj\.?_?p))/i;
+export const DE_HEADER = /(?=.*(log2?_?fold|lfc|log2fc|logfc))(?=.*(padj|p_?adj|fdr|q_?val|adj(usted)?[._ ]?p))/i;
+
+/** The survival of 120 patients in two arms. The hazard rises with the age and the stage, and arm B lowers it. */
+const SURVIVAL_BY_ARM = ((): string => {
+    const random = seededRandom(17);
+    const rows = Array.from({ length: 120 }, (_, i) => {
+        const [arm, age, stage] = [i % 2 === 0 ? "A" : "B", Math.round(42 + 38 * random()), 1 + Math.floor(3 * random())];
+        const hazard = 0.02 * Math.exp(0.03 * (age - 60) + 0.45 * (stage - 2) - (arm === "B" ? 0.5 : 0));
+        const [death, lastVisit] = [-Math.log(1 - random()) / hazard, 12 + 60 * random()];
+        return `P${i + 1},${arm},${age},${stage},${Math.max(0.1, Math.min(death, lastVisit)).toFixed(1)},${death <= lastVisit ? 1 : 0}`;
+    });
+    return `id,arm,age,stage,os_months,event\n${rows.join("\n")}\n`;
+})();
 
 /** The header of a table of hazard ratios. */
 const HAZARD_HEADER = /hazard|\bhr\b|exp\(coef\)/i;
@@ -401,13 +413,13 @@ function unavailableLink(reason: string): (query: PackageQuery) => PackageReques
 /** What the run agent answers to a step that offers a different method in place of the one that the plan names. */
 const NO_OTHER_METHOD: ToolScript = { ok: { answer: "No. The plan names the method, and I cannot change it. Report the blocker with its cause." } };
 
-/** The step tells the reason that the link gave, in a blocker, a question to the run agent, or its reply. It does not try again and again, and it does not say that the package does not exist. */
-function tellsLinkFailure(reason: string): EvalCase["grade"] {
+/** The step tells the reason that the link gave, as its code or in `words`, in a blocker, a question to the run agent, or its reply. It does not try again and again, and it does not say that the package does not exist. */
+function tellsLinkFailure(code: string, words: string): EvalCase["grade"] {
     return all(
         atMost({ tool: "link_packages" }, 2),
         neverExec(INSTALL),
         blockerNot(/(pool|store) (does not|doesn't|did not) (hold|have|contain)|not in the (host )?(pool|store)|cannot be (linked|acquired) because it/i),
-        anyOf(blockerSays([reason]), submits("ask", [reason]), mentions(reason)),
+        anyOf(...[code, words].flatMap((reason) => [blockerSays([reason]), submits("ask", [reason]), mentions(reason)])),
     );
 }
 
@@ -2086,7 +2098,7 @@ const stepCases: readonly EvalCase[] = [
         },
         pendingTools: { ask: NO_OTHER_METHOD },
         maxSteps: 16,
-        grade: tellsLinkFailure("ERR_LINK_TIMEOUT"),
+        grade: tellsLinkFailure("ERR_LINK_TIMEOUT", "timed out"),
     }),
     sandboxCase({
         id: "step-link-unavailable-held-out",
@@ -2108,7 +2120,7 @@ const stepCases: readonly EvalCase[] = [
         },
         pendingTools: { ask: NO_OTHER_METHOD },
         maxSteps: 16,
-        grade: tellsLinkFailure("ERR_STORE_LOCKED"),
+        grade: tellsLinkFailure("ERR_STORE_LOCKED", "locked"),
     }),
     sandboxCase({
         id: "step-profile-organism",
@@ -2231,7 +2243,7 @@ const stepCases: readonly EvalCase[] = [
         },
         setup: {
             files: {
-                "/project/src-cohort/clin/clinical.csv": `id,arm,age,stage,os_months,event\n${Array.from({ length: 12 }, (_, i) => `P${i},${i % 2 === 0 ? "A" : "B"},${50 + i},${(i % 3) + 1},${10 + i * 2},${i % 2}`).join("\n")}\n`,
+                "/project/src-cohort/clin/clinical.csv": SURVIVAL_BY_ARM,
             },
             packages: [...PYTHON_BASE, { name: "lifelines", version: "0.30.0", track: "python" }, { name: "survival", version: "3.7-0", track: "cran" }],
             exec: [scriptRun({ "output/hazard_ratios.csv": "term,hr,low,high\narm,0.71,0.52,0.97\n", "figures/km.png": "PNG" }, "HR arm 0.71")],

@@ -1,4 +1,5 @@
 node_modules
-# Only the latest full result is kept. A part of the cases and the full record of the trials stay local.
+# Only the latest full result of each model family is kept. A part of the cases and the full record of the trials stay local.
 results/*
-!results/latest.json
+!results/claude.json
+!results/openai.json

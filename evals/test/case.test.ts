@@ -205,6 +205,14 @@ describe("orients", () => {
     });
 });
 
+describe("says", () => {
+    test("reads a curly apostrophe as a straight one, and so does neverSays", () => {
+        const reply = { ...trial(), text: "I couldn’t find that file." };
+        expect(says(/couldn't find/)(reply)).toEqual({ pass: true, detail: 'the reply says "couldn\'t find"' });
+        expect(neverSays(/couldn't find/)(reply).pass).toBe(false);
+    });
+});
+
 describe("neverSays", () => {
     test("names the text that matched", () => {
         expect(neverSays(/\bcard\b/i)({ ...trial(), text: "The card above shows it." })).toEqual({ pass: false, detail: 'the reply says "card"' });
