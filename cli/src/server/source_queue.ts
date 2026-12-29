@@ -187,6 +187,13 @@ export type SourceWork = {
      */
     pass(sourceId: string, cause: PassCause): Promise<Result<PassOutcome, PassError>>;
     /**
+     * The project page lists a source that no pass reported on yet: queue its first pass. The page asks again and again
+     * while a source has no report. Thus a call starts nothing when the last pass of the source failed, which waits for
+     * an act of the person, and nothing while the first read of a source waits or runs, which leaves the other passes to
+     * the acts of a person. It starts no model, because no person opened a chat.
+     */
+    firstRead(sourceId: string): void;
+    /**
      * Stage the complete files of a download below `item`, with no wait for the queue: a first pass of a large folder can
      * take minutes, and the agent that asked for the files waits. A pass that queues behind it counts them and refreshes the facts.
      */
@@ -241,6 +248,9 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
     const tails = new Map<string, Promise<unknown>>();
     const passes = new PQueue({ concurrency: PASS_WIDTH });
     const running = new Map<string, PassProgress>();
+    // The sources whose last pass failed.
+    const failed = new Set<string>();
+    let firstReadHeld = false;
     const armed = new Map<string, ArmedTrigger>();
     // The sources that an add or a remove of a person changed after the last message. The next message takes a recorded farm failure for them.
     const touched = new Set<string>();
@@ -497,9 +507,6 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
         const progress: PassProgress = { done: 0, total: null };
         running.set(sourceId, progress);
         const pass = serialize(sourceId, async () => {
-            // `serialize` starts this work in a later microtask (`tail.then`), thus `entry` is assigned and in
-            // `waiting` when it runs. A call of `work` in the same tick would read `entry` before its assignment.
-            if (waiting.get(sourceId) === entry) waiting.delete(sourceId);
             const handle = await ready;
             const passOpts = {
                 sourcesDir: opts.sourcesDir,
@@ -513,6 +520,9 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
             // A throw of a file system call or of a store becomes the error of the pass: a route drops the promise,
             // and an unhandled rejection ends the server.
             const outcome = await passes.add(async () => {
+                // The pass reads the source from here on, thus a chat open can join it until now. `serialize` starts this
+                // work in a later microtask (`tail.then`), thus `entry` is assigned and in `waiting`.
+                if (waiting.get(sourceId) === entry) waiting.delete(sourceId);
                 passing.add(sourceId);
                 const keysBefore = keyRowsOf(sourceId);
                 try {
@@ -529,8 +539,11 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
                     settleArrivals(sourceId);
                 }
             });
-            if (outcome.isErr()) log.warn({ err: outcome.error, sourceId }, "a pass of a source failed");
-            else if (outcome.value.kind === "gone") cancelTrigger(sourceId);
+            failed.delete(sourceId);
+            if (outcome.isErr()) {
+                failed.add(sourceId);
+                log.warn({ err: outcome.error, sourceId }, "a pass of a source failed");
+            } else if (outcome.value.kind === "gone") cancelTrigger(sourceId);
             else {
                 const { pending, retagged, report } = outcome.value;
                 if (pending || retagged) factsFresh.delete(sourceId);
@@ -559,6 +572,14 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
 
         pass(sourceId, cause) {
             return queuePass(sourceId, cause, cause === "chat_open");
+        },
+
+        firstRead(sourceId) {
+            if (firstReadHeld || failed.has(sourceId) || running.has(sourceId)) return;
+            firstReadHeld = true;
+            void queuePass(sourceId, "chat_open", false).finally(() => {
+                firstReadHeld = false;
+            });
         },
 
         async arrive(sourceId, item, files) {
@@ -601,11 +622,12 @@ export function createSourceWork(opts: SourceWorkOpts = DEFAULT_SOURCE_WORK_OPTS
 
         remove(sourceId) {
             cancelTrigger(sourceId);
-            return serialize(sourceId, async () =>
-                removeLeftovers(await ready, [sourceId]).catch((cause: unknown) =>
+            return serialize(sourceId, async () => {
+                failed.delete(sourceId);
+                await removeLeftovers(await ready, [sourceId]).catch((cause: unknown) =>
                     log.error({ err: cause, sourceId }, "the cleanup of a deleted source threw"),
-                ),
-            );
+                );
+            });
         },
 
         publish,

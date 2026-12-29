@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { randomUUIDv7 } from "bun";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import { err, errAsync, ok, okAsync } from "neverthrow";
 import type { ServerBootState, ServerState, ShutdownMode } from "../../api/server.ts";
 import type { ClientOpts } from "../../client/api.ts";
 import { fetchServerState } from "../../client/server.ts";
-import { insertAnchor } from "../../db/primary_mutation.ts";
+import { addItems, createProject, insertAnchor } from "../../db/primary_mutation.ts";
 import type { FsError } from "../../lib/fs.ts";
 import { releaseInstanceLock } from "../../lib/lock.ts";
 import { asStr256 } from "../../lib/types.ts";
@@ -34,6 +35,7 @@ import { buildApp, DEFAULT_APP_OPTS } from "../app.ts";
 import type { ServerBoot } from "../boot.ts";
 import type { ServerLifecycle } from "../lifecycle.ts";
 import type { PoolRuntime } from "../http.ts";
+import { sourceWork } from "../source_queue.ts";
 import { serverRoutes, type ServerRouteOpts } from "../routes/server.ts";
 import { anyOf, stringContaining } from "../../test_support/matchers.ts";
 import { present } from "../../lib/present.ts";
@@ -275,6 +277,30 @@ describe("the session cookie", () => {
         const cookie = await signIn(app, TOKEN);
         const response = await app.request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" } });
         expect(response.status).toBe(200);
+    });
+
+    test("only `fetch` of a signed-in page starts the first read of a source (scenario: A list that is not of the project page starts no read)", async () => {
+        freshDb();
+        const firstRead = spyOn(sourceWork, "firstRead").mockImplementation(() => undefined);
+        try {
+            const project = createProject({ name: asStr256("old"), description: null, tags: [] })._unsafeUnwrap();
+            const { sourceId } = addItems(project.id, [{ id: randomUUIDv7(), path: "/data/old", isDir: true }], randomUUIDv7(), new Set())._unsafeUnwrap();
+            const url = `/api/v1/projects/${project.id}/sources`;
+            const page = { Cookie: await signIn(app, TOKEN), "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors" };
+
+            expect((await app.request(url, { headers: AUTH })).status).toBe(200);
+            expect((await app.request(url, { headers: { ...page, "Sec-Fetch-Mode": "no-cors" } })).status).toBe(200);
+            expect((await app.request(url, { headers: { ...page, "Sec-Purpose": "prefetch" } })).status).toBe(200);
+            expect((await app.request(url, { headers: { ...page, "Sec-Fetch-Dest": "image" } })).status).toBe(200);
+            expect((await app.request(url, { method: "HEAD", headers: page })).status).toBe(200);
+            expect(firstRead).not.toHaveBeenCalled();
+
+            expect((await app.request(url, { headers: page })).status).toBe(200);
+            expect(firstRead.mock.calls).toEqual([[present(sourceId, "the source of the add")]]);
+        } finally {
+            firstRead.mockRestore();
+            resetDb();
+        }
     });
 
     test("the bearer token still passes beside a cookie", async () => {

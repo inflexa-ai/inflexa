@@ -98,7 +98,7 @@ export type SourceRouteOpts<R extends PoolRuntime> = {
     readonly busyReasons: (analysisIds: readonly string[], runtime: R | null) => Promise<BusyReason[]>;
     readonly copyProbe: CopyProbeOpts;
     /** The queues of the sources: the passes, the trash of an entry, the progress of a pass, and the work that waits. */
-    readonly work: Pick<SourceWork, "pass" | "trash" | "progress" | "pending">;
+    readonly work: Pick<SourceWork, "pass" | "firstRead" | "trash" | "progress" | "pending">;
     /** The profiles of the sources in the ledger of the harness, in one read for a page. */
     readonly profiles: (runtime: R, sourceIds: readonly string[]) => ResultAsync<BoundedIndexRootProfile[], HarnessDbError>;
     /** Why the sandbox of the profile of a source cannot start now, or `null`. The gate of an act of a person. */
@@ -132,7 +132,15 @@ export function sourceRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: S
         const found = getProjectSource(project.value);
         if (found.isErr()) return internalError(c, found.error, "list the sources");
         const all = found.value === null ? [] : [found.value];
-        const views = await sourceViews(all.slice(page.page * page.perPage, (page.page + 1) * page.perPage), boot.runtime(), opts);
+        const listed = all.slice(page.page * page.perPage, (page.page + 1) * page.perPage);
+        // Only `fetch` of the signed-in page starts the first read. The agent lists the sources with the bearer token and
+        // no approval, a text of the agent can name this URL as an image, a prefetch with `crossorigin` differs from `fetch`
+        // only in its `Sec-Purpose`, and Hono serves a HEAD with this handler.
+        const byFetch = c.req.header("Sec-Fetch-Dest") === "empty" && c.req.header("Sec-Fetch-Mode") === "cors" && c.req.header("Sec-Purpose") === undefined;
+        if (c.get("credential") === "cookie" && byFetch && c.req.method === "GET") {
+            for (const { source, countsJson } of listed) if (countsJson === null) opts.work.firstRead(source.id);
+        }
+        const views = await sourceViews(listed, boot.runtime(), opts);
         return c.json(listEnvelope("sources", views, all.length, page) satisfies SourceList);
     });
 
@@ -338,7 +346,7 @@ function sourceView(source: StoredSource, usage: LlmUsageTotals | undefined, pro
     const state: SourceStateView =
         progress !== null
             ? { kind: "staging", done: progress.done, total: progress.total ?? lastPassCounts?.files ?? null }
-            : source.state === null
+            : source.countsJson === null
               ? { kind: "staging", done: 0, total: null }
               : { kind: "ready" };
     return {
