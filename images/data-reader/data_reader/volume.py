@@ -21,7 +21,7 @@ from data_reader.report import Report
 from data_reader.request import InVolume, Plane, Point, Read, Shape
 from data_reader.shape import inside
 
-_PLANE_AXES: dict[Plane, int] = {"sagittal": 0, "coronal": 1, "axial": 2}
+PLANE_AXES: dict[Plane, int] = {"sagittal": 0, "coronal": 1, "axial": 2}
 # A step of a volume is on the axis of the mask when its other parts are below this share of a voxel, over the whole volume.
 _STRAIGHT = 1e-3
 # The voxels of one step of a count, which takes 8 bytes for each.
@@ -35,6 +35,10 @@ class Volume(Protocol):
     # The matrix from a voxel to its place in the patient.
     affine: Array
     unit: str | None
+    # The values that draw as black and as white, when the file names them.
+    window: tuple[float, float] | None
+    # Whether the file says that a text is in its pixels, which can be the name of the patient.
+    has_text: bool
     # The name of the coordinates, which only DICOM has.
     frame: str | None
 
@@ -69,21 +73,21 @@ def answer(volume: Volume, mask: Mask | None, read: Read, report: Report) -> byt
 
 
 def _facts(volume: Volume) -> dict[str, Any]:
-    return {"viewer": "volume", "size": volume.size, "voxel": _voxel(volume.affine), "unit": volume.unit}
+    return {"viewer": "volume", "size": volume.size, "voxel": voxel(volume.affine), "unit": volume.unit}
 
 
-def _voxel(affine: Array) -> list[float]:
+def voxel(affine: Array) -> list[float]:
     return [float(step) for step in np.linalg.norm(affine[:3, :3], axis=0)]
 
 
 def _drawn(volume: Volume, about: InVolume, outline: Sequence[Point]) -> Mask:
     """The voxels whose middle is in a shape. A page draws it on the slices of one plane, thus its corners lie on one slice."""
-    inverse = _inverse(volume.affine)
-    through = _axes(volume.affine)[_PLANE_AXES[about.plane]]
+    to_voxels = inverse(volume.affine)
+    through = axes(volume.affine)[PLANE_AXES[about.plane]]
     across = [axis for axis in range(3) if axis != through]
 
     def spot(point: Point) -> Array:
-        found: Array = inverse[:3] @ np.array([*point, 1.0])
+        found: Array = to_voxels[:3] @ np.array([*point, 1.0])
         return found
 
     corners = np.array([spot(corner) for corner in outline])
@@ -108,13 +112,13 @@ def _drawn(volume: Volume, about: InVolume, outline: Sequence[Point]) -> Mask:
     return Mask([Layer(box.transpose(2, 1, 0), (int(first[0]), int(first[1]), int(first[2])))], volume.affine, {})
 
 
-def _axes(affine: Array) -> tuple[int, int, int]:
+def axes(affine: Array) -> tuple[int, int, int]:
     """The axis of the voxels that is nearest to each axis of the patient. A volume at an angle has three different ones too."""
     ways = np.abs(affine[:3, :3] / np.linalg.norm(affine[:3, :3], axis=0))
     return max(permutations(range(3), 3), key=lambda order: ways[0, order[0]] + ways[1, order[1]] + ways[2, order[2]])
 
 
-def _inverse(affine: Array) -> Array:
+def inverse(affine: Array) -> Array:
     if not np.isfinite(affine).all() or abs(np.linalg.det(affine[:3, :3])) < 1e-12:
         raise ReadError("unsupported", "layout")
     return np.asarray(np.linalg.inv(affine))
@@ -130,7 +134,7 @@ def _measured(volume: Volume, mask: Mask, about: InVolume) -> dict[str, Any]:
         raise ReadError("too-large", "answer_size")
     _add_voxels(volume, mask.affine, parts)
     return {
-        "maskVoxel": _voxel(mask.affine),
+        "maskVoxel": voxel(mask.affine),
         "isSameGrid": _share_voxels(volume.affine, mask.affine),
         "found": found,
         "parts": [part.told(mask) for part in sorted(parts, key=lambda part: -part.voxels)],
@@ -139,7 +143,7 @@ def _measured(volume: Volume, mask: Mask, about: InVolume) -> dict[str, Any]:
 
 def _share_voxels(one: Array, other: Array) -> bool:
     """Whether the voxels of two grids lie on each other. A mask can hold only a part of the slices."""
-    change = _inverse(other) @ one
+    change = inverse(other) @ one
     change[:3, 3] -= np.round(change[:3, 3])
     return bool(np.allclose(change, np.eye(4), atol=1e-3))
 
@@ -204,7 +208,7 @@ class _Part:
         return 0 if self.values is None else sum(one.nbytes for one in self.values)
 
     def told(self, mask: Mask) -> dict[str, Any]:
-        steps = _voxel(mask.affine)
+        steps = voxel(mask.affine)
         values, self.values = self.values, None
         middle = [(low + high) / 2 for low, high in self.ends]
         mean = self.sum / self.count if self.count else None
@@ -213,7 +217,7 @@ class _Part:
             "name": mask.names.get(self.label),
             "voxels": self.voxels,
             "volume": self.voxels * abs(float(np.linalg.det(mask.affine[:3, :3]))),
-            "box": [(self.ends[axis][1] - self.ends[axis][0] + 1) * steps[axis] for axis in _axes(mask.affine)],
+            "box": [(self.ends[axis][1] - self.ends[axis][0] + 1) * steps[axis] for axis in axes(mask.affine)],
             "middle": [float(one) for one in (mask.affine @ np.array([*middle, 1.0]))[:3]],
             "pieces": self.pieces,
             "measured": self.count,
@@ -231,7 +235,7 @@ def _add_voxels(volume: Volume, affine: Array, parts: Sequence[_Part]) -> None:
     if not parts:
         return
     # From a voxel of the volume to the voxel of the mask.
-    change = _inverse(affine) @ volume.affine
+    change = inverse(affine) @ volume.affine
     of_layer: dict[int, list[_Part]] = {}
     for part in parts:
         of_layer.setdefault(id(part.layer), []).append(part)
@@ -259,7 +263,7 @@ def _add_voxels(volume: Volume, affine: Array, parts: Sequence[_Part]) -> None:
 
 def _reach(volume: Volume, affine: Array, layers: Sequence[Layer]) -> tuple[Array, Array]:
     """The box of the volume that can touch the mask."""
-    change = _inverse(volume.affine) @ affine
+    change = inverse(volume.affine) @ affine
     corners = [
         [layer.first[axis] - 0.5 + side * layer.values.shape[2 - axis] for axis, side in enumerate((x, y, z))] + [1.0]
         for layer in layers

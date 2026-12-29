@@ -136,6 +136,12 @@ MEASURED_PARTS = 64
 OBJECT_PIXELS = 24
 NARROWEST_OBJECT = 6
 
+# The largest picture of an image or of a slice. A PNG of it holds at most 2.4 MB, below the 3.75 MB that a model takes. The channels of
+# one picture are the ones that a view shows.
+PICTURE_WIDTH = 1024
+PICTURE_HEIGHT = 768
+LIGHTS = 8
+
 # The bounds of a workbook. The library holds the file, and the cells of a sheet, which take up to 5 times the bytes of their part.
 WORKBOOK_BYTES = 128 * MIB
 WORKBOOK_PART_BYTES = 256 * MIB

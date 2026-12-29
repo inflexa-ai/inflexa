@@ -74,8 +74,29 @@ type ReadRequest = {
         objects: { channel: number; width: [number, number]; dark: boolean } | null
         part: number // 0 to parts - 1
       }
+    | {
+        kind: 'picture'
+        image: string
+        plane: number
+        time: number
+        box: { x: [number, number]; y: [number, number] } | null // in pixels of the full image. null: the whole image
+        channels: Light[] // 1 to 8 different ones, and none for an image of colors
+      }
+    | {
+        kind: 'slice' // of a volume
+        plane: 'axial' | 'coronal' | 'sagittal'
+        // The number of the slice, from 0 at the left, the back, or the feet of the patient, or a point on it in mm (RAS). null: the middle one
+        at: number | [number, number, number] | null
+        window: [number, number] | null // the values that draw as black and as white
+      }
 }
 
+type Light = {
+  channel: number // its place in `channels`
+  color: string // '#rrggbb', in small letters
+  range: [number, number] | null // the values that draw as black and in the full color. null: from the smallest level
+  ground: boolean // true: a stain of the nuclei, which gives way to the light of the other channels
+}
 type Place = { sequence: string; from: number; to: number } // bases from 1, and both ends are in it. A read has 1 to 100 places
 type VolumeShape = {
   plane: 'axial' | 'coronal' | 'sagittal'
@@ -212,7 +233,7 @@ A read that the viewer of the file does not have gives 404. The `path` of a summ
 
 A read of the `index` gives a column of groups. Its `names` are the names of the shown cells only, and two cells can have the same one. Nearly each cell has its own name, thus the names of many cells are larger than an answer of 5 MB, and the read gives `too-large`. For names with 18 characters, this occurs at about 190,000 cells. Then ask for fewer cells. `index` is `null` when the file has no such names.
 
-`map`, `column`, `feature`, `tiles`, `scans`, `spectrum`, `ion`, and `contacts` are `application/octet-stream`: the length of the header (`uint32`), the header (UTF-8 JSON), zeros up to a multiple of 8 bytes, and then each array at the next multiple of 8 bytes.
+`map`, `column`, `feature`, `tiles`, `picture`, `slice`, `scans`, `spectrum`, `ion`, and `contacts` are `application/octet-stream`: the length of the header (`uint32`), the header (UTF-8 JSON), zeros up to a multiple of 8 bytes, and then each array at the next multiple of 8 bytes.
 
 ```ts
 type Header = {
@@ -228,6 +249,10 @@ type TilesHeader = {
 type ScansHeader = { scans: number; from: number; count: number } // scans: all of the file. count: the ones of this answer
 type SpectrumHeader = { points: number; shown: number; isProfile: boolean } // points: the ones in the range
 type IonHeader = {}
+// box: the part that shows. pixel: the pixels of the full image across one pixel of the picture. ranges: one for each channel
+type PictureHeader = { width: number; height: number; box: { x: [number, number]; y: [number, number] }; pixel: number; ranges: [number, number][] }
+// place: the middle of the slice in mm of the patient (RAS)
+type SliceHeader = { width: number; height: number; slice: number; slices: number; place: [number, number, number]; window: [number, number]; unit: string | null }
 type ContactsHeader = { columns: number; rows: number }
 ```
 
@@ -239,6 +264,7 @@ type ContactsHeader = { columns: number; rows: number }
 | `feature` | `values`, as for a column, only the entries of the part |
 | `tiles` of an image with channels | `<tile>/<channel>`, both by their place in the read. The values of the tile, row by row, in the type of the facts |
 | `tiles` of an image of colors | `<tile>/0`: `u1`, a JPEG picture |
+| `picture` and `slice` | `png`: `u1`, a PNG of at most 1,024 × 768 pixels |
 | `scans` | `number`: `f8`, `level`: `i1`, `time`: `f4`, `total`: `f4`, `highest`: `f4`, `precursor`: `f8`, `count` entries |
 | `spectrum` | `mz`: `f8`, `intensity`: `f4`, `shown` entries |
 | `ion` | `scan`: `i4`, `time`: `f4`, `intensity`: `f4`, one entry for each scan of the level |
@@ -334,6 +360,19 @@ The files with an image are OME-TIFF, plain TIFF, BigTIFF, TIFF of ImageJ, the s
 - `micrometers` is `null` when the file does not give a size, or gives sizes for the width and the height that differ by more than 1 %.
 - The reader refuses inverted gray, colors through a table, CMYK, and CIELAB with `unsupported`. When a plane is in another file, a read of it is `unsupported`, and the other planes open.
 - A tile shows the pixels in the order of the file. The reader does not turn an image whose file asks for it.
+
+### The pictures for an agent
+
+A `picture` draws the shown channels of an image, or a part of it, as one PNG. A `slice` draws one slice of a volume. No tile and no voxel leaves the reader for them, and the request names no size.
+
+- The channels add up on black, as the app mixes them. A channel with `ground` shows only where no other one is bright.
+- With no range, a channel goes from 1 % to 99.8 % of the values of the smallest level. An image with 16-bit red, green, and blue has one range for the three, thus the colors keep their balance. `ranges` tells the ones that drew.
+- The picture comes from the coarsest level that is fine enough. A small part shows each pixel as a square of the same size.
+- A `box` that goes over the edge of the image ends there, and one beside the image gives 400. An image that the facts do not name, for example the label of a slide, gives 404.
+- In an axial and a coronal slice, the right of the patient is at the left of the picture. In a sagittal slice, the back is at the left. A volume at an angle draws along its own axes.
+- With no window, a slice takes the one of the file, else -160 to 240 for a CT, else 1 % to 99.8 % of its values.
+- A series whose file says that a text is in its pixels (`BurnedInAnnotation` is `YES`) has no slice, and it gives `unsupported`: the text can be the name of the patient, and a slice goes to an agent.
+- A slice of a series needs each file of the series in the grant. A number after the last slice, and a point outside of the volume, give 400.
 
 ### The numbers of an image
 
