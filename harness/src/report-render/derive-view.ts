@@ -127,7 +127,9 @@ function markFault(view: ChartView, table: ViewTable, shown: readonly number[]):
 
 function blockOf({ chart, source, columnNames }: ChartView): ChartBlock & { readonly chartType: string } {
     const { type, trees, thresholds, encoding, track } = chartParts(chart);
-    const bound = <File extends { readonly dataPath: string }>(file: File | undefined) => {
+    const bound = <File extends { readonly dataPath: string }>(
+        file: File | undefined,
+    ): (Omit<File, "dataPath"> & { binding: ArtifactTableReference }) | undefined => {
         if (file === undefined) return undefined;
         const { dataPath, ...columns } = file;
         return { binding: unpinned(dataPath), ...columns };

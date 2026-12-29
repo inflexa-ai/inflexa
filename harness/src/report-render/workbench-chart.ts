@@ -12,6 +12,7 @@ import type { Result } from "neverthrow";
 
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
+import { textOf } from "../lib/unknown-text.js";
 import type { EchartOption, SeriesRows } from "./chart.js";
 import { VOLCANO_EFFECT_THRESHOLD, VOLCANO_P_THRESHOLD } from "./chart-presets.js";
 import { SIZED_SERIES_MEMBER } from "./chart-renderers.js";
@@ -51,7 +52,7 @@ export type WorkbenchChart = {
 /** The chart of a view for a live plot of the given size, because the names have their places for one size. The error is a sentence for the person. */
 export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartSize): Result<WorkbenchChart, string> {
     return deriveView(view, tables, size).map(({ option, seriesRows, seriesGroups, shown, facts }) => {
-        const { legend: _legend, tooltip: _tooltip, [SIZED_SERIES_MEMBER]: _sized, xAxis, yAxis, ...rest } = option;
+        const { legend, tooltip: _tooltip, [SIZED_SERIES_MEMBER]: _sized, xAxis, yAxis, ...rest } = option;
         const colors = new Map<string, string>();
         // The runtime gives one color of the palette to each name in the legend, and two groups can have one name there.
         const taken = new Map<string, unknown>();
@@ -60,7 +61,9 @@ export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartS
         let next = 0;
         const layerOf = (entry: Record<string, unknown>, places: SeriesRows, group: string | null | undefined): Record<string, unknown> => {
             const name = group ?? entry.name;
-            const drawn = places instanceof Uint32Array ? packed(entry) : entry;
+            // A flat list has no names. The head of a lollipop and a point with a label read theirs from the item.
+            const readsNames = entry.type === "custom" || parseUnknownRecord(entry.label)?.show === true;
+            const drawn = places instanceof Uint32Array && !readsNames ? packed(entry) : entry;
             const layer = { ...drawn, name: typeof name === "string" ? shortText(name) : name };
             if (hasColorScale || hasOwnColors(layer)) return layer;
             const style = parseUnknownRecord(entry.itemStyle);
@@ -75,11 +78,39 @@ export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartS
             if (typeof layer.name === "string" && typeof color === "string" && !colors.has(layer.name)) colors.set(layer.name, color);
             return { ...layer, itemStyle: { ...style, [paint]: color } };
         };
+        // Each item of a pie and of a radar is a group, and not a part of one.
+        const itemsOf = (entry: Record<string, unknown>, places: SeriesRows, column: string): Record<string, unknown> => {
+            const cells = tables.table.columns.get(column);
+            const data = isUnknownArray(entry.data) ? entry.data : [];
+            return {
+                ...entry,
+                data: data.map((entry, at) => {
+                    const item = parseUnknownRecord(entry) ?? {};
+                    const row = places instanceof Uint32Array ? undefined : places[at]?.[0];
+                    const cell = cells === undefined || row === undefined ? undefined : cellOf(cells, fileRow(shown, row));
+                    const name = shortText(cell === undefined ? textOf(item.name) : String(cell));
+                    const style = parseUnknownRecord(item.itemStyle);
+                    const legendName = textOf(item.name);
+                    const color = style?.color ?? taken.get(legendName) ?? palette[next++ % palette.length];
+                    if (style?.color === undefined) taken.set(legendName, color);
+                    if (typeof color === "string") colors.set(name, color);
+                    return { ...item, name, itemStyle: { ...style, color } };
+                }),
+            };
+        };
         const seriesOf = (entry: unknown, index: number): unknown => {
             const { tooltip: _hover, ...fields } = parseUnknownRecord(entry) ?? {};
             const places = seriesRows[index];
+            if (places !== undefined && (view.chart.type === "pie" || view.chart.type === "radar")) return itemsOf(fields, places, view.chart.group);
+            if (view.chart.type === "oncoprint" && inLegend.has(fields.name)) {
+                const color = parseUnknownRecord(fields.itemStyle)?.color;
+                // The classes come before the values of the tracks.
+                if (typeof fields.name === "string" && typeof color === "string" && !colors.has(fields.name)) colors.set(fields.name, color);
+            }
             return places === undefined ? fields : layerOf(fields, places, seriesGroups[index]);
         };
+        const legendNames = parseUnknownRecord(legend)?.data;
+        const inLegend = new Set<unknown>(isUnknownArray(legendNames) ? legendNames.map((entry) => parseUnknownRecord(entry)?.name ?? entry) : []);
         const rows = seriesRows.map((places) => inFile(places, shown));
         const series = isUnknownArray(option.series) ? option.series : [];
         return {

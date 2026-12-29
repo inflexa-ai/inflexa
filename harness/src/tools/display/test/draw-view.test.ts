@@ -560,6 +560,14 @@ describe("a view that does not draw", () => {
         expect(await refusalOf(heatmapWith("wide.csv", "past.csv"))).toStartWith(`past.csv is 7340033 bytes, over the 7 MiB cap of a script read; ${SHARED}`);
     });
 
+    it("a lollipop and its track share the limit of the bytes", async () => {
+        await writeFile(join(root, "stems.csv"), paddedCsv([{ position: 600, n: 40 }], 9 * MIB));
+        await writeFile(join(root, "past.csv"), paddedCsv([{ from: 1, to: 9, name: "RBD" }], 7 * MIB + 1));
+        const track = { dataPath: "past.csv", start: "from", end: "to", label: "name" };
+
+        expect(await refusalOf(viewOf("stems.csv", { type: "lollipop", x: "position", y: "n", track }))).toContain(SHARED);
+    });
+
     it.each([
         ["9 MiB", 9 * MIB],
         ["17 MiB", 17 * MIB],
@@ -984,6 +992,19 @@ describe("the live view of a drawn chart", () => {
             source: { path: "/analysis-a/matrix.csv" },
             chart: { trees: { x: { ...tree, dataPath: "/analysis-a/tree.csv" } } },
         });
+    });
+
+    it("scenario: The track of a lollipop is a file of the view", async () => {
+        await writeFile(join(root, "mutations.csv"), "position,n\n600,40\n469,5\n");
+        await writeFile(join(root, "domains.csv"), "from,to,name,length\n155,227,RBD,766\n457,717,Kinase,766\n");
+        const track = { dataPath: "domains.csv", start: "from", end: "to", label: "name", length: "length" };
+        const lollipop = (more: object) => viewOf("mutations.csv", { type: "lollipop", x: "position", y: "n", track: { ...track, ...more } });
+
+        const { part } = await shown({ tab: "new" }, [], { view: lollipop({}) });
+        expect(JSON.stringify(part?.content)).toContain("Kinase");
+        expect(part?.liveView?.view).toMatchObject({ chart: { track: { ...track, dataPath: "/analysis-a/domains.csv" } } });
+        expect(await refusalOf(lollipop({ label: "domain" }))).toBe("domains.csv has no column domain; its columns are from, to, name, length");
+        expect(await refusalOf(lollipop({ dataPath: "gone.csv" }))).toContain("gone.csv");
     });
 
     it("changes the open tab only when it shows the table", async () => {

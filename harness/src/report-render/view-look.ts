@@ -26,10 +26,11 @@ import { cellOf, chartParts, chartScale, checkedRows, type ChartView, type ViewT
 const POINT_CHARTS: ReadonlySet<ViewChartType> = new Set(["volcano", "ma", "scatter"]);
 
 /** The charts of marks. They draw no name of a point. A chart that is in neither list draws none of the settings. */
-type MarkChart = Extract<ViewChart, { type: "bar" | "line" | "histogram" | "box" }>;
+type MarkChart = Extract<ViewChart, { type: "bar" | "stacked-bar" | "normalized-bar" | "line" | "histogram" | "box" }>;
+const MARK_CHARTS: ReadonlySet<ViewChartType> = new Set<MarkChart["type"]>(["bar", "stacked-bar", "normalized-bar", "line", "histogram", "box"]);
+const isMarkChart = (chart: ViewChart): chart is MarkChart => MARK_CHARTS.has(chart.type);
 
-const markChartOf = (chart: ViewChart): MarkChart | undefined =>
-    chart.type === "bar" || chart.type === "line" || chart.type === "histogram" || chart.type === "box" ? chart : undefined;
+const markChartOf = (chart: ViewChart): MarkChart | undefined => (isMarkChart(chart) ? chart : undefined);
 
 /** The text sizes of a view, in pixels. */
 export const VIEW_TEXT_PX = { small: 10, medium: CHART_PAGE_TEXT_PX, large: 15 } as const;
@@ -273,6 +274,17 @@ function markExtents(option: EchartOption, chart: MarkChart, { table, shown }: L
     switch (chart.type) {
         case "bar":
             return pairs.flat().map(([, value]) => [ANYWHERE, [Math.min(0, numberIn(value)), Math.max(0, numberIn(value))]]);
+        case "stacked-bar":
+        case "normalized-bar": {
+            const ends: [number, number][] = [];
+            for (const value of marks.flatMap(({ data }) => (isUnknownArray(data) ? [...data.entries()] : []))) {
+                const [category, part] = value;
+                const [low, high] = ends[category] ?? [0, 0];
+                const size = toNumber(part) ?? 0;
+                ends[category] = [low + Math.min(0, size), high + Math.max(0, size)];
+            }
+            return ends.map((extent) => [ANYWHERE, extent]);
+        }
         case "histogram": {
             const [first = []] = pairs;
             // One bin alone holds one value.

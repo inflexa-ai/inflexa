@@ -1288,7 +1288,7 @@ function stackedSeries(
     const focused = focusSet(block.id, block.focus, rows.length, groups);
     if (focused.isErr()) return err(focused.error);
 
-    const parts = new Map<string, number | null>();
+    const parts = new Map<string, { readonly value: number | null; readonly row: number }>();
     const totals = new Map<string, number>();
     for (const [index, row] of rows.entries()) {
         const key = pairKey(row[x], row[group]);
@@ -1299,7 +1299,7 @@ function stackedSeries(
         if (normalized && value !== null && value < 0) {
             return err(problem(block.id, `The row ${index + 1} holds the negative part ${value}. A share reads parts that are not negative.`));
         }
-        parts.set(key, value);
+        parts.set(key, { value, row: index });
         const categoryKey = cellKey(row[x]);
         totals.set(categoryKey, (totals.get(categoryKey) ?? 0) + (value ?? 0));
     }
@@ -1310,8 +1310,13 @@ function stackedSeries(
             name: categoryName(name),
             ...categoryStyle(name, focused.value, block.isChange),
             stack: STACK_NAME,
+            [SERIES_ROWS_MEMBER]: categories.map((category) => {
+                const part = parts.get(pairKey(category, name));
+                const isDrawn = part !== undefined && part.value !== null && (!normalized || (totals.get(cellKey(category)) ?? 0) > 0);
+                return isDrawn ? Uint32Array.of(part.row) : new Uint32Array();
+            }),
             data: categories.map((category) => {
-                const part = parts.get(pairKey(category, name)) ?? null;
+                const part = parts.get(pairKey(category, name))?.value ?? null;
                 if (!normalized || part === null) return part;
                 const total = totals.get(cellKey(category)) ?? 0;
                 return total === 0 ? null : part / total;
@@ -1828,7 +1833,15 @@ function derivePie(
     }
 
     return ok({
-        series: [{ type: "pie", radius: donut ? ["35%", "55%"] : "55%", data, [SERIES_ROWS_MEMBER]: rows.map((_, index) => Uint32Array.of(index)) }],
+        series: [
+            {
+                type: "pie",
+                stillShowZeroSum: false,
+                radius: donut ? ["35%", "55%"] : "55%",
+                data,
+                [SERIES_ROWS_MEMBER]: data.map(({ value }, index) => ((toNumber(value) ?? 0) > 0 ? Uint32Array.of(index) : new Uint32Array())),
+            },
+        ],
     });
 }
 
@@ -1960,7 +1973,7 @@ function deriveRadar(block: ResolvedChartBlock, rows: readonly ChartRow[], colum
     const focused = focusSet(block.id, block.focus, rows.length, groups);
     if (focused.isErr()) return err(focused.error);
 
-    const cells = new Map<string, number | null>();
+    const cells = new Map<string, { readonly value: number | null; readonly row: number }>();
     let largest: number | undefined;
     for (const [index, row] of rows.entries()) {
         const key = pairKey(row[x], row[group]);
@@ -1971,7 +1984,7 @@ function deriveRadar(block: ResolvedChartBlock, rows: readonly ChartRow[], colum
         if (value !== null && value < 0) {
             return err(problem(block.id, `The row ${index + 1} holds the negative value ${value}. A radar measures each indicator from zero at its center.`));
         }
-        cells.set(key, value);
+        cells.set(key, { value, row: index });
         if (value !== null) largest = largest === undefined ? value : Math.max(largest, value);
     }
 
@@ -1990,9 +2003,17 @@ function deriveRadar(block: ResolvedChartBlock, rows: readonly ChartRow[], colum
                 type: "radar",
                 data: groups.map((name, index) => ({
                     name: names[index],
-                    value: categories.map((category) => cells.get(pairKey(category, name)) ?? null),
+                    value: categories.map((category) => cells.get(pairKey(category, name))?.value ?? null),
                     ...categoryStyle(name, focused.value, block.isChange),
                 })),
+                [SERIES_ROWS_MEMBER]: groups.map((name) =>
+                    Uint32Array.from(
+                        categories.flatMap((category) => {
+                            const cell = cells.get(pairKey(category, name));
+                            return cell === undefined || cell.value === null ? [] : [cell.row];
+                        }),
+                    ).sort(),
+                ),
             },
         ],
         legend: legendOf(names),
@@ -4112,7 +4133,9 @@ function compareAlong(a: Cell | undefined, b: Cell | undefined, places: Readonly
  * string `"1"` are different pairs and a false collision is impossible.
  */
 function pairKey(xCell: Cell | undefined, yCell: Cell | undefined): string {
-    return `${typeof xCell}:${String(xCell)} ${typeof yCell}:${String(yCell)}`;
+    // The length keeps two pairs apart whose texts hold the separator.
+    const text = String(xCell);
+    return `${typeof xCell}:${text.length}:${text} ${typeof yCell}:${String(yCell)}`;
 }
 
 /** A stable key for one cell. The key carries the type of the cell, exactly as a pair key does. */
