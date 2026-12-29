@@ -134,6 +134,7 @@ export function thinPointLayers(echarts: ChartRuntime, option: EchartOption, siz
         // The export keeps each series object that it does not replace, thus the index of an entry in the export is its layout index.
         const laidOut = isUnknownArray(exported.series) ? exported.series : [];
         const layers = laidOut.map(pointLayerOf);
+        if (layers.every((layer) => layer === undefined)) return ok(option);
         const ends = laidOut.map((entry, index) => endsOf(layers[index]) ?? entry);
         const layout = drawnChart(echarts, { ...exported, series: ends }, size);
         chart = layout;
