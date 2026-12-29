@@ -9,6 +9,7 @@ import gzip
 import io
 import json
 import math
+import re
 from collections.abc import Iterable
 from typing import Any, NamedTuple
 
@@ -58,6 +59,8 @@ _TEXT_TESTS = {
     "startsWith": "starts_with({0}, {1})",
     "endsWith": "ends_with({0}, {1})",
 }
+
+_LINE_END = re.compile(r"\r\n|\r|\n")
 
 
 def _lower(entry: str) -> str:
@@ -196,11 +199,11 @@ class Scan:
             first = remote.read(2)
             remote.seek(0)
             is_packed = first == b"\x1f\x8b"
-            header, *self._first = _first_records(remote, is_packed, delimiter)
+            above, (header, *self._first) = _first_records(remote, is_packed, delimiter)
             typed = ", ".join(f"'c{at}': 'VARCHAR'" for at in range(len(header)))
             self._source = (
-                f"read_csv('{_FILE}', auto_detect = false, header = true, delim = '{delimiter}', quote = '\"', escape = '\"', "
-                f"compression = '{'gzip' if is_packed else 'none'}', columns = {{{typed}}})"
+                f"read_csv('{_FILE}', auto_detect = false, header = true, skip = {above}, delim = '{delimiter}', "
+                f"quote = '\"', escape = '\"', compression = '{'gzip' if is_packed else 'none'}', columns = {{{typed}}})"
             )
             if len(header) == 1:
                 # An empty line is no row, and in a file with one column it looks like a missing entry.
@@ -379,15 +382,17 @@ def _measure(count: int, total: float | None, above: int, low: float | None, med
     }
 
 
-def _first_records(remote: Remote, is_packed: bool, delimiter: str) -> list[list[str]]:
-    """The records at the start of a text file. The first one has the names of the columns."""
+def _first_records(remote: Remote, is_packed: bool, delimiter: str) -> tuple[int, list[list[str]]]:
+    """The count of the lines above the table of a text file, and the records at its start. The first one has the names of the columns."""
     with gzip.open(_Bytes(remote)) if is_packed else _Bytes(remote) as file:
         head = file.read(HEAD_BYTES) or b""
     is_cut = len(head) == HEAD_BYTES
-    records: list[list[str]] = []
+    text = head.decode("utf-8-sig", "replace")
     csv.field_size_limit(HEAD_BYTES)
+    start, body = _table_start(text, delimiter)
+    records: list[list[str]] = []
     try:
-        for record in csv.reader(io.StringIO(head.decode("utf-8-sig", "replace"), newline=""), delimiter=delimiter, strict=True):
+        for record in csv.reader(io.StringIO(text[start:], newline=""), delimiter=delimiter, strict=True):
             if record:
                 records.append(record)
     except csv.Error:
@@ -397,9 +402,57 @@ def _first_records(remote: Remote, is_packed: bool, delimiter: str) -> list[list
     else:
         if is_cut:
             records.pop()
-    if not records:
+    # The names can be after a cut that is inside of the lines above them.
+    if not records or (is_cut and body == len(text)):
         raise ReadError("unsupported", "layout")
-    return records
+    above = _LINE_END.split(text[:start])[:-1]
+    names = _record(text, start, delimiter)
+    ends = {*_LINE_END.findall(text, 0, start), *(_LINE_END.findall(text, names[1], names[1] + 2)[:1] if names else [])}
+    # The engine takes a quote at the start of an entry, or the other end of a line, as a part of the table. Then it leaves out rows with
+    # no error. A line with another quote can be a row of the table, when it has as many entries.
+    if above and (
+        names is None
+        or len(ends) > 1
+        or any(re.search(rf'{delimiter}\s*"', line) for line in above)
+        or any(_record(line, 0, delimiter) is None and line.count(delimiter) + 1 == names[0] for line in above)
+    ):
+        raise ReadError("unsupported", "layout")
+    return len(above), records
+
+
+def _table_start(text: str, delimiter: str) -> tuple[int, int]:
+    """The places of the names of the columns and of the first line with no hash. The rule is `tableStart` of the harness: the lines with
+    a hash right above that line belong to the table when they have as many entries, and each other one is a comment."""
+
+    def width(text: str, at: int = 0) -> int | None:
+        found = _record(text, at, delimiter)
+        return found and found[0]
+
+    at, run = 0, None
+    while at < len(text):
+        end = _LINE_END.search(text, at)
+        line, after = (text[at : end.start()], end.end()) if end else (text[at:], len(text))
+        if line.startswith("#"):
+            mine = width(line)
+            if run is None or run[1] != mine:
+                run = at, mine
+        elif line:
+            break
+        at = after
+    is_table = run and (at == len(text) or width(text, at) in (None, run[1]))
+    return (run[0] if run and is_table else at), at
+
+
+def _record(text: str, at: int, delimiter: str) -> tuple[int, int] | None:
+    """The count of the entries of the record at a place, and the place of its end, or None for a broken quote. The grammar is the one of
+    `delimitedRecords` in the harness."""
+    entry = re.compile(rf'(?:"(?:[^"]|"")*+"|[^"\r\n{delimiter}]*+)({delimiter}|(?=[\r\n])|\Z)')
+    count = 0
+    while found := entry.match(text, at):
+        count, at = count + 1, found.end()
+        if found[1] != delimiter:
+            return count, at
+    return None
 
 
 def is_parquet(first: bytes) -> bool:

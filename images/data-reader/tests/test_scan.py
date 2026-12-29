@@ -69,6 +69,8 @@ FILES: dict[str, tuple[str, Callable[[], bytes]]] = {
     "lines.csv": ("", lambda: text_of(",")),
     "lines.tsv": ("", lambda: text_of("\t")),
     "lines.txt.gz": ("", lambda: gzip.compress(text_of("\t"))),
+    "lines.maf": ("", lambda: b"#version 2.4\n" + text_of("\t")),
+    "lines.maf.gz": ("", lambda: gzip.compress(b"#version 2.4\n\n" + text_of("\t"))),
     "lines.parquet": ("", lines_in_parquet),
     "lines.xlsx": ("results", workbook),
 }
@@ -368,6 +370,63 @@ def test_the_forms_of_a_text_file(reader: Reader, host: Host, data: bytes, rows:
     granted = grant(host, "form.csv", data)
     [table] = reader.read(granted, "facts").json["tables"]
     assert ([one["name"] for one in table["columns"]], table["rows"]) == (["a", "b"], rows)
+
+
+# The cases of "the lines with a hash above a table" in the harness, whose rule the reader shares.
+ABOVE: dict[str, tuple[str, list[str], list[list[str]]]] = {
+    "a version": ("#version 2.4\ngene\tclass\nTP53\tSilent\n", ["gene", "class"], [["TP53", "Silent"]]),
+    "a header with a hash": ("#chrom\tstart\nchr1\t100\n", ["#chrom", "start"], [["chr1", "100"]]),
+    "a header of numpy": ("# a\tb\n1\t2\n", ["# a", "b"], [["1", "2"]]),
+    "a header of numpy over one column": ("# value\n15\n", ["# value"], [["15"]]),
+    "two hashes before a header": ("##a\tb\n1\t2\n", ["##a", "b"], [["1", "2"]]),
+    "a comment and then a header with a hash": ("# made by hand\n#chrom\tstart\nchr1\t1\n", ["#chrom", "start"], [["chr1", "1"]]),
+    "two comments of different widths": ("#a\tb\tc\n#version 2.4\ngene\tclass\nTP53\tSilent\n", ["gene", "class"], [["TP53", "Silent"]]),
+    "empty lines": ("\n#version 2.4\n\ngene\tclass\nTP53\tSilent\n", ["gene", "class"], [["TP53", "Silent"]]),
+    "lines of Windows after a mark of the order of the bytes": ("\ufeff#v 2\r\n\r\na\tb\r\n1\t2\r\n", ["a", "b"], [["1", "2"]]),
+    "a hash in a later line": ("gene\tclass\n#1\tSilent\n", ["gene", "class"], [["#1", "Silent"]]),
+    "a first row with a hash": ("#id\tx\n#1\t5\n2\t6\n", ["#id", "x"], [["#1", "5"], ["2", "6"]]),
+    "only lines with a hash": ("#made\n#id\tx\n#1\t5\n", ["#id", "x"], [["#1", "5"]]),
+    "one comment and no table": ("#version 2.4\n", ["#version 2.4"], []),
+    "a comment with a quote inside of an entry": ('#say "x" y\ngene\tclass\nTP53\tSilent\n', ["gene", "class"], [["TP53", "Silent"]]),
+    "a name with two lines": ('#v 2\r\na\t"b\nc"\r\n1\t2\r\n', ["a", "b\nc"], [["1", "2"]]),
+    "a name of one space": (" \n15\n16\n", [" "], [["15"], ["16"]]),
+    "names of no letter": ("\t\n1\t2\n", ["", ""], [["1", "2"]]),
+}
+
+
+@pytest.mark.parametrize("is_packed", [False, True])
+@pytest.mark.parametrize("about", ABOVE)
+def test_the_lines_with_a_hash_above_a_table(reader: Reader, host: Host, about: str, is_packed: bool) -> None:
+    text, names, rows = ABOVE[about]
+    granted = grant(host, "above.maf.gz", gzip.compress(text.encode())) if is_packed else grant(host, "above.maf", text.encode())
+    [table] = reader.read(granted, "facts").json["tables"]
+    assert ([one["name"] for one in table["columns"]], table["rows"]) == (names, len(rows))
+    # Two columns with one name have no question.
+    for at, name in enumerate(names if len({*names}) == len(names) else []):
+        assert told(ask(reader, granted, name)).keys() == {row[at] for row in rows}
+
+
+@pytest.mark.parametrize(
+    "above", [b'#a\t"b\n', b'#a\t  "b\n', b'#a\t"b" c\n', b'#say\ta "b"\tc\td\te\n', b"#version 2.4\r\n", b"#" + b"x" * (4 << 20) + b"\n"]
+)
+def test_a_line_above_a_table_that_the_engine_cannot_skip(reader: Reader, host: Host, above: bytes) -> None:
+    """The engine takes a quote or another end of a line as a part of the table, and then it gives other rows with no error."""
+    for name, data in (("above.maf", above + text_of("\t")), ("above.maf.gz", gzip.compress(above + text_of("\t")))):
+        granted = grant(host, name, data)
+        assert reader.read(granted, "facts").refusal == (422, "unsupported")
+        assert ask(reader, granted).refusal == (422, "unsupported")
+
+
+def test_a_first_row_with_a_hash_and_a_quote(reader: Reader, host: Host) -> None:
+    """With the grammar of the harness this line has no count of entries, and the names above it would go with it."""
+    granted = grant(host, "inch.tsv", b'#id\tsize\n#1\t5" pipe\n2\t6\n')
+    assert reader.read(granted, "facts").refusal == (422, "unsupported")
+
+
+def test_a_number_in_quotes_after_a_space(reader: Reader, host: Host) -> None:
+    """The engine takes the quotes away, thus the entries are numbers."""
+    granted = grant(host, "spaces.csv", b'a,b\nx, "2"\nx, "4"\n')
+    assert told(ask(reader, granted, "a", ["b"])) == {"x": [2, (2, 6, 2, [2, 3, 4])]}
 
 
 def test_a_start_that_ends_inside_of_a_quoted_entry(reader: Reader, host: Host) -> None:

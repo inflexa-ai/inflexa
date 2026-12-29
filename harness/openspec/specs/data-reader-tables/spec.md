@@ -140,7 +140,25 @@ The reader SHALL refuse a workbook above 128 MiB, and a ZIP workbook whose list 
 
 ### Requirement: The facts of a Parquet and of a text file
 
-For a Parquet file and for a CSV or TSV file, the facts SHALL give one table with the name `""`, the count of its rows, and its columns with their kinds. The facts SHALL tell the kind of a column from the type of a Parquet file, or from the first 4 MiB of a text file. A question SHALL take a column as numbers only when each of its entries is a number or missing. The reader SHALL take the names of the columns of a text file from its first record, and it SHALL refuse a file whose records do not have one count of entries.
+For a Parquet file and for a CSV, TSV, or MAF file, the facts SHALL give one table with the name `""`, the count of its rows, and its columns with their kinds. The facts SHALL tell the kind of a column from the type of a Parquet file, or from the first 4 MiB of a text file. A question SHALL take a column as numbers only when each of its entries is a number or missing. The reader SHALL take the names of the columns of a text file from its first record, and it SHALL refuse a file whose records do not have one count of entries.
+
+Lines that start with `#` can stand above the table of a text file, with empty lines between them. The run of such lines right above the first line with no `#` SHALL belong to the table when each of them has as many entries as that line, and the first of the run SHALL give the names. Each other line above the table SHALL be a comment. The harness reads a table with the same rule.
+
+#### Scenario: A version above the names
+- **WHEN** a MAF file starts with `#version 2.4`, and the names of 17 columns are in the next line
+- **THEN** the facts have the 17 columns, and the version is no row
+
+#### Scenario: A name that starts with a hash
+- **WHEN** a file starts with `#chrom` and `start`, and the first row has two entries
+- **THEN** the first column is `#chrom`
+
+#### Scenario: A first row that starts with a hash
+- **WHEN** a table has the names `#id` and `x`, and its first row is `#1` and `5`
+- **THEN** this row is in the answers
+
+#### Scenario: A comment that the engine cannot leave out
+- **WHEN** a comment has a quote at the start of an entry, or its line has another end than the line of the names
+- **THEN** the answer is `unsupported`, and no answer has fewer rows than the file
 
 #### Scenario: A record with too few entries
 - **WHEN** one record of a CSV file has fewer entries than the first one

@@ -179,8 +179,8 @@ For the function:
 
 One decoder can take 1 GiB. For a file with a name of R (`.rds`, `.rda`, or `.RData`) it can
 take 3 GiB, because such a file has no index. The same is true for a table that DuckDB scans
-(`.parquet`, `.csv`, `.tsv`, `.tab`, `.txt`, also with `.gz`). The service takes 512 MiB, and 128 MiB more for
-each read. It reads the limit of its container, and it starts only the reads that fit. On a
+(`.parquet`, `.csv`, `.tsv`, `.tab`, `.txt`, `.maf`, also with `.gz`). The service takes 512 MiB, and 128 MiB
+more for each read. It reads the limit of its container, and it starts only the reads that fit. On a
 machine below 3,712 MiB, such a decoder gets what the machine has. A file that needs more
 gets `too-large`.
 
