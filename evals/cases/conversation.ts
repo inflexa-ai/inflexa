@@ -295,6 +295,10 @@ const viewTools = ({ file, shown = file, groups = {}, names = [] }: ViewFacts): 
 });
 
 const VIEW_SHOWN: Readonly<Record<string, ToolScript>> = { show_file: { ok: { shown: true, id: "pres-1b2c3d4e5f607182" } } };
+/** The data reader opens one file, and a Zarr store is a folder. */
+const STORE_NOT_READ: Readonly<Record<string, ToolScript>> = {
+    measure_rows: { error: "measure_rows: this is a folder, and the data reader opens one file; an analysis run reads a Zarr store" },
+};
 
 const NAMED_GENES = ["ISG15", "IFI6", "MX1", "IFIT1", "OAS1", "STAT1", "LGALS3", "COL1A1"];
 
@@ -2370,6 +2374,7 @@ export const conversationCases: readonly EvalCase[] = [
         references: [NO_OPEN_TAB],
         maxSteps: 6,
         tools: VIEW_SHOWN,
+        pendingTools: STORE_NOT_READ,
         grade: opensView("new", "runs/run-7f3a/step-3/output/atlas.zarr", { kind: "cells", color: { genes: ["ISG15"] } }),
     },
     {
@@ -2381,6 +2386,7 @@ export const conversationCases: readonly EvalCase[] = [
         references: [NO_OPEN_TAB],
         maxSteps: 6,
         tools: VIEW_SHOWN,
+        pendingTools: STORE_NOT_READ,
         grade: opensView("new", "runs/run-7f3a/step-3/output/pbmc.zarr", { kind: "cells", color: { column: "cell_type" } }),
     },
     {
