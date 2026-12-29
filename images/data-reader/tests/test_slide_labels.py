@@ -125,6 +125,45 @@ def test_a_mark_on_the_level_of_another_channel(file: File) -> None:
     assert [file.read(level=0, channels=(channel,), image="a").status for channel in range(3)] == [200] * 3
 
 
+def test_a_damaged_level_of_a_label(file: File) -> None:
+    """The label is out before the reader looks at its levels, thus the scan still opens."""
+    with tifffile.TiffWriter(file.path, ome=True) as out:
+        for name, data in (("scan", SCAN), ("label image", LABEL)):
+            out.write(data, subifds=1, photometric="rgb", metadata={"axes": "YXS", "Name": name})
+            out.write(data[::2, ::2], subfiletype=1, photometric="rgb")
+    with tifffile.TiffFile(file.path) as made:
+        entry = made.pages[1].pages[0].tags["RowsPerStrip"].offset
+    with file.path.open("r+b") as out_again:
+        # Two numbers where a page has one.
+        out_again.seek(entry + 4)
+        out_again.write(struct.pack("<I", 2))
+    assert names(file) == ["scan"]
+
+
+def test_a_photo_that_only_a_copy_of_its_full_image_tells(file: File) -> None:
+    size = {"PhysicalSizeX": 0.5, "PhysicalSizeY": 0.5}
+    with tifffile.TiffWriter(file.path, ome=True) as out:
+        for name, data, mark in (("a", SCAN, 1), ("b", MACRO, 9)):
+            out.write(data, subifds=1, photometric="rgb", metadata={"axes": "YXS", "Name": name, **size})
+            out.write(data, subfiletype=mark, **TILED)
+    assert names(file) == ["a"]
+    assert file.read(channels=(), image="b").refusal == (404, "not_found")
+
+
+def test_a_mark_on_the_copy_of_the_full_image_of_another_channel(file: File) -> None:
+    """The library gives such a copy as a level of its own, and the full image always comes from its first page."""
+    how: dict[str, Any] = {"photometric": "minisblack", "tile": (256, 256)}
+    planes = np.stack([SCAN[:600, :700, 0]] * 3)
+    with tifffile.TiffWriter(file.path, ome=True) as out:
+        out.write(planes, subifds=1, metadata={"axes": "CYX", "Name": "a"}, **how)
+        out.write(255 - planes, subfiletype=1, **how)
+    with tifffile.TiffFile(file.path, mode="r+b") as made:
+        made.pages[1].pages[0].tags["NewSubfileType"].overwrite(9)
+    for channel in range(3):
+        assert np.array_equal(file.level(0, (channel,))[0], planes[channel])
+    assert [file.read(level=1, channels=(channel,), image="a").refusal[0] for channel in range(2)] == [200, 422]
+
+
 def test_a_page_that_two_images_share(file: File) -> None:
     """The library lists the page for the first image only, and the second image starts with it."""
     stack(file, images=2)
@@ -161,9 +200,12 @@ def test_a_full_image_whose_tiles_are_in_a_smaller_page(file: File) -> None:
     with tifffile.TiffWriter(file.path, ome=True) as out:
         out.write(SCAN, subifds=2, photometric="rgb", metadata={"axes": "YXS", "Name": "scan", **size})
         out.write(SCAN, subfiletype=1, **TILED)
-        out.write(SCAN[::4, ::4], subfiletype=1, photometric="rgb")
+        # A page with the sides of a level, and with the colors in another order.
+        out.write(SCAN[::4, ::4, ::-1], subfiletype=1, photometric="rgb")
     [image] = file.images
     assert 750 in {level["width"] for level in image["levels"]}
+    for level in range(len(image["levels"])):
+        assert_fields(file.level(level, ())[0])
 
 
 def test_a_full_image_with_tiles_on_one_plane_only(file: File) -> None:

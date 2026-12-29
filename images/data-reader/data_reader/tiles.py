@@ -256,13 +256,15 @@ class Images:
         is, and no answer tells that one is there."""
         sizes = [(level["size_x"], level["size_y"]) for level in self._file.levels(at)]
         whole = self._look(sizes[0])
+        if self._can_show_the_label(at, whole):
+            return []
         if self._tiff:
             # A level can be a copy of the full image, and its page is not in the chain.
             copy = _look([self._tiff.tags(page) for page in self._level_pages[at][1:]], sizes[0])
             whole = _Look(whole.pages, *(one or other for one, other in zip(whole[1:], copy[1:], strict=True)))
+            if self._can_show_the_label(at, whole):
+                return []
         self._wholes[at] = whole
-        if self._can_show_the_label(at, whole):
-            return []
         return [0, *(place for place in range(1, len(sizes)) if self._is_level(at, place, sizes, whole))]
 
     def _look(self, size: tuple[int, int]) -> _Look:
