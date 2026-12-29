@@ -1,0 +1,615 @@
+/** `look` at a file that the data reader opens. The reader is a stand-in that answers with the bytes of its contract. */
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { ModelMessage } from "ai";
+import { err, ok, okAsync, type Result } from "neverthrow";
+
+import { resolveReportAssetFromInstallation } from "../../../report-render/asset-lookup.js";
+import { createDrawSvg } from "../../../report-render/picture.js";
+import type { DataReaderFault, DataReaderQuestion, DataReaderRead } from "../../../workspace/data-reader.js";
+import type { FindOutcome } from "../../../workspace/read-access.js";
+import { makeToolContext } from "../../__fixtures__/tool-context.js";
+import { readToolResultImages } from "../../define-tool.js";
+import { QUICK, reader, type Answer } from "../../script/__fixtures__/data-reader.js";
+import { messageWith, projectFiles, writeFiles } from "../__fixtures__/open-view.js";
+import { createLookTool, type LookOutput } from "../look.js";
+
+let root: string;
+let png: Uint8Array<ArrayBuffer>;
+
+beforeAll(async () => {
+    root = await realpath(await mkdtemp(join(tmpdir(), "look-reader-")));
+    png = await pngOf(1_024);
+    await writeFiles(root, {
+        "own/stain.ome.tif": "II*",
+        "own/ct.nii.gz": "gz",
+        "own/ct/IM1.dcm": "DICM",
+        "own/ct/IM2.dcm": "DICM",
+        "own/ct/notes.txt": "a note",
+        "own/study.h5ad": "HDF",
+        "own/figure.png": "PNG",
+        "own/slides/S01.svs": "II*",
+        "own/slides/S01_label.tif": "II*",
+        "own/slides/S01-Macro.png": "PNG",
+        "own/slides/barcode.ome.tif": "II*",
+        "own/slides/S01_label-2.tif": "II*",
+        "own/slides/label-free.ome.tif": "II*",
+        "own/slides/labels.ome.tif": "II*",
+        "own/slides/overview.ome.tif": "II*",
+        "own/figures/label.ome.tif": "II*",
+    });
+});
+afterAll(() => rm(root, { recursive: true, force: true }));
+
+async function pngOf(widthPx: number): Promise<Uint8Array<ArrayBuffer>> {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"><rect width="4" height="3" fill="#ff0000"/></svg>';
+    return new Uint8Array((await createDrawSvg()(new TextEncoder().encode(svg), widthPx))._unsafeUnwrap());
+}
+
+type Values = Uint8Array | Int8Array | Float32Array | Float64Array;
+const typeOf = (values: Values): string =>
+    values instanceof Uint8Array ? "u1" : values instanceof Int8Array ? "i1" : values instanceof Float32Array ? "f4" : "f8";
+
+/** The binary form of the contract, in a buffer where the bytes do not start at 0. */
+function bytesOf(header: object, arrays: Readonly<Record<string, Values>>): object {
+    const told = Object.entries(arrays).map(([name, values]) => ({ name, type: typeOf(values), length: values.length }));
+    const text = new TextEncoder().encode(JSON.stringify({ ...header, arrays: told }));
+    const parts: Uint8Array[] = [new Uint8Array(new Uint32Array([text.length]).buffer), text];
+    let size = 4 + text.length;
+    for (const values of Object.values(arrays)) {
+        const bytes = new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
+        parts.push(new Uint8Array(-size & 7), bytes);
+        size += (-size & 7) + bytes.length;
+    }
+    const whole = new Uint8Array(size + 1);
+    whole.set(Buffer.concat(parts), 1);
+    // A host can give a Buffer, and its `slice` shares the memory.
+    return { type: "application/octet-stream", bytes: Buffer.from(whole.buffer, 1, size) };
+}
+
+const channels = (...names: string[]) => ({ kind: "channels", type: "u2", channels: names.map((name) => ({ name, range: null })) });
+const imageFacts = (pixels: object, more: object = {}) => ({
+    viewer: "tiles",
+    images: [{ name: "scan", kind: "image", levels: [{ width: 5_000, height: 4_000 }], tileSize: 512, micrometers: 0.5, planes: 5, times: 3, pixels, ...more }],
+});
+const pictureOf = (ranges: number[][], given: Uint8Array = png) =>
+    bytesOf({ width: 1_024, height: 768, box: { x: [0, 5_000], y: [0, 4_000] }, pixel: 5, ranges }, { png: given });
+
+/** An answer for each kind of a read. */
+const answers =
+    (each: Readonly<Partial<Record<DataReaderRead["kind"], (read: DataReaderRead) => unknown>>>): Answer =>
+    ({ read }) => {
+        const answer = each[read.kind];
+        return answer === undefined ? err({ type: "not_found" }) : ok(answer(read));
+    };
+
+function reasonOf(result: LookOutput): string {
+    if (result.outcome !== "refused") throw new Error("the look gave a picture");
+    return result.reason;
+}
+
+async function look(
+    view: object,
+    answer: Answer | undefined,
+    { messages = messageWith(), files = projectFiles(root) }: { messages?: readonly ModelMessage[]; files?: ReturnType<typeof projectFiles> } = {},
+) {
+    const { ask, asked } = reader(answer ?? (() => err({ type: "unsupported" })));
+    const tool = createLookTool({ workspaceFs: files, resolveAsset: resolveReportAssetFromInstallation, askDataReader: ask, readerOpts: QUICK });
+    const { ctx, emitted } = makeToolContext();
+    const result = (await tool.execute(tool.inputSchema.parse({ view }), { ...ctx, messages }))._unsafeUnwrap();
+    expect(emitted).toEqual([]);
+    const [picture] = readToolResultImages(result);
+    return { result, picture: picture && new Uint8Array(Buffer.from(picture.base64, "base64")), asked, reads: asked.map(({ read }) => read) };
+}
+
+describe("look at an image with channels", () => {
+    const three = imageFacts(channels("DAPI", "PanCK", "CD8"));
+
+    it("scenario: An image as the app opens it", async () => {
+        const { result, picture, reads } = await look(
+            { kind: "image", path: "stain.ome.tif" },
+            answers({
+                facts: () => three,
+                picture: () =>
+                    pictureOf([
+                        [1, 9],
+                        [2, 8],
+                        [3, 7],
+                    ]),
+            }),
+        );
+
+        expect(picture).toEqual(png);
+        expect(reads[1]).toEqual({
+            kind: "picture",
+            image: "scan",
+            plane: 2,
+            time: 0,
+            box: null,
+            channels: [
+                { channel: 0, color: "#235efa", range: null, ground: true },
+                { channel: 1, color: "#ff3534", range: null, ground: false },
+                { channel: 2, color: "#29e34a", range: null, ground: false },
+            ],
+        });
+        expect(result).toMatchObject({
+            outcome: "looked",
+            image: {
+                image: "scan",
+                width: 5_000,
+                micrometersPerPixel: 2.5,
+                plane: 2,
+                planes: 5,
+                channels: [{ place: 0, name: "DAPI", range: [1, 9] }, {}, {}],
+                otherChannels: [],
+            },
+            leftOut: [],
+        });
+    });
+
+    it("scenario: One stain alone, zoomed in, over the open view", async () => {
+        const open = messageWith({
+            kind: "image",
+            source: { path: "/analysis-001/stain.ome.tif" },
+            time: 2,
+            ranges: [{ channel: "CD8", range: [100, 900] }],
+            colors: [{ channel: "CD8", color: "#ffffff" }],
+            region: { x: [0, 10], y: [0, 10] },
+        });
+        const { result, reads } = await look(
+            { kind: "image", path: "stain.ome.tif", channels: [2], camera: { center: [2_000, 1_000], zoom: 2 } },
+            answers({ facts: () => three, picture: () => pictureOf([[100, 900]]) }),
+            { messages: open },
+        );
+
+        expect(reads[1]).toMatchObject({
+            time: 2,
+            box: { x: [1_744, 2_256], y: [808, 1_192] },
+            channels: [{ channel: 2, color: "#ffffff", range: [100, 900], ground: false }],
+        });
+        expect(result).toMatchObject({ image: { otherChannels: [{ name: "DAPI" }, { name: "PanCK" }] }, leftOut: ["region"] });
+    });
+
+    it("scenario: A stained slide has no channels", async () => {
+        const { result, reads } = await look(
+            { kind: "image", path: "stain.ome.tif" },
+            answers({ facts: () => imageFacts({ kind: "color" }), picture: () => pictureOf([]) }),
+        );
+
+        expect(reads[1]).toMatchObject({ channels: [] });
+        expect(result).toMatchObject({ outcome: "looked", image: { channels: [] } });
+    });
+
+    it("scenario: The label of a slide", async () => {
+        const { result, picture, reads } = await look({ kind: "image", path: "stain.ome.tif", image: "label image" }, answers({ facts: () => three }));
+
+        expect(reasonOf(result)).toContain('the file has no image "label image"; its images are "scan"');
+        expect(picture).toBeUndefined();
+        expect(reads.map(({ kind }) => kind)).toEqual(["facts"]);
+    });
+
+    it.each([
+        [{ channels: [7] }, "the image has no channel 7"],
+        [{ channels: [] }, "the view shows no channel"],
+        [{ camera: { center: [90_000, 10], zoom: 1 } }, "the camera shows no part of the image, which has 5000 × 4000 pixels"],
+    ])("scenario: A view that the image does not have, of %j", async (members, reason) => {
+        const { result, picture } = await look({ kind: "image", path: "stain.ome.tif", ...members }, answers({ facts: () => three }));
+
+        expect(reasonOf(result)).toContain(reason);
+        expect(reasonOf(result)).toContain("you did not see the file, thus do not say what it shows");
+        expect(picture).toBeUndefined();
+    });
+
+    const faults: readonly (readonly [DataReaderFault, string])[] = [
+        [{ type: "bad_request" }, "the data reader of this installation draws no pictures yet"],
+        [{ type: "unsupported" }, "the data reader does not open this form of the file"],
+        [{ type: "too_large" }, "needs more memory than the data reader has"],
+    ];
+    it.each(faults)("scenario: A reader that does not draw, with %j", async (fault, reason) => {
+        const { result } = await look({ kind: "image", path: "stain.ome.tif" }, ({ read }): Result<unknown, DataReaderFault> =>
+            read.kind === "facts" ? ok(three) : err(fault),
+        );
+
+        expect(reasonOf(result)).toContain(reason);
+        expect(reasonOf(result)).toContain("do not say what it shows");
+    });
+
+    it("scenario: An answer that is no picture of the contract", async () => {
+        const text = new TextEncoder().encode("<html>");
+        const cut = { type: "application/octet-stream", bytes: new Uint8Array(3) };
+        const heavy = new Uint8Array(3_750_001);
+        heavy.set(png);
+        for (const answer of [
+            pictureOf(
+                [
+                    [1, 2],
+                    [1, 2],
+                    [1, 2],
+                ],
+                text,
+            ),
+            pictureOf(
+                [
+                    [1, 2],
+                    [1, 2],
+                    [1, 2],
+                ],
+                await pngOf(1_400),
+            ),
+            pictureOf(
+                [
+                    [1, 2],
+                    [1, 2],
+                    [1, 2],
+                ],
+                heavy,
+            ),
+            cut,
+            { a: 1 },
+        ]) {
+            const { result, picture } = await look({ kind: "image", path: "stain.ome.tif" }, answers({ facts: () => three, picture: () => answer }));
+            expect(reasonOf(result)).toContain("The data reader gave an answer that does not fit the question");
+            expect(picture).toBeUndefined();
+        }
+    });
+
+    it("scenario: The person loses the right to a file while the reader draws", async () => {
+        const files = projectFiles(root);
+        let hasRight = true;
+        const readAccess: typeof files.readAccess = {
+            ...files.readAccess,
+            findEach: (session, paths) =>
+                files.readAccess.findEach(session, paths).map((found) => (hasRight ? found : found.map(() => ({ kind: "out_of_scope" as const })))),
+        };
+        const { result, picture } = await look(
+            { kind: "image", path: "stain.ome.tif" },
+            answers({
+                facts: () => three,
+                picture: () => {
+                    hasRight = false;
+                    return pictureOf([
+                        [1, 9],
+                        [2, 8],
+                        [3, 7],
+                    ]);
+                },
+            }),
+            { files: { ...files, readAccess } },
+        );
+
+        expect(reasonOf(result)).toContain("you cannot read each file of the call any more");
+        expect(picture).toBeUndefined();
+    });
+
+    it.each([
+        { kind: "image", path: "slides/S01_label.tif" },
+        { kind: "image", path: "slides/S01_label-2.tif" },
+        { kind: "image", path: "slides/barcode.ome.tif" },
+        { kind: "file", path: "slides/S01-Macro.png" },
+    ])("scenario: The photo of a slide label beside its slide, for $path", async (view) => {
+        const { result, picture, asked } = await look(view, answers({ facts: () => three }));
+
+        expect(reasonOf(result)).toContain("this looks like the photo of a slide label, and it can hold data of a patient");
+        expect(picture).toBeUndefined();
+        expect(asked).toEqual([]);
+    });
+
+    it("scenario: The host does not list the folder of a file with the name of such a photo", async () => {
+        const files = projectFiles(root);
+        const readAccess: typeof files.readAccess = { ...files.readAccess, list: () => okAsync({ kind: "out_of_scope" as const }) };
+        const { result, asked } = await look({ kind: "image", path: "figures/label.ome.tif" }, answers({ facts: () => three }), {
+            files: { ...files, readAccess },
+        });
+
+        expect(reasonOf(result)).toContain("this looks like the photo of a slide label");
+        expect(asked).toEqual([]);
+    });
+
+    it.each(["slides/labels.ome.tif", "slides/label-free.ome.tif", "slides/overview.ome.tif", "figures/label.ome.tif"])(
+        "scenario: Another name, or no slide beside it, for %s",
+        async (path) => {
+            const ranges = [1, 2, 3].map((low) => [low, 9]);
+            const { result } = await look({ kind: "image", path }, answers({ facts: () => three, picture: () => pictureOf(ranges) }));
+
+            expect(result.outcome).toBe("looked");
+        },
+    );
+
+    it("scenario: A picture of a run needs no reader", async () => {
+        const { result, asked } = await look({ kind: "image", path: "figure.png" }, undefined);
+
+        expect(reasonOf(result)).toContain("give figure.png the kind `file`");
+        expect(asked).toEqual([]);
+    });
+});
+
+describe("look at a scan", () => {
+    const slice = () => bytesOf({ width: 1_024, height: 768, slice: 4, slices: 9, place: [1, 2, 3], window: [-160, 240], unit: "HU" }, { png });
+
+    it("scenario: A slice of a scan", async () => {
+        const { result, picture, reads } = await look({ kind: "volume", path: "ct.nii.gz", plane: "coronal", slice: 4, window: [0, 80] }, answers({ slice }));
+
+        expect(picture).toEqual(png);
+        expect(reads).toEqual([{ kind: "slice", plane: "coronal", at: 4, window: [0, 80] }]);
+        expect(result).toMatchObject({
+            slice: { plane: "coronal", slice: 4, slices: 9, place: [1, 2, 3], unit: "HU", leftOfPicture: "the right of the patient", topOfPicture: "the head" },
+            leftOut: [],
+        });
+    });
+
+    it("scenario: The person loses the right to one slice while the reader draws", async () => {
+        const files = projectFiles(root);
+        let hasRight = true;
+        const readAccess: typeof files.readAccess = {
+            ...files.readAccess,
+            findEach: (session, paths) =>
+                files.readAccess
+                    .findEach(session, paths)
+                    .map((found) => found.map((one, at) => (hasRight || paths[at]?.endsWith("IM2.dcm") !== true ? one : { kind: "out_of_scope" as const }))),
+        };
+        const { result, picture } = await look(
+            { kind: "volume", path: "ct" },
+            answers({
+                slice: () => {
+                    hasRight = false;
+                    return slice();
+                },
+            }),
+            { files: { ...files, readAccess } },
+        );
+
+        expect(reasonOf(result)).toContain("you cannot read each file of the call any more");
+        expect(picture).toBeUndefined();
+    });
+
+    it.each([
+        ["a folder", (found: FindOutcome): FindOutcome => (found.kind === "file" ? { kind: "directory", target: found.file.target } : found)],
+        ["another version", (found: FindOutcome): FindOutcome => (found.kind === "file" ? { ...found, file: { ...found.file, version: "later" } } : found)],
+    ])("scenario: %s is at the path of a slice when the reader ends", async (_name, later) => {
+        const files = projectFiles(root);
+        let isDrawn = false;
+        const readAccess: typeof files.readAccess = {
+            ...files.readAccess,
+            findEach: (session, paths) =>
+                files.readAccess
+                    .findEach(session, paths)
+                    .map((found) => found.map((one, at) => (isDrawn && paths[at]?.endsWith("IM2.dcm") === true ? later(one) : one))),
+        };
+        const { result, picture } = await look(
+            { kind: "volume", path: "ct" },
+            answers({
+                slice: () => {
+                    isDrawn = true;
+                    return slice();
+                },
+            }),
+            { files: { ...files, readAccess } },
+        );
+
+        expect(reasonOf(result)).toContain("a file of the call changed");
+        expect(picture).toBeUndefined();
+    });
+
+    it("scenario: The folder of a series gives each of its slices to the reader", async () => {
+        const { reads, asked } = await look({ kind: "volume", path: "ct", place: [1, 2, 3] }, answers({ slice }));
+
+        expect(reads).toEqual([{ kind: "slice", plane: "axial", at: [1, 2, 3], window: null }]);
+        expect(asked[0]?.files.map(({ path }) => path).sort()).toEqual(["ct/IM1.dcm", "ct/IM2.dcm"]);
+    });
+});
+
+describe("look at a map of cells", () => {
+    const COUNT = 60;
+    const header = { cells: COUNT, matching: COUNT, shown: COUNT };
+    const facts = {
+        viewer: "cells",
+        ...header,
+        shown: 1,
+        features: 9,
+        featureParts: 2,
+        index: "barcode",
+        maps: [
+            { name: "X_pca", axes: { x: "PC1", y: "PC2" } },
+            { name: "X_umap", axes: { x: "UMAP1", y: "UMAP2" } },
+        ],
+        columns: [
+            { name: "sample", kind: "groups" },
+            { name: "cell_type", kind: "groups" },
+            { name: "counts", kind: "values" },
+            { name: "CD4 (FITC-A)", kind: "values", cofactor: 150 },
+        ],
+    };
+    const numbers = (value: (at: number) => number): Float32Array => Float32Array.from({ length: COUNT }, (_, at) => value(at));
+    const cells = (more: object = {}): Answer =>
+        answers({
+            facts: () => ({ ...facts, ...more }),
+            map: () => bytesOf({ ...header, ...more }, { x: numbers((at) => at), y: numbers((at) => at % 7) }),
+            column: (read) =>
+                read.kind === "column" && read.column.startsWith("CD4")
+                    ? bytesOf(header, { values: numbers((at) => at * 10) })
+                    : bytesOf(
+                          { ...header, names: ["T cell", "B cell"] },
+                          { codes: Int8Array.from({ length: COUNT }, (_, at) => (at < 40 ? 0 : at < 58 ? 1 : -1)) },
+                      ),
+            // A gene comes in two parts, and the last cell has no number.
+            feature: (read) => {
+                const from = read.kind === "feature" ? read.part * 30 : 0;
+                return bytesOf(header, { values: numbers((at) => (at === 59 ? Number.NaN : at)).slice(from, from + 30) });
+            },
+        });
+
+    it("scenario: A map as the app opens it", async () => {
+        const { result, picture, reads } = await look({ kind: "cells", path: "study.h5ad" }, cells());
+
+        expect(picture?.length).toBeGreaterThan(1_000);
+        expect(reads.slice(1)).toEqual([
+            { kind: "map", map: "X_umap", limit: 50_000 },
+            { kind: "column", column: "cell_type", limit: 50_000 },
+        ]);
+        expect(result).toMatchObject({
+            cells: { map: "X_umap", color: "cell_type", cellsInFile: COUNT, cellsRead: COUNT },
+            facts: {
+                groups: [
+                    { name: "T cell", rows: 40 },
+                    { name: "B cell", rows: 18 },
+                ],
+            },
+            leftOut: [],
+        });
+        expect(result.outcome === "looked" && result.cells?.sample).toBeUndefined();
+    });
+
+    it("scenario: A gene on the cells of a filter", async () => {
+        const { result, reads } = await look(
+            {
+                kind: "cells",
+                path: "study.h5ad",
+                color: { by: "genes", genes: ["CD8A"] },
+                filters: [
+                    { kind: "set", column: "sample", values: ["T cell"] },
+                    { kind: "region", map: "X_umap", region: { kind: "box", x: [10, 0], y: [0, 9] } },
+                ],
+            },
+            cells(),
+        );
+
+        expect(reads.filter(({ kind }) => kind === "feature")).toEqual([0, 1].map((part) => ({ kind: "feature", feature: "CD8A", part, limit: 50_000 })));
+        expect(result).toMatchObject({ outcome: "looked", cells: { color: "CD8A" }, facts: { rows: { file: COUNT, shown: 11 } } });
+    });
+
+    it("scenario: A channel of a cytometer draws as the app draws it, and its filter has the numbers of the file", async () => {
+        const { result } = await look(
+            {
+                kind: "cells",
+                path: "study.h5ad",
+                color: { by: "column", column: "CD4 (FITC-A)" },
+                filters: [{ kind: "number", column: "CD4 (FITC-A)", test: "greaterThanOrEqual", value: 500 }],
+            },
+            cells(),
+        );
+
+        expect(result).toMatchObject({ cells: { color: "asinh(CD4 (FITC-A) / 150)" }, facts: { rows: { shown: 10 } } });
+    });
+
+    it("scenario: A gene with the name of a column, in a file whose parts depend on the cells", async () => {
+        const gene = facts.columns.map((column) => (column.name === "counts" ? { ...column, name: "CD8A" } : column));
+        const answer = cells();
+        const { result, reads } = await look({ kind: "cells", path: "study.h5ad", color: { by: "genes", genes: ["CD8A"] } }, (question) =>
+            question.read.kind === "facts"
+                ? ok({ ...facts, columns: gene, featureParts: question.read.limit === 50_000 ? 2 : 1 })
+                : question.read.kind === "column"
+                  ? err({ type: "bad_request" })
+                  : answer(question),
+        );
+
+        expect(reads.filter(({ kind }) => kind === "feature")).toHaveLength(2);
+        expect(result).toMatchObject({ outcome: "looked", cells: { color: "CD8A (gene)" } });
+    });
+
+    it("scenario: A filter on a column with the name that the table gives to a gene", async () => {
+        const own = [...facts.columns, { name: "CD8A", kind: "values" }, { name: "CD8A (gene)", kind: "values" }];
+        const answer = cells({ columns: own });
+        const { result, reads } = await look(
+            {
+                kind: "cells",
+                path: "study.h5ad",
+                color: { by: "genes", genes: ["CD8A"] },
+                filters: [{ kind: "number", column: "CD8A (gene)", test: "greaterThanOrEqual", value: 500 }],
+            },
+            (question) =>
+                question.read.kind === "column" && question.read.column === "CD8A (gene)"
+                    ? ok(bytesOf(header, { values: numbers((at) => at * 10) }))
+                    : answer(question),
+        );
+
+        expect(reads.filter(({ kind }) => kind === "column")).toEqual([{ kind: "column", column: "CD8A (gene)", limit: 50_000 }]);
+        // The column has 10 cells with this value, and the gene has none.
+        expect(result).toMatchObject({ outcome: "looked", facts: { rows: { file: COUNT, shown: 10 } } });
+    });
+
+    it("scenario: The names of many columns, each one below the limit", async () => {
+        const names = Array.from({ length: 12 }, (_, at) => `group ${String(at)}`);
+        const long = answers({
+            facts: () => ({ ...facts, columns: [...facts.columns, ...names.map((name) => ({ name, kind: "groups" }))] }),
+            map: () => bytesOf(header, { x: numbers((at) => at), y: numbers((at) => at) }),
+            // One cell has the long name, thus the rows are small and the texts beside them are not.
+            column: () =>
+                bytesOf({ ...header, names: ["T cell", "x".repeat(5_000_000)] }, { codes: Int8Array.from({ length: COUNT }, (_, at) => (at === 59 ? 1 : 0)) }),
+        });
+        const filters = names.map((column) => ({ kind: "set", column, values: ["T cell"] }));
+        const { result, reads } = await look({ kind: "cells", path: "study.h5ad", color: { by: "column", column: "group 0" }, filters }, long);
+
+        expect(reasonOf(result)).toContain("the names in the file are too long for a picture");
+        expect(reads.filter(({ kind }) => kind === "column").length).toBeLessThan(6);
+    });
+
+    it("scenario: Names whose JSON is longer than their characters", async () => {
+        const long = answers({
+            facts: () => facts,
+            map: () => bytesOf(header, { x: numbers((at) => at), y: numbers((at) => at) }),
+            column: () => bytesOf({ ...header, names: ["\u0001".repeat(60_000)] }, { codes: new Int8Array(COUNT) }),
+        });
+        const { result } = await look({ kind: "cells", path: "study.h5ad" }, long);
+
+        expect(reasonOf(result)).toContain("the names in the file are too long for a picture");
+    });
+
+    it("scenario: A long name of a group takes no memory for each cell", async () => {
+        const long = answers({
+            facts: () => facts,
+            map: () => bytesOf(header, { x: numbers((at) => at), y: numbers((at) => at) }),
+            column: () => bytesOf({ ...header, names: ["x".repeat(1_000_000)] }, { codes: new Int8Array(COUNT) }),
+        });
+        const { result } = await look({ kind: "cells", path: "study.h5ad" }, long);
+
+        expect(reasonOf(result)).toContain("the names in the file are too long for a picture");
+    });
+
+    it("scenario: A column with the name of an axis", async () => {
+        const own = { ...facts, columns: [...facts.columns, { name: "UMAP1", kind: "values" }] };
+        const { result } = await look(
+            { kind: "cells", path: "study.h5ad", filters: [{ kind: "number", column: "UMAP1", test: "greaterThanOrEqual", value: 500 }] },
+            answers({
+                facts: () => own,
+                map: () => bytesOf(header, { x: numbers((at) => at), y: numbers((at) => at) }),
+                column: (read) =>
+                    read.kind === "column" && read.column === "UMAP1"
+                        ? bytesOf(header, { values: numbers((at) => at * 10) })
+                        : bytesOf({ ...header, names: ["T cell"] }, { codes: new Int8Array(COUNT) }),
+            }),
+        );
+
+        expect(result).toMatchObject({ facts: { rows: { file: COUNT, shown: 10 } } });
+    });
+
+    it("scenario: A sample of a large file", async () => {
+        const { result } = await look({ kind: "cells", path: "study.h5ad" }, cells({ cells: 1_000_000 }));
+
+        expect(result).toMatchObject({ cells: { cellsInFile: 1_000_000, cellsRead: COUNT } });
+        expect(result.outcome === "looked" && result.cells?.sample).toContain("no counts of the file");
+    });
+
+    it.each([
+        [{ map: "X_tsne" }, 'the file has no map "X_tsne"; its maps are "X_pca", "X_umap"'],
+        [{ color: { by: "genes", genes: ["A", "B"] } }, "look at each gene on its own"],
+        [{ filters: [{ kind: "region", map: "X_pca", region: { kind: "box", x: [0, 1], y: [0, 1] } }] }, 'the filter is a region of the map "X_pca"'],
+        [{ filters: [{ kind: "rows", rows: [{ row: 1, name: "a" }] }] }, "a filter of single cells has no picture here"],
+    ])("scenario: A view that the picture cannot have, of %j", async (members, reason) => {
+        const { result, picture } = await look({ kind: "cells", path: "study.h5ad", ...members }, cells());
+
+        expect(reasonOf(result)).toContain(reason);
+        expect(picture).toBeUndefined();
+    });
+
+    it("scenario: A gene that the file does not have", async () => {
+        const answer = (question: DataReaderQuestion): Result<unknown, DataReaderFault> =>
+            question.read.kind === "feature" ? err({ type: "not_found" }) : cells()(question);
+        const { result } = await look({ kind: "cells", path: "study.h5ad", color: { by: "genes", genes: ["CD8a"] } }, answer);
+
+        expect(reasonOf(result)).toContain('the file has no column and no gene "CD8a"');
+    });
+});
