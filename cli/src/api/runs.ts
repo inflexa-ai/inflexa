@@ -53,6 +53,8 @@ export type RunSummary = {
     usage?: UsageTotals;
     /** The count of the step outputs that the run registered. Absent when the count read failed. */
     artifactCount?: number;
+    /** The count of these step outputs that are a result. Absent with `artifactCount`. */
+    resultCount?: number;
     /** The count of the steps of the run that completed. Absent when the step count read failed. */
     doneSteps?: number;
     /** The count of the steps of the run that run now. Absent when the step count read failed. */

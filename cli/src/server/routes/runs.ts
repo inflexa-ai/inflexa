@@ -348,7 +348,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
                 run,
                 planTitleOf(planDoc),
                 runUsage,
-                artifactCountOf(artifactCounts, runId),
+                artifactCountsOf(artifactCounts, runId),
                 countStepRows(steps.value),
                 keptStepsOf(keptSteps, runId),
             ),
@@ -843,7 +843,7 @@ async function summarizeRuns(pool: Querier, analysisId: string, rows: readonly C
             row,
             row.planId === null ? null : (titles.get(row.planId) ?? null),
             usageByRun.get(row.runId) ?? null,
-            artifactCountOf(artifactCounts, row.runId),
+            artifactCountsOf(artifactCounts, row.runId),
             stepCountsOf(stepCounts, row.runId),
             keptStepsOf(keptSteps, row.runId),
         ),
@@ -854,9 +854,14 @@ async function summarizeRuns(pool: Querier, analysisId: string, rows: readonly C
  * The step-output count of each run of the list, from one grouped read. A failed read gives `null` and a log
  * line: the runs then carry no count, because a false 0 would state that a run has no files.
  */
-async function readArtifactCounts(pool: Querier, analysisId: string, runIds: readonly string[], opts: RunReads): Promise<ReadonlyMap<string, number> | null> {
+async function readArtifactCounts(
+    pool: Querier,
+    analysisId: string,
+    runIds: readonly string[],
+    opts: RunReads,
+): Promise<ReadonlyMap<string, RunArtifactCount> | null> {
     return opts.countArtifacts(pool, analysisId, runIds).match(
-        (counts) => new Map(counts.map((entry) => [entry.runId, entry.count] as const)),
+        (counts) => new Map(counts.map((entry) => [entry.runId, entry] as const)),
         (error) => {
             getLogger("server").warn({ err: error, analysisId }, "could not count the artifacts of the runs");
             return null;
@@ -864,9 +869,13 @@ async function readArtifactCounts(pool: Querier, analysisId: string, runIds: rea
     );
 }
 
-/** The count of one run, 0 for a run with no entry, and `null` when the read failed. */
-function artifactCountOf(counts: ReadonlyMap<string, number> | null, runId: string): number | null {
-    return counts === null ? null : (counts.get(runId) ?? 0);
+type ArtifactCounts = Pick<RunSummary, "artifactCount" | "resultCount">;
+
+/** The counts of one run, 0 for a run with no entry, and none when the read failed. */
+function artifactCountsOf(counts: ReadonlyMap<string, RunArtifactCount> | null, runId: string): ArtifactCounts {
+    if (counts === null) return {};
+    const { count = 0, results = 0 } = counts.get(runId) ?? {};
+    return { artifactCount: count, resultCount: results };
 }
 
 type StepCounts = Omit<RunStepCounts, "runId">;
@@ -924,7 +933,7 @@ function toRunSummary(
     row: CortexRunRow,
     planTitle: string | null,
     usage: UsageTotals | null,
-    artifactCount: number | null,
+    artifactCounts: ArtifactCounts,
     stepCounts: StepCounts | null,
     retryKeepsSteps: number | null | undefined,
 ): RunSummary {
@@ -942,7 +951,7 @@ function toRunSummary(
         planTitle: planTitle ?? undefined,
         // A run with no ledger call has a zero count: no figure, the same as a run with no ledger row.
         usage: usage === null || usage.calls === 0 ? undefined : usage,
-        artifactCount: artifactCount ?? undefined,
+        ...artifactCounts,
         ...stepCounts,
         retryKeepsSteps,
     };

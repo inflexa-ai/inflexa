@@ -1149,12 +1149,14 @@ export const mockRunArtifacts: ArtifactList = {
             note: null,
             template: null,
             linkTarget: null,
+            isResult: true,
         },
     ],
     total: 1,
     page: 0,
     perPage: 50,
     hasMore: false,
+    results: 1,
     extensionCounts: [],
 };
 
