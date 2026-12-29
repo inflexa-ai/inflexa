@@ -94,6 +94,7 @@ import type { AgentSession } from "../auth/types.js";
 import type { CompactionRules } from "../loop/compaction.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import { createMeasureGenomeTool } from "../tools/script/measure-genome.js";
+import { createMeasureImageTool } from "../tools/script/measure-image.js";
 import { createMeasureRowsTool } from "../tools/script/measure-rows.js";
 import { createMeasureSignalTool } from "../tools/script/measure-signal.js";
 import { createMeasureVolumeTool } from "../tools/script/measure-volume.js";
@@ -343,6 +344,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             ? []
             : [
                   createMeasureRowsTool(readerDeps),
+                  createMeasureImageTool(readerDeps),
                   createMeasureSignalTool(readerDeps),
                   createMeasureGenomeTool(readerDeps),
                   createMeasureVolumeTool(readerDeps),

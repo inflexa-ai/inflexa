@@ -517,7 +517,7 @@ const cellRegion = z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("lasso"), corners: lassoCorners, saved }),
 ]);
 
-const imageRegion = z.union([z.strictObject({ x: pair, y: pair, saved }), z.strictObject({ corners: lassoCorners, saved })]);
+export const ImageRegionSchema = z.union([z.strictObject({ x: pair, y: pair, saved }), z.strictObject({ corners: lassoCorners, saved })]);
 
 const volumeRegion = z.strictObject({
     corners: z.array(RegionPointSchema).min(MIN_REGION_CORNERS).max(MAX_REGION_CORNERS),
@@ -642,7 +642,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
             "The middle in pixels of the full image, and the pixels of the screen for each pixel of the full image. Null shows the whole image.",
         ),
         hideRegions,
-        region: orNull(imageRegion).describe("The selected rectangle or free shape of the shown image, in pixels of the full image."),
+        region: orNull(ImageRegionSchema).describe("The selected rectangle or free shape of the shown image, in pixels of the full image."),
     }),
     z.strictObject({
         kind: z.literal("volume"),

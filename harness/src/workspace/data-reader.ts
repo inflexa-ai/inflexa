@@ -18,8 +18,9 @@ export type VolumeRegionPlace = Extract<RegionPlace, { kind: "volume" }>;
 
 type MapCondition = Extract<RowCondition, { map: string }>;
 type WithoutSaved<Region> = Region extends unknown ? Omit<Region, "saved"> : never;
-/** A condition as the reader takes it: a shape has no mark of a saved region. */
-export type DataReaderFilter = Exclude<RowCondition, MapCondition> | (Omit<MapCondition, "region"> & { readonly region: WithoutSaved<MapCondition["region"]> });
+/** A shape as the reader takes it, with no mark of a saved region. */
+export type DataReaderShape = WithoutSaved<MapCondition["region"]>;
+export type DataReaderFilter = Exclude<RowCondition, MapCondition> | (Omit<MapCondition, "region"> & { readonly region: DataReaderShape });
 
 /** Some bases of a sequence of a genome. They count from 1, and both ends are in it. */
 export type GenomePlace = { readonly sequence: string; readonly from: number; readonly to: number };
@@ -56,6 +57,18 @@ export type DataReaderRead =
           readonly shape: Pick<VolumeRegionPlace, "plane" | "corners" | "through"> | null;
           readonly by: "label" | "piece";
           readonly labels: readonly number[];
+      }
+    | {
+          readonly kind: "measure";
+          readonly image: string;
+          readonly plane: number;
+          readonly time: number;
+          readonly channels: readonly number[];
+          /** In pixels of the full image, as the widths of the objects. */
+          readonly shape: DataReaderShape;
+          readonly exclude: boolean;
+          readonly objects: { readonly channel: number; readonly width: readonly [number, number]; readonly dark: boolean } | null;
+          readonly part: number;
       };
 
 export type DataReaderFault =

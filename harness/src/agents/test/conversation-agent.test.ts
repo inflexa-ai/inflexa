@@ -126,6 +126,7 @@ describe("createConversationAgent", () => {
         expect(measuring(await scriptIdsOf(makeAgentDeps()))).toEqual([]);
         expect(measuring(await scriptIdsOf({ ...makeAgentDeps(), askDataReader: () => okAsync({}) }))).toEqual([
             "measure_rows",
+            "measure_image",
             "measure_signal",
             "measure_genome",
             "measure_volume",
