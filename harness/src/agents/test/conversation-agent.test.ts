@@ -114,6 +114,13 @@ describe("createConversationAgent", () => {
         expect(agent.maxIterations).toBe(200);
     });
 
+    test("has measure_rows only when the host asks a data reader (scenario: A host with no data reader)", async () => {
+        const scriptIdsOf = async (deps: Parameters<typeof createConversationAgent>[0]): Promise<string[]> =>
+            ((await createConversationAgent(deps).forTurn(testTurnScope())).scriptTools ?? []).map(({ id }) => id);
+        expect(await scriptIdsOf(makeAgentDeps())).not.toContain("measure_rows");
+        expect(await scriptIdsOf({ ...makeAgentDeps(), askDataReader: () => okAsync({}) })).toContain("measure_rows");
+    });
+
     test("has download only when the host binds a download folder", async () => {
         const deps = makeAgentDeps();
         const idsOf = async (over: Partial<ConversationAgentDeps>) =>

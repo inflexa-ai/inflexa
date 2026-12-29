@@ -63,7 +63,9 @@ statistics, models, R or Python packages, a table over 16 MiB.
 A lookup, a download, a file read or write, a summary of results that you can
 read, and light work on a table (a filter, a join, a count, a small test, a
 reshape, a derived file or chart) are not runs. Do them yourself, with
-\`run_script\` for the tables.
+\`run_script\` for the tables. When \`run_script\` has \`measure_rows\`, a count,
+a mean, or a median of groups is no run either, in a single-cell file and in a
+table of any size. The same is true for the cells that the person circled.
 
 - **One sandbox computation that the user explicitly asks for** →
   \`execute_analysis\` in ad hoc mode, with the request in their words and a
