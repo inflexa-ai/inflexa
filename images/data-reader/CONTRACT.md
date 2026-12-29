@@ -32,12 +32,38 @@ type ReadRequest = {
     | { kind: 'scans'; from: number; count: number } // the scans in the order of the file, from 0. count: 1 to 170,000
     | { kind: 'spectrum'; scan: number; mz: [number, number] | null } // scan: its place in the file, from 0
     | { kind: 'ion'; mz: [number, number]; level: number } // level: 1 to 127
+    | {
+        kind: 'aggregate'
+        table: string | null // the name of the table in the facts, or null for a file of cells
+        by: string | null // a column of groups or of whole numbers, or null for one group with all rows
+        measures: string[] // 0 to 50 different names: a column of values, or else a feature
+        filters: CellFilter[] // 0 to 33, and a row passes each one
+        part: number // 0 to parts - 1
+      }
 }
+
+type CellFilter =
+  | { kind: 'region'; map: string; region: Shape; exclude: boolean }
+  | { kind: 'region'; region: Plane; exclude: boolean }
+  | { kind: 'set'; column: string; values: string[]; group?: Group; exclude: boolean } // 1 to 1,000 values
+  | { kind: 'range'; column: string; from: number; to: number; group?: Group; exclude: boolean }
+  | { kind: 'number'; column: string; test: NumberTest; value: number }
+  | { kind: 'text'; column: string; test: TextTest; value: string }
+  | { kind: 'blank'; column: string; exclude: boolean }
+type Shape = { kind: 'box'; x: [number, number]; y: [number, number] } | { kind: 'lasso'; corners: [number, number][] } // 3 to 64 corners
+// A shape on two columns or features, for example a gate of a cytometer. It has the numbers of the columns.
+type Plane =
+  | { kind: 'box'; x: { column: string; from: number; to: number }; y: { column: string; from: number; to: number } }
+  | { kind: 'lasso'; x: Axis; y: Axis; corners: [number, number][] } // 3 to 64 corners. Their lines are straight on the axes
+type Axis = { column: string; log: boolean; zero: number | null } // zero: the value at whose place a logarithm draws a 0
+type Group = { column: string; value: string | null } // null: the cells with no group
+type NumberTest = 'equals' | 'notEqual' | 'lessThan' | 'lessThanOrEqual' | 'greaterThan' | 'greaterThanOrEqual' | 'absGreaterThan' | 'absLessThan'
+type TextTest = 'contains' | 'notContains' | 'equals' | 'notEqual' | 'startsWith' | 'endsWith'
 ```
 
 ### The answers
 
-`facts`, `features`, and `rows` are `application/json`. The facts name the viewer, and each viewer has its own facts and reads:
+`facts`, `features`, `rows`, and `aggregate` are `application/json`. The facts name the viewer, and each viewer has its own facts and reads:
 
 ```ts
 type Facts = Cells | Tables | Tiles | Spectra | Summary // later also 'contacts'
@@ -53,6 +79,19 @@ type Cells = {
   columns: { name: string; kind: 'groups' | 'values' }[]
 }
 type Features = { names: string[] } // at most 50
+
+type Aggregate = {
+  rows: number // in the file. In a file of cells, each cell is one row
+  matching: number // the rows of this part that pass the filters
+  parts: number
+  groups: {
+    name: string | null // null: the cells with no group, or the one group of `by: null`
+    count: number
+    // One for each asked name, in its order. `count` has the rows with a number, and `above` the ones with a number above 0.
+    // A number that is not finite is null. `spread` is null for a group with no number, and for an answer with more than one part.
+    measures: { count: number; sum: number | null; above: number; spread: { min: number | null; median: number | null; max: number | null } | null }[]
+  }[] // only the groups with a row
+}
 
 type Tables = {
   viewer: 'table'
@@ -120,9 +159,25 @@ type IonHeader = {}
 | `spectrum` | `mz`: `f8`, `intensity`: `f4`, `shown` entries |
 | `ion` | `scan`: `i4`, `time`: `f4`, `intensity`: `f4`, one entry for each scan of the level |
 
+### The answers over groups
+
+An `aggregate` counts all rows of a table, or all cells of a file of cells, and never a sample. It does not use `limit` and `region` of the request.
+
+- A feature of a large file needs more than one read. Ask for part 0, and then for the other parts that its answer names. A client adds the counts and the sums of all parts, by the name of the group. All parts of one question on one version of the file have the same `parts`.
+- A mean is `sum / count`, and the share of the cells above 0 is `above / count`. A cell that a modality does not have has no number.
+- The numbers of a feature are the stored ones. The file does not say whether they are counts or logarithms.
+- The filters are the ones of a `View` of cells in the contracts of the harness, and they keep the same cells as a page does. The filter `rows` is not one of them. `exclude` takes out the cells that pass.
+- A cell with no value passes only `blank`. Thus it also stays when a filter with `exclude` takes the cells with a value.
+- A condition of texts ignores the case. A `set` and a `group` on a column of numbers compare numbers.
+- In a table, a text such as `NA` is a missing entry. The rule is `contracts/table-cell.ts` of the harness. A table has no `map` and no `features`.
+- An answer has at most 100,000 groups. An answer above 5 MB gives `too-large`: ask for fewer measures.
+- A name that two columns of a table have gives 400.
+- A name of a column wins over a feature with the same name.
+- A filter that the reader does not know, a condition that does not fit the kind of its column, and a `part` after the last one give 400. A name that the file does not have gives 404.
+
 ### The tables
 
-The files with a table are RDS and RData files with a data frame or a matrix, and workbooks: XLSX, XLSM, XLSB, XLS, and ODS.
+The files with a table are RDS and RData files with a data frame or a matrix, workbooks (XLSX, XLSM, XLSB, XLS, and ODS), Parquet files, and text files (CSV and TSV).
 
 - In a table of R, the names of the rows are the first column, with the name `""`. Rows without names have no such column. Two columns can have one name, thus a read names a column by its place, from 0. A read names each place one time.
 - `from` is the first row, from 0. The answer has at most 5 MB, thus `count` of the answer can be smaller than the asked one. The next read starts at `from + count`. A row that alone is larger than 5 MB gives `too-large`. A `from` after the last row gives 0 rows.
@@ -130,6 +185,12 @@ The files with a table are RDS and RData files with a data frame or a matrix, an
 - In a table of R, a column with an integer above 2^53 is text, thus each digit is exact. A flag is the text `true` or `false`. A date is `2026-01-31`. A time of R is in UTC: `2026-01-31T12:00:00Z`.
 - An entry of a type that the reader does not know is the name of the type, for example `<list>`. It is never a number.
 - Each read unpacks the whole file, which can take seconds. Read only the rows that a person sees.
+
+A Parquet file and a text file have one table with the name `""`. They have the facts and `aggregate`, and no `rows`, because a page reads their rows itself.
+
+- The first record of a text file has the names of the columns. Each record has the same count of entries. The text is UTF-8, plain or in gzip. The letter between the columns is a comma for `.csv`, and a tab for `.tsv`, `.tab`, and `.txt`. Another form gives `unsupported`.
+- A column of a text file is one of numbers only when each entry is a number or missing. A question looks at each entry of its columns. The facts look at the first 4 MiB of the text. Thus a text further down makes a question about numbers `bad_request`, and the facts then have the kind `number` or `integer`. A text file of 512 MiB or more gives `too-large`.
+- A Parquet file keeps its types, and a text there stays text. A question takes a column with an integer above 2^53 as text, and the facts tell only its type, `integer`. A date and a time are `2026-01-31T12:00:00.000Z`. A list, a record, and bytes are missing entries. A question reads only the columns that it names, at most 512 MiB of them.
 
 The tables of a workbook are its sheets, also the hidden ones. A chart and a sheet with no cell are not there, thus `tables` can be empty.
 
@@ -243,7 +304,7 @@ A host signs the grant after it checked the right of the person. It is a JWT, si
 - `exp` is at most 300 seconds after `iat`. The reader refuses a longer grant. The signed download ends at `exp` or later.
 - `files` has 1 to 200 entries: one for a file, and all members for a dataset. `path` is relative to the artifact, with no `..`, no backslash, and no control character. The first entry is the file that the person opened, or the entry point of the dataset. The reader uses only this file, except for an MRXS slide: there it is the `.mrxs` file, and the other entries are the files of its folder, for example `scan/slide.mrxs` and then `scan/slide/Slidedat.ini`. The letters of a name can be small or large, but two files with one name give `unsupported`.
 - `url` and `headers` are a signed download of one exact version. The host is responsible for the address. An `http` address must be in a private network of IPv4 (10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16). It can also be on the machine of the reader (loopback or 0.0.0.0/8), but only at the origin of `GRANT_KEYS_URL`: `http`, the same port, and the host in exactly the same text. `localhost` and `127.0.0.1` are two hosts. `https` never goes to this machine. Each other storage needs `https`, with a certificate that proves its name. The reader connects to no link-local address. The reader sends exactly these headers and `Range`.
-- The grant names no format. The reader finds it from the content. Only two kinds of files need their name. For a file of R, `path` ends with `.rds`, `.rda`, or `.RData`, in small or large letters. When the name is of R and the content is not, or the other way around, the answer is `unsupported`. For an MRXS slide, `path` ends with `.mrxs`, because this file itself is only a small JPEG picture.
+- The grant names no format. The reader finds it from the content. Only some kinds of files need their name. For a file of R, `path` ends with `.rds`, `.rda`, or `.RData`, in small or large letters. When the name is of R and the content is not, or the other way around, the answer is `unsupported`. For a text file, `path` ends with `.csv`, `.tsv`, `.tab`, or `.txt`, also with `.gz` after it. A large Parquet file needs the memory that a `path` with `.parquet` gets. For an MRXS slide, `path` ends with `.mrxs`, because this file itself is only a small JPEG picture.
 - The reader knows the key set from the setting `GRANT_KEYS_URL`. For a `kid` that it does not know, it fetches the set again, at most one time in 10 seconds. A new key can thus sign at once. It also fetches a set again that is older than 300 seconds. A key that the host removed thus opens nothing after this time.
 
 A range must give 206 with a `Content-Range` that is exactly the asked range of `size` bytes. A 404 or a 412, or another full size, is `file_changed`. Each other answer is `storage_failed`.

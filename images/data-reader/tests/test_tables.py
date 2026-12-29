@@ -75,6 +75,39 @@ def test_two_tables_in_one_file(reader: Reader, host: Host) -> None:
     ]
 
 
+def test_a_question_about_each_type_of_a_column(reader: Reader, host: Host) -> None:
+    grant = opened(host, "types.rds")
+    for name, kind, values in TYPES:
+        numbers = [name] if kind != "text" else []
+        # The names of the groups are texts, and a column of fractions has no groups.
+        by = None if kind == "number" else name
+        answer = reader.read(grant, "aggregate", table="", by=by, measures=numbers, filters=[], part=0).json
+        assert answer["matching"] == 3, name
+        if by is None:
+            [group] = answer["groups"]
+            assert group["measures"][0]["count"] == sum(value not in (None, "NaN") for value in values), name
+        else:
+            assert {group["name"] for group in answer["groups"]} == {None if one in (None, "", "NA") else str(one) for one in values}, name
+
+
+def test_a_question_about_one_of_two_tables(reader: Reader, host: Host) -> None:
+    grant = opened(host, "tables.RData")
+    one = {"kind": "set", "column": "", "values": ["cell2"], "exclude": False}
+    asked: dict[str, Any] = {"by": None, "measures": [], "filters": [one], "part": 0}
+    assert reader.read(grant, "aggregate", table="second", **asked).json == {
+        **{"rows": 3, "matching": 1, "parts": 1},
+        "groups": [{"name": None, "count": 1, "measures": []}],
+    }
+    assert reader.read(grant, "aggregate", table="third", **asked).refusal == (404, "not_found")
+
+
+def test_two_tables_with_one_name() -> None:
+    twice = [tables.Table("a", 1, []), tables.Table("a", 2, [])]
+    file: Any = None
+    with pytest.raises(ReadError, match="bad_request"):
+        tables.answer(file, twice, Read("aggregate", 1, table="a"))
+
+
 def test_a_matrix(reader: Reader, host: Host) -> None:
     grant = opened(host, "matrix.rds")
     [table] = reader.read(grant, "facts").json["tables"]
@@ -141,7 +174,7 @@ def data_frame(rows: int, **columns: bytes) -> bytes:
 
 
 def asked(data: bytes, read: Read) -> Any:
-    return json.loads(answer_of(Held(data), True, read, Report()))
+    return json.loads(answer_of(Held(data), "a.rds", read, Report()))
 
 
 def window(first: int, count: int, *columns: int) -> Read:
@@ -153,7 +186,7 @@ def test_long_texts_give_fewer_rows() -> None:
     data = data_frame(1_000, long=text(*values), short=text(*(str(at) for at in range(1_000))))
     seen: list[str] = []
     while len(seen) < 1_000:
-        body = answer_of(Held(data), True, window(len(seen), 1_000, 0, 1), Report())
+        body = answer_of(Held(data), "a.rds", window(len(seen), 1_000, 0, 1), Report())
         assert len(body) <= limits.ANSWER_BYTES
         answer = json.loads(body)
         assert (answer["from"], answer["count"]) == (len(seen), len(answer["columns"][0]))

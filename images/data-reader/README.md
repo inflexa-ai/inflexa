@@ -166,9 +166,10 @@ For the function:
 ### The memory
 
 One decoder can take 1 GiB. For a file with a name of R (`.rds`, `.rda`, or `.RData`) it can
-take 3 GiB, because such a file has no index. The service takes 512 MiB, and 128 MiB more for
+take 3 GiB, because such a file has no index. The same is true for a table that DuckDB scans
+(`.parquet`, `.csv`, `.tsv`, `.tab`, `.txt`, also with `.gz`). The service takes 512 MiB, and 128 MiB more for
 each read. It reads the limit of its container, and it starts only the reads that fit. On a
-machine below 3,712 MiB, a decoder of R gets what the machine has. A file that needs more
+machine below 3,712 MiB, such a decoder gets what the machine has. A file that needs more
 gets `too-large`.
 
 The library of the images starts one thread for each processor, and each thread takes 2 MiB of
@@ -177,8 +178,8 @@ the limit of a decoder. A machine with hundreds of processors leaves little room
 | Memory of the container | Reads at the same time |
 | --- | --- |
 | 2 GiB | 1 small read, or 1 of a file of R with 1.4 GiB |
-| 4 GiB | 3 small reads, or 1 of a file of R |
-| 16 GiB | 8 small reads, or 4 of a file of R |
+| 4 GiB | 3 small reads, or 1 of a file of R or of a table |
+| 16 GiB | 8 small reads, or 4 of a file of R or of a table |
 
 A read that finds no room waits in the order of its arrival. After 5 seconds it gets 503
 `busy`. A read that the machine can never hold gets `too-large` at once.

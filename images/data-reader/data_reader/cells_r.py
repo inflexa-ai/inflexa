@@ -1,6 +1,6 @@
 """A study of cells from an object of R: Seurat from version 3, or SingleCellExperiment."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 
 import numpy as np
@@ -9,7 +9,7 @@ from data_reader import table
 from data_reader.cells import Column, Index, Part, Study
 from data_reader.hdf5 import Array, within
 from data_reader.limits import KEPT_BYTES
-from data_reader.matrix import Matrix, checked_starts
+from data_reader.matrix import Matrix, checked_starts, in_order, places_in
 from data_reader.objects import Matrix as Shape
 from data_reader.objects import classes, frame, groups_or_values, matrix, meaning, named, slot, texts
 from data_reader.r import INTEGER, LAYERS, LOGICAL, OBJECT, REAL, TEXT, RFile, unsupported
@@ -48,26 +48,28 @@ class SparseInMemory:
     def __init__(self, file: RFile, stored: Object, features: int, cells: int) -> None:
         self._file, self._stored, self._features, self._cells = file, stored, features, cells
 
-    def needed(self, rows: Array) -> float:
+    def needed(self, rows: Array, places: Sequence[int]) -> float:
         return 0  # The whole file is in memory.
 
-    def feature(self, at: int, rows: Array) -> Array:
-        pointers, places, numbers = (slot(self._stored, name) for name in ("p", "i", "x"))
+    def features(self, places: Sequence[int], rows: Array) -> Array:
+        pointers, indices, numbers = (slot(self._stored, name) for name in ("p", "i", "x"))
         if (
             pointers.count != self._cells + 1
-            or places.count != numbers.count
-            or (pointers.kind, places.kind, numbers.kind) != (INTEGER, INTEGER, REAL)
+            or indices.count != numbers.count
+            or (pointers.kind, indices.kind, numbers.kind) != (INTEGER, INTEGER, REAL)
         ):
             raise unsupported()
-        starts = checked_starts(self._file.numbers(pointers), places.count)
-        indices, values = self._file.view(places), self._file.view(numbers)
-        found = np.zeros(self._cells)
+        starts = checked_starts(self._file.numbers(pointers), indices.count)
+        features, values = self._file.view(indices), self._file.view(numbers)
+        kept, back = np.unique(rows, return_inverse=True)
+        found = np.zeros((len(places), len(kept)))
         for first in range(0, int(starts[-1]), _WINDOW):
-            window = within(indices[first : min(first + _WINDOW, int(starts[-1]))], 0, self._features - 1)
-            held = np.flatnonzero(window == at) + first
-            np.add.at(found, np.searchsorted(starts, held, side="right") - 1, values[held])
-        out: Array = found[rows]
-        return out
+            window = within(features[first : min(first + _WINDOW, int(starts[-1]))], 0, self._features - 1)
+            for found_of, at in zip(found, places, strict=True):
+                held = np.flatnonzero(window == at) + first
+                at_of, mine = places_in(kept, np.searchsorted(starts, held, side="right") - 1)
+                np.add.at(found_of, at_of[mine], values[held[mine]])
+        return in_order(found, back)
 
 
 class DenseInMemory:
@@ -78,11 +80,11 @@ class DenseInMemory:
     def __init__(self, file: RFile, stored: Object, features: int, cells: int) -> None:
         self._file, self._stored, self._shape = file, stored, (cells, features)
 
-    def needed(self, rows: Array) -> float:
+    def needed(self, rows: Array, places: Sequence[int]) -> float:
         return 0
 
-    def feature(self, at: int, rows: Array) -> Array:
-        numbers = self._file.view(self._stored).reshape(self._shape)[rows, at]
+    def features(self, places: Sequence[int], rows: Array) -> Array:
+        numbers = self._file.view(self._stored).reshape(self._shape)[np.ix_(rows, places)].T
         return table.integers(numbers.astype("i4")) if self._stored.kind == INTEGER else numbers.astype("f8")
 
 

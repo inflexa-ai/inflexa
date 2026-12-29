@@ -6,6 +6,8 @@ requires-python = "==3.13.*"
 dependencies = [
     "aiohttp",
     "cryptography",
+    "duckdb==2.0.1",
+    "fsspec",
     "h5py",
     "numpy",
     "openreadout==0.4.0",
@@ -30,13 +32,17 @@ select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S"]
+# Greek letters test the case of a text.
+"tests/test_scan.py" = ["S", "RUF001"]
+# The SQL has no text of a request, see the head of the module.
+"data_reader/scan.py" = ["S608"]
 
 [tool.mypy]
 strict = true
 files = ["data_reader", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["h5py.*", "pyseccomp", "anndata.*", "mudata.*", "scipy.*", "pandas.*", "rdata.*", "tifffile.*", "openpyxl.*"]
+module = ["h5py.*", "pyseccomp", "anndata.*", "mudata.*", "scipy.*", "pandas.*", "rdata.*", "tifffile.*", "openpyxl.*", "fsspec.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 
