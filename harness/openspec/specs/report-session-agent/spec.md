@@ -462,12 +462,13 @@ After a version lands, the record removes the file of each derived table that no
 - **THEN** the file and the ledger row of `unused.csv` are gone, and the file and the row of `by_group.csv` stay
 
 ### Requirement: A thin brief gives an outline proposal before the report
-A brief with no findings is thin. On a thin brief, the prompt MUST tell the agent to propose an outline before the first block: up to 5 findings from the pinned evidence in order of strength (3 to 5 when the evidence holds them), the audience, and the length. The agent MUST then end its turn and add no block before the person answers. A reply that accepts or changes the outline starts the draft. A reply that asks a question gets an answer, and the outline stays open.
+A brief with no findings is thin. On a thin brief, the prompt MUST tell the agent to propose an outline before the first block: a list of 3 to 5 findings from the pinned evidence in order of strength, or fewer when the evidence holds fewer, then the audience and the length. The agent MUST ask if the outline is right, end its turn, and add no block before the person answers. A reply that accepts or changes the outline starts the draft. A reply that asks a question gets an answer, and the outline stays open.
 
 #### Scenario: A thin brief gets an outline
 - **GIVEN** a report session whose brief names no findings
 - **WHEN** the person asks the agent to start
-- **THEN** the agent replies with an outline of 3 to 5 findings, the audience, and the length
+- **THEN** the agent replies with an outline: a list of 3 to 5 findings, the audience, and the length
+- **AND** the reply asks if the outline is right
 - **AND** no block lands in the draft in that turn
 
 ### Requirement: A brief with findings starts the draft
