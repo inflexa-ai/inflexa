@@ -18,7 +18,7 @@ from data_reader.cells_hdf5 import opened
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Hdf5
 from data_reader.report import Report
-from data_reader.request import Filter, InRange, InRegion, InSet, NumberIs, OfColumn, Read, Region
+from data_reader.request import Filter, InRange, InRegion, InSet, NumberIs, OfColumn, Read, Region, Shape
 from data_reader.warm import Held
 from tests.client import decoded
 
@@ -90,7 +90,7 @@ def test_the_parts_of_an_answer_over_groups_add_up(monkeypatch: pytest.MonkeyPat
     kept = (np.arange(CELLS) >= 100) & (np.arange(CELLS) <= 2500) & (numbers[:, 3] > 0)
     expected = [[kept.sum(), numbers[kept, gene].sum(), (numbers[kept, gene] > 0).sum()] for gene in (7, 11)]
     filters = (
-        Filter(InRegion("X_umap", ((100, 0), (2500, 1)), True), False),
+        Filter(InRegion("X_umap", Shape(((100, 0), (2500, 1)), True)), False),
         Filter(OfColumn("3", NumberIs("greaterThan", 0)), False),
     )
     counts = set()

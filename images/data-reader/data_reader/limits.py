@@ -127,6 +127,14 @@ DIRECTORY_BYTES = 32 * MIB
 # A chain of pages needs one wait for each page. More waits than this do not fit into the time of a read, and a new try cannot help.
 STORAGE_WAITS = 600
 
+# The numbers of an image come in squares of this side, and the most of them for the pixels alone. The pixels of a larger part of the image
+# come from a coarser level.
+MEASURED_SIDE = 1024
+MEASURED_PARTS = 64
+# The pixels across an object of the typical width, at least, where the file has them. And the fewest pixels that still show an object.
+OBJECT_PIXELS = 24
+NARROWEST_OBJECT = 6
+
 # The bounds of a workbook. The library holds the file, and the cells of a sheet, which take up to 5 times the bytes of their part.
 WORKBOOK_BYTES = 128 * MIB
 WORKBOOK_PART_BYTES = 256 * MIB

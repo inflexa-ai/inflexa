@@ -20,7 +20,7 @@ from data_reader.errors import ReadError
 from data_reader.limits import GROUPS, HEAD_BYTES, READ_BYTES, SCAN_MEMORY
 from data_reader.remote import Remote
 from data_reader.report import Report
-from data_reader.request import Axis, Corner, Filter, InPlane, InRange, InRegion, InSet, IsBlank, NumberIs, OfColumn, Read, TextIs
+from data_reader.request import Axis, Filter, InPlane, InRange, InRegion, InSet, IsBlank, NumberIs, OfColumn, Read, Shape, TextIs
 from data_reader.table_cell import EXACT, INFINITE, INTEGER, MISSING, NOT_ZERO, NUMERAL, number_of
 from data_reader.tables import place_of
 
@@ -304,8 +304,8 @@ class Scan:
         match one.rule:
             case InRegion():
                 raise ReadError("not_found", "name")
-            case InPlane(x, y, shape, is_box):
-                passes = self._inside(x, y, shape, is_box)
+            case InPlane(x, y, shape):
+                passes = self._inside(x, y, shape)
             case OfColumn(name, condition, group):
                 passes = self._holds(name, condition)
                 if group:
@@ -329,13 +329,13 @@ class Scan:
             case _:
                 refuse()
 
-    def _inside(self, x: Axis, y: Axis, shape: tuple[Corner, ...], is_box: bool) -> str:
+    def _inside(self, x: Axis, y: Axis, shape: Shape) -> str:
         """The rows inside of a shape, as `aggregate` has it."""
         if not self._numbers.issuperset((x.column, y.column)):
             refuse()
         across, up = self._drawn(x), self._drawn(y)
-        corners = [(corner(x, left), corner(y, low)) for left, low in shape]
-        if is_box:
+        corners = [(corner(x, left), corner(y, low)) for left, low in shape.corners]
+        if shape.is_box:
             return " AND ".join(
                 f"{axis} BETWEEN {self._bound(low)} AND {self._bound(high)}" for axis, low, high in zip((across, up), *corners, strict=True)
             )
