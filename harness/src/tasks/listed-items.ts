@@ -130,8 +130,9 @@ export function movedIn(indexRootId: string, { files, datasets }: Pick<TreeListi
 }
 
 /**
- * Make the listed files of an index root the same as a listing. A listing that does not prove a file gone
- * ({@link provesGone}) deletes only the old row of a file that it names at another path.
+ * Make the listed files of an index root the same as a listing. It deletes the row of a file that the listing does not name
+ * when `isGone` says so, and the old row of a file that the listing names at another path. It gives the count of the other
+ * rows that the listing does not name.
  *
  * The new row of a moved file comes before the delete of the old one, thus no reader finds the file listed nowhere, and
  * the new row takes the columns of the old one. `outputFolders` are the folders of the known analyses, below the root: no
@@ -141,13 +142,13 @@ export async function writeListing(
     { pool, logger }: { readonly pool: Querier; readonly logger: Logger },
     indexRootId: string,
     listing: TreeListing,
-    outputFolders: readonly string[],
-): Promise<Result<void, DbError>> {
+    { isGone, outputFolders }: { readonly isGone: (stored: StoredListedFile) => boolean; readonly outputFolders: readonly string[] },
+): Promise<Result<{ readonly unnamed: number }, DbError>> {
     const listed = itemsOf(canonicalRootOf(indexRootId), listing);
     const moved = movedIn(indexRootId, listing);
-    const isWhole = provesGone(listing);
     const changed = new Map(listed);
     const gone: string[] = [];
+    let unnamed = 0;
     let after: string | null = null;
     do {
         const page: Result<StoredListedFile[], DbError> = await readListedPage(pool, indexRootId, after);
@@ -156,7 +157,8 @@ export async function writeListing(
             const { path, version, fileKey } = stored;
             const now = listed.get(path);
             if (now === undefined) {
-                if (isWhole || moved(stored)) gone.push(path);
+                if (isGone(stored) || moved(stored)) gone.push(path);
+                else unnamed += 1;
             } else if (now.version === version && (now.fileKey === null || now.fileKey === fileKey)) changed.delete(path);
         }
         after = page.value.length < ITEM_PAGE_ROWS ? null : (page.value.at(-1)?.path ?? null);
@@ -168,5 +170,5 @@ export async function writeListing(
     const { written, refused } = upserted.value;
     logger.info("the listed files follow the listing", { listed: listed.size, written, deleted: deleted.value });
     if (refused > 0) logger.warn("files with a path that no row can hold are not listed", { refused });
-    return ok(undefined);
+    return ok({ unnamed });
 }

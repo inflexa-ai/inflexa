@@ -6,7 +6,7 @@
  * A test-registered workflow runs the body of a source profile, and a next attempt starts that same workflow.
  */
 
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { lstat, mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -253,6 +253,9 @@ function openSessions(indexRootId: string): string[] {
     return (authorized.get(indexRootId) ?? []).filter((session) => !closed.has(session));
 }
 
+/** The keys that the host calls gone. */
+const goneKeys = new Set<string>();
+
 let sessionCount = 0;
 
 /** The run authorizer of the background work of the embedder: the run session names that work, not a person. */
@@ -280,6 +283,7 @@ beforeAll(async () => {
     const resolveWorkspaceRoot = (id: string): Promise<string> => Promise.resolve(join(root, "analyses", id));
     shared = {
         ...QUIET_LOOK,
+        findGoneKeys: (_scope, keys) => okAsync(keys.filter((key) => goneKeys.has(key))),
         logger: silentLogger,
         pool,
         workspaceFs: createWorkspaceFilesystem(diskReads({ ...PATH_KEYS, resolveProjectView, resolveWorkspaceRoot })),
@@ -1319,6 +1323,27 @@ describe("the profile of a source", () => {
         30_000,
     );
 
+    it("scenario: The last files of an index root are deleted for good", async () => {
+        const indexRootId = await newSource(READS);
+        const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
+        expect(await trigger(indexRootId)).toBe("started");
+        await settled(indexRootId, await startedWorkflowOf(indexRootId));
+        expect(await notesOf(indexRootId)).toHaveLength(3);
+        const calls = run.calls.length;
+        const files = join(indexRootPath(indexRootId), "files");
+        await rm(files, { recursive: true });
+        await mkdir(files);
+        const { rows } = await pool.query<{ file_key: string }>("SELECT file_key FROM cortex_listed_files WHERE index_root_id = $1", [indexRootId]);
+        for (const { file_key } of rows) goneKeys.add(file_key);
+
+        expect(await profiled(indexRootId)).toMatchObject({ status: "completed", result: null });
+
+        expect(await notesOf(indexRootId)).toEqual([]);
+        for (const table of ["cortex_listed_files", "cortex_file_notes", "cortex_unlisted_keys"])
+            expect((await pool.query(`SELECT FROM ${table} WHERE index_root_id = $1`, [indexRootId])).rowCount).toBe(0);
+        expect(run.calls).toHaveLength(calls);
+    }, 30_000);
+
     it("drops absent files from the listing and keeps their words by key", async () => {
         const indexRootId = await newSource(READS);
         caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
@@ -2146,10 +2171,20 @@ describe("the words of a drive after a file left into a protected drive", () => 
         return settled(indexRootId, await startedWorkflowOf(indexRootId));
     }
 
+    /** The drives that a look named to the host, by the drive of the look. */
+    let named: [string, readonly string[]][] = [];
+    beforeEach(() => {
+        named = [];
+    });
+
     async function refresh(indexRootId: string): Promise<void> {
         const workspaceFs = presentCase(indexRootId).workspaceFs;
         if (shared === undefined || workspaceFs === undefined) throw new Error("no drive to refresh");
-        const deps = { ...QUIET_LOOK, logger: silentLogger, pool, workspaceFs, resolveProjectView, runAuthorizer };
+        const profileIndexRoots: IndexRootProfileDeps["profileIndexRoots"] = ({ indexRootIds }) => {
+            named.push([indexRootId, indexRootIds]);
+            return okAsync(undefined);
+        };
+        const deps = { ...QUIET_LOOK, profileIndexRoots, logger: silentLogger, pool, workspaceFs, resolveProjectView, runAuthorizer };
         (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
         const done = await refreshIndexRootFacts(deps, { identity: { user: BACKGROUND_USER, org: "org-1" }, auth: makeLocalAuth(), indexRootId });
         expect(done._unsafeUnwrap().kind).toBe("updated");
@@ -2217,6 +2252,7 @@ describe("the words of a drive after a file left into a protected drive", () => 
             steps.push(await wordsStep(first, leftFs, NEW), reply([text("done")]));
 
             for (const id of order === "the protected drive first" ? [other, first] : [first, other]) await refresh(id);
+            expect(named).toEqual(order === "the protected drive first" ? [] : [[other, [first]]]);
             expect(await seen(first, drives)).toEqual(SHUT);
             await refresh(first);
             await refresh(first);

@@ -66,7 +66,7 @@ import { MAX_SCANNED_FILES, type TreeListing } from "../input-scan/scan.js";
 import type { HeaderReadout } from "../input-scan/types.js";
 import { fileKeysOf, keyedFilesOf, listIndexRoot, syncIndexRootItems, type IndexRootSyncFailure, type ListingSummary } from "./index-root-items.js";
 import type { LookPorts } from "./gone-files.js";
-import { canonicalRootOf, provesGone } from "./listed-items.js";
+import { canonicalRootOf } from "./listed-items.js";
 import { factsProfile, headersOfListing, scanFiles } from "./profile-facts.js";
 import {
     itemIdOf,
@@ -496,7 +496,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
             if (listed.isErr()) throw syncError(listed.error);
             ({ described } = listed.value);
             // The notes come from this listing, thus it must prove the delete too.
-            older = { keepsOlder: older.keepsOlder || !provesGone(listed.value.all), outputFolders: listed.value.places.map(({ folder }) => folder) };
+            older = { keepsOlder: older.keepsOlder || !listed.value.provesGone, outputFolders: listed.value.places.map(({ folder }) => folder) };
         }
         const root = canonicalRootOf(indexRootId);
         const { detected, menu: scannedMenu, truncated } = await scanFiles({ session, fs: deps.workspaceFs, root }, described);
