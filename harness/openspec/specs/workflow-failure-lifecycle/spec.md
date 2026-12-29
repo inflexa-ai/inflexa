@@ -179,9 +179,11 @@ Before `collectAndComplete`, the body MUST stop the steps that still run: it can
 
 ### Requirement: The body owns the end of the run unless the canceler wins the row
 
-The run body and the run canceler race at the end of a run, and the first terminal write of the run row wins. The writer that wins the row owns each act of the run end: the `run_completed` emit, the charge close, and the run-authorization revoke. When the status write of the body fails, no writer owns the row, and the body owns the run end. The body MUST do these acts only as the owner of the row, or after its status write failed.
+The run body and the run canceler race at the end of a run, and the first terminal write of the run row wins. The writer that wins the row owns each act of the run end: the `run_completed` emit, the charge close, and the run-authorization revoke. When the status write of the body fails for good, no writer owns the row, and the body owns the run end. A failure that a later try can pass is no such failure: the step tries again (see "collectAndComplete derives the terminal status of the run"). In this requirement, a failed write is one that the step does not try again. The body MUST do these acts only as the owner of the row, or after its status write failed.
 
 When the body revokes the run authorization, it MUST emit `run_completed` before the revoke. A host can persist the run end under the run credential, and the revoke ends that credential.
+
+The transaction of the status write MUST also end the open steps of the run (see `endOpenSteps` in the `step-execution-tracking` capability), and it MUST keep the facts of the end for the provenance log (see the `provenance-recorder` capability). When one of the two fails, the status write fails. Thus a run that ended has no open step.
 
 The body MUST NOT emit `run_completed` before its status write. When the write of `persist-final-status` changes the row, the same step MUST do these acts, in this order:
 
@@ -208,7 +210,7 @@ After a failed write, the row stays `running`. Thus, after the emit and the revo
 - the status and the error that the failed write tried to write
 - the result of the charge close, and the result of the revoke.
 
-The run canceler reads it, and then it does no act of the run end (see the `run-cancellation` capability). The body MUST NOT record a run end after a won or a refused write.
+The run canceler reads it, ends the row and the open steps with it, and keeps the facts of the end. It does no other act of the run end (see the `run-cancellation` capability). The body MUST NOT record a run end after a won or a refused write.
 
 The record MUST come after the charge close, the emit, and the revoke. A cancel that lands before the record stops the body, thus the body records nothing, and the canceler owns the rest of the run end. A failure of the record other than the cancel MUST go to the log, and the body MUST continue with its next terminal step.
 
@@ -256,7 +258,7 @@ One race keeps two run ends. An attempt emits `run_completed`, its commit fails,
 
 #### Scenario: A failed status write still closes the charge
 
-- **WHEN** each attempt of the status write of `persist-final-status` fails
+- **WHEN** the database refuses the status write of `persist-final-status` for good
 - **THEN** the body logs the failure with the `runId` and the status
 - **AND** the body closes the charge in `close-running-charge`
 - **AND** the `revoke-run-auth` step emits `run_completed`, and then it revokes the authorization
@@ -264,20 +266,20 @@ One race keeps two run ends. An attempt emits `run_completed`, its commit fails,
 #### Scenario: An attempt that emitted keeps one run end before the revoke
 
 - **GIVEN** an attempt of the status write that emits `run_completed` and whose commit then fails
-- **WHEN** each later attempt of the status write fails
+- **WHEN** the database refuses the next attempt of the status write for good
 - **THEN** the run emit receives one `run_completed` event, and it comes before the revoke
 - **AND** the `revoke-run-auth` step revokes the authorization and emits nothing
 
 #### Scenario: A cancel after the charge close of a failed write leaves the run end to the canceler
 
-- **GIVEN** a status write that failed on each attempt, and a `close-running-charge` step that completed
+- **GIVEN** a status write that the database refused for good, and a `close-running-charge` step that completed
 - **WHEN** an engine cancel of the parent lands before `revoke-run-auth`
 - **THEN** the `revoke-run-auth` step throws the engine cancel before it emits
 - **AND** the body emits no `run_completed` event, revokes no authorization, and records no run end in the engine
 
 #### Scenario: A failed status write records the run end
 
-- **WHEN** each attempt of the status write of `persist-final-status` fails
+- **WHEN** the database refuses the status write of `persist-final-status` for good
 - **THEN** after the emit and the revoke, the body records its run end in the engine
 - **AND** the record holds the status and the error of the failed write, and the results of the charge close and the revoke
 
@@ -294,7 +296,7 @@ One race keeps two run ends. An attempt emits `run_completed`, its commit fails,
 
 #### Scenario: A failed record does not stop the body
 
-- **GIVEN** a status write that failed on each attempt
+- **GIVEN** a status write that the database refused for good
 - **WHEN** the record of the run end fails with an error that is not a cancel
 - **THEN** the body logs the failure, and it continues with its next terminal step
 
@@ -383,16 +385,24 @@ rules in this order:
 - If all steps completed, the status is `"completed"`. If fewer steps completed than the plan holds, the status is `"partial"`.
 
 The status write SHALL run inside a `DBOS.runStep` named `persist-final-status`.
-The step MUST retry a failed write with backoff. It MUST make at most 5
-attempts. The first wait is 1 second, and each next wait is two times the wait
-before it. A cancel of the workflow MUST stop the retries. A refused write MUST
-NOT retry.
+When the write fails with an error that a later try is known to pass, the step MUST try
+again with backoff, and with no limit of the tries. Examples are a lost
+connection, a deadlock, and a server that stops. The first wait is 1 second, and
+each next wait is two times the wait before it, up to 10 seconds. Thus a run whose
+database is away waits for it, and its row, its charge, and its authorization stay
+open for that time. A cancel of the workflow MUST stop the retries. A refused write
+MUST NOT retry.
 
-The last failed attempt MUST NOT fail the step. The step SHALL log the failure
-with the `runId` and status, without masking the workflow error, and it MUST
-give a failed result. A replay MUST give the same result. The body MUST then
-take the failed-write path of "The body owns the end of the run unless the
-canceler wins the row".
+Each other error of the write MUST have 5 tries in total, with the same waits. An
+example is a statement with no permission. Such an error can also pass, because a
+pooler refuses a login with codes of its own. After the fifth one, the step SHALL
+log the failure with the `runId` and status, without masking the workflow error. It
+MUST NOT fail, and it MUST give a failed result. A replay MUST give the same result.
+The body MUST then take the failed-write path of "The body owns the end of the run
+unless the canceler wins the row".
+
+An exception that is no failed write is a defect. It counts as one of these 5 tries,
+and the fifth one fails the step.
 
 An attempt can emit `run_completed` in its transaction, and then its commit can
 fail. A later attempt of the same execution MUST NOT emit `run_completed` again.
@@ -407,7 +417,7 @@ The run canceler can write `canceled` after an engine cancel, while a
 case the row MUST keep `canceled`. Of these two terminal writes, the first wins.
 
 The `persist-final-status` step records the run outcome metric. It also records
-the outcome metric of each settled step whose child wrote no terminal row. The
+the outcome metric of each step whose open row its transaction ended. The
 step MUST record these metrics only when its write changed the row. Thus the
 writer that wins the row records the outcome of the run one time. A refused
 write MUST NOT fail the step, and the body MUST continue with its next terminal
@@ -428,7 +438,7 @@ step.
 #### Scenario: persist-final-status failure does not mask the workflow error
 
 - **GIVEN** a run whose run agent failed before the end of the steps
-- **WHEN** each attempt of the status write of `persist-final-status` fails
+- **WHEN** the database refuses the status write of `persist-final-status` for good
 - **THEN** the error is logged with the `runId` and intended status
 - **AND** the body still throws the error of the run agent, and the DBOS workflow record keeps it
 
@@ -445,6 +455,24 @@ step.
 - **THEN** the row holds `completed`
 - **AND** the step closes the charge with `{ kind: "ok" }` and revokes the run authorization one time
 - **AND** no `close-running-charge` or `revoke-run-auth` step runs
+
+#### Scenario: The status write waits for the database
+
+- **GIVEN** a `running` run row, and a database that is away for 20 attempts of the status write
+- **WHEN** the database answers again
+- **THEN** the row holds the status of the run, and the same step closes the charge and revokes the authorization one time
+- **AND** the body records no run end in the engine
+
+#### Scenario: An error that no rule knows
+
+- **GIVEN** a `running` run row, and a database that refuses 4 attempts of the status write with an error that no rule knows
+- **WHEN** the database takes the fifth attempt
+- **THEN** the row holds the status of the run, and the same step closes the charge and revokes the authorization one time
+
+#### Scenario: A defect at the end
+
+- **WHEN** each try of the status write throws an exception that is no failed write
+- **THEN** the body fails after 5 tries, the row stays `running`, and a cancel ends the run
 
 #### Scenario: A failed commit after the emit does not emit again
 
