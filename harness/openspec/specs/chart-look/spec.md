@@ -136,7 +136,7 @@ A view MUST read at most 16 MiB and at most 500,000 cells in the columns that it
 
 ### Requirement: A look gives facts beside the picture
 
-The result of a drawn view MUST have the member `facts`. Its `rows` give the count `file` of the whole file and the count `shown` after the filters. Its `groups` give the `name` and the `rows` of each group of the chart, at most 50, the largest first. Its `names` are the points that the picture names, at most 100. A name of more than 200 characters MUST be cut. Its `leftOut` names each of `axes`, `camera`, `labels`, `look`, and `selection` that the view sets and that the picture does not show. When a figure draws only a part of its table, for example an oncoprint of more genes than fit, its `cut` MUST say which part.
+The result of a drawn view MUST have the member `facts`. Its `rows` give the count `file` of the whole file and the count `shown` after the filters. Its `groups` give the `name` and the `rows` of each group of the chart, at most 50, the largest first. Its `names` are the points that the picture names, at most 100. A name of more than 200 characters MUST be cut. Its `leftOut` names each of `axes`, `camera`, `labels`, `look`, and `selection` that the view sets and that the picture does not show. When a figure draws only a part of its table, for example an oncoprint of more genes than fit, its `cut` MUST say which part. The oncoprint of a view of more than 60 genes MUST draw the 30 with the most altered samples, and a tie goes by the name. An oncoprint that names 1 to 60 `genes` MUST draw these in their order.
 
 #### Scenario: The groups of a volcano plot
 
@@ -148,7 +148,14 @@ The result of a drawn view MUST have the member `facts`. Its `rows` give the cou
 
 - **GIVEN** a table with 1,611 genes and 193 samples
 - **WHEN** the agent draws its oncoprint
-- **THEN** `cut` says `the 518 most altered of 1611 genes`
+- **THEN** the picture has the 30 genes with the most altered samples, the most altered first
+- **AND** `cut` says `the 30 most altered of 1611 genes`
+
+#### Scenario: An oncoprint of named genes
+
+- **WHEN** the oncoprint of a view names three genes, and the table does not have one of them
+- **THEN** the picture has the three genes in their order, and the share of the absent one is 0
+- **AND** each share counts each sample of the table
 
 #### Scenario: A member that the picture leaves out
 

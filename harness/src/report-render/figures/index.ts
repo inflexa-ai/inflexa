@@ -152,6 +152,8 @@ export type FigureComposeExtras = {
  * - `trees` holds the resolved tree of each axis that the block binds one for.
  * - `textPx` is the text size of the page. The export scales each `graphic` text from it.
  * - `file` holds what a filter hides from the rows. Without it, the rows are the whole file.
+ * - `genes` says which rows an oncoprint draws: the named genes, the most altered ones of a long table, or each gene
+ *   that the slots hold. A block that a version of before saved states none, thus it draws all of them.
  * - `compose` derives one composition over the bound rows through the shared machinery of `chart.ts`.
  */
 export type FigureContext = {
@@ -164,6 +166,7 @@ export type FigureContext = {
     readonly trees?: { readonly x?: FigureTree; readonly y?: FigureTree };
     readonly textPx: number;
     readonly file?: ChartFile;
+    readonly genes: readonly string[] | "most altered" | "all";
     readonly compose: (composition: ChartComposition, extras?: FigureComposeExtras) => Result<EchartOption, RenderProblem>;
 };
 

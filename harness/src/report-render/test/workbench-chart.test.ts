@@ -752,7 +752,7 @@ describe("the types that only a report had", () => {
         const rows = Array.from({ length: 1611 }, (_, index) => ({ sample: `S${String(index % 193)}`, gene: `G${String(index)}`, class: "Missense_Mutation" }));
         const { facts } = chartOf(viewOf({ type: "oncoprint", x: "sample", y: "gene", value: "class" }), rows);
 
-        expect(facts.cut).toBe("the 518 most altered of 1611 genes");
+        expect(facts.cut).toBe("the 30 most altered of 1611 genes");
         expect(facts.rows).toEqual({ file: 1611, shown: 1611 });
     });
 

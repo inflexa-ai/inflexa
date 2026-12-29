@@ -22,6 +22,7 @@ import { groupValues, MAX_REGION_CORNERS, MIN_REGION_CORNERS, moreOutlines, outl
 import {
     boxRule,
     column,
+    GeneNamesSchema,
     group,
     isRising,
     lassoRule,
@@ -67,7 +68,7 @@ const testTable = z
         category: column("The value of `x` in which the test compares two values of `group`.").optional(),
     })
     .optional()
-    .describe("The tests of a run whose p values show over the groups. A filter of the view also picks the tests, by the column of the same name.");
+    .describe("The tests of a run whose p values show over the groups. A filter of the view also picks the tests with its column.");
 
 const LONE_CATEGORY = { message: "A `category` of a test needs the `group` of the chart.", path: ["tests", "category"] };
 
@@ -319,6 +320,7 @@ export const VIEW_CHARTS = {
         y: column("The gene."),
         value: column("The class, for example `Missense_Mutation`."),
         tracks: z.array(column()).min(1).max(4).optional().describe("Strips over the matrix, for example the subtype of a sample."),
+        genes: GeneNamesSchema.optional().describe("Use no filter on `y` with it. Default: the 30 most altered."),
     }),
     lollipop: z.strictObject({
         type: z.literal("lollipop").describe("One row for each mutation of one protein."),
@@ -558,7 +560,7 @@ const GENOME_TRACKS = ["genes", "coverage", "reads", "variants"] as const;
 const labelPoints = listOf(ViewRowSchema, MAX_VIEW_NAMES).describe("The points that show their name beside them.");
 
 const CELL_COLUMN =
-    "A column names a column of the cells, else the names of the cells, else the gene of that name. The names of the cells have the name of the index in the file, or `cell` when the index has no name.";
+    "A column is one of the cells, else the names of the cells (the name of the index in the file, or `cell`), else the gene of that name.";
 
 export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({

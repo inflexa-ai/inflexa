@@ -311,6 +311,8 @@ export type MarkSettings = {
     readonly arrangement: "stacked" | "overlaid";
     readonly donut: boolean;
     readonly maxBins: number;
+    /** The genes of an oncoprint. Without them, the block states its own. */
+    readonly genes?: readonly string[] | "most altered";
 };
 
 /** One far value can ask for millions of bins, and a page has no place for more than these. */
@@ -724,6 +726,7 @@ function deriveFigure(
         trees: trees.value,
         textPx: CHART_PAGE_TEXT_PX,
         file: inputs.file,
+        genes: inputs.marks?.genes ?? block.genes ?? "all",
         compose: (composition, extras) =>
             deriveComposition(block.id, composition, rows, columns, labels, { ...extras, focus: block.focus, meanings, file: inputs.file }),
     };

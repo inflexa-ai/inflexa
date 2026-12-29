@@ -13,6 +13,16 @@ export const MAX_FILTER_ITEMS = 100;
 
 // A refinement and not `min(1)`: the tools of each request carry this schema many times, and `minLength` tells a model nothing.
 export const nonEmpty = z.string().refine((text) => text !== "", "Give a text that is not empty.");
+/** The most genes that an oncoprint draws with a name for each. */
+export const MAX_NAMED_GENES = 60;
+
+/** The genes that an oncoprint draws, in their order. */
+export const GeneNamesSchema = z
+    .array(nonEmpty)
+    .min(1)
+    .max(MAX_NAMED_GENES)
+    .refine((names) => new Set(names).size === names.length, "a gene stands two times");
+
 export const column = (text?: string): z.ZodString => (text === undefined ? nonEmpty : nonEmpty.describe(text));
 export const orNull = <Schema extends z.ZodType>(schema: Schema): z.ZodDefault<z.ZodNullable<Schema>> => schema.nullable().default(null);
 

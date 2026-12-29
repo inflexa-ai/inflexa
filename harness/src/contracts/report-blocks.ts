@@ -24,6 +24,7 @@ import {
     ReferenceSchema,
     ScalarReferenceSchema,
 } from "./report-reference.js";
+import { GeneNamesSchema, MAX_NAMED_GENES } from "./row-rules.js";
 
 /**
  * The chart vocabulary. The first eleven values name one plot form each. Each value after them is a preset:
@@ -466,6 +467,12 @@ export const ChartBlockSchema = z
         trees: ChartTreesSchema.optional().describe(
             "The dendrogram of each category axis of a `heatmap`: one edge table for each axis, for example the gene tree and the sample tree of a hierarchical clustering. The axis takes the depth-first leaf order of its tree, thus an `orderBy` on the same axis refuses. It is legal on a `heatmap`.",
         ),
+        genes: z
+            .union([z.literal("most altered"), GeneNamesSchema])
+            .optional()
+            .describe(
+                `The genes of an \`oncoprint\`: 1 to ${String(MAX_NAMED_GENES)} names in their order, or \`most altered\`. A new block with none gets \`most altered\`: a table of more than ${String(MAX_NAMED_GENES)} genes then draws the 30 with the most altered samples. It is legal on an \`oncoprint\`.`,
+            ),
         caption: z.string().optional(),
     })
     .refine(
@@ -480,6 +487,10 @@ export const ChartBlockSchema = z
         },
         { message: "A chart carries either `chartType` with `encoding`, or `composition`. The `orientation` and the `thresholds` belong to the quick path." },
     )
+    .refine((block) => block.genes === undefined || block.chartType === "oncoprint", {
+        message: "`genes` is legal beside the `oncoprint` chart type alone.",
+        path: ["genes"],
+    })
     .refine((block) => block.thresholds === undefined || block.chartType === "volcano" || block.chartType === "ma", {
         // A silent ignore would teach the author a field that does nothing, thus the parse states the fault.
         message: "`thresholds` is legal beside the `volcano` and the `ma` chart types alone. Every other type reads no threshold.",
