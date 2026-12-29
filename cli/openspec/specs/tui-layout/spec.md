@@ -51,7 +51,7 @@ The chat's INSERT/NORMAL modality SHALL be modeled purely by focus — there SHA
 
 Entering INSERT SHALL remain a deliberate act; the app SHALL move focus automatically only in the places that this requirement names. An ACCEPTED submit — one that reaches the conversation send — SHALL focus the stream pane, so the resting state of a running turn is NORMAL, where the interrupt, retract, and scroll affordances live; a refused submit (busy, booting, no analysis open) SHALL keep focus and the typed text where they are. A completed retract SHALL focus the composer along with its seeded text (cursor at end); a retract that downgrades or declines its seed SHALL NOT move focus. The end of a turn SHALL give back the mode in which the person sent the question: the composer gets the focus after a send from it. It SHALL move no focus when the person focused the composer after the send and left it again, when the person started no turn, or when another thread is open. The composer SHALL take the focus from the stream only: while a dialog, a docked prompt, or a detail pane holds the focus, the focus moves when that widget gives it back to the stream. While an approval or a pause is docked, the composer SHALL take no focus by itself.
 
-A paste SHALL never be lost. A text field that has the focus takes it, also in a dialog. When no text field has the focus, the text of the paste goes to the end of the draft in the composer, and the composer gets the focus. While a dialog or a detail pane hides the composer, or an approval, a pause, or a question of a run has the keys, the focus stays where it is, and the composer gets it when that widget gives it back. Such a draft is a text, and it answers no approval.
+A paste SHALL never be lost. A text field that has the focus takes it, also in a dialog. When no text field has the focus, the text of the paste goes to the end of the draft in the composer, and the composer gets the focus. While a dialog or a detail pane hides the composer, or an approval, a pause, or a question of a run has the keys, the focus stays where it is, and the composer gets it when that widget gives it back.
 
 Because focus is always on some widget, the dialog host's focus save/restore SHALL be uniform: capture the focused renderable when the first dialog opens, restore it (verifying it is still in the tree) when the last closes. The `fallbackFocus` prop and its null-restore branch SHALL NOT exist — there is no nothing-focused case to fall back from.
 
@@ -134,11 +134,6 @@ Because focus is always on some widget, the dialog host's focus save/restore SHA
 
 - **WHEN** the person pastes a text while a detail pane hides the composer, an approval docks, and the pane closes
 - **THEN** the composer does not get the focus until the approval has its answer
-
-#### Scenario: A pasted draft stays a draft while an approval waits
-
-- **WHEN** the composer holds a pasted draft and an approval docks
-- **THEN** the draft answers no approval, and it stays in the composer
 
 #### Scenario: A paste in INSERT goes in one time
 

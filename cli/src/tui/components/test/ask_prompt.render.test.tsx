@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { testRender } from "@opentui/solid";
+import { MouseButtons } from "@opentui/core/testing";
 import type { BoxRenderable, Renderable, TextareaRenderable } from "@opentui/core";
 
 import { AskPrompt } from "../ask_prompt.tsx";
@@ -235,11 +236,6 @@ describe("AskPrompt mouse activation", () => {
             await setup.renderOnce();
             expect(approvals).toEqual(["once"]);
 
-            const aCell = optionCell(setup, "always");
-            await setup.mockMouse.click(aCell.x, aCell.y);
-            await setup.renderOnce();
-            expect(approvals).toEqual(["once", "always"]);
-
             // A click on `n reject` enters feedback mode exactly as the key does — it is NOT an onReject call.
             const nCell = optionCell(setup, "reject");
             await setup.mockMouse.click(nCell.x, nCell.y);
@@ -247,6 +243,63 @@ describe("AskPrompt mouse activation", () => {
             await setup.renderOnce();
             expect(setup.captureCharFrame()).toContain("esc back");
             expect(rejected).toBe(0);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("a click on always asks for a second step, and a click on that step approves", async () => {
+        const approvals: Array<"once" | "always"> = [];
+        const setup = await testRender(() => <Harness onApprove={(k) => approvals.push(k)} />, { width: 80, height: 10 });
+        try {
+            await setup.renderOnce();
+            const first = optionCell(setup, "always");
+            await setup.mockMouse.click(first.x, first.y);
+            await setup.renderOnce();
+            expect(approvals).toEqual([]);
+
+            const second = optionCell(setup, "approve always");
+            await setup.mockMouse.click(second.x, second.y);
+            await setup.renderOnce();
+            expect(approvals).toEqual(["always"]);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("a double click on always does not confirm, before and after the next paint", async () => {
+        const approvals: Array<"once" | "always"> = [];
+        const setup = await testRender(() => <Harness onApprove={(k) => approvals.push(k)} />, { width: 80, height: 10 });
+        try {
+            await setup.renderOnce();
+            const cell = optionCell(setup, "always");
+            await setup.mockMouse.click(cell.x, cell.y);
+            await setup.mockMouse.click(cell.x, cell.y);
+            await setup.renderOnce();
+            await setup.mockMouse.click(cell.x, cell.y);
+            expect(approvals).toEqual([]);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("only a left click that starts on the confirm option approves always", async () => {
+        const approvals: Array<"once" | "always"> = [];
+        const setup = await testRender(() => <Harness onApprove={(k) => approvals.push(k)} />, { width: 80, height: 10 });
+        try {
+            await setup.renderOnce();
+            const first = optionCell(setup, "always");
+            await setup.mockMouse.click(first.x, first.y);
+            await setup.renderOnce();
+            const confirm = optionCell(setup, "approve always");
+            await setup.mockMouse.release(confirm.x, confirm.y);
+            await setup.mockMouse.pressDown(confirm.x, confirm.y + 4);
+            await setup.mockMouse.release(confirm.x, confirm.y);
+            await setup.mockMouse.click(confirm.x, confirm.y, MouseButtons.RIGHT);
+            expect(approvals).toEqual([]);
+
+            await setup.mockMouse.click(confirm.x, confirm.y);
+            expect(approvals).toEqual(["always"]);
         } finally {
             setup.renderer.destroy();
         }
@@ -403,6 +456,142 @@ describe("AskPrompt key gating (bare-printable rule)", () => {
             expect(present(ta).editBuffer.getText()).toBe("y");
         } finally {
             setup.renderer.destroy();
+        }
+    });
+});
+
+describe("only a key press of a person decides", () => {
+    async function mountFocused(props: { readonly busy?: boolean } = {}) {
+        const decisions: string[] = [];
+        let box: BoxRenderable | undefined;
+        const setup = await testRender(
+            () => (
+                <Harness
+                    busy={props.busy}
+                    onBox={(r) => (box = r)}
+                    onApprove={(kind) => decisions.push(kind)}
+                    onReject={(feedback) => decisions.push(`reject ${feedback ?? ""}`)}
+                />
+            ),
+            { width: 80, height: 12 },
+        );
+        const settle = async (): Promise<void> => {
+            await Promise.sleep(80);
+            await setup.renderOnce();
+        };
+        await settle();
+        present(box).focus();
+        await settle();
+        const press = async (...keys: string[]): Promise<void> => {
+            for (const key of keys) {
+                setup.mockInput.pressKey(key);
+                await settle();
+            }
+        };
+        return {
+            decisions,
+            input: setup.mockInput,
+            blur: () => present(box).blur(),
+            press,
+            settle,
+            frame: () => setup.captureCharFrame(),
+            destroy: () => setup.renderer.destroy(),
+        };
+    }
+
+    test("always needs its second step", async () => {
+        const prompt = await mountFocused();
+        try {
+            await prompt.press("a");
+            expect(prompt.decisions).toEqual([]);
+            expect(prompt.frame()).toContain("Approve always?");
+            expect(prompt.frame()).toContain("rm -rf build");
+
+            prompt.input.pressEscape();
+            await prompt.settle();
+            expect(prompt.frame()).toContain("n reject");
+
+            await prompt.press("a");
+            prompt.input.pressEnter();
+            await prompt.settle();
+            expect(prompt.decisions).toEqual(["always"]);
+        } finally {
+            prompt.destroy();
+        }
+    });
+
+    test.each(["a\r", "y\r", "yes, go on\r", "n\r", "no thanks\r", "really\r"])("a text that reaches the prompt decides nothing (%#)", async (text) => {
+        const prompt = await mountFocused();
+        try {
+            await prompt.input.typeText(text);
+            await prompt.settle();
+            expect(prompt.decisions).toEqual([]);
+            expect(prompt.frame()).toContain("n reject");
+
+            await prompt.press("y");
+            expect(prompt.decisions).toEqual(["once"]);
+        } finally {
+            prompt.destroy();
+        }
+    });
+
+    test("a key whose prompt loses the focus at once decides nothing", async () => {
+        const prompt = await mountFocused();
+        try {
+            prompt.input.pressKey("y");
+            prompt.blur();
+            await prompt.settle();
+            expect(prompt.decisions).toEqual([]);
+        } finally {
+            prompt.destroy();
+        }
+    });
+
+    test("a text that reaches the always step confirms nothing", async () => {
+        const prompt = await mountFocused();
+        try {
+            await prompt.press("a");
+            await prompt.input.typeText("ok\r");
+            await prompt.settle();
+            expect(prompt.decisions).toEqual([]);
+        } finally {
+            prompt.destroy();
+        }
+    });
+
+    test("a key that comes while an answer is in flight decides nothing, also when the answer fails at once", async () => {
+        const [busy, setBusy] = createSignal(true);
+        const prompt = await mountFocused({
+            get busy() {
+                return busy();
+            },
+        });
+        try {
+            prompt.input.pressKey("y");
+            setBusy(false);
+            await prompt.settle();
+            expect(prompt.decisions).toEqual([]);
+
+            await prompt.press("y");
+            expect(prompt.decisions).toEqual(["once"]);
+        } finally {
+            prompt.destroy();
+        }
+    });
+
+    test("a text that reaches the feedback rejects nothing", async () => {
+        const prompt = await mountFocused();
+        try {
+            await prompt.press("n");
+            await prompt.input.typeText("wrong folder\r");
+            await prompt.settle();
+            expect(prompt.decisions).toEqual([]);
+
+            prompt.input.pressEnter();
+            await prompt.settle();
+            expect(prompt.decisions).toEqual(["reject wrong folder"]);
+        } finally {
+            prompt.destroy();
         }
     });
 });
