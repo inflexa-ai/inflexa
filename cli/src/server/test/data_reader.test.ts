@@ -1164,8 +1164,8 @@ test("the container has no right on the machine, and its port is on loopback onl
         expect(args.join(" ")).toContain(common.join(" "));
         for (const flag of ["--volume", "-v", "--mount", "--privileged"]) expect(args).not.toContain(flag);
     }
-    expect(bridge.join(" ")).toContain("--publish 127.0.0.1::8080 --env GRANT_KEYS_URL=http://host.docker.internal:1234/keys");
-    expect(host.join(" ")).toContain("--network host --env HOST=127.0.0.1 --env PORT=5678 --env GRANT_KEYS_URL=http://127.0.0.1:1234/keys");
+    expect(bridge.join(" ")).toContain("--publish 127.0.0.1::8080 --env LOCK=required --env GRANT_KEYS_URL=http://host.docker.internal:1234/keys");
+    expect(host.join(" ")).toContain("--network host --env HOST=127.0.0.1 --env PORT=5678 --env LOCK=required --env GRANT_KEYS_URL=http://127.0.0.1:1234/keys");
 });
 
 // CI has no image of the reader. A person runs this with `INFLEXA_DATA_READER_IMAGE=<local image> bun run test <this file>`. The

@@ -22,6 +22,9 @@ def main() -> None:
     host = os.environ.get("HOST")
     if host is not None and not _is_plain_address(host):
         sys.exit("HOST is not one IP address. It is the address that the service listens on. Without it, the service listens on each one.")
+    needs_lock = "LOCK" in os.environ
+    if needs_lock and os.environ["LOCK"] != "required":
+        sys.exit("LOCK is not `required`. With it, the service does not start on a platform that refuses the lock of the decoders.")
 
     # A decoder gets the environment of this process, and a cloud puts credentials there.
     os.environ.clear()
@@ -31,6 +34,8 @@ def main() -> None:
         locked = asyncio.run(platform_locks())
     except ReadError:
         sys.exit("No decoder started, or its lock does not hold. The data reader does not start.")
+    if not locked and needs_lock:
+        sys.exit("The platform refuses the lock (seccomp), and LOCK requires it. The data reader does not start.")
     if not locked:
         print("The platform refuses the lock (seccomp). The decoders run without the lock, with their limits.", file=sys.stderr, flush=True)
     web.run_app(
