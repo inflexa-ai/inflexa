@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as promises from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -13,7 +13,7 @@ import { buildAnalysis } from "../../../test_support/builders.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { keyedSource, type KeyedSource, type StageHow } from "../../../test_support/keyed_source.ts";
 import { recordsOf } from "../../../test_support/source_store.ts";
-import { writeOldFile } from "../../../test_support/old_file.ts";
+import { ageFiles } from "../../../test_support/old_file.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 import { lastingIdentityOf } from "../../staging/staging.ts";
 import { findFileKeys, makeFileKeys, type KeyedFiles } from "../file_keys.ts";
@@ -123,14 +123,17 @@ const NEWER = ["mine/a", "mine/b", "other/g"];
 
 const at = (path: string): string => join(home, path);
 
-function write(path: string): void {
-    mkdirSync(dirname(at(path)), { recursive: true });
-    writeOldFile(at(path), path);
+function write(...paths: string[]): void {
+    for (const path of paths) {
+        mkdirSync(dirname(at(path)), { recursive: true });
+        writeFileSync(at(path), path);
+    }
+    ageFiles(paths.map(at));
 }
 
 /** One source with two folders and one file of the person, its keys, then the changes, and a pass whose call `fail` fails. It gives the calls of the pass. */
 async function trial(how: StageHow, code: string, fail: string): Promise<string[]> {
-    for (const path of BEFORE) write(path);
+    write(...BEFORE);
     const other = source.add(at("other"), true);
     const single = source.add(at("single/one"), false);
     const inSource = (path: string): string => {
@@ -153,9 +156,10 @@ async function trial(how: StageHow, code: string, fail: string): Promise<string[
     }
     rmSync(at(`moving-${files.indexOf("mine/deleted")}`));
     for (const path of NEWER) {
-        writeOldFile(at("saved"), `new ${path}`);
+        writeFileSync(at("saved"), `new ${path}`);
         renameSync(at("saved"), at(path));
     }
+    ageFiles(NEWER.map(at));
     symlinkSync(at("mine/g"), at("mine/link"));
 
     const living = Object.entries(AFTER).map(([from, to]) => ({ key: keyOf.get(from) ?? "", to }));
@@ -330,7 +334,7 @@ describe("a pass that meets a change or a failure in the middle of its walk", ()
 
     beforeEach(async () => {
         await useCalls(REAL);
-        for (const path of ["mine/a/stays", "mine/x/moves"]) write(path);
+        write("mine/a/stays", "mine/x/moves");
         expect(await source.pass()).toBe(true);
         expect(source.known().isWhole).toBe(true);
     });
@@ -367,7 +371,7 @@ describe("a pass that meets a change or a failure in the middle of its walk", ()
     });
 
     test("a file item whose look fails is not proven to be gone, although its folder does not name it", async () => {
-        for (const path of ["single/one", "single/beside"]) write(path);
+        write("single/one", "single/beside");
         source.add(at("single/one"), false);
         expect(await source.pass()).toBe(true);
         rmSync(at("single/one"));
