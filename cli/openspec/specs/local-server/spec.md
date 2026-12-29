@@ -3179,7 +3179,7 @@ A success MUST answer 201 with `{ planId, runId, started, message }`. `started: 
 
 A refusal MUST answer as follows:
 
-- 404 `not_found` for an unknown thread, an archived thread, or a thread of a different analysis
+- 404 `not_found` for an unknown thread, an archived thread, an older conversation of the analysis, or a thread of a different analysis
 - 404 `not_found` for an unknown plan, or a plan of a different analysis
 - 404 `not_found` for a `newestRunId` that is not `null` when the plan has no run
 - 409 `conflict` with `details.reason` for each other refusal: `superseded`, `plan_invalid`, `packages_missing`, `agent_unavailable`, `template_not_shared`, `not_authorized`, and `suspended`
@@ -4409,6 +4409,8 @@ The route needs the runtime, thus it MUST answer 503 `unavailable` before the ph
 
 `POST {A}/run/:runId/retry` MUST retry the run through the retry of the harness runtime, with the body `{ attemptId, threadId? }`. `attemptId` is a UUID that the client makes, and it becomes the id of the new run. The server gives the local identity and the local auth. The route MUST NOT call a model. The lock of the project MUST hold while the retry starts the run.
 
+With no `threadId`, the new run MUST report to the current conversation of the analysis, also when the source run belongs to an older conversation. An older conversation as the `threadId` MUST answer 404 `not_found`.
+
 A success MUST answer 201 with `{ runId, retriedFromRunId, planId }`, and it MUST note the activity of the analysis, also for the same request again. The same request again MUST give the same run, with the same 201 body. While the server stops, the route MUST answer 503 `draining`.
 
 A refusal MUST answer as follows:
@@ -4425,6 +4427,12 @@ A refusal MUST answer as follows:
 - **GIVEN** a failed run `r1` of plan `pln-0000000a`
 - **WHEN** a client sends `POST {A}/run/r1/retry` with a new `attemptId`
 - **THEN** the server answers 201 with `runId` equal to the `attemptId`, `retriedFromRunId` `r1`, and the plan id
+
+#### Scenario: A retry of a run of an older conversation
+
+- **GIVEN** a failed run `r1` of an older conversation of the analysis
+- **WHEN** a client retries `r1` with no `threadId`
+- **THEN** the new run reports to the current conversation, and that conversation stays the current one
 
 #### Scenario: A completed run is not retried
 
