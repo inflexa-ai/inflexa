@@ -28,7 +28,7 @@ type Turn = { readonly tool: string; readonly input: unknown } | { readonly text
 
 const MessageSchema = z.object({ role: z.string(), content: z.json().optional(), tool_calls: z.json().optional() });
 const ToolMessageSchema = z.object({ role: z.literal("tool"), content: z.string() });
-const RefusedChartSchema = z.object({ outcome: z.literal("refused"), reason: z.string() });
+const RefusedShowSchema = z.object({ shown: z.literal(false), reason: z.string() });
 const StartedReportSchema = z.object({ outcome: z.literal("started"), threadId: z.string() });
 const ChatRequestSchema = z.object({ messages: z.array(MessageSchema) });
 const DiscoverySchema = z.object({ port: z.number(), token: z.string() });
@@ -227,7 +227,8 @@ afterAll(async () => {
     if (process.platform !== "linux") rmSync(root, { recursive: true, force: true });
 }, START_TIMEOUT_MS);
 
-const SPEC = { spec: { xAxis: { type: "category", data: ["a", "b"] }, yAxis: {}, series: [{ type: "bar", data: [1, 2] }] } };
+const CHART = { views: [{ view: { kind: "table", path: TABLE, chart: { type: "bar", x: "gene", y: "effect" } } }] };
+const SHOWN_CHART = { shown: true, views: [{ path: TABLE, facts: { rows: { file: 3, shown: 3 } } }] };
 
 /** The color that the terminal has at `word`, which is the last one before it in the output. */
 function colorAt(screen: string, word: string): string | undefined {
@@ -240,13 +241,8 @@ describe("the parts of the built binary that load a file of a package", () => {
         expect(await callIn(chat, "run_script", { code: "return 6 * 7" })).toMatchObject({ ok: true, value: 42 });
     });
 
-    test("draw_chart draws an option", async () => {
-        expect(await callIn(chat, "draw_chart", SPEC)).toMatchObject({ outcome: "drawn" });
-    });
-
-    test("draw_chart draws a view of a table", async () => {
-        const view = { kind: "table", source: { path: TABLE }, chart: { type: "bar", x: "gene", y: "effect" } };
-        expect(await callIn(chat, "draw_chart", { view })).toMatchObject({ outcome: "drawn", facts: { rows: { file: 3, shown: 3 } } });
+    test("show draws the chart of a table", async () => {
+        expect(await callIn(chat, "show", CHART)).toMatchObject(SHOWN_CHART);
     });
 
     test("a report shows its chart to the agent, and exports to HTML and to Word", async () => {
@@ -306,11 +302,11 @@ describe("the parts of the built binary that load a file of a package", () => {
         await inflexa("server", "stop");
         await start();
         rmSync(join(dataDir, "content", hash, "assets"), { recursive: true });
-        const refused = RefusedChartSchema.parse(await callIn(chat, "draw_chart", SPEC));
+        const refused = RefusedShowSchema.parse(await callIn(chat, "show", CHART));
         expect(refused.reason).toStartWith("the picture did not draw");
 
         await inflexa("server", "stop");
         await start();
-        expect(await callIn(chat, "draw_chart", SPEC)).toMatchObject({ outcome: "drawn" });
+        expect(await callIn(chat, "show", CHART)).toMatchObject(SHOWN_CHART);
     }, 180_000);
 });

@@ -326,7 +326,7 @@ describe("readPresentation", () => {
         }
     });
 
-    test("a structure card, which has no renderer here, degrades to an inline note (observed, not swallowed)", () => {
+    test("a structure card gives the link to its model, because the terminal draws no molecule", () => {
         const out = readPresentation({
             type: "data-presentation",
             id: "p",
@@ -339,8 +339,11 @@ describe("readPresentation", () => {
                 version: 4,
             },
         });
-        expect(out.shape).toBe("inline");
-        if (out.shape === "inline" && out.body.kind === "markdown") expect(out.body.body).toContain("unsupported presentation: structure");
+        expect(out).toEqual({
+            shape: "inline",
+            title: undefined,
+            body: { kind: "markdown", body: "AlphaFold DB model of P04637: https://alphafold.ebi.ac.uk/files/AF-P04637-F1-model_v4.pdb" },
+        });
     });
 });
 

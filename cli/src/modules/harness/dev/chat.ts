@@ -138,7 +138,7 @@ export async function runChat(flags: ContextFlags, threadRef: string | undefined
  */
 async function runRepl(analysisId: string, threadId: string): Promise<void> {
     const sink: ChatSink = { out: (str) => void process.stdout.write(str), errLine: (str) => console.error(str) };
-    // The analysis scopes openable references so `show_file`/`show_user` cards resolve to workspace
+    // The analysis scopes openable references so file and chart cards resolve to workspace
     // paths for their OSC 8 `file://` links.
     const printer = createChatPrinter(sink, { analysisId });
 
