@@ -60,7 +60,7 @@ def members(paths: Sequence[str], kind: Kind) -> list[int]:
     if matrix := _MATRIX_NAME.fullmatch(paths[0]):
         # The names of one sample have the same text in front.
         return [at for at in others if paths[at].startswith(matrix[1]) and _TABLE_NAMES.fullmatch(paths[at], len(matrix[1]))]
-    if kind in ("volume", "facts") or is_named_slide(paths[0]):
+    if kind in ("volume", "slice", "facts") or is_named_slide(paths[0]):
         return list(others)
     return [1] if kind in ("coverage", "variants") and has_index(paths) else []
 
