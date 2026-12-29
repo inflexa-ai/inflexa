@@ -41,6 +41,7 @@ import {
     categoryName,
     chartProblem,
     columnPresent,
+    FIGURE_CUT_MEMBER,
     firstAppearance,
     nameEmptyCells,
     legendLineCount,
@@ -135,18 +136,20 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
     const { rows, noGroup } = nameEmptyCells(table, [sample.value.column, gene.value.column], context.columns);
     const samples = orderQuickCategories(context.blockId, rows, sample.value.column, channelOrder(sample.value.channel), noGroup.get(sample.value.column));
     if (samples.isErr()) return err(samples.error);
-    const genes = orderQuickCategories(context.blockId, rows, gene.value.column, channelOrder(gene.value.channel), noGroup.get(gene.value.column));
-    if (genes.isErr()) return err(genes.error);
-    const cellCount = genes.value.length * samples.value.length;
-    if (cellCount > CHART_SLOT_LIMIT) {
-        // The matrix draws one cell for each gene and each sample, whether or not a row names the pair.
+    const allGenes = orderQuickCategories(context.blockId, rows, gene.value.column, channelOrder(gene.value.channel), noGroup.get(gene.value.column));
+    if (allGenes.isErr()) return err(allGenes.error);
+    if (samples.value.length > CHART_SLOT_LIMIT) {
         return err(
             chartProblem(
                 context.blockId,
-                `The oncoprint holds ${genes.value.length} genes and ${samples.value.length} samples, thus ${cellCount} cells. A chart holds ${CHART_SLOT_LIMIT} slots at most, thus a table of fewer genes or fewer samples serves the reader.`,
+                `The oncoprint holds ${samples.value.length} samples. A chart holds ${CHART_SLOT_LIMIT} at most, thus a table of fewer samples serves the reader.`,
             ),
         );
     }
+    const altered = alteredSamples(rows, sample.value.column, gene.value.column, klass.value.column);
+    // The matrix draws one cell for each gene and each sample, whether or not a row names the pair.
+    const genes = mostAltered(allGenes.value, altered, Math.floor(CHART_SLOT_LIMIT / samples.value.length));
+    const cut = genes.length < allGenes.value.length ? `the ${genes.length} most altered of ${allGenes.value.length} genes` : undefined;
 
     const cells = classCells(context.blockId, rows, sample.value.column, gene.value.column, klass.value.column);
     if (cells.isErr()) return err(cells.error);
@@ -163,7 +166,7 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
     const places = new Map(classes.map((name, place) => [name, place]));
 
     const data: Array<number[] | { name: string; value: number[] }> = [];
-    for (const [geneIndex, geneName] of genes.value.entries()) {
+    for (const [geneIndex, geneName] of genes.entries()) {
         for (const [sampleIndex, sampleName] of samples.value.entries()) {
             const name = cells.value.get(cellKey(sampleName, geneName));
             if (name === undefined) {
@@ -174,13 +177,13 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
         }
     }
 
-    const sampleTitle = `${categoryAxisName(context.labels, sample.value.column)} (n = ${samples.value.length})`;
+    const sampleTitle = `${categoryAxisName(context.labels, sample.value.column)} (n = ${samples.value.length})${cut === undefined ? "" : `, ${cut}`}`;
     const sampleAxis: EchartOption = { nameGap: SAMPLE_TITLE_GAP, axisLabel: { show: false }, axisTick: { show: false }, axisLine: { show: false } };
     const stripBand = tracks.value.length * STRIP_BAND_PCT;
     const stripShare = stripBand === 0 ? 0 : stripBand + STRIP_GAP_PCT;
     const legendNames = [...classes, ...trackValues].map((name) => categoryName(name));
     const band = legendBandPx(legendNames);
-    const body = (genes.value.length * ONCOPRINT_ROW_PX + band) / (1 - (MATRIX_TOP_PCT + stripShare) / 100);
+    const body = (genes.length * ONCOPRINT_ROW_PX + band) / (1 - (MATRIX_TOP_PCT + stripShare) / 100);
     const tall = body > CHART_BODY_PX;
     const bottom = tall ? (band / Math.min(body, CHART_BODY_MAX_PX)) * 100 : MATRIX_BOTTOM_PCT;
     const layout = { ...MATRIX_GRID, bottom: percentOf(bottom + stripShare) };
@@ -196,7 +199,7 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
         ],
         yAxis: [
             {
-                ...categoryAxis("y", genes.value, { topDown: true }),
+                ...categoryAxis("y", genes, { topDown: true }),
                 gridIndex: 0,
                 axisTick: { show: false },
                 axisLine: { show: false },
@@ -205,7 +208,7 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
                 axisLabel: { hideOverlap: true },
             },
             { ...valueAxis("y", COUNT_TITLE), gridIndex: 1, minInterval: 1, splitNumber: 2 },
-            { type: "category", gridIndex: 2, inverse: true, data: [...genes.value], show: false },
+            { type: "category", gridIndex: 2, inverse: true, data: [...genes], show: false },
             ...strips.yAxis,
         ],
         series: [
@@ -220,7 +223,7 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
                 data,
             },
             ...countSeries(rows, samples.value, sample.value.column, klass.value.column, classes, colors),
-            shareSeries(rows, samples.value, genes.value, sample.value.column, gene.value.column, klass.value.column),
+            shareSeries(altered, samples.value.length, genes),
             ...strips.series,
         ],
         legend: {
@@ -236,7 +239,8 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
             data: legendNames,
         },
     };
-    return ok(tall ? withFigureBody(option, body) : option);
+    const withCut = { ...option, [FIGURE_CUT_MEMBER]: cut };
+    return ok(tall ? withFigureBody(withCut, body) : withCut);
 }
 
 /**
@@ -385,18 +389,8 @@ function countSeries(
     }));
 }
 
-/**
- * The share bar at the right of the matrix: for each gene, the count of its altered samples over the count of
- * every sample of the table, with its percent text at the end of the bar.
- */
-function shareSeries(
-    rows: readonly ChartRow[],
-    samples: readonly (Cell | undefined)[],
-    genes: readonly (Cell | undefined)[],
-    sample: string,
-    gene: string,
-    klass: string,
-): EchartOption {
+/** The altered samples of each gene, by its name. */
+function alteredSamples(rows: readonly ChartRow[], sample: string, gene: string, klass: string): ReadonlyMap<string, ReadonlySet<string>> {
     const altered = new Map<string, Set<string>>();
     for (const row of rows) {
         if (classOf(row, klass) === undefined) continue;
@@ -405,7 +399,22 @@ function shareSeries(
         set.add(String(row[sample]));
         altered.set(key, set);
     }
-    const total = samples.length;
+    return altered;
+}
+
+/** At most `limit` genes, the ones with the most altered samples, in the order of `genes`. */
+function mostAltered(genes: readonly (Cell | undefined)[], altered: ReadonlyMap<string, ReadonlySet<string>>, limit: number): readonly (Cell | undefined)[] {
+    if (genes.length <= limit) return genes;
+    const countOf = (gene: Cell | undefined): number => altered.get(String(gene))?.size ?? 0;
+    const kept = new Set([...genes].sort((a, b) => countOf(b) - countOf(a)).slice(0, limit));
+    return genes.filter((gene) => kept.has(gene));
+}
+
+/**
+ * The share bar at the right of the matrix: for each gene, the count of its altered samples over the count of
+ * every sample of the table, with its percent text at the end of the bar.
+ */
+function shareSeries(altered: ReadonlyMap<string, ReadonlySet<string>>, total: number, genes: readonly (Cell | undefined)[]): EchartOption {
     return {
         type: "bar",
         xAxisIndex: 2,
