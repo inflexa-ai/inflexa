@@ -46,6 +46,7 @@ class Pages:
         self._of_size: dict[tuple[int, int], list[int]] = {}
         # The smaller pages that each page names, and the parts of the file that the library read.
         self._smaller: dict[int, list[int]] = {}
+        self._sorted: list[int] | None = None
         self._read: list[Range] = []
         self._kept = 0
         self._next: int = self._place.unpack_from(first, 8 if big else 4)[0]
@@ -89,24 +90,29 @@ class Pages:
         return data[:size], self._place.unpack_from(data, size)[0]
 
     def _smaller_of(self, entries: bytes) -> list[int]:
-        for tag, form, length, value in self._entry.iter_unpack(entries):
-            if tag == _SMALLER:
-                number = self._place if form in (16, 18) else struct.Struct(f"{self._place.format[0]}I")
-                size = length * number.size
-                if form not in (4, 13, 16, 18) or length > _MOST_SMALLER:
-                    self._remote.error = ReadError("unsupported", "layout")
-                    raise self._remote.error
-                if size > len(value):
-                    self._remote.seek(self._place.unpack(value)[0])
-                    value = self._remote.read(size)
-                # No page is at 0, and a program that stopped early leaves a 0 here.
-                return [place for (place,) in number.iter_unpack(value[:size]) if place]
-        return []
+        found = [entry for entry in self._entry.iter_unpack(entries) if entry[0] == _SMALLER]
+        if not found:
+            return []
+        [(_, form, length, value), *more] = found
+        number = self._place if form in (16, 18) else struct.Struct(f"{self._place.format[0]}I")
+        size = length * number.size
+        # Another reader can understand such a list in another way, and the reader must know each page of it.
+        if more or form not in ((4, 13, 16, 18) if 16 in self._forms else (4, 13)) or length > _MOST_SMALLER:
+            self._remote.error = ReadError("unsupported", "layout")
+            raise self._remote.error
+        if size > len(value):
+            self._remote.seek(self._place.unpack(value)[0])
+            value = self._remote.read(size)
+        # No page is at 0, and a program that stopped early leaves a 0 here.
+        return [place for (place,) in number.iter_unpack(value[:size]) if place]
 
-    def opened(self) -> list[int]:
-        """The smaller pages that the library can have opened, from the parts of the file that it read. It does not tell which ones."""
-        places = sorted({place for smaller in self._smaller.values() for place in smaller})
-        return sorted({place for start, end in self._read for place in places[bisect_left(places, start) : bisect_left(places, end)]})
+    def opened(self) -> set[int]:
+        """The smaller pages that the library can have opened since the last call, from the parts of the file that it read. It does not tell
+        which ones."""
+        if self._sorted is None or self._next:
+            self._sorted = sorted({place for smaller in self._smaller.values() for place in smaller})
+        places, read, self._read = self._sorted, self._read, []
+        return {place for start, end in read for place in places[bisect_left(places, start) : bisect_left(places, end)]}
 
     def of_size(self, size: tuple[int, int]) -> list[int]:
         """The pages of the file with this width and height, without the ones that only another page names."""

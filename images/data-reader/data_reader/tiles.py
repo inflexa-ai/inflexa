@@ -80,6 +80,17 @@ class Level(NamedTuple):
     height: int
 
 
+class _Look(NamedTuple):
+    """What some pages of a TIFF tell."""
+
+    pages: int
+    # Whether one of them says that it is a photo of the whole slide.
+    is_marked: bool
+    is_color: bool
+    has_tiles: bool
+    has_strips: bool
+
+
 class Image(NamedTuple):
     at: int
     name: str
@@ -149,6 +160,9 @@ class Images:
                     self._pages.setdefault(image_at, set()).add(entry["offset"])
                     if entry["kind"] == "pyramid-level" or image_at not in self._level_pages:
                         self._level_pages.setdefault(image_at, []).append(entry["offset"])
+        self._looks: dict[tuple[int, int], _Look] = {}
+        # The tags of the smaller pages that the library can have opened.
+        self._opened: list[dict[int, int]] = []
         self._images: dict[str, Image] = {}
         for at, told in enumerate(self._file.images):
             if not (places := self._places(at)):
@@ -235,32 +249,38 @@ class Images:
         The label can have the name of a patient. Each read of a pixel takes its level from this list, thus no other code asks what a photo
         is, and no answer tells that one is there."""
         sizes = [(level["size_x"], level["size_y"]) for level in self._file.levels(at)]
-        # Two images of a file can share a page, and the library lists it for the first one only.
-        whole = [] if self._tiff is None else _of_size(self._tiff, {*self._pages[at], *self._tiff.of_size(sizes[0])}, sizes[0])
+        whole = self._look(sizes[0])
         if self._can_show_the_label(at, whole):
             return []
         return [0, *(place for place in range(1, len(sizes)) if self._is_level(at, place, sizes, whole))]
 
-    def _can_show_the_label(self, at: int, pages: Sequence[dict[int, int]]) -> bool:
+    def _look(self, size: tuple[int, int]) -> _Look:
+        """What the pages of a size tell. The file tells only the page of the first plane, and two images of a file can share a page. Thus
+        each page of the size counts. A plate has hundreds of images of one size, and this looks at their pages one time."""
+        if size not in self._looks:
+            self._looks[size] = _look([] if self._tiff is None else [self._tiff.tags(page) for page in self._tiff.of_size(size)], size)
+        return self._looks[size]
+
+    def _can_show_the_label(self, at: int, whole: _Look) -> bool:
         """Whether an image is a photo of the label or of the whole slide, or can be one. The name tells it, a mark in a TIFF, or the slide
         of a Leica scanner. Else a picture in colors with no pixel of a scan can be a photo, when a scan or a larger image is beside it."""
         images = self._file.images
         told = images[at]
         # The library gives an image with a plane for each color as three channels, and so the colors of a LIF.
         has_planes = {channel.get("name") for channel in told["channels"]} >= {"Red", "Green", "Blue"}
-        is_color = told["samples_per_pixel"] >= 3 or has_planes or any(tags.get(COLORS) in (_RGB, _YCBCR) for tags in pages)
+        is_color = told["samples_per_pixel"] >= 3 or has_planes or whole.is_color
         if (is_color or told["size_c"] == 1) and _PHOTO_NAME.search(told.get("name") or ""):
             return True
-        if ((told.get("extra") or {}).get("scn") or {}).get("covers_slide") or any(map(_is_marked, pages)):
+        if ((told.get("extra") or {}).get("scn") or {}).get("covers_slide") or whole.is_marked:
             return True
         if not is_color or _is_scan(told):
             return False
         area = told["size_x"] * told["size_y"]
         return any(one["size_x"] * one["size_y"] > area or _is_scan(one) for one in images)
 
-    def _is_level(self, at: int, place: int, sizes: Sequence[tuple[int, int]], whole: Sequence[dict[int, int]]) -> bool:
+    def _is_level(self, at: int, place: int, sizes: Sequence[tuple[int, int]], whole: _Look) -> bool:
         """Whether a level of an image shows the same as the full image. It has the same proportions. In a TIFF, it also has no mark of a
-        photo, and tiles when the full image has them. `whole` has the tags of each page of the full image."""
+        photo, and tiles when the full image has them."""
         (width, height), (full_width, full_height) = sizes[place], sizes[0]
         # A writer rounds each side of a level up or down, by one pixel at most.
         if abs(width * full_height - height * full_width) > full_width + full_height:
@@ -268,9 +288,9 @@ class Images:
         if self._tiff is None:
             return True
         # The library names only the page of the first plane. It takes each other plane from a page of the same size, or refuses it.
-        others = self._tiff.of_size(sizes[place]) if len(whole) > 1 else []
-        pages = _of_size(self._tiff, {*self._level_pages[at][place : place + 1], *others}, sizes[place])
-        return bool(pages) and not _has_a_photo(pages, whole)
+        own = _look([self._tiff.tags(page) for page in self._level_pages[at][place : place + 1]], sizes[place])
+        looks = [own, self._look(sizes[place])] if whole.pages > 1 else [own]
+        return own.pages > 0 and not any(_has_a_photo(look, whole) for look in looks)
 
     def _check_pages(self, tiff: Pages, at: int, value_bytes: int, smallest: Level | None) -> bool:
         """Refuse what the library shows wrong or cannot hold, and tell whether the image is gray. `smallest` is the level that the reader
@@ -416,8 +436,8 @@ class Images:
             )
             if self._tiff and level:
                 # Each plane can have its own page for a level, and only now the reader can know it. No pixel of a photo goes out.
-                full, size = image.stored[0], image.stored[level]
-                if _has_a_photo(_of_size(self._tiff, self._tiff.opened(), size), _of_size(self._tiff, self._tiff.of_size(full), full)):
+                self._opened += [self._tiff.tags(page) for page in self._tiff.opened()]
+                if _has_a_photo(_look(self._opened, image.stored[level]), self._look(image.stored[0])):
                     raise ReadError("unsupported", "layout")
             return pixels.reshape(region[3], region[2], image.samples)
 
@@ -456,20 +476,22 @@ class Images:
         return np.stack(squares)
 
 
-def _of_size(tiff: Pages, places: Iterable[int], size: tuple[int, int]) -> list[dict[int, int]]:
-    """The tags of the pages that have a size."""
-    return [tags for tags in map(tiff.tags, places) if (tags[WIDTH], tags[HEIGHT]) == size]
+def _look(pages: Iterable[dict[int, int]], size: tuple[int, int]) -> _Look:
+    """What the pages tell that have a size."""
+    found = [tags for tags in pages if (tags[WIDTH], tags[HEIGHT]) == size]
+    in_tiles = sum(TILE_WIDTH in tags for tags in found)
+    return _Look(
+        len(found),
+        any(tags.get(PURPOSE, 0) & _PHOTO_PURPOSE for tags in found),
+        any(tags.get(COLORS) in (_RGB, _YCBCR) for tags in found),
+        in_tiles > 0,
+        in_tiles < len(found),
+    )
 
 
-def _has_a_photo(pages: Iterable[dict[int, int]], whole: Sequence[dict[int, int]]) -> bool:
+def _has_a_photo(level: _Look, whole: _Look) -> bool:
     """Whether a page of a level is a photo of the slide, beside the pages of the full image. A scanner writes a photo in strips."""
-    is_tiled = any(TILE_WIDTH in tags for tags in whole)
-    return any(_is_marked(tags) or (is_tiled and TILE_WIDTH not in tags) for tags in pages)
-
-
-def _is_marked(tags: dict[int, int]) -> bool:
-    """Whether a page of a TIFF says that it is a photo of the whole slide."""
-    return bool(tags.get(PURPOSE, 0) & _PHOTO_PURPOSE)
+    return level.is_marked or (whole.has_tiles and level.has_strips)
 
 
 def _is_scan(told: Any) -> bool:
