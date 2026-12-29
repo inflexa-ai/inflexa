@@ -10,7 +10,7 @@ import io
 import json
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any, NamedTuple
 
 import duckdb
@@ -18,11 +18,25 @@ from fsspec import AbstractFileSystem
 
 from data_reader.aggregate import corner, finite, named, refuse
 from data_reader.errors import ReadError
-from data_reader.limits import GROUPS, HEAD_BYTES, READ_BYTES, SCAN_MEMORY
+from data_reader.limits import ALTERED_CLASSES, ALTERED_GENES, ALTERED_SAMPLES, ANSWER_BYTES, GROUPS, HEAD_BYTES, READ_BYTES, SCAN_MEMORY
 from data_reader.remote import Remote
 from data_reader.report import Report
-from data_reader.request import Axis, Filter, InPlane, InRange, InRegion, InSet, IsBlank, NumberIs, OfColumn, Read, Shape, TextIs
-from data_reader.table_cell import EXACT, INFINITE, INTEGER, MISSING, NOT_ZERO, NUMERAL, number_of
+from data_reader.request import (
+    Alterations,
+    Axis,
+    Filter,
+    InPlane,
+    InRange,
+    InRegion,
+    InSet,
+    IsBlank,
+    NumberIs,
+    OfColumn,
+    Read,
+    Shape,
+    TextIs,
+)
+from data_reader.table_cell import EXACT, INFINITE, INTEGER, MISSING, NOT_ZERO, NUMERAL, SPACES, number_of
 from data_reader.tables import place_of
 
 _FILE = "remote://file"
@@ -60,6 +74,8 @@ _TEXT_TESTS = {
     "endsWith": "ends_with({0}, {1})",
 }
 
+
+_FIRST_ROWS = 1_000
 _LINE_END = re.compile(r"\r\n|\r|\n")
 
 
@@ -81,8 +97,12 @@ class Column(NamedTuple):
     is_number: str
 
 
+def _is_whole(number: str) -> str:
+    return f"abs({number}) <= {EXACT} AND trunc({number}) = {number}"
+
+
 def _whole(number: str) -> str:
-    return f"coalesce(bool_and(abs({number}) <= {EXACT} AND trunc({number}) = {number}), true)"
+    return f"coalesce(bool_and({_is_whole(number)}), true)"
 
 
 def _of_text(name: str, entry: str) -> Column:
@@ -219,6 +239,8 @@ class Scan:
                 if read.part:
                     refuse()
                 return json.dumps(self._aggregate(read)).encode()
+            case "alterations" if read.table == "" and isinstance(read.about, Alterations):
+                return json.dumps(self._alterations(read.about, read.filters), separators=(",", ":")).encode()
             case _:
                 raise ReadError("not_found", "name")
 
@@ -262,22 +284,9 @@ class Scan:
         return {"viewer": "table", "tables": [{"name": "", "rows": rows, "columns": described}]}
 
     def _aggregate(self, read: Read) -> dict[str, Any]:
-        groups = [one.rule.group[0] for one in read.filters if isinstance(one.rule, OfColumn) and one.rule.group]
-        asked = [*([] if read.by is None else [read.by]), *read.measures, *groups, *(name for one in read.filters for name in named(one))]
-        names = [column.name for column in self._columns]
-        used = {name: self._columns[place_of(names, name)] for name in asked}
-        columns = [*used.values()]
-        is_group = "true" if read.by is None else _whole(f"({used[read.by].number})")
-        [(rows, is_whole, *numbers)] = self._ask(
-            f"SELECT {', '.join(['count(*)', is_group, *(one.is_number for one in columns)])} FROM {self._source}"
-        )
-        self._numbers = {name for name, is_number in zip(used, numbers, strict=True) if is_number}
-        self._places = {name: f"v{at}" for at, name in enumerate(used)}
+        rows, is_whole, kept = self._kept([*([] if read.by is None else [read.by]), *read.measures], read.filters, read.by)
         if not self._numbers.issuperset(read.measures) or (read.by in self._numbers and not is_whole):
             refuse()
-
-        kept = " AND ".join(self._passing(one) for one in read.filters) or "true"
-        entries = ", ".join(f"{one.number if one.name in self._numbers else one.text} AS {self._places[one.name]}" for one in columns)
         measured = [
             f"count({v}), sum({v}), count(*) FILTER ({v} > 0), min({v}), median({v}), max({v})"
             for v in (self._places[name] for name in read.measures)
@@ -287,8 +296,7 @@ class Scan:
             group = f"CAST(CAST({group} AS BIGINT) AS VARCHAR)"
         most = GROUPS // max(1, len(read.measures))
         found = self._ask(
-            f"SELECT {', '.join([group, 'count(*)', *measured])} FROM (SELECT {entries or '1'} FROM {self._source}) WHERE {kept} "
-            f"GROUP BY {group} ORDER BY 1 NULLS FIRST LIMIT {most + 1}"
+            f"SELECT {', '.join([group, 'count(*)', *measured])} FROM {kept} GROUP BY {group} ORDER BY 1 NULLS FIRST LIMIT {most + 1}"
         )
         if len(found) > most:
             raise ReadError("too-large", "answer_size")
@@ -301,6 +309,100 @@ class Scan:
                 for name, count, *numbers in found
             ],
         }
+
+    def _kept(self, asked: Iterable[str], filters: Sequence[Filter], by: str | None = None) -> tuple[int, bool, str]:
+        """The count of all rows, whether `by` has only whole numbers, and SQL for the entries of the rows that pass the filters."""
+        groups = [one.rule.group[0] for one in filters if isinstance(one.rule, OfColumn) and one.rule.group]
+        names = [column.name for column in self._columns]
+        used = {name: self._columns[place_of(names, name)] for name in [*asked, *groups, *(name for one in filters for name in named(one))]}
+        # One text tells that a column has no numbers, and the test of each entry takes longer than all the rest.
+        tests = [one.is_number for one in used.values()]
+        [(_, *can_be)] = self._ask(f"SELECT {', '.join(['count(*)', *tests])} FROM (SELECT * FROM {self._source} LIMIT {_FIRST_ROWS})")
+        tests = [test if is_number else "false" for test, is_number in zip(tests, can_be, strict=True)]
+        is_group = "true" if by is None else _whole(f"({used[by].number})")
+        [(rows, is_whole, *numbers)] = self._ask(f"SELECT {', '.join(['count(*)', is_group, *tests])} FROM {self._source}")
+        self._numbers = {name for name, is_number in zip(used, numbers, strict=True) if is_number}
+        self._places = {name: f"v{at}" for at, name in enumerate(used)}
+        passes = " AND ".join(self._passing(one) for one in filters) or "true"
+        entries = ", ".join(f"{one.number if one.name in self._numbers else one.text} AS {self._places[one.name]}" for one in used.values())
+        return rows, is_whole, f"(SELECT {entries or '1'} FROM {self._source}) WHERE {passes}"
+
+    def _alterations(self, about: Alterations, filters: Sequence[Filter]) -> dict[str, Any]:
+        """The altered samples of some genes. No entry is an empty text, thus an empty one stands for a missing sample, gene, or class."""
+        rows, _, kept = self._kept([about.sample, about.gene, about.value, *about.tracks], filters)
+        spaces = self._bound(SPACES)
+        tracks = [f"nullif(trim({self._word(name)}, {spaces}), '')" for name in about.tracks]
+        ends = [f"{end}({track}) AS {end}{at}" for at, track in enumerate(tracks) for end in ("min", "max")]
+        self._ask(
+            f"CREATE TEMP TABLE pairs AS SELECT coalesce({self._word(about.sample)}, '') AS sample, coalesce({self._word(about.gene)}, '') "
+            f"AS gene, coalesce(trim({self._word(about.value)}, {spaces}), '') AS class, "
+            f"{', '.join(['count(*) AS rows', 'min(spot) AS spot', *ends])} "
+            f"FROM (SELECT *, row_number() OVER () AS spot FROM {kept}) GROUP BY 1, 2, 3"
+        )
+        self._values = []
+        columns = "".join(f", min(min{at}) AS track{at}, min(min{at}) <> max(max{at}) AS clash{at}" for at in range(len(tracks)))
+        for sql in (
+            f"samples AS SELECT sample, row_number() OVER (ORDER BY min(spot)) - 1 AS place{columns} FROM pairs GROUP BY sample",
+            "classes AS SELECT class, row_number() OVER (ORDER BY min(spot)) - 1 AS place FROM pairs WHERE class <> '' GROUP BY class",
+            "genes AS SELECT gene, count(DISTINCT sample) FILTER (class <> '') AS samples FROM pairs GROUP BY gene",
+        ):
+            self._ask(f"CREATE TEMP TABLE {sql}")
+        if about.genes is None:
+            order = "ORDER BY samples DESC, gene = '', gene"
+            drawn = f"SELECT *, row_number() OVER ({order}) - 1 AS place FROM genes ORDER BY place LIMIT {about.most}"
+        else:
+            named_ones = f"(SELECT unnest({self._bound([*about.genes])}::VARCHAR[]) AS gene, unnest(range({len(about.genes)})) AS place)"
+            drawn = f"SELECT gene, coalesce(samples, 0) AS samples, place FROM {named_ones} LEFT JOIN genes USING (gene)"
+        self._ask(f"CREATE TEMP TABLE drawn AS {drawn}")
+        self._values = []
+
+        genes = self._named("drawn", ["gene"], ALTERED_GENES, "samples")
+        samples = self._named("samples", ["sample", *(f"track{at}" for at in range(len(tracks)))], ALTERED_SAMPLES)
+        classes = self._named("classes", ["class"], ALTERED_CLASSES)
+        if tracks and self._ask(f"SELECT 1 FROM samples WHERE {' OR '.join(f'clash{at}' for at in range(len(tracks)))} LIMIT 1"):
+            refuse()
+        places = "FROM pairs JOIN samples USING (sample) JOIN classes USING (class)"
+        self._ask(
+            f"CREATE TEMP TABLE cells AS SELECT drawn.place AS gene, samples.place AS sample, list_sort(list(classes.place)) AS found "
+            f"{places} JOIN drawn USING (gene) GROUP BY 1, 2"
+        )
+        self._ask(
+            "CREATE TEMP TABLE counts AS SELECT samples.place AS sample, classes.place AS class, sum(rows)::BIGINT AS n "
+            f"{places} GROUP BY 1, 2"
+        )
+        # An entry of `cells` takes at least 6 bytes of the answer and 2 for each class, and one of `counts` takes 8.
+        [(least,)] = self._ask("SELECT (SELECT coalesce(sum(6 + 2 * len(found)), 0) FROM cells) + (SELECT 8 * count(*) FROM counts)")
+        if least > ANSWER_BYTES:
+            raise ReadError("too-large", "answer_size")
+        cells = self._ask("FROM cells ORDER BY gene, sample")
+        counts = self._ask("FROM counts ORDER BY sample, class")
+        [(matching, gene_count)] = self._ask("SELECT coalesce(sum(rows), 0)::BIGINT, (SELECT count(*) FROM genes) FROM pairs")
+        return {
+            "rows": rows,
+            "matching": matching,
+            "geneCount": gene_count,
+            "genes": [{"name": name or None, "samples": count} for name, count in genes],
+            "samples": [name or None for name, *_ in samples],
+            "classes": [name for (name,) in classes],
+            "cells": [[gene, sample, *words] for gene, sample, words in cells],
+            "counts": counts,
+            "tracks": [[values[at] for _, *values in samples] for at in range(len(tracks))],
+        }
+
+    def _named(self, table: str, texts: list[str], most: int, *more: str) -> list[tuple[Any, ...]]:
+        """The rows of a table in their order. Its texts come from the file, and they must fit into the answer before they come here."""
+        size = " + ".join(f"coalesce(strlen({one}), 0)" for one in texts)
+        [(count, letters)] = self._ask(f"SELECT count(*), coalesce(sum({size}), 0) FROM {table}")
+        if count > most or letters > ANSWER_BYTES:
+            raise ReadError("too-large", "answer_size")
+        return self._ask(f"SELECT {', '.join([*texts, *more])} FROM {table} ORDER BY place")
+
+    def _word(self, name: str) -> str:
+        """An entry as a name. A page has `1.0` and `1` as one number, and it writes no fraction for a whole one."""
+        place = self._places[name]
+        if name not in self._numbers:
+            return place
+        return f"CASE WHEN {_is_whole(place)} THEN CAST(CAST({place} AS BIGINT) AS VARCHAR) ELSE CAST({place} AS VARCHAR) END"
 
     def _passing(self, one: Filter) -> str:
         """SQL that is true or false for each row. A missing entry passes only the condition that asks for it."""

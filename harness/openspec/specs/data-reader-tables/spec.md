@@ -201,6 +201,34 @@ The read `aggregate` SHALL answer the same question for a table that the facts n
 - **WHEN** a question gives more than 100,000 groups
 - **THEN** the answer is `too-large`, and no part of the groups comes back
 
+### Requirement: The altered samples of genes
+
+The read `alterations` SHALL count the samples with an alteration for some genes of a Parquet or of a text file, over all rows that pass its filters. A client SHALL name the columns of the sample, the gene, and the class, and either the genes or how many of the most altered ones it takes, at most 60. A row with no class SHALL be no alteration, and its sample SHALL be in the answer. The answer SHALL have each class of a gene in a sample, and the altered rows of each sample and class over all genes. More than 100,000 samples, more than 50 classes, or an answer above 5 MB SHALL give `too-large`.
+
+#### Scenario: A whole cohort
+- **WHEN** a client asks for the 30 most altered genes of a MAF file with 1,611 genes
+- **THEN** the answer has 30 genes with the most altered first, the count 1,611, and all samples of the file
+
+#### Scenario: The same rows in the harness
+- **WHEN** a client asks for the genes of a table of the shared fixture `alterations.json`, as text, in gzip, or as Parquet
+- **THEN** each answer is the one of the fixture
+
+#### Scenario: Genes with the same count
+- **WHEN** some genes have the same count of altered samples, and only one of them fits
+- **THEN** the first one by its name is in the answer
+
+#### Scenario: A gene that the table does not have
+- **WHEN** a client names a gene that no row has
+- **THEN** the gene is in the answer with 0 samples
+
+#### Scenario: A track with two values
+- **WHEN** a sample has the sex `M` in one row and `F` in another one, and a client asks for this track
+- **THEN** the answer is `bad_request`
+
+#### Scenario: A file with other tables
+- **WHEN** a client asks for the alterations of a workbook or of a file of cells
+- **THEN** the answer is `not_found`
+
 ### Requirement: The data files of SAS, SPSS, and Stata
 
 For a SAS7BDAT, an XPT, a SAV, a ZSAV, or a DTA file, the reader SHALL name the viewer `table`, and give one table with an empty name. A column SHALL have the label of the file, when there is one, and the labels of its values. A row SHALL have the stored value and not its label.

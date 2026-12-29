@@ -40,6 +40,17 @@ type ReadRequest = {
         filters: CellFilter[] // 0 to 33, and a row passes each one
         part: number // 0 to parts - 1
       }
+    | {
+        kind: 'alterations'
+        table: '' // the one table of a Parquet or of a text file
+        sample: string // a column, as the next two
+        gene: string
+        value: string // the class of an alteration, for example Missense_Mutation
+        tracks: string[] // 0 to 4 columns with one value for each sample
+        genes: string[] | null // 1 to 60 different names, or null for the `most` genes with the most altered samples
+        most: number // 1 to 60
+        filters: CellFilter[] // as in `aggregate`
+      }
     // The place in `resolutions`, and the bins of the columns and of the rows, from 0 and without the last number.
     | { kind: 'contacts'; resolution: number; x: [number, number]; y: [number, number]; balanced: boolean }
     | {
@@ -126,7 +137,7 @@ type TextTest = 'contains' | 'notContains' | 'equals' | 'notEqual' | 'startsWith
 
 ### The answers
 
-`facts`, `features`, `rows`, `aggregate`, `trace`, `pairs`, `coverage`, `variants`, `volume`, and `measure` are `application/json`. The facts name the viewer, and each viewer has its own facts and reads:
+`facts`, `features`, `rows`, `aggregate`, `alterations`, `trace`, `pairs`, `coverage`, `variants`, `volume`, and `measure` are `application/json`. The facts name the viewer, and each viewer has its own facts and reads:
 
 ```ts
 type Facts = Cells | Tables | Tiles | Spectra | Contacts | Alignments | Variants | Volume | Summary
@@ -155,6 +166,18 @@ type Aggregate = {
     // A number that is not finite is null. `spread` is null for a group with no number, and for an answer with more than one part.
     measures: { count: number; sum: number | null; above: number; spread: { min: number | null; median: number | null; max: number | null } | null }[]
   }[] // only the groups with a row
+}
+
+type Alterations = {
+  rows: number // in the file
+  matching: number // the rows that pass the filters. All that follows is about them
+  geneCount: number // the different genes
+  genes: { name: string | null; samples: number }[] // the drawn ones, in the asked order or the most altered first, with their altered samples
+  samples: (string | null)[] // each sample, in the order of its first row
+  classes: string[] // in the order of their first row
+  cells: number[][] // [gene, sample, class, ...]: the places in the lists, for each altered pair of a drawn gene, with each of its classes
+  counts: [sample: number, class: number, rows: number][] // the altered rows of all genes, not only of the drawn ones
+  tracks: (string | null)[][] // for each track, the value of each sample
 }
 
 type Measure = {
@@ -300,6 +323,17 @@ An `aggregate` counts all rows of a table, or all cells of a file of cells, and 
 - A name of a column wins over a feature with the same name.
 - A filter that the reader does not know, a condition that does not fit the kind of its column, and a `part` after the last one give 400. A name that the file does not have gives 404.
 
+### The altered samples of genes
+
+`alterations` counts all rows of a table with one alteration in each row, for example a MAF file. It does not use `limit` and `region` of the request.
+
+- A row is an alteration when its class is not missing, and not only spaces. A row with no class names a sample with no alteration. This sample is in `samples`, because a share needs it: `genes[i].samples / samples.length`.
+- A missing sample or gene has the name `null`. Genes with the same count of altered samples are in the order of their names.
+- A name in `genes` that the table does not have comes back with 0 samples.
+- A track with two values for one sample gives 400.
+- More than 100,000 samples, more than 50 classes, and an answer above 5 MB give `too-large`.
+- Only a Parquet file and a text file have this read. Each other file and each other `table` give 404.
+
 ### The tables
 
 The files with a table are RDS and RData files with a data frame or a matrix, workbooks (XLSX, XLSM, XLSB, XLS, and ODS), Parquet files, text files (CSV, TSV, and MAF), and the data files of SAS (SAS7BDAT and XPT), SPSS (SAV and ZSAV), and Stata (DTA).
@@ -311,7 +345,7 @@ The files with a table are RDS and RData files with a data frame or a matrix, wo
 - An entry of a type that the reader does not know is the name of the type, for example `<list>`. It is never a number.
 - Each read unpacks the whole file, which can take seconds. Read only the rows that a person sees.
 
-A Parquet file and a text file have one table with the name `""`. They have the facts and `aggregate`, and no `rows`, because a page reads their rows itself.
+A Parquet file and a text file have one table with the name `""`. They have the facts, `aggregate`, and `alterations`, and no `rows`, because a page reads their rows itself.
 
 - The first record of a text file has the names of the columns, below the comments. Lines that start with `#` can be above the table, with empty lines between them. The ones right above the first line with no `#` belong to the table when they have as many entries as that line, and the first of these has the names, for example `#chrom`. Each other one is a comment, for example `#version 2.4`. A `#` in a later line is data.
 - A comment with a quote at the start of an entry, and a comment whose line has another end than the line of the names, give `unsupported`. A line with another quote does too when it has as many entries as the names, because it can be a row. The same is true for comments that take the first 4 MiB of the text.

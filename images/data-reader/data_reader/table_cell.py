@@ -11,6 +11,8 @@ NUMERAL = r" *[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)? *"
 INTEGER = r" *[+-]?[0-9]+ *"
 # The part of a numeral before its exponent, when it is not 0.
 NOT_ZERO = r"^[^eE]*[1-9]"
+# The letters that `trim` of a page takes from the ends of a text.
+SPACES = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 # The largest integer below which a double holds each integer.
 EXACT = 1 << 53
 
