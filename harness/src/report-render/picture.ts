@@ -10,6 +10,7 @@ import type { DrawTask, HostTaskAnswer, SvgPngTask, ViewCardTask, ViewFile } fro
 import { resolveReportAssetFromInstallation } from "./asset-lookup.js";
 import { PICTURE_FONT_ASSETS, PICTURE_WASM_ASSET, type ResolveReportAsset } from "./assets.js";
 import { imageBox } from "./figure-image.js";
+import { FEWER_MARKS } from "./mark-limits.js";
 import type { ViewFiles } from "./view-card.js";
 import { shortText } from "./view-facts.js";
 
@@ -150,6 +151,7 @@ function pictureLibrary(resolveAsset: ResolveReportAsset): Result<PictureLibrary
 }
 
 function drawFailure({ kind }: HostTaskFailure, costsLessWithFewerPoints: boolean): string {
-    const advice = costsLessWithFewerPoints && (kind === "out_of_memory" || kind === "timed_out") ? "; plot fewer points" : "";
-    return `the picture did not draw (${kind.replaceAll("_", " ")})${advice}`;
+    if (costsLessWithFewerPoints && (kind === "out_of_memory" || kind === "timed_out"))
+        return `the chart has more marks than a picture can hold; ${FEWER_MARKS}`;
+    return `the picture did not draw (${kind.replaceAll("_", " ")})`;
 }

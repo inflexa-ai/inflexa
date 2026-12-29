@@ -116,7 +116,7 @@ function pixelPair(values: readonly number[] | number): [number, number] {
  * The runtime types each item dimension as its parsed value, and the derivation writes numbers alone,
  * thus the number and text conversions read the same values that the raw API gives.
  */
-function rendererApi(api: Echarts.CustomSeriesRenderItemAPI): RenderApi {
+export function rendererApi(api: Echarts.CustomSeriesRenderItemAPI): RenderApi {
     return {
         value: (dimension) => Number(api.value(dimension)),
         coord: (point) => pixelPair(api.coord(point)),
