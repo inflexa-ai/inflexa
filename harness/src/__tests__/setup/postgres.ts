@@ -40,11 +40,13 @@ const POSTGRES_READY_LOG = /database system is ready to accept connections/;
  * pair and `afterEach(drop)` to tear it down.
  */
 
+import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { GenericContainer, Wait } from "testcontainers";
 import { Pool, type PoolConfig } from "pg";
 import { initCortexState } from "../../state/init.js";
+import { readSchemaCopy } from "./schema-copy.js";
 import { assertDatabaseIsDedicated, databaseLabel } from "./require-dedicated-database.js";
 import { assertContainerWillBeReaped } from "./require-reaper.js";
 import { removeAtProcessEnd } from "./test-container.js";
@@ -178,17 +180,49 @@ export async function getTestPool(): Promise<Pool> {
 
 let _schemaCounter = 0;
 
-/**
- * Create a uniquely-named Postgres schema, initialize Cortex state DDL
- * inside it, and return a pool whose default `search_path` points at the
- * new schema. The caller wires the returned `drop` into `afterEach` to
- * tear the schema down.
- */
-export async function withSchema(testName: string): Promise<{
+export type TestSchema = {
     pool: Pool;
     schemaName: string;
     drop: () => Promise<void>;
-}> {
+};
+
+let _schemaCopyPromise: Promise<string> | undefined;
+
+/** The migrations run one time for each module registry. Each later schema is a copy of what they made. */
+function migratedSchemaCopy(): Promise<string> {
+    _schemaCopyPromise ??= (async () => {
+        const migrated = await withMigratedSchema("migrated");
+        try {
+            return await readSchemaCopy(migrated.pool);
+        } finally {
+            await migrated.drop();
+        }
+    })().catch((cause: unknown) => {
+        // The next schema tries again, thus one lost connection does not fail each later test of the process.
+        _schemaCopyPromise = undefined;
+        throw cause;
+    });
+    return _schemaCopyPromise;
+}
+
+/**
+ * Create a uniquely-named Postgres schema with the tables of the Cortex state,
+ * and return a pool whose default `search_path` points at the new schema. The
+ * caller wires the returned `drop` into `afterEach` to tear the schema down.
+ */
+export async function withSchema(testName: string): Promise<TestSchema> {
+    const copy = await migratedSchemaCopy();
+    return newSchema(testName, async (pool) => {
+        await pool.query(copy);
+    });
+}
+
+/** The same as {@link withSchema}, but the migrations themselves make the tables. */
+export function withMigratedSchema(testName: string): Promise<TestSchema> {
+    return newSchema(testName, (pool) => initCortexState(pool));
+}
+
+async function newSchema(testName: string, makeTables: (pool: Pool) => Promise<void>): Promise<TestSchema> {
     const base = await getTestPool();
     const safeName = testName
         .toLowerCase()
@@ -196,7 +230,7 @@ export async function withSchema(testName: string): Promise<{
         .map((char) => ((char >= "a" && char <= "z") || (char >= "0" && char <= "9") || char === "_" ? char : "_"))
         .join("")
         .slice(0, 40);
-    const schemaName = `t_${safeName}_${Date.now().toString(36)}_${_schemaCounter++}`;
+    const schemaName = `t_${safeName}_${randomUUID().slice(0, 8)}_${_schemaCounter++}`;
 
     await base.query(`CREATE SCHEMA "${schemaName}"`);
 
@@ -214,14 +248,21 @@ export async function withSchema(testName: string): Promise<{
         options: `-c search_path=${schemaName},public`,
     });
 
-    await initCortexState(pool);
-
     const drop = async (): Promise<void> => {
         await pool.end().catch(() => {
             /* already closed */
         });
         await base.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     };
+
+    try {
+        await makeTables(pool);
+    } catch (cause) {
+        await drop().catch(() => {
+            /* the failed setup is the error to report */
+        });
+        throw cause;
+    }
 
     return { pool, schemaName, drop };
 }
