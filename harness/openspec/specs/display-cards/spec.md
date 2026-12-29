@@ -80,7 +80,7 @@ A path that the session cannot read, the root of an analysis, and the root of an
 
 The marker `fromAnalysis` of an entry MUST reach the client on the stream and MUST be in the message after a reload of the transcript. The marker MUST have the id of the analysis. Its name is optional: a host can give only the id, and a client MUST take such a card. `show` MUST give the name. When a later card of one message takes a file from an earlier card, two entries MUST count as one file only when their analysis and their path are equal.
 
-A later chart of one message MUST take its table from the card of the script that wrote it, and a card that then holds only the script MUST go. Each other file of the script MUST stay in that card, with the script. Only a file in the folder of the conversation of the script can leave the card, because the path of another file can name a file of another analysis too. A chart MUST NOT take a file from a card of `show`. The parts of the message MUST stay as they are, because a client can read the files of a script from them.
+A later chart of one message MUST take each table that it reads, also a tree or a track, from the card of the script that wrote it, and a card that then holds only the script MUST go. Each other file of the script MUST stay in that card, with the script. Only a file in the folder of the conversation of the script can leave the card, because the path of another file can name a file of another analysis too. A chart MUST NOT take a file from a card of `show`. The parts of the message MUST stay as they are, because a client can read the files of a script from them.
 
 #### Scenario: A reload keeps the analysis of a file
 
@@ -99,6 +99,12 @@ A later chart of one message MUST take its table from the card of the script tha
 - **GIVEN** a message with the card of a script that wrote `counts.csv`, and a later chart of `counts.csv`
 - **WHEN** a client asks which cards lost a file to a later card
 - **THEN** the card of the script goes, and the chart is the one card
+
+#### Scenario: The other tables of a chart
+
+- **GIVEN** a message with the card of a script that wrote `mutations.csv` and `domains.csv`, and a later chart of both
+- **WHEN** a client asks which cards lost a file to a later card
+- **THEN** the card of the script goes
 
 #### Scenario: A file that the person asked for
 

@@ -393,6 +393,12 @@ export const ViewChartSchema = z.discriminatedUnion("type", [heatmap, ...Object.
 export type ViewChart = z.infer<typeof ViewChartSchema>;
 export type ViewChartType = ViewChart["type"];
 
+/** The files that a chart reads beside its table. */
+export function pathsOfChart(chart: ViewChart | null): string[] {
+    const { trees, tests, track } = { trees: undefined, tests: undefined, track: undefined, ...chart };
+    return [trees?.x, trees?.y, tests, track].flatMap((file) => (file === undefined ? [] : [file.dataPath]));
+}
+
 /**
  * A file that a tab shows. `path` is the path that an agent names, `/{analysisId}/...` or `/project/{indexRootId}/...`, thus it tells
  * whether the file is of the analysis or of the project. `version` is null when the host has none.
@@ -559,8 +565,7 @@ const GENOME_TRACKS = ["genes", "coverage", "reads", "variants"] as const;
 
 const labelPoints = listOf(ViewRowSchema, MAX_VIEW_NAMES).describe("The points that show their name beside them.");
 
-const CELL_COLUMN =
-    "A column is one of the cells, else the names of the cells (the name of the index in the file, or `cell`), else the gene of that name.";
+const CELL_COLUMN = "A column is one of the cells, else the names of the cells (the name of the index in the file, or `cell`), else the gene of that name.";
 
 export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({

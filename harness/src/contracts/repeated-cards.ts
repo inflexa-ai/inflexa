@@ -2,6 +2,7 @@
 
 import type { FileReferenceEntry, FileReferencePart, KnownChatPart } from "./chat-parts.js";
 import { isKnownPartType } from "./part-registry.js";
+import { pathsOfChart } from "./view.js";
 
 // The guard narrows by the registry key alone, the same as `isKnownPartFrame`: `checkChatPart` checks the payload of a
 // known part where the part arrives, thus a part with a known key in a message carries the checked shape.
@@ -49,8 +50,8 @@ function isScript({ path }: FileReferenceEntry): boolean {
  * with `show` beside its text. The latest card keeps the file. A later message can show the file again on purpose,
  * thus the check stays inside one message.
  *
- * A later chart takes its table from the card of the script only, and the script alone is no card then. Thus a table
- * that only feeds a chart stays quiet, and a file that the agent shows keeps its card.
+ * A later chart takes each table that it reads from the card of the script only, and the script alone is no card then.
+ * Thus a table that only feeds a chart stays quiet, and a file that the agent shows keeps its card.
  */
 export function supersededFileReferences(parts: readonly { readonly type: string }[]): ReadonlyMap<number, FileReferencePart | null> {
     const later = new Set<string>();
@@ -60,8 +61,9 @@ export function supersededFileReferences(parts: readonly { readonly type: string
         const part = parts[index];
         if (part === undefined || !isKnownPart(part)) continue;
         if (part.type === "data-presentation" && part.liveView?.view.kind === "table") {
+            const { source, chart } = part.liveView.view;
             // A view names its file with the analysis, and the card of a script names it below the folder of the analysis.
-            charted.add(part.liveView.view.source.path.split("/").slice(2).join("/"));
+            for (const path of [source.path, ...pathsOfChart(chart)]) charted.add(path.split("/").slice(2).join("/"));
         }
         if (part.type !== "data-file-reference") continue;
         const script = part.files.find(isScript);
