@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { z } from "zod";
 
+import { parseJsonAs } from "../../lib/parse-json.js";
 import { datasetFileOf, FileRegionsSchema, NewFileRegionSchema, reloadMessageOf, UpdateFileRegionSchema } from "../file-regions.js";
 import { ViewSchema } from "../view.js";
 
@@ -70,6 +72,67 @@ describe("a new region", () => {
         expect(refusalOf(region({ versionTag: "" }))).toBe("versionTag");
         expect(refusalOf(region({ versionTag: null }))).toBe("accepted");
         expect(refusalOf(region({ place: { kind: "cells", map: "", corners: square } }))).toBe("place.map");
+    });
+});
+
+describe("a region of many outlines", () => {
+    const outlines = (count: number): number[][][] => Array.from({ length: count }, (_, at) => square.map(([x = 0, y = 0]) => [x + 20 * at, y]));
+    const cells = { kind: "cells", map: "X_umap", corners: square };
+
+    it("scenario: The largest nuclei", () => {
+        for (const place of [
+            { ...image, moreOutlines: outlines(49) },
+            { ...cells, moreOutlines: outlines(1) },
+        ]) {
+            expect(NewFileRegionSchema.parse(region({ place }))).toMatchObject({ place });
+        }
+    });
+
+    it("scenario: An outline too many", () => {
+        expect(refusalOf(region({ place: { ...image, moreOutlines: outlines(99) } }))).toBe("accepted");
+        expect(refusalOf(region({ place: { ...image, moreOutlines: outlines(100) } }))).toBe("place.moreOutlines");
+        expect(refusalOf(region({ place: { ...image, moreOutlines: [] } }))).toBe("place.moreOutlines");
+        expect(refusalOf(region({ place: { ...image, moreOutlines: null } }))).toBe("place.moreOutlines");
+    });
+
+    it("scenario: A list that is far too long", () => {
+        const long = Array.from({ length: 200_000 }, () => 1);
+        const issuesOf = (place: object): number => NewFileRegionSchema.safeParse(region({ place })).error?.issues.length ?? 0;
+        for (const place of [
+            { ...image, corners: long },
+            { ...image, moreOutlines: long },
+            { ...image, moreOutlines: [long] },
+            { kind: "cell_groups", column: "leiden", values: long },
+        ]) {
+            const issues = issuesOf(place);
+            expect(issues).toBeGreaterThan(0);
+            expect(issues).toBeLessThanOrEqual(102);
+        }
+    });
+
+    it("checks each outline as the first one", () => {
+        expect(refusalOf(region({ place: { ...image, moreOutlines: [square, square.slice(0, 2)] } }))).toBe("place.moreOutlines.1");
+        expect(refusalOf(region({ place: { ...cells, moreOutlines: [[...square, [0, 0]]] } }))).toBe("place.moreOutlines.0");
+        expect(refusalOf(region({ place: { ...volume, moreOutlines: [volume.corners] } }))).toBe("place");
+    });
+});
+
+describe("a region of groups of cells", () => {
+    const groups = (values: readonly string[], members: object = {}): object => ({ kind: "cell_groups", column: "leiden", values, ...members });
+    const names = (count: number): string[] => Array.from({ length: count }, (_, at) => String(at));
+
+    it("scenario: Two clusters", () => {
+        const place = groups(["3", "7"]);
+        expect(NewFileRegionSchema.parse(region({ place }))).toMatchObject({ place });
+        expect(refusalOf(region({ place: groups(["3"], { map: "X_umap" }) }))).toBe("place");
+    });
+
+    it("scenario: Too many groups", () => {
+        expect(refusalOf(region({ place: groups(names(100)) }))).toBe("accepted");
+        expect(refusalOf(region({ place: groups(names(101)) }))).toBe("place.values");
+        expect(refusalOf(region({ place: groups([]) }))).toBe("place.values");
+        expect(refusalOf(region({ place: groups(["x".repeat(65_537)]) }))).toBe("place.values");
+        expect(refusalOf(region({ place: groups(["a\u0000"]) }))).toBe("place");
     });
 });
 
@@ -186,6 +249,45 @@ describe("the regions that an app reads", () => {
         expect(unknown).toEqual({ kind: "unknown", stored: "sphere" });
         // A host that is older than the region gives it on to an app, thus the second read keeps the raw kind.
         expect(FileRegionsSchema.parse({ regions }).regions).toEqual(regions);
+    });
+
+    it("scenario: An app of an earlier version", () => {
+        // The places of 0.69.0 that this file can have, with its way to read a place that it does not know.
+        const corners = z
+            .array(z.tuple([z.number(), z.number()]))
+            .min(3)
+            .max(64);
+        const earlier = z.union([
+            z.discriminatedUnion("kind", [
+                z.strictObject({
+                    kind: z.literal("image"),
+                    image: z.string().nullable(),
+                    layers: z.tuple([z.int(), z.int()]).nullable(),
+                    corners,
+                }),
+                z.strictObject({ kind: z.literal("cells"), map: z.string(), corners }),
+            ]),
+            z.looseObject({ kind: z.string() }).transform(({ kind }) => ({ kind: "unknown", stored: kind })),
+        ]);
+        const one = { kind: "cells", map: "X_umap", corners: square };
+        const given = FileRegionsSchema.parse({
+            regions: [
+                stored(image),
+                stored(one),
+                stored({ ...image, moreOutlines: [square] }),
+                stored({ ...one, moreOutlines: [square] }),
+                stored({ kind: "cell_groups", column: "leiden", values: ["3"] }),
+            ],
+        });
+        const read = parseJsonAs(JSON.stringify(given), z.object({ regions: z.array(z.object({ place: earlier })) }));
+        const places: unknown[] = read.regions.map(({ place }) => place);
+        expect(places).toEqual([
+            image,
+            one,
+            { kind: "unknown", stored: "image" },
+            { kind: "unknown", stored: "cells" },
+            { kind: "unknown", stored: "cell_groups" },
+        ]);
     });
 
     it("scenario: The two meanings of rows", () => {

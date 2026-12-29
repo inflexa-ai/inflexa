@@ -24,6 +24,7 @@ import {
     lassoCorners,
     lassoRule,
     nonEmpty,
+    MAX_FILTER_ITEMS,
     orNull,
     partRange,
     RANGE_ENDS,
@@ -32,15 +33,13 @@ import {
     ViewRegionSchema,
 } from "./row-rules.js";
 
-export { isInRange, lassoTest, MAX_LASSO_CORNERS, ViewRegionSchema, type LassoRule, type ViewGroup, type ViewRegion } from "./row-rules.js";
+export { isInRange, lassoTest, MAX_FILTER_ITEMS, MAX_LASSO_CORNERS, ViewRegionSchema, type LassoRule, type ViewGroup, type ViewRegion } from "./row-rules.js";
 
 /** The version of the shape. Each holder of a `View` keeps the version beside it: the reference of a message, and the state of an app. */
 export const VIEW_VERSION = 1;
 
 /** The names of a selection, of the labels, and of the values of a column. */
 export const MAX_VIEW_NAMES = 50;
-/** The rows that one filter names, and the values of one filter. */
-export const MAX_FILTER_ITEMS = 100;
 export const MAX_VIEW_FILTERS = 32;
 /** The genes that the table of the cells shows as columns. */
 export const MAX_TABLE_GENES = 50;

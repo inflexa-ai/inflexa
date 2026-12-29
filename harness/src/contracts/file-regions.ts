@@ -1,6 +1,6 @@
 /**
- * A region: a named shape that a person, or an agent for a person, drew on a file. It serves an image, a volume, a
- * map of cells, and a table with its charts. The routes of each host and the apps take these schemas, thus each host gives the same bodies.
+ * A region: one or more named shapes that a person, or an agent for a person, drew on a file, or what they picked in it by
+ * its values. It serves an image, a volume, a map of cells, and a table with its charts. The routes of each host and the apps take these schemas, thus each host gives the same bodies.
  *
  * Browser-safe: imports only `zod` and the modules beside it.
  */
@@ -8,7 +8,7 @@
 import { z } from "zod";
 
 import { slicesOf } from "./dataset-slices.js";
-import { boxRule, column, lassoRule, valuesRule } from "./row-rules.js";
+import { boxRule, column, lassoRule, MAX_FILTER_ITEMS, valuesRule } from "./row-rules.js";
 
 export { slicesOf } from "./dataset-slices.js";
 
@@ -16,11 +16,14 @@ export { slicesOf } from "./dataset-slices.js";
 export const MAX_FILE_REGIONS = 200;
 export const MIN_REGION_CORNERS = 3;
 export const MAX_REGION_CORNERS = 64;
-/** The names of one region of a table, and the characters of all its names together. */
+/** The outlines of one region, with the first one. */
+export const MAX_REGION_OUTLINES = 100;
+/** The names of one region of a table. */
 export const MAX_REGION_NAMES = 1_000;
+/** The characters of all names of one region together. */
 export const MAX_REGION_NAME_CHARS = 65_536;
-/** The bytes of the places of all regions on the table of one file, because one read gives them all. */
-export const MAX_TABLE_REGION_BYTES = 1024 * 1024;
+/** The bytes of the places of all regions of one file, because one read gives them all. */
+export const MAX_FILE_REGION_BYTES = 1024 * 1024;
 
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- no builtin tests a set of code points: the control characters, the separators of lines, and the marks of a text direction, which can show a name as another one. With `u`, `Cs` is only an unpaired surrogate.
 const REFUSED = /[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c\ufeff]/u;
@@ -42,9 +45,24 @@ function isOpen(corners: readonly (readonly number[])[]): boolean {
     return first === undefined || last === undefined || first.some((value, axis) => value !== last[axis]);
 }
 
+/**
+ * A list of `least` to `most` entries. `z.array` looks at each entry before it looks at the length, and it reports each wrong
+ * one. The cut leaves one entry too many, thus a long list is still refused for its length, at a bounded cost.
+ */
+// oxlint-disable-next-line typescript/explicit-function-return-type -- the shape of the schema is the type.
+const shortList = <Entry extends z.ZodType>(entry: Entry, least: number, most: number) =>
+    z.preprocess((value: unknown) => (Array.isArray(value) && value.length > most ? value.slice(0, most + 1) : value), z.array(entry).min(least).max(most));
+
 /** The shape closes itself, thus the last corner is not the first one again. */
-const cornersOf = <Corner extends z.ZodType<readonly number[]>>(corner: Corner): z.ZodArray<Corner> =>
-    z.array(corner).min(MIN_REGION_CORNERS).max(MAX_REGION_CORNERS).refine(isOpen, { message: "the last corner is not the first one again" });
+// oxlint-disable-next-line typescript/explicit-function-return-type -- the shape of the schema is the type.
+const cornersOf = <Corner extends z.ZodType<readonly number[]>>(corner: Corner) =>
+    shortList(corner, MIN_REGION_CORNERS, MAX_REGION_CORNERS).refine(isOpen, { message: "the last corner is not the first one again" });
+
+/**
+ * The outlines after `corners`, and a point is in the region when it is in one of them. A region with one outline has no such
+ * member, and never null: a reader of an earlier version takes a place with a member that it does not know for an unknown one.
+ */
+const moreOutlines = shortList(cornersOf(RegionPairSchema), 1, MAX_REGION_OUTLINES - 1).optional();
 
 /** The first and the last layer, both in it. Null is all layers. */
 const layers = z
@@ -54,10 +72,11 @@ const layers = z
 
 export const VOLUME_PLANES = ["axial", "coronal", "sagittal"] as const;
 
-const namesRule = valuesRule(MAX_REGION_NAMES).refine(({ values }) => values.reduce((sum, value) => sum + value.length, 0) <= MAX_REGION_NAME_CHARS, {
-    message: `at most ${String(MAX_REGION_NAME_CHARS)} characters of names`,
-    path: ["values"],
-});
+const hasShortNames = ({ values }: { readonly values: readonly string[] }): boolean =>
+    values.reduce((sum, value) => sum + value.length, 0) <= MAX_REGION_NAME_CHARS;
+const LONG_NAMES = { message: `at most ${String(MAX_REGION_NAME_CHARS)} characters of names`, path: ["values"] };
+
+const namesRule = valuesRule(MAX_REGION_NAMES).refine(hasShortNames, LONG_NAMES);
 
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- with `u`, `Cs` is only an unpaired surrogate, and the target of the library has no `isWellFormed`.
 const UNPAIRED = /\p{Cs}/u;
@@ -69,6 +88,8 @@ function textsOfRule(rule: z.infer<typeof tableRule>): (string | null | undefine
     if (rule.kind === "box" || rule.kind === "lasso") return [rule.x.column, rule.y.column];
     return [rule.column, rule.group?.column, rule.group?.value, ...rule.values];
 }
+
+const STORABLE = { message: "no NUL character and no unpaired surrogate" };
 
 const tableRule = z.discriminatedUnion("kind", [boxRule, lassoRule, namesRule]);
 
@@ -83,22 +104,31 @@ const tablePlace = z
         nameColumn: column().nullable(),
         rule: tableRule,
     })
-    .refine(({ sheet, nameColumn, rule }) => [sheet, nameColumn, ...textsOfRule(rule)].every(isStorable), {
-        message: "no NUL character and no unpaired surrogate",
-    });
+    .refine(({ sheet, nameColumn, rule }) => [sheet, nameColumn, ...textsOfRule(rule)].every(isStorable), STORABLE);
 export type TableRegionPlace = z.infer<typeof tablePlace>;
+
+/**
+ * The cells whose value in a column is one of the values, thus the region is the same on each map. One `set` condition of a
+ * view holds each of its names.
+ */
+const cellGroupsPlace = z
+    .strictObject({ kind: z.literal("cell_groups"), column: column(), values: shortList(z.string(), 1, MAX_FILTER_ITEMS) })
+    .refine(hasShortNames, LONG_NAMES)
+    .refine(({ column, values }) => [column, ...values].every(isStorable), STORABLE);
+export type CellGroupsPlace = z.infer<typeof cellGroupsPlace>;
 
 /** Where a region is. The unit of the corners belongs to the kind. */
 export const RegionPlaceSchema = z.discriminatedUnion("kind", [
     /** The corners are pixels of the full image. `image` is the name of the image in the file, or null for its first image. */
-    z.strictObject({ kind: z.literal("image"), image: text(200).nullable(), layers, corners: cornersOf(RegionPairSchema) }),
+    z.strictObject({ kind: z.literal("image"), image: text(200).nullable(), layers, corners: cornersOf(RegionPairSchema), moreOutlines }),
     /**
      * The corners are on one slice, which can be at an angle to the patient. `through` is a point on the last slice, or
      * null for one slice. `plane` is the plane of the viewer.
      */
     z.strictObject({ kind: z.literal("volume"), plane: z.enum(VOLUME_PLANES), corners: cornersOf(RegionPointSchema), through: RegionPointSchema.nullable() }),
     /** The corners are coordinates of the map. */
-    z.strictObject({ kind: z.literal("cells"), map: text(200), corners: cornersOf(RegionPairSchema) }),
+    z.strictObject({ kind: z.literal("cells"), map: text(200), corners: cornersOf(RegionPairSchema), moreOutlines }),
+    cellGroupsPlace,
     tablePlace,
 ]);
 export type RegionPlace = z.infer<typeof RegionPlaceSchema>;
@@ -145,7 +175,7 @@ export function reloadMessageOf(error: z.ZodError): string | undefined {
     return error.issues.find(({ path }) => path[0] === "updatedAt")?.message;
 }
 
-/** A place of a kind that a newer version stored. `stored` is that kind. One such region must not hide the other ones of its file. */
+/** A place that a newer version stored, of a kind or with a member that this one does not know. `stored` is that kind. One such region must not hide the other ones of its file. */
 const unknownPlace = z.strictObject({ kind: z.literal("unknown"), stored: z.string() });
 const anyPlace = z.union([
     RegionPlaceSchema,

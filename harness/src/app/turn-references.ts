@@ -60,7 +60,7 @@ const OPEN_VIEW_LEAD =
 
 const NO_OPEN_VIEW = "The app added this: the person had no file open when they sent the message above.";
 
-type ShapeKind = Exclude<RegionPlace["kind"], "table">;
+type ShapeKind = Exclude<RegionPlace["kind"], "table" | "cell_groups">;
 const SHAPE_HOLDERS: Readonly<Record<ShapeKind, string>> = { image: "the image", volume: "the scan", cells: "the map of cells" };
 
 /** The record of a view whose file the person of the turn cannot read. */

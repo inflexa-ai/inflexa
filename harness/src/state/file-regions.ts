@@ -3,9 +3,9 @@
  * gives for its file, thus a rename of the file changes no row. No row has a foreign key, thus a region stays when an
  * index root goes.
  *
- * Order of the locks: a new region, and a change to a place of a table, take the advisory lock of the project and key,
- * then write the one row. A rename and a change to a place of another kind lock only the row. No statement holds two
- * rows, and no cleanup or removal deletes a region.
+ * Order of the locks: a new region, and each change of a place, take the advisory lock of the project and key, then
+ * write the one row. A rename and a delete of one region lock only the row. Only the delete of a project holds more than
+ * one row, and it takes no advisory lock, thus these locks make no cycle. No cleanup or removal deletes a region.
  */
 
 import { randomUUID } from "node:crypto";
@@ -17,7 +17,7 @@ import {
     DrawnRegionSchema,
     FileRegionSchema,
     MAX_FILE_REGIONS,
-    MAX_TABLE_REGION_BYTES,
+    MAX_FILE_REGION_BYTES,
     UpdateFileRegionSchema,
     type DrawnRegion,
     type FileRegion,
@@ -94,15 +94,15 @@ export function listFileRegions(q: Querier, file: RegionFile): ResultAsync<FileR
 }
 
 /**
- * One statement: give the row that holds the id, else write the region when the file has less than the count limit and,
- * for a place of a table, when the places of its tables stay in the size limit. An answer with no id is a limit. The
- * caller holds the lock of the key, thus the count and the sum see each earlier region.
+ * One statement: give the row that holds the id, else write the region when the file has less than the count limit and
+ * its places stay in the size limit. An answer with no id is a limit. The caller holds the lock of the key, thus the
+ * count and the sum see each earlier region.
  */
 const MAKE_REGION = `WITH held AS (
         SELECT ${COLUMNS}, (project_id = $2 AND file_key = $3) AS same_file
         FROM cortex_file_regions WHERE id = $1
     ), used AS (
-        SELECT count(*) AS regions, COALESCE(sum(octet_length(place::text)) FILTER (WHERE place ->> 'kind' = 'table'), 0) AS table_bytes
+        SELECT count(*) AS regions, COALESCE(sum(octet_length(place::text)), 0) AS bytes
         FROM cortex_file_regions WHERE file_key = $3 AND project_id = $2
     ), added AS (
         INSERT INTO cortex_file_regions (id, project_id, file_key, name, version_tag, place, author, by_agent)
@@ -110,7 +110,7 @@ const MAKE_REGION = `WITH held AS (
         FROM used
         WHERE NOT EXISTS (SELECT FROM held)
           AND used.regions < $9::int
-          AND ($6::jsonb ->> 'kind' <> 'table' OR used.table_bytes + octet_length($6::jsonb::text) <= $10::int)
+          AND used.bytes + octet_length($6::jsonb::text) <= $10::int
         RETURNING ${COLUMNS}, true AS same_file
     )
     SELECT used.regions >= $9::int AS count_reached, r.*
@@ -133,7 +133,7 @@ function insertRegion(client: TransactionQuerier, file: RegionFile, write: NewRe
                 write.author,
                 write.byAgent,
                 MAX_FILE_REGIONS,
-                MAX_TABLE_REGION_BYTES,
+                MAX_FILE_REGION_BYTES,
             ],
         });
         const row = rows[0];
@@ -199,8 +199,8 @@ function lockKeyOfRegion(client: TransactionQuerier, projectId: string, regionId
 
 /**
  * No row in the answer is a region that is gone. A refused change gives its reason with the row that `held` locked, which
- * can be newer than the snapshot of the statement. Only a place of a table that gets larger reads the other regions, thus
- * a file over the limit still takes a smaller one.
+ * can be newer than the snapshot of the statement. Only a place that gets larger reads the other regions, thus a file over
+ * the limit still takes a rename and a place that is not larger.
  *
  * A read cuts `updated_at` to milliseconds, thus `$7` names each time of its millisecond. The range does not depend on the
  * time zone of the session. A change adds at least 1 ms, thus two versions never read the same, also when the clock goes back.
@@ -212,10 +212,10 @@ const UPDATE_REGION = `WITH held AS (
             CASE
                 WHEN h.updated_at < $7::timestamptz OR h.updated_at >= $7::timestamptz + interval '1 millisecond' THEN 'stale_revision'
                 WHEN h.place ->> 'kind' <> $4::jsonb ->> 'kind' THEN 'region_kind_fixed'
-                WHEN $4::jsonb ->> 'kind' = 'table' AND octet_length($4::jsonb::text) > octet_length(h.place::text)
+                WHEN octet_length($4::jsonb::text) > octet_length(h.place::text)
                     AND octet_length($4::jsonb::text) + (
                         SELECT COALESCE(sum(octet_length(o.place::text)), 0) FROM cortex_file_regions o
-                        WHERE o.file_key = h.file_key AND o.project_id = h.project_id AND o.id <> h.id AND o.place ->> 'kind' = 'table'
+                        WHERE o.file_key = h.file_key AND o.project_id = h.project_id AND o.id <> h.id
                     ) > $5::int THEN 'region_size_limit_reached'
             END AS refusal
         FROM held h
@@ -244,7 +244,7 @@ export function updateFileRegion(
     const next = change.value;
     return withTransaction<FileRegion | null, UpdateRegionError>(pool, "fileRegions.update", (client) =>
         tryQuery("fileRegions.update", () => client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
-            .andThen(() => (next.place?.kind === "table" ? lockKeyOfRegion(client, projectId, regionId) : okAsync(true)))
+            .andThen(() => (next.place !== undefined ? lockKeyOfRegion(client, projectId, regionId) : okAsync(true)))
             .andThen((canUpdate) => {
                 if (!canUpdate) return okAsync(null);
                 return tryMutation("fileRegions.update", async () => {
@@ -255,7 +255,7 @@ export function updateFileRegion(
                             projectId,
                             next.name ?? null,
                             next.place === undefined ? null : JSON.stringify(next.place),
-                            MAX_TABLE_REGION_BYTES,
+                            MAX_FILE_REGION_BYTES,
                             next.versionTag ?? null,
                             next.updatedAt,
                         ],

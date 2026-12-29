@@ -13,10 +13,13 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import {
     FileRegionSchema,
     MAX_FILE_REGIONS,
-    MAX_TABLE_REGION_BYTES,
+    MAX_FILE_REGION_BYTES,
+    MAX_REGION_CORNERS,
     type DrawnRegion,
     type FileRegion,
+    type RegionPair,
     type RegionPlace,
+    type RegionPoint,
     type UpdateFileRegion,
 } from "../../contracts/file-regions.js";
 import type { Connectable } from "../../lib/db-result.js";
@@ -80,6 +83,18 @@ const CELLS: RegionPlace = {
 
 function rowsOf(...values: string[]): RegionPlace {
     return { kind: "table", sheet: null, nameColumn: "gene", rule: { kind: "values", column: "gene", values } };
+}
+
+const CELL_GROUPS: RegionPlace = { kind: "cell_groups", column: "leiden", values: ["3", "7"] };
+
+/** An outline of the most corners. Each `n` gives another one. */
+function outline(n: number): RegionPair[] {
+    return Array.from({ length: MAX_REGION_CORNERS }, (_, corner): RegionPair => [n + corner + 0.25, corner + 0.5]);
+}
+
+/** A region on an image with these outlines, the first one as `corners`. */
+function imageOf([corners, ...more]: readonly RegionPair[][]): RegionPlace {
+    return { kind: "image", image: null, layers: [2, 2], corners: corners ?? [], moreOutlines: more.length === 0 ? undefined : more };
 }
 
 function drawn(over: Partial<DrawnRegion> = {}): DrawnRegion {
@@ -223,6 +238,7 @@ describe("the place of a region has one unit for each kind", () => {
         ["a volume on an oblique scan, through slices", OBLIQUE],
         ["a volume on one slice", { ...OBLIQUE, plane: "sagittal", through: null }],
         ["a map of cells", CELLS],
+        ["scenario: Two clusters", CELL_GROUPS],
     ] as const satisfies readonly (readonly [string, RegionPlace])[]) {
         it(`${name} reads with an equal place`, async () => {
             const made = await make({ region: drawn({ place }) });
@@ -230,6 +246,34 @@ describe("the place of a region has one unit for each kind", () => {
             expect((await read()).map((region) => region.place)).toEqual([place]);
         });
     }
+});
+
+describe("a region can have many outlines", () => {
+    it("scenario: The largest nuclei", async () => {
+        const place = imageOf(Array.from({ length: 50 }, (_, n) => outline(n)));
+
+        await make({ region: drawn({ place }) });
+
+        expect((await read()).map((region) => region.place)).toEqual([place]);
+    });
+
+    it("scenario: A person who adds an outline", async () => {
+        const made = await make({ author: "ada", region: drawn({ place: CELLS }) });
+        const place: RegionPlace = {
+            ...CELLS,
+            moreOutlines: [
+                [
+                    [2, 2],
+                    [3, 2],
+                    [3, 3],
+                ],
+            ],
+        };
+
+        (await updateFileRegion(pool, { projectId: "p1", regionId: made.id, updatedAt: made.updatedAt, place, versionTag: "v2" }))._unsafeUnwrap();
+
+        expect((await read()).map(({ id, author, place }) => ({ id, author, place }))).toEqual([{ id: made.id, author: "ada", place }]);
+    });
 });
 
 describe("the regions belong to a project and to the key of a file", () => {
@@ -439,10 +483,10 @@ describe("a file has at most 200 regions in a project", () => {
     });
 });
 
-describe("the places of the regions on the table of one file have at most 1 MiB", () => {
+describe("the places of the regions of one file have at most 1 MiB", () => {
     /** The places of this many bytes that fill the limit exactly. */
     const PARTS = 16;
-    const PART = MAX_TABLE_REGION_BYTES / PARTS;
+    const PART = MAX_FILE_REGION_BYTES / PARTS;
     const TOO_LARGE = { type: "region_size_limit_reached" } as const;
 
     async function bytesOf(place: RegionPlace): Promise<number> {
@@ -463,10 +507,10 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         await fill(count, file, await placeOf(PART));
     }
 
-    async function tableBytes(): Promise<number> {
+    async function fileBytes(): Promise<number> {
         const { rows } = await pool.query<{ n: number }>(
             `SELECT sum(octet_length(place::text))::int AS n FROM cortex_file_regions
-             WHERE project_id = $1 AND file_key = $2 AND place ->> 'kind' = 'table'`,
+             WHERE project_id = $1 AND file_key = $2`,
             [FILE.projectId, FILE.fileKey],
         );
         return rows[0]?.n ?? 0;
@@ -495,7 +539,7 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
     it("permits the region that fills the limit exactly", async () => {
         await fillParts(PARTS - 1);
         await makeRows(PART);
-        expect(await tableBytes()).toBe(MAX_TABLE_REGION_BYTES);
+        expect(await fileBytes()).toBe(MAX_FILE_REGION_BYTES);
     });
 
     it("refuses a region one byte past the limit, and writes nothing", async () => {
@@ -520,21 +564,107 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         await makeRows(PART, { ...FILE, fileKey: "k9" });
     });
 
-    it("never counts a region of another kind", async () => {
-        await fillParts(PARTS - 1);
-        await fill(50);
-        await makeRows(PART);
-        expect(await tableBytes()).toBe(MAX_TABLE_REGION_BYTES);
+    /**
+     * Put regions of many outlines on the file, until the room that is left is less than one outline. Give the first one
+     * and its outlines.
+     */
+    async function fillWithOutlines(): Promise<{ readonly first: FileRegion; readonly outlines: RegionPair[][] }> {
+        const copies = (count: number): RegionPair[][] => Array.from({ length: count }, () => outline(0));
+        const outlines = copies(40);
+        const [part, two, three] = await Promise.all([outlines, copies(2), copies(3)].map((each) => bytesOf(imageOf(each))));
+        const count = Math.floor(MAX_FILE_REGION_BYTES / (part ?? 0));
+        const room = MAX_FILE_REGION_BYTES - (count - 1) * (part ?? 0);
+        const last = 2 + Math.floor((room - (two ?? 0)) / ((three ?? 0) - (two ?? 0)));
+
+        const first = await make({ region: drawn({ place: imageOf(outlines) }) });
+        await fill(count - 2, FILE, imageOf(outlines));
+        await make({ region: drawn({ place: imageOf(copies(last)) }) });
+        return { first, outlines };
+    }
+
+    it("counts the outlines of the regions on an image", async () => {
+        await fillWithOutlines();
+        const rows = await countRows();
+
+        expect(await refusalOf({ region: drawn({ place: imageOf([outline(0)]) }) })).toEqual(TOO_LARGE);
+        expect(await countRows()).toBe(rows);
     });
 
-    it("never refuses a region of another kind, also over the limit", async () => {
-        await fillParts(PARTS + 1);
-        const image = await make();
-        await make({ region: drawn({ place: OBLIQUE }) });
-        await make({ region: drawn({ place: CELLS }) });
-        const larger: RegionPlace = { ...IMAGE, image: "a long name of an image" };
+    it("scenario: Many outlines at the limit", async () => {
+        const { first, outlines } = await fillWithOutlines();
+        const before = await read();
 
-        expect((await change(image, { place: larger, versionTag: "v2" }))._unsafeUnwrap()?.place).toEqual(larger);
+        const refused = await change(first, { name: "More", place: imageOf([...outlines, outline(0)]), versionTag: "v2" });
+
+        expect(refused._unsafeUnwrapErr()).toEqual(TOO_LARGE);
+        expect(await read()).toEqual(before);
+    });
+
+    it("refuses the outlines of a person who saves over a change of another person, also past the limit", async () => {
+        const { first, outlines } = await fillWithOutlines();
+        const renamed = (await change(first, { name: "Renamed" }))._unsafeUnwrap();
+        const before = await read();
+
+        for (const more of [outlines.slice(1), [...outlines, outline(0)]]) {
+            const refused = await change(first, { place: imageOf(more), versionTag: "v2" });
+            const error: unknown = refused._unsafeUnwrapErr();
+            expect(error).toEqual({ type: "stale_revision", region: renamed });
+        }
+        expect(await read()).toEqual(before);
+    });
+
+    it("counts the places of each kind together", async () => {
+        const many = imageOf(Array.from({ length: 40 }, (_, n) => outline(n)));
+        await fillParts(PARTS - 1);
+        let room = PART;
+        for (const place of [many, OBLIQUE, CELLS, CELL_GROUPS]) {
+            await make({ region: drawn({ place }) });
+            room -= await bytesOf(place);
+        }
+
+        expect(await refusalOf({ region: drawn({ place: await placeOf(room + 1) }) })).toEqual(TOO_LARGE);
+        await makeRows(room);
+        expect(await fileBytes()).toBe(MAX_FILE_REGION_BYTES);
+        for (const place of [IMAGE, OBLIQUE, CELLS, CELL_GROUPS, rowsOf("TP53")]) {
+            expect(await refusalOf({ region: drawn({ place }) })).toEqual(TOO_LARGE);
+        }
+    });
+
+    it.each([
+        ["on an image", IMAGE, imageOf([outline(0), outline(1)])],
+        ["on a volume", OBLIQUE, { ...OBLIQUE, corners: [...OBLIQUE.corners, [0, 0, 0] satisfies RegionPoint] }],
+        ["on a map of cells", CELLS, { ...CELLS, moreOutlines: [outline(0)] }],
+        ["of groups of cells", CELL_GROUPS, { ...CELL_GROUPS, values: ["3", "7", "11"] }],
+        ["on a table", rowsOf("TP53"), rowsOf("TP53", "BRCA1")],
+    ])("on a file over the limit, a region %s takes a new name and no larger place", async (_, small, large) => {
+        const kept = await make({ region: drawn({ place: small }) });
+        const shrunk = await make({ region: drawn({ place: large }) });
+        await fillParts(PARTS + 1);
+
+        const refused = await change(kept, { name: "Larger", place: large, versionTag: "v2" });
+
+        expect(refused._unsafeUnwrapErr()).toEqual(TOO_LARGE);
+        expect((await read()).find((region) => region.id === kept.id)).toEqual(kept);
+        const renamed = (await change(kept, { name: "Renamed" }))._unsafeUnwrap();
+        expect(renamed).toMatchObject({ name: "Renamed", place: small });
+        expect((await change(renamed ?? kept, { place: small, versionTag: "v3" }))._unsafeUnwrap()).toMatchObject({ place: small });
+        expect((await change(shrunk, { place: small, versionTag: "v3" }))._unsafeUnwrap()).toMatchObject({ place: small });
+    });
+
+    it("admits 200 regions on a volume of 64 corners each", async () => {
+        const point = (n: number): RegionPoint => [-123.45678901234567 - n, -123.45678901234567, -123.45678901234567];
+        const place: RegionPlace = {
+            kind: "volume",
+            plane: "sagittal",
+            corners: Array.from({ length: MAX_REGION_CORNERS }, (_, n) => point(n)),
+            through: point(0),
+        };
+        await fill(MAX_FILE_REGIONS - 1, FILE, place);
+
+        await make({ region: drawn({ place }) });
+
+        expect(await read()).toHaveLength(MAX_FILE_REGIONS);
+        expect(await fileBytes()).toBeLessThanOrEqual(MAX_FILE_REGION_BYTES);
     });
 
     it("gives the region of an earlier call with the same id, at the limit and over it", async () => {
@@ -553,7 +683,7 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         await fillParts(PARTS - 1);
         const made = await make({ region: drawn({ place: rowsOf("TP53") }) });
         const full = (await change(made, { place: await placeOf(PART), versionTag: "v2" }))._unsafeUnwrap();
-        expect(await tableBytes()).toBe(MAX_TABLE_REGION_BYTES);
+        expect(await fileBytes()).toBe(MAX_FILE_REGION_BYTES);
 
         const refused = await change(full ?? made, { name: "Longer", place: await placeOf(PART + 1), versionTag: "v3" });
 
@@ -576,13 +706,13 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         expect(await region({ place, versionTag: "v2" })).toMatchObject({ place });
         const smaller = await placeOf(PART - 1);
         expect(await region({ name: "Smaller", place: smaller, versionTag: "v3" })).toMatchObject({ name: "Smaller", place: smaller });
-        expect(await tableBytes()).toBeGreaterThan(MAX_TABLE_REGION_BYTES);
+        expect(await fileBytes()).toBeGreaterThan(MAX_FILE_REGION_BYTES);
         expect((await change(current, { place: await placeOf(PART), versionTag: "v4" }))._unsafeUnwrapErr()).toEqual(TOO_LARGE);
     });
 
     it("keeps the kind of a region fixed, also over the limit", async () => {
-        await fillParts(PARTS + 1);
         const image = await make();
+        await fillParts(PARTS + 1);
         const refused = await change(image, { place: await placeOf(PART), versionTag: "v2" });
         expect(refused._unsafeUnwrapErr()).toEqual({ type: "region_kind_fixed" });
     });
@@ -643,7 +773,7 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         );
 
         expect(answers).toEqual(["written", "region_size_limit_reached"]);
-        expect(await tableBytes()).toBe(MAX_TABLE_REGION_BYTES);
+        expect(await fileBytes()).toBe(MAX_FILE_REGION_BYTES);
     });
 
     it("makes two concurrent saves count each other with a default of REPEATABLE READ", async () => {
@@ -658,7 +788,7 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         );
 
         expect(answers).toEqual(["written", "region_size_limit_reached"]);
-        expect(await tableBytes()).toBe(MAX_TABLE_REGION_BYTES);
+        expect(await fileBytes()).toBe(MAX_FILE_REGION_BYTES);
     });
 
     it("makes two changes at the same time count each other", async () => {
@@ -673,7 +803,25 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         );
 
         expect(answers).toEqual(["written", "region_size_limit_reached"]);
-        expect(await tableBytes()).toBe(MAX_TABLE_REGION_BYTES);
+        expect(await fileBytes()).toBe(MAX_FILE_REGION_BYTES);
+    });
+
+    it("makes two persons who add outlines at the same time count each other", async () => {
+        const place = imageOf([outline(0)]);
+        const larger = imageOf([outline(0), outline(1)]);
+        const one = await make({ region: drawn({ place }) });
+        const other = await make({ region: drawn({ place }) });
+        await fillParts(PARTS - 1);
+        // The room that is left holds the added outline of one region only.
+        await makeRows(PART - (await bytesOf(larger)) - (await bytesOf(place)));
+
+        const answers = await atOnce(
+            (held) => outcomeOfChange(held, one, larger),
+            () => outcomeOfChange(pool, other, larger),
+        );
+
+        expect(answers).toEqual(["written", "region_size_limit_reached"]);
+        expect(await fileBytes()).toBe(MAX_FILE_REGION_BYTES);
     });
 
     it("makes a new region and a change at the same time count each other", async () => {
@@ -688,7 +836,7 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         );
 
         expect(answers).toEqual(["written", "region_size_limit_reached"]);
-        expect(await tableBytes()).toBeLessThanOrEqual(MAX_TABLE_REGION_BYTES);
+        expect(await fileBytes()).toBeLessThanOrEqual(MAX_FILE_REGION_BYTES);
     });
 });
 

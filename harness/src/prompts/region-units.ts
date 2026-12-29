@@ -11,4 +11,6 @@ export const REGION_UNITS: Readonly<Record<RegionPlace["kind"], string>> = {
         "`lasso` is an outline: its corners are values of the two columns, and with `log` its lines are straight on the logarithm of the values. `values` names the rows. " +
         "`group` keeps only the rows of one group.",
     cells: "The corners are x and y in the coordinates of the map.",
+    cell_groups:
+        "The region is each cell whose value in `column` is one of `values`, for example each cell of two clusters. It has no corners, and it is the same on each map.",
 };

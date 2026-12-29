@@ -488,7 +488,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             createFileStatTool(workspaceFs, pool),
             createGrepTool(workspaceFs),
             createReadFileRegionsTool({ workspaceFs, pool }),
-            createDrawFileRegionTool({ workspaceFs, pool, canMakeRegion: deps.canMakeRegion }),
+            createDrawFileRegionTool({ workspaceFs, pool, canMakeRegion: deps.canMakeRegion, askDataReader }),
             createReadToolOutputTool(toolOutputStore),
             // The test render of a template directory that the agent wrote.
             createRenderTemplateTool(workspaceFs),
