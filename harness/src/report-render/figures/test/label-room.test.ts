@@ -6,7 +6,10 @@
 import { describe, expect, it } from "bun:test";
 
 import { CHART_PAGE_TEXT_PX } from "../../design.js";
-import { leaderNameBox, nameAnchors, overlaps, placeLeaderNames, type NameFrame, type PlotRange } from "../label-room.js";
+import { guideBoxes } from "../dense.js";
+import { leaderNameBox, nameAnchors, overlaps, PAGE_PLOT_FRAME, placeLeaderNames, type NameFrame, type PlotRange } from "../label-room.js";
+
+type Place = { readonly x: number; readonly y: number };
 
 /** A plot of 100 by 100 data units drawn at 200 by 100 pixels with text of 10 pixels. One pixel is half a unit on x. */
 const PLOT: PlotRange = { x: { min: 0, max: 100 }, y: { min: 0, max: 100 } };
@@ -46,6 +49,59 @@ describe("placeLeaderNames", () => {
         // The name is 8 characters of 6.2 pixels, thus its center sits 24.8 pixels, or 12.4 units, from the left edge.
         expect(placed?.side).toBe("top");
         expect(placed?.x).toBe(12.4);
+    });
+
+    describe("seven points close together at the right edge", () => {
+        const plot: PlotRange = { x: { min: -2.5, max: 2.5 }, y: { min: 0, max: 4 } };
+        // In the order of their weight, as a volcano names them.
+        const names = [
+            { x: 2.255, y: 3.076, text: "SMG108" },
+            { x: 2.265, y: 2.946, text: "SMG103" },
+            { x: 1.93, y: 2.882, text: "SMG107" },
+            { x: 2.229, y: 2.774, text: "SMG102" },
+            { x: 2.325, y: 2.119, text: "SMG101" },
+            { x: 2.277, y: 2.119, text: "SMG109" },
+            { x: 1.951, y: 1.438, text: "SMG105" },
+        ];
+        const cutoff = guideBoxes([{ markLine: { data: [{ xAxis: -1 }, { xAxis: 1 }, { yAxis: 1.301 }] } }], plot, PAGE_PLOT_FRAME);
+        const points = { xs: names.map(({ x }) => x), ys: names.map(({ y }) => y), pointPx: 5 };
+        const placed = placeLeaderNames(names, points, plot, ["right", "left", "top"], 4, PAGE_PLOT_FRAME, cutoff);
+        const lines = names.flatMap((name, index) => {
+            const at = placed[index];
+            return at === undefined ? [] : [{ from: name, to: at }];
+        });
+
+        it("keeps each name near its point", () => {
+            const lineHeight = (1.3 * PAGE_PLOT_FRAME.textPx * 4) / PAGE_PLOT_FRAME.heightPx;
+
+            expect(lines.filter(({ from, to }) => Math.abs(to.y - from.y) > 5 * lineHeight)).toEqual([]);
+            expect(lines.length).toBeGreaterThanOrEqual(6);
+        });
+
+        it("crosses no two leader lines", () => {
+            const turn = (a: Place, b: Place, c: Place): number => Math.sign((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+            const cross = lines.flatMap((one, index) =>
+                lines
+                    .slice(index + 1)
+                    .filter(
+                        (other) =>
+                            turn(one.from, one.to, other.from) * turn(one.from, one.to, other.to) < 0 &&
+                            turn(other.from, other.to, one.from) * turn(other.from, other.to, one.to) < 0,
+                    )
+                    .map((other) => `${one.from.text} x ${other.from.text}`),
+            );
+
+            expect(cross).toEqual([]);
+        });
+    });
+
+    it("names each of four points that lie on each other in a corner", () => {
+        const plot: PlotRange = { x: { min: -4, max: 4 }, y: { min: 0, max: 12 } };
+        const names = ["GENE26", "GENE575", "GENE1406", "GENE1955"].map((text) => ({ x: -4, y: 12, text }));
+        const placed = placeLeaderNames(names, { xs: [-4], ys: [12], pointPx: 5 }, plot, ["right", "left", "top"], 12, PAGE_PLOT_FRAME);
+        const lineHeight = (1.3 * PAGE_PLOT_FRAME.textPx * 12) / PAGE_PLOT_FRAME.heightPx;
+
+        expect(placed.map((name) => name && Math.round((12 - name.y) / lineHeight))).toEqual([1, 2, 3, 4]);
     });
 
     it("takes the place that covers the fewest points where no place is free", () => {

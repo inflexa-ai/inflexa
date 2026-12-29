@@ -275,13 +275,23 @@ export type NameObstacles = {
     readonly pointPx: number;
 };
 
-/** The most lines that a name moves away from its point before the figure gives it up. */
-const LEADER_STEPS = 12;
+/**
+ * The most lines that a name moves away from its point before the figure gives it up. A name over its point has only
+ * other names over it. A name beside its point passes the points of other names, and a reader does not see any more
+ * which point it names.
+ */
+const LEADER_STEPS: Readonly<Record<LeaderSide, number>> = { top: 12, right: 4, left: 4 };
+const MOST_STEPS = Math.max(...Object.values(LEADER_STEPS));
+
+/** The names of two neighbor lines share an edge, and the rounding of the edge must not count as an overlap. */
+const ROUNDING_PX = 1e-6;
 
 /**
  * The anchor of each name, in the order of the names, or `undefined` for a name that finds no free place.
  *
- * The names come in the order of their weight, thus the most important name places first. Each name tries the
+ * The names come in the order of their weight, thus the most important name places first. When a name then finds no
+ * place, the figure also places them from the edges to the middle and from the top down, and keeps the order that gives
+ * the most names a place: a name inside a crowd has a place only before its neighbors surround it. Each name tries the
  * sides in the given order, first beside its point, then one line further away at each step, up before down.
  * A leader line joins each point to the anchor of its name. A place is free when the name stays inside the
  * plot, when the name and its leader line cross no earlier name and no earlier leader line, and when they cover
@@ -353,36 +363,58 @@ export function placeLeaderNames(
         return count;
     };
 
-    const kept = reserved.map((box) => ({ left: toX(box.left), right: toX(box.right), bottom: toY(box.bottom), top: toY(box.top) }));
-    const placed: Box[] = [];
-    const leaders: Array<readonly [Point, Point]> = [];
-    return names.map((name) => {
-        const width = textWidthPx(name.text, frame.textPx);
-        const point = { x: toX(name.x), y: toY(name.y) };
-        let best: { anchor: Point; side: LeaderSide; box: Box; covered: number } | undefined;
-        search: for (let step = 0; step <= LEADER_STEPS; step += 1) {
-            for (const side of sides) {
-                for (const direction of side === "top" || step === 0 ? [1] : [1, -1]) {
-                    const beside = leaderAnchor(point, side, step, direction, reach, lineHeight, width, frame.widthPx);
-                    const anchor = clearOf(kept, beside, side, leaderBox(beside, side, width, lineHeight));
-                    const box = leaderBox(anchor, side, width, lineHeight);
-                    const inside = box.left >= 0 && box.right <= frame.widthPx && box.bottom >= 0 && box.top <= ceiling;
-                    if (!inside || kept.some((other) => overlaps(box, other))) continue;
-                    if (placed.some((other) => overlaps(box, other) || crosses(point, anchor, other))) continue;
-                    if (leaders.some(([from, to]) => crosses(from, to, box))) continue;
-                    const covered = coveredPoints(box) + crossedPoints(point, anchor);
-                    if (best === undefined || covered < best.covered) best = { anchor, side, box, covered };
-                    if (covered === 0) break search;
+    const taken = reserved.map((box) => ({ left: toX(box.left), right: toX(box.right), bottom: toY(box.bottom), top: toY(box.top) }));
+    const placeIn = (order: readonly number[]): Array<LeaderName | undefined> => {
+        const placed: Box[] = [];
+        const leaders: Array<readonly [Point, Point]> = [];
+        const out: Array<LeaderName | undefined> = names.map(() => undefined);
+        for (const index of order) {
+            const name = names[index];
+            if (name === undefined) continue;
+            const width = textWidthPx(name.text, frame.textPx);
+            const point = { x: toX(name.x), y: toY(name.y) };
+            let best: { anchor: Point; side: LeaderSide; box: Box; covered: number } | undefined;
+            search: for (let step = 0; step <= MOST_STEPS; step += 1) {
+                for (const side of sides) {
+                    if (step > LEADER_STEPS[side]) continue;
+                    for (const direction of side === "top" || step === 0 ? [1] : [1, -1]) {
+                        const beside = leaderAnchor(point, side, step, direction, reach, lineHeight, width, frame.widthPx);
+                        const anchor = clearOf(taken, beside, side, leaderBox(beside, side, width, lineHeight));
+                        const box = leaderBox(anchor, side, width, lineHeight);
+                        const inner = { ...box, bottom: box.bottom + ROUNDING_PX, top: box.top - ROUNDING_PX };
+                        const inside = box.left >= 0 && box.right <= frame.widthPx && box.bottom >= 0 && box.top <= ceiling;
+                        if (!inside || taken.some((other) => overlaps(box, other))) continue;
+                        if (placed.some((other) => overlaps(inner, other) || crosses(point, anchor, other))) continue;
+                        if (leaders.some(([from, to]) => crosses(from, to, box) || meet(point, anchor, from, to, obstacles.pointPx))) continue;
+                        const covered = coveredPoints(box) + crossedPoints(point, anchor);
+                        if (best === undefined || covered < best.covered) best = { anchor, side, box, covered };
+                        if (covered === 0) break search;
+                    }
                 }
             }
+            if (best === undefined) continue;
+            placed.push(best.box);
+            leaders.push([point, best.anchor]);
+            const x = plot.x.min + (best.anchor.x / frame.widthPx) * xSpan;
+            const y = plot.y.min + (best.anchor.y / frame.heightPx) * ySpan;
+            out[index] = { x: Number(x.toPrecision(12)), y: Number(y.toPrecision(12)), side: best.side };
         }
-        if (best === undefined) return undefined;
-        placed.push(best.box);
-        leaders.push([point, best.anchor]);
-        const x = plot.x.min + (best.anchor.x / frame.widthPx) * xSpan;
-        const y = plot.y.min + (best.anchor.y / frame.heightPx) * ySpan;
-        return { x: Number(x.toPrecision(12)), y: Number(y.toPrecision(12)), side: best.side };
-    });
+        return out;
+    };
+
+    const byWeight = names.map((_name, index) => index);
+    const distance = (index: number): number => Math.abs((names[index]?.x ?? 0) - (plot.x.min + plot.x.max) / 2);
+    const height = (index: number): number => names[index]?.y ?? 0;
+    const orders = [byWeight, [...byWeight].sort((a, b) => distance(b) - distance(a)), [...byWeight].sort((a, b) => height(b) - height(a))];
+    let kept: Array<LeaderName | undefined> = [];
+    let most = -1;
+    for (const order of orders) {
+        const tried = placeIn(order);
+        const count = tried.filter((name) => name !== undefined).length;
+        if (count > most) [kept, most] = [tried, count];
+        if (most === names.length) break;
+    }
+    return kept;
 }
 
 /** One place in pixels. */
@@ -416,6 +448,22 @@ function crosses(from: Point, to: Point, box: Box): boolean {
         if (enter > leave) return false;
     }
     return true;
+}
+
+/**
+ * True when two leader lines cross where a reader sees it. Each line starts one point width from its point, because the
+ * lines of points that lie on each other cross under their marks.
+ */
+function meet(from: Point, to: Point, otherFrom: Point, otherTo: Point, pointPx: number): boolean {
+    const [a, b, c, d] = [outside(from, to, pointPx), to, outside(otherFrom, otherTo, pointPx), otherTo];
+    const turn = (start: Point, end: Point, at: Point): number => Math.sign((end.x - start.x) * (at.y - start.y) - (end.y - start.y) * (at.x - start.x));
+    return turn(a, b, c) * turn(a, b, d) < 0 && turn(c, d, a) * turn(c, d, b) < 0;
+}
+
+/** The place `away` pixels from the start of a segment, or its end when the segment is shorter. */
+function outside(from: Point, to: Point, away: number): Point {
+    const share = Math.min(1, away / Math.max(Math.hypot(to.x - from.x, to.y - from.y), Number.EPSILON));
+    return { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share };
 }
 
 /**
