@@ -1,0 +1,834 @@
+{
+    "cortex_index_root_profiles": [
+        {
+            "index_root_id": "changed-failed",
+            "status": "failed",
+            "error": "The profiler reported a problem: The files hold no data.",
+            "started_at": "2026-12-29T15:46:16.850721+00:00",
+            "completed_at": "2026-12-29T15:46:16.87312+00:00",
+            "result": {
+                "items": [
+                    {
+                        "id": "group/reads",
+                        "note": { "kind": "other", "description": "The reads." },
+                        "facts": {
+                            "bytes": 54,
+                            "files": 3,
+                            "slots": [{ "index": 1, "sample": ["1", "2", "3"], "distinct": 3, "location": "name", "tokenClass": "digits-fixed" }],
+                            "header": { "path": "/project/changed-failed/raw/s1.fastq", "fields": { "readLength": 4, "firstRecord": "s1.1" } },
+                            "formats": [{ "count": 3, "format": "fastq" }],
+                            "members": 3,
+                            "pattern": "/project/changed-failed/raw/s<digits:1>.fastq",
+                            "companions": null
+                        },
+                        "target": {
+                            "kind": "group",
+                            "name": "reads",
+                            "members": [{ "kind": "template", "template": "/project/changed-failed/raw/s<digits:1>.fastq" }]
+                        },
+                        "within": null
+                    },
+                    {
+                        "id": "group/counts",
+                        "note": { "kind": "other", "description": "The counts." },
+                        "facts": {
+                            "bytes": 60,
+                            "files": 3,
+                            "slots": [{ "index": 1, "sample": ["1", "2", "3"], "distinct": 3, "location": "name", "tokenClass": "digits-fixed" }],
+                            "header": {
+                                "path": "/project/changed-failed/counts/c1.csv",
+                                "fields": { "columns": "gene, s1, s2", "delimiter": "comma", "headerRow": true, "columnCount": 3, "linesInPrefix": 2 }
+                            },
+                            "formats": [{ "count": 3, "format": "csv" }],
+                            "members": 3,
+                            "pattern": "/project/changed-failed/counts/c<digits:1>.csv",
+                            "companions": null
+                        },
+                        "target": {
+                            "kind": "group",
+                            "name": "counts",
+                            "members": [{ "kind": "template", "template": "/project/changed-failed/counts/c<digits:1>.csv" }]
+                        },
+                        "within": null
+                    },
+                    {
+                        "id": "/project/changed-failed/meta/samples.csv",
+                        "note": { "kind": "sample-sheet", "title": "Samples", "description": "The samples." },
+                        "facts": {
+                            "bytes": 27,
+                            "files": 1,
+                            "slots": [],
+                            "header": {
+                                "path": "/project/changed-failed/meta/samples.csv",
+                                "fields": { "columns": "sample, condition", "delimiter": "comma", "headerRow": true, "columnCount": 2, "linesInPrefix": 3 }
+                            },
+                            "formats": [{ "count": 1, "format": "csv" }],
+                            "members": 1,
+                            "pattern": "/project/changed-failed/meta/samples.csv",
+                            "companions": null
+                        },
+                        "target": { "kind": "file", "path": "/project/changed-failed/meta/samples.csv", "fileKey": "changed-failed:meta/samples.csv" },
+                        "within": null
+                    },
+                    {
+                        "id": "unclassified",
+                        "note": null,
+                        "facts": {
+                            "bytes": 13,
+                            "files": 1,
+                            "slots": [],
+                            "header": {
+                                "path": "/project/changed-failed/extra.csv",
+                                "fields": { "columns": "left, out", "delimiter": "comma", "headerRow": true, "columnCount": 2, "linesInPrefix": 2 }
+                            },
+                            "formats": [{ "count": 1, "format": "csv" }],
+                            "members": 1,
+                            "pattern": "(unclassified)",
+                            "companions": null
+                        },
+                        "target": { "kind": "unclassified", "paths": ["/project/changed-failed/extra.csv"] },
+                        "within": null
+                    }
+                ],
+                "overview": {
+                    "varies": [
+                        {
+                            "name": "condition",
+                            "seenIn": [
+                                {
+                                    "kind": "column",
+                                    "path": "/project/changed-failed/meta/samples.csv",
+                                    "column": "condition",
+                                    "values": { "sample": ["a", "b"], "distinct": 2, "wholeFile": true }
+                                }
+                            ]
+                        }
+                    ],
+                    "summary": "A study.",
+                    "organism": null
+                },
+                "partition": {
+                    "contested": { "files": 0, "sample": [] },
+                    "keptFiles": 8,
+                    "quarantine": { "count": 0, "sample": [], "reasons": [], "totalBytes": 0 },
+                    "scannedFiles": 8,
+                    "scanTruncated": false,
+                    "unclassifiedFiles": 1
+                },
+                "profiledAt": "2026-12-29T15:46:15.845Z",
+                "inputSignature": { "count": 8, "digest": "bd248a8105703f5e54c03d74224ccf94d0ace4d06747c4e18207f05859b88487" }
+            },
+            "workflow_id": "indexrootprofile:changed-failed:87e0c075-bb74-4542-980b-34dc27b3fb44",
+            "requested": false,
+            "notes_generation": 2,
+            "listed_at": "2026-12-29T15:46:16.851264+00:00",
+            "attempt_digest": "922d4a9bfd9ed0a13fea736ae7a14d1f4ebd21f0a9fbebcbd6dc6959d1bede7b",
+            "attempt_failures": 1,
+            "attempt_at": "2026-12-29T15:46:16.854027+00:00",
+            "attempt_error": "The profiler reported a problem: The files hold no data.",
+            "protected": false
+        },
+        {
+            "index_root_id": "described",
+            "status": "completed",
+            "error": null,
+            "started_at": "2026-12-29T15:46:13.782174+00:00",
+            "completed_at": "2026-12-29T15:46:13.849802+00:00",
+            "result": {
+                "items": [
+                    {
+                        "id": "group/reads",
+                        "note": { "kind": "other", "description": "The reads." },
+                        "facts": {
+                            "bytes": 54,
+                            "files": 3,
+                            "slots": [{ "index": 1, "sample": ["1", "2", "3"], "distinct": 3, "location": "name", "tokenClass": "digits-fixed" }],
+                            "header": { "path": "/project/described/raw/s1.fastq", "fields": { "readLength": 4, "firstRecord": "s1.1" } },
+                            "formats": [{ "count": 3, "format": "fastq" }],
+                            "members": 3,
+                            "pattern": "/project/described/raw/s<digits:1>.fastq",
+                            "companions": null
+                        },
+                        "target": {
+                            "kind": "group",
+                            "name": "reads",
+                            "members": [{ "kind": "template", "template": "/project/described/raw/s<digits:1>.fastq" }]
+                        },
+                        "within": null
+                    },
+                    {
+                        "id": "group/counts",
+                        "note": { "kind": "other", "description": "The counts." },
+                        "facts": {
+                            "bytes": 60,
+                            "files": 3,
+                            "slots": [{ "index": 1, "sample": ["1", "2", "3"], "distinct": 3, "location": "name", "tokenClass": "digits-fixed" }],
+                            "header": {
+                                "path": "/project/described/counts/c1.csv",
+                                "fields": { "columns": "gene, s1, s2", "delimiter": "comma", "headerRow": true, "columnCount": 3, "linesInPrefix": 2 }
+                            },
+                            "formats": [{ "count": 3, "format": "csv" }],
+                            "members": 3,
+                            "pattern": "/project/described/counts/c<digits:1>.csv",
+                            "companions": null
+                        },
+                        "target": {
+                            "kind": "group",
+                            "name": "counts",
+                            "members": [{ "kind": "template", "template": "/project/described/counts/c<digits:1>.csv" }]
+                        },
+                        "within": null
+                    },
+                    {
+                        "id": "/project/described/meta/samples.csv",
+                        "note": { "kind": "sample-sheet", "title": "Samples", "description": "The samples." },
+                        "facts": {
+                            "bytes": 27,
+                            "files": 1,
+                            "slots": [],
+                            "header": {
+                                "path": "/project/described/meta/samples.csv",
+                                "fields": { "columns": "sample, condition", "delimiter": "comma", "headerRow": true, "columnCount": 2, "linesInPrefix": 3 }
+                            },
+                            "formats": [{ "count": 1, "format": "csv" }],
+                            "members": 1,
+                            "pattern": "/project/described/meta/samples.csv",
+                            "companions": null
+                        },
+                        "target": { "kind": "file", "path": "/project/described/meta/samples.csv", "fileKey": "described:meta/samples.csv" },
+                        "within": null
+                    },
+                    {
+                        "id": "unclassified",
+                        "note": null,
+                        "facts": {
+                            "bytes": 13,
+                            "files": 1,
+                            "slots": [],
+                            "header": {
+                                "path": "/project/described/extra.csv",
+                                "fields": { "columns": "left, out", "delimiter": "comma", "headerRow": true, "columnCount": 2, "linesInPrefix": 2 }
+                            },
+                            "formats": [{ "count": 1, "format": "csv" }],
+                            "members": 1,
+                            "pattern": "(unclassified)",
+                            "companions": null
+                        },
+                        "target": { "kind": "unclassified", "paths": ["/project/described/extra.csv"] },
+                        "within": null
+                    }
+                ],
+                "overview": {
+                    "varies": [
+                        {
+                            "name": "condition",
+                            "seenIn": [
+                                {
+                                    "kind": "column",
+                                    "path": "/project/described/meta/samples.csv",
+                                    "column": "condition",
+                                    "values": { "sample": ["a", "b"], "distinct": 2, "wholeFile": true }
+                                }
+                            ]
+                        }
+                    ],
+                    "summary": "A study.",
+                    "organism": null
+                },
+                "partition": {
+                    "contested": { "files": 0, "sample": [] },
+                    "keptFiles": 8,
+                    "quarantine": { "count": 0, "sample": [], "reasons": [], "totalBytes": 0 },
+                    "scannedFiles": 8,
+                    "scanTruncated": false,
+                    "unclassifiedFiles": 1
+                },
+                "profiledAt": "2026-12-29T15:46:13.839Z",
+                "inputSignature": { "count": 8, "digest": "bd248a8105703f5e54c03d74224ccf94d0ace4d06747c4e18207f05859b88487" }
+            },
+            "workflow_id": "indexrootprofile:described:0f9a74ac-93db-4f86-a34f-ba01a5e3f69c",
+            "requested": false,
+            "notes_generation": 1,
+            "listed_at": "2026-12-29T15:46:13.78264+00:00",
+            "attempt_digest": "bd248a8105703f5e54c03d74224ccf94d0ace4d06747c4e18207f05859b88487",
+            "attempt_failures": 0,
+            "attempt_at": "2026-12-29T15:46:13.788354+00:00",
+            "attempt_error": null,
+            "protected": false
+        },
+        {
+            "index_root_id": "failed",
+            "status": "failed",
+            "error": "The profiler reported a problem: The files hold no data.",
+            "started_at": "2026-12-29T15:46:14.792175+00:00",
+            "completed_at": "2026-12-29T15:46:14.815951+00:00",
+            "result": null,
+            "workflow_id": "indexrootprofile:failed:3b764600-da62-49ad-a4f5-b21625f26e91",
+            "requested": false,
+            "notes_generation": 0,
+            "listed_at": "2026-12-29T15:46:14.792535+00:00",
+            "attempt_digest": "bd248a8105703f5e54c03d74224ccf94d0ace4d06747c4e18207f05859b88487",
+            "attempt_failures": 1,
+            "attempt_at": "2026-12-29T15:46:14.796142+00:00",
+            "attempt_error": "The profiler reported a problem: The files hold no data.",
+            "protected": false
+        }
+    ],
+    "cortex_listed_files": [
+        {
+            "index_root_id": "changed-failed",
+            "path": "counts/c1.csv",
+            "file_key": "changed-failed:counts/c1.csv",
+            "version": "1",
+            "size_bytes": 20,
+            "format": "csv",
+            "columns": ["gene", "s1", "s2"],
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:15.822746+00:00",
+            "group_key": "group/counts"
+        },
+        {
+            "index_root_id": "changed-failed",
+            "path": "counts/c2.csv",
+            "file_key": "changed-failed:counts/c2.csv",
+            "version": "1",
+            "size_bytes": 20,
+            "format": "csv",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:15.822797+00:00",
+            "group_key": "group/counts"
+        },
+        {
+            "index_root_id": "changed-failed",
+            "path": "counts/c3.csv",
+            "file_key": "changed-failed:counts/c3.csv",
+            "version": "1",
+            "size_bytes": 20,
+            "format": "csv",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:15.822804+00:00",
+            "group_key": "group/counts"
+        },
+        {
+            "index_root_id": "changed-failed",
+            "path": "extra.csv",
+            "file_key": "changed-failed:extra.csv",
+            "version": "1",
+            "size_bytes": 13,
+            "format": "csv",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:15.822817+00:00",
+            "group_key": null
+        },
+        {
+            "index_root_id": "changed-failed",
+            "path": "late/dose.csv",
+            "file_key": "changed-failed:late/dose.csv",
+            "version": "1",
+            "size_bytes": 17,
+            "format": "csv",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:16.853236+00:00",
+            "group_key": null
+        },
+        {
+            "index_root_id": "changed-failed",
+            "path": "meta/samples.csv",
+            "file_key": "changed-failed:meta/samples.csv",
+            "version": "1",
+            "size_bytes": 27,
+            "format": "csv",
+            "columns": ["sample", "condition"],
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:15.822821+00:00",
+            "group_key": null
+        },
+        {
+            "index_root_id": "changed-failed",
+            "path": "raw/s1.fastq",
+            "file_key": "changed-failed:raw/s1.fastq",
+            "version": "1",
+            "size_bytes": 18,
+            "format": "fastq",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:15.822825+00:00",
+            "group_key": "group/reads"
+        },
+        {
+            "index_root_id": "changed-failed",
+            "path": "raw/s2.fastq",
+            "file_key": "changed-failed:raw/s2.fastq",
+            "version": "1",
+            "size_bytes": 18,
+            "format": "fastq",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:15.822828+00:00",
+            "group_key": "group/reads"
+        },
+        {
+            "index_root_id": "changed-failed",
+            "path": "raw/s3.fastq",
+            "file_key": "changed-failed:raw/s3.fastq",
+            "version": "1",
+            "size_bytes": 18,
+            "format": "fastq",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:15.822832+00:00",
+            "group_key": "group/reads"
+        },
+        {
+            "index_root_id": "described",
+            "path": "counts/c1.csv",
+            "file_key": "described:counts/c1.csv",
+            "version": "1",
+            "size_bytes": 20,
+            "format": "csv",
+            "columns": ["gene", "s1", "s2"],
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:13.786519+00:00",
+            "group_key": "group/counts"
+        },
+        {
+            "index_root_id": "described",
+            "path": "counts/c2.csv",
+            "file_key": "described:counts/c2.csv",
+            "version": "1",
+            "size_bytes": 20,
+            "format": "csv",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:13.786667+00:00",
+            "group_key": "group/counts"
+        },
+        {
+            "index_root_id": "described",
+            "path": "counts/c3.csv",
+            "file_key": "described:counts/c3.csv",
+            "version": "1",
+            "size_bytes": 20,
+            "format": "csv",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:13.786675+00:00",
+            "group_key": "group/counts"
+        },
+        {
+            "index_root_id": "described",
+            "path": "extra.csv",
+            "file_key": "described:extra.csv",
+            "version": "1",
+            "size_bytes": 13,
+            "format": "csv",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:13.78668+00:00",
+            "group_key": null
+        },
+        {
+            "index_root_id": "described",
+            "path": "meta/samples.csv",
+            "file_key": "described:meta/samples.csv",
+            "version": "1",
+            "size_bytes": 27,
+            "format": "csv",
+            "columns": ["sample", "condition"],
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:13.786683+00:00",
+            "group_key": null
+        },
+        {
+            "index_root_id": "described",
+            "path": "raw/s1.fastq",
+            "file_key": "described:raw/s1.fastq",
+            "version": "1",
+            "size_bytes": 18,
+            "format": "fastq",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:13.786687+00:00",
+            "group_key": "group/reads"
+        },
+        {
+            "index_root_id": "described",
+            "path": "raw/s2.fastq",
+            "file_key": "described:raw/s2.fastq",
+            "version": "1",
+            "size_bytes": 18,
+            "format": "fastq",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:13.78669+00:00",
+            "group_key": "group/reads"
+        },
+        {
+            "index_root_id": "described",
+            "path": "raw/s3.fastq",
+            "file_key": "described:raw/s3.fastq",
+            "version": "1",
+            "size_bytes": 18,
+            "format": "fastq",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:13.786694+00:00",
+            "group_key": "group/reads"
+        },
+        {
+            "index_root_id": "failed",
+            "path": "counts/c1.csv",
+            "file_key": "failed:counts/c1.csv",
+            "version": "1",
+            "size_bytes": 20,
+            "format": "csv",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:14.794698+00:00",
+            "group_key": null
+        },
+        {
+            "index_root_id": "failed",
+            "path": "counts/c2.csv",
+            "file_key": "failed:counts/c2.csv",
+            "version": "1",
+            "size_bytes": 20,
+            "format": "csv",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:14.794747+00:00",
+            "group_key": null
+        },
+        {
+            "index_root_id": "failed",
+            "path": "counts/c3.csv",
+            "file_key": "failed:counts/c3.csv",
+            "version": "1",
+            "size_bytes": 20,
+            "format": "csv",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:14.794754+00:00",
+            "group_key": null
+        },
+        {
+            "index_root_id": "failed",
+            "path": "extra.csv",
+            "file_key": "failed:extra.csv",
+            "version": "1",
+            "size_bytes": 13,
+            "format": "csv",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:14.794758+00:00",
+            "group_key": null
+        },
+        {
+            "index_root_id": "failed",
+            "path": "meta/samples.csv",
+            "file_key": "failed:meta/samples.csv",
+            "version": "1",
+            "size_bytes": 27,
+            "format": "csv",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:14.794762+00:00",
+            "group_key": null
+        },
+        {
+            "index_root_id": "failed",
+            "path": "raw/s1.fastq",
+            "file_key": "failed:raw/s1.fastq",
+            "version": "1",
+            "size_bytes": 18,
+            "format": "fastq",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:14.794765+00:00",
+            "group_key": null
+        },
+        {
+            "index_root_id": "failed",
+            "path": "raw/s2.fastq",
+            "file_key": "failed:raw/s2.fastq",
+            "version": "1",
+            "size_bytes": 18,
+            "format": "fastq",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:14.794769+00:00",
+            "group_key": null
+        },
+        {
+            "index_root_id": "failed",
+            "path": "raw/s3.fastq",
+            "file_key": "failed:raw/s3.fastq",
+            "version": "1",
+            "size_bytes": 18,
+            "format": "fastq",
+            "columns": null,
+            "shape": "file",
+            "members": null,
+            "any_slice_name": false,
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "changed_at": "2026-12-29T15:46:14.794772+00:00",
+            "group_key": null
+        }
+    ],
+    "cortex_group_notes": [
+        {
+            "owner_id": "changed-failed",
+            "owner_kind": "index_root",
+            "target": "dimension",
+            "key": "dimension/condition",
+            "words": null,
+            "kind": null,
+            "watch_out": null,
+            "name": "condition",
+            "pattern": null,
+            "files": null,
+            "header_path": null,
+            "header_columns": null,
+            "seen_in": [
+                {
+                    "kind": "column",
+                    "path": "/project/changed-failed/meta/samples.csv",
+                    "column": "condition",
+                    "values": { "sample": [], "distinct": 2, "wholeFile": true }
+                }
+            ],
+            "run_id": null,
+            "step_id": null,
+            "step_title": null,
+            "embedding": "[1,0,0]",
+            "text_digest": "887554504bb83b9d2a1f19c981ad777040942fb2a91eec376a0be51c730e396e",
+            "generation": 2,
+            "updated_at": "2026-12-29T15:46:15.848663+00:00"
+        },
+        {
+            "owner_id": "changed-failed",
+            "owner_kind": "index_root",
+            "target": "group",
+            "key": "group/counts",
+            "words": "The counts.",
+            "kind": "other",
+            "watch_out": null,
+            "name": "counts",
+            "pattern": "/project/changed-failed/counts/c<digits:1>.csv",
+            "files": 3,
+            "header_path": "counts/c1.csv",
+            "header_columns": ["gene", "s1", "s2"],
+            "seen_in": null,
+            "run_id": null,
+            "step_id": null,
+            "step_title": null,
+            "embedding": "[1,0,0]",
+            "text_digest": "d258349d3fa5ab497afcfb69bf4b8f4bb2ee69e7ed463c8188eda4b90c6bc845",
+            "generation": 2,
+            "updated_at": "2026-12-29T15:46:15.848663+00:00"
+        },
+        {
+            "owner_id": "changed-failed",
+            "owner_kind": "index_root",
+            "target": "group",
+            "key": "group/reads",
+            "words": "The reads.",
+            "kind": "other",
+            "watch_out": null,
+            "name": "reads",
+            "pattern": "/project/changed-failed/raw/s<digits:1>.fastq",
+            "files": 3,
+            "header_path": null,
+            "header_columns": null,
+            "seen_in": null,
+            "run_id": null,
+            "step_id": null,
+            "step_title": null,
+            "embedding": "[1,0,0]",
+            "text_digest": "19c6b749b528955a876395a89193c05dbc1618fbc81d30721f3df90c52111f8a",
+            "generation": 2,
+            "updated_at": "2026-12-29T15:46:15.848663+00:00"
+        },
+        {
+            "owner_id": "described",
+            "owner_kind": "index_root",
+            "target": "dimension",
+            "key": "dimension/condition",
+            "words": null,
+            "kind": null,
+            "watch_out": null,
+            "name": "condition",
+            "pattern": null,
+            "files": null,
+            "header_path": null,
+            "header_columns": null,
+            "seen_in": [
+                {
+                    "kind": "column",
+                    "path": "/project/described/meta/samples.csv",
+                    "column": "condition",
+                    "values": { "sample": [], "distinct": 2, "wholeFile": true }
+                }
+            ],
+            "run_id": null,
+            "step_id": null,
+            "step_title": null,
+            "embedding": "[1,0,0]",
+            "text_digest": "281c6f80923d40c87ca459d5943a91c7c82a194683ce9c94c605c707505b82a5",
+            "generation": 1,
+            "updated_at": "2026-12-29T15:46:13.84548+00:00"
+        },
+        {
+            "owner_id": "described",
+            "owner_kind": "index_root",
+            "target": "group",
+            "key": "group/counts",
+            "words": "The counts.",
+            "kind": "other",
+            "watch_out": null,
+            "name": "counts",
+            "pattern": "/project/described/counts/c<digits:1>.csv",
+            "files": 3,
+            "header_path": "counts/c1.csv",
+            "header_columns": ["gene", "s1", "s2"],
+            "seen_in": null,
+            "run_id": null,
+            "step_id": null,
+            "step_title": null,
+            "embedding": "[1,0,0]",
+            "text_digest": "1bd1ab9f9ddf71ce370c01e6b44f110769c3d6332301278e9dcae001606abac4",
+            "generation": 1,
+            "updated_at": "2026-12-29T15:46:13.84548+00:00"
+        },
+        {
+            "owner_id": "described",
+            "owner_kind": "index_root",
+            "target": "group",
+            "key": "group/reads",
+            "words": "The reads.",
+            "kind": "other",
+            "watch_out": null,
+            "name": "reads",
+            "pattern": "/project/described/raw/s<digits:1>.fastq",
+            "files": 3,
+            "header_path": null,
+            "header_columns": null,
+            "seen_in": null,
+            "run_id": null,
+            "step_id": null,
+            "step_title": null,
+            "embedding": "[1,0,0]",
+            "text_digest": "b00ebf184a8366ed6dc9d02349ea5219a626ae270012767de73d3a362e790c3a",
+            "generation": 1,
+            "updated_at": "2026-12-29T15:46:13.84548+00:00"
+        }
+    ],
+    "cortex_file_notes": [
+        {
+            "file_key": "changed-failed:meta/samples.csv",
+            "analysis_id": null,
+            "path": null,
+            "index_root_id": "changed-failed",
+            "generation": 2,
+            "target": "item",
+            "title": "Samples",
+            "words": "The samples.",
+            "kind": "sample-sheet",
+            "watch_out": null,
+            "embedding": "[1,0,0]",
+            "text_digest": "cbbe097c4c49bac0ca95ef6191e2216bac69d65f4904c75cd16992e7645ae0f1",
+            "updated_at": "2026-12-29T15:46:15.847856+00:00"
+        },
+        {
+            "file_key": "described:meta/samples.csv",
+            "analysis_id": null,
+            "path": null,
+            "index_root_id": "described",
+            "generation": 1,
+            "target": "item",
+            "title": "Samples",
+            "words": "The samples.",
+            "kind": "sample-sheet",
+            "watch_out": null,
+            "embedding": "[1,0,0]",
+            "text_digest": "cbbe097c4c49bac0ca95ef6191e2216bac69d65f4904c75cd16992e7645ae0f1",
+            "updated_at": "2026-12-29T15:46:13.844325+00:00"
+        }
+    ]
+}
