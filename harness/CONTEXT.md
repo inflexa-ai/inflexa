@@ -376,6 +376,12 @@ fact after the operation. Its `err` goes to the log, and the operation continues
   and it sends the facts from there. Thus an answer of `retry` only makes them wait.
   An answer of `refused` makes a fact a gap for ever. If `provenanceLog` is absent,
   the harness keeps no fact. No local realization exists.
+- **`AskDataReader`** (`workspace/data-reader.ts`) — the optional port to the data
+  reader, which answers questions about a large file beside the data. The harness
+  decides the path and its version first. The host then signs the grant and sends
+  the read. `dataReaderBody` and `dataReaderAnswer` are the wire of
+  `images/data-reader/CONTRACT.md`. If the port is absent, the chat agent has no
+  `measure_rows`. No local realization exists, because only a host runs a reader.
 
 Each hook is optional, except `canMakeRegion`. `syncSessionFile` is a notice, and each other one is a gate:
 

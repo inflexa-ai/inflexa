@@ -215,6 +215,7 @@ export function conversationAgent(): Promise<AgentDefinition> {
         embedding: unusedEmbedding,
         workspaceFs: makeFakeWorkspaceFs(),
         canMakeRegion: refuse,
+        askDataReader: refuse,
         resolveProjectView: () => Promise.resolve(evalProjectView()),
         model: "eval",
         executeAnalysisWorkflow: (): Promise<ExecuteAnalysisResult> => refuse(),
