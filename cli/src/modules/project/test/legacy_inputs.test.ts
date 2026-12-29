@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ResultAsync } from "neverthrow";
 
 import { db } from "../../../db/primary.ts";
 import { insertAnchor, updateAnchorCachedPath } from "../../../db/primary_mutation.ts";
@@ -11,6 +12,7 @@ import { asStr256 } from "../../../lib/types.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
 import { workspaceRootForAnalysisId } from "../../analysis/output.ts";
+import * as marker from "../../anchor/marker.ts";
 import { writeMarker } from "../../anchor/marker.ts";
 import { moveLegacyInputs, moveLegacySiblings, resolveWorkspaceRootPort, sweepLegacyInputs, type LegacyMoveOpts } from "../legacy_inputs.ts";
 
@@ -42,6 +44,23 @@ function oldTree(dir: string, slug: string): string {
     mkdirSync(join(tree, ".hidden"), { recursive: true });
     writeFileSync(join(tree, "counts.csv"), "x,y\n");
     return tree;
+}
+
+/**
+ * Hold each read of the marker of `dirs` until the call of the result, as a disk that does not answer. The held reads take
+ * no thread of the file pool: Bun gives the pool one thread for each core, thus four reads that wait on a named pipe
+ * leave no thread on a machine with four cores.
+ */
+function holdMarkerReads(dirs: readonly string[]): () => void {
+    const gate = Promise.withResolvers<null>();
+    const read = marker.readMarker;
+    const spy = spyOn(marker, "readMarker").mockImplementation((dir) =>
+        dirs.includes(dir) ? ResultAsync.fromSafePromise(gate.promise).andThen(() => read(dir)) : read(dir),
+    );
+    return () => {
+        spy.mockRestore();
+        gate.resolve(null);
+    };
 }
 
 function marks(): string[] {
@@ -95,7 +114,7 @@ describe("the workspace root of the harness", () => {
     test("scenario: attempts that wait on a disk do not hold back the own analysis", async () => {
         const hung = ["h1", "h2", "h3", "h4"].map((slug) => ({ dir: tmp(), slug }));
         const waiting = await Promise.all(hung.map(({ dir, slug }) => markedAnalysis(dir, `anc-${slug}`, slug, false)));
-        const pipes = hung.map(({ dir }) => hungMarker(dir));
+        const release = holdMarkerReads(hung.map(({ dir }) => dir));
         const dir = tmp();
         const mark = await markedAnalysis(dir, "anc", "qc");
         const tree = oldTree(dir, "qc");
@@ -106,7 +125,7 @@ describe("the workspace root of the harness", () => {
             expect(root).toBe(join(dir, ".inflexa", "analyses", "qc"));
             expect(existsSync(tree)).toBe(false);
         } finally {
-            for (const pipe of pipes) releaseHungMarker(pipe);
+            release();
             await sweep;
         }
     });
@@ -114,7 +133,7 @@ describe("the workspace root of the harness", () => {
     test("scenario: a folder that the agent makes after it got the root stays, also when the sweep comes to the analysis later", async () => {
         const hung = ["h1", "h2", "h3", "h4"].map((slug) => ({ dir: tmp(), slug }));
         const waiting = await Promise.all(hung.map(({ dir, slug }) => markedAnalysis(dir, `anc-${slug}`, slug, false)));
-        const pipes = hung.map(({ dir }) => hungMarker(dir));
+        const release = holdMarkerReads(hung.map(({ dir }) => dir));
         const dir = tmp();
         const mark = await markedAnalysis(dir, "anc", "qc");
         const sweep = moveLegacyInputs([...waiting, mark], { deadlineMs: 60_000 });
@@ -123,7 +142,7 @@ describe("the workspace root of the harness", () => {
             await resolveWorkspaceRootPort(mark.analysisId);
             made = oldTree(dir, "qc");
         } finally {
-            for (const pipe of pipes) releaseHungMarker(pipe);
+            release();
             await sweep;
         }
 
