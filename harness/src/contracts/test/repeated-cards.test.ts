@@ -1,19 +1,20 @@
 import { describe, expect, test } from "bun:test";
 
-import type { FileReferencePart, PlanPart } from "../chat-parts.js";
+import type { FileReferencePart, PlanPart, PresentationPart } from "../chat-parts.js";
 import type { MessagePart } from "../message.js";
 import { repeatedPlanIndexes, supersededFileReferences } from "../repeated-cards.js";
+import { LiveViewSchema, VIEW_VERSION } from "../view.js";
 
 describe("repeatedPlanIndexes", () => {
     function plan(id: string, planId: string): PlanPart {
         return { type: "data-plan", id, planId };
     }
 
-    test("a show_plan card of the plan that generate_plan showed in the same message repeats it", () => {
+    test("a card of `show` with the plan that generate_plan showed in the same message repeats it", () => {
         const parts: MessagePart[] = [
             { type: "tool-call", toolCallId: "c1", toolName: "generate_plan", outcome: "ok" },
             plan("pres-a", "pln-0000000a"),
-            { type: "tool-call", toolCallId: "c2", toolName: "show_plan", outcome: "ok" },
+            { type: "tool-call", toolCallId: "c2", toolName: "show", outcome: "ok" },
             plan("pres-a", "pln-0000000a"),
         ];
 
@@ -36,16 +37,53 @@ describe("supersededFileReferences", () => {
         return { type: "data-file-reference", id, files: paths.map((path) => ({ path })) };
     }
 
-    test("a show_file card takes a derived file from the card of the script", () => {
+    test("a card of `show` takes a derived file from the card of the script", () => {
         const parts: MessagePart[] = [
             { type: "tool-call", toolCallId: "c1", toolName: "run_script", outcome: "ok" },
             card("fr-a", "conversation-sessions/t1/brief.pdf", "conversation-sessions/t1/c1.js"),
             { type: "text", text: "The brief:" },
-            { type: "tool-call", toolCallId: "c2", toolName: "show_file", outcome: "ok" },
+            { type: "tool-call", toolCallId: "c2", toolName: "show", outcome: "ok" },
             card("fr-b", "conversation-sessions/t1/brief.pdf"),
         ];
 
         expect([...supersededFileReferences(parts)]).toEqual([[1, card("fr-a", "conversation-sessions/t1/c1.js")]]);
+    });
+
+    describe("a chart of a table that a script wrote", () => {
+        const TABLE = "conversation-sessions/t1/derived/counts.csv";
+        const SCRIPT = "conversation-sessions/t1/scripts/c1.js";
+
+        function chartOf(path: string): PresentationPart {
+            const liveView = LiveViewSchema.parse({
+                version: VIEW_VERSION,
+                view: { kind: "table", source: { path }, chart: { type: "bar", x: "direction", y: "genes" } },
+            });
+            return { type: "data-presentation", id: "pres-a", content: { kind: "svg", markup: "<svg/>" }, liveView };
+        }
+
+        test("the chart is the one card when the script wrote only its table", () => {
+            expect([...supersededFileReferences([card("fr-a", TABLE, SCRIPT), chartOf(`/A/${TABLE}`)])]).toEqual([[0, null]]);
+        });
+
+        test("another file of the script keeps its card, with the script", () => {
+            const other = "conversation-sessions/t1/derived/methods.md";
+
+            expect([...supersededFileReferences([card("fr-a", TABLE, other, SCRIPT), chartOf(`/A/${TABLE}`)])]).toEqual([[0, card("fr-a", other, SCRIPT)]]);
+        });
+
+        test("a file that `show` gave keeps its card, before and after the chart", () => {
+            const asked = card("fr-b", TABLE);
+
+            expect(supersededFileReferences([asked, chartOf(`/A/${TABLE}`)]).size).toBe(0);
+            expect([...supersededFileReferences([card("fr-a", TABLE, SCRIPT), chartOf(`/A/${TABLE}`), asked])]).toEqual([[0, null]]);
+        });
+
+        test("a chart of another table takes nothing", () => {
+            expect(supersededFileReferences([card("fr-a", TABLE, SCRIPT), chartOf("/A/runs/r1/s1/output/de.csv")]).size).toBe(0);
+            // The path of a file outside the folder of the conversation can be the path of a file of another analysis too.
+            const ofRun = card("fr-a", "runs/r1/s1/output/de.csv", SCRIPT);
+            expect(supersededFileReferences([ofRun, chartOf("/B/runs/r1/s1/output/de.csv")]).size).toBe(0);
+        });
     });
 
     test("a card with no file left maps to null", () => {

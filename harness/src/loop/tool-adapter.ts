@@ -654,9 +654,11 @@ function viewErrorValue(tool: Tool, text: string): ToolCallValue | undefined {
     return tool.view?.error === true ? errorToolValue(text) : undefined;
 }
 
+const NOT_SEEN = "you did not get the picture of this result, because this connection to the model carries none; do not say how it looks";
+
 /**
  * The ok output of a value. The JSON data loses each NUL, and the pictures leave
- * it. A wire that carries no picture in a tool result gets the text alone, and
+ * it. A wire that carries no picture in a tool result gets the text and {@link NOT_SEEN}, and
  * one warn with the count rides the log: base64 text floods the context, and the
  * model cannot see it.
  */
@@ -673,6 +675,9 @@ function okOutput(toolId: string, value: unknown, run: ToolRunContext): ToolCall
         if (run.capabilities.imageToolResults === true) {
             output.images = images.map(({ base64, mediaType, label }: ToolResultImage) => ({ base64, mediaType, label }));
         } else {
+            const data = parseUnknownRecord(output.value);
+            // Without this sentence, the model reads the data of a picture as a picture that it saw.
+            if (data !== undefined) output.value = { ...data, notSeen: NOT_SEEN };
             run.log.warn("the wired provider carries no picture in a tool result, thus the pictures are dropped", {
                 toolName: toolId,
                 imageCount: images.length,

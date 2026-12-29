@@ -136,9 +136,8 @@ describe("alphafoldPrediction — describeCall", () => {
 describe("alphafold_prediction — the display path", () => {
     // The description is the whole of what the agent knows about the tool. Without the pointer it
     // reaches for a sandbox download to show a structure, which lands a binary the chat cannot render.
-    it("names show_user(kind: structure) as the way to show the model, and keeps files out of the conversation", () => {
-        expect(alphafoldPredictionTool.description).toContain("show_user");
-        expect(alphafoldPredictionTool.description).toContain('kind: "structure"');
+    it("names `show` as the way to show the model, and keeps files out of the conversation", () => {
+        expect(alphafoldPredictionTool.description).toContain("view of the kind `structure` to `show`");
         expect(alphafoldPredictionTool.description).toContain("do not expect the file contents here");
     });
 });

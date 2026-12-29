@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { err, type Result } from "neverthrow";
 
 import { configureHostWorkers, hostWorkerSlotsForTest, idleDecodeWorkersForTest, runHostTask } from "../../lib/host-workers.js";
-import { tableView } from "../../tools/display/draw-view.js";
+import { FileViewSchema } from "../../contracts/view.js";
 import type { ViewFile } from "../../workspace/decode-tasks.js";
 import { resolveReportAssetFromInstallation } from "../asset-lookup.js";
 import { createDrawSvg, createDrawView, type DrawView } from "../picture.js";
@@ -13,9 +13,12 @@ const SMALL_SVG = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/s
 
 const CHART = { type: "scatter", x: "a", y: "b" } as const;
 
+const table = FileViewSchema.parse({ kind: "table", source: { path: "t.csv" } });
+if (table.kind !== "table") throw new Error("the test needs a table");
+
 const VIEW: Parameters<DrawView>[0] = {
     title: undefined,
-    view: { ...tableView.parse({ kind: "table", source: { path: "t.csv" }, chart: CHART }), chart: CHART },
+    view: { ...table, chart: CHART },
     limits: { markupBytes: 1_048_576, cardChars: 1_048_576 },
     budget: { bytes: 1_048_576, cells: 1_000 },
 };

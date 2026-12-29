@@ -1,7 +1,7 @@
 /**
  * read_plan tool — gives a stored plan to the model.
  *
- * `show_plan` shows the card of a stored plan to the user, and the model gets no plan text from it. After a
+ * `show` shows the card of a stored plan to the user, and the model gets no plan text from it. After a
  * summary replaces the conversation, the model holds only the id of each plan. This tool reads the plan again by
  * that id: the outline of the plan, or one step in full with the rules that it cites.
  *

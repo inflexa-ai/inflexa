@@ -47,7 +47,7 @@ function saveAsImage(spec: Record<string, unknown>): Record<string, unknown> {
 }
 
 describe("normalizeEchartSpec — title", () => {
-    it("strips an in-spec title (the show_user title param is the card heading)", () => {
+    it("strips an in-spec title (the heading of the chart shows outside of it)", () => {
         const out = normalizeEchartSpec({ ...barSpec(3), title: { text: "Gene Expression", subtext: "padj < 0.05" } }, { title: "Gene Expression" });
         expect(out.title).toBeUndefined();
         expect("title" in out).toBe(false);
@@ -232,7 +232,7 @@ describe("normalizeEchartSpec — category count derivation", () => {
 });
 
 describe("normalizeEchartSpec — dataPath-backed spec (no inline rows)", () => {
-    // `show_user(dataPath: ...)` charts a CSV the host loads at render time: the spec carries no
+    // A spec of a stored card can chart a CSV that the host loads at render time: it carries no
     // rows, so the category count is unknowable. The safe layout is the unrotated one.
     const csvBacked = {
         xAxis: { type: "category" },
@@ -251,7 +251,7 @@ describe("normalizeEchartSpec — dataPath-backed spec (no inline rows)", () => 
 });
 
 describe("normalizeEchartSpec — toolbox", () => {
-    it("injects a saveAsImage toolbox with a filename derived from the show_user title", () => {
+    it("injects a saveAsImage toolbox with a filename derived from the title", () => {
         const out = normalizeEchartSpec(barSpec(4), { title: "HMGCR — VST Expression" });
         expect(out.toolbox).toEqual({
             right: 0,

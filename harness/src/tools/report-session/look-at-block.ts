@@ -19,7 +19,7 @@ import { pagePicture } from "../../report-render/block-picture.js";
 import type { FigureImage } from "../../report-render/figure-image.js";
 import { createDrawSvg, type DrawSvg } from "../../report-render/picture.js";
 import type { ReadAccess } from "../../workspace/read-access.js";
-import { defineTool, withToolResultImages, type Tool, type ToolError, type ToolResultImage } from "../define-tool.js";
+import { defineTool, MODEL_IMAGE_BYTE_LIMIT, withToolResultImages, type Tool, type ToolError, type ToolResultImage } from "../define-tool.js";
 import { openReportThread, type ReportSessionStateGateway, type SessionRefusal } from "../report-authoring/authoring-tools.js";
 import { buildSessionView, chartHash, type SessionViewFailure } from "./session-view.js";
 
@@ -37,9 +37,6 @@ const lookAtBlockInput = z.object({
 });
 
 export type LookAtBlockInput = z.infer<typeof lookAtBlockInput>;
-
-/** The largest image that a model provider takes, in raw bytes: 5 MB of base64 text. */
-const MODEL_IMAGE_BYTE_LIMIT = 3_750_000;
 
 /** The pictures of one look, in raw bytes. The conversation sends each picture again with each later request. */
 const LOOK_BYTE_LIMIT = 10_000_000;

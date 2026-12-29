@@ -2,7 +2,7 @@
  * Workspace barrel — the workspace tool surfaces.
  *
  * Read surface (sandbox-independent): semantic file search, raw read + grep
- * over the workspace filesystem seam, plus file/plan display.
+ * over the workspace filesystem seam.
  *
  * Mutate surface: `execute_command` (single chokepoint for sandbox commands,
  * sandbox-gated), `write_file` and `edit_file` scoped to the writable
@@ -13,8 +13,6 @@
 
 // Read surface
 export * from "./workspace-search.js";
-export * from "./show-file.js";
-export * from "./show-plan.js";
 export * from "./read-plan.js";
 export * from "./read-file.js";
 export * from "./list-files.js";
