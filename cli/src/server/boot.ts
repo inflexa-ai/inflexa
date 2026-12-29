@@ -21,6 +21,7 @@ import { readyEngine, type ContainerRuntime, type EngineApp, type EngineStartErr
 import { env, visibleBootError } from "../lib/env.ts";
 import { getLogger } from "../lib/log.ts";
 import { resolveHarnessConfig, resolveModelConnection } from "../modules/harness/config.ts";
+import type { AskOpenFile } from "../modules/harness/reader_questions.ts";
 import { bootHarnessRuntime, describeBootError, type HarnessBootError, type HarnessRuntime } from "../modules/harness/runtime.ts";
 import { ensureProxyReady } from "../modules/infra/setup.ts";
 import { collectStoreDebris } from "../modules/libs/store.ts";
@@ -78,9 +79,8 @@ export type BootProgressOpts = {
     readonly onEngineStart: (app: EngineApp) => void;
 };
 
-/** The production {@link ServerBootOpts}, except the setup gate: the composition root gives the one of its setup service. */
-export const DEFAULT_SERVER_BOOT_OPTS: Omit<ServerBootOpts, "missingSetup" | "postgresJob"> = {
-    boot: bootServerRuntime,
+/** The production {@link ServerBootOpts}, except the parts of the services that the composition root holds: the setup gate, and the boot over the data reader. */
+export const DEFAULT_SERVER_BOOT_OPTS: Omit<ServerBootOpts, "missingSetup" | "postgresJob" | "boot"> = {
     now: () => new Date(),
     onReady: (runtime) => {
         collectDebrisAtReady();
@@ -214,7 +214,11 @@ export function createServerBoot<R extends BootedRuntime>(startedAt: Date, opts:
  * the harness config gate, then the runtime boot. The server boots with no analysis: the runtime resolves
  * the farm inventory of each analysis from the session of each call.
  */
-async function bootServerRuntime(progress: BootProgressOpts, startEngine: boolean): Promise<Result<HarnessRuntime, ServerBootError>> {
+export async function bootServerRuntime(
+    askReader: AskOpenFile | undefined,
+    progress: BootProgressOpts,
+    startEngine: boolean,
+): Promise<Result<HarnessRuntime, ServerBootError>> {
     const connection = resolveModelConnection();
     if (connection.configError) return err(fromHarnessBootError({ type: "model_connection_invalid", issues: connection.configError.issues }));
 
@@ -244,7 +248,7 @@ async function bootServerRuntime(progress: BootProgressOpts, startEngine: boolea
         queuePass: (sourceId) => void sourceWork.pass(sourceId, "add"),
         arrive: (sourceId, item, files) => sourceWork.arrive(sourceId, item, files),
     };
-    return (await bootHarnessRuntime({ config, sourceStage })).mapErr(fromHarnessBootError);
+    return (await bootHarnessRuntime({ config, sourceStage, askReader })).mapErr(fromHarnessBootError);
 }
 
 /**

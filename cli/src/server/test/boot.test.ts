@@ -14,7 +14,15 @@ import * as container from "../../lib/container.ts";
 import { EngineNotReadyError, type ContainerRuntime, type EngineFault, type EngineStartOpts } from "../../lib/container.ts";
 import { env, resolveModelApiKey } from "../../lib/env.ts";
 import * as setup from "../../modules/infra/setup.ts";
-import { createServerBoot, DEFAULT_SERVER_BOOT_OPTS, type BootedRuntime, type BootProgressOpts, type ServerBoot, type ServerBootOpts } from "../boot.ts";
+import {
+    bootServerRuntime,
+    createServerBoot,
+    DEFAULT_SERVER_BOOT_OPTS,
+    type BootedRuntime,
+    type BootProgressOpts,
+    type ServerBoot,
+    type ServerBootOpts,
+} from "../boot.ts";
 import { requireRuntime, type ServerEnv } from "../http.ts";
 import { createSetupService } from "../setup.ts";
 import { clearEnvVars, type EnvVars } from "../../test_support/env_vars.ts";
@@ -658,9 +666,12 @@ describe("the production boot", () => {
         );
     }
 
+    const bootWithNoReader: ServerBootOpts["boot"] = (progress, startEngine) =>
+        bootServerRuntime(() => Promise.resolve(err({ type: "unavailable", message: "A test has no reader." })), progress, startEngine);
+
     /** The production boot behind the holder, with a setup gate that gives `missing`. */
     function productionBoot(missing: () => Promise<SetupStepId[]>): ServerBoot {
-        return createServerBoot(STARTED_AT, { ...DEFAULT_SERVER_BOOT_OPTS, missingSetup: missing, postgresJob: () => null });
+        return createServerBoot(STARTED_AT, { ...DEFAULT_SERVER_BOOT_OPTS, boot: bootWithNoReader, missingSetup: missing, postgresJob: () => null });
     }
 
     const complete = (): Promise<SetupStepId[]> => Promise.resolve([]);
@@ -676,7 +687,7 @@ describe("the production boot", () => {
             onEngineStart: () => undefined,
         };
 
-        const result = await DEFAULT_SERVER_BOOT_OPTS.boot(progress, false);
+        const result = await bootWithNoReader(progress, false);
 
         expect(result.isErr()).toBe(true);
         const [rt, mode, opts] = present(given[0]);
