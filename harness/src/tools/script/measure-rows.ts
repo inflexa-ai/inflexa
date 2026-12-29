@@ -10,56 +10,36 @@
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import type { AgentSession } from "../../auth/types.js";
 import { MAX_VIEW_FILTERS, RowConditionSchema, type RowCondition } from "../../contracts/view.js";
-import { allWithConcurrency, sleep } from "../../lib/async-utils.js";
-import { createSlotQueue } from "../../lib/host-workers.js";
-import { unwrapOrThrow } from "../../lib/result.js";
-import { isUnknownArray } from "../../lib/unknown-array.js";
-import { projectFileHash } from "../../provenance/types.js";
-import type { AskDataReader, DataReaderFault, DataReaderFilter, DataReaderRead } from "../../workspace/data-reader.js";
-import type { ReadableFile, ReadAccess } from "../../workspace/read-access.js";
-import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
+import { allWithConcurrency } from "../../lib/async-utils.js";
+import type { DataReaderFilter } from "../../workspace/data-reader.js";
+import { defineTool, type Tool, type WithToolCallRecord } from "../define-tool.js";
+import {
+    allParts,
+    answerAboutFile,
+    answerList,
+    DEFAULT_DATA_READER_TOOL_OPTS,
+    ERROR_NAMES,
+    namesText,
+    quoted,
+    READS_AT_ONCE,
+    refusal,
+    WRONG_ANSWER,
+    type AskFile,
+    type DataReaderToolDeps,
+    type DataReaderToolOpts,
+    type Failure,
+    type Refusal,
+    type RefusedReads,
+} from "./data-reader-tool.js";
 import type { ScriptFileEffect } from "./file-tools.js";
-
-/** The reads of all agents of one process at the same time. A person who opens a file waits for the same reader, thus the agents leave it room. */
-const READS_AT_ONCE = 2;
-const readerSlots = createSlotQueue(READS_AT_ONCE);
 
 const MAX_MEASURES = 50;
 /** The conditions of a view, and its selection as one more. */
 const MAX_CONDITIONS = MAX_VIEW_FILTERS + 1;
 /** The most parts of one answer, as the contract of the reader has it. */
 const MAX_PARTS = 16;
-/** The names that one error gives, and the characters of each one. */
-const ERROR_NAMES = 40;
-const ERROR_NAME_CHARS = 80;
 const NEAR_NAMES = 5;
-
-/** How long a call asks a busy reader again. The first use of a reader can start it. */
-export type MeasureRowsOpts = { readonly busyLimitMs: number; readonly retryMs: number };
-export const DEFAULT_MEASURE_ROWS_OPTS: MeasureRowsOpts = { busyLimitMs: 60_000, retryMs: 1_000 };
-
-export type MeasureRowsDeps = { readonly readAccess: Pick<ReadAccess, "find">; readonly askDataReader: AskDataReader };
-
-/**
- * A list in an answer of the reader. `z.array` reports each wrong entry, and a broken answer of 5 MB has a million of them. This
- * list stops at the first one.
- */
-function answerList<T>(entry: z.ZodType<T>): z.ZodType<T[]> {
-    return z.custom<readonly unknown[]>(isUnknownArray).transform((values, ctx) => {
-        const entries: T[] = [];
-        for (const value of values) {
-            const parsed = entry.safeParse(value);
-            if (!parsed.success) {
-                ctx.addIssue("a wrong entry");
-                return z.NEVER;
-            }
-            entries.push(parsed.data);
-        }
-        return entries;
-    });
-}
 
 const ColumnSchema = z.object({ name: z.string(), kind: z.enum(["groups", "values"]) });
 
@@ -177,27 +157,6 @@ type MeasureRowsOutput = z.infer<typeof MeasureRowsOutputSchema>;
 
 type Question = { readonly by: string | null; readonly measures: readonly string[]; readonly filters: readonly RowCondition[] };
 
-/** A question that this file cannot answer, as the line for the agent. */
-type Refusal = { readonly type: "refused"; readonly message: string };
-type Failure = DataReaderFault | Refusal;
-
-/** The answer does not have the form of the contract, for example with parts that do not fit together. */
-const WRONG_ANSWER: DataReaderFault = { type: "unavailable", message: "The data reader gave an answer that does not fit the question." };
-
-const refusal = (message: string): Refusal => ({ type: "refused", message });
-
-/** A name of the file as a quoted text, thus no line break and no sentence of a name reads as a part of the error. */
-function quoted(name: string): string {
-    return JSON.stringify(name.length > ERROR_NAME_CHARS ? `${name.slice(0, ERROR_NAME_CHARS)}…` : name);
-}
-
-/** The first names of a list, with the count of the other ones. */
-function namesText(names: readonly string[]): string {
-    if (names.length === 0) return "none";
-    const shown = names.slice(0, ERROR_NAMES).map(quoted).join(", ");
-    return names.length > ERROR_NAMES ? `${shown}, and ${String(names.length - ERROR_NAMES)} more` : shown;
-}
-
 /** The columns and the genes that a question names in its conditions. */
 function namesOfFilters(filters: readonly RowCondition[]): string[] {
     return filters.flatMap((one) => {
@@ -299,36 +258,6 @@ function addParts(parts: readonly Part[], measures: readonly string[]): Pick<Mea
     };
 }
 
-type AskFile = <T>(read: DataReaderRead, answer: z.ZodType<T>) => Promise<Result<T, DataReaderFault>>;
-
-/** Ask about one file at one version. A busy reader is asked again until `until`. */
-function askerOf(
-    { askDataReader }: MeasureRowsDeps,
-    { session, file, signal, until, retryMs }: { session: AgentSession; file: ReadableFile; signal: AbortSignal; until: number; retryMs: number },
-): AskFile {
-    const { target, version, size } = file;
-    const askOnce = async (free: () => void, read: DataReaderRead): Promise<Result<unknown, DataReaderFault>> => {
-        try {
-            return await askDataReader(session, { root: target.root, file: { path: target.relative, version, size }, read, signal });
-        } finally {
-            free();
-        }
-    };
-    return async (read, answer) => {
-        for (;;) {
-            const free = await readerSlots.acquire(signal);
-            if (free === undefined) throw new Error("the read of the rows was cancelled", { cause: signal.reason });
-            const given = await askOnce(free, read);
-            if (given.isOk()) {
-                const parsed = answer.safeParse(given.value);
-                return parsed.success ? ok(parsed.data) : err(WRONG_ANSWER);
-            }
-            if (given.error.type !== "busy" || Date.now() + retryMs > until) return err(given.error);
-            await sleep(retryMs);
-        }
-    };
-}
-
 /** The names of a question that the file does not have, each with the names that are near. The reader does not say which name it did not find. */
 async function missingNames(ask: AskFile, question: Question, facts: Facts): Promise<Failure> {
     const columns = new Set(facts.columns.map(({ name }) => name));
@@ -361,73 +290,36 @@ async function answerOf(ask: AskFile, question: Question, table: string | undefi
     if (wrong !== undefined) return err(wrong);
 
     const filters = question.filters.map(readerFilter);
-    const askPart = (part: number): Promise<Result<Part, DataReaderFault>> =>
-        ask(
+    const parts = await allParts(async (part): Promise<Result<Part, Failure>> => {
+        const answer = await ask(
             { kind: "aggregate", table: source.kind === "table" ? source.table : null, by: question.by, measures: question.measures, filters, part },
             PartSchema,
         );
-    const first = await askPart(0);
-    if (first.isErr()) return err(first.error.type === "not_found" ? await missingNames(ask, question, facts) : first.error);
-    const faults: DataReaderFault[] = [];
-    const others = await allWithConcurrency(
-        Array.from({ length: first.value.parts - 1 }, (_, at) => async (): Promise<Part[]> => {
-            // The answer needs each part, thus the parts that wait do not run after a failed one.
-            if (faults.length > 0) return [];
-            const part = await askPart(at + 1);
-            if (part.isOk() && part.value.parts === first.value.parts) return [part.value];
-            faults.push(part.isErr() ? part.error : WRONG_ANSWER);
-            return [];
-        }),
-        READS_AT_ONCE,
-    );
-    // A new version starts the question again, also when the read beside it fails for another reason.
-    const fault = faults.find(({ type }) => type === "changed") ?? faults[0];
-    if (fault !== undefined) return err(fault);
+        // The first part finds each name of the question. A later part finds no file, when the file goes between them.
+        return answer.isErr() && answer.error.type === "not_found" && part === 0 ? err(await missingNames(ask, question, facts)) : answer;
+    });
+    if (parts.isErr()) return err(parts.error);
     return ok({
         exact: true,
         table: source.kind === "table" && source.table !== "" ? source.table : null,
         rows: facts.rows,
-        ...addParts([first.value, ...others.flat()], question.measures),
+        ...addParts(parts.value, question.measures),
         maps: source.kind === "cells" ? [...source.maps] : [],
         columns: [...facts.columns],
     });
 }
 
-function toolError(path: string, failure: Failure): ToolError {
-    const refused = (text: string): ToolError => ({ error: `${path}: ${text}`, retryable: false });
-    switch (failure.type) {
-        case "refused":
-            return refused(failure.message);
-        case "changed":
-            return refused("the file changes while it is read; read it again when its writer ended");
-        case "out_of_scope":
-            return refused("the file is outside this analysis");
-        case "not_found":
-            return refused("the file is not there any more");
-        case "bad_request":
-            return refused(
-                "the question does not fit a column. `by` needs a column of groups or of whole numbers, a `text` condition needs a column of groups, and `number`, `range`, and a gate need a column of values or a gene",
-            );
-        case "too_large":
-            return refused(
-                "the question needs more of the file than the data reader can hold; ask for fewer measures or for a `by` with fewer groups, or let an analysis run answer it",
-            );
-        case "unsupported":
-            return refused("the data reader does not open this file; an analysis run reads it");
-        case "busy":
-            return { error: `${path}: ${failure.message}`, retryable: true };
-        case "unavailable":
-            return refused(failure.message);
-        default: {
-            const unhandled: never = failure;
-            throw new Error(`unhandled failure of the data reader: ${JSON.stringify(unhandled)}`);
-        }
-    }
-}
+const REFUSED: RefusedReads = {
+    bad_request:
+        "the question does not fit a column. `by` needs a column of groups or of whole numbers, a `text` condition needs a column of groups, and `number`, `range`, and a gate need a column of values or a gene",
+    too_large:
+        "the question needs more of the file than the data reader can hold; ask for fewer measures or for a `by` with fewer groups, or let an analysis run answer it",
+    unsupported: "the data reader does not open this file; an analysis run reads it",
+};
 
 export function createMeasureRowsTool(
-    deps: MeasureRowsDeps,
-    opts: MeasureRowsOpts = DEFAULT_MEASURE_ROWS_OPTS,
+    deps: DataReaderToolDeps,
+    opts: DataReaderToolOpts = DEFAULT_DATA_READER_TOOL_OPTS,
 ): Tool<z.infer<typeof measureRowsInput>, WithToolCallRecord<MeasureRowsOutput, ScriptFileEffect>> {
     return defineTool({
         id: "measure_rows",
@@ -447,31 +339,9 @@ export function createMeasureRowsTool(
         describeCall: ({ path, table, by, measures = [] }) =>
             [path, ...(table === undefined ? [] : [table]), ...(by === undefined ? [] : [`by ${by}`]), ...measures].join(", "),
         describeResult: (_input, { matching, rows }) => `${matching.toLocaleString("en-US")} of ${rows.toLocaleString("en-US")} rows`,
-        execute: async ({ path, table, by = null, measures = [], filters = [] }, ctx) => {
-            const { session, signal } = ctx;
+        execute: ({ path, table, by = null, measures = [], filters = [] }, ctx) => {
             const question: Question = { by, measures: [...new Set(measures)], filters };
-            const until = Date.now() + opts.busyLimitMs;
-            let failure: Failure = { type: "changed" };
-            // A new version of the file starts the question again one time, because the parts of two versions do not add up.
-            for (let tries = 0; tries < 2 && failure.type === "changed"; tries += 1) {
-                const found = unwrapOrThrow(await deps.readAccess.find(session, path));
-                if (found.kind === "not_found") return err(toolError(path, refusal("no file is there; find the path with workspace_search or list_files")));
-                if (found.kind === "out_of_scope") return err(toolError(path, { type: "out_of_scope" }));
-                if (found.kind === "directory")
-                    return err(toolError(path, refusal("this is a folder, and the data reader opens one file; an analysis run reads a Zarr store")));
-                const { file } = found;
-                const answer = await answerOf(askerOf(deps, { session, file, signal, until, retryMs: opts.retryMs }), question, table);
-                if (answer.isErr()) {
-                    failure = answer.error;
-                    continue;
-                }
-                const { root, relative, canonical } = file.target;
-                const read = root.kind === "own" ? relative : canonical;
-                // The bytes never reach the host, thus no checksum exists, and the version names them.
-                const effect: ScriptFileEffect = { reads: [{ path: read, hash: projectFileHash(file.version), size: file.size }] };
-                return ok(withToolCallRecord({ path: read, version: file.version, ...answer.value }, effect));
-            }
-            return err(toolError(path, failure));
+            return answerAboutFile(deps, opts, ctx, { path, refused: REFUSED, answerOf: (ask) => answerOf(ask, question, table) });
         },
     });
 }
