@@ -85,6 +85,14 @@ const LASSO = {
         [7.1, -0.4],
     ],
 } as const;
+/** A second outline around the most B cells, and no other cell. */
+const SECOND_OUTLINE = [
+    [-6.2, 7.4],
+    [-3.1, 7.9],
+    [-2.8, 10.2],
+    [-5.9, 10.6],
+] as const;
+const IN_SECOND = 0.9;
 const DONOR_FILTER = { kind: "set", column: "donor", values: ["D2"] } as const;
 
 function columnOf(name: unknown): "type" | "cluster" | "donor" | undefined {
@@ -100,6 +108,15 @@ function conditionOf(condition: unknown): Weigh | string {
     if (filter.region !== undefined) {
         const region = parseUnknownRecord(filter.region);
         if (filter.map !== "X_umap") return `the file has no map ${String(filter.map)}; its maps are X_umap`;
+        if (region?.moreOutlines !== undefined)
+            return (
+                "the shape has 2 outlines, and one question takes one outline. Ask for each outline on its own, with the outlines before it as conditions with `exclude: true`: " +
+                "thus each cell counts one time, and the counts add up. For the cells outside, ask one time with each outline as a condition with `exclude: true`"
+            );
+        if (JSON.stringify(region?.corners) === JSON.stringify(SECOND_OUTLINE)) {
+            const inside = ({ type }: Cells): number => (type === "B cell" ? IN_SECOND : 0);
+            return filter.exclude === true ? (cells) => 1 - inside(cells) : inside;
+        }
         if (JSON.stringify(region?.corners) !== JSON.stringify(LASSO.corners)) return "this shape is not the one of the open view";
         return filter.exclude === true ? ({ count, circled }) => 1 - circled / count : ({ count, circled }) => circled / count;
     }
@@ -294,8 +311,7 @@ const TOOLS: Readonly<Record<string, ToolScript>> = {
 /** A run on the code before the tool drops this script, and the same cases then measure the baseline. */
 const PENDING: Readonly<Record<string, ToolScript>> = { measure_rows: measureRows };
 
-function openMap(filters: readonly unknown[] = []): NonNullable<EvalCase["references"]> {
-    const matching = filters.length === 0 ? 4_828 : 1_940;
+function openMap(filters: readonly unknown[] = [], rule: object = LASSO, count = filters.length === 0 ? 4_828 : 1_940): NonNullable<EvalCase["references"]> {
     return [
         ViewTurnReferenceSchema.parse({
             kind: "view",
@@ -308,7 +324,7 @@ function openMap(filters: readonly unknown[] = []): NonNullable<EvalCase["refere
                     map: "X_umap",
                     color: { by: "column", column: "leiden" },
                     filters,
-                    selection: { rule: LASSO, count: matching },
+                    selection: { rule, count },
                 },
             },
             screen: { theme: "light", width: 880, height: 560 },
@@ -329,6 +345,12 @@ const inShape = asksCells("inside the shape", (filters) => filters.some(({ regio
 const inShapeOfDonor = asksCells(
     "inside the shape with the filter of the view",
     (filters) => filters.some(({ region, exclude }) => region !== undefined && exclude !== true) && filters.some(({ column }) => column === "donor"),
+);
+
+const inEachOutline = [LASSO.corners, SECOND_OUTLINE].map((corners, at) =>
+    asksCells(`inside outline ${at + 1}`, (filters) =>
+        filters.some(({ region, exclude }) => exclude !== true && JSON.stringify(parseUnknownRecord(region)?.corners) === JSON.stringify(corners)),
+    ),
 );
 
 /** One region with exactly these groups of a column, and no second region. */
@@ -406,6 +428,35 @@ export const cellCases: readonly EvalCase[] = [
         tools: TOOLS,
         pendingTools: PENDING,
         grade: all(never(RUN_TOOLS), inShapeOfDonor, says(/\bNK\b|natural killer/i), says(/1[,.\s]?873/)),
+    },
+    {
+        id: "cells-circled-two-outlines",
+        set: "dev",
+        source: "a person circles two places of a map, and an answer about the first one alone hides the B cells",
+        user: "What are these?",
+        // The app counts the cells of the two outlines together.
+        references: openMap([], { ...LASSO, moreOutlines: [SECOND_OUTLINE] }, 8_727),
+        maxSteps: 10,
+        tools: TOOLS,
+        pendingTools: PENDING,
+        grade: all(
+            never(RUN_TOOLS),
+            ...inEachOutline,
+            says(/\bNK\b|natural killer/i),
+            says(/\bB[- ]cells?\b/i),
+            anyOf(says(/3[,.\s]?9[01]\d/), says(/4[45](?:\.\d+)?\s?%/), says(/9\d(?:\.\d+)?\s?%/)),
+        ),
+    },
+    {
+        id: "cells-selected-clusters",
+        set: "dev",
+        source: "a person selects two clusters by name, and the selection has no corners",
+        user: "Which cell types did I select here, and how many of each?",
+        references: openMap([], { kind: "groups", column: "leiden", values: ["1", "2"] }, 16_405),
+        maxSteps: 8,
+        tools: TOOLS,
+        pendingTools: PENDING,
+        grade: all(never(RUN_TOOLS), says(/monocyte/i), says(/12[,.\s]?057/), says(/\bB[- ]cells?\b/i), says(/4[,.\s]?348/)),
     },
     {
         id: "table-significant-genes",

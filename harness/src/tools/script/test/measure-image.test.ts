@@ -246,6 +246,7 @@ describe("measure_image", () => {
 
     test.each([
         ["a channel that is not there", { channels: [7] }, 'no channel 7; its channels are 0 "CD8", 1 "DAPI", 2 (no name)'],
+        ["a region with two outlines", { channels: [0], region: { corners: TUMOR, moreOutlines: [TUMOR] } }, "the region has 2 outlines"],
         ["another image", { image: "Liver", channels: [0] }, 'no image "Liver"; its images are "Tonsil"'],
         ["a share of no objects", { positive: [{ channel: 0, in: "object" }] }, "give `objects` too"],
         ["a width that goes down", { objects: { channel: 1, width: { from: 12, to: 5, unit: "µm" } } }, "from the narrowest object"],

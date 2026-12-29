@@ -223,6 +223,46 @@ describe("a view", () => {
         expect(ViewSchema.parse({ kind: "image", source })).toMatchObject({ region: null });
     });
 
+    describe("many outlines and whole groups", () => {
+        const corners = [
+            [0, 0],
+            [4, 0],
+            [4, 6],
+        ];
+        const moreOutlines = [corners, corners];
+        const cells = (selection: object | null, filters: object[] = []): object => ({ kind: "cells", source, filters, selection });
+
+        it("scenario: Two outlines that nobody saved", () => {
+            const rule = { kind: "lasso", corners, moreOutlines };
+            expect(ViewSchema.parse(cells({ rule }))).toMatchObject({ selection: { rule: { ...rule, saved: null } } });
+            expect(ViewSchema.parse(cells(null, [{ map: "UMAP", region: rule }]))).toMatchObject({ filters: [{ region: rule }] });
+            expect(ViewSchema.parse({ kind: "image", source, region: { corners, moreOutlines } })).toMatchObject({ region: { corners, moreOutlines } });
+            expect(refusalOf(cells({ rule: { ...rule, moreOutlines: [] } }))).toStartWith("selection.rule.moreOutlines");
+            expect(refusalOf(cells({ rule: { ...rule, moreOutlines: Array.from({ length: 100 }, () => corners) } }))).toStartWith(
+                "selection.rule.moreOutlines",
+            );
+        });
+
+        it("takes the first outline by the rule of the other ones: a shape closes itself", () => {
+            const closed = [...corners, corners[0]];
+            expect(refusalOf(cells({ rule: { kind: "lasso", corners: closed } }))).toStartWith("selection.rule.corners");
+            expect(refusalOf({ kind: "image", source, region: { corners: closed } })).toStartWith("region");
+        });
+
+        it("scenario: A selected region of two clusters", () => {
+            const rule = { kind: "groups", column: "leiden", values: ["3", "7"], saved: { id: "r1", name: "Mine" } };
+            expect(ViewSchema.parse(cells({ rule }))).toMatchObject({ selection: { rule } });
+            expect(refusalOf(cells({ rule: { ...rule, values: [] } }))).toStartWith("selection.rule.values");
+            expect(refusalOf(cells({ rule: { ...rule, values: Array.from({ length: 101 }, String) } }))).toStartWith("selection.rule.values");
+        });
+
+        it("scenario: A view for an app of an earlier version", () => {
+            const written = (view: object): string => JSON.stringify(ViewSchema.parse(view));
+            for (const view of [{ kind: "image", source, region: { corners } }, cells({ rule: { kind: "lasso", corners } })])
+                expect(written(view)).not.toContain("moreOutlines");
+        });
+    });
+
     it("scenario: A shape on some slices", () => {
         const volume = (region: object): object => ({ kind: "volume", source, plane: "sagittal", region });
         const corners = [
@@ -278,12 +318,12 @@ describe("a view", () => {
 
     it("scenario: A new member of a view", () => {
         const kinds = Object.entries(VIEW_MEMBERS).map(([kind, members]) => [kind, Object.keys(members).sort()] as const);
-        const parsed = kinds.map(([kind]) => {
-            const { kind: _kind, source: _source, ...members }: Record<string, unknown> = ViewSchema.parse({ kind, source });
-            return [kind, Object.keys(members).sort()] as const;
+        const inContract = ViewSchema.options.map(({ shape }) => {
+            const { kind, source: _source, ...members }: Record<string, unknown> & { kind: { value: string } } = shape;
+            return [kind.value, Object.keys(members).sort()] as const;
         });
 
-        expect(kinds).toEqual(parsed);
+        expect(new Map(inContract.filter(([kind]) => kinds.some(([known]) => known === kind)))).toEqual(new Map(kinds));
     });
 
     it("scenario: The second sheet of a workbook", () => {

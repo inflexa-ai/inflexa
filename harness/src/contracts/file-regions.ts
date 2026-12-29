@@ -51,18 +51,28 @@ function isOpen(corners: readonly (readonly number[])[]): boolean {
  */
 // oxlint-disable-next-line typescript/explicit-function-return-type -- the shape of the schema is the type.
 const shortList = <Entry extends z.ZodType>(entry: Entry, least: number, most: number) =>
-    z.preprocess((value: unknown) => (Array.isArray(value) && value.length > most ? value.slice(0, most + 1) : value), z.array(entry).min(least).max(most));
+    // The type is the one that a writer of the list gives. The parse gives each value, thus the cut asks if it is a list.
+    z.preprocess(
+        (value: z.input<Entry>[]) => (Array.isArray(value) && value.length > most ? value.slice(0, most + 1) : value),
+        z.array(entry).min(least).max(most),
+    );
 
 /** The shape closes itself, thus the last corner is not the first one again. */
 // oxlint-disable-next-line typescript/explicit-function-return-type -- the shape of the schema is the type.
 const cornersOf = <Corner extends z.ZodType<readonly number[]>>(corner: Corner) =>
     shortList(corner, MIN_REGION_CORNERS, MAX_REGION_CORNERS).refine(isOpen, { message: "the last corner is not the first one again" });
 
+/** An outline on a picture or on a map. */
+export const outlineCorners = cornersOf(RegionPairSchema);
+
 /**
  * The outlines after `corners`, and a point is in the region when it is in one of them. A region with one outline has no such
  * member, and never null: a reader of an earlier version takes a place with a member that it does not know for an unknown one.
  */
-const moreOutlines = shortList(cornersOf(RegionPairSchema), 1, MAX_REGION_OUTLINES - 1).optional();
+export const moreOutlines = shortList(outlineCorners, 1, MAX_REGION_OUTLINES - 1).optional();
+
+/** How many outlines a shape has. A caller that takes one outline must ask, because `corners` alone is only a part of the others. */
+export const outlineCount = ({ moreOutlines: others }: { readonly moreOutlines?: readonly unknown[] }): number => 1 + (others?.length ?? 0);
 
 /** The first and the last layer, both in it. Null is all layers. */
 const layers = z
@@ -107,12 +117,13 @@ const tablePlace = z
     .refine(({ sheet, nameColumn, rule }) => [sheet, nameColumn, ...textsOfRule(rule)].every(isStorable), STORABLE);
 export type TableRegionPlace = z.infer<typeof tablePlace>;
 
+/** Names of groups in one column of the cells. One `set` condition of a view holds each of them. */
+export const groupValues = shortList(z.string(), 1, MAX_FILTER_ITEMS);
+
 /**
- * The cells whose value in a column is one of the values, thus the region is the same on each map. One `set` condition of a
- * view holds each of its names.
- */
+ * The cells whose value in a column is one of the values, thus the region is the same on each map. */
 const cellGroupsPlace = z
-    .strictObject({ kind: z.literal("cell_groups"), column: column(), values: shortList(z.string(), 1, MAX_FILTER_ITEMS) })
+    .strictObject({ kind: z.literal("cell_groups"), column: column(), values: groupValues })
     .refine(hasShortNames, LONG_NAMES)
     .refine(({ column, values }) => [column, ...values].every(isStorable), STORABLE);
 export type CellGroupsPlace = z.infer<typeof cellGroupsPlace>;
@@ -120,14 +131,14 @@ export type CellGroupsPlace = z.infer<typeof cellGroupsPlace>;
 /** Where a region is. The unit of the corners belongs to the kind. */
 export const RegionPlaceSchema = z.discriminatedUnion("kind", [
     /** The corners are pixels of the full image. `image` is the name of the image in the file, or null for its first image. */
-    z.strictObject({ kind: z.literal("image"), image: text(200).nullable(), layers, corners: cornersOf(RegionPairSchema), moreOutlines }),
+    z.strictObject({ kind: z.literal("image"), image: text(200).nullable(), layers, corners: outlineCorners, moreOutlines }),
     /**
      * The corners are on one slice, which can be at an angle to the patient. `through` is a point on the last slice, or
      * null for one slice. `plane` is the plane of the viewer.
      */
     z.strictObject({ kind: z.literal("volume"), plane: z.enum(VOLUME_PLANES), corners: cornersOf(RegionPointSchema), through: RegionPointSchema.nullable() }),
     /** The corners are coordinates of the map. */
-    z.strictObject({ kind: z.literal("cells"), map: text(200), corners: cornersOf(RegionPairSchema), moreOutlines }),
+    z.strictObject({ kind: z.literal("cells"), map: text(200), corners: outlineCorners, moreOutlines }),
     cellGroupsPlace,
     tablePlace,
 ]);

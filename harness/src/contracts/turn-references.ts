@@ -359,9 +359,11 @@ function ofRows(
     };
 }
 
-/** The selection goes as a whole, because its count belongs to each corner of a lasso. */
+/** The selection goes as a whole, because its count belongs to each corner of a lasso, and a part of its outlines is another shape. */
 function withoutSelection(view: ViewTurnReference): Cut | undefined {
     const { active } = view;
+    if (active?.view.kind === "image" && active.view.region !== null)
+        return { view: { ...view, active: { ...active, view: { ...active.view, region: null } } }, what: SELECTION_NOTE };
     if ((active?.view.kind !== "table" && active?.view.kind !== "cells") || active.view.selection === null) return undefined;
     return { view: { ...view, active: { ...active, view: { ...active.view, selection: null } } }, what: SELECTION_NOTE };
 }

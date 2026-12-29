@@ -98,6 +98,24 @@ describe("measure_rows", () => {
         expect(refused.error).toContain('"gnly" (near: "GNLY")');
     });
 
+    test.each([false, true])("a shape with many outlines gets no answer, exclude %p (scenario: A shape with many outlines)", async (exclude) => {
+        const { ask, asked } = reader(usual);
+        const corners = [
+            [0, 0],
+            [4, 0],
+            [4, 4],
+        ];
+        const filters = [{ map: "X_umap", region: { kind: "lasso", corners, moreOutlines: [corners] }, exclude }];
+        const answer = await run(toolOver(ask), { path: PATH, by: "cell_type", filters });
+        expect(answer._unsafeUnwrapErr().error).toContain("the shape has 2 outlines");
+        expect(answer._unsafeUnwrapErr().error).toContain("`exclude: true`");
+        const full = [{ map: "X_umap", region: { kind: "lasso", corners, moreOutlines: Array.from({ length: 33 }, () => corners) }, exclude }];
+        const tooMany = (await run(toolOver(ask), { path: PATH, by: "cell_type", filters: full }))._unsafeUnwrapErr().error;
+        expect(tooMany).toContain("the shape has 34 outlines");
+        expect(tooMany).not.toContain("exclude");
+        expect(asked).toEqual([]);
+    });
+
     test("a condition of single rows is refused before a read (scenario: A condition that has no answer)", () => {
         const { ask } = reader(usual);
         const filters = [{ kind: "rows", rows: [{ row: 1, name: "AAAC" }] }];

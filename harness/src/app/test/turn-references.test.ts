@@ -341,6 +341,58 @@ describe("the view of the app", () => {
         }
     });
 
+    it("scenario: A selected region with 50 outlines", () => {
+        const outline = (n: number): [number, number][] => Array.from({ length: 16 }, (_, at) => [Math.cos(at / 2.5) * 20 + 60 * n, Math.sin(at / 2.5) * 20]);
+        const region = { corners: outline(0), moreOutlines: Array.from({ length: 49 }, (_, n) => outline(n + 1)), saved: { id: "r1", name: "Largest nuclei" } };
+        const view = checked(viewOf({ kind: "image", source: { path: "/a1/data/inputs/f1/wells.ome.tiff" }, plane: 3, region }));
+
+        expect(view.cut).toEqual(["the selection"]);
+        expect(view.active?.view).toMatchObject({ kind: "image", plane: 3, region: null });
+    });
+
+    describe("scenario: A condition that loses a part", () => {
+        it("holds for the second side of a comparison too", () => {
+            const filters = [{ kind: "set", column: "gene", values: ["TP53"], group: { column: "arm", value: "x\u0000" } }];
+            const view = checked(viewOf(table(), { active: { tab: "tab-1", view: table(), compare: { view: { ...table(), filters } } } }));
+            expect(view.active?.compare?.view).toMatchObject({ kind: "table", filters: [] });
+        });
+
+        const bad = "x\u0000";
+        const group = { column: "arm", value: bad };
+        const rows = [
+            { row: 1, name: "TP53" },
+            { row: 2, name: bad },
+        ];
+        const kept = { kind: "number", column: "padj", test: "lessThan", value: 0.05 } as const;
+        const tableOf = (members: object): ViewInput => ({ ...table(), ...members });
+        const cells = (members: object): ViewInput => ({ kind: "cells", source: { path: "/a1/data/inputs/f1/pbmc.h5ad" }, map: "UMAP", ...members });
+        const NOTED = ["each part with a credential or a control character"];
+
+        it.each([
+            ["a value of a set", { kind: "set", column: "gene", values: ["TP53", bad] }],
+            ["the group of a set", { kind: "set", column: "gene", values: ["TP53"], group }],
+            ["the group of a range", { kind: "range", column: "lfc", from: 1, to: 9, group }],
+            ["a row", { kind: "rows", rows }],
+        ] as const)("a filter goes as a whole without %s, and the other one stays", (_part, filter) => {
+            for (const open of [tableOf({ filters: [filter, kept] }), cells({ filters: [filter, kept] })]) {
+                const view = checked(viewOf(open));
+                expect(view.active?.view).toMatchObject({ filters: [kept] });
+                expect(view.cut).toEqual(NOTED);
+            }
+        });
+
+        it.each([
+            ["the group of its names", tableOf, { kind: "values", column: "gene", values: ["TP53"], group }],
+            ["a row of a table", tableOf, { kind: "rows", rows }],
+            ["a row of the cells", cells, { kind: "rows", rows }],
+            ["a name of a group", cells, { kind: "groups", column: "leiden", values: ["3", bad] }],
+        ] as const)("a selection goes as a whole without %s", (_part, open, rule) => {
+            const view = checked(viewOf(open({ filters: [kept], selection: { rule, count: 412 } })));
+            expect(view.active?.view).toMatchObject({ filters: [kept], selection: null });
+            expect(view.cut).toEqual(NOTED);
+        });
+    });
+
     it("scenario: A dataset with many hidden columns", () => {
         const filters = [{ kind: "number", column: "n_genes", test: "greaterThan", value: 200 }] as const;
         const hidden = Array.from({ length: 400 }, (_, at) => `score-${String(at)}-`.padEnd(40, "s"));

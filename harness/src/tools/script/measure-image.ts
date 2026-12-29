@@ -9,6 +9,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
+import { outlineCount } from "../../contracts/file-regions.js";
 import { ImageRegionSchema } from "../../contracts/view.js";
 import type { DataReaderRead, DataReaderShape } from "../../workspace/data-reader.js";
 import { defineTool, type Tool, type WithToolCallRecord } from "../define-tool.js";
@@ -372,6 +373,14 @@ function objectsOf(parts: readonly Part[], channels: readonly Channel[], perUnit
 }
 
 async function answerOf(ask: AskFile, question: Question): Promise<Result<Omit<MeasureImageOutput, "path" | "version">, Failure>> {
+    const { region } = question;
+    const outlines = region !== undefined && "corners" in region ? outlineCount(region) : 1;
+    if (outlines > 1)
+        return err(
+            refusal(
+                `the region has ${outlines} outlines, and one question takes one outline; ask for each outline on its own. The counts add up only when no outline covers another one; an analysis run can count all outlines together`,
+            ),
+        );
     const answered = await ask({ kind: "facts" }, z.looseObject({ viewer: z.string() }));
     if (answered.isErr()) return err(answered.error);
     if (answered.value.viewer !== "tiles") return err(refusal("the file is no image"));
@@ -443,7 +452,7 @@ async function answerOf(ask: AskFile, question: Question): Promise<Result<Omit<M
         plane,
         time,
         channels: places,
-        shape: shapeOf(question.region, full),
+        shape: shapeOf(region, full),
         exclude,
         objects:
             objects === undefined ? null : { channel: objects.channel, width: [objects.width.from * perUnit, objects.width.to * perUnit], dark: objects.dark },
