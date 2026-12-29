@@ -153,6 +153,10 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
     const tracks = sampleTracks(context, rows, sample.value.column, block.encoding?.tracks ?? []);
     if (tracks.isErr()) return err(tracks.error);
     const classes = legendClasses(rows, klass.value.column);
+    for (const column of [klass.value.column, ...(block.encoding?.tracks ?? [])]) {
+        const tooMany = classFault(context.blockId, column, legendClasses(rows, column));
+        if (tooMany !== undefined) return err(tooMany);
+    }
     const trackValues = firstAppearance(tracks.value.flatMap((track) => samples.value.flatMap((name) => track.values.get(String(name)) ?? [])));
     const legendColors = classColors([...classes, ...trackValues]);
     const colors = legendColors.slice(0, classes.length);
@@ -309,6 +313,14 @@ function classCells(blockId: string, rows: readonly ChartRow[], sample: string, 
         cells.set(key, name);
     }
     return ok(cells);
+}
+
+/** Each class is one series over all samples, thus their product must stay small. The standard of the MAF files has fewer than 20. */
+const MAX_CLASSES = 50;
+
+export function classFault(blockId: string, column: string, classes: readonly string[]): RenderProblem | undefined {
+    if (classes.length <= MAX_CLASSES) return undefined;
+    return chartProblem(blockId, `The column "${column}" holds ${String(classes.length)} classes, and a figure takes ${String(MAX_CLASSES)} at most.`);
 }
 
 /** The classes of the table in the order of the legend: the common classes in their fixed order, then each other class as it first appears. */

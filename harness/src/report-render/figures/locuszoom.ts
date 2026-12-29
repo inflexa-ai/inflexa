@@ -43,6 +43,7 @@ import {
     valueAxis,
     valueAxisTitle,
     withFigureBody,
+    SERIES_ROWS_MEMBER,
 } from "./common.js";
 import {
     axisOf,
@@ -264,10 +265,10 @@ function deriveLocusZoom(block: ChartBlock, rows: readonly ChartRow[], context: 
         const name = nameOf(index);
         return { name, value: [xs[index] ?? 0, y] };
     };
-    const missing: EchartOption[] = [];
+    const missing: number[] = [];
     for (let index = 0; index < rows.length; index += 1) {
         const y = finite[index];
-        if (r2s[index] === null && y !== null && y !== undefined) missing.push(item(index, y));
+        if (r2s[index] === null && y !== null && y !== undefined) missing.push(index);
     }
     const rated = rate === undefined ? [] : ratesInOrder(rows, xs, rate);
     const rateTop = niceCeiling(largest(rated.map(([, value]) => value)) ?? 0);
@@ -307,11 +308,13 @@ function deriveLocusZoom(block: ChartBlock, rows: readonly ChartRow[], context: 
                   },
               ]
             : []),
-        ...(missing.length > 0 ? [missingSeries(missing)] : []),
-        ...(zeroRows.length > 0 ? [zeroSeries(zeroRows.map((index) => ({ ...item(index, zeroY), itemStyle: { color: binColor(r2s[index] ?? null) } })))] : []),
+        ...(missing.length > 0 ? [withRows(missingSeries(missing.map((index) => item(index, finite[index] ?? 0))), missing)] : []),
+        ...(zeroRows.length > 0
+            ? [withRows(zeroSeries(zeroRows.map((index) => ({ ...item(index, zeroY), itemStyle: { color: binColor(r2s[index] ?? null) } }))), zeroRows)]
+            : []),
         tickSeries(window),
         guideSeries(pGuideText(MANHATTAN_P_THRESHOLD), line, { ys, xs, rated, top, rateTop, window, layout }),
-        ...(lead !== undefined ? [leadSeries(item(lead, ys[lead] ?? 0))] : []),
+        ...(lead !== undefined ? [withRows(leadSeries(item(lead, ys[lead] ?? 0)), [lead])] : []),
         ...(genes.value !== undefined ? [geneSeries(genes.value, rate !== undefined ? 2 : 1)] : []),
     ];
     const plotGrid = { top: pct(layout.top), bottom: pct(layout.plotBottom), left: pct(PLOT_LEFT), right: pct(layout.right) };
@@ -694,6 +697,8 @@ function zeroSeries(data: readonly EchartOption[]): EchartOption {
         data: [...data],
     };
 }
+
+const withRows = (series: EchartOption, rows: readonly number[]): EchartOption => ({ ...series, [SERIES_ROWS_MEMBER]: Uint32Array.from(rows) });
 
 /** The series of the lead variant: one purple diamond over the points, with its name on top. */
 function leadSeries(data: EchartOption): EchartOption {
