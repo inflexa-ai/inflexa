@@ -49,7 +49,9 @@ There SHALL be NO sticky run-progress row in the chat column: live run progress 
 
 The chat's INSERT/NORMAL modality SHALL be modeled purely by focus — there SHALL be no state in which no widget is focused. In INSERT mode the `ChatBar` textarea is focused; `esc` SHALL move focus to the stream's `ScrollPane` (NORMAL mode — the pane's scroll keys become live via its focus-target gating). In NORMAL mode, `i` and enter SHALL refocus the textarea (a chat-side layer gated by `target:` the scroll pane); `esc` while the pane is focused SHALL be a no-op (it MUST NOT blur into a nothing-focused state). The `ChatBar` footer's mode word continues to derive from the textarea's own focused/blurred events and needs no extra wiring.
 
-Entering INSERT SHALL remain a deliberate act; the app SHALL move focus automatically in exactly two places. An ACCEPTED submit — one that reaches the conversation send — SHALL focus the stream pane, so the resting state of a running turn is NORMAL, where the interrupt, retract, and scroll affordances live; a refused submit (busy, booting, no analysis open) SHALL keep focus and the typed text where they are. A completed retract SHALL focus the composer along with its seeded text (cursor at end); a retract that downgrades or declines its seed SHALL NOT move focus. Turn completion SHALL move focus nowhere — an async event must never steal focus from a user who is scrolling.
+Entering INSERT SHALL remain a deliberate act; the app SHALL move focus automatically only in the places that this requirement names. An ACCEPTED submit — one that reaches the conversation send — SHALL focus the stream pane, so the resting state of a running turn is NORMAL, where the interrupt, retract, and scroll affordances live; a refused submit (busy, booting, no analysis open) SHALL keep focus and the typed text where they are. A completed retract SHALL focus the composer along with its seeded text (cursor at end); a retract that downgrades or declines its seed SHALL NOT move focus. The end of a turn SHALL give back the mode in which the person sent the question: the composer gets the focus after a send from it. It SHALL move no focus when the person focused the composer after the send and left it again, when the person started no turn, or when another thread is open. The composer SHALL take the focus from the stream only: while a dialog, a docked prompt, or a detail pane holds the focus, the focus moves when that widget gives it back to the stream. While an approval or a pause is docked, the composer SHALL take no focus by itself.
+
+A paste SHALL never be lost. A text field that has the focus takes it, also in a dialog. When no text field has the focus, the text of the paste goes to the end of the draft in the composer, and the composer gets the focus. While a dialog or a detail pane hides the composer, or an approval, a pause, or a question of a run has the keys, the focus stays where it is, and the composer gets it when that widget gives it back. Such a draft is a text, and it answers no approval.
 
 Because focus is always on some widget, the dialog host's focus save/restore SHALL be uniform: capture the focused renderable when the first dialog opens, restore it (verifying it is still in the tree) when the last closes. The `fallbackFocus` prop and its null-restore branch SHALL NOT exist — there is no nothing-focused case to fall back from.
 
@@ -78,10 +80,75 @@ Because focus is always on some widget, the dialog host's focus save/restore SHA
 - **WHEN** the user submits while the turn is busy (or the runtime is booting)
 - **THEN** focus stays on the composer and the typed text remains in the buffer
 
-#### Scenario: Turn completion steals no focus
+#### Scenario: The answer to a question returns to INSERT
 
-- **WHEN** a turn finishes while the user is scrolling the stream in NORMAL mode
-- **THEN** focus stays on the pane and the next scroll key scrolls — nothing is typed into the composer
+- **WHEN** a person sends a question from the composer and the turn ends
+- **THEN** the composer has the focus, and typed letters insert text
+
+#### Scenario: A person who left the composer after the send stays in NORMAL
+
+- **WHEN** a person sends a question, presses `i` and then `esc`, and the turn ends
+- **THEN** the focus stays on the pane
+
+#### Scenario: A turn that the person did not start moves no focus
+
+- **WHEN** a turn that no person of this terminal started ends in NORMAL mode
+- **THEN** the focus stays on the pane
+
+#### Scenario: A turn that ends below a dialog returns to INSERT when the dialog closes
+
+- **WHEN** the turn of a sent question ends while a dialog is open
+- **THEN** the dialog keeps the focus, and the composer gets it when the dialog closes
+
+#### Scenario: A turn that ends while the person reads a detail pane leaves the focus there until the pane closes
+
+- **WHEN** the turn of a sent question ends while a detail pane holds the focus
+- **THEN** the pane keeps the focus, also after a dialog opens and closes over it, and the composer gets it when the pane closes
+
+#### Scenario: A turn that starts at once after the end of the last one keeps NORMAL
+
+- **WHEN** the next turn starts before the composer took the focus
+- **THEN** the focus stays on the pane
+
+#### Scenario: An approval that is open at the end of a turn keeps the focus
+
+- **WHEN** the turn of a sent question ends while a docked approval holds the focus
+- **THEN** the approval keeps the focus
+
+#### Scenario: A paste in NORMAL goes into the composer
+
+- **WHEN** the pane holds the focus and the person pastes a text
+- **THEN** the composer holds the text after the draft that it had, wherever the cursor stood, and the footer shows `INSERT`
+
+#### Scenario: A paste while a detail pane hides the composer gives INSERT when the pane closes
+
+- **WHEN** a detail pane hides the composer and the person pastes a text
+- **THEN** the composer holds the text, and it gets the focus when the pane closes
+
+#### Scenario: A paste while an approval holds the focus leaves the focus on the approval
+
+- **WHEN** a docked approval holds the focus and the person pastes a text
+- **THEN** the composer holds the text, the approval keeps the focus, and nothing is approved
+
+#### Scenario: An approval that came behind a detail pane keeps a paste out of the focus of the composer
+
+- **WHEN** the person pastes a text while a detail pane hides the composer, an approval docks, and the pane closes
+- **THEN** the composer does not get the focus until the approval has its answer
+
+#### Scenario: A pasted draft stays a draft while an approval waits
+
+- **WHEN** the composer holds a pasted draft and an approval docks
+- **THEN** the draft answers no approval, and it stays in the composer
+
+#### Scenario: A paste in INSERT goes in one time
+
+- **WHEN** the composer holds the focus and the person pastes a text
+- **THEN** the composer holds the text one time
+
+#### Scenario: A paste into the field of a dialog stays there
+
+- **WHEN** a text field of a dialog holds the focus and the person pastes a text
+- **THEN** the field holds the text, and the composer does not
 
 ### Requirement: Persistent status bar
 
