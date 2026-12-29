@@ -15,7 +15,7 @@ import { z } from "zod";
 import type { ApiError } from "../../api/common.ts";
 import type { ReaderStartingDetails } from "../../api/reader.ts";
 import { insertAnchor } from "../../db/primary_mutation.ts";
-import { env } from "../../lib/env.ts";
+import { env, isCi } from "../../lib/env.ts";
 import { present } from "../../lib/present.ts";
 import { asStr256 } from "../../lib/types.ts";
 import { workspaceRootForAnalysisId } from "../../modules/analysis/output.ts";
@@ -1161,25 +1161,60 @@ test("the container has no right on the machine, and its port is on loopback onl
     expect(host.join(" ")).toContain("--network host --env HOST=127.0.0.1 --env PORT=5678 --env LOCK=required --env GRANT_KEYS_URL=http://127.0.0.1:1234/keys");
 });
 
-// CI has no image of the reader. A person runs this with `INFLEXA_DATA_READER_IMAGE=<local image> bun run test <this file>`. The
-// child has a stack of its own, because `down` and each start remove containers by the name of the stack.
+/**
+ * Run a script with a real container of the reader, and give its result. The child has a stack of its own, because `down` and each start
+ * remove containers by the name of the stack. A child at its time limit cannot remove its container, thus this does it.
+ */
+async function withRealReader(image: string, killAfterMs: number, body: string): Promise<{ stderr: string; result: unknown }> {
+    const stack = `inflexa-proof-${randomBytes(4).toString("hex")}`;
+    const script = `
+        const { env } = await import(${JSON.stringify(srcPath("lib/env.ts"))});
+        if (env.stackName !== ${JSON.stringify(stack)}) throw new Error("the child runs on the stack " + env.stackName);
+        const { open } = await import("node:fs/promises");
+        const config = await import(${JSON.stringify(srcPath("lib/config.ts"))});
+        const container = await import(${JSON.stringify(srcPath("modules/infra/reader_container.ts"))});
+        const { createDataReader, DEFAULT_DATA_READER_OPTS } = await import(${JSON.stringify(srcPath("server/data_reader.ts"))});
+        await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+        config.writeConfig({ ...config.readConfig(), runtime: "docker" })._unsafeUnwrap();
+        const opened = async (path, name) => {
+            const handle = await open(path);
+            return { handle, facts: await handle.stat({ bigint: true }), name };
+        };
+        const ask = async (reader, grant, read) => {
+            const body = JSON.stringify({ grant, limit: 1, read });
+            const request = new Request("http://127.0.0.1/", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+            const answer = (await reader.read(request))._unsafeUnwrap();
+            return [answer.status, answer.headers.get("Content-Type")?.startsWith("application/json") ? await answer.json() : null];
+        };
+        const tell = (result) => console.log("RESULT " + JSON.stringify(result));
+        ${body}
+        process.exit(0);
+    `;
+    try {
+        const child = await runStackChild(script, {
+            // The home of the child is empty, and the engine of a laptop can be a context of the real one.
+            vars: { INFLEXA_STACK_NAME: stack, INFLEXA_DATA_READER_IMAGE: image, DOCKER_CONFIG: join(homedir(), ".docker") },
+            killAfterMs,
+        });
+        const result = child.stdout.split("\n").find((line) => line.startsWith("RESULT "));
+        return { stderr: child.stderr, result: JSON.parseWith(result?.slice("RESULT ".length) ?? "null", z.json()) };
+    } finally {
+        await Bun.spawn(["docker", "rm", "--force", `${stack}-reader`], { stdout: "ignore", stderr: "ignore" }).exited;
+    }
+}
+
+// A person runs this with `INFLEXA_DATA_READER_IMAGE=<local image> bun run test <this file>`.
 test.skipIf(env.dataReaderImage === undefined)(
     "the real reader reads a file, answers on loopback only, and ends with the server and with `inflexa down` (scenarios: An address of the local network, A stop, A reader of a killed server)",
     async () => {
-        const stack = `inflexa-proof-${randomBytes(4).toString("hex")}`;
-        const script = `
-            const { env } = await import(${JSON.stringify(srcPath("lib/env.ts"))});
-            if (env.stackName !== ${JSON.stringify(stack)}) throw new Error("the child runs on the stack " + env.stackName);
-            const { open } = await import("node:fs/promises");
+        const told = await withRealReader(
+            env.dataReaderImage ?? "",
+            55_000,
+            `
             const { networkInterfaces } = await import("node:os");
-            const config = await import(${JSON.stringify(srcPath("lib/config.ts"))});
             const { capture, runtimes } = await import(${JSON.stringify(srcPath("lib/container.ts"))});
             const { writeComposeFile } = await import(${JSON.stringify(srcPath("modules/infra/compose.ts"))});
             const { down } = await import(${JSON.stringify(srcPath("modules/infra/lifecycle.ts"))});
-            const container = await import(${JSON.stringify(srcPath("modules/infra/reader_container.ts"))});
-            const { createDataReader, DEFAULT_DATA_READER_OPTS } = await import(${JSON.stringify(srcPath("server/data_reader.ts"))});
-            await import(${JSON.stringify(srcPath("extensions/index.ts"))});
-            config.writeConfig({ ...config.readConfig(), runtime: "docker" })._unsafeUnwrap();
             const exists = async () => (await capture(runtimes.docker, ["container", "inspect", container.READER_CONTAINER_NAME])).code === 0;
 
             let baseUrl = "";
@@ -1188,11 +1223,8 @@ test.skipIf(env.dataReaderImage === undefined)(
                 baseUrl = started._unsafeUnwrap().baseUrl;
                 return started;
             } });
-            const handle = await open(${JSON.stringify(file)});
-            const { grant } = (await reader.grant([{ handle, facts: await handle.stat({ bigint: true }), name: "study.h5ad" }]))._unsafeUnwrap();
-            const body = JSON.stringify({ grant, limit: 1, read: { kind: "facts" } });
-            const answer = (await reader.read(new Request("http://127.0.0.1/", { method: "POST", headers: { "Content-Type": "application/json" }, body })))._unsafeUnwrap();
-            const read = [answer.status, await answer.json()];
+            const { grant } = (await reader.grant([await opened(${JSON.stringify(file)}, "study.h5ad")]))._unsafeUnwrap();
+            const read = await ask(reader, grant, { kind: "facts" });
             const { port } = new URL(baseUrl);
             const addresses = Object.values(networkInterfaces()).flat().filter((address) => !address.internal && address.family === "IPv4").map((address) => address.address);
             const reached = await Promise.all(addresses.map((address) =>
@@ -1206,20 +1238,10 @@ test.skipIf(env.dataReaderImage === undefined)(
             const left = await exists();
             await down({ deleteData: false });
             const afterDown = await exists();
-            console.log("RESULT " + JSON.stringify({ read, addresses: addresses.length > 0, reached: reached.filter(Boolean), runs, afterStop, left, afterDown }));
-            process.exit(0);
-        `;
-        const child = await runStackChild(script, {
-            vars: {
-                INFLEXA_STACK_NAME: stack,
-                INFLEXA_DATA_READER_IMAGE: env.dataReaderImage ?? "",
-                // The home of the child is empty, and the engine of a laptop can be a context of the real one.
-                DOCKER_CONFIG: join(homedir(), ".docker"),
-            },
-            killAfterMs: 55_000,
-        });
-        const result = child.stdout.split("\n").find((line) => line.startsWith("RESULT "));
-        expect({ stderr: child.stderr, result: JSON.parseWith(result?.slice("RESULT ".length) ?? "", z.json()) }).toMatchObject({
+            tell({ read, addresses: addresses.length > 0, reached: reached.filter(Boolean), runs, afterStop, left, afterDown });
+            `,
+        );
+        expect(told).toMatchObject({
             result: {
                 // The file is no H5AD: the reader read its bytes with the grant, and refused its format.
                 read: [422, { error: "unsupported" }],
@@ -1233,4 +1255,46 @@ test.skipIf(env.dataReaderImage === undefined)(
         });
     },
     60_000,
+);
+
+// A label can have the name of a patient, and earlier images of the reader gave it. Thus CI downloads the pinned image and asks it, and no
+// variable gives CI another image. The slide is invented. It has the image `scan`, a photo with the name `label image`, a photo with no
+// name and a plane for each color, and the image `stain`, where the smaller level of the second channel has the mark of a photo.
+test.skipIf(env.dataReaderImage === undefined && !isCi())(
+    "the pinned reader answers a question about rows, and gives no photo of the label of a slide",
+    async () => {
+        const rows = join(folder, "rows.csv");
+        writeFileSync(rows, "sex,age\nF,40\nF,50\nM,60\n");
+        const told = await withRealReader(
+            isCi() ? "" : (env.dataReaderImage ?? ""),
+            280_000,
+            `
+            const reader = createDataReader({ ...DEFAULT_DATA_READER_OPTS, startWaitMs: 240_000, downloadIdleMs: 240_000 });
+            const slide = await opened(${JSON.stringify(join(import.meta.dir, "__fixtures__/slide-with-label.ome.tiff"))}, "slide.ome.tiff");
+            const { grant } = (await reader.grant([slide]))._unsafeUnwrap();
+            const [, facts] = await ask(reader, grant, { kind: "facts" });
+            const tile = (image, more) => ask(reader, grant, { kind: "tiles", image, level: 0, plane: 0, time: 0, channels: [], tiles: [[0, 0]], ...more });
+            const scan = await tile("scan");
+            const label = await tile("label image");
+            const marked = await tile("stain", { level: 1, channels: [1] });
+            const question = { kind: "aggregate", table: "", by: "sex", measures: ["age"], filters: [], part: 0 };
+            const answer = (await reader.ask([await opened(${JSON.stringify(rows)}, "rows.csv")], question, AbortSignal.timeout(20_000))).unwrapOr(null);
+            await reader.stop();
+            tell({ images: facts.images?.map(({ name }) => name), scan, label, marked, sums: answer?.groups.map(({ name, measures }) => [name, measures[0].sum]) });
+            `,
+        );
+        expect(told).toMatchObject({
+            result: {
+                images: ["scan", "stain"],
+                scan: [200, null],
+                label: [404, { error: "not_found" }],
+                marked: [422, { error: "unsupported" }],
+                sums: [
+                    ["F", 90],
+                    ["M", 60],
+                ],
+            },
+        });
+    },
+    300_000,
 );
