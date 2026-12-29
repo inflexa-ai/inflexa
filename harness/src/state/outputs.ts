@@ -22,6 +22,8 @@ import { datasetFileOf, ZARR_FILES } from "../contracts/file-regions.js";
 import { isMemberOf, type FolderDatasetKind, type FolderShape } from "../input-scan/datasets.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import { presentFirst } from "../lib/present.js";
+import { CONVERSATION_SESSIONS_ROOT } from "../lib/session-dirs.js";
+import { REPORT_SESSIONS_ROOT } from "../workspace/paths.js";
 import type { Querier } from "./db.js";
 import {
     cleanText,
@@ -41,6 +43,7 @@ import {
     type Written,
 } from "./file-rows.js";
 import { unmarkSql } from "./listed-files.js";
+import { NOT_A_RESULT_EXTENSIONS, NOT_A_RESULT_NAMES } from "./result-files.js";
 import { ArtifactTemplateSchema, type ArtifactOwnerKind, type ArtifactRole, type ArtifactTemplate } from "./schema.js";
 
 /** The shape of the output of a step: a file, or a folder that is one dataset. The path of the folder is the path of the output. */
@@ -623,12 +626,49 @@ export function queryAnalysisArtifacts(pool: Querier, analysisId: string): Resul
 /** The sort of {@link queryArtifactPage}: `path` is path order, `recent` is the newest first write first. */
 export type ArtifactPageSort = "path" | "recent";
 
+/** The file name of `path`: the part after the last `/`. */
+const NAME_SQL = `regexp_replace(${BY_PATH}, '^.*/', '')`;
+
 /**
  * The extension of `path` in lower case: the text after the last dot of the file name, which is the part after the
  * last `/`. The pattern needs one character or more before that dot and one or more after it, thus a name with no dot,
  * a name whose only dot is its first character, and a name that ends with a dot give `NULL`.
  */
-const EXTENSION_SQL = `lower(substring(regexp_replace(${BY_PATH}, '^.*/', '') from '^.+\\.([^.]+)$'))`;
+const EXTENSION_SQL = `lower(substring(${NAME_SQL} from '^.+\\.([^.]+)$'))`;
+
+/** The words of a constant list as SQL literals. No word holds a quote. */
+function literalsSql(words: readonly string[]): string {
+    return words.map((word) => `'${word}'`).join(", ");
+}
+
+/**
+ * The parts of a `WITH` that {@link IS_RESULT_SQL} reads: `named` holds each path that a finding of the analysis `$1`
+ * names with a `file` link, as a key of one `jsonb` object. A replaced or refuted finding also names its paths. A
+ * `deliverable` link does not count, because it also names the script and the log that support a finding.
+ *
+ * The two sets are `jsonb` objects and not joins, because a join that the planner expects to be small can run as a nested
+ * loop, which costs the rows times the links. A lookup of a key is a search of the object, thus the cost stays near linear
+ * with each estimate.
+ */
+const NAMED_PATHS_SQL = `findings AS (
+    SELECT COALESCE(jsonb_object_agg(id, true), '{}') AS ids FROM cortex_memory_entries WHERE analysis_id = $1 AND type = 'finding'),
+named AS (
+    SELECT COALESCE(jsonb_object_agg(target, true), '{}') AS paths FROM cortex_memory_links
+    WHERE analysis_id = $1 AND relation = 'file' AND (SELECT ids FROM findings) ? source_id)`;
+
+/**
+ * Whether the row of `cortex_outputs` is a result: `true` or `false`, never `NULL`. A folder dataset is one, and so is a
+ * file that a finding of the analysis names. Each other file is one, unless its extension, its name, or the `scripts` or
+ * `derived` folder of a session says that it is a working file.
+ *
+ * The statement must hold {@link NAMED_PATHS_SQL}. The findings come last, thus only a row that the other parts refuse
+ * asks for them, and one statement reads the links of the analysis one time at most.
+ */
+const IS_RESULT_SQL = `(shape IN ('zarr', '10x', 'dicom')
+    OR ((${EXTENSION_SQL} IN (${literalsSql(NOT_A_RESULT_EXTENSIONS)})) IS NOT TRUE
+        AND lower(${NAME_SQL}) NOT IN (${literalsSql(NOT_A_RESULT_NAMES)})
+        AND path !~ '^(${CONVERSATION_SESSIONS_ROOT}|${REPORT_SESSIONS_ROOT})/[^/]+/(scripts|derived)/')
+    OR (SELECT paths FROM named) ? path)`;
 
 /** The filters, the sort, and the window of {@link queryArtifactPage}. A filter that is absent selects each row. */
 export type ArtifactPageQuery = {
@@ -678,6 +718,8 @@ export type ArtifactPageEntry = {
     readonly dataset: Dataset | null;
     /** The path of the target below the analysis. `null` for each file but a link of a step. */
     linkTarget: string | null;
+    /** Whether a person opens the file as a result. A script, a log, or a working file that no finding names is none. */
+    isResult: boolean;
 };
 
 /** The count of the selected rows that have one extension. */
@@ -691,15 +733,18 @@ export type ArtifactExtensionCount = {
 export type ArtifactPage = {
     entries: ArtifactPageEntry[];
     total: number;
+    /** The count of the selected rows that are results. */
+    results: number;
     /** The selected rows by extension, in the order of the extension with `null` last. The counts sum to `total`. */
     extensionCounts: ArtifactExtensionCount[];
 };
 
 /**
- * One page of the files of an analysis, in two statements: the count of the rows that the filters select, grouped by
- * extension, and the page. The count is a separate statement because a page past the end has no row to carry it.
- * `total` is the sum of the groups. The cost grows with the outputs of the one analysis, because the count reads each
- * filtered row.
+ * One page of the files of an analysis, and the counts of the rows that the filters select. One statement reads the two,
+ * thus they are of one snapshot and they always agree. The statement gives one row for each entry of the page, and only
+ * the first of them has the counts by extension. A page with no entry gives one row with the counts only. `total` and
+ * `results` are sums over the extensions. The cost grows with the outputs of the one analysis, because the counts read
+ * each filtered row.
  */
 export function queryArtifactPage(pool: Querier, analysisId: string, query: ArtifactPageQuery): ResultAsync<ArtifactPage, DbError> {
     return tryQuery("outputs.queryArtifactPage", async () => {
@@ -722,56 +767,71 @@ export function queryArtifactPage(pool: Querier, analysisId: string, query: Arti
             conditions.push(`${EXTENSION_SQL} = ANY(${bind([...query.extensions])}::text[])`);
         }
         const where = conditions.join(" AND ");
-
-        const countResult = await pool.query<{ extension: string | null; n: number }>({
-            text: `SELECT ${EXTENSION_SQL} AS extension, COUNT(*)::int AS n FROM cortex_outputs WHERE ${where} GROUP BY 1 ORDER BY 1 ASC NULLS LAST`,
-            values,
-        });
-        const extensionCounts = countResult.rows.map((r) => ({ extension: r.extension ?? null, count: r.n }));
         // `path` is unique in one analysis, thus it breaks each tie and two pages never overlap.
         const order = query.sort === "recent" ? `created_at DESC, ${BY_PATH}` : BY_PATH;
-        const rowsResult = await pool.query<
-            {
-                path: string;
-                file_key: string | null;
-                artifact_type: string | null;
-                role: ArtifactRole;
-                run_id: string | null;
-                step_id: string | null;
-                owner_kind: ArtifactOwnerKind;
-                thread_id: string | null;
-                created_at: Date;
-                template: unknown;
-                link_target: string | null;
-            } & (DatasetRow | { shape: "file" | "indexed"; size: string | null; other_files: null })
+
+        const { rows } = await pool.query<
+            { extension_counts: (ArtifactExtensionCount & { results: number })[] | null } & (
+                | { path: null }
+                | ({
+                      path: string;
+                      file_key: string | null;
+                      artifact_type: string | null;
+                      role: ArtifactRole;
+                      run_id: string | null;
+                      step_id: string | null;
+                      owner_kind: ArtifactOwnerKind;
+                      thread_id: string | null;
+                      created_at: Date;
+                      template: unknown;
+                      link_target: string | null;
+                      is_result: boolean;
+                  } & (DatasetRow | { shape: "file" | "indexed"; size: string | null; other_files: null }))
+            )
         >({
-            text: `SELECT path, file_key, size_bytes AS size, artifact_type, ${ROLE_SQL} AS role, ${OWNER_KIND_SQL} AS owner_kind, run_id, step_id,
-                          thread_id, created_at, template, link_target, shape, members,
+            // The counts come from a subquery and not from a column of the join, thus the sort does not copy them on each row.
+            text: `WITH ${NAMED_PATHS_SQL},
+                   counts AS (
+                       SELECT json_agg(json_build_object('extension', extension, 'count', n, 'results', results) ORDER BY extension) AS extension_counts
+                       FROM (SELECT ${EXTENSION_SQL} AS extension, COUNT(*)::int AS n, COUNT(*) FILTER (WHERE ${IS_RESULT_SQL})::int AS results
+                             FROM cortex_outputs WHERE ${where} GROUP BY 1) AS by_extension)
+                   SELECT CASE WHEN row_number() OVER (ORDER BY ${order}) = 1 THEN (SELECT extension_counts FROM counts) END AS extension_counts,
+                          path, file_key, size_bytes AS size, artifact_type, ${ROLE_SQL} AS role, ${OWNER_KIND_SQL} AS owner_kind,
+                          run_id, step_id, thread_id, created_at, template, link_target, shape, members, ${IS_RESULT_SQL} AS is_result,
                           CASE WHEN shape IN ('zarr', '10x', 'dicom') THEN ${otherFilesSql("analysis")} END AS other_files
-                   FROM cortex_outputs AS d WHERE ${where}
-                   ORDER BY ${order}
-                   LIMIT ${bind(query.limit)} OFFSET ${bind(query.offset)}`,
+                   FROM counts
+                   LEFT JOIN (SELECT * FROM cortex_outputs WHERE ${where} ORDER BY ${order} LIMIT ${bind(query.limit)} OFFSET ${bind(query.offset)}) AS d ON true
+                   ORDER BY ${order}`,
             values,
         });
+        const counts = rows[0]?.extension_counts ?? [];
         return {
-            entries: rowsResult.rows.map((r) => ({
-                path: r.path,
-                fileKey: r.file_key,
-                size: r.size === null ? null : Number(r.size),
-                fileType: r.artifact_type,
-                role: r.role,
-                ownerKind: r.owner_kind,
-                runId: r.run_id,
-                stepId: r.step_id,
-                threadId: r.thread_id,
-                createdAt: r.created_at.toISOString(),
-                // A row that no schema of a template admits is a file with no template, as `queryStepTemplateArtifacts` reads it.
-                template: ArtifactTemplateSchema.safeParse(r.template).data ?? null,
-                dataset: r.other_files === null ? null : datasetOf(r),
-                linkTarget: r.link_target,
-            })),
-            total: extensionCounts.reduce((sum, e) => sum + e.count, 0),
-            extensionCounts,
+            entries: rows.flatMap((r) =>
+                r.path === null
+                    ? []
+                    : [
+                          {
+                              path: r.path,
+                              fileKey: r.file_key,
+                              size: r.size === null ? null : Number(r.size),
+                              fileType: r.artifact_type,
+                              role: r.role,
+                              ownerKind: r.owner_kind,
+                              runId: r.run_id,
+                              stepId: r.step_id,
+                              threadId: r.thread_id,
+                              createdAt: r.created_at.toISOString(),
+                              // A row that no schema of a template admits is a file with no template, as `queryStepTemplateArtifacts` reads it.
+                              template: ArtifactTemplateSchema.safeParse(r.template).data ?? null,
+                              dataset: r.other_files === null ? null : datasetOf(r),
+                              linkTarget: r.link_target,
+                              isResult: r.is_result,
+                          },
+                      ],
+            ),
+            total: sumOf(counts.map((c) => c.count)),
+            results: sumOf(counts.map((c) => c.results)),
+            extensionCounts: counts.map((c) => ({ extension: c.extension, count: c.count })),
         };
     });
 }
@@ -832,6 +892,8 @@ export function queryArtifactOrigins(pool: Querier, analysisId: string, paths: r
 export type RunArtifactCount = {
     runId: string;
     count: number;
+    /** The count of those outputs that are results. */
+    results: number;
 };
 
 /**
@@ -846,13 +908,14 @@ export function countArtifactsByRuns(
 ): ResultAsync<RunArtifactCount[], DbError> {
     return eachPage([...new Set(runIds)], (page) =>
         tryQuery("outputs.countArtifactsByRuns", async () => {
-            const result = await pool.query<{ run_id: string; n: number }>({
-                text: `SELECT run_id, COUNT(*)::int AS n FROM cortex_outputs
+            const result = await pool.query<{ run_id: string; n: number; results: number }>({
+                text: `WITH ${NAMED_PATHS_SQL}
+                       SELECT run_id, COUNT(*)::int AS n, COUNT(*) FILTER (WHERE ${IS_RESULT_SQL})::int AS results FROM cortex_outputs
                        WHERE analysis_id = $1 AND run_id = ANY($2::text[]) AND ($3::text IS NULL OR ${ROLE_SQL} = $3)
                        GROUP BY run_id`,
                 values: [analysisId, page, role ?? null],
             });
-            return result.rows.map((r) => ({ runId: r.run_id, count: r.n }));
+            return result.rows.map((r) => ({ runId: r.run_id, count: r.n, results: r.results }));
         }),
     ).map((pages) => pages.flat());
 }
