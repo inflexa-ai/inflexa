@@ -8,6 +8,7 @@ from typing import Any, Literal, NoReturn, get_args
 
 from data_reader.errors import ReadError
 from data_reader.limits import (
+    ALTERED_GENES,
     CELLS,
     CONTACT_PAIRS,
     CORNERS,
@@ -21,6 +22,7 @@ from data_reader.limits import (
     MEASURES,
     PARTS,
     ROWS_CELLS,
+    SAMPLE_TRACKS,
     SCANS,
     SET_VALUES,
     TILES,
@@ -47,6 +49,7 @@ Kind = Literal[
     "ion",
     "contacts",
     "aggregate",
+    "alterations",
     "trace",
     "pairs",
     "coverage",
@@ -150,6 +153,20 @@ class Filter:
     rule: InRegion | InPlane | OfColumn
     # Whether the filter takes out the cells that pass, in place of the others.
     exclude: bool
+
+
+@dataclass(frozen=True)
+class Alterations:
+    """The columns of a table with one alteration in each row, and the genes to draw. A class is what an alteration is."""
+
+    sample: str
+    gene: str
+    value: str
+    # The columns with one value for each sample.
+    tracks: tuple[str, ...]
+    # None: the ones with the most altered samples, at most `most` of them.
+    genes: tuple[str, ...] | None
+    most: int
 
 
 @dataclass(frozen=True)
@@ -292,7 +309,7 @@ class Read:
     y: tuple[int, int] = (0, 0)
     balanced: bool = False
     # What a read of numbers alone is about.
-    about: Trace | Pairs | Coverage | Variants | InVolume | InImage | InPicture | InSlice | None = None
+    about: Alterations | Trace | Pairs | Coverage | Variants | InVolume | InImage | InPicture | InSlice | None = None
 
 
 def parse(body: bytes) -> tuple[str, Read]:
@@ -365,6 +382,21 @@ def parse(body: bytes) -> tuple[str, Read]:
                 by=None if asked["by"] is None else _text(asked["by"]),
                 measures=measures,
                 filters=tuple(_filter(one) for one in _list(asked["filters"], 0, FILTERS)),
+            )
+        case "alterations":
+            asked = _fields(fields["read"], {"kind", "table", "sample", "gene", "value", "tracks", "genes", "most", "filters"})
+            genes = None if asked["genes"] is None else tuple(_text(name) for name in _list(asked["genes"], 1, ALTERED_GENES))
+            if genes and (len(set(genes)) != len(genes) or "" in genes):
+                _refuse()
+            tracks = tuple(_text(name) for name in _list(asked["tracks"], 0, SAMPLE_TRACKS))
+            sample, gene, value = (_text(asked[name]) for name in ("sample", "gene", "value"))
+            read = Read(
+                "alterations",
+                limit,
+                region,
+                table=_text(asked["table"]),
+                filters=tuple(_filter(one) for one in _list(asked["filters"], 0, FILTERS)),
+                about=Alterations(sample, gene, value, tracks, genes, _integer(asked["most"], 1, ALTERED_GENES)),
             )
         case "contacts":
             asked = _fields(fields["read"], {"kind", "resolution", "x", "y", "balanced"})
