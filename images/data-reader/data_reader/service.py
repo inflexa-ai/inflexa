@@ -8,6 +8,7 @@ import socket
 import struct
 import time
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 from aiohttp import web
@@ -20,11 +21,14 @@ from data_reader.limits import (
     ANSWER_BYTES,
     ANSWER_PIECE_BYTES,
     BODY_BYTES,
+    BODY_SECONDS,
     GRANT_MARGIN_SECONDS,
     KEYS_BYTES,
     KEYS_FETCH_SECONDS,
+    LARGE_BODIES,
     READ_BYTES,
     READ_SECONDS,
+    USUAL_BODY_BYTES,
 )
 from data_reader.request import Read, parse
 from data_reader.room import Room, machine_memory
@@ -45,7 +49,7 @@ _CELL_FORMATS = ("h5ad", "h5mu", "loom", "10x", "h5seurat", "rds", "rdata", "10x
 _IMAGE_FORMATS = ("ome-tiff", "tiff", "imagej", "svs", "ndpi", "czi", "nd2", "lif", "mrxs", "lsm", "qptiff", "leica-scn", "biorad-scn")
 _RUN_FORMATS = ("thermo-raw", "mzml", "mzxml", "mgf")
 _TABLE_FORMATS = ("xlsx", "xlsb", "xls", "ods", "sas7bdat", "xpt", "sav", "dta", "parquet", "csv")
-_FORMATS = (*_CELL_FORMATS, *_IMAGE_FORMATS, *_RUN_FORMATS, *_TABLE_FORMATS, "cool", "mcool")
+_FORMATS = (*_CELL_FORMATS, *_IMAGE_FORMATS, *_RUN_FORMATS, *_TABLE_FORMATS, "cool", "mcool", "bam", "vcf", "nifti", "dicom")
 # The first ending that fits a name gives its format.
 _ENDINGS = {
     ".ome.tif": "ome-tiff",
@@ -58,9 +62,14 @@ _ENDINGS = {
     "matrix.mtx": "10x-folder",
     "matrix.mtx.gz": "10x-folder",
     ".zsav": "sav",
+    ".vcf.gz": "vcf",
+    ".nii": "nifti",
+    ".nii.gz": "nifti",
+    ".dcm": "dicom",
     **{f".{name}": name for name in _FORMATS},
 }
 _LAYOUTS = ("by_cell", "by_feature", "dense", "none", "tiles", "strips", "planes", "made")
+_JSON_READS = ("facts", "features", "rows", "aggregate", "trace", "pairs", "coverage", "variants", "volume")
 _DECODER_ERRORS = ("bad_request", "not_found", "too-large", "unsupported")
 _RANGES = 16_384
 _TOLD_BYTES = 10_000
@@ -112,6 +121,7 @@ class Reader:
         self._http = http
         self._locked = locked
         self._room = Room(machine_memory())
+        self._large_bodies = 0
 
     async def read(self, request: web.Request) -> web.StreamResponse:
         line, started = Line(), time.monotonic()
@@ -136,17 +146,13 @@ class Reader:
 
     async def _answer(self, request: web.Request, line: Line) -> web.StreamResponse:
         # A page can send another type to any address without a question of the browser (CORS).
-        if request.content_type != "application/json":
+        if request.content_type != "application/json" or "Content-Encoding" in request.headers:
             raise ReadError("bad_request", "form")
-        token, read = parse(await request.read())
-        line.kind = read.kind
-        granted = await grant.check(token, self._keys)
+        granted, read = await self._asked(request, line)
         try:
             async with asyncio.timeout(granted.ends - GRANT_MARGIN_SECONDS - time.time()) as deadline:
                 body = await self._body(granted.files, read, line)
-                return await _send(
-                    request, body, "json" if read.kind in ("facts", "features", "rows", "aggregate") else "octet-stream", deadline, line
-                )
+                return await _send(request, body, "json" if read.kind in _JSON_READS else "octet-stream", deadline, line)
         except TimeoutError:
             raise ReadError("grant_expired", "token") from None
         except ReadError:
@@ -155,10 +161,32 @@ class Reader:
                 raise ReadError("grant_expired", "token") from None
             raise
 
+    async def _asked(self, request: web.Request, line: Line) -> tuple[grant.Grant, Read]:
+        async with self._place_of_body(request.content_length):
+            token, read = parse(await request.read())
+            line.kind = read.kind
+            return await grant.check(token, self._keys), read
+
+    @asynccontextmanager
+    async def _place_of_body(self, length: int | None) -> AsyncIterator[None]:
+        if length is not None and length <= USUAL_BODY_BYTES:
+            yield
+            return
+        if self._large_bodies == LARGE_BODIES:
+            raise ReadError("busy", "places", retry_after=1)
+        self._large_bodies += 1
+        try:
+            async with asyncio.timeout(BODY_SECONDS):
+                yield
+        except TimeoutError:
+            raise ReadError("bad_request", "form") from None
+        finally:
+            self._large_bodies -= 1
+
     async def _body(self, files: list[grant.GrantFile], read: Read, line: Line) -> bytes:
         file = files[0]
         # The decoder gets only the files that it needs.
-        files = [file, *(files[at] for at in members([one.path for one in files]))]
+        files = [file, *(files[at] for at in members([one.path for one in files], read.kind))]
         named_r = is_named_r(file.path)
         memory = self._room.memory_of(named_r or is_named_scan(file.path))
         try:

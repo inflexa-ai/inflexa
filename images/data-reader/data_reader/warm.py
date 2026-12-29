@@ -5,11 +5,13 @@ each layout one time, on a small file in memory. A read that fails here stops th
 """
 
 import bz2
+import codecs
 import ctypes
 import gzip
 import io
 import lzma
 import struct
+import zlib
 from collections.abc import Sequence
 from zipfile import ZipFile
 
@@ -17,12 +19,17 @@ import duckdb
 import h5py
 import numpy as np
 from fsspec.implementations.memory import MemoryFileSystem
+from pydicom import charset
+from pydicom.dataset import Dataset, FileMetaDataset
+from pydicom.uid import UID, ExplicitVRLittleEndian, RLELossless
 
-from data_reader import decoder  # noqa: F401
+from data_reader import (
+    decoder,  # noqa: F401
+)
 from data_reader.r import CHAR, HAS_ATTRIBUTES, HAS_TAG, INTEGER, LATIN_1, LIST, NOTHING, PAIRS, REAL, SYMBOL, TEXT
 from data_reader.remote import Range, Remote
 from data_reader.report import Report
-from data_reader.request import Filter, InSet, Kind, OfColumn, Read, Region, TextIs
+from data_reader.request import Coverage, Filter, InSet, InVolume, Kind, OfColumn, Place, Read, Region, TextIs, Variants
 from data_reader.scan import CONFIG
 from data_reader.table import MISSING_IN_R
 from data_reader.tiles import jpeg
@@ -147,6 +154,57 @@ def _datafile() -> bytes:
     return head + about + struct.pack("<d", 1)
 
 
+def _bgzf(data: bytes) -> bytes:
+    """One block with the data, and the empty one that ends a file."""
+    packer = zlib.compressobj(wbits=-15)
+    packed = packer.compress(data) + packer.flush()
+    head = struct.pack("<4BI2BH2sHH", 31, 139, 8, 4, 0, 0, 255, 6, b"BC", 2, len(packed) + 25)
+    return (
+        head
+        + packed
+        + struct.pack("<II", zlib.crc32(data), len(data))
+        + bytes.fromhex("1f8b08040000000000ff0600424302001b0003000000000000000000")
+    )
+
+
+def _alignments() -> bytes:
+    """One read of one base."""
+    read = struct.pack("<iiBBHHHiiii", 0, 0, 2, 60, 4681, 1, 0, 1, -1, -1, 0) + b"r\0" + struct.pack("<I", 1 << 4) + b"\x10\x20"
+    return _bgzf(b"BAM\1" + struct.pack("<iii", 0, 1, 2) + b"a\0" + struct.pack("<i", 9) + struct.pack("<i", len(read)) + read)
+
+
+def _nifti() -> bytes:
+    head = bytearray(352)
+    struct.pack_into("<i", head, 0, 348)
+    struct.pack_into("<8h", head, 40, 3, 1, 1, 1, 1, 1, 1, 1)
+    struct.pack_into("<2h", head, 70, 2, 8)
+    struct.pack_into("<f", head, 108, 352)
+    struct.pack_into("<2h", head, 252, 0, 1)
+    struct.pack_into("<12f", head, 280, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0)
+    head[344:348] = b"n+1\0"
+    return bytes(head) + b"\1"
+
+
+def _slice(form: str) -> bytes:
+    """A slice with one voxel."""
+    one = Dataset()
+    one.file_meta = FileMetaDataset()
+    one.file_meta.TransferSyntaxUID, one.file_meta.MediaStorageSOPInstanceUID = ExplicitVRLittleEndian, UID("1.2")
+    one.file_meta.MediaStorageSOPClassUID = one.SOPClassUID = UID("1.2.840.10008.5.1.4.1.1.2")
+    one.SOPInstanceUID, one.SeriesInstanceUID, one.Modality = "1.2", "1.3", "CT"
+    one.Rows = one.Columns = one.SamplesPerPixel = 1
+    one.BitsAllocated, one.BitsStored, one.HighBit, one.PixelRepresentation = 16, 16, 15, 0
+    one.PhotometricInterpretation, one.SliceThickness = "MONOCHROME2", 1
+    one.PixelSpacing, one.ImagePositionPatient, one.ImageOrientationPatient = [1, 1], [0, 0, 0], [1, 0, 0, 0, 1, 0]
+    one.RescaleSlope, one.RescaleIntercept = 1, 0
+    one.PixelData = b"\1\0"
+    if form == RLELossless:
+        one.compress(RLELossless)
+    out = io.BytesIO()
+    one.save_as(out, enforce_file_format=True)
+    return out.getvalue()
+
+
 # The C library loads the table of a set of characters from a file at its first use, and keeps it while a converter is open. These are the
 # sets that a file of SAS, SPSS, or Stata can name. The platform does not have each of them.
 _SETS = (
@@ -181,6 +239,24 @@ for _name, _table in (("a.parquet", _parquet()), ("a.csv", b"a,b\nx,1\n"), ("a.t
     answer_of(Held(_table), _name, Read("facts", 1), Report())
     if b'"name": "x", "count": 1' not in answer_of(Held(_table), _name, _question, Report()):
         raise RuntimeError("the question about a table did not load")
+
+for _name in charset.python_encoding.values():
+    codecs.lookup(_name)
+
+_place = (Place("a", 1, 1),)
+_text = b"##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ts\na\t1\t.\tA\tC\t9\tPASS\tEND=1\tGT:DP\t0/1:2\n"
+_voxel = InVolume(False, ((-1, -1, 0), (1, -1, 0), (0, 2, 0)), None, "axial", "label", ())
+for _data, _asked, _told in (
+    (_alignments(), Read("coverage", 1, about=Coverage(_place, 0, 1)), b'"reads": 1'),
+    (_text, Read("variants", 1, about=Variants(_place, ())), b'"snvs": 1'),
+    (_bgzf(_text), Read("variants", 1, about=Variants(_place, ())), b'"snvs": 1'),
+    (_nifti(), Read("volume", 1, about=_voxel), b'"mean": 1.0'),
+    (gzip.compress(_nifti()), Read("volume", 1, about=_voxel), b'"mean": 1.0'),
+    (_slice(ExplicitVRLittleEndian), Read("volume", 1, about=_voxel), b'"mean": 1.0'),
+    (_slice(RLELossless), Read("volume", 1, about=_voxel), b'"mean": 1.0'),
+):
+    if _told not in answer_of(Held(_data), "", _asked, Report()):
+        raise RuntimeError("the numbers of a genome or a volume did not load")
 
 # The library of the images starts its threads at the first pixels, and a fork has no threads. Thus this process reads the facts only.
 # One format is enough, because the library is one file.

@@ -11,7 +11,9 @@ FROM base AS packages
 COPY --from=ghcr.io/astral-sh/uv:0.13.3@sha256:bee0a2a458fd956c5df7b8b4c5fed2257b0af34866e3da7b51db0be3acb375d1 /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-dev --no-cache
+# The tests of scipy take 17 MB, and nothing here runs them.
+RUN uv sync --locked --no-dev --no-cache \
+ && find .venv/lib/python3.13/site-packages/scipy -type d -name tests -prune -exec rm -r {} +
 
 FROM packages AS check
 RUN uv sync --locked --no-cache

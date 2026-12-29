@@ -4,7 +4,13 @@ KIB = 1 << 10
 MIB = 1 << 20
 GIB = 1 << 30
 
-BODY_BYTES = 1_000_000
+# A grant names each file of a series of slices, with an address that a cloud signs.
+BODY_BYTES = 4_000_000
+# Nobody checked the sender of a body while it comes. Thus only a few bodies above the usual size are in memory at the same time, each one
+# for a short time.
+USUAL_BODY_BYTES = 1_000_000
+LARGE_BODIES = 8
+BODY_SECONDS = 20
 ANSWER_BYTES = 5_000_000
 ANSWER_PIECE_BYTES = 128 * KIB
 CELLS = 500_000
@@ -25,14 +31,47 @@ SPECTRUM_POINTS = 400_000
 # The most values of one part of a map of contacts. Each takes 4 bytes of the answer.
 CONTACTS = 1_000_000
 
+# The ranges of m/z of one question about a run, its windows of time, and the peaks that an answer names of one scan.
+TRACES = 50
+WINDOWS = 200
+SCAN_PEAKS = 20
+# The parts of a map of contacts of one question.
+CONTACT_PAIRS = 50
+
+# The places of one question about a genome, and the bases of all places of a coverage. Each base takes 4 bytes of the memory.
+GENOME_PLACES = 100
+GENOME_BASES = 10_000_000
+# The gaps that an answer about one place names, the variants of one answer, and the samples with a genotype for each of them.
+GAPS = 20
+VARIANTS = 500
+GENOTYPES = 50
+# The index of a genome file, unpacked. The one of a whole human genome takes 9 MB.
+INDEX_BYTES = 64 * MIB
+# The start of a genome file, which names its sequences and its samples.
+GENOME_HEAD_BYTES = 32 * MIB
+
+# The bounds of a volume of voxels. The labels of a mask and the voxels in it are in memory, and the volume comes some slices at a time.
+VOLUME_LABELS = 500
+MASK_BYTES = 256 * MIB
+# The bytes in memory for the middle values of all labels, where the largest label goes without one first. Then the voxels that the search
+# for separate pieces goes through for one label, with 5 bytes of memory for each one, and for all labels together.
+SORTED_BYTES = 120_000_000
+PIECED_VOXELS = 60_000_000
+SEARCHED_VOXELS = 400_000_000
+PIECES = 50
+SLICES_AT_ONCE = 16
+# A slice of a series starts with its header. Most fit into this, and a longer one takes more of its file.
+SLICE_HEAD_BYTES = 32 * KIB
+
 READ_SECONDS = 20
 READ_BYTES = 512 * MIB
 DECODER_MEMORY = 1 * GIB
 # A file of R has no index, thus its decoder unpacks all of it. The engine that scans a table has memory of its own beside the text.
 LARGE_DECODER_MEMORY = 3 * GIB
-# What the code of the engine takes of the addresses of each decoder: 485 MiB are in use before the first byte, and 397 MiB without it.
+# What the code of the engine, scipy, and pydicom takes of the addresses of each decoder: 634 MiB are in use before the first byte, and
+# 414 MiB without them.
 # All decoders share this memory, thus the room of the machine does not count it, and a file gets no more memory than before.
-SHARED_CODE = 88 * MIB
+SHARED_CODE = 224 * MIB
 SCAN_MEMORY = 2 * GIB
 
 # The parts of a feature are small while their count permits it. The largest mean part is half of the bound of a read, because the
@@ -66,7 +105,7 @@ READ_SERVICE_MEMORY = 128 * MIB
 GRANT_SECONDS = 300
 # A read ends this time before its grant. The service can be late by a moment, and what waits for a socket can go out in that moment.
 GRANT_MARGIN_SECONDS = 1
-GRANT_FILES = 200
+GRANT_FILES = 1_000
 CLOCK_SKEW_SECONDS = 30
 KEYS_SECONDS = 10
 # A key that the host removed can open a file for this time.

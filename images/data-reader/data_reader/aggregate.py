@@ -206,10 +206,10 @@ def _passing(
     """Whether each of the rows passes the filter. `column` gives the values of the rows, and `whole` the ones of all cells."""
     rule = one.rule
     if isinstance(rule, InRegion):
-        passes = _inside(rule.shape, rule.is_box, *(axis.astype("f8") for axis in cells.map(rule.map)))
+        passes = inside(rule.shape, rule.is_box, *(axis.astype("f8") for axis in cells.map(rule.map)))
     elif isinstance(rule, InPlane):
         shape = tuple((corner(rule.x, x), corner(rule.y, y)) for x, y in rule.shape)
-        passes = _inside(shape, rule.is_box, *(_drawn(axis, _values(column(axis.column)).astype("f8")) for axis in (rule.x, rule.y)))
+        passes = inside(shape, rule.is_box, *(_drawn(axis, _values(column(axis.column)).astype("f8")) for axis in (rule.x, rule.y)))
     else:
         passes = _holds(rule.condition, column(rule.column))
         if rule.group:
@@ -266,19 +266,19 @@ def corner(axis: Axis, value: float) -> float:
     return math.log10(max(value, math.ulp(0))) if axis.log else value
 
 
-def _inside(shape: tuple[Corner, ...], is_box: bool, x: Array, y: Array) -> Array:
+def inside(shape: tuple[Corner, ...], is_box: bool, x: Array, y: Array) -> Array:
     if is_box:
         (left, low), (right, high) = shape
         within: Array = (x >= left) & (x <= right) & (y >= low) & (y <= high)
         return within
     # A ray from the point crosses the line an odd number of times. The form is the one of `lassoTest` in the contracts of the harness.
-    inside = np.zeros(len(x), dtype=bool)
+    passes = np.zeros(len(x), dtype=bool)
     x1, y1 = shape[-1]
     for x2, y2 in shape:
         if y1 != y2:
-            inside ^= ((y1 > y) != (y2 > y)) & (x < (x2 - x1) * ((y - y1) / (y2 - y1)) + x1)
+            passes ^= ((y1 > y) != (y2 > y)) & (x < (x2 - x1) * ((y - y1) / (y2 - y1)) + x1)
         x1, y1 = x2, y2
-    return inside
+    return passes
 
 
 def _values(column: Groups | Array) -> Array:

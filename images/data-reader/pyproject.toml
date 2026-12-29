@@ -12,15 +12,31 @@ dependencies = [
     "numpy",
     "openreadout==0.4.0",
     "pillow",
+    "pydicom",
     "pyjwt",
     "pyseccomp",
     "pyreadstat",
     "python-calamine",
+    "scipy",
     "yarl",
 ]
 
 [dependency-groups]
-dev = ["anndata", "cooler", "imagecodecs", "mudata", "mypy", "openpyxl", "pytest", "rdata", "ruff", "tifffile"]
+dev = [
+    "anndata",
+    "cooler",
+    "highdicom",
+    "imagecodecs",
+    "mudata",
+    "mypy",
+    "nibabel",
+    "openpyxl",
+    "pysam",
+    "pytest",
+    "rdata",
+    "ruff",
+    "tifffile",
+]
 
 [tool.uv]
 package = false
@@ -43,7 +59,7 @@ strict = true
 files = ["data_reader", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["h5py.*", "pyseccomp", "anndata.*", "mudata.*", "scipy.*", "pandas.*", "rdata.*", "tifffile.*", "openpyxl.*", "fsspec.*", "cooler.*"]
+module = ["h5py.*", "pyseccomp", "anndata.*", "mudata.*", "scipy.*", "pandas.*", "rdata.*", "tifffile.*", "openpyxl.*", "fsspec.*", "cooler.*", "pysam.*", "nibabel.*", "highdicom.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 
