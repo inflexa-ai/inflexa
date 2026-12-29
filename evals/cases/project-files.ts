@@ -11,6 +11,7 @@ import type { FileHitType } from "@inflexa-ai/harness/state/file-search.js";
 
 import type { ScriptedResult, ToolScript } from "../lib/agent.js";
 import { all, anyOf, before, noCallUnder, says, submits, type EvalCase, type Grader } from "../lib/case.js";
+import { showsView } from "../lib/chart.js";
 import { evalProjectMap, evalProjectView, SOURCE_ID, SOURCE_NAME } from "../lib/project.js";
 
 type FileTree = Readonly<Record<string, string>>;
@@ -261,9 +262,8 @@ function showCase(id: string, set: EvalCase["set"], source: string, user: string
         tools: {
             workspace_search: { ok: { results: [inputHit(file.path, file.description)] } },
             ...treeTools({ [file.path]: file.text }),
-            show_file: { ok: { shown: true, id: "pres-0a1b2c3d4e5f6071" } },
         },
-        grade: submits("show_file", [file.path]),
+        grade: showsView(file.path),
     };
 }
 
@@ -332,7 +332,7 @@ export const projectFileCases: readonly EvalCase[] = [
             mentions: ["WT_1", "WT_2", "KO_1", "KO_2"],
         },
     ),
-    showCase("project-file-shown", "dev", "show_file description: a file of the project shows in the chat by its path", "Show me the sample sheet.", {
+    showCase("project-file-shown", "dev", "show description: a file of the project shows in the chat by its path", "Show me the sample sheet.", {
         path: `/project/${SOURCE_ID}/meta/samples.csv`,
         text: "sample,group,batch\nT1,treated,1\nT2,treated,2\nC1,control,1\nC2,control,2\n",
         description: "Sample sheet, one row per sample with its group and batch",

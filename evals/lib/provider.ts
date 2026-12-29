@@ -34,6 +34,8 @@ export const ProviderFileSchema = z.object({
     apiKeyEnv: z.string().optional(),
     reasoning: ReasoningSchema.optional(),
     maxOutputTokens: z.number().int().positive().optional(),
+    /** Whether the endpoint gives the model a picture inside a tool result. Absent with a `baseURL`: it does not, and an agent that looks at a picture gets none. */
+    imageToolResults: z.boolean().optional(),
 });
 
 export type ProviderFile = z.infer<typeof ProviderFileSchema>;
@@ -43,7 +45,8 @@ export type ProviderIdentity = Pick<ProviderFile, "kind" | "baseURL" | "model" |
 
 export function providerConfigOf(file: ProviderFile, env: Readonly<Record<string, string | undefined>>): AiSdkProviderConfig {
     const apiKey = file.apiKey ?? (file.apiKeyEnv === undefined ? undefined : env[file.apiKeyEnv]);
-    const common = { model: file.model, reasoning: file.reasoning, maxOutputTokens: file.maxOutputTokens };
+    const capabilities = file.imageToolResults === undefined ? undefined : { toolCalling: true, imageToolResults: file.imageToolResults };
+    const common = { model: file.model, reasoning: file.reasoning, maxOutputTokens: file.maxOutputTokens, capabilities };
     switch (file.kind) {
         case "anthropic":
         case "openai":

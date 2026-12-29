@@ -12,7 +12,6 @@ import type { KnowledgeClient } from "@inflexa-ai/harness/tools/knowledge/client
 import type { TemplateCatalog } from "@inflexa-ai/harness/catalog/templates.js";
 import type { EvalRun } from "./runner.js";
 import { inferArtifactType } from "@inflexa-ai/harness/schemas/artifact-manifest.js";
-import { DRAW_CHART_TOOL_ID } from "@inflexa-ai/harness/tools/display/draw-chart.js";
 import { RUN_TEMPLATE_TOOL_ID } from "@inflexa-ai/harness/tools/knowledge/run-template.js";
 import { isDeepStrictEqual } from "node:util";
 
@@ -35,9 +34,9 @@ export type TrialCall = {
     readonly refused: boolean;
     /** The call ran, and its result is ok. Absent for a nested call of a script. */
     readonly ok?: boolean;
-    /** The ok value of a terminal `submit_` call, of a `run_template` or a `draw_chart` call, or of a call of a script, which a grader reads. Absent for each other call. */
+    /** The ok value of a terminal `submit_` call, of a `run_template` call, or of a call of a script, which a grader reads. Absent for each other call. */
     readonly value?: unknown;
-    /** The call record of an ok `submit_` call: what the host keeps, for example the stored plan. Absent for each other call. */
+    /** The call record of an ok `submit_` call: what the host keeps, for example the stored plan. Of an ok `look` or `show` call: its full views. Absent for each other call. */
     readonly record?: unknown;
     /** Why a call that ran gave no ok result: the error text, the denial, the refusal, or an input that did not parse. */
     readonly error?: string;
@@ -260,6 +259,9 @@ export type ScriptCallInputs = ReadonlyMap<
  * direct call.
  */
 /** A terminal tool whose result a grader reads: the `submit` of a planner, and each `submit_*` tool. */
+/** The tools whose calls carry their full views as the record. */
+export const VIEW_TOOLS: readonly string[] = ["look", "show"];
+
 function isSubmitTool(toolName: string): boolean {
     return toolName === "submit" || toolName.startsWith("submit_");
 }
@@ -297,13 +299,12 @@ export function trialOf(
                     ok &&
                     (isSubmitTool(call.toolName) ||
                         call.toolName === "run_script" ||
-                        call.toolName === RUN_TEMPLATE_TOOL_ID ||
-                        call.toolName === DRAW_CHART_TOOL_ID) &&
+                        call.toolName === RUN_TEMPLATE_TOOL_ID) &&
                     call.output?.outcome === "ok"
                         ? call.output.value
                         : undefined,
                 record:
-                    ok && isSubmitTool(call.toolName) && call.output?.outcome === "ok"
+                    ok && (isSubmitTool(call.toolName) || VIEW_TOOLS.includes(call.toolName)) && call.output?.outcome === "ok"
                         ? call.output.record
                         : undefined,
             };

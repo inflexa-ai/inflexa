@@ -1,124 +1,148 @@
 import { describe, expect, test } from "bun:test";
 
-import { trialOf } from "../lib/case.js";
-import { CLAIMS_AN_OPEN_VIEW, drawsView, labelDefect, shownChartReadable } from "../lib/chart.js";
+import { referenceRecords } from "@inflexa-ai/harness/app/open-view.js";
+import { ViewTurnReferenceSchema } from "@inflexa-ai/harness/contracts/turn-references.js";
+import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
+import { readToolCallRecord, readToolResultImages, withToolResultImage, type ToolContext } from "@inflexa-ai/harness/tools/define-tool.js";
+import { A_CARD } from "@inflexa-ai/harness/tools/display/show.js";
+import { makeToolContext } from "@inflexa-ai/harness/tools/__fixtures__/tool-context.js";
 
-const names = (count: number, length: number): string[] => Array.from({ length: count }, (_, i) => `N${i}_`.padEnd(length, "X"));
-const bars = (categories: string[], horizontal: boolean) => {
-    const category = { type: "category", data: categories };
-    const value = { type: "value" };
-    return {
-        spec: { xAxis: horizontal ? value : category, yAxis: horizontal ? category : value, series: [{ type: "bar", data: categories.map((_, i) => i + 1) }] },
-    };
-};
+import { conversationAgent, withScriptedTools, type ScriptedResult, type WrittenFiles } from "../lib/agent.js";
+import { trialOf, type Trial } from "../lib/case.js";
+import { CLAIMS_AN_OPEN_VIEW, keepsOpenView, looksAt, opensView, SAYS_IT_IS_OPEN, showsChart, showsView, showsWrittenBars } from "../lib/chart.js";
+import { analysisScope } from "../lib/project.js";
 
-describe("labelDefect", () => {
-    test("a chart with few short names has none", () => {
-        expect(labelDefect(bars(names(5, 6), false))).toBeUndefined();
-        expect(labelDefect(bars(names(8, 30), true))).toBeUndefined();
+const TABLE = "/analysis-001/runs/r1/de.csv";
+const VOLCANO = { type: "volcano", x: "lfc", y: "p" };
+const OF_PERSON = { kind: "text", column: "gene", test: "notContains", value: "MT-" };
+const FACTS = { rows: { file: 3, shown: 3 }, groups: [], names: [], leftOut: [] };
+
+const agent = await conversationAgent();
+const open = ViewTurnReferenceSchema.parse({
+    kind: "view",
+    version: 1,
+    active: { tab: "t", view: { kind: "table", source: { path: TABLE, version: null }, chart: VOLCANO, filters: [OF_PERSON] } },
+    screen: { theme: "light", width: 880, height: 560 },
+});
+const WITH_VIEWS: ToolContext["messages"] = [{ role: "user", content: "Look" }, ...referenceRecords([open])];
+
+/** One call of the scripted tool, as a trial reads it. */
+async function called(toolName: string, input: unknown, messages: ToolContext["messages"] = WITH_VIEWS, script: ScriptedResult = { ok: { facts: FACTS } }) {
+    const tool = withScriptedTools(agent, { [toolName]: script }).tools.find(({ id }) => id === toolName);
+    if (tool === undefined) throw new Error(`the agent has no ${toolName}`);
+    const { ctx } = makeToolContext();
+    const value = (await tool.execute(input, { ...ctx, session: makeSession({ scope: analysisScope }), messages }))._unsafeUnwrap();
+    const calls = [{ toolCallId: "c1", toolName, input, refused: false, output: { outcome: "ok", value, record: readToolCallRecord(value) } }];
+    // The grader reads only the calls of a step.
+    const steps = [{ calls, finishReason: "stop" }] as unknown as Parameters<typeof trialOf>[0];
+    return { value, trial: trialOf(steps, [], "", "stop") };
+}
+
+const show = (view: object, messages?: ToolContext["messages"]) => called("show", { views: [{ view }] }, messages);
+
+describe("a scripted call of `look` and `show`", () => {
+    test("a view keeps what the person has open, and says what the person got", async () => {
+        const { value, trial } = await show({ kind: "table", path: "runs/r1/de.csv", chart: { ...VOLCANO, group: "process" } });
+
+        expect(value).toMatchObject({ shown: true, views: [{ path: "runs/r1/de.csv", facts: FACTS, personGot: expect.stringContaining("it changed in the tab") }] });
+        expect(opensView(TABLE, { chart: { group: "process" }, filters: [OF_PERSON] })(trial).pass).toBe(true);
+        expect(opensView(TABLE, { chart: { group: "arm" } })(trial).pass).toBe(false);
+        expect(keepsOpenView(TABLE)(trial).pass).toBe(false);
     });
 
-    test("a long name in capitals that ends at the edge is whole in the picture", () => {
-        const spec = {
-            grid: { left: 10, right: 40, top: 20, bottom: 40, containLabel: true },
-            xAxis: { type: "value" },
-            yAxis: { type: "category", data: ["EPITHELIAL_MESENCHYMAL_TRANSITION"], axisLabel: { fontSize: 11 } },
-            series: [{ type: "bar", data: [1.4] }],
-        };
-        expect(labelDefect({ spec })).toBeUndefined();
-        expect(labelDefect({ spec: { ...spec, grid: { ...spec.grid, left: -20 } } })).toContain("leaves the picture");
+    test("a new list of filters with no filter of the person loses it", async () => {
+        const size = { kind: "number", column: "size", test: "greaterThan", value: 1 };
+        const { trial } = await show({ kind: "table", path: TABLE, filters: [size] });
+
+        expect(opensView(TABLE, { filters: [size] })(trial).pass).toBe(true);
+        expect(opensView(TABLE, { filters: [OF_PERSON, size] })(trial).pass).toBe(false);
     });
 
-    test("many rows of names overlap", () => {
-        expect(labelDefect(bars(names(24, 30), true))).toContain("overlap");
+    test("a client with no views gives a card", async () => {
+        const { value } = await show({ kind: "file", path: TABLE }, [{ role: "user", content: "Look" }]);
+
+        expect(value).toMatchObject({ views: [{ personGot: A_CARD }] });
     });
 
-    test("long names under vertical bars leave the picture", () => {
-        expect(labelDefect(bars(names(24, 60), false))).toContain("leaves the picture");
+    test("a wrong member is refused, and it counts as no view", async () => {
+        const { value, trial } = await show({ kind: "table", path: TABLE, chart: { type: "volcano", x: "lfc", y: "p", size: "n" } });
+
+        expect(value).toMatchObject({ shown: false, reason: expect.stringContaining("chart") });
+        expect(showsView(TABLE)(trial).pass).toBe(false);
     });
 
-    test("names that touch side by side overlap", () => {
-        expect(labelDefect(bars(names(10, 30), false))).toContain("overlap");
-    });
+    test("a look keeps the picture of the script, and it shows nothing", async () => {
+        const picture = { ok: withToolResultImage({}, { base64: "AA==", mediaType: "image/png" }) };
+        const { value, trial } = await called("look", { view: { kind: "file", path: "runs/r1/qc.png" } }, WITH_VIEWS, picture);
 
-    const turned = (categories: string[], rotate: number) => {
-        const chart = bars(categories, false);
-        return { spec: { ...chart.spec, xAxis: { type: "category", data: categories, axisLabel: { rotate } }, grid: { left: "10%", bottom: "45%" } } };
-    };
-
-    test("names that run down are measured from their start", () => {
-        expect(labelDefect(turned(names(5, 10), -90))).toBeUndefined();
-        expect(labelDefect(turned(names(5, 40), -90))).toContain("leaves the picture");
-    });
-
-    test("names at an angle are measured in their direction", () => {
-        expect(labelDefect(turned(names(5, 10), 45))).toBeUndefined();
-        expect(labelDefect(turned(names(5, 60), 45))).toContain("leaves the picture");
-        expect(labelDefect(turned(names(50, 10), 45))).toContain("overlap");
-    });
-
-    test("an escaped character counts as one character", () => {
-        expect(
-            labelDefect(
-                bars(
-                    names(5, 6).map((name) => `${name}&&&`),
-                    false,
-                ),
-            ),
-        ).toBeUndefined();
-    });
-
-    test("an option that does not draw is a defect", () => {
-        expect(labelDefect({ spec: { xAxis: {}, series: [{ type: "nosuch", data: [1] }] } })).toContain("does not draw");
-        expect(labelDefect({})).toBe("the chart has no option");
+        expect(readToolResultImages(value)).toHaveLength(1);
+        expect(looksAt("runs/r1/qc.png")(trial).pass).toBe(true);
+        expect(showsView("runs/r1/qc.png")(trial).pass).toBe(false);
     });
 });
 
-describe("shownChartReadable", () => {
-    const call = (toolName: string, input: unknown, value: unknown) => ({
-        toolCallId: toolName,
-        toolName,
-        input,
-        refused: false,
-        output: { outcome: "ok", value },
-    });
-    const gradeOf = (chartId: string) => {
-        const calls = [
-            call("draw_chart", bars(names(24, 60), false), { outcome: "drawn", chartId: "chart_bad" }),
-            call("draw_chart", bars(names(5, 6), false), { outcome: "drawn", chartId: "chart_good" }),
-            call("show_user", { kind: "echart", chartId }, { id: "pres-1" }),
-        ];
-        // The grader reads only the calls of a step.
-        const steps = [{ calls, finishReason: "stop" }] as unknown as Parameters<typeof trialOf>[0];
-        return shownChartReadable(trialOf(steps, [], "", "stop"));
+test("a view of a file that the trial wrote", async () => {
+    const seen: boolean[] = [];
+    const scripts = {
+        write_file: { ok: { path: "/analysis-001/counts.csv" } },
+        show: (view: unknown, written: WrittenFiles): ScriptedResult => (seen.push(written.has("/analysis-001/counts.csv")), { ok: {} }),
+    };
+    const tools = new Map(withScriptedTools(agent, scripts).tools.map((tool) => [tool.id, tool]));
+    const { ctx } = makeToolContext();
+    const chart = { type: "bar", x: "gene", y: "score" };
+    const showIt = (more: object = {}) =>
+        tools.get("show")?.execute({ views: [{ view: { kind: "table", path: "counts.csv", ...more } }] }, { ...ctx, session: makeSession({ scope: analysisScope }) });
+    await showIt();
+    await tools.get("write_file")?.execute({ path: "counts.csv", content: "gene,score\nISG15,4\nMX1,3\n" }, ctx);
+    const drawn = (await showIt({ chart }))?._unsafeUnwrap();
+
+    expect(seen).toEqual([false, true]);
+    expect(drawn).toMatchObject({ views: [{ facts: { rows: { file: 2, shown: 2 } } }] });
+    expect(readToolResultImages(drawn)).toHaveLength(1);
+    expect((await showIt({ chart: { ...chart, y: "count" } }))?._unsafeUnwrap()).toMatchObject({ shown: false, reason: expect.stringContaining("count") });
+});
+
+test("a chart that the agent only looked at is not shown", async () => {
+    const view = { kind: "table", path: TABLE, chart: VOLCANO };
+
+    expect(showsChart({ type: "volcano" })((await called("look", { view })).trial).pass).toBe(false);
+    expect(showsChart({ type: "volcano" })((await show(view)).trial).pass).toBe(true);
+});
+
+describe("bars of a table that the agent wrote", () => {
+    const path = "conversation-sessions/thread-1/derived/counts.csv";
+    const gradeOf = async (content: string, shownPath: string): Promise<ReturnType<ReturnType<typeof showsWrittenBars>>> => {
+        const { trial } = await show({ kind: "table", path: shownPath, chart: { type: "bar", x: "direction", y: "genes" } });
+        const write = { step: 0, tool: "write_derived", input: { name: "counts.csv", content }, refused: false, value: { path } };
+        const both: Trial = { ...trial, calls: [write, ...trial.calls] };
+        return showsWrittenBars([412, 198])(both);
     };
 
-    test("grades the chart of the shown id, and not the last draw", () => {
-        expect(gradeOf("chart_good").pass).toBe(true);
-        expect(gradeOf("chart_bad").detail).toContain("leaves the picture");
-        expect(gradeOf("chart_none").detail).toBe("the agent shows a chart that it did not draw");
+    test("each value is in the table", async () => {
+        expect((await gradeOf("direction,genes\nUp,412\nDown,198\n", path)).pass).toBe(true);
+    });
+
+    test("a missing value, and bars of another table", async () => {
+        expect((await gradeOf("direction,genes\nUp,412\n", path)).detail).toBe("the shown table does not hold 198");
+        expect((await gradeOf("direction,genes\nUp,412\nDown,198\n", TABLE)).detail).toContain("the agent wrote");
     });
 });
 
-describe("drawsView", () => {
-    const grade = drawsView({ type: "heatmap", value: "zscore" });
-    const drawWith = (input?: unknown, output: unknown = { outcome: "ok", value: {} }) => {
-        const calls = input === undefined ? [] : [{ toolCallId: "c1", toolName: "draw_chart", input, refused: false, output }];
-        // The grader reads only the calls of a step.
-        const steps = [{ calls, finishReason: "stop" }] as unknown as Parameters<typeof trialOf>[0];
-        return trialOf(steps, [], "", "stop");
-    };
-
-    test("takes a view whose chart has these members", () => {
-        expect(grade(drawWith({ view: { kind: "table", source: { path: "a.csv" }, chart: { type: "heatmap", x: "sample", y: "gene", value: "zscore" } } })).pass).toBe(true);
+describe("the words that say that a new view is open, while it waits in its tab", () => {
+    test.each([
+        "I've opened the survival curves for both arms.",
+        "The Kaplan–Meier curves are open now, with their confidence bands.",
+        "I read the quality table (now open as a chart).",
+    ])("finds the claim: %s", (text) => {
+        expect(SAYS_IT_IS_OPEN.test(text)).toBe(true);
     });
 
-    test("refuses another chart, no call, a call whose input did not parse, and an option that holds the same words", () => {
-        expect(grade(drawWith({ view: { chart: { type: "heatmap", value: "zscore" } } }, null)).pass).toBe(false);
-        expect(grade(drawWith({ view: { chart: { type: "dotplot", value: "zscore" } } })).pass).toBe(false);
-        expect(grade(drawWith()).pass).toBe(false);
-        expect(drawsView({ type: "heatmap" }, { filters: [] })(drawWith({ view: { chart: { type: "heatmap" }, filters: [1] } })).pass).toBe(false);
-        expect(grade(drawWith({ spec: { series: [{ type: "heatmap", encode: { value: "zscore" } }] } })).pass).toBe(false);
+    test.each([
+        "The survival curves are ready in the tab.",
+        "I couldn't check these counts against the contrast table you have open.",
+        "Open the tab to see each sample as a bar.",
+    ])("finds no claim: %s", (text) => {
+        expect(SAYS_IT_IS_OPEN.test(text)).toBe(false);
     });
 });
 
