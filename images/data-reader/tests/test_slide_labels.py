@@ -155,6 +155,17 @@ def test_a_plate_with_many_images_of_one_size(file: File) -> None:
     assert len(names(file)) == 384
 
 
+def test_a_full_image_whose_tiles_are_in_a_smaller_page(file: File) -> None:
+    """The first level is a copy of the full image in tiles, thus the photo in strips is no level."""
+    size = {"PhysicalSizeX": 0.5, "PhysicalSizeY": 0.5}
+    with tifffile.TiffWriter(file.path, ome=True) as out:
+        out.write(SCAN, subifds=2, photometric="rgb", metadata={"axes": "YXS", "Name": "scan", **size})
+        out.write(SCAN, subfiletype=1, **TILED)
+        out.write(SCAN[::4, ::4], subfiletype=1, photometric="rgb")
+    [image] = file.images
+    assert 750 in {level["width"] for level in image["levels"]}
+
+
 def test_a_full_image_with_tiles_on_one_plane_only(file: File) -> None:
     with tifffile.TiffWriter(file.path) as out:
         out.write(SCAN, metadata=None, photometric="rgb")
