@@ -72,11 +72,12 @@ class File:
     def level(self, level: int = 0, channels: tuple[int, ...] = (0,), at: int = 0, **asked: Any) -> list[Array]:
         """Each asked channel of a whole level, or its colors, from all its tiles."""
         image = self.images[at]
+        asked = {"image": image["name"], **asked}
         width, height = image["levels"][level]["width"], image["levels"][level]["height"]
         wanted = [[column, row] for row in range(-(-height // TILE)) for column in range(-(-width // TILE))]
         out: list[Array] = []
         while wanted:
-            answer = self.read(wanted, channels, level=level, image=image["name"], **asked)
+            answer = self.read(wanted, channels, level=level, **asked)
             assert answer.status == 200, answer.json
             for number, size in enumerate(answer.json["tiles"]):
                 column, row = wanted.pop(0)

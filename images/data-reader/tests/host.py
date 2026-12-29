@@ -111,7 +111,13 @@ class Host:
         self._serve(handler, self.folder / unquote(address.path.removeprefix("/files/")))
 
     def _members(self, name: str) -> list[str]:
-        """The files in the folder of a slide `<folder>.mrxs`, by their names below the folder of the host."""
+        """The files in the folder of a slide `<folder>.mrxs`, or the two tables beside a matrix of 10x, by their names below the folder of
+        the host."""
+        matrix = name.removesuffix(".gz")
+        if matrix.endswith("matrix.mtx"):
+            front = matrix.removesuffix("matrix.mtx")
+            tables = (f"{front}{table}.tsv{end}" for table in ("barcodes", "features", "genes") for end in ("", ".gz"))
+            return [one for one in tables if (self.folder / one).is_file()]
         root = os.path.realpath(self.folder)
         slide = os.path.realpath(os.path.join(root, name[: -len(".mrxs")]))
         if not name.casefold().endswith(".mrxs") or not slide.startswith(root + os.sep) or not os.path.isdir(slide):

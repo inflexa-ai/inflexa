@@ -8,7 +8,7 @@ from typing import Any, Literal
 import h5py
 import numpy as np
 
-from data_reader import table
+from data_reader import table, tenx
 from data_reader.cells import Column, Index, Part, Study
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Array, Field, Hdf5, is_vector, vector, within
@@ -16,6 +16,9 @@ from data_reader.matrix import Dense, Matrix, SparseByCell, SparseByFeature
 from data_reader.table import Groups, Names
 
 _SPARSE: dict[str, type[SparseByCell | SparseByFeature]] = {"csr_matrix": SparseByCell, "csc_matrix": SparseByFeature}
+
+# A genome has fewer than 1,000,000 genes and peaks.
+_MOST_FEATURES = 10_000_000
 
 
 def opened(hdf5: Hdf5) -> Study:
@@ -156,13 +159,21 @@ def _loom(hdf5: Hdf5, file: h5py.File) -> Part:
 
 def _tenx(hdf5: Hdf5, group: h5py.Group) -> Part:
     features, cells = (int(size) for size in within(hdf5.load(vector(group["shape"], 2)), 0, 1 << 62))
-    return Part(
+    if features > _MOST_FEATURES:
+        raise ReadError("too-large", "address_space", needed=features)
+    if any(table.length(group["features"][name]) != features for name in ("id", "feature_type") if name in group["features"]):
+        raise ReadError("unsupported", "layout")
+    matrix = SparseByCell(hdf5, group, cells, features)
+    part = Part(
         count=cells,
         index=_index_of(hdf5, group, "barcodes", cells),
         features=lambda: _feature_names(hdf5, group["features"], features, "id", ("name",), ()),
         feature_count=features,
-        matrix=SparseByCell(hdf5, group, cells, features),
+        matrix=matrix,
     )
+    types = table.text(hdf5, group["features/feature_type"]) if "feature_type" in group["features"] else None
+    tenx.add_map(part, types, matrix.totals)
+    return part
 
 
 def _seurat(hdf5: Hdf5, file: h5py.File) -> Part:

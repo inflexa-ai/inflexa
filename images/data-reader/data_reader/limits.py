@@ -22,6 +22,9 @@ LEVELS = 127
 # A point of a spectrum, and a scan of an ion, takes 12 bytes of the answer.
 SPECTRUM_POINTS = 400_000
 
+# The most values of one part of a map of contacts. Each takes 4 bytes of the answer.
+CONTACTS = 1_000_000
+
 READ_SECONDS = 20
 READ_BYTES = 512 * MIB
 DECODER_MEMORY = 1 * GIB
@@ -71,7 +74,7 @@ KEYS_LIFE_SECONDS = 300
 KEYS_BYTES = 1 * MIB
 KEYS_FETCH_SECONDS = 5
 
-# The bounds of an image. A warm decoder has 397 MiB of its address space in use before the first byte, next to SHARED_CODE. The library
+# The bounds of an image. A warm decoder has 414 MiB of its address space in use before the first byte, next to SHARED_CODE. The library
 # decodes a compressed strip as a whole, and one call can touch two strips. Thus the packed and the unpacked strips, the blocks of the
 # file, and the pixels of the call must fit into the rest.
 # The bytes of a plane with no compression, with its pages and the blocks around it, must fit into READ_BYTES.

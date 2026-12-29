@@ -24,6 +24,8 @@ class Column(NamedTuple):
     # None: an entry of the file that is no column.
     kind: Callable[[], ColumnKind | None]
     load: Callable[[], Groups | Array]
+    # The scale of a drawing of the values: asinh(value / cofactor).
+    cofactor: int | None = None
 
 
 class Index(NamedTuple):
@@ -42,6 +44,8 @@ class Part:
     prefix: str = ""
     # The coordinates of the cells in the first two columns. A name of a request finds only these maps, and never a path of the file.
     maps: dict[str, Callable[[], Array]] = field(default_factory=dict)
+    # The names of the two axes of a map that has better ones than its own name and a number.
+    axes: dict[str, tuple[str, str]] = field(default_factory=dict)
     columns: dict[str, Column] = field(default_factory=dict)
     index: Index | None = None
     features: Callable[[], Names] = lambda: Names([], [])
@@ -77,7 +81,7 @@ class Cells:
         report.layout = next((part.matrix.layout for part in self._parts if part.matrix), "none")
 
     def answer(self, read: Read) -> bytes:
-        if read.kind in ("rows", "tiles", "scans", "spectrum", "ion"):
+        if read.kind in ("rows", "tiles", "scans", "spectrum", "ion", "contacts"):
             raise ReadError("not_found", "name")
         if read.kind == "features":
             return json.dumps({"names": self._search(read.name)}).encode()
@@ -114,18 +118,19 @@ class Cells:
         return inside[_spread(len(inside), limit)], len(inside)
 
     def _facts(self, rows: Array) -> dict[str, Any]:
-        columns: dict[str, str] = {}
+        columns: dict[str, dict[str, Any]] = {}
         for part in self._parts:
             for name, column in part.columns.items():
                 if kind := column.kind():
-                    columns.setdefault(part.prefix + name, kind)
+                    scale = {"cofactor": column.cofactor} if column.cofactor else {}
+                    columns.setdefault(part.prefix + name, {"kind": kind, **scale})
         return {
             "features": sum(part.feature_count for part in self._parts),
             "featureParts": self._feature_parts(rows),
             # `column` finds a column first, thus the name of the index then does not give the names of the cells.
             "index": self._index.name if self._index and self._index.name not in columns else None,
-            "maps": [{"name": part.prefix + name, "axes": _axes(name)} for part in self._parts for name in part.maps],
-            "columns": [{"name": name, "kind": kind} for name, kind in columns.items()],
+            "maps": [{"name": part.prefix + name, "axes": _axes(part, name)} for part in self._parts for name in part.maps],
+            "columns": [{"name": name, **told} for name, told in columns.items()],
         }
 
     def map(self, name: str) -> tuple[Array, Array]:
@@ -222,7 +227,9 @@ class Cells:
         return [name for _, name in sorted(found)[:FEATURE_NAMES]]
 
 
-def _axes(name: str) -> dict[str, str]:
+def _axes(part: Part, name: str) -> dict[str, str]:
+    if named := part.axes.get(name):
+        return dict(zip("xy", named, strict=True))
     base = name.removeprefix("X_")
     base = _AXES.get(base.casefold(), base)
     return {"x": f"{base} 1", "y": f"{base} 2"}
