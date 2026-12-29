@@ -56,15 +56,19 @@ def test_facts_name_the_maps_the_columns_and_the_counts(reader: Reader, host: Ho
     ]
 
 
-def test_a_file_with_no_map(reader: Reader, host: Host) -> None:
-    facts = reader.read(host.grant("tenx.h5"), "facts").json
+def test_a_file_with_no_map(reader: Reader, host: Host, files: Path) -> None:
+    data = ad.read_h5ad(files / "by_cell.h5ad")
+    del data.obsm
+    data.write_h5ad(files / "no_map.h5ad")
+    facts = reader.read(host.grant("no_map.h5ad"), "facts").json
     assert (facts["cells"], facts["features"], facts["maps"]) == (CELLS, GENES, [])
 
 
 def test_the_content_and_not_the_name_gives_the_format(reader: Reader, host: Host, files: Path) -> None:
     (files / "cells.h5ad").write_bytes((files / "tenx.h5").read_bytes())
     facts = reader.read(host.grant("cells.h5ad"), "facts").json
-    assert (facts["viewer"], facts["cells"], facts["maps"]) == ("cells", CELLS, [])
+    assert facts == reader.read(host.grant("tenx.h5"), "facts").json
+    assert (facts["viewer"], facts["cells"]) == ("cells", CELLS)
 
 
 @pytest.mark.parametrize("name", H5AD)

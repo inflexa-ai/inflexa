@@ -4,15 +4,18 @@ The data reader is a small service that runs beside the data. It reads a part of
 large scientific file, and it sends only what a viewer draws. A browser that reads
 such a file directly sends many small requests over a slow link.
 
-It reads files of cells: H5AD (also from before AnnData 0.7), H5MU, Loom, 10x HDF5,
-H5Seurat, and the Seurat and SingleCellExperiment objects in RDS and RData files. It also
-reads the tables of RDS and RData files, and it gives a summary of each other object of R.
-It reads the sheets of workbooks: XLSX, XLSB, XLS, and ODS. It reads images in OME-TIFF,
-TIFF, Aperio SVS, Hamamatsu NDPI, Zeiss CZI, Nikon ND2, and Leica LIF files, also when they
-have no tiles and no small copy. It also reads the MRXS slides of 3DHISTECH, which are a file beside a
-folder. It reads the runs of mass spectrometers in
-mzML, mzXML, and Thermo `.raw` files. It finds the format from the content of the file, but a file of R and an MRXS slide also need
-their name. [`CONTRACT.md`](./CONTRACT.md) gives the requests, the answers, the errors, and the grant.
+| Viewer | Formats |
+| --- | --- |
+| Cells | H5AD (also from before AnnData 0.7), H5MU, Loom, 10x as HDF5 and as a folder, H5Seurat, the Seurat and SingleCellExperiment objects in RDS and RData files, and FCS |
+| Tables | the tables of RDS and RData files, XLSX, XLSB, XLS, ODS, SAS (SAS7BDAT and XPT), SPSS (SAV and ZSAV), and Stata (DTA) |
+| Images | OME-TIFF, TIFF, Aperio SVS, Hamamatsu NDPI, Leica SCN, PerkinElmer QPTIFF, Zeiss LSM and CZI, Nikon ND2, Leica LIF, the slides of 3DHISTECH (MRXS), and the gels of Bio-Rad (SCN) |
+| Spectra | mzML, mzXML, Thermo `.raw`, and MGF |
+| Contacts | COOL and MCOOL |
+
+It gives a summary of each other object of R. An image can have no tiles and no small copy. The
+reader finds the format from the content of the file, but a file of R, an MRXS slide, and a
+folder of 10x also need their name. [`CONTRACT.md`](./CONTRACT.md) gives the requests, the
+answers, the errors, and the grant.
 
 ## Start it on a laptop
 

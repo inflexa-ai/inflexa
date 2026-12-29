@@ -1,10 +1,9 @@
-"""The viewer of spectra: the scans of a run of a mass spectrometer, one spectrum, and one ion over the run. OpenReadout decodes the
-file."""
+"""The viewer of spectra: the scans of a run of a mass spectrometer, one spectrum, and one ion over the run."""
 
 import codecs
 import json
 import re
-from typing import IO, Any, NamedTuple, cast
+from typing import IO, Any, NamedTuple, Protocol, cast
 from xml.parsers import expat
 
 import numpy as np
@@ -87,24 +86,34 @@ def _only_comments(rest: bytes) -> bool:
     return not rest
 
 
-class Run:
-    def __init__(self, remote: Remote, report: Report) -> None:
-        declared = None if remote.read(len(_THERMO)) == _THERMO else _checked(remote)
-        remote.seek(0)
-        # The library needs only `read`, `seek`, and `tell`.
-        self._file = openreadout.open(cast(IO[bytes], remote), name=_NAME)
-        if self._file.format not in _FORMATS:
-            raise ReadError("unsupported", "layout")
-        report.format = self._file.format
-        self._count = self._counted()
-        # With a broken index, the library would leave scans out.
-        if not self._count or declared not in (None, self._count):
-            raise ReadError("unsupported", "layout")
+class Points(NamedTuple):
+    mz: Array
+    intensity: Array
+    is_profile: bool
+
+
+class Run(Protocol):
+    """The scans of a file."""
+
+    format: str
+    count: int
+
+    def scans(self, first: int, count: int, level: int | None = None) -> list[Scan]:
+        """Some scans in the order of the file, or some of the ones with this level."""
+
+    def points(self, at: int, as_peaks: bool = False) -> Points:
+        """The points of the scan at this place."""
+
+
+class Spectra:
+    def __init__(self, run: Run, report: Report) -> None:
+        self._run = run
+        report.format = run.format
 
     def answer(self, read: Read) -> bytes:
         match read.kind:
             case "facts":
-                return json.dumps({"viewer": "spectra", "scans": self._count}).encode()
+                return json.dumps({"viewer": "spectra", "scans": self._run.count}).encode()
             case "scans":
                 return self._scans(read)
             case "spectrum":
@@ -113,6 +122,71 @@ class Run:
                 return self._ion(read)
             case _:
                 raise ReadError("not_found", "name")
+
+    def _scans(self, read: Read) -> bytes:
+        scans = self._run.scans(read.first, read.count) if read.first < self._run.count else []
+        types = {"number": "f8", "level": "i1", "time": "f4", "total": "f4", "highest": "f4", "precursor": "f8"}
+        # numpy makes NaN from None.
+        arrays = {name: np.array([getattr(scan, name) for scan in scans], f"<{kind}") for name, kind in types.items()}
+        return binary({"scans": self._run.count, "from": read.first, "count": len(scans)}, arrays)
+
+    def _spectrum(self, read: Read) -> bytes:
+        if read.scan >= self._run.count:
+            raise ReadError("not_found", "name")
+        points = self._run.points(read.scan)
+        # Only the list tells how many points an empty spectrum must have, and in an mzML it takes the whole file.
+        if not len(points.mz):
+            _check_points(self._run.scans(read.scan, 1)[0], points)
+        mz, intensity = _inside(points, read.mz)
+        header = {"points": len(mz), "isProfile": points.is_profile}
+        if len(mz) > (parts := min(read.limit, SPECTRUM_POINTS)):
+            part = np.arange(len(mz)) * parts // len(mz)
+            # The last point of each part is its highest one.
+            order = np.lexsort((np.nan_to_num(intensity, nan=-np.inf, posinf=np.inf, neginf=-np.inf), part))
+            shown = order[np.flatnonzero(np.diff(part[order], append=parts))]
+            mz, intensity = mz[shown], intensity[shown]
+        return binary({**header, "shown": len(mz)}, {"mz": mz.astype("<f8"), "intensity": intensity.astype("<f4")})
+
+    def _ion(self, read: Read) -> bytes:
+        scans = self._run.scans(0, SPECTRUM_POINTS + 1, read.level)
+        if len(scans) > SPECTRUM_POINTS:
+            raise ReadError("too-large", "answer_size")
+        sums = []
+        for scan in scans:
+            points = self._run.points(scan.at, as_peaks=True)
+            _check_points(scan, points)
+            sums.append(_inside(points, read.mz)[1].sum(dtype="f8"))
+        arrays = {
+            "scan": np.array([scan.at for scan in scans], "<i4"),
+            "time": np.array([scan.time for scan in scans], "<f4"),
+            "intensity": np.array(sums, "<f4"),
+        }
+        return binary({}, arrays)
+
+
+class InstrumentRun:
+    """A Thermo file, an mzML, or an mzXML. OpenReadout decodes it."""
+
+    def __init__(self, remote: Remote) -> None:
+        declared = None if remote.read(len(_THERMO)) == _THERMO else _checked(remote)
+        remote.seek(0)
+        # The library needs only `read`, `seek`, and `tell`.
+        self._file = openreadout.open(cast(IO[bytes], remote), name=_NAME)
+        if self._file.format not in _FORMATS:
+            raise ReadError("unsupported", "layout")
+        self.format = self._file.format
+        self.count = self._counted()
+        # With a broken index, the library would leave scans out.
+        if not self.count or declared not in (None, self.count):
+            raise ReadError("unsupported", "layout")
+
+    def points(self, at: int, as_peaks: bool = False) -> Points:
+        told = self._file.read_spectrum(at, centroid=True) if as_peaks else self._file.read_spectrum(at)
+        return Points(told["mz"], told["intensity"], not told["centroided"])
+
+    def scans(self, first: int, count: int, level: int | None = None) -> list[Scan]:
+        listed: list[Scan] = self._listed({} if level is None else {"ms_level": level}, first, count)["scans"]
+        return listed
 
     def _counted(self) -> int:
         """The count of the scans. The list of the scans has it too, but in an mzML and an mzXML it takes the whole file."""
@@ -148,47 +222,6 @@ class Run:
 
         listed: dict[str, Any] = json.loads(self._file._n.scans_json(0, json.dumps(wanted), first, count), object_hook=row)
         return listed
-
-    def _scans(self, read: Read) -> bytes:
-        scans: list[Scan] = self._listed({}, read.first, read.count)["scans"] if read.first < self._count else []
-        types = {"number": "f8", "level": "i1", "time": "f4", "total": "f4", "highest": "f4", "precursor": "f8"}
-        # numpy makes NaN from None.
-        arrays = {name: np.array([getattr(scan, name) for scan in scans], f"<{kind}") for name, kind in types.items()}
-        return binary({"scans": self._count, "from": read.first, "count": len(scans)}, arrays)
-
-    def _spectrum(self, read: Read) -> bytes:
-        if read.scan >= self._count:
-            raise ReadError("not_found", "name")
-        told = self._file.read_spectrum(read.scan)
-        # Only the list tells how many points an empty spectrum must have, and in an mzML it takes the whole file.
-        if not len(told["mz"]):
-            _check_points(self._listed({}, read.scan, 1)["scans"][0], told)
-        mz, intensity = _inside(told, read.mz)
-        header = {"points": len(mz), "isProfile": not told["centroided"]}
-        if len(mz) > (parts := min(read.limit, SPECTRUM_POINTS)):
-            part = np.arange(len(mz)) * parts // len(mz)
-            # The last point of each part is its highest one.
-            order = np.lexsort((np.nan_to_num(intensity, nan=-np.inf, posinf=np.inf, neginf=-np.inf), part))
-            shown = order[np.flatnonzero(np.diff(part[order], append=parts))]
-            mz, intensity = mz[shown], intensity[shown]
-        return binary({**header, "shown": len(mz)}, {"mz": mz.astype("<f8"), "intensity": intensity.astype("<f4")})
-
-    def _ion(self, read: Read) -> bytes:
-        listed = self._listed({"ms_level": read.level}, 0, SPECTRUM_POINTS)
-        scans: list[Scan] = listed["scans"]
-        if listed["matched"] > len(scans):
-            raise ReadError("too-large", "answer_size")
-        sums = []
-        for scan in scans:
-            told = self._file.read_spectrum(scan.at, centroid=True)
-            _check_points(scan, told)
-            sums.append(_inside(told, read.mz)[1].sum(dtype="f8"))
-        arrays = {
-            "scan": np.array([scan.at for scan in scans], "<i4"),
-            "time": np.array([scan.time for scan in scans], "<f4"),
-            "intensity": np.array(sums, "<f4"),
-        }
-        return binary({}, arrays)
 
 
 def _checked(remote: Remote) -> int:
@@ -238,14 +271,14 @@ def _checked(remote: Remote) -> int:
     return declared
 
 
-def _check_points(scan: Scan, told: dict[str, Any]) -> None:
+def _check_points(scan: Scan, points: Points) -> None:
     """The library gives a spectrum with no point when the file lost its arrays. It would look like a scan that measured nothing."""
-    if scan.points and not len(told["mz"]):
+    if scan.points and not len(points.mz):
         raise ReadError("unsupported", "layout")
 
 
-def _inside(told: dict[str, Any], edges: tuple[float, float] | None) -> tuple[Array, Array]:
-    mz, intensity = told["mz"], told["intensity"]
+def _inside(points: Points, edges: tuple[float, float] | None) -> tuple[Array, Array]:
+    mz, intensity, _ = points
     if edges is None:
         return mz, intensity
     held = (mz >= edges[0]) & (mz <= edges[1])

@@ -3,6 +3,7 @@
 import dataclasses
 import json
 import os
+import re
 import resource
 import socket
 import struct
@@ -19,8 +20,10 @@ from data_reader.request import Read
 
 # The names that R gives to its files.
 _R_NAMES = (".rds", ".rdata", ".rda")
-# The preview of a slide of 3DHISTECH is a plain JPEG picture, thus only its name tells that there is a slide.
+# A format that is a folder has one of these names for its first file: a slide of 3DHISTECH, and a matrix of 10x.
 _SLIDE_NAME = ".mrxs"
+_MATRIX_NAME = re.compile(r"(.*)matrix\.mtx(?:\.gz)?", re.IGNORECASE | re.DOTALL)
+_TABLE_NAMES = re.compile(r"(?:barcodes|features|genes)\.tsv(?:\.gz)?", re.IGNORECASE)
 
 
 def is_named_r(path: str) -> bool:
@@ -41,6 +44,17 @@ def is_named_slide(path: str) -> bool:
     return path.casefold().endswith(_SLIDE_NAME)
 
 
+def members(paths: Sequence[str]) -> list[int]:
+    """The places of the files that a read needs beside the first one: all of a slide, and the two tables of a matrix of 10x."""
+    others = range(1, len(paths))
+    if is_named_slide(paths[0]):
+        return list(others)
+    if not (matrix := _MATRIX_NAME.fullmatch(paths[0])):
+        return []
+    # The names of one sample have the same text in front.
+    return [at for at in others if paths[at].startswith(matrix[1]) and _TABLE_NAMES.fullmatch(paths[at], len(matrix[1]))]
+
+
 def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Read, memory: int, locked: bool) -> None:
     """`files` has the path and the size of each file that this decoder can read. Their bytes come as if they were one file."""
     # The service imports this module too, and it needs none of the libraries that decode.
@@ -49,12 +63,12 @@ def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Re
     report = Report()
     paths, sizes = zip(*files, strict=True)
     ends = list(accumulate(sizes))
-    slide = list(zip(paths, pairwise([0, *ends]), strict=True)) if is_named_slide(paths[0]) else []
+    folder = list(zip(paths, pairwise([0, *ends]), strict=True)) if len(paths) > 1 else []
 
     def answer() -> bytes:
         remote = Remote(0, ends[-1])
         try:
-            body = answer_of(remote, paths[0], read, report, slide)
+            body = answer_of(remote, paths[0], read, report, folder)
         except Exception:
             if remote.error:
                 raise remote.error from None

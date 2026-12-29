@@ -5,6 +5,7 @@ each layout one time, on a small file in memory. A read that fails here stops th
 """
 
 import bz2
+import ctypes
 import gzip
 import io
 import lzma
@@ -139,12 +140,34 @@ def _parquet() -> bytes:
     return made
 
 
+def _datafile() -> bytes:
+    """A table of Stata with one number, in the form of its version 8."""
+    head = struct.pack("<4BhI81x18x", 113, 2, 1, 0, 1, 1)
+    about = struct.pack("<B33s4x12s33x81x5x", 255, b"a", b"%td")
+    return head + about + struct.pack("<d", 1)
+
+
+# The C library loads the table of a set of characters from a file at its first use, and keeps it while a converter is open. These are the
+# sets that a file of SAS, SPSS, or Stata can name. The platform does not have each of them.
+_SETS = (
+    *(f"WINDOWS-{page}" for page in range(1250, 1259)),
+    *(f"ISO-8859-{part}" for part in range(1, 16)),
+    *(f"CP{page}" for page in (437, 720, 737, 775, 850, 852, 855, 857, 858, *range(860, 867), 869, 874, 921, 922, 932, 936, 949, 950)),
+    *("BIG-5", "EUC-CN", "EUC-JP", "EUC-KR", "EUC-TW", "GB18030", "GBK", "SHIFT_JIS", "KOI8-R", "KOI8-U", "MACINTOSH", "IBM037"),
+)
+_open_converter = ctypes.CDLL(None).iconv_open
+_open_converter.restype = ctypes.c_void_p
+_CONVERTERS = [_open_converter(b"UTF-8", name.encode()) for name in _SETS]
+
 for _pack in (bytes, gzip.compress, bz2.compress, lzma.compress):
     for _read in (Read("facts", 1), Read("rows", 1, columns=(0, 1), count=1)):
         answer_of(Held(_pack(_r_file())), "a.rds", _read, Report())
 
 if b"1900-01-02" not in answer_of(Held(_workbook()), "", Read("rows", 1, None, "a", columns=(0,), count=1), Report()):
     raise RuntimeError("the date of the workbook did not load")
+
+for _read in (Read("facts", 1), Read("rows", 1, columns=(0,), count=1)):
+    answer_of(Held(_datafile()), "", _read, Report())
 
 for _study in (_records(), *(_file(layout) for layout in ("dense", "csr_matrix", "csc_matrix"))):
     for _kind, _name in _READS:

@@ -307,8 +307,9 @@ def test_a_plane_with_other_colors_in_one_image(file: File) -> None:
 
 
 def test_a_kind_of_tiff_that_has_no_test(file: File) -> None:
-    """The software of a scanner writes its name into the file, and its pages then have another meaning."""
-    file.write(picture(20, 30), software="PerkinElmer-QPI", **GRAY)
+    """The scanner of Ventana stores tiles that overlap, and the library gives them side by side."""
+    about = b'<iScan Magnification="40" ScanRes="0.25"/>'
+    file.write(picture(256, 256), tile=(256, 256), description="level=0 mag=40", extratags=[(700, 1, len(about), about, True)], **GRAY)
     assert file.facts().refusal == (422, "unsupported")
 
 

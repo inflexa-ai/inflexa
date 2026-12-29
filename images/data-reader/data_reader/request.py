@@ -11,7 +11,7 @@ from data_reader.limits import CELLS, CORNERS, FEATURE_TEXT, FILTERS, LEVELS, ME
 # The largest integer that each program that reads JSON has.
 _LARGEST = (1 << 53) - 1
 
-Kind = Literal["facts", "map", "column", "feature", "features", "rows", "tiles", "scans", "spectrum", "ion", "aggregate"]
+Kind = Literal["facts", "map", "column", "feature", "features", "rows", "tiles", "scans", "spectrum", "ion", "contacts", "aggregate"]
 NumberTest = Literal[
     "equals", "notEqual", "lessThan", "lessThanOrEqual", "greaterThan", "greaterThanOrEqual", "absGreaterThan", "absLessThan"
 ]
@@ -116,7 +116,7 @@ class Read:
     scan: int = 0
     mz: tuple[float, float] | None = None
     # A read of tiles: the level, the plane, the time, the places of the channels, and the column and the row of each tile. An ion has the
-    # level too.
+    # level too, and a part of a map of contacts has its resolution there.
     level: int = 0
     plane: int = 0
     time: int = 0
@@ -128,6 +128,10 @@ class Read:
     by: str | None = None
     measures: tuple[str, ...] = ()
     filters: tuple[Filter, ...] = ()
+    # A part of a map of contacts: the bins of the columns and of the rows, and whether the values have the weights.
+    x: tuple[int, int] = (0, 0)
+    y: tuple[int, int] = (0, 0)
+    balanced: bool = False
 
 
 def parse(body: bytes) -> tuple[str, Read]:
@@ -201,6 +205,12 @@ def parse(body: bytes) -> tuple[str, Read]:
                 measures=measures,
                 filters=tuple(_filter(one) for one in _list(asked["filters"], 0, FILTERS)),
             )
+        case "contacts":
+            asked = _fields(fields["read"], {"kind", "resolution", "x", "y", "balanced"})
+            if not isinstance(asked["balanced"], bool):
+                _refuse()
+            place = _integer(asked["resolution"], 0, _LARGEST)
+            read = Read("contacts", limit, region, level=place, x=_bins(asked["x"]), y=_bins(asked["y"]), balanced=asked["balanced"])
         case _:
             _refuse()
     if "grant" not in fields:
@@ -332,6 +342,11 @@ def _different(values: list[Any]) -> tuple[int, ...]:
 def _rising(low: Any, high: Any) -> tuple[float, float]:
     edges = _edges([low, high])
     return edges if edges[0] <= edges[1] else _refuse()
+
+
+def _bins(value: Any) -> tuple[int, int]:
+    first, end = (_integer(at, 0, _LARGEST) for at in _list(value, 2, 2))
+    return (first, end) if first < end else _refuse()
 
 
 def _region(value: Any) -> Region:
