@@ -6,7 +6,8 @@ import { join } from "node:path";
 
 import { freshDb } from "../../../test_support/db.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
-import { anchorNewFolder, classifyMarkerSighting, getOrCreateAnchorForCwd, giveCopyNewIdentity, resolveAnchor } from "../anchor.ts";
+import { shortenLimit } from "../../../test_support/until.ts";
+import { MARKER_READ_LIMIT_MS, anchorNewFolder, classifyMarkerSighting, getOrCreateAnchorForCwd, giveCopyNewIdentity, resolveAnchor } from "../anchor.ts";
 import * as fs from "../../../lib/fs.ts";
 import { canonicalPathAsync, markerPath } from "../../../lib/paths.ts";
 import * as markers from "../marker.ts";
@@ -79,6 +80,7 @@ describe("resolveAnchor", () => {
     });
 
     test("a marker read that does not answer counts as no match, and the resolve ends", async () => {
+        shortenLimit(MARKER_READ_LIMIT_MS);
         const hung = tmp();
         const pipe = hungMarker(hung);
         insertAnchorRow("A1", hung);
@@ -239,6 +241,10 @@ describe("a duplicated project folder", () => {
 // share that sleeps, and a "no" there would give its identity to a local copy.
 describe("a marker read that does not answer", () => {
     const pipes: string[] = [];
+
+    beforeEach(() => {
+        shortenLimit(MARKER_READ_LIMIT_MS);
+    });
 
     afterEach(() => {
         for (const pipe of pipes) releaseHungMarker(pipe);
