@@ -86,6 +86,8 @@ export type ArtifactEntry = {
     template: ArtifactTemplate | null;
     /** The path of the target, in the form of `path`, for a result of a step that is a link. `null` for every other file. */
     linkTarget: string | null;
+    /** Whether the file is a result, by the rule of the harness. */
+    isResult: boolean;
 };
 
 /** The count of the selected rows that share one extension. */
@@ -96,8 +98,9 @@ export type ArtifactExtensionCount = {
 };
 
 /**
- * The body of `GET {A}/artifacts`: one page of the ledger. `total` counts the rows that the filters select.
+ * The body of `GET {A}/artifacts`: one page of the ledger. `total` counts the rows that the filters select, and
+ * `results` counts the ones of them that are a result.
  * `extensionCounts` counts the same rows by extension, in the order of the extension with the `null` entry
  * last. The counts sum to `total` and do not depend on the page.
  */
-export type ArtifactList = ListEnvelope<"artifacts", ArtifactEntry> & { extensionCounts: ArtifactExtensionCount[] };
+export type ArtifactList = ListEnvelope<"artifacts", ArtifactEntry> & { results: number; extensionCounts: ArtifactExtensionCount[] };

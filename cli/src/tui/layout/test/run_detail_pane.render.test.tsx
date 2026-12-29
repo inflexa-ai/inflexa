@@ -121,12 +121,14 @@ function makeOpts(over: Partial<RunDetailOpts> = {}): RunDetailOpts {
                         note: null,
                         template: null,
                         linkTarget: null,
+                        isResult: true,
                     },
                 ],
                 total: 1,
                 page: 0,
                 perPage: 20,
                 hasMore: false,
+                results: 1,
                 extensionCounts: [],
             }),
         streamRun: () => okAsync((async function* () {})()),
@@ -328,7 +330,7 @@ describe("RunDetailPane", () => {
                             loadRun: () => okAsync(detail),
                             loadArtifacts: (_a, query) => {
                                 artifactQueries.push({ stepId: query.stepId, role: query.role });
-                                return okAsync({ artifacts: [], total: 0, page: 0, perPage: 20, hasMore: false, extensionCounts: [] });
+                                return okAsync({ artifacts: [], total: 0, page: 0, perPage: 20, hasMore: false, results: 0, extensionCounts: [] });
                             },
                             openAskOf: () => ({ askId: "ask-77", handle: "run-1", question: "Pick batch column?", options: [] }),
                         })}

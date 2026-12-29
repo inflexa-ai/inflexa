@@ -65,6 +65,7 @@ const runListBody = z.looseObject({
             planTitle: maybe,
             usage: maybe,
             artifactCount: maybe,
+            resultCount: maybe,
             doneSteps: maybe,
             runningSteps: maybe,
             totalSteps: maybe,
@@ -78,6 +79,7 @@ const runDetailBody = z.looseObject({
     planId: maybe,
     plan: maybe,
     artifactCount: maybe,
+    resultCount: maybe,
     doneSteps: maybe,
     runningSteps: maybe,
     totalSteps: maybe,
@@ -359,14 +361,14 @@ describe("GET {A}/runs", () => {
             listRuns: () => okAsync({ rows: [runRow({ runId: "r1", analysisId }), runRow({ runId: "r2", analysisId })], total: 2 }),
             countArtifacts: (_pool, id, runIds) => {
                 reads.push([id, ...runIds]);
-                return okAsync([{ runId: "r1", count: 3 }]);
+                return okAsync([{ runId: "r1", count: 3, results: 2 }]);
             },
         });
         const list = runListBody.parse(await jsonBody(app.request(`/api/v1/analyses/${analysisId}/runs`)));
 
-        expect(list.runs.map((run) => [run.runId, run.artifactCount])).toEqual([
-            ["r1", 3],
-            ["r2", 0],
+        expect(list.runs.map((run) => [run.runId, run.artifactCount, run.resultCount])).toEqual([
+            ["r1", 3, 2],
+            ["r2", 0, 0],
         ]);
         expect(reads).toEqual([[analysisId, "r1", "r2"]]);
     });
@@ -400,6 +402,7 @@ describe("GET {A}/runs", () => {
         expect(response.status).toBe(200);
         expect(list.runs).toHaveLength(1);
         expect(list.runs[0]).not.toHaveProperty("artifactCount");
+        expect(list.runs[0]).not.toHaveProperty("resultCount");
     });
 
     test("each run carries its step counts from one grouped read, and a run with no step gets 0 for each count", async () => {
@@ -725,12 +728,12 @@ describe("GET {A}/run/:runId", () => {
             listSteps: () => okAsync([]),
             countArtifacts: (_pool, _id, runIds) => {
                 reads.push([...runIds]);
-                return okAsync([{ runId: "r1", count: 4 }]);
+                return okAsync([{ runId: "r1", count: 4, results: 1 }]);
             },
         });
         const detail = runDetailBody.parse(await jsonBody(app.request(`/api/v1/analyses/${analysisId}/run/r1`)));
 
-        expect(detail.artifactCount).toBe(4);
+        expect([detail.artifactCount, detail.resultCount]).toEqual([4, 1]);
         expect(reads).toEqual([["r1"]]);
     });
 
