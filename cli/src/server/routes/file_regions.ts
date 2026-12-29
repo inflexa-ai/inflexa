@@ -96,7 +96,7 @@ export function fileRegionRoutes<R extends PoolRuntime & { readonly pool: Connec
                 if (e.type === "region_limit_reached") {
                     return apiError(c, "conflict", `The file already has ${MAX_FILE_REGIONS} regions. Delete one first.`, { reason: e.type });
                 }
-                return e.type === "region_size_limit_reached" ? tooManyNames(c, e.type) : internalError(c, e, "add the region");
+                return e.type === "region_size_limit_reached" ? tooLarge(c, e.type) : internalError(c, e, "add the region");
             },
         );
     });
@@ -121,7 +121,7 @@ export function fileRegionRoutes<R extends PoolRuntime & { readonly pool: Connec
                 if (e.type === "region_kind_fixed") {
                     return apiError(c, "validation_error", "The kind of `place` cannot change.", { fieldErrors: { place: ["The kind cannot change."] } });
                 }
-                return e.type === "region_size_limit_reached" ? tooManyNames(c, e.type) : internalError(c, e, "change the region");
+                return e.type === "region_size_limit_reached" ? tooLarge(c, e.type) : internalError(c, e, "change the region");
             },
         );
     });
@@ -138,8 +138,8 @@ export function fileRegionRoutes<R extends PoolRuntime & { readonly pool: Connec
     return routes;
 }
 
-function tooManyNames(c: Context, reason: "region_size_limit_reached"): Response {
-    return apiError(c, "conflict", "The regions of this table hold too many names together. Delete one first, or pick fewer rows.", { reason });
+function tooLarge(c: Context, reason: "region_size_limit_reached"): Response {
+    return apiError(c, "conflict", "The regions of this file hold too many names and outlines together. Delete one first, or save a smaller one.", { reason });
 }
 
 /** The local app has one person, and no account to show. A region that an agent drew carries the local identity. */
