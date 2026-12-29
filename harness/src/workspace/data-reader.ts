@@ -17,9 +17,9 @@ import type { ViewSession } from "./project-view.js";
 export type VolumeRegionPlace = Extract<RegionPlace, { kind: "volume" }>;
 
 type MapCondition = Extract<RowCondition, { map: string }>;
-type WithoutSaved<Region> = Region extends unknown ? Omit<Region, "saved"> : never;
-/** A shape as the reader takes it, with no mark of a saved region. */
-export type DataReaderShape = WithoutSaved<MapCondition["region"]>;
+type OneShape<Region> = Region extends unknown ? Omit<Region, "saved" | "moreOutlines"> : never;
+/** A shape as the reader takes it: with no mark of a saved region, and with one outline. */
+export type DataReaderShape = OneShape<MapCondition["region"]>;
 export type DataReaderFilter = Exclude<RowCondition, MapCondition> | (Omit<MapCondition, "region"> & { readonly region: DataReaderShape });
 
 /** Some bases of a sequence of a genome. They count from 1, and both ends are in it. */

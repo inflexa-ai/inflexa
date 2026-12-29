@@ -223,13 +223,25 @@ function heldPath(value: unknown, path: Path): Path {
 /** The most containers around a text of a view, with some to spare. */
 const VIEW_DEPTH = 12;
 
+/** Whether the path names one filter, or the rule of a selection. Without one of its parts, such a condition picks other rows or cells. */
+function isCondition(path: Path): boolean {
+    const [container, key] = path.slice(-2);
+    return (container === "filters" && typeof key === "number") || (container === "selection" && key === "rule");
+}
+
+function holdsUnsafe(value: unknown): boolean {
+    if (typeof value === "string") return isUnsafe(value);
+    if (isUnknownArray(value)) return value.some(holdsUnsafe);
+    return Object.values(parseUnknownRecord(value) ?? {}).some(holdsUnsafe);
+}
+
 /**
  * The view with no unsafe text, inside its limit. A member with a default can go alone. A text that its container needs
- * takes the container with it, for example the value of a filter takes the filter, and each other part stays. The schema
+ * takes the container with it, and each other part stays. A condition goes as a whole. The schema
  * names what it misses: a part that is there and wrong goes, and a part that is absent takes its container.
  */
 function sanitizeView(reference: ViewTurnReference): ViewTurnReference {
-    let clean = without(reference, (_path, value) => typeof value === "string" && isUnsafe(value));
+    let clean = without(reference, (path, value) => (typeof value === "string" || isCondition(path)) && holdsUnsafe(value));
     for (let round = 0; round < VIEW_DEPTH; round += 1) {
         const parsed = ViewTurnReferenceSchema.safeParse(clean);
         if (parsed.success) {

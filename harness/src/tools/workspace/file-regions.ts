@@ -15,6 +15,7 @@ import {
     datasetFileOf,
     MAX_REGION_NAMES,
     MAX_REGION_OUTLINES,
+    outlineCount,
     RegionNameSchema,
     RegionPlaceSchema,
     type CellGroupsPlace,
@@ -129,9 +130,8 @@ function shortPlace(place: FileRegion["place"]): ShownPlace {
     switch (place.kind) {
         case "image":
         case "cells": {
-            const { moreOutlines = [] } = place;
-            const hiddenOutlines = 1 + moreOutlines.length - LISTED_OUTLINES;
-            return hiddenOutlines <= 0 ? { place } : { place: { ...place, moreOutlines: moreOutlines.slice(0, LISTED_OUTLINES - 1) }, hiddenOutlines };
+            const hiddenOutlines = outlineCount(place) - LISTED_OUTLINES;
+            return hiddenOutlines <= 0 ? { place } : { place: { ...place, moreOutlines: place.moreOutlines?.slice(0, LISTED_OUTLINES - 1) }, hiddenOutlines };
         }
         case "cell_groups": {
             const hiddenNames = place.values.length - LISTED_NAMES;
@@ -174,7 +174,6 @@ export function createReadFileRegionsTool(deps: {
             "and the named rows of a table that they picked in it or in a chart of it. " +
             "Use it when the request names a region, or when a script needs the shape as a mask or the rows as a list. " +
             "Each region has its place, and `units` says what the numbers are. " +
-            "`moreOutlines` are the other outlines of the same region: a point or a cell in one of them is in the region, and one in two of them counts one time. " +
             `The list gives at most ${LISTED_OUTLINES} outlines of a region, and \`hiddenOutlines\` counts the other ones: \`region\` gives all of them. ` +
             "A region of a table has `today`: the count of its rows in the file of now, the first names, and `missing`, the names that the file does not hold. " +
             "When `read.rows` is not `read.of`, the count and `missing` come from the first rows only: say so, and never give them as facts of the whole table. " +

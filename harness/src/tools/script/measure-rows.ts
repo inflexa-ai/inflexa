@@ -10,7 +10,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import type { CellGroupsPlace } from "../../contracts/file-regions.js";
+import { outlineCount, type CellGroupsPlace } from "../../contracts/file-regions.js";
 import { MAX_VIEW_FILTERS, RowConditionSchema, type RowCondition } from "../../contracts/view.js";
 import { allWithConcurrency } from "../../lib/async-utils.js";
 import type { DataReaderFilter } from "../../workspace/data-reader.js";
@@ -117,7 +117,8 @@ const measureRowsInput = z.object({
         .optional()
         .describe(
             "The conditions that a row must pass, each of them. They have the form of `filters` of a view: give the filters of the open view as they are, " +
-                "and its selected shape as `{kind: 'region', map, region}` with the map of the view. The same region with `exclude: true` gives the other cells. " +
+                "its selected shape as `{kind: 'region', map, region}` with the map of the view, and its selected `groups` as `{kind: 'set', column, values}`. " +
+                "The same condition with `exclude: true` gives the other cells. " +
                 "A gate on two channels, columns, or genes has no `map`: `{kind: 'region', region: {kind: 'box', x: {column, from, to}, y: {column, from, to}}}`. " +
                 "A condition of single rows has no answer here.",
         ),
@@ -156,6 +157,9 @@ const MeasureRowsOutputSchema = z.object({
 });
 type MeasureRowsOutput = z.infer<typeof MeasureRowsOutputSchema>;
 
+const ToldFactsSchema = z.looseObject({ viewer: z.string() });
+type ToldFacts = z.infer<typeof ToldFactsSchema>;
+
 type Question = { readonly by: string | null; readonly measures: readonly string[]; readonly filters: readonly RowCondition[] };
 
 /** The columns and the genes that a question names in its conditions. */
@@ -167,7 +171,7 @@ function namesOfFilters(filters: readonly RowCondition[]): string[] {
 }
 
 /** What the file has, or why it has no answer. `table` is the one that the caller named. */
-function factsOf(told: { readonly viewer: string }, table: string | undefined): Result<Facts, Failure> {
+function factsOf(told: ToldFacts, table: string | undefined): Result<Facts, Failure> {
     switch (told.viewer) {
         case "cells": {
             const parsed = CellFactsSchema.safeParse(told);
@@ -222,8 +226,8 @@ function wrongNames({ by, measures, filters }: Question, { source, columns }: Fa
 
 function readerFilter(condition: RowCondition): DataReaderFilter {
     if (!("map" in condition)) return condition;
-    const { saved: _saved, ...region } = condition.region;
-    return { ...condition, region };
+    const { region } = condition;
+    return { ...condition, region: region.kind === "box" ? { kind: region.kind, x: region.x, y: region.y } : { kind: region.kind, corners: region.corners } };
 }
 
 /** Add the parts of one answer. A group can be in some parts only. */
@@ -282,10 +286,35 @@ async function missingNames(ask: AskFile, question: Question, facts: Facts): Pro
     );
 }
 
-async function answerOf(ask: AskFile, question: Question, table: string | undefined): Promise<Result<Omit<MeasureRowsOutput, "path" | "version">, Failure>> {
-    const told = await ask({ kind: "facts" }, z.looseObject({ viewer: z.string() }));
-    if (told.isErr()) return err(told.error);
-    const found = factsOf(told.value, table);
+/** Why the data reader cannot take a shape of the question, or `undefined`. */
+function manyOutlines(filters: readonly RowCondition[]): Refusal | undefined {
+    const counts = filters.flatMap((one) => ("map" in one && one.region.kind === "lasso" ? [outlineCount(one.region)] : []));
+    const count = counts.find((outlines) => outlines > 1);
+    if (count === undefined) return undefined;
+    // The way below needs one condition for each outline, beside the other conditions of the question.
+    if (counts.reduce((sum, outlines) => sum + outlines, 0) + filters.length - counts.length > MAX_CONDITIONS)
+        return refusal(
+            `the shape has ${count} outlines, and one question takes one outline. These are too many for the chat; an analysis run can count the cells`,
+        );
+    return refusal(
+        `the shape has ${count} outlines, and one question takes one outline. Ask for each outline on its own, with the outlines before it as conditions with \`exclude: true\`: ` +
+            "thus each cell counts one time, and the counts add up. For the cells outside, ask one time with each outline as a condition with `exclude: true`",
+    );
+}
+
+type Answer = Omit<MeasureRowsOutput, "path" | "version">;
+
+const toldFacts = (ask: AskFile): Promise<Result<ToldFacts, Failure>> => ask({ kind: "facts" }, ToldFactsSchema);
+
+async function answerOf(ask: AskFile, question: Question, table: string | undefined): Promise<Result<Answer, Failure>> {
+    const many = manyOutlines(question.filters);
+    if (many !== undefined) return err(many);
+    const told = await toldFacts(ask);
+    return told.isErr() ? err(told.error) : answerFrom(ask, told.value, question, table);
+}
+
+async function answerFrom(ask: AskFile, told: ToldFacts, question: Question, table: string | undefined): Promise<Result<Answer, Failure>> {
+    const found = factsOf(told, table);
     if (found.isErr()) return err(found.error);
     const facts = found.value;
     const { source } = facts;
@@ -326,6 +355,9 @@ export type CellGroupsCheck =
     | { readonly status: "wrong"; readonly message: string }
     | { readonly status: "not_read"; readonly detail: string };
 
+const notRead = (failure: Failure): Result<CellGroupsCheck, Failure> =>
+    failure.type === "unsupported" ? ok({ status: "not_read", detail: REFUSED.unsupported }) : err(failure);
+
 export async function checkCellGroups(
     deps: DataReaderToolDeps,
     ctx: Pick<ToolContext, "session" | "signal">,
@@ -335,16 +367,22 @@ export async function checkCellGroups(
         path,
         refused: REFUSED,
         answerOf: async (ask): Promise<Result<CellGroupsCheck, Failure>> => {
-            const facts = await ask({ kind: "facts" }, z.looseObject({ viewer: z.string() }));
-            if (facts.isOk() && facts.value.viewer !== "cells")
+            const facts = await toldFacts(ask);
+            if (facts.isErr()) return notRead(facts.error);
+            if (facts.value.viewer !== "cells")
                 return ok({
                     status: "wrong",
                     message: "the file has no cells, thus it has no groups of cells",
                 });
-            const answer = await answerOf(ask, { by: column, measures: [], filters: [{ kind: "set", column, values: [...values], exclude: false }] }, undefined);
+            const answer = await answerFrom(
+                ask,
+                facts.value,
+                { by: column, measures: [], filters: [{ kind: "set", column, values: [...values], exclude: false }] },
+                undefined,
+            );
             if (answer.isErr()) {
                 if (answer.error.type === "refused") return ok({ status: "wrong", message: answer.error.message });
-                return answer.error.type === "unsupported" ? ok({ status: "not_read", detail: REFUSED.unsupported }) : err(answer.error);
+                return notRead(answer.error);
             }
             const names = new Set(answer.value.groups.flatMap(({ name }) => (name === null ? [] : [name])));
             const missing = values.filter((value) => !names.has(value));

@@ -8,6 +8,9 @@
  * leave such a member out, and the parse gives it back. The other defaults are the kind `region` of a region filter of
  * cells, and the plane `axial` of a volume.
  *
+ * A strict reader of an earlier version refuses a view with a member that it does not know. Thus a member that joins the
+ * contract later has no default: it is absent, and never null, in a view that does not use it.
+ *
  * Browser-safe: imports only `zod`, `neverthrow`, and the modules beside it.
  */
 
@@ -15,16 +18,15 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { CHART_ORIENTATIONS, type ChartType } from "./chart-types.js";
-import { MAX_REGION_CORNERS, MIN_REGION_CORNERS, RegionPointSchema, VOLUME_PLANES } from "./file-regions.js";
+import { groupValues, MAX_REGION_CORNERS, MIN_REGION_CORNERS, moreOutlines, outlineCorners, RegionPointSchema, VOLUME_PLANES } from "./file-regions.js";
 import {
     boxRule,
     column,
     group,
     isRising,
-    lassoCorners,
     lassoRule,
-    nonEmpty,
     MAX_FILTER_ITEMS,
+    nonEmpty,
     orNull,
     partRange,
     RANGE_ENDS,
@@ -513,10 +515,13 @@ const saved = orNull(z.strictObject({ id, name: nonEmpty })).describe("The saved
 /** A place on one map of cells, in the values of its axes. */
 const cellRegion = z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("box"), x: pair, y: pair, saved }),
-    z.strictObject({ kind: z.literal("lasso"), corners: lassoCorners, saved }),
+    z.strictObject({ kind: z.literal("lasso"), corners: outlineCorners, moreOutlines, saved }),
 ]);
 
-export const ImageRegionSchema = z.union([z.strictObject({ x: pair, y: pair, saved }), z.strictObject({ corners: lassoCorners, saved })]);
+export const ImageRegionSchema = z.union([z.strictObject({ x: pair, y: pair, saved }), z.strictObject({ corners: outlineCorners, moreOutlines, saved })]);
+
+/** The cells of whole groups, on each map. The filter `set` with the same column and values keeps the same cells. */
+const groupsRule = z.strictObject({ kind: z.literal("groups"), column: column(), values: groupValues, saved });
 
 const volumeRegion = z.strictObject({
     corners: z.array(RegionPointSchema).min(MIN_REGION_CORNERS).max(MAX_REGION_CORNERS),
@@ -622,7 +627,9 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         genes: listOf(nonEmpty, MAX_TABLE_GENES).describe("The genes that the table shows as columns."),
         selection: orNull(
             z.strictObject({
-                rule: z.discriminatedUnion("kind", [...cellRegion.options, rowRule, rowsRule]).describe("A region of the shown map, or rows of the table."),
+                rule: z
+                    .discriminatedUnion("kind", [...cellRegion.options, groupsRule, rowRule, rowsRule])
+                    .describe("A region of the shown map, whole groups of cells, or rows of the table."),
                 ...selected,
             }),
         ),

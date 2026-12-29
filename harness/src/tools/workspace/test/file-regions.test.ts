@@ -341,6 +341,26 @@ describe("draw_file_region", () => {
             expect(emitted).toEqual([]);
         });
 
+        it("reads the facts one time, and saves nothing when this read fails", async () => {
+            let facts = 0;
+            const flaky: AskDataReader = (_session, { read: asked }) => {
+                if (asked.kind === "facts") facts += 1;
+                if (facts === 1 && asked.kind === "facts") return errAsync({ type: "unavailable", message: "The data reader does not answer." });
+                return okAsync(
+                    asked.kind === "facts"
+                        ? { viewer: "table", tables: [{ name: "", rows: 9, columns: [{ name: "cell_type", kind: "text" }] }] }
+                        : { ...counted, rows: 9 },
+                );
+            };
+            const { ctx, emitted } = contextOf("p-flaky");
+            const tool = createDrawFileRegionTool({ workspaceFs, pool, canMakeRegion: yes, askDataReader: flaky });
+            const result = await tool.execute({ path: blood, name: "Mine", place: groupsOf("cell_type", "B cells", "NK cells") }, ctx);
+            expect(result.isErr()).toBe(true);
+            expect(facts).toBe(1);
+            expect(emitted).toEqual([]);
+            expect(await placesOf(onDrive("p-flaky", "blood.h5ad"))).toEqual([]);
+        });
+
         it("scenario: A table has no groups of cells", async () => {
             const table: AskDataReader = (session, question) =>
                 question.read.kind === "facts"
