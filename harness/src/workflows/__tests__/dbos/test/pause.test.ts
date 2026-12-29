@@ -363,7 +363,6 @@ let rig: DbosTestRig;
 beforeAll(async () => {
     rig = await setupDbosForTests("work_pause");
     pool = rig.pool;
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

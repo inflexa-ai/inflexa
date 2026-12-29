@@ -62,7 +62,6 @@ let root: string;
 beforeAll(async () => {
     rig = await setupDbosForTests("data_profile_body");
     root = await mkdtemp(join(tmpdir(), "harness-profile-body-"));
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

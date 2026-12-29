@@ -79,7 +79,6 @@ async function stored(runIds: readonly string[]): Promise<{ runs: number; workfl
 
 beforeAll(async () => {
     rig = await setupDbosForTests("launch-with-rows");
-    if (!DBOS.isInitialized()) await DBOS.launch();
     launcher = createDbosRunLauncher({ pool: rig.pool });
     (await upsertAnalysis(rig.pool, "a1"))._unsafeUnwrap();
 });
