@@ -170,16 +170,42 @@ describe("the oncoprint figure", () => {
         });
     });
 
-    it("refuses a matrix of more cells than a chart holds, and names the count", () => {
-        // 101 genes over 1,000 samples give 101,000 cells, one past the bound of 100,000 slots.
-        const rows: ChartRow[] = [];
-        for (let index = 0; index < 1000; index += 1) {
-            rows.push({ gene: `G${index % 101}`, sample: `S${index}`, variant_classification: "Missense_Mutation" });
-        }
+    /** `genes` genes over `samples` samples. Each gene is altered in one sample, and each of the last three genes in all of them. */
+    function matrixRows(genes: number, samples: number): ChartRow[] {
+        const sampleNames = Array.from({ length: samples }, (_, index) => `S${index}`);
+        return Array.from({ length: genes }, (_, index) => index).flatMap((index) =>
+            (index >= genes - 3 ? sampleNames : [`S${index % samples}`]).map((sample) => ({
+                gene: `G${index}`,
+                sample,
+                variant_classification: "Missense_Mutation",
+            })),
+        );
+    }
+
+    it("keeps the most altered genes of a whole MAF, and says how many", () => {
+        const rows = matrixRows(1611, 193);
+        const { option, cut } = deriveChart(oncoprint({ x: "sample", y: "gene", value: "variant_classification" }), rows)._unsafeUnwrap();
+        const [sampleAxis, geneAxis] = [axesOf(option, "xAxis")[0], axesOf(option, "yAxis")[0]];
+
+        const genes = optionStrings(geneAxis?.data);
+        expect(genes).toHaveLength(518);
+        expect(genes.length * 193).toBeLessThanOrEqual(CHART_SLOT_LIMIT);
+        expect(genes.slice(0, 2)).toEqual(["G0", "G1"]);
+        expect(genes.slice(-4)).toEqual(["G514", "G1608", "G1609", "G1610"]);
+        expect(cut).toBe("the 518 most altered of 1611 genes");
+        expect(sampleAxis?.name).toBe("sample (n = 193), the 518 most altered of 1611 genes");
+    });
+
+    it("says nothing of a cut for a matrix that a chart holds", () => {
+        expect(deriveChart(oncoprint(RANKED), ROWS)._unsafeUnwrap().cut).toBeUndefined();
+    });
+
+    it("refuses more samples than a chart holds for one gene, and names the count", () => {
+        const rows = matrixRows(1, CHART_SLOT_LIMIT + 1);
         expect(deriveChartOption(oncoprint({ x: "sample", y: "gene", value: "variant_classification" }), rows)._unsafeUnwrapErr()).toEqual({
             blockId: "onco",
             kind: "invalid-chart-input",
-            detail: `The oncoprint holds 101 genes and 1000 samples, thus 101000 cells. A chart holds ${CHART_SLOT_LIMIT} slots at most, thus a table of fewer genes or fewer samples serves the reader.`,
+            detail: `The oncoprint holds 100001 samples. A chart holds ${CHART_SLOT_LIMIT} at most, thus a table of fewer samples serves the reader.`,
         });
     });
 

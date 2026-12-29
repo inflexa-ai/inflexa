@@ -1027,6 +1027,9 @@ export type ChartGroup = { readonly name: string; readonly rows: number };
 /** The option member in which a figure states the groups that it makes itself, because no column of the table holds them. The render takes it off the option too. */
 export const FIGURE_GROUPS_MEMBER = "reportFigureGroups";
 
+/** The member that says what the figure leaves out of its table, as a phrase for the agent. The render takes it off the option. */
+export const FIGURE_CUT_MEMBER = "reportFigureCut";
+
 export function withFigureGroups(option: EchartOption, groups: readonly ChartGroup[]): EchartOption {
     return { ...option, [FIGURE_GROUPS_MEMBER]: groups };
 }

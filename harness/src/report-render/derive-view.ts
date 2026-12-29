@@ -71,7 +71,7 @@ export function deriveView(view: ChartView, { table, trees, tests: testTable, tr
     const looked = drawSettings(derived.value, { view, table, shown: shown.value, tests: tests.value, size });
     if (looked.isErr()) return err(looked.error);
     const { option, seriesRows, seriesGroups, names, leftOut } = looked.value;
-    const { groups } = derived.value;
+    const { groups, cut } = derived.value;
     const facts: ViewFacts = {
         rows: { file: table.rowCount, shown: shown.value.length },
         groups: [...(groups ?? groupsOf(view, table, shown.value))]
@@ -79,6 +79,7 @@ export function deriveView(view: ChartView, { table, trees, tests: testTable, tr
             .slice(0, MAX_FACT_GROUPS)
             .map(({ name, rows }) => ({ name: shortText(name), rows })),
         names: [...new Set(names ?? namesOf(option, view, table, shown.value))].slice(0, MAX_FACT_NAMES).map((name) => shortText(name)),
+        cut,
         leftOut,
     };
     return ok({ ...derived.value, option: paintedOnce(option, view, seriesRows), seriesRows, seriesGroups, shown: shown.value, facts });

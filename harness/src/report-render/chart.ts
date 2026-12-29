@@ -87,6 +87,7 @@ import {
     compareCell,
     continuousScale,
     FIGURE_BODY_MEMBER,
+    FIGURE_CUT_MEMBER,
     FIGURE_GROUPS_MEMBER,
     FIGURE_RANK_MEMBER,
     SERIES_GROUP_MEMBER,
@@ -347,7 +348,7 @@ export const DEFAULT_CHART_OPTS: ChartOpts = { figures: FIGURE_MODULES };
  * Every other rule of the discipline stays. The normalizer gives a copy, thus the delete touches no input.
  */
 function reportLayout(raw: EchartOption, title: string | undefined): EchartOption {
-    const { [FIGURE_BODY_MEMBER]: _body, [FIGURE_GROUPS_MEMBER]: _groups, [FIGURE_RANK_MEMBER]: _rank, ...rest } = raw;
+    const { [FIGURE_BODY_MEMBER]: _body, [FIGURE_CUT_MEMBER]: _cut, [FIGURE_GROUPS_MEMBER]: _groups, [FIGURE_RANK_MEMBER]: _rank, ...rest } = raw;
     const option = normalizeEchartSpec(rest, { title });
     delete option.toolbox;
     if (isUnknownArray(option.series)) option.series = option.series.map(withoutPrivateMembers);
@@ -436,6 +437,8 @@ export type DerivedChart = {
     readonly widthPx?: number;
     /** The groups that the figure makes itself, for example the two sides of a volcano. A chart whose groups are the values of a column has none here. */
     readonly groups?: readonly ChartGroup[];
+    /** What the figure leaves out of its table, for example the genes past the limit of an oncoprint. */
+    readonly cut?: string;
     /** The points that the figure can name, for example the significant genes of a volcano plot. A chart that ranks no point has none. */
     readonly ranked?: PointRank;
     /** For each series, the places of its items in the rows of the chart, or `undefined` where an item stands for no row. */
@@ -465,6 +468,7 @@ export function deriveChart(
             bodyPx,
             widthPx: blockWidthOf(option, bodyPx),
             groups: groups.success ? groups.data : undefined,
+            cut: typeof raw[FIGURE_CUT_MEMBER] === "string" ? raw[FIGURE_CUT_MEMBER] : undefined,
             ranked: rank.success ? rank.data : undefined,
             seriesRows: seriesRowsOf(raw),
             statedGroups: statedGroupsOf(raw),
