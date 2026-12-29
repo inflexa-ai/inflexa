@@ -49,6 +49,8 @@ const { runtime, shutdown } = await bootHarness({
                 say(`appended ${String(envelopes.length)}`);
                 return okAsync(undefined);
             },
+            read: () => okAsync({ leaves: [], headSeq: -1 }),
+            writeDocument: () => okAsync(undefined),
         },
         signer,
         actors: {
