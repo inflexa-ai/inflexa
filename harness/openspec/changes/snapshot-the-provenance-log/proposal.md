@@ -8,7 +8,7 @@ Nothing calls the recorder yet. The snapshot comes before the first caller, beca
 
 ## What Changes
 
-- The recorder makes a snapshot of an analysis 60 seconds after it sent the last kept fact of it to the log. No other code asks for one.
+- The recorder makes a snapshot of an analysis 5 minutes after the log took the last kept fact of it. No other code asks for one.
 - The recorder folds the entries of the log from the first leaf through the newest one at the start of the read. It never uses its own memory of the facts, and it never reads an earlier snapshot.
 - The recorder signs a snapshot only when each leaf that it read agrees with the chain of the log.
 - The contract of the log of a host gets two functions: one reads a page of leaves, and one stores a document under its digest.

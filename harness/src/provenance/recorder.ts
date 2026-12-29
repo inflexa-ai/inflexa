@@ -1,6 +1,7 @@
 /**
  * Keeps each fact of the provenance in `cortex_prov_events`, and sends the kept facts to the log of the host. The row of a
- * fact is its only state: a restart reads the rows and goes on.
+ * fact is its only state: a restart reads the rows and goes on. A quiet analysis also gets a snapshot of its log, which is a copy:
+ * a lost one costs nothing.
  */
 
 import { setTimeout as timerSleep } from "node:timers/promises";
@@ -28,6 +29,7 @@ import {
     type WaitingProvEvent,
 } from "../state/prov-events.js";
 import { entryOf, type ProvActors, type ProvFact } from "./event-map.js";
+import { foldLog, PROV_DIALECT, type ProvLogPage } from "./snapshot.js";
 
 /** No answer, or an answer that a later try can pass. The facts wait. */
 export type ProvLogRetry = { readonly type: "retry"; readonly cause: unknown };
@@ -52,6 +54,18 @@ export type ProvLogStore = {
      * entry that the log has already is no error.
      */
     readonly append: (analysisId: string, envelopes: readonly string[]) => ResultAsync<void, ProvLogError>;
+    /**
+     * One page of the leaves of an analysis after the leaf `afterSeq`, in their order and of each kind. -1 gives the first page. The
+     * host bounds a page, for example with 4 MiB of envelopes, and gives one leaf at least when one exists. For an analysis that
+     * it erased, the host gives a `retry`.
+     */
+    readonly read: (analysisId: string, afterSeq: number) => ResultAsync<ProvLogPage, ProvLogRetry>;
+    /**
+     * Keep the document of a snapshot under the SHA-256 of its UTF-8 bytes, before the log gets the entry that names it. The same
+     * document again is no error. The host must refuse a document with another digest. It must also refuse the document of an
+     * analysis that it erased, else the content comes back.
+     */
+    readonly writeDocument: (analysisId: string, sha256: string, document: string) => ResultAsync<void, ProvLogRetry>;
 };
 
 export type ProvenanceLogOpts = {
@@ -87,9 +101,18 @@ export type ProvRecorderTimes = {
     readonly stopMs: number;
     /** The first wait for a database that is away, and the longest one. */
     readonly retryMs: readonly [first: number, longest: number];
+    /** How long no row of an analysis ends before the recorder makes a snapshot. */
+    readonly quietMs: number;
 };
 
-export const DEFAULT_PROV_RECORDER_TIMES: ProvRecorderTimes = { tickMs: 1_000, passMs: 60_000, answerMs: 30_000, stopMs: 5_000, retryMs: [250, 5_000] };
+export const DEFAULT_PROV_RECORDER_TIMES: ProvRecorderTimes = {
+    tickMs: 1_000,
+    passMs: 60_000,
+    answerMs: 30_000,
+    stopMs: 5_000,
+    retryMs: [250, 5_000],
+    quietMs: 5 * 60_000,
+};
 
 const MIB = 1024 * 1024;
 type PageLimit = { readonly rows: number; readonly bytes: number };
@@ -181,6 +204,9 @@ export function createProvRecorder(deps: {
     /** The analyses that got a fact in this process, and the ones whose last try failed. A lost set costs one pass. */
     const fresh = new Set<string>();
     const resting = new Set<string>();
+    /** When the last row of an analysis ended in this process, for each analysis with no snapshot since then. */
+    const sentAt = new Map<string, number>();
+    let isMakingSnapshot = false;
 
     function rowsOf(facts: readonly ProvFact[]): ProvEventRow[] {
         return facts.flatMap((fact): ProvEventRow[] => {
@@ -383,6 +409,8 @@ export function createProvRecorder(deps: {
                 parts = [...parts.slice(0, at), ...instead, ...parts.slice(at).filter(({ row }) => row.eventId !== refused.eventId)];
             }
             if (ended.length === 0) continue;
+            // Only here, because each row ends one time. A request, a part, or a refused gap comes again at each pass.
+            sentAt.set(analysisId, performance.now());
             const marked = await markProvEventsAppended(pool, analysisId, ended);
             if (marked.isErr()) return err(marked.error);
         }
@@ -431,6 +459,53 @@ export function createProvRecorder(deps: {
         });
     }
 
+    /** Store the document of the log with the host, and then append the entry that names it. */
+    async function makeSnapshot(analysisId: string): Promise<Result<void, unknown>> {
+        const origin = await answerOf(() => store.originOf(analysisId));
+        if (origin.isErr()) return err(origin.error.cause);
+        const folded = await foldLog({ analysisId, origin: origin.value }, async (afterSeq) => {
+            if (stopping.signal.aborted) return err(new Error("the recorder stops"));
+            return (await answerOf(() => store.read(analysisId, afterSeq))).mapErr(({ cause }) => cause);
+        });
+        if (folded.isErr()) return err(folded.error);
+        if (folded.value === undefined || stopping.signal.aborted) return ok(undefined);
+        const { document, ...named } = folded.value;
+        const { sha256, throughSeq } = named;
+        const written = await answerOf(() => store.writeDocument(analysisId, sha256, document));
+        if (written.isErr()) return err(written.error.cause);
+        const statement: ProvStatement = {
+            kind: "snapshot",
+            predicate: { origin: origin.value, analysisId, eventId: `snapshot:${String(throughSeq)}`, ...named, dialect: PROV_DIALECT, transform: "none" },
+        };
+        const envelope = await signatures.add(() => answerOf(() => signStatement(signer, statement)));
+        if (envelope.isErr()) return err(envelope.error);
+        const appended = await answerOf(() => store.append(analysisId, [envelope.value]));
+        if (appended.isOk()) return ok(undefined);
+        const { error } = appended;
+        if (error.type === "retry") return err(error.cause);
+        if (error.reason !== "replay-differs") return err(new Error(`the log refused the snapshot: ${error.reason}`));
+        // A harness with another version of the dialect gives this. With the same version, one of the two documents is wrong.
+        logger.info("the log has another snapshot of the same entries", { analysisId, throughSeq, sha256 });
+        return ok(undefined);
+    }
+
+    /** Start the snapshot of one quiet analysis, if none is in work. The loop does not wait for it, because a large log takes many requests. */
+    function startSnapshot(): void {
+        if (isMakingSnapshot || stopping.signal.aborted) return;
+        const quiet = [...sentAt].find(([, at]) => performance.now() - at >= times.quietMs);
+        if (quiet === undefined) return;
+        const [analysisId] = quiet;
+        sentAt.delete(analysisId);
+        isMakingSnapshot = true;
+        void makeSnapshot(analysisId)
+            // A function of the host can throw.
+            .catch((error: unknown) => err(error))
+            .then((made) => {
+                isMakingSnapshot = false;
+                if (made.isErr() && !stopping.signal.aborted) logger.warn("an analysis has no new snapshot", { analysisId, ...logger.errorFields(made.error) });
+            });
+    }
+
     /** Send each fact that waits, also one of an earlier process. */
     async function pass(): Promise<void> {
         if (ended.signal.aborted) return;
@@ -454,6 +529,7 @@ export function createProvRecorder(deps: {
                 for (const analysisId of ready) fresh.delete(analysisId);
                 await sendEach(ready);
             }
+            startSnapshot();
             await timerSleep(times.tickMs, undefined, { signal: stopping.signal, ref: false }).catch(() => undefined);
         }
     }

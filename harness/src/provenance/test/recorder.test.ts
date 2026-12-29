@@ -1,15 +1,17 @@
 import {
+    createFoldV1,
     createKeypairSigner,
     divideDelta,
     openStatement,
     type ProvDigest,
     type ProvSigner,
+    type ProvStatement,
     signStatement,
     trustedKey,
     type TrustedKey,
 } from "@inflexa-ai/prov-kernel";
 import { createMemoryLog, type MemoryLog } from "@inflexa-ai/prov-kernel/memory_log";
-import { afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import { DatabaseError, Pool, type PoolClient } from "pg";
 import { z } from "zod";
@@ -27,7 +29,16 @@ import { initCortexState } from "../../state/init.js";
 import { createAnalysisPurge } from "../../state/purge-analysis.js";
 import { entryOf, type ProvActors, type ProvFact } from "../event-map.js";
 import { fileOf } from "../file-name.js";
-import { createProvRecorder, type ProvLogError, type ProvLogStore, type ProvRecorder, type ProvRecorderTimes } from "../recorder.js";
+import {
+    createProvRecorder,
+    DEFAULT_PROV_RECORDER_TIMES,
+    type ProvLogError,
+    type ProvLogRetry,
+    type ProvLogStore,
+    type ProvRecorder,
+    type ProvRecorderTimes,
+} from "../recorder.js";
+import type { ProvLogPage } from "../snapshot.js";
 
 // Each test makes a schema with all migrations, which is slow on a machine with other work.
 setDefaultTimeout(60_000);
@@ -44,7 +55,7 @@ const actors: ProvActors = {
     starterOf: (id) => ({ kind: "user", id }),
     providerOf: () => undefined,
 };
-const times: ProvRecorderTimes = { tickMs: 5, passMs: 60_000, answerMs: 200, stopMs: 5_000, retryMs: [1, 4] };
+const times: ProvRecorderTimes = { tickMs: 5, passMs: 60_000, answerMs: 200, stopMs: 5_000, retryMs: [1, 4], quietMs: 60_000 };
 
 const started = (over: { analysisId?: string; runId?: string; atMs?: number; planSummary?: string } = {}): ProvFact => ({
     type: "run_started",
@@ -87,6 +98,16 @@ afterEach(async () => {
 const retry = (cause: unknown): ProvLogError => ({ type: "retry", cause });
 const REFUSALS = { bad_entry: "bad-entry", entry_too_large: "too-large", event_conflict: "replay-differs" } as const;
 
+const NO_SNAPSHOTS = { read: () => okAsync({ leaves: [], headSeq: -1 }), writeDocument: () => okAsync(undefined) } satisfies Partial<ProvLogStore>;
+
+const pageOf = (memory: MemoryLog, analysisId: string, afterSeq: number, size = 64): ProvLogPage => ({
+    leaves: memory
+        .read(analysisId, afterSeq)
+        .slice(0, size)
+        .map(({ leafIndex, leaf, envelope, nonce }) => ({ leafIndex, leaf, envelope, nonce: Buffer.from(nonce).toString("hex") })),
+    headSeq: memory.read(analysisId).length - 1,
+});
+
 /** The adapter of a host over the in-memory log. */
 function storeOf(memory: MemoryLog, over: Partial<ProvLogStore> = {}): ProvLogStore {
     return {
@@ -101,6 +122,8 @@ function storeOf(memory: MemoryLog, over: Partial<ProvLogStore> = {}): ProvLogSt
                         ? ({ type: "refused", entry: error.entry, reason: REFUSALS[type] } as const)
                         : retry(error);
                 }),
+        read: (analysisId, afterSeq) => okAsync(pageOf(memory, analysisId, afterSeq)),
+        writeDocument: () => okAsync(undefined),
         ...over,
     };
 }
@@ -156,6 +179,7 @@ async function leavesOf(analysisId = A): Promise<string[]> {
         const { kind, predicate } = result._unsafeUnwrap();
         if (kind === "entry") return `${String(predicate.order)} ${predicate.eventId}${predicate.part === undefined ? "" : ` ${predicate.part}`}`;
         if (kind === "gap") return `${JSON.stringify(predicate.orders)} ${predicate.eventId} gap ${predicate.reason}`;
+        if (kind === "snapshot") return `snapshot ${String(predicate.throughSeq)}`;
         throw new Error(`the log has a ${kind}`);
     });
 }
@@ -883,10 +907,10 @@ describe("the log", () => {
             { signer: { sign: () => errAsync({ type: "crypto_failed", op: "sign", cause: "away" }), exportPublicKeyJwk: () => signer.exportPublicKeyJwk() } },
         ],
         ["a signer with no key", { signer: { sign: (digest) => signer.sign(digest), exportPublicKeyJwk: () => okAsync(null) } }],
-        ["an origin that no log has", { store: { originOf: () => okAsync("not an origin"), append: () => okAsync(undefined) } }],
+        ["an origin that no log has", { store: { ...NO_SNAPSHOTS, originOf: () => okAsync("not an origin"), append: () => okAsync(undefined) } }],
         [
             "a refusal of an entry that is not in the request",
-            { store: { originOf: () => okAsync(origin), append: () => errAsync({ type: "refused", entry: 9, reason: "bad-entry" }) } },
+            { store: { ...NO_SNAPSHOTS, originOf: () => okAsync(origin), append: () => errAsync({ type: "refused", entry: 9, reason: "bad-entry" }) } },
         ],
     ])("a defect of the host makes no gap: %s", async (_name, over) => {
         (await recorderOf().record([started()]))._unsafeUnwrap();
@@ -897,25 +921,26 @@ describe("the log", () => {
     });
 });
 
+// Long names, thus the parts do not fit in one request.
+const longOutput = (index: number) =>
+    fileOf(
+        { analysisId: A, path: `runs/${R}/s1/output/${"x".repeat(200)}/${String(index)}.csv` },
+        { kind: "read", item: "none", size: null, received: { version: "v" }, reader: "r" },
+    );
+const large: ProvFact = {
+    type: "command_executed",
+    analysisId: A,
+    runId: R,
+    stepId: "s1",
+    callId: "c1",
+    model: "m",
+    command: "sh",
+    exitCode: 0,
+    outputs: Array.from({ length: 6_000 }, (_, index) => longOutput(index)),
+    inputs: [],
+};
+
 describe("a large fact", () => {
-    // Long names, thus the parts do not fit in one request.
-    const output = (index: number) =>
-        fileOf(
-            { analysisId: A, path: `runs/${R}/s1/output/${"x".repeat(200)}/${String(index)}.csv` },
-            { kind: "read", item: "none", size: null, received: { version: "v" }, reader: "r" },
-        );
-    const large: ProvFact = {
-        type: "command_executed",
-        analysisId: A,
-        runId: R,
-        stepId: "s1",
-        callId: "c1",
-        model: "m",
-        command: "sh",
-        exitCode: 0,
-        outputs: Array.from({ length: 6_000 }, (_, index) => output(index)),
-        inputs: [],
-    };
     const entry = entryOf(large, actors);
     if (entry.kind !== "entry") throw new Error("the fact is a gap");
     const divided = divideDelta(entry.delta)._unsafeUnwrap();
@@ -966,5 +991,433 @@ describe("a large fact", () => {
         (await recorderOf().record([tooLarge, ended]))._unsafeUnwrap();
         await sendAll();
         expect(await leavesOf()).toEqual([`[0] ${idOf(tooLarge)} gap too-large`, `1 ${idOf(ended)}`]);
+    });
+});
+
+describe("a snapshot", () => {
+    const MINUTE = 60_000;
+    let later = 0;
+    let clock: ReturnType<typeof spyOn<Performance, "now">>;
+    beforeEach(() => {
+        later = 0;
+        const real = performance.now.bind(performance);
+        clock = spyOn(performance, "now").mockImplementation(() => real() + later);
+    });
+    afterEach(() => {
+        clock.mockRestore();
+    });
+
+    const { quietMs } = DEFAULT_PROV_RECORDER_TIMES;
+    const snapshotTimes = { quietMs, passMs: Infinity };
+    /** More than one round of the loop. */
+    const someRounds = (): Promise<void> => Bun.sleep(100);
+
+    /** The documents of a host, by their digests, and the order of the calls. */
+    function hostOf(over: Partial<ProvLogStore> = {}): { store: ProvLogStore; documents: Map<string, string>; calls: string[] } {
+        const documents = new Map<string, string>();
+        const calls: string[] = [];
+        const plain = storeOf(log, over);
+        const store = storeOf(log, {
+            ...over,
+            append: (analysisId, envelopes) => {
+                if (envelopes.some((envelope) => payloadOf(envelope).includes("prov/snapshot/v1"))) calls.push("append");
+                return plain.append(analysisId, envelopes);
+            },
+            writeDocument:
+                over.writeDocument ??
+                ((_analysisId, sha256, document) => {
+                    calls.push("document");
+                    documents.set(sha256, document);
+                    return okAsync(undefined);
+                }),
+        });
+        return { store, documents, calls };
+    }
+
+    function runningOf(over: Over = {}): ProvRecorder {
+        const recorder = recorderOf({ ...over, times: { ...snapshotTimes, ...over.times } });
+        recorder.start();
+        return recorder;
+    }
+
+    /** Keep the facts, and wait until the log has them. */
+    async function send(recorder: ProvRecorder, ...facts: ProvFact[]): Promise<void> {
+        (await recorder.record(facts))._unsafeUnwrap();
+        while ((await waitingRows()) > 0) await Bun.sleep(2);
+    }
+
+    async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
+        while (!(await condition())) await Bun.sleep(2);
+    }
+    const hasSnapshots =
+        (count: number, analysisId = A) =>
+        async (): Promise<boolean> =>
+            (await leavesOf(analysisId)).filter((leaf) => leaf.startsWith("snapshot")).length === count;
+
+    type Snapshot = Extract<ProvStatement, { kind: "snapshot" }>["predicate"];
+    async function newestSnapshot(): Promise<Snapshot> {
+        const opened = await Promise.all(log.read(A).map(({ envelope }) => openStatement(new TextEncoder().encode(envelope), [key])));
+        const found = opened.map((result) => result._unsafeUnwrap()).flatMap((statement) => (statement.kind === "snapshot" ? [statement.predicate] : []));
+        const newest = found.at(-1);
+        if (newest === undefined) throw new Error("the log has no snapshot");
+        return newest;
+    }
+
+    /** The document of the entries of the log through a leaf, from the kernel. */
+    async function documentThrough(throughSeq: number): Promise<string> {
+        const fold = createFoldV1();
+        for (const { envelope } of log.read(A).slice(0, throughSeq + 1)) {
+            const opened = (await openStatement(new TextEncoder().encode(envelope), [key]))._unsafeUnwrap();
+            if (opened.kind === "entry") fold.add(opened.predicate);
+        }
+        return fold.result()._unsafeUnwrap().document;
+    }
+
+    test("5 minutes after the last fact, the host has the document of all entries, and then the log names it (scenario: A run ends)", async () => {
+        const { store, documents, calls } = hostOf();
+        const recorder = runningOf({ store });
+        await send(recorder, started(), reads("s1"), ended);
+        expect(calls).toEqual([]);
+        later += quietMs;
+        await until(hasSnapshots(1));
+
+        expect(calls).toEqual(["document", "append"]);
+        expect(await leavesOf()).toEqual([`0 ${idOf(started())}`, `1 ${idOf(reads("s1"))}`, `2 ${idOf(ended)}`, "snapshot 2"]);
+        const document = await documentThrough(2);
+        const { sha256, ...rest } = await newestSnapshot();
+        expect(documents).toEqual(new Map([[sha256, document]]));
+        expect(sha256).toBe(new Bun.CryptoHasher("sha256").update(document).digest("hex"));
+        expect(rest).toEqual({
+            origin,
+            analysisId: A,
+            eventId: "snapshot:2",
+            throughSeq: 2,
+            throughLeafHash: log.read(A)[2]?.leafHash ?? "",
+            fold: "inflexa.ai/prov/fold/v1",
+            dialect: "0.14.0",
+            transform: "none",
+        });
+
+        later += quietMs;
+        await someRounds();
+        expect(calls).toEqual(["document", "append"]);
+        expect(logger.records.filter(({ level }) => level === "warn")).toEqual([]);
+    });
+
+    test("a new fact starts the quiet time again (scenario: A fact comes in the quiet time)", async () => {
+        const { store, calls } = hostOf();
+        const recorder = runningOf({ store });
+        await send(recorder, started());
+        later += 4 * MINUTE;
+        await send(recorder, ended);
+        later += 4 * MINUTE;
+        await someRounds();
+        expect(calls).toEqual([]);
+        later += MINUTE;
+        await until(hasSnapshots(1));
+        expect((await leavesOf()).at(-1)).toBe("snapshot 1");
+    });
+
+    test("a fact that comes while the snapshot is made gets the next one", async () => {
+        let isHeld = true;
+        let count = 0;
+        const { store } = hostOf({
+            read: (analysisId, afterSeq) => {
+                const page = pageOf(log, analysisId, afterSeq);
+                count++;
+                return ResultAsync.fromSafePromise(until(() => !isHeld).then(() => page));
+            },
+        });
+        const recorder = runningOf({ store, times: { answerMs: 60_000 } });
+        await send(recorder, started());
+        later += quietMs;
+        await until(() => count > 0);
+        await send(recorder, ended);
+        isHeld = false;
+        await until(hasSnapshots(1));
+        later += quietMs;
+        await until(hasSnapshots(2));
+        expect(await leavesOf()).toEqual([`0 ${idOf(started())}`, `1 ${idOf(ended)}`, "snapshot 0", "snapshot 1"]);
+    });
+
+    test("a fact after a damaged snapshot gives a snapshot of all entries (scenario: A damaged snapshot)", async () => {
+        const { store, documents } = hostOf();
+        const recorder = runningOf({ store });
+        await send(recorder, started(), reads("s1"));
+        const damaged = { sha256: "0".repeat(64), throughSeq: 1, throughLeafHash: log.read(A)[1]?.leafHash ?? "" };
+        const named = { ...damaged, fold: "inflexa.ai/prov/fold/v1", dialect: "0.14.0", transform: "none" } as const;
+        const statement = { kind: "snapshot", predicate: { origin, analysisId: A, eventId: "snapshot:1", ...named } } as const;
+        (await log.append(A, [(await signStatement(signer, statement))._unsafeUnwrap()]))._unsafeUnwrap();
+        await send(recorder, ended);
+        later += quietMs;
+        await until(hasSnapshots(2));
+        const { throughSeq, sha256 } = await newestSnapshot();
+        expect(throughSeq).toBe(3);
+        expect(documents.get(sha256)).toBe(await documentThrough(3));
+    });
+
+    test("a gap that the log always refuses does not hold back the snapshot (scenario: The log refuses a gap)", async () => {
+        let refusals = 0;
+        const { store } = hostOf({
+            append: (analysisId, envelopes) => {
+                const refused = envelopes.findIndex((envelope) => payloadOf(envelope).includes(idOf(ended)));
+                if (refused === -1) return storeOf(log).append(analysisId, envelopes);
+                refusals++;
+                return errAsync({ type: "refused", entry: refused, reason: "bad-entry" });
+            },
+        });
+        const recorder = runningOf({ store, times: { passMs: MINUTE } });
+        await send(recorder, started());
+        (await recorder.record([ended]))._unsafeUnwrap();
+        // The first refusal is the one of the fact, and each pass sends its gap again.
+        await until(() => refusals === 2);
+        for (let pass = 1; pass <= quietMs / MINUTE; pass++) {
+            later += MINUTE;
+            await until(() => refusals === 2 + pass);
+        }
+        await until(hasSnapshots(1));
+        expect(await leavesOf()).toEqual([`0 ${idOf(started())}`, "snapshot 0"]);
+    });
+
+    test("the facts that the log took get a snapshot while the rest waits (scenario: The log takes a part of the facts)", async () => {
+        let requests = 0;
+        const { store } = hostOf({
+            append: (analysisId, envelopes) =>
+                envelopes.length === 1 || ++requests === 1 ? storeOf(log).append(analysisId, envelopes) : errAsync({ type: "retry", cause: new Error("away") }),
+        });
+        const recorder = runningOf({ store });
+        (await recorder.record(Array.from({ length: 70 }, (_, index) => reads(`s${String(index)}`))))._unsafeUnwrap();
+        await until(() => requests === 2);
+        later += quietMs;
+        await until(hasSnapshots(1));
+        expect((await newestSnapshot()).throughSeq).toBe(63);
+        expect(await waitingRows()).toBe(6);
+    });
+
+    test("a large fact that the log takes only in part does not hold back the snapshot (scenario: The log takes a part of a large fact)", async () => {
+        let taken = 0;
+        let unanswered = 0;
+        const { store } = hostOf({
+            append: (analysisId, envelopes) => {
+                // The first request of a pass is full, and the next one holds the last part.
+                if (envelopes.length > 1 || payloadOf(envelopes[0] ?? "").includes("prov/snapshot/v1")) {
+                    taken++;
+                    return storeOf(log).append(analysisId, envelopes);
+                }
+                unanswered++;
+                return errAsync({ type: "retry", cause: new Error("away") });
+            },
+        });
+        const recorder = runningOf({ store, times: { passMs: MINUTE, answerMs: 10_000 } });
+        (await recorder.record([started(), large]))._unsafeUnwrap();
+        await until(() => unanswered === 1);
+        for (let pass = 1; pass <= quietMs / MINUTE; pass++) {
+            later += MINUTE;
+            await until(() => unanswered === 1 + pass);
+        }
+        await until(hasSnapshots(1));
+        expect(taken).toBeGreaterThan(quietMs / MINUTE);
+        expect(await waitingRows()).toBe(1);
+        const { throughSeq, sha256 } = await newestSnapshot();
+        expect(throughSeq).toBeGreaterThan(0);
+        expect(sha256).toBe(new Bun.CryptoHasher("sha256").update(await documentThrough(throughSeq)).digest("hex"));
+    });
+
+    test("two recorders after one last entry make one snapshot, which holds the entries of the two (scenario: Two processes make a snapshot of the same entries)", async () => {
+        const { store } = hostOf();
+        const [one, other] = [runningOf({ store }), runningOf({ store })];
+        // The first round of a recorder sends the facts of each process. After it, a recorder sends its own ones only.
+        await someRounds();
+        await send(one, started());
+        await send(other, ended);
+        const written: string[] = [];
+        const { writeDocument } = store;
+        Object.assign(store, {
+            writeDocument: (...args: Parameters<ProvLogStore["writeDocument"]>) => {
+                written.push(args[1]);
+                return writeDocument(...args);
+            },
+        });
+        later += quietMs;
+        await until(() => written.length === 2);
+        await someRounds();
+        expect(new Set(written).size).toBe(1);
+        expect((await leavesOf()).slice(2)).toEqual(["snapshot 1"]);
+        expect(logger.records.filter(({ level }) => level === "warn")).toEqual([]);
+    });
+
+    test("a snapshot of the same entries with another dialect stays (scenario: Two versions of the dialect)", async () => {
+        const { store, calls } = hostOf();
+        const recorder = runningOf({ store });
+        await send(recorder, started());
+        const throughLeafHash = log.read(A)[0]?.leafHash ?? "";
+        const predicate = { origin, analysisId: A, eventId: "snapshot:0", sha256: "0".repeat(64), throughSeq: 0, throughLeafHash } as const;
+        const older = { kind: "snapshot", predicate: { ...predicate, fold: "inflexa.ai/prov/fold/v1", dialect: "0.13.0", transform: "none" } } as const;
+        (await log.append(A, [(await signStatement(signer, older))._unsafeUnwrap()]))._unsafeUnwrap();
+        later += quietMs;
+        const information = (): unknown[] => logger.records.filter(({ level }) => level === "info").map(({ msg, fields }) => ({ msg, ...fields }));
+        await until(() => information().length > 0);
+        const sha256 = new Bun.CryptoHasher("sha256").update(await documentThrough(0)).digest("hex");
+        expect(information()).toEqual([{ msg: "[prov-recorder] the log has another snapshot of the same entries", analysisId: A, throughSeq: 0, sha256 }]);
+        expect(calls).toEqual(["document", "append"]);
+        expect(await leavesOf()).toEqual([`0 ${idOf(started())}`, "snapshot 0"]);
+        expect(logger.records.filter(({ level }) => level === "warn")).toEqual([]);
+    });
+
+    test("a read that hangs stops no fact, and no other snapshot starts (scenario: The host does not answer the read)", async () => {
+        const read: string[] = [];
+        const { store } = hostOf({
+            read: (analysisId) => {
+                read.push(analysisId);
+                return new ResultAsync(new Promise(() => undefined));
+            },
+        });
+        const recorder = runningOf({ store, times: { answerMs: 60_000, stopMs: 100 } });
+        await send(recorder, started(), started({ analysisId: B }));
+        later += quietMs;
+        await until(() => read.length > 0);
+        await send(recorder, started({ analysisId: B, runId: "22222222-0000-4000-8000-000000000002" }));
+        expect(await leavesOf(B)).toHaveLength(2);
+        later += quietMs;
+        await someRounds();
+        expect(read).toHaveLength(1);
+    });
+
+    test("a stop during the read: no other page, no document, and no snapshot (scenario: The harness stops during a snapshot)", async () => {
+        const read: number[] = [];
+        let stopped: Promise<void> | undefined;
+        const { store, calls } = hostOf({
+            read: (analysisId, afterSeq) => {
+                read.push(afterSeq);
+                stopped ??= recorder.stop();
+                return okAsync(pageOf(log, analysisId, afterSeq, 1));
+            },
+        });
+        const recorder = runningOf({ store });
+        await send(recorder, started(), ended);
+        later += quietMs;
+        await until(() => stopped !== undefined);
+        await stopped;
+        await someRounds();
+        expect(read).toEqual([-1]);
+        expect(calls).toEqual([]);
+        expect(logger.records.filter(({ level }) => level === "warn")).toEqual([]);
+    });
+
+    test("a stop starts no new snapshot, also for an analysis that is quiet at that moment", async () => {
+        let isHeld = false;
+        let isSending = false;
+        const asked: string[] = [];
+        const { store } = hostOf({
+            originOf: (analysisId) => {
+                asked.push(analysisId);
+                return okAsync(origin);
+            },
+            append: (analysisId, envelopes) => {
+                isSending = true;
+                return ResultAsync.fromSafePromise(until(() => !isHeld)).andThen(() => storeOf(log).append(analysisId, envelopes));
+            },
+        });
+        const recorder = runningOf({ store, times: { answerMs: 60_000 } });
+        await send(recorder, started());
+        isHeld = true;
+        isSending = false;
+        (await recorder.record([started({ analysisId: B })]))._unsafeUnwrap();
+        await until(() => isSending);
+        later += quietMs;
+        const stopped = recorder.stop();
+        isHeld = false;
+        await stopped;
+        expect(asked).toEqual([A, B]);
+    });
+
+    test("a stop during the read of the last page signs no snapshot", async () => {
+        let stopped: Promise<void> | undefined;
+        const { store, calls } = hostOf({
+            read: (analysisId, afterSeq) => {
+                stopped ??= recorder.stop();
+                return okAsync(pageOf(log, analysisId, afterSeq));
+            },
+        });
+        const recorder = runningOf({ store });
+        await send(recorder, started());
+        later += quietMs;
+        await until(() => stopped !== undefined);
+        await stopped;
+        await someRounds();
+        expect(calls).toEqual([]);
+    });
+
+    test("a stop during the write of the document: no signature and no record (scenario: The harness stops during a snapshot)", async () => {
+        const held = Promise.withResolvers<undefined>();
+        let isWriting = false;
+        let signatures = 0;
+        const { store, calls } = hostOf({
+            writeDocument: () => {
+                isWriting = true;
+                return ResultAsync.fromSafePromise(held.promise);
+            },
+        });
+        const own = {
+            exportPublicKeyJwk: () => signer.exportPublicKeyJwk(),
+            sign: (digest: string) => {
+                signatures++;
+                return signer.sign(digest);
+            },
+        };
+        const recorder = runningOf({ store, signer: own, times: { answerMs: 60_000 } });
+        await send(recorder, started());
+        later += quietMs;
+        await until(() => isWriting);
+        await recorder.stop();
+        held.resolve(undefined);
+        await someRounds();
+        expect(signatures).toBe(1);
+        expect(calls).toEqual([]);
+    });
+
+    const away = (): never => {
+        throw new Error("away");
+    };
+    const noAnswer = (): ResultAsync<never, ProvLogRetry> => errAsync({ type: "retry", cause: new Error("away") });
+    const hangs = (): ResultAsync<never, never> => new ResultAsync(new Promise(() => undefined));
+    test.each<[string, { store?: Partial<ProvLogStore>; signer?: Partial<ProvSigner> }]>([
+        ["no origin", { store: { originOf: noAnswer } }],
+        ["a read that fails", { store: { read: noAnswer } }],
+        ["a read that throws", { store: { read: away } }],
+        ["a read that hangs", { store: { read: hangs } }],
+        ["an origin that hangs", { store: { originOf: hangs } }],
+        ["a log with a hole", { store: { read: () => okAsync({ leaves: [], headSeq: 0 }) } }],
+        ["a document that the host does not take", { store: { writeDocument: noAnswer } }],
+        ["a write of the document that throws", { store: { writeDocument: away } }],
+        ["a write of the document that hangs", { store: { writeDocument: hangs } }],
+        ["a signer that throws", { signer: { sign: away } }],
+        ["a signer that hangs", { signer: { sign: hangs } }],
+        ["a log that refuses the record", { store: { append: () => errAsync({ type: "refused", entry: 0, reason: "bad-entry" }) } }],
+        ["a log that gives no answer to the record", { store: { append: noAnswer } }],
+        ["a log that hangs at the record", { store: { append: hangs } }],
+        ["a log that says that it has no leaf", { store: { read: () => okAsync({ leaves: [], headSeq: -1 }) } }],
+    ])("%s: one warning, no snapshot, and the next fact gives one (requirement: A quiet analysis gets a snapshot)", async (_name, defect) => {
+        const { store } = hostOf();
+        const healthy = { store: { ...store }, signer };
+        const own = { sign: (digest: string) => signer.sign(digest), exportPublicKeyJwk: () => signer.exportPublicKeyJwk() };
+        const recorder = runningOf({ store, signer: own });
+        const warnings = (): string[] => logger.records.filter(({ level }) => level === "warn").map(({ msg }) => msg);
+        await send(recorder, started());
+        Object.assign(store, defect.store);
+        Object.assign(own, defect.signer);
+        later += quietMs;
+        await until(() => warnings().length > 0);
+        later += quietMs;
+        await someRounds();
+        expect(warnings()).toEqual(["[prov-recorder] an analysis has no new snapshot"]);
+        expect(await leavesOf()).toEqual([`0 ${idOf(started())}`]);
+
+        Object.assign(store, healthy.store);
+        Object.assign(own, { sign: (digest: string) => healthy.signer.sign(digest) });
+        await send(recorder, ended);
+        later += quietMs;
+        await until(hasSnapshots(1));
+        expect((await leavesOf()).at(-1)).toBe("snapshot 1");
     });
 });

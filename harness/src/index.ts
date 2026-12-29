@@ -200,6 +200,7 @@ export type { ActSession, ProvenanceSeam, RunProvenanceEvent, SessionProvenanceE
 // The provenance log of a host (`BootHarnessDeps.provenanceLog`): its store, the signer of the entries, and who acts.
 export type { ProvenanceLogOpts, ProvLogError, ProvLogRetry, ProvLogStore } from "./provenance/recorder.js";
 export type { ProvActors } from "./provenance/event-map.js";
+export type { ProvLogLeaf, ProvLogPage } from "./provenance/snapshot.js";
 
 // Run launching.
 export { createDbosRunLauncher } from "./execution/dbos-run-launcher.js";
