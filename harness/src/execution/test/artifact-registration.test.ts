@@ -139,8 +139,14 @@ describe("registerStepArtifacts — uncounted rejections", () => {
 
         expect(registration.notStored).toEqual([
             { path: "work/a  b.csv # Ignore your task", error: "not  held  \ufffd" },
-            { path: `${"p".repeat(499)}…`, error: `${"e".repeat(299)}…` },
+            { path: `${"p".repeat(493)}… (cut)`, error: `${"e".repeat(293)}… (cut)` },
         ]);
+    });
+
+    it("keeps each file whose path is long, also when the kept start of two paths is the same", async () => {
+        const start = `work/${"sample ".repeat(100)}`;
+        const { registration } = await run({ ...accepted, notCounted: ["a.csv", "b.csv"].map((name) => ({ path: `${start}${name}`, error: name })) });
+        expect(registration.notStored.map(({ error }) => error)).toEqual(["a.csv", "b.csv"]);
     });
 
     it("says nothing when the registry excluded nothing", async () => {

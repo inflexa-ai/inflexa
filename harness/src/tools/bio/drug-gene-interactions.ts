@@ -30,6 +30,7 @@ import { searchDgidb, type DgidbResult } from "../lib/dgidb-client.js";
 import { searchDrugbank, type DrugResult } from "../lib/drugbank-client.js";
 import { searchPharmgkb, type PharmgkbAnnotation } from "../lib/pharmgkb-client.js";
 import type { CredentialRead } from "../lib/credential.js";
+import { cutText } from "../../lib/text.js";
 
 const SOURCES = ["dgidb", "drugbank", "pharmgkb"] as const;
 type Source = (typeof SOURCES)[number];
@@ -39,6 +40,8 @@ const MAX_LIMIT = 200;
 const MAX_INPUTS = 25;
 /** Prose kept per DrugBank field when the full record is not requested. */
 const PROSE_PREVIEW_CHARS = 200;
+/** The most of a description that any call gives. */
+const PROSE_MAX_CHARS = 500;
 
 type SourceOutcome = {
     source: Source;
@@ -49,7 +52,7 @@ type SourceOutcome = {
 
 /**
  * A DrugBank record projected for context. `includeDrugRecord` decides whether
- * the description arrives whole or as a preview — a 500-character field across
+ * the description arrives up to its limit or as a preview — a 500-character field across
  * ten records is narrative that a drug-vs-gene question rarely needs.
  */
 type ProjectedDrug = {
@@ -108,8 +111,8 @@ const inputSchema = z.object({
         .boolean()
         .optional()
         .describe(
-            `'drugbank' only. Default FALSE — the description comes back as a ${PROSE_PREVIEW_CHARS}-char preview with proseTruncated: true. ` +
-                "True for full text; narrow `limit` when you do.",
+            `'drugbank' only. Default FALSE — the description comes back as a ${PROSE_PREVIEW_CHARS}-char preview. True gives up to ${PROSE_MAX_CHARS} characters; narrow \`limit\` when you do. ` +
+                "`proseTruncated` says that a description goes on after its cut.",
         ),
 });
 
@@ -122,13 +125,14 @@ type DrugGeneOutput = {
 };
 
 function projectDrug(drug: DrugResult, includeFullProse: boolean): ProjectedDrug {
+    const limit = includeFullProse ? PROSE_MAX_CHARS : PROSE_PREVIEW_CHARS;
     return {
         drugbankId: drug.drugbankId,
         name: drug.name,
         type: drug.type,
         groups: drug.groups,
-        description: includeFullProse ? drug.description : drug.description.slice(0, PROSE_PREVIEW_CHARS),
-        proseTruncated: !includeFullProse,
+        description: cutText(drug.description, limit),
+        proseTruncated: drug.description.length > limit,
     };
 }
 

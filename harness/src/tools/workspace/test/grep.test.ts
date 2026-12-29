@@ -23,6 +23,20 @@ describe("createGrepTool", () => {
         }
     });
 
+    it("cuts a long line at a space and says so", async () => {
+        const genes = Array.from({ length: 200 }, (_, at) => `SMG${String(101 + at)}`);
+        const tool = createGrepTool(memoryWorkspace({ "a.txt": genes.join(" ") }).fs);
+        const r = (await tool.execute({ pattern: "SMG101", path: "a.txt" }, makeToolContext().ctx))._unsafeUnwrap();
+        const preview = r.status === "ok" ? presentAt(r.matches, 0).preview : "";
+        expect(preview).toEndWith("… (cut)");
+        expect(
+            preview
+                .replace("… (cut)", "")
+                .split(" ")
+                .filter((name) => !genes.includes(name)),
+        ).toEqual([]);
+    });
+
     it("returns no_matches when nothing matches", async () => {
         const tool = createGrepTool(memoryWorkspace({ "a.csv": "irrelevant" }).fs);
         const { ctx } = makeToolContext();

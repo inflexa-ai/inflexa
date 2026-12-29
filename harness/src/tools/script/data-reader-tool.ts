@@ -20,6 +20,7 @@ import type { FindOutcome, ReadableFile, ReadAccess } from "../../workspace/read
 import { withToolCallRecord, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { isSlidePhoto, SLIDE_PHOTO } from "../lib/slide-photo.js";
 import type { ScriptFileEffect } from "./file-tools.js";
+import { cutText } from "../../lib/text.js";
 
 /** The reads of all agents of one process at the same time. A person who opens a file waits for the same reader, thus the agents leave it room. */
 export const READS_AT_ONCE = 2;
@@ -71,7 +72,7 @@ const LATE: DataReaderFault = { type: "busy", message: "The data reader took too
 
 /** A name of the file as a quoted text, thus no line break and no sentence of a name reads as a part of the error. */
 export function quoted(name: string): string {
-    return JSON.stringify(name.length > ERROR_NAME_CHARS ? `${name.slice(0, ERROR_NAME_CHARS)}…` : name);
+    return JSON.stringify(cutText(name, ERROR_NAME_CHARS));
 }
 
 /** The first names of a list, with the count of the other ones. */

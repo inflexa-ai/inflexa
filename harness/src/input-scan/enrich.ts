@@ -35,7 +35,7 @@ import { footerThrough, readParquetHeader } from "./parquet-header.js";
 import { READOUT_PREFIX_BYTES, readPrefix } from "./readout.js";
 import { safeParseJsonAs } from "../lib/parse-json.js";
 import { presentAt } from "../lib/present.js";
-import { collapseWhitespace } from "../lib/text.js";
+import { collapseWhitespace, cutText } from "../lib/text.js";
 import type { FileShape, HeaderReadout } from "./types.js";
 
 /** Members decoded per shape. One is enough to characterise a set whose names already match. */
@@ -305,7 +305,7 @@ function describeExecFailure(result: ExecResult): string {
     if (result.timedOut) return `container decoder timed out after ${ENRICH_TIMEOUT_SECONDS}s${cut}`;
     if (result.syntheticFailure) return `container decoder did not complete: ${result.syntheticFailure.reason}${cut}`;
     if (result.exitCode !== 0) {
-        const stderr = collapseWhitespace(result.stderr).slice(0, MAX_STDERR_CHARS);
+        const stderr = cutText(collapseWhitespace(result.stderr), MAX_STDERR_CHARS);
         return `container decoder exited ${result.exitCode ?? "with no code"}${stderr ? `: ${stderr}` : ""}${cut}`;
     }
     if (result.stdoutTruncated) return CUT_OUTPUT_REASON;

@@ -11,6 +11,7 @@ import { countTokens } from "../memory/count-tokens.js";
 import { OBSERVER_PROMPT, REFLECTOR_PROMPT } from "../prompts/observation.js";
 import { LOG_MAX_TOKENS, OBSERVE_CHUNK_TOKENS } from "./compaction.js";
 import type { AgentDefinition } from "./types.js";
+import { cutMiddle } from "../lib/text.js";
 
 /** The agent of the observer or the reflector of `agentId`. It has no tool, and one request is its whole run. */
 export function passAgent(agentId: string, kind: "observer" | "reflector", model: string): AgentDefinition {
@@ -126,12 +127,6 @@ function lineOf(entry: Entry): string {
     return LINE_ESCAPES.reduce((line, [raw, escaped]) => line.replaceAll(raw, escaped), JSON.stringify(entry));
 }
 
-/** The text cut to `keep` characters: its first half, a line that states the cut, and its last half. */
-function cutText(text: string, keep: number): string {
-    const half = Math.floor(keep / 2);
-    return `${text.slice(0, half)}\n[... ${text.length - 2 * half} characters cut ...]\n${text.slice(text.length - half)}`;
-}
-
 /** The fewest characters that a cut leaves of a text. */
 const MIN_CUT_CHARS = 64;
 
@@ -156,7 +151,7 @@ function fitChunk(entry: Entry): { readonly line: string; readonly tokens: numbe
     let limit = Math.max(MIN_CUT_CHARS, Math.floor((longest * OBSERVE_CHUNK_TOKENS * 0.9) / tokens));
     let keep = entry.parts.length;
     for (;;) {
-        const parts = cutParts(entry.parts, keep).map((part) => (part.text.length <= limit ? part : { ...part, text: cutText(part.text, limit) }));
+        const parts = cutParts(entry.parts, keep).map((part) => ({ ...part, text: cutMiddle(part.text, limit) }));
         const cutLine = lineOf({ ...entry, parts });
         const cutTokens = countTokens(cutLine);
         if (cutTokens <= OBSERVE_CHUNK_TOKENS || keep === 0) return { line: cutLine, tokens: cutTokens, cut: true };

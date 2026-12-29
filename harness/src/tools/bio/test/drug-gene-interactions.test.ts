@@ -185,7 +185,8 @@ describe("drugGeneInteractions — DrugBank corpus", () => {
         expect(drug.type).toBe("Small Molecule");
         expect(drug.groups).toEqual(["Approved"]);
         expect(drug.proseTruncated).toBe(true);
-        expect(drug.description.length).toBe(200);
+        expect(drug.description.length).toBeLessThanOrEqual(200);
+        expect(drug.description).toEndWith("… (cut)");
     });
 
     it("degrades to 'unavailable' on an error envelope, rather than one blank row", async () => {
@@ -199,7 +200,7 @@ describe("drugGeneInteractions — DrugBank corpus", () => {
         expect(outcomeOf(result.perSource, "drugbank").detail).toContain("did not match the expected schema");
     });
 
-    it("returns the full prose on request", async () => {
+    it("says that prose over the ceiling is cut, also on request", async () => {
         stubFetch(() => json(IMATINIB));
 
         const { ctx } = makeToolContext();
@@ -208,9 +209,19 @@ describe("drugGeneInteractions — DrugBank corpus", () => {
         )._unsafeUnwrap();
 
         const drug = presentFirst(result.drugbank ?? [], "the drugbank results");
-        expect(drug.proseTruncated).toBe(false);
-        // The parse boundary caps each prose field at 500 characters.
-        expect(drug.description.length).toBe(500);
+        expect(drug.proseTruncated).toBe(true);
+        expect(drug.description.length).toBeLessThanOrEqual(500);
+        expect(drug.description).toEndWith("… (cut)");
+    });
+
+    it("gives short prose whole, and does not say that it is cut", async () => {
+        const description = "Tyrosine kinase inhibitor.";
+        stubFetch(() => json({ ...IMATINIB, description }));
+
+        const { ctx } = makeToolContext();
+        const result = (await tool.execute({ query: "DB00619", direction: "drug_to_genes", sources: ["drugbank"] }, ctx))._unsafeUnwrap();
+
+        expect(presentFirst(result.drugbank ?? [], "the drugbank results")).toMatchObject({ description, proseTruncated: false });
     });
 
     it("reads the drugs of a gene off the target bonds", async () => {

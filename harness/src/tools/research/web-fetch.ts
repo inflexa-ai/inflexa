@@ -33,7 +33,7 @@ import TurndownService from "turndown";
 import { z } from "zod";
 import { htmlNestingDepth, MAX_HTML_NESTING } from "../../lib/html-nesting.js";
 
-import { pairSafeIndex } from "../../lib/text.js";
+import { wordIndex } from "../../lib/text.js";
 import { keptTextOf, TOOL_RESULT_CAP, toolOutputRef, type ToolOutputStore } from "../../loop/tool-output.js";
 import { defineTool, type Tool, type ToolContext, type ToolError } from "../define-tool.js";
 import { HARNESS_USER_AGENT } from "../lib/api-utils.js";
@@ -575,7 +575,7 @@ async function fetchOneUrl(rawUrl: string, deps: WebFetchToolDeps, ctx: ToolCont
             }
 
             const fullText = extracted.text.trim();
-            let shown = fullText.length > MAX_TEXT_CHARS ? fullText.slice(0, pairSafeIndex(fullText, MAX_TEXT_CHARS, -1)) : fullText;
+            let shown = fullText.length > MAX_TEXT_CHARS ? fullText.slice(0, wordIndex(fullText, MAX_TEXT_CHARS, -1)) : fullText;
 
             const base: Omit<WebFetchOk, "text" | "cut" | "kept" | "remainderNotKept"> = {
                 status: "ok",
@@ -586,7 +586,7 @@ async function fetchOneUrl(rawUrl: string, deps: WebFetchToolDeps, ctx: ToolCont
             };
             let output = okResultOf(base, fullText, undefined, shown);
             while (JSON.stringify(output).length > RESULT_BUDGET && shown.length > 0) {
-                shown = shown.slice(0, pairSafeIndex(shown, Math.floor((shown.length * 3) / 4), -1));
+                shown = shown.slice(0, wordIndex(shown, Math.floor((shown.length * 3) / 4), -1));
                 output = okResultOf(base, fullText, undefined, shown);
             }
 

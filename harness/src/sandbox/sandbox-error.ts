@@ -46,6 +46,7 @@ import { errorMessageOf } from "../lib/thrown.js";
 import { unwrapOrThrow, type DomainError } from "../lib/result.js";
 import type { FarmLockError } from "./farm.js";
 import type { SandboxRef } from "./types.js";
+import { cutText } from "../lib/text.js";
 
 /**
  * A sandbox backend failure. Absence / idempotent "already gone" is NOT
@@ -211,7 +212,7 @@ function causeLine(cause: unknown): string | undefined {
     }
     const first = presentFirst(text.split("\n", 1), "the first cause line").trim();
     if (first.length === 0) return undefined;
-    return first.length > CAUSE_LINE_MAX ? `${first.slice(0, CAUSE_LINE_MAX - 1)}…` : first;
+    return cutText(first, CAUSE_LINE_MAX);
 }
 
 /**

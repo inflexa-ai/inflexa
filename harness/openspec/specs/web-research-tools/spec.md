@@ -99,12 +99,12 @@ The tool SHALL return at most 30,000 characters of the extracted text, with the 
 #### Scenario: The kept text is readable
 
 - **WHEN** the extracted text is longer than 30,000 characters and the tool output store is present
-- **THEN** the tool returns the first 30,000 characters and a reference, and `read_tool_output` reads what the store kept of the remainder, within the 1 MB bound of the store
+- **THEN** the tool returns at most the first 30,000 characters, cut at a space, and a reference, and `read_tool_output` reads what the store kept of the remainder, within the 1 MB bound of the store
 
 #### Scenario: No store, no remainder
 
 - **WHEN** the extracted text is longer than 30,000 characters and no tool output store is present
-- **THEN** the tool returns the first 30,000 characters and says that the remainder is not kept
+- **THEN** the tool returns at most the first 30,000 characters, cut at a space, and says that the remainder is not kept
 
 #### Scenario: An HTTP error is a normal result
 

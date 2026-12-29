@@ -9,7 +9,7 @@ import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { unwrapOrThrow } from "../lib/result.js";
-import { pairSafeIndex } from "../lib/text.js";
+import { pairSafeIndex, wordIndex } from "../lib/text.js";
 import { READ_TOOL_OUTPUT_TOOL_ID, TOOL_OUTPUT_KEEP_MAX, TOOL_RESULT_CAP, type ToolOutputStore } from "../loop/tool-output.js";
 import { defineTool, type Tool, type ToolError } from "./define-tool.js";
 
@@ -62,6 +62,13 @@ function windowEnd(text: string, start: number, length: number): number {
     return safe > start ? safe : pairSafeIndex(text, end, 1);
 }
 
+/** The end of a page in that window: after a whole word, or the end of the window when a word is longer than it. */
+function pageEnd(text: string, start: number, length: number): number {
+    const end = windowEnd(text, start, length);
+    const word = wordIndex(text, end, -1);
+    return word > start ? word : end;
+}
+
 function fits(result: ReadToolOutputResult): boolean {
     return JSON.stringify(result).length <= RESULT_BUDGET;
 }
@@ -76,10 +83,10 @@ function page(ref: string, text: string, start: number, limit: number): ReadTool
         more: stoppedAt < text.length,
         text: text.slice(start, stoppedAt),
     });
-    let end = windowEnd(text, start, limit);
+    let end = pageEnd(text, start, limit);
     let result = at(end);
     while (!fits(result)) {
-        end = windowEnd(text, start, Math.floor(((end - start) * 3) / 4));
+        end = pageEnd(text, start, Math.floor(((end - start) * 3) / 4));
         result = at(end);
     }
     return result;
@@ -105,8 +112,8 @@ function search(ref: string, text: string, start: number, limit: number | undefi
             end = offset;
             break;
         }
-        const from = pairSafeIndex(text, Math.max(0, offset - MATCH_CHARS_BEFORE), 1);
-        const to = pairSafeIndex(text, Math.min(text.length, offset + MATCH_CHARS_AFTER), -1);
+        const from = wordIndex(text, Math.max(0, offset - MATCH_CHARS_BEFORE), 1, offset);
+        const to = wordIndex(text, Math.min(text.length, offset + MATCH_CHARS_AFTER), -1, offset + found[0].length);
         matches.push({ offset, text: text.slice(from, to) });
         if (found[0].length === 0) regex.lastIndex++;
     }

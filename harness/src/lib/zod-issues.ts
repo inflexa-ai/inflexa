@@ -49,6 +49,7 @@ import { z } from "zod";
 import { parseJsonAs } from "./parse-json.js";
 import { isUnknownArray } from "./unknown-array.js";
 import { parseUnknownRecord, UnknownRecordSchema } from "./unknown-containers.js";
+import { cutText } from "./text.js";
 
 /**
  * Strings longer than this are neither parsed nor repaired. A real argument
@@ -255,8 +256,7 @@ function stripWrappers(raw: string): { readonly text: string; readonly removed: 
 
 /** Quote wrapper text back to the model, bounded so a hint stays a hint. */
 function quoteSnippet(removed: string): string {
-    const snippet = removed.length > HINT_SNIPPET_LENGTH ? `${removed.slice(0, HINT_SNIPPET_LENGTH)}…` : removed;
-    return `found: ${JSON.stringify(snippet)}`;
+    return `found: ${JSON.stringify(cutText(removed, HINT_SNIPPET_LENGTH))}`;
 }
 
 /**

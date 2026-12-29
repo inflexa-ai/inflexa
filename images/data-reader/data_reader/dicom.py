@@ -18,6 +18,7 @@ from data_reader.errors import ReadError
 from data_reader.hdf5 import Array
 from data_reader.limits import MASK_BYTES, SLICE_HEAD_BYTES
 from data_reader.remote import Range, Remote
+from data_reader.short import short
 from data_reader.volume import Layer, Mask, cropped, in_pieces, only
 
 _MARK = b"DICM"
@@ -364,5 +365,5 @@ def mask_of(remote: Remote, file: Range, asked: Sequence[int], scan_frame: str |
             if (taken := taken + values.nbytes) > MASK_BYTES:
                 raise ReadError("too-large", "address_space", needed=taken)
     layers: list[Layer] = [cropped(slices) for slices in held.values()]
-    names = {int(one.SegmentNumber): str(one.get("SegmentLabel") or "")[:100] for one in head.get("SegmentSequence") or []}
+    names = {int(one.SegmentNumber): short(str(one.get("SegmentLabel") or "")) for one in head.get("SegmentSequence") or []}
     return Mask(layers, affine, names)

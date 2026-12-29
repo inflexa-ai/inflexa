@@ -15,6 +15,7 @@ import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { continueLoop, runLoop, type LoopOptions } from "../run-loop.js";
 import {
+    excerptOf,
     EXCERPT_HEAD_CHARS,
     EXCERPT_TAIL_CHARS,
     READ_TOOL_OUTPUT_TOOL_ID,
@@ -389,6 +390,14 @@ describe("runLoop — long tool results", () => {
         const half = TOOL_OUTPUT_KEEP_MAX / 2;
         expect(kept.totalLength).toBe(length);
         expect(kept.content).toBe(`${text.slice(0, half)}\n[... ${length - 2 * half} characters not kept ...]\n${text.slice(-half)}`);
+    });
+
+    it("cuts a long result between two words at each cut point", () => {
+        const genes = Array.from({ length: 6_000 }, (_, at) => `SMG${String(101 + at)}`);
+        const lines = excerptOf(genes.join(" "), undefined).split("\n");
+        const shown = [lines[1], lines[3]].flatMap((part) => (part ?? "").trim().split(" "));
+        expect(shown.filter((name) => !genes.includes(name))).toEqual([]);
+        expect(lines[2]).toEndWith(" characters not shown ...]");
     });
 
     it("keeps a surrogate pair whole at each cut point", async () => {

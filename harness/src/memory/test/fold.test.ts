@@ -147,6 +147,31 @@ describe("foldRunSynthesis", () => {
         expect(caveats).toHaveLength(4);
     });
 
+    it("gives the observer no part of a secret that the limit of a text divides", async () => {
+        const token = `eyJ${"a".repeat(300)}.eyJ${"b".repeat(300)}.${"c".repeat(43)}`;
+        const model = scriptedModel([reply([text("{}")])]);
+        const [first] = synthesis.findings;
+        if (first === undefined) throw new Error("the synthesis has no finding");
+        await foldRunSynthesis(
+            { observer: { provider: model.provider, model: "small-1" }, newId: () => "N1" },
+            {
+                runId: "run-2",
+                synthesis: {
+                    ...synthesis,
+                    findings: [{ ...first, description: `The download used ${token} once.`, confirmation: "The login with password=hunter2 worked." }],
+                },
+                activeEntries: deriveEntries(existing),
+                author: { kind: "agent", id: "runner", runId: "run-2" },
+                session,
+            },
+        );
+
+        const sent = JSON.stringify(model.calls);
+        expect(sent).toContain("The download used");
+        expect(sent).not.toContain("eyJ");
+        expect(sent).not.toContain("hunter2");
+    });
+
     it("degrades gracefully to deterministic appends when the small model fails or returns invalid JSON", async () => {
         const broken = scriptedModel([{ fail: new Error("upstream 503") }]);
         let next = 1;

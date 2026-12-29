@@ -113,7 +113,25 @@ describe("createSearxngEngine — the error variants", () => {
         const error = outcome._unsafeUnwrapErr();
         if (error.status !== "http_error") throw new Error("expected http_error");
 
-        expect(error.text).toBe(`SearXNG answered HTTP 500: ${"x".repeat(300)}`);
+        expect(error.text).toBe(`SearXNG answered HTTP 500: ${"x".repeat(293)}… (cut)`);
+    });
+
+    it("gives no secret of a long error body", async () => {
+        serve(`the engine key is sk-ant-api03-${"a".repeat(400)} and password=hunter2`, 500);
+
+        const error = (await engine.search({ query: "q" }))._unsafeUnwrapErr();
+
+        expect(error.text).toContain("the engine key is");
+        expect(error.text).not.toContain("aaaa");
+        expect(error.text).not.toContain("hunter2");
+    });
+
+    it("leaves out an error body that is too large to look through", async () => {
+        serve("the formats setting holds no json ".repeat(2_000), 500);
+
+        const error = (await engine.search({ query: "q" }))._unsafeUnwrapErr();
+
+        expect(error.text).toBe("SearXNG answered HTTP 500: (a text of 67999 characters, too long to show)");
     });
 
     it("names a retryable status that spent its attempt", async () => {

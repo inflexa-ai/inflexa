@@ -85,7 +85,7 @@ describe("buildOutline", () => {
         };
         const claimEntry = buildOutline(draft).find((entry) => entry.id === "c1");
         expect(claimEntry?.label.length).toBe(80);
-        expect(claimEntry?.label).toBe(`${"x".repeat(79)}…`);
+        expect(claimEntry?.label).toBe(`${"x".repeat(73)}… (cut)`);
     });
 
     it("clips a long title, a long caption, and a long note", () => {
@@ -108,20 +108,20 @@ describe("buildOutline", () => {
         };
         for (const entry of buildOutline(draft)) {
             expect(Array.from(entry.label).length).toBe(80);
-            expect(entry.label.endsWith("…")).toBe(true);
+            expect(entry.label.endsWith("… (cut)")).toBe(true);
         }
     });
 
     it("never splits an astral character across the clip boundary", () => {
-        // The astral character sits at UTF-16 offsets 78 and 79, thus a slice by code unit would keep the
+        // The astral character sits at UTF-16 offsets 72 and 73, where the mark leaves the cut, thus a slice by code unit would keep the
         // high surrogate alone.
-        const prose = `${"y".repeat(78)}\u{1F600}${"z".repeat(50)}`;
+        const prose = `${"y".repeat(72)}\u{1F600}${"z".repeat(50)}`;
         const draft: DraftDocument = {
             title: "Report",
             sections: [{ kind: "section", id: "s1", title: "Intro", blocks: [{ kind: "text", id: "t1", content: { prose } }] }],
         };
         const label = buildOutline(draft).find((entry) => entry.id === "t1")?.label ?? "";
-        expect(label).toBe(`${"y".repeat(78)}\u{1F600}…`);
+        expect(label).toBe(`${"y".repeat(72)}… (cut)`);
         expect(hasLoneHighSurrogate(label)).toBe(false);
     });
 
@@ -226,7 +226,7 @@ describe("buildOutline", () => {
         // A prose of whitespace alone names nothing either, thus the item stands in and it clips as prose.
         const label = buildOutline(draft).find((entry) => entry.id === "t1")?.label ?? "";
         expect(Array.from(label).length).toBe(80);
-        expect(label.endsWith("…")).toBe(true);
+        expect(label.endsWith("… (cut)")).toBe(true);
     });
 
     it("keeps a label that is exactly the clip length whole, with no marker", () => {

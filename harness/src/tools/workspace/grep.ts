@@ -14,7 +14,7 @@ import { posix as posixPath } from "node:path";
 
 import { ok, type Result } from "neverthrow";
 import { presentAt } from "../../lib/present.js";
-import { splitLines } from "../../lib/text.js";
+import { cutText, splitLines } from "../../lib/text.js";
 import { z } from "zod";
 
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
@@ -167,7 +167,7 @@ export function createGrepTool(
                         break;
                     }
                     if (!regex.test(line)) continue;
-                    matches.push({ file, line: index + 1, preview: line.slice(0, DEFAULT_MAX_MATCH_BYTES) });
+                    matches.push({ file, line: index + 1, preview: cutText(line, DEFAULT_MAX_MATCH_BYTES) });
                 }
                 if (matches.length > before && lineage !== undefined) reads.push(lineage.readOf({ target, version }, whole ? bytes : null));
             }

@@ -110,7 +110,8 @@ describe("the sentence of a word", () => {
 
         const { text: sentence, mark } = around(text, "liver");
 
-        expect(sentence.length).toBe(REASON_TEXT_CHARS);
+        expect(sentence.length).toBeLessThanOrEqual(REASON_TEXT_CHARS);
+        expect(sentence.length).toBeGreaterThanOrEqual(REASON_TEXT_CHARS - " b".length);
         expect(mark).toBe("liver");
     });
 

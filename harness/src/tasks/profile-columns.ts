@@ -13,6 +13,7 @@ import type { DetectedSets } from "../input-scan/set-types.js";
 import { presentAt } from "../lib/present.js";
 import { scanMembers, valuesOf } from "../notes/note-targets.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
+import { cutText } from "../lib/text.js";
 
 /** The most characters of one sampled value: a cell can hold a whole text. */
 const MAX_SAMPLE_CHARS = 200;
@@ -71,7 +72,7 @@ export async function readColumns(
             if (found === undefined) return { kind: "unreadable" };
             if (found.cells === undefined) return { kind: "no_column", columns: found.columns };
             const { distinct, sample } = valuesOf(found.cells);
-            return { kind: "values", values: { distinct, sample: sample.map((value) => value.slice(0, MAX_SAMPLE_CHARS)), wholeFile: found.wholeFile } };
+            return { kind: "values", values: { distinct, sample: sample.map((value) => cutText(value, MAX_SAMPLE_CHARS)), wholeFile: found.wholeFile } };
         },
     );
     for (const [index, { key }] of held.entries()) {

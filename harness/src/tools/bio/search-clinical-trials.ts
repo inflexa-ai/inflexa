@@ -13,6 +13,7 @@ import { z } from "zod";
 
 import { defineTool, type ToolError } from "../define-tool.js";
 import { getTrialDetails, searchTrials, type ClinicalTrial, type TrialDetails } from "../lib/clinical-trials-client.js";
+import { wordIndex } from "../../lib/text.js";
 
 /** briefSummary preview length when `includeSummaries` is off. */
 const SUMMARY_PREVIEW_CHARS = 300;
@@ -108,7 +109,7 @@ export const searchClinicalTrialsTool = defineTool({
             ? result.trials
             : result.trials.map(({ detailedDescription: _detailedDescription, ...trial }) => ({
                   ...trial,
-                  briefSummary: trial.briefSummary === null ? null : trial.briefSummary.slice(0, SUMMARY_PREVIEW_CHARS),
+                  briefSummary: trial.briefSummary === null ? null : trial.briefSummary.slice(0, wordIndex(trial.briefSummary, SUMMARY_PREVIEW_CHARS, -1)),
                   summaryTruncated: (trial.briefSummary?.length ?? 0) > SUMMARY_PREVIEW_CHARS,
               }));
         return ok({ totalFound: result.totalFound, trials });

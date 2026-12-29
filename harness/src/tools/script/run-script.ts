@@ -59,6 +59,7 @@ import { ScriptFileEffectSchema } from "./file-tools.js";
 import { recordScriptRun, type ScriptFailure } from "./metrics.js";
 import type { ScratchFile, ScriptRead, ScriptRunRecord, ScriptScratch } from "./scratch.js";
 import { analysisScopeOf, type AnalysisScope } from "../../auth/types.js";
+import { cutMiddle, cutText } from "../../lib/text.js";
 
 export const RUN_SCRIPT_TOOL_ID = "run_script";
 
@@ -163,12 +164,6 @@ export type RunScriptOutput = {
     /** Each file that the script derived, analysis-root-relative. */
     readonly files?: readonly string[];
 };
-
-function bounded(text: string): string {
-    if (text.length <= MAX_RESULT_CHARS) return text;
-    const half = MAX_RESULT_CHARS / 2;
-    return `${text.slice(0, half)}\n[... ${text.length - MAX_RESULT_CHARS} characters cut ...]\n${text.slice(-half)}`;
-}
 
 /** The JSON form of the value that a script returned: the plain data, without the symbol keys of the loop. */
 function plainJson(value: unknown): unknown {
@@ -423,7 +418,7 @@ async function runNestedCall(
             await finish(
                 "ok",
                 computeResultDetail(tool, parsed.data, result.value, log) ?? detail,
-                noted.success ? noted.data.note.slice(0, CALL_NOTE_CHARS) : undefined,
+                noted.success ? cutText(noted.data.note, CALL_NOTE_CHARS) : undefined,
             );
             return result.value;
         });
@@ -943,11 +938,12 @@ function buildRunScriptTool(
                 const reads = state.snapshotReads();
                 const writes = state.snapshotWrites();
                 const nested = state.snapshotNested();
-                const output = bounded(
+                const output = cutMiddle(
                     result.output
                         .filter((item) => item.type === "text")
                         .map((item) => item.text)
                         .join("\n"),
+                    MAX_RESULT_CHARS,
                 );
                 const failure = result.ok ? "none" : failureOf(result.error);
                 recordScriptRun(caller.agentId, failure);

@@ -20,12 +20,10 @@ import { locate } from "./draft-operations.js";
 import { AuthoringBlockSchema, type AuthoringAtomBlock } from "./authoring-grammar.js";
 import type { DraftBlock, DraftDocument } from "./draft.js";
 import { stripReferenceHashes } from "./reference-stamp.js";
+import { cutText } from "../lib/text.js";
 
-/** The label keeps a prose head of at most this many code points. A clipped label ends with the marker. */
+/** The most characters of a label. */
 const PROSE_CLIP = 80;
-
-/** The marker that a clipped label ends with. It counts toward `PROSE_CLIP`. */
-const CLIP_MARKER = "…";
 
 /**
  * One outline entry. It carries the id, the kind, the nesting depth, and a short label. A top-level
@@ -56,25 +54,6 @@ export type ShallowSection = {
 export type ReadableBlock = AuthoringAtomBlock | ShallowSection;
 
 /**
- * Clip a label to `PROSE_CLIP` code points, and mark a clipped label.
- *
- * The cut counts code points and not UTF-16 units, because a cut at a fixed index splits a surrogate pair
- * whenever an astral character straddles the boundary. A lone surrogate has no UTF-8 encoding, thus the
- * agent would read a replacement character in place of the character the author wrote.
- *
- * A clipped label carries the marker, because a bare head and a whole short label read the same. Without
- * the marker the agent cannot tell whether the prose ends there, and it acts on a truncated claim as if it
- * were the whole one.
- */
-function clip(text: string): string {
-    const points = Array.from(text);
-    if (points.length <= PROSE_CLIP) {
-        return text;
-    }
-    return `${points.slice(0, PROSE_CLIP - CLIP_MARKER.length).join("")}${CLIP_MARKER}`;
-}
-
-/**
  * The short label of one block.
  *
  * A section, a metric, a table, and a chart give a titled name. A figure and a citation give a caption or
@@ -89,28 +68,28 @@ function clip(text: string): string {
 function labelOf(block: DraftBlock): string {
     switch (block.kind) {
         case "section":
-            return clip(block.title);
+            return cutText(block.title, PROSE_CLIP);
         case "metric":
-            return clip(block.label);
+            return cutText(block.label, PROSE_CLIP);
         case "table":
-            return clip(block.title ?? "");
+            return cutText(block.title ?? "", PROSE_CLIP);
         case "chart":
-            return clip(block.title ?? "");
+            return cutText(block.title ?? "", PROSE_CLIP);
         case "figure":
-            return clip(block.caption ?? "");
+            return cutText(block.caption ?? "", PROSE_CLIP);
         case "citation":
-            return clip(block.note ?? "");
+            return cutText(block.note ?? "", PROSE_CLIP);
         case "text": {
             const prose = block.content.prose;
             if (prose.trim().length > 0) {
-                return clip(prose);
+                return cutText(prose, PROSE_CLIP);
             }
             // An item passes the grammar with one space in it, thus the first item can name nothing. The
             // walk takes the first item that holds text, and a list of blank items gives an empty label.
-            return clip(block.content.list?.items.find((item) => item.trim().length > 0) ?? "");
+            return cutText(block.content.list?.items.find((item) => item.trim().length > 0) ?? "", PROSE_CLIP);
         }
         case "claim":
-            return clip(block.content.prose);
+            return cutText(block.content.prose, PROSE_CLIP);
     }
 }
 

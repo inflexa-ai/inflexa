@@ -1190,7 +1190,7 @@ describe("createPostgresMemory", () => {
                 memory: createPostgresMemory({ pool }),
             } as const;
             const [card] = await contextRecordsFor({ ...report, ...viewer }, []);
-            expect(card?.content).toBe(["[Preferences from earlier chats]", ...preferences].join("\n"));
+            expect(card?.content).toBe(["[Preferences from earlier chats]", "Your preferences:", "- (Older entries are not here.)", ...shown].join("\n"));
         });
 
         it("A recall with the replaced preferences", async () => {

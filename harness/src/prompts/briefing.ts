@@ -31,6 +31,7 @@ import { isTemplateStep, stepTemplateOf, type AnalysisStep, type ClaimView } fro
 import type { FileNotStored } from "../state/step-executions.js";
 import type { TemplateParameter } from "../tools/knowledge/client.js";
 import type { TemplateBindingValue } from "../tools/knowledge/run-template.js";
+import { cutText } from "../lib/text.js";
 
 // ── Bounds ────────────────────────────────────────────────────────────
 
@@ -117,13 +118,6 @@ function section(heading: string, body: string): string {
 
 function bullets(items: readonly string[]): string {
     return items.map((i) => `- ${i}`).join("\n");
-}
-
-/** Clamp to `max` chars, marking any elision with an ellipsis. */
-function clamp(text: string, max: number): string {
-    if (text.length <= max) return text;
-    if (max <= 1) return "";
-    return text.slice(0, max - 1).trimEnd() + "…";
 }
 
 // ── (1) Task ──────────────────────────────────────────────────────────
@@ -231,7 +225,7 @@ function renderClaims(ids: readonly string[], views: readonly ClaimView[]): stri
         ...ids.map((id) => {
             const view = viewById.get(id);
             if (!view) return `  - ${id}`;
-            const text = clamp((view.title ?? view.statement).trim(), CLAIM_TITLE_MAX_CHARS);
+            const text = cutText((view.title ?? view.statement).trim(), CLAIM_TITLE_MAX_CHARS);
             return `  - ${id} (${view.strength}): ${text}`;
         }),
     ];
@@ -274,7 +268,7 @@ export function emptyStepMemory(): StepMemory {
  * has no memory tool.
  */
 export function renderMemory(memory: StepMemory): string {
-    const goal = clamp(memory.goal.trim(), STEP_MEMORY_LIMITS.goalChars);
+    const goal = cutText(memory.goal.trim(), STEP_MEMORY_LIMITS.goalChars);
     const all = memory.constraints.filter((c) => c.text.trim().length > 0);
     const shown = all.slice(Math.max(0, all.length - STEP_MEMORY_LIMITS.constraints));
     if (goal.length === 0 && shown.length === 0) return "";
@@ -285,7 +279,7 @@ export function renderMemory(memory: StepMemory): string {
     ];
     if (goal.length > 0) parts.push(`Goal: ${goal}`);
     if (shown.length > 0) {
-        const lines = shown.map((c) => `(${c.origin}) ${clamp(c.text.trim(), STEP_MEMORY_LIMITS.entryChars)}`);
+        const lines = shown.map((c) => `(${c.origin}) ${cutText(c.text.trim(), STEP_MEMORY_LIMITS.entryChars)}`);
         const omitted = all.length - shown.length;
         if (omitted > 0) lines.push(`(+${omitted} older ${omitted === 1 ? "constraint" : "constraints"} not shown)`);
         parts.push(`Constraints:\n${bullets(lines)}`);
@@ -302,7 +296,7 @@ export const REQUEST_CHARS = 8000;
  * value, or the shape of an entry of a deliverable that the plan only names.
  */
 export function renderRequest(request: string | undefined): string {
-    const text = clamp((request ?? "").trim(), REQUEST_CHARS);
+    const text = cutText((request ?? "").trim(), REQUEST_CHARS);
     if (text.length === 0) return "";
     return section(
         "The request of the analysis",
@@ -391,7 +385,7 @@ function renderSlot(slot: TemplateParameter): string {
     if (slot.enum && slot.enum.length > 0) tail.push(`Permitted: ${slot.enum.map(slotValue).join(", ")}.`);
     if (slot.pattern) tail.push(`Pattern: \`${slot.pattern}\`.`);
 
-    const description = clamp(slot.description.trim(), TEMPLATE_SLOT_DESCRIPTION_MAX_CHARS);
+    const description = cutText(slot.description.trim(), TEMPLATE_SLOT_DESCRIPTION_MAX_CHARS);
     return `\`${slot.name}\` (${facts.join("; ")})${description ? `: ${description}` : ""}${tail.length > 0 ? ` ${tail.join(" ")}` : ""}`;
 }
 
@@ -416,7 +410,7 @@ export function renderTemplateContract(brief: TemplateBrief | undefined): string
     }
     const blocks: string[] = [lead.join("\n")];
 
-    if (brief.notes) blocks.push(`Notes of the template (the input requirements of the script):\n${clamp(brief.notes, TEMPLATE_NOTES_MAX_CHARS)}`);
+    if (brief.notes) blocks.push(`Notes of the template (the input requirements of the script):\n${cutText(brief.notes, TEMPLATE_NOTES_MAX_CHARS)}`);
 
     const adaptable = brief.slots.filter((slot) => slot.adaptable);
     if (adaptable.length > 0) {
@@ -593,7 +587,7 @@ function renderHandoff(handoff: UpstreamHandoff): string {
         lines.push("This step completed, but its summary is missing. Read its files for its results.");
     } else {
         const whole = handoff.summary.markdown.trim();
-        const shown = clamp(whole, UPSTREAM_SUMMARY_MAX_CHARS);
+        const shown = cutText(whole, UPSTREAM_SUMMARY_MAX_CHARS);
         lines.push(
             shown,
             shown === whole ? `- The text above is the whole summary, from \`${handoff.summary.path}\`` : `- Full summary: \`${handoff.summary.path}\``,

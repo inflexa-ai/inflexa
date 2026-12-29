@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
+import { z } from "zod";
 
 import type { KeptToolOutput, ToolOutputStore } from "../../loop/tool-output.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
@@ -38,6 +39,30 @@ describe("createReadToolOutputTool", () => {
         expect(tool.id).toBe("read_tool_output");
         expect(tool.describeCall?.({ ref: REF })).toBe(REF);
         expect(tool.describeCall?.({ ref: REF, pattern: "Traceback" })).toBe(`Traceback in ${REF}`);
+    });
+
+    it("never gives more than the asked window, also when a word is longer than it", async () => {
+        const store = storeWith("SMG107 SMG108 SMG109");
+        expect(await read(store, { ref: REF, offset: 8, limit: 2 })).toMatchObject({ text: "MG", end: 10 });
+        expect(await read(store, { ref: REF, limit: 10 })).toMatchObject({ text: "SMG107 " });
+    });
+
+    it("searches each character of the asked window", async () => {
+        const store = storeWith("SMG107 SMG108 SMG109");
+        expect(await read(store, { ref: REF, limit: 12, pattern: "SMG10" })).toMatchObject({ matches: [{ offset: 0 }, { offset: 7 }], end: 12 });
+    });
+
+    it("ends a page and the text around a match between two words, and the next page goes on from there", async () => {
+        const words = Array.from({ length: 200 }, (_, at) => `SMG${String(101 + at)}`);
+        const store = storeWith(words.join(" "));
+        const Page = z.object({ text: z.string(), end: z.number() });
+        const first = Page.parse(await read(store, { ref: REF, limit: 100 }));
+        const second = Page.parse(await read(store, { ref: REF, offset: first.end, limit: 100 }));
+        const { matches } = z.object({ matches: z.tuple([z.object({ text: z.string() })]) }).parse(await read(store, { ref: REF, pattern: "SMG200" }));
+
+        const shown = [first.text, second.text, matches[0].text].flatMap((text) => text.trim().split(" "));
+        expect(shown.filter((name) => !words.includes(name))).toEqual([]);
+        expect(`${first.text}${second.text}`).toBe(words.join(" ").slice(0, second.end));
     });
 
     it("gives no chart of draw_chart, because its view needs a decision for each file", async () => {
