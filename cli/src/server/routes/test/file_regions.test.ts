@@ -25,7 +25,6 @@ import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import { fileRegionRoutes, type FileRegionRouteOpts } from "../file_regions.ts";
 
-const listShape = z.strictObject({ regions: z.array(z.looseObject({ id: z.string(), name: z.string() })) });
 const CORNERS = [
     [0, 0],
     [10.5, 2],
@@ -49,9 +48,10 @@ const store: Omit<FileRegionRouteOpts, "sourcesDir"> = {
         stored.push({ file, region: made });
         return okAsync(made);
     },
-    update: (_q, { projectId, regionId, name, place, versionTag }) => {
+    update: (_q, { projectId, regionId, updatedAt, name, place, versionTag }) => {
         const row = stored.find((r) => r.file.projectId === projectId && r.region.id === regionId);
         if (row === undefined) return okAsync(null);
+        if (updatedAt !== row.region.updatedAt) return errAsync({ type: "stale_revision", region: row.region });
         if (tooLarge) return errAsync({ type: "region_size_limit_reached" });
         if (place !== undefined && place.kind !== row.region.place.kind) return errAsync({ type: "region_kind_fixed" });
         row.region = {
@@ -59,6 +59,7 @@ const store: Omit<FileRegionRouteOpts, "sourcesDir"> = {
             name: name ?? row.region.name,
             place: place ?? row.region.place,
             versionTag: versionTag === undefined ? row.region.versionTag : versionTag,
+            updatedAt: new Date(Date.parse(updatedAt) + 1).toISOString(),
         };
         return okAsync(row.region);
     },
@@ -135,16 +136,28 @@ async function add(path: string, project = p1, change: Record<string, unknown> =
     return call("POST", project, "", { ...REGION, path, ...change });
 }
 
-async function added(path: string, project = p1, change: Record<string, unknown> = {}): Promise<{ id: string; name: string }> {
+type Shown = { id: string; name: string; updatedAt: string };
+const shownShape = z.looseObject({ id: z.string(), name: z.string(), updatedAt: z.string() });
+
+async function added(path: string, project = p1, change: Record<string, unknown> = {}): Promise<Shown> {
     const response = await add(path, project, change);
     expect(response.status).toBe(201);
-    return z.looseObject({ id: z.string(), name: z.string() }).parse(await jsonBody(response));
+    return shownShape.parse(await jsonBody(response));
 }
 
-async function regionsOf(path: string, project = p1): Promise<{ id: string; name: string }[]> {
+/** Change a region as the list gives it now. */
+async function change(path: string, id: string, body: Record<string, unknown>): Promise<Response> {
+    const { updatedAt } = present(
+        (await regionsOf(path)).find((region) => region.id === id),
+        "the region in the list",
+    );
+    return call("PATCH", p1, `/${id}`, { updatedAt, ...body });
+}
+
+async function regionsOf(path: string, project = p1): Promise<Shown[]> {
     const response = await call("GET", project, `?path=${encodeURIComponent(path)}`);
     expect(response.status).toBe(200);
-    return listShape.parse(await jsonBody(response)).regions;
+    return z.strictObject({ regions: z.array(shownShape) }).parse(await jsonBody(response)).regions;
 }
 
 async function refusal(response: Response): Promise<[number, string]> {
@@ -269,7 +282,7 @@ describe("the routes", () => {
         const path = file(folder, "de.csv");
         const region = await added(path);
         tooLarge = true;
-        const refused = [await add(path), await call("PATCH", p1, `/${region.id}`, { place: REGION.place, versionTag: null })];
+        const refused = [await add(path), await change(path, region.id, { place: REGION.place, versionTag: null })];
         for (const response of refused) {
             expect([response.status, await errorBody(response)]).toMatchObject([409, { error: "conflict", details: { reason: "region_size_limit_reached" } }]);
         }
@@ -279,39 +292,71 @@ describe("the routes", () => {
     test("a rename gives the region with its new name, and 404 for one that is gone", async () => {
         const path = file(folder, "a.png");
         const region = await added(path);
+        const response = await change(path, region.id, { name: "Margin" });
+        const renamed = shownShape.parse(await jsonBody(response));
+        expect([response.status, renamed]).toEqual([200, { ...region, name: "Margin", updatedAt: renamed.updatedAt }]);
+        const { updatedAt } = renamed;
+        expect(await refusal(await call("PATCH", p1, "/gone", { name: "Margin", updatedAt }))).toEqual([404, "not_found"]);
+        expect(await refusal(await call("PATCH", p1, `/${region.id}`, { name: "", updatedAt }))).toEqual([400, "validation_error"]);
+        expect(await regionsOf(path)).toEqual([renamed]);
+    });
+
+    test("scenario: Two windows with one region", async () => {
+        const path = file(folder, "a.png");
+        await added(path);
+        stored = stored.map((row) => ({ ...row, region: { ...row.region, author: "local" } }));
+        const [open] = await regionsOf(path);
+        const { id, updatedAt } = present(open, "the region that each window opened");
+        expect((await call("PATCH", p1, `/${id}`, { name: "Margin", updatedAt })).status).toBe(200);
+
+        const second = await call("PATCH", p1, `/${id}`, { name: "Edge", updatedAt });
+
+        const [now] = await regionsOf(path);
+        expect(now).toMatchObject({ name: "Margin", author: null });
+        expect([second.status, await jsonBody(second)]).toEqual([
+            409,
+            { error: "stale_revision", message: "Somebody changed this region. Load it again.", region: now },
+        ]);
+    });
+
+    test("scenario: A page from before the update of the server", async () => {
+        const path = file(folder, "a.png");
+        const region = await added(path);
         const response = await call("PATCH", p1, `/${region.id}`, { name: "Margin" });
-        expect([response.status, await jsonBody(response)]).toEqual([200, { ...region, name: "Margin" }]);
-        expect(await refusal(await call("PATCH", p1, "/gone", { name: "Margin" }))).toEqual([404, "not_found"]);
-        expect(await refusal(await call("PATCH", p1, `/${region.id}`, { name: "" }))).toEqual([400, "validation_error"]);
-        expect(await regionsOf(path)).toEqual([{ ...region, name: "Margin" }]);
+        expect([response.status, await errorBody(response)]).toMatchObject([400, { error: "validation_error", message: "Reload the page" }]);
+        const other = await change(path, region.id, { name: "" });
+        expect([other.status, await errorBody(other)]).toMatchObject([400, { message: "A field of the body is not correct." }]);
+        expect(await regionsOf(path)).toEqual([region]);
     });
 
     test("scenario: A new place on a new version of the file", async () => {
         const path = file(folder, "a.png");
         const region = await added(path);
         const place = { ...REGION.place, corners: [...CORNERS, [1, 9]] };
-        const moved = await call("PATCH", p1, `/${region.id}`, { place, versionTag: '"2"' });
-        expect([moved.status, await jsonBody(moved)]).toEqual([200, { ...region, place, versionTag: '"2"' }]);
+        const moved = await change(path, region.id, { place, versionTag: '"2"' });
+        const { updatedAt } = shownShape.parse(await jsonBody(moved.clone()));
+        expect([moved.status, await jsonBody(moved)]).toEqual([200, { ...region, place, versionTag: '"2"', updatedAt }]);
         const { versionTag } = REGION;
-        const both = await call("PATCH", p1, `/${region.id}`, { name: "Margin", place: REGION.place, versionTag });
-        expect([both.status, await jsonBody(both)]).toEqual([200, { ...region, name: "Margin" }]);
+        const both = await change(path, region.id, { name: "Margin", place: REGION.place, versionTag });
+        const now = shownShape.parse(await jsonBody(both));
+        expect([both.status, now]).toEqual([200, { ...region, name: "Margin", updatedAt: now.updatedAt }]);
         const broken = { ...REGION.place, corners: CORNERS.slice(0, 2) };
         for (const body of [{}, { place: broken, versionTag }, { place }, { versionTag }]) {
-            expect([body, await refusal(await call("PATCH", p1, `/${region.id}`, body))]).toEqual([body, [400, "validation_error"]]);
+            expect([body, await refusal(await change(path, region.id, body))]).toEqual([body, [400, "validation_error"]]);
         }
-        const cells = await call("PATCH", p1, `/${region.id}`, { place: { kind: "cells", map: "umap", corners: CORNERS }, versionTag: null });
+        const cells = await change(path, region.id, { place: { kind: "cells", map: "umap", corners: CORNERS }, versionTag: null });
         expect([cells.status, await errorBody(cells)]).toMatchObject([
             400,
             { error: "validation_error", details: { fieldErrors: { place: ["The kind cannot change."] } } },
         ]);
-        expect(await regionsOf(path)).toEqual([{ ...region, name: "Margin" }]);
+        expect(await regionsOf(path)).toEqual([now]);
     });
 
     test("a change and a delete take the path of the file in the query, as the apps send it", async () => {
         const path = file(folder, "a.png");
         const region = await added(path);
         const query = `/${region.id}?path=${encodeURIComponent(path)}`;
-        expect((await call("PATCH", p1, query, { name: "Margin" })).status).toBe(200);
+        expect((await call("PATCH", p1, query, { name: "Margin", updatedAt: region.updatedAt })).status).toBe(200);
         expect((await call("DELETE", p1, query)).status).toBe(204);
         expect(await regionsOf(path)).toEqual([]);
     });
@@ -327,7 +372,7 @@ describe("the routes", () => {
         const path = file(home, ".inflexa", "analyses", "b1", "plot.png");
         const theirs = await added(path, p2);
         expect(await regionsOf(path)).toEqual([]);
-        expect(await refusal(await call("PATCH", p1, `/${theirs.id}`, { name: "Mine" }))).toEqual([404, "not_found"]);
+        expect(await refusal(await call("PATCH", p1, `/${theirs.id}`, { name: "Mine", updatedAt: theirs.updatedAt }))).toEqual([404, "not_found"]);
         expect((await call("DELETE", p1, `/${theirs.id}`)).status).toBe(204);
         expect(await regionsOf(path, p2)).toEqual([theirs]);
     });
