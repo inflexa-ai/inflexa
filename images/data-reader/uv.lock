@@ -110,6 +110,15 @@ wheels = [
 ]
 
 [[package]]
+name = "asciitree"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/f0/0f/c9686d87934dbbd59d9dee7fbcd98d0e9c8f44e0c5d4965a5bd2f4385865/asciitree-1.0.0.tar.gz", hash = "sha256:0c396808c13cab27b60cbe402b99ef37fa681c6b59d337a008719efa201cdd07", size = 4940, upload-time = "2026-10-25T17:50:11.174Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3b/6a/6683d280e053ab42276234ba73e648ce0db8dce40adc5d409e7e27aaa037/asciitree-1.0.0-py3-none-any.whl", hash = "sha256:4ec3e9dbf093e4b52577325071c11c669ad6fb180a78f168962d35b535d3f430", size = 5255, upload-time = "2026-10-25T17:50:10.284Z" },
+]
+
+[[package]]
 name = "ast-serialize"
 version = "0.13.1"
 source = { registry = "https://pypi.org/simple" }
@@ -188,12 +197,39 @@ wheels = [
 ]
 
 [[package]]
+name = "click"
+version = "8.5.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/45/37/edbf1b0707709013c0cf2e8317e03d97ed29bf4cac709fe328904ae92a38/click-8.5.1.tar.gz", hash = "sha256:9bbfada76703fd1d784b83eea012e3e8c6a001a876543ef104fa56aaaeb072b4", size = 399151, upload-time = "2026-11-06T17:37:01.021Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/31/7d/164b7ffc8624fe9efb4221bf9af485d5c1e41b9ae118045d2b6dc5457d8b/click-8.5.1-py3-none-any.whl", hash = "sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37", size = 126163, upload-time = "2026-11-06T17:36:59.287Z" },
+]
+
+[[package]]
 name = "colorama"
 version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d8/53/6f443c9a4a8358a93a6792e2acffb9d9d5cb0a5cfd8802644b7b1c9a02e4/colorama-0.4.6.tar.gz", hash = "sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44", size = 27697, upload-time = "2022-10-25T02:36:22.414Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl", hash = "sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6", size = 25335, upload-time = "2022-10-25T02:36:20.889Z" },
+]
+
+[[package]]
+name = "cooler"
+version = "0.12.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "asciitree" },
+    { name = "click" },
+    { name = "h5py" },
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "pyyaml" },
+    { name = "scipy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/39/5d/0e74febdeb6ab16bc9748aa7e03c608e3a1d28e0b0356c265fb5f8e8f495/cooler-0.12.1.tar.gz", hash = "sha256:0298597dd630e77883314f795255abb815774a76732bcc8a4d3b2adc4bb3d05e", size = 11522245, upload-time = "2026-10-28T16:31:23.007Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/12/5e/b6657136c5fd27a5b20162d90462d613c55f3e55804c34d1d2fc976d9350/cooler-0.12.1-py3-none-any.whl", hash = "sha256:2d48b6e4cfbc10e3ef3e3a32ca51029806ed4a7ec4734b924b3d50ebf7780234", size = 122860, upload-time = "2026-10-28T16:31:20.973Z" },
 ]
 
 [[package]]
@@ -262,6 +298,7 @@ dependencies = [
     { name = "openreadout" },
     { name = "pillow" },
     { name = "pyjwt" },
+    { name = "pyreadstat" },
     { name = "pyseccomp" },
     { name = "python-calamine" },
     { name = "yarl" },
@@ -270,6 +307,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "anndata" },
+    { name = "cooler" },
     { name = "imagecodecs" },
     { name = "mudata" },
     { name = "mypy" },
@@ -291,6 +329,7 @@ requires-dist = [
     { name = "openreadout", specifier = "==0.4.0" },
     { name = "pillow" },
     { name = "pyjwt" },
+    { name = "pyreadstat" },
     { name = "pyseccomp" },
     { name = "python-calamine" },
     { name = "yarl" },
@@ -299,6 +338,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "anndata" },
+    { name = "cooler" },
     { name = "imagecodecs" },
     { name = "mudata" },
     { name = "mypy" },
@@ -602,6 +642,15 @@ wheels = [
 ]
 
 [[package]]
+name = "narwhals"
+version = "2.31.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/bd/9c/99e9985bc677f8ec846638c3ba2bc359ffa26f73bf5e598168b5dcfcd39d/narwhals-2.31.0.tar.gz", hash = "sha256:f41ade477d3e252841b2dc89b6085933f598560859fc32413f8b0dab636a8aec", size = 798666, upload-time = "2026-12-08T16:39:52.325Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c5/2f/297c88698964b0d8453bd95848228729418334c2754fdeecb0f1de3a4e44/narwhals-2.31.0-py3-none-any.whl", hash = "sha256:0c24d825592f8dee23e9fc869d7a129456481f6e7708def3091d04f68efafde6", size = 510583, upload-time = "2026-12-08T16:39:50.454Z" },
+]
+
+[[package]]
 name = "natsort"
 version = "8.4.0"
 source = { registry = "https://pypi.org/simple" }
@@ -854,6 +903,24 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/43/ea/5194e52748b0da83d71e082d75496eaec6e58f419f5e184786ded517e6a9/pyjwt-2.15.1.tar.gz", hash = "sha256:4f259e80cdfb6b3fc18a7de51fd1ef9ec79652f25019bae68975ca2468a34df8", size = 121252, upload-time = "2026-09-28T18:40:42.598Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/50/ca/44de4e75f8aadc457f0634be3b542815078ded46dca30efb960edeecad6e/pyjwt-2.15.1-py3-none-any.whl", hash = "sha256:42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193", size = 33860, upload-time = "2026-09-28T18:40:41.429Z" },
+]
+
+[[package]]
+name = "pyreadstat"
+version = "1.3.9"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "narwhals" },
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/4a/f2/38ee637ef385a18b2dc08fdd735cc8b056ab52ad363e9a9e0c7ebd603ed6/pyreadstat-1.3.9.tar.gz", hash = "sha256:1fbae3cb41258f26729f64c9eaf9b1a5573b8eb563d75f56de260e674863aa70", size = 599280, upload-time = "2026-12-21T16:23:52.685Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2a/17/42afb771779960e8058900d6c7a77b427053aba94b91e78d94ad430202f4/pyreadstat-1.3.9-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:a7b304e6854405d62526e6209129ebc1e49e536b05f1ff0317192ad0bf8ea7f2", size = 858295, upload-time = "2026-12-21T16:23:24.984Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/2a/e57b3e0d76984757e3ab7934f00ce0698d1cd38cb46de62bb1f53240b0b3/pyreadstat-1.3.9-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:3c14142c9049f9a343c454f7752bc4c3a4da2214713b401c724e61ff04831d14", size = 831203, upload-time = "2026-12-21T16:23:26.236Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/ac/70c6bc9d830b3c74a471524f648d58bd2136ddb240e8c8674af39d763d4f/pyreadstat-1.3.9-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:464d1942d388023ed9e9ad22b2dcaef0e32b4c203cca23c8aa2b80392b4a3fd6", size = 2866799, upload-time = "2026-12-21T16:23:27.789Z" },
+    { url = "https://files.pythonhosted.org/packages/06/f2/72d9207f5b00537bfaafd47a1adc5c8ed972b9b5acbb458b127bb5831fd5/pyreadstat-1.3.9-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a4b461e850f34768ea4beab1bc4f931fb023ddd4cdcc4fe2ad57548f73233994", size = 2942009, upload-time = "2026-12-21T16:23:29.713Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/11/1207762be78b3c7048cf2af945c3d2277a4e939e24743530aed2de24396b/pyreadstat-1.3.9-cp313-cp313-win_amd64.whl", hash = "sha256:f43f3d766c2486e21103f54b681385707cc33207722a265404d541d1152a5749", size = 2200668, upload-time = "2026-12-21T16:23:31.588Z" },
+    { url = "https://files.pythonhosted.org/packages/90/1d/fb02700164a022b32b9df135e7110169f3dc3ebea3c5ed19479a4d811e8b/pyreadstat-1.3.9-cp313-cp313-win_arm64.whl", hash = "sha256:be89c618b15f44db2a0898fe829d71c95b03a21a83d00db683cf0be2fc18a643", size = 2167195, upload-time = "2026-12-21T16:23:32.938Z" },
 ]
 
 [[package]]

@@ -13,7 +13,7 @@ from PIL import Image as Picture
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Array
 from data_reader.limits import ANSWER_BYTES, BAND_BYTES, GIB, PLANE_BYTES, STORAGE_WAITS, STRIP_BYTES, TILE, WHOLE_PLANE_BYTES
-from data_reader.microscopes import CZI, LIF, ND2, OneSegment, frames_of, vendor_of
+from data_reader.microscopes import CZI, GEL, LIF, ND2, OneSegment, frames_of, vendor_of
 from data_reader.remote import Range, Remote
 from data_reader.report import Report
 from data_reader.request import Read
@@ -37,7 +37,17 @@ from data_reader.wire import binary
 
 # The kinds of TIFF that have a test, by their name in the library.
 _NDPI = "ndpi"
-_FORMATS = {"ome-tiff": "ome-tiff", "plain": "tiff", "imagej": "imagej", "aperio-svs": "svs", "hamamatsu-ndpi": _NDPI}
+_LSM = "lsm"
+_FORMATS = {
+    "ome-tiff": "ome-tiff",
+    "plain": "tiff",
+    "imagej": "imagej",
+    "aperio-svs": "svs",
+    "hamamatsu-ndpi": _NDPI,
+    "zeiss-lsm": _LSM,
+    "perkinelmer-qptiff": "qptiff",
+    "leica-scn": "leica-scn",
+}
 # The places in a larger file need 64 bits, and the library reads 32 of them.
 _LARGEST_NDPI = 4 * GIB
 
@@ -46,7 +56,7 @@ _NOT_COMPRESSED, _JPEG = 1, 7
 _WITH_YCBCR = {6, _JPEG, 33003}
 _ONE_PLANE_FOR_EACH_SAMPLE = 2
 # Gray where 0 is black, red with green and blue, and the colors of JPEG, which the library turns into red, green, and blue.
-_GRAY, _RGB, _YCBCR = 1, 2, 6
+_GRAY, _RGB, _TABLE, _YCBCR = 1, 2, 3, 6
 _RGB_NAMES = ("Red", "Green", "Blue", "Alpha")
 _JPEG_QUALITY = 90
 # What the header of an answer takes for a tile and for an array, at most.
@@ -209,7 +219,8 @@ class Images:
         makes other levels from."""
         pages = [tiff.tags(place) for place in sorted(self._pages[at])]
         colors = {tags.get(COLORS) for tags in pages}
-        is_gray = colors == {_GRAY}
+        # A page of an LSM has a table of the colors for the screen, and its numbers are the ones of the detector.
+        is_gray = colors <= ({_GRAY, _TABLE} if self._report.format == _LSM else {_GRAY})
         if not is_gray and not colors <= {_RGB, _YCBCR}:
             raise ReadError("unsupported", "colors")
         if any(tags[COLORS] == _YCBCR and tags.get(COMPRESSION) not in _WITH_YCBCR for tags in pages):
@@ -259,6 +270,8 @@ class Images:
                 return ReadError("unsupported", "layout")
             # A frame of an ND2 holds all its channels.
             plane = max(plane * channels, self._frames.frame_bytes)
+        elif self._vendor == GEL:
+            pass
         # The library reads each channel of a LIF in the type of the first one. It tells the count of bits only when all channels agree.
         elif channels > 1 and "bits_significant" not in extra:
             return ReadError("unsupported", "layout")

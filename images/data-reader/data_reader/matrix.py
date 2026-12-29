@@ -3,7 +3,7 @@
 import math
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import cache
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 import h5py
 import numpy as np
@@ -15,6 +15,10 @@ from data_reader.remote import Range
 
 _WINDOW_BYTES = 64 * MIB
 _UNIT = 64 * KIB
+# The stored numbers that a sparse matrix unpacks at a time. Each takes up to 40 bytes with its place and its cell.
+_NUMBERS = 4 << 20
+# More do not fit into the time of a read, when it needs each of them.
+_MOST_NUMBERS = 1_000_000_000
 
 
 class Matrix(Protocol):
@@ -25,6 +29,51 @@ class Matrix(Protocol):
 
     def features(self, places: Sequence[int], rows: Array) -> Array:
         """The numbers of each feature, for each of the rows."""
+
+
+class Totals(NamedTuple):
+    """For each cell, the sum of its numbers, and how many of them are not 0."""
+
+    sums: Array
+    counts: Array
+
+    def add(self, cells: Array, numbers: Array) -> None:
+        size = len(self.sums)
+        self.sums[:] += np.bincount(cells, numbers, size)
+        self.counts[:] += np.bincount(cells[numbers != 0], minlength=size)
+
+
+def no_totals(cells: int) -> Totals:
+    if 16 * cells > MIB << 8:
+        raise ReadError("too-large", "address_space", needed=16 * cells)
+    return Totals(np.zeros(cells), np.zeros(cells, "i8"))
+
+
+class Places:
+    """Refuses a matrix that has one place two times, because its cell would have one gene more than it has.
+
+    It takes the numbers in pieces, and keeps the ones of the last cell and of the last feature for the next piece. This finds each such
+    place only in a matrix that is in the order of its cells or of its features, thus it refuses each other one.
+    """
+
+    def __init__(self, features: int) -> None:
+        self._features, self._last = features, np.empty(0, "i8")
+        self._is_by_cell = self._is_by_feature = True
+
+    def add(self, cells: Array, features: Array) -> None:
+        if not len(cells):
+            return
+        places = np.concatenate([self._last, cells * self._features + features])
+        by_cell, by_feature = np.divmod(places, self._features)
+        self._is_by_cell &= bool((by_cell[1:] >= by_cell[:-1]).all())
+        self._is_by_feature &= bool((by_feature[1:] >= by_feature[:-1]).all())
+        if not self._is_by_cell and not self._is_by_feature:
+            raise ReadError("unsupported", "layout")
+        if (places[1:] <= places[:-1]).any():
+            in_order = np.sort(places)
+            if (in_order[1:] == in_order[:-1]).any():
+                raise ReadError("unsupported", "layout")
+        self._last = places[(by_cell == by_cell[-1]) | (by_feature == by_feature[-1])]
 
 
 class SparseByFeature:
@@ -81,7 +130,7 @@ class SparseByCell:
 
         found = np.zeros((len(places), len(kept)), dtype=self._data.dtype)
         for window in _windows(self._hdf5, units, spans):
-            for a, b in _runs(window):
+            for a, b in self._pieces(window):
                 self._add(found, places, starts, kept, (a * self._unit, min(b * self._unit, length)))
         return in_order(found, back)
 
@@ -95,6 +144,37 @@ class SparseByCell:
             if mine.any():
                 numbers = self._hdf5.held(self._data, (piece,)) if numbers is None else numbers
                 np.add.at(found_of, at_of[mine], numbers[held[mine]])
+
+    def totals(self, held: Array) -> Totals:
+        """The totals of each cell over the features that `held` marks."""
+        starts, found, places = self._starts(), no_totals(len(self._starts()) - 1), Places(self._features)
+        both, length = (self._indices, self._data), int(starts[-1])
+        count = math.ceil(length / self._unit)
+        if length > _MOST_NUMBERS or count > _NUMBERS:
+            raise ReadError("too-large", "address_space", needed=length)
+        units = np.arange(count)
+
+        def box(a: int, b: int) -> tuple[Range]:
+            return ((a * self._unit, min(b * self._unit, length)),)
+
+        def spans(some: Array) -> list[Range]:
+            return [span for a, b in _runs(some) for data in both for span in self._hdf5.spans(data, box(a, b))]
+
+        for window in _windows(self._hdf5, units, spans):
+            for a, b in self._pieces(window):
+                [(first, end)] = box(a, b)
+                features = within(self._hdf5.held(self._indices, box(a, b)), 0, self._features - 1)
+                cells = np.searchsorted(starts, np.arange(first, end), side="right") - 1
+                places.add(cells, features)
+                mine = held[features]
+                found.add(cells[mine], self._hdf5.held(self._data, box(a, b))[mine])
+        return found
+
+    def _pieces(self, window: Array) -> Iterator[tuple[int, int]]:
+        step = max(1, _NUMBERS // self._unit)
+        for first, end in _runs(window):
+            for at in range(first, end, step):
+                yield at, min(at + step, end)
 
     def _units(self, starts: Array, ends: Array) -> Array:
         """The pieces of the stored numbers that hold a number of these cells."""
