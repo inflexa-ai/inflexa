@@ -24,7 +24,7 @@ const SEEN = "they can see it";
 const CHANGED = "it changed in the tab that they had open: say that it changed, not that it is open";
 const READY = "it is ready in a tab beside the chat, and another tab can be in front of it: say that it is ready, not that it is open";
 const CARD = "a card: nothing is open until they open it";
-const PLAIN_CARD = "a card of the plain file: it shows nothing of what you set, thus do not say that it does";
+const PLAIN_CARD = "a card of the plain file: nothing is open until they open it, and it shows nothing of what you set, thus do not say that it does";
 
 let root: string;
 
