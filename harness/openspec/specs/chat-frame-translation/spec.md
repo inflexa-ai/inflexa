@@ -399,6 +399,6 @@ The display recorder of a turn workflow MUST build the display projection of a r
 
 #### Scenario: A replayed tool call keeps its card
 
-- **GIVEN** a round whose `show_plan` call completed, and then the host stopped before the round write
+- **GIVEN** a round whose `show` call completed, and then the host stopped before the round write
 - **WHEN** the turn recovers and stores the round
 - **THEN** the stored display of the round holds the plan card and the tool part of the call, one time each

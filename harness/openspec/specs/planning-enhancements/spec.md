@@ -450,7 +450,7 @@ The planner run MUST have a step cap that `PLANNER_MAX_ITERATIONS` owns. When th
 
 ### Requirement: The chat shows the plan of a planner
 
-A planner MUST NOT emit a `data-plan` part, in the call and in the background. The report of a planner gives the planId and the outline of the plan. The conversation prompt MUST tell the agent to show the plan with `show_plan` when the planner reports. The claim views of an accepted plan MUST be on the stored plan, thus the card of `show_plan` carries them. The result that the model gets MUST give only the titles of the claims.
+A planner MUST NOT emit a `data-plan` part, in the call and in the background. The report of a planner gives the planId and the outline of the plan. The conversation prompt MUST tell the agent to show the plan with `show` when the planner reports. The claim views of an accepted plan MUST be on the stored plan, thus the card of `show` carries them. The result that the model gets MUST give only the titles of the claims.
 
 #### Scenario: A completed plan shows no card by itself
 
