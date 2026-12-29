@@ -297,7 +297,7 @@ The recorder MUST send each kept fact to the log of the host, signed, in the ord
 
 ### Requirement: An entry that the log refuses becomes a gap
 
-When the log refuses one entry for a defect of that entry, the recorder MUST send a `gap` in its place, with a reason, and it MUST keep the content of the fact in the store. Each other entry MUST reach the log. A `gap` that the log has already MUST end the work on the fact.
+When the log refuses one entry for a defect of that entry, the recorder MUST send a `gap` in its place, with a reason, and it MUST keep the content of the fact in the store while the analysis is not purged. Each other entry MUST reach the log. A `gap` that the log has already MUST end the work on the fact.
 
 #### Scenario: The log has another content for a fact
 
