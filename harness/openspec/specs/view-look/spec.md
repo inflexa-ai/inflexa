@@ -7,7 +7,7 @@ A person changes how the open chart looks, and the view keeps it. This capabilit
 
 ### Requirement: A chart draws the settings of its view
 
-A volcano plot, an MA plot, and a scatter plot MUST draw the axes, the labels, and the look of the view, in the picture of the agent and in the plot of the app. A bar chart, a line chart, a histogram, and a box plot MUST draw the axes and the look, but the parts that the next requirement names. A view that sets none of them MUST give the chart of its type with no settings. Each other type of chart MUST name the set members in `leftOut` and draw none of them.
+A volcano plot, an MA plot, and a scatter plot MUST draw the axes, the labels, and the look of the view, in the picture of the agent and in the plot of the app. A bar chart, a stacked bar, a normalized bar, a line chart, a histogram, and a box plot MUST draw the axes and the look, but the parts that the next requirement names. A view that sets none of them MUST give the chart of its type with no settings. Each other type of chart MUST name the set members in `leftOut` and draw none of them.
 
 #### Scenario: A violin plot with a limit
 
@@ -129,7 +129,7 @@ A name MUST NOT cover another name, a cut-off line, or the label of a cut-off li
 
 ### Requirement: A type names the settings that it cannot draw
 
-`leftOut` MUST hold `labels` when a view of a bar chart, a line chart, a histogram, or a box plot sets a label. It MUST hold `look` when the view sets a radius, or sets `samples` to true, and the chart draws no point for them. A view with `samples` false asks for no point, thus a type with no samples draws it whole. It MUST hold `axes` when the view sets an axis of categories, a log scale on an axis of a bar chart or a histogram, or a log scale on a box plot that has a value at 0 or less. The other settings MUST then still draw.
+`leftOut` MUST hold `labels` when a view of a bar chart, a stacked bar, a normalized bar, a line chart, a histogram, or a box plot sets a label. It MUST hold `look` when the view sets a radius, or sets `samples` to true, and the chart draws no point for them. A view with `samples` false asks for no point, thus a type with no samples draws it whole. It MUST hold `axes` when the view sets an axis of categories, a log scale on an axis of a bar chart, a stacked bar, a normalized bar, or a histogram, or a log scale on a box plot that has a value at 0 or less. The other settings MUST then still draw.
 
 #### Scenario: A histogram with a log scale and a limit
 
@@ -313,3 +313,17 @@ When a category of a box plot has more than 200 samples and the view shows them,
 - **GIVEN** a category of 3,000 rows
 - **WHEN** a view shows the samples of a box plot, and of a bar chart of means
 - **THEN** the box with its median and the whisker draw over the points
+
+### Requirement: A stacked bar draws the settings of a bar
+
+A stacked bar and a normalized bar MUST draw the limits of the axis of their values, the hidden groups, and the look of the view, in the picture of the agent and in the live chart. A share of a normalized bar MUST be the share of all parts of its bar, also of the hidden ones. The limits MUST hold a bar by the sum of its parts, also of the hidden ones, thus a hidden part never turns a chart into a refusal.
+
+#### Scenario: A share stays the share of the whole when a part is hidden
+
+- **WHEN** a view of a normalized bar hides a group
+- **THEN** its parts do not draw, each other part keeps its share, and `leftOut` is empty
+
+#### Scenario: A hidden part and a limit of a stacked bar
+
+- **WHEN** a view of a stacked bar hides a group and sets the maximum of y
+- **THEN** both draw, and `leftOut` is empty
