@@ -215,7 +215,7 @@ export function createServerBoot<R extends BootedRuntime>(startedAt: Date, opts:
  * the farm inventory of each analysis from the session of each call.
  */
 export async function bootServerRuntime(
-    askReader: AskOpenFiles | undefined,
+    askReader: AskOpenFiles,
     progress: BootProgressOpts,
     startEngine: boolean,
 ): Promise<Result<HarnessRuntime, ServerBootError>> {
