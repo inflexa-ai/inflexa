@@ -173,6 +173,7 @@ function recordingSeams(calls: string[]): BootSeams {
             calls.push(`checkModelAccess ${model}`);
             return Promise.resolve("served");
         },
+        readTextOnlyModels: () => Promise.resolve(new Set()),
         probeContextWindow: () => Promise.resolve({ type: "not_probed" }),
         resolveEmbedding: () => {
             calls.push("resolveEmbedding");
@@ -1107,26 +1108,16 @@ describe("bootHarnessRuntime", () => {
     // `imageToolResults` is a fact about the endpoint, not about the wire dialect the config names, and
     // the harness reads it as "absent means cannot carry". These tests pin what each arm states, so a
     // silent over-assertion (base64 the model never sees) cannot return through a default.
-    test("cliproxy mode over a Claude account states that the wire carries the picture", async () => {
-        const calls: string[] = [];
-        const runtime = (
-            await bootHarnessRuntime({ seams: recordingSeams(calls), config: testConfig(), connection: cliproxyConnection("anthropic") })
-        )._unsafeUnwrap();
+    test.each([
+        { provider: "anthropic", model: "claude-opus-5-5", carries: true },
+        { provider: "openai", model: "gpt-6.2-sol", carries: true },
+        { provider: "anthropic", model: "claude-text-only", carries: false },
+    ])("cliproxy mode carries a picture by the model, not by the account: $model gives $carries", async ({ provider, model, carries }) => {
+        const seams = { ...recordingSeams([]), readTextOnlyModels: () => Promise.resolve(new Set(["claude-text-only"])) };
+        const connection = cliproxyConnection(provider, { conversation: model, sandbox: model });
+        const runtime = (await bootHarnessRuntime({ seams, config: testConfig(), connection }))._unsafeUnwrap();
 
-        expect(runtime.conversation.provider.capabilities.imageToolResults).toBe(true);
-    });
-
-    test("cliproxy mode over an account of a different vendor states that the wire carries no picture", async () => {
-        const calls: string[] = [];
-        const runtime = (
-            await bootHarnessRuntime({
-                seams: recordingSeams(calls),
-                config: testConfig(),
-                connection: cliproxyConnection("openai", { conversation: "gpt-5", sandbox: "gpt-5" }),
-            })
-        )._unsafeUnwrap();
-
-        expect(runtime.conversation.provider.capabilities.imageToolResults).toBe(false);
+        expect(runtime.conversation.provider.capabilities.imageToolResults).toBe(carries);
     });
 
     test("a direct anthropic endpoint states that the Messages wire carries the picture", async () => {

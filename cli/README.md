@@ -49,6 +49,8 @@ Bring-your-own-key for supported LLM providers, plus local models end to end.
 
 `inflexa setup` walks the model connection: either **`cliproxy`** (the default — sign in to a provider through the local CLIProxyAPI container it provisions) or **`direct`** (your own Anthropic or OpenAI-compatible endpoint, with the key read from `INFLEXA_MODEL_API_KEY` in the environment — it is never written to config). It also provisions Postgres, and it starts the two sandbox-image transfers and the package-catalog transfer.
 
+An OpenAI-compatible endpoint of your own gets no pictures by default, thus the agent cannot look at a chart. If the endpoint takes an image in a tool message, set `models.connection.supportsMultiPartToolContent` to `true` in `config.json`, and start the server again.
+
 Run `inflexa config` (or `bun run dev config`) to view and edit configuration afterwards. Auth0 settings are read from `.env` — copy `.env.example` to get started.
 
 ## Sandbox and packages

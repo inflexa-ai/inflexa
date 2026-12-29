@@ -20,7 +20,9 @@ selects the harness provider kind (`"anthropic" | "openai" | "openai-compatible"
 Responses wire of the OpenAI API. When absent it defaults to `anthropic` for `provider: "anthropic"`,
 to `openai` for `provider: "openai"` at the host `api.openai.com`, and to `openai-compatible` otherwise.
 `supportsMultiPartToolContent` states that an `openai-compatible` endpoint takes a tool message of parts.
-Boot passes it to the harness, which then carries a tool picture to the model. An absent `models`
+Boot passes it to the harness, which then carries a tool picture to the model. In cliproxy mode the
+model decides, not the account: a tool picture SHALL reach each model, except a model whose input, as the
+model list of the proxy states it, has no image. An absent `models`
 block SHALL resolve to `{ mode: "cliproxy", provider: "anthropic" }` — behavior identical to the
 pre-change CLI. An invalid block SHALL fail closed to the default with a reported config error
 (the existing config-schema pattern), never a silent partial parse.
@@ -55,6 +57,17 @@ and setup's endpoint prompt SHALL state the expected form.
 - **WHEN** the connection uses the `anthropic` or the `openai` protocol at its endpoint, or the `openai-compatible`
   protocol with `supportsMultiPartToolContent: true`
 - **THEN** boot states that the wire carries a tool picture, and the model gets the picture of a tool result
+
+#### Scenario: The proxy carries a tool picture by the model
+
+- **WHEN** the connection is cliproxy with provider `openai`, and the list of the proxy gives the model an image input
+- **THEN** the model gets the picture of a tool result
+- **AND** a model whose stated input has no image gets the sentence that it did not get the picture
+
+#### Scenario: The proxy gives no list of inputs
+
+- **WHEN** the read of the list fails in cliproxy mode, or the entry of a model states no input
+- **THEN** boot continues, and such a model gets the picture of a tool result
 
 #### Scenario: Protocol override for a gateway
 
