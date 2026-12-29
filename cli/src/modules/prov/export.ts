@@ -3,7 +3,7 @@ import type { BuiltinProvFormat } from "@inflexa-ai/tsprov";
 import { deidentifyProvDocument, type DeidentifyProvError, type ProvAttestation, type ProvSigningError } from "@inflexa-ai/prov-kernel";
 import { errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow";
 
-import { mkdirResultAsync, writeFileResultAsync, type FsError } from "../../lib/fs.ts";
+import { mkdirResultAsync, writeFileDurableResultAsync, type FsError } from "../../lib/fs.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import { resolveOutputDir, type WorkspaceError } from "../analysis/output.ts";
 import { convertProvenance, serializeProvenance, type SerializeProvenanceError } from "./document.ts";
@@ -121,16 +121,17 @@ function writeExport(
     attestation: ProvAttestation | null,
     inWorkspace: boolean,
 ): ResultAsync<ExportedProvenance, ExportProvenanceError> {
+    // Each file is on the disk before the result, because a delete removes the only other copy of the history after it.
     // The workspace folder is made here, after the signature, thus a signing failure leaves no folder
     // behind. The folder of an `output` path is not made: the caller chose it.
     const folder = inWorkspace ? mkdirResultAsync(dirname(path), "exportProvenance:mkdir") : okAsync<undefined, FsError>(undefined);
     return folder
-        .andThen(() => writeFileResultAsync(path, document, "exportProvenance:write"))
+        .andThen(() => writeFileDurableResultAsync(path, document, "exportProvenance:write"))
         .mapErr((e): ExportProvenanceError => ({ type: "write", path, cause: e.cause }))
         .andThen((): ResultAsync<ExportedProvenance, ExportProvenanceError> => {
             if (attestation === null) return okAsync({ path });
             const attestationPath = `${path}.sig.json`;
-            return writeFileResultAsync(attestationPath, JSON.stringify(attestation, null, 2), "exportProvenance:attestation")
+            return writeFileDurableResultAsync(attestationPath, JSON.stringify(attestation, null, 2), "exportProvenance:attestation")
                 .map((): ExportedProvenance => ({ path, attestationPath }))
                 .mapErr((e): ExportProvenanceError => ({ type: "attestation_write", path, cause: e.cause }));
         });

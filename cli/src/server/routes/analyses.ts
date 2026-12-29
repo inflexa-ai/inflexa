@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 
 import {
     queryLatestRunsByAnalyses,
@@ -10,7 +10,7 @@ import {
 } from "@inflexa-ai/harness";
 import type { BuiltinProvFormat } from "@inflexa-ai/tsprov";
 import { Hono, type Context } from "hono";
-import { err, ok, ResultAsync, type Result } from "neverthrow";
+import { err, ok, Result, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import {
@@ -22,11 +22,13 @@ import {
     type AnalysisView,
     type BusyReason,
     type DeleteAnalysisResponse,
+    type DeleteConflict,
     type DeleteExportOutcome,
     type CreateAnalysisResponse,
     type OutputDirView,
     type ResolvedContextView,
     type UpdateAnalysisResponse,
+    type WorkspaceDisposalView,
 } from "../../api/analyses.ts";
 import { MAX_PER_PAGE } from "../../api/common.ts";
 import type { DbError } from "../../db/errors.ts";
@@ -43,11 +45,11 @@ import {
 } from "../../db/primary_query.ts";
 import { releaseInstanceLock } from "../../lib/lock.ts";
 import { getLogger } from "../../lib/log.ts";
-import { pathsExistAsync } from "../../lib/fs.ts";
+import { mkdirResultAsync, pathsExistAsync, syncFolder } from "../../lib/fs.ts";
 import { str256, type Str256 } from "../../lib/types.ts";
 import { createAnalysis, DEFAULT_PROJECTS_DIR, type CreateAnalysisError } from "../../modules/analysis/analysis.ts";
 import { describeContext, resolveContext, type ResolvedContext } from "../../modules/analysis/context.ts";
-import { disposeWorkspace, locateExistingOutputDir, locateOrEnsureOutputDir, resolveOutputDir } from "../../modules/analysis/output.ts";
+import { disposeWorkspace, locateOrEnsureOutputDir, resolveOutputDir, workspaceToRetire } from "../../modules/analysis/output.ts";
 import { recoverAnchors, resolveAnchor } from "../../modules/anchor/anchor.ts";
 import { analysisPurgeFor } from "../../modules/harness/purge.ts";
 import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
@@ -96,12 +98,11 @@ export type AnalysisRouteOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly joinCheck: JoinCheckOpts;
     /** Move the files of the analysis in the records of the harness to its new project. */
     readonly moveAnalysis: (runtime: R, move: AnalysisProjectMove) => ResultAsync<boolean, AnalysisProjectMoveRefusal>;
-    /** Whether the analysis has a workspace folder on disk now. An unlocatable anchor folder reads as none. */
-    readonly hasWorkspaceOnDisk: (analysis: Analysis) => Promise<boolean>;
+    readonly workspaceToRetire: typeof workspaceToRetire;
     /** Drain the in-memory provenance appends into the stored chain. `false` when the flush could not run. */
     readonly flushProvenance: () => Promise<boolean>;
-    /** Write the signed provenance document into the live workspace folder. `false` when nothing landed. */
-    readonly exportProvenance: (analysis: Analysis, format: BuiltinProvFormat) => Promise<boolean>;
+    /** Write the signed provenance document to `output`, whose folder must exist. `not_taken`: the disk did not take the file. */
+    readonly exportProvenance: (analysis: Analysis, format: BuiltinProvFormat, output: string) => Promise<"written" | "failed" | "not_taken">;
     readonly disposeWorkspace: typeof disposeWorkspace;
     /** Reclaim the Postgres footprint of the analysis. */
     readonly purgeAnalysis: (pool: R["pool"], analysisId: string) => ResultAsync<AnalysisPurgeOutcome, PgError>;
@@ -116,20 +117,16 @@ export const DEFAULT_ANALYSIS_ROUTE_OPTS: AnalysisRouteOpts = {
     busyReasons: (analysisIds, runtime) => workspaceBusyReasons(analysisIds, runtime),
     joinCheck: DEFAULT_JOIN_CHECK_OPTS,
     moveAnalysis: (runtime, move) => runtime.moveAnalysisToProject(move),
-    hasWorkspaceOnDisk: (analysis) =>
-        locateExistingOutputDir(analysis).match(
-            (dir) => dir !== null,
-            () => false,
-        ),
+    workspaceToRetire,
     flushProvenance: () =>
         ResultAsync.fromPromise(flushProvenanceAsync(), (cause) => cause).match(
             () => true,
             () => false,
         ),
-    exportProvenance: (analysis, format) =>
-        exportAnalysisProvenance(analysis, format, undefined).match(
-            () => true,
-            () => false,
+    exportProvenance: (analysis, format, output) =>
+        exportAnalysisProvenance(analysis, format, output).match(
+            () => "written",
+            (e) => (e.type === "write" || e.type === "attestation_write" ? "not_taken" : "failed"),
         ),
     disposeWorkspace,
     // Through the per-pool memo: the booted pool outlives each delete, and an adapter for each delete would
@@ -209,6 +206,7 @@ const patchBody = z.object({
 
 const disposalQuery = z.enum(["keep", "delete"]);
 const exportQuery = z.enum(["none", "prov-json", "prov-n"]);
+const folderQuery = z.literal("lost").optional();
 
 /**
  * The routes under `/api/v1/analyses` that name no analysis (draft 2.2): the resolve of a folder or a
@@ -505,8 +503,9 @@ export function analysisRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
         holdConnection(c);
         const disposalMode = disposalQuery.safeParse(c.req.query("workspace") ?? "keep");
         const exportFormat = exportQuery.safeParse(c.req.query("export") ?? "none");
-        if (!disposalMode.success || !exportFormat.success) {
-            return apiError(c, "validation_error", "`workspace` is keep or delete, and `export` is none, prov-json, or prov-n.");
+        const folder = folderQuery.safeParse(c.req.query("folder"));
+        if (!disposalMode.success || !exportFormat.success || !folder.success) {
+            return apiError(c, "validation_error", "`workspace` is keep or delete, `export` is none, prov-json, or prov-n, and `folder` is lost or absent.");
         }
         const analysis = loadAnalysis(c);
         if (analysis.isErr()) return analysis.error;
@@ -526,7 +525,8 @@ export function analysisRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
             if (firstBusy !== undefined) {
                 return apiError(c, "busy", `Cannot delete while ${describeBusyReason(firstBusy)} in the project of the analysis.`, { reasons: busy });
             }
-            return await deleteLadder(c, analysis.value, disposalMode.data, exportFormat.data, c.get("runtime"), opts);
+            const asked = { mode: disposalMode.data, exportFormat: exportFormat.data, isFolderLost: folder.data === "lost" };
+            return await deleteLadder(c, analysis.value, asked, c.get("runtime"), opts);
         } finally {
             held.value.release();
         }
@@ -721,6 +721,18 @@ async function analysisDetail<R extends PoolRuntime>(
     });
 }
 
+/** The export of an analysis whose folder is lost. A file name has a limit of 255 bytes, and a slug can be almost that long. */
+function lostExportPath(a: Analysis): string {
+    return join(env.dataDir, "deleted-analyses", `${a.slug.slice(0, 80)}-${a.id}.json`);
+}
+
+/** Write the entries of `dir`, and its own entry, to the disk. */
+function isFolderSynced(dir: string): boolean {
+    return Result.fromThrowable(() => {
+        for (const folder of [dir, dirname(dir)]) syncFolder(folder);
+    })().isOk();
+}
+
 /**
  * Delete an analysis: export its provenance, retire its workspace folder, reclaim its Postgres footprint,
  * and only then delete the row. Each step sits where its failure leaves the delete RETRYABLE instead of
@@ -738,6 +750,11 @@ async function analysisDetail<R extends PoolRuntime>(
  * - The flush precedes the export because the serializer reads the stored chain, not the memory of the
  *   recorder, and a delete right after work in the analysis is when the tail is still unwritten.
  *
+ * A folder that cannot be reached refuses the delete before any step runs. Only the answer of the disk that the folder is
+ * not there, or the word of the person that it is lost (`isFolderLost`), lets the row go without a disposal. That word holds
+ * for a folder that cannot be reached only: the person was told that its files stay, thus a folder that came back refuses. The
+ * delete of a lost folder always writes a signed PROV-JSON export, to the data folder of the CLI.
+ *
  * A damaged signing key refuses a delete that must export, before any step runs. The row holds the only copy
  * of the signed history, and no signed export can leave with that key: the person repairs the key, or
  * deletes the files too.
@@ -749,15 +766,31 @@ async function analysisDetail<R extends PoolRuntime>(
 async function deleteLadder<R extends PoolRuntime>(
     c: Context,
     a: Analysis,
-    mode: "keep" | "delete",
-    exportFormat: "none" | "prov-json" | "prov-n",
+    { mode, exportFormat, isFolderLost }: { mode: "keep" | "delete"; exportFormat: "none" | "prov-json" | "prov-n"; isFolderLost: boolean },
     runtime: R,
     opts: AnalysisRouteOpts<R>,
 ): Promise<Response> {
     let exportOutcome: DeleteExportOutcome = "none";
-    if (mode === "keep" && exportFormat !== "none" && (await opts.hasWorkspaceOnDisk(a))) {
+    let exportPath: string | undefined;
+    const unreachable = (message: string): Response => apiError(c, "conflict", message, { reason: "folder_unreachable" } satisfies DeleteConflict);
+    const found = await opts.workspaceToRetire(a);
+    if (found.isErr()) {
+        const e = found.error;
+        if (e.type !== "workspace_unavailable") return internalError(c, e, "look for the workspace folder");
+        if (!isFolderLost) return unreachable(e.message);
+    } else if (isFolderLost && found.value !== null) {
+        return apiError(
+            c,
+            "conflict",
+            "The folder of this analysis can be reached again. Nothing was deleted. Delete the analysis again to decide about its files.",
+        );
+    }
+    const workspace = found.unwrapOr(null);
+    // With `delete`, the person gave the history up with the files, thus a failed export does not stop the delete.
+    const mustExport = mode === "keep";
+    if (isFolderLost || (mustExport && exportFormat !== "none" && workspace !== null)) {
         const key = await loadPublicKey();
-        if (key.isErr()) {
+        if (mustExport && key.isErr()) {
             return apiError(
                 c,
                 "conflict",
@@ -765,25 +798,38 @@ async function deleteLadder<R extends PoolRuntime>(
             );
         }
         const flushed = await opts.flushProvenance();
-        const exported = await opts.exportProvenance(a, exportFormat === "prov-json" ? "json" : "provn");
-        exportOutcome = !exported ? "failed" : flushed ? "written" : "written_unflushed";
+        const format = isFolderLost || exportFormat === "prov-json" ? "json" : "provn";
+        const output = workspace === null ? lostExportPath(a) : join(workspace.root, `provenance.${format}`);
+        const folder = isFolderLost ? await mkdirResultAsync(dirname(output), "make the folder of the exports", 0o700) : ok(undefined);
+        const written = folder.isErr() ? "not_taken" : await opts.exportProvenance(a, format, output);
+        const exported = isFolderLost && written === "written" && !isFolderSynced(dirname(output)) ? "not_taken" : written;
+        if (mustExport && (exported === "not_taken" || (isFolderLost && exported === "failed"))) {
+            return apiError(
+                c,
+                "conflict",
+                "The analysis was NOT deleted, because its provenance could not be exported. Try again. To delete the analysis anyway, delete its files too.",
+            );
+        }
+        exportOutcome = exported !== "written" ? "failed" : flushed ? "written" : "written_unflushed";
+        if (isFolderLost && exported === "written") exportPath = output;
     }
 
-    const disposed = await opts.disposeWorkspace(a, mode === "keep" ? "archive" : "delete");
+    const disposed = isFolderLost
+        ? ok<WorkspaceDisposalView, DbError>({ kind: "left" })
+        : await opts.disposeWorkspace(a, workspace, mode === "keep" ? "archive" : "delete");
     if (disposed.isErr()) {
         const e = disposed.error;
-        if (e.type === "workspace_unavailable") return apiError(c, "conflict", e.message);
         getLogger("server").error({ err: e, analysisId: a.id }, "could not retire the workspace folder");
         return apiError(c, "internal_error", `Could not retire the workspace folder (${e.type}) — the analysis was NOT deleted, so nothing was lost.`);
     }
-    const workspace = disposed.value;
+    const fate = disposed.value;
 
     const purged = await opts.purgeAnalysis(runtime.pool, a.id);
     if (purged.isErr()) {
         // The disposal already ran, so this is the LAST moment the archive path is known: a retry finds no
         // folder at the live location and reports `absent`.
         getLogger("server").error({ err: purged.error, analysisId: a.id }, "could not purge the analysis");
-        const kept = workspace.kind === "archived" ? ` Its files are already at ${workspace.path}.` : "";
+        const kept = fate.kind === "archived" ? ` Its files are already at ${fate.path}.` : "";
         return apiError(
             c,
             "internal_error",
@@ -802,5 +848,5 @@ async function deleteLadder<R extends PoolRuntime>(
     void opts.removeFarm(a.id);
     // No later request can name the analysis, thus its lock goes now, not at exit.
     releaseInstanceLock(a.id);
-    return c.json({ deleted: true, workspace, export: exportOutcome } satisfies DeleteAnalysisResponse);
+    return c.json({ deleted: true, workspace: fate, export: exportOutcome, exportPath } satisfies DeleteAnalysisResponse);
 }

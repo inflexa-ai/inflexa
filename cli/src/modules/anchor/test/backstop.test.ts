@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,10 +13,11 @@ import { insertAnchor, updateAnchorCachedPath } from "../../../db/primary_mutati
 import { getAnchor, listAnalysesByAnchor, listAnchorHomes, type AnchorHome } from "../../../db/primary_query.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import type { Anchor } from "../../../types/anchor.ts";
+import * as fs from "../../../lib/fs.ts";
 import type { PathLook } from "../../../lib/fs.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { canonicalPathAsync } from "../../../lib/paths.ts";
-import { reclaimDeadAnchors, stillDeadAnchors, type PurgeAnalysisFn } from "../backstop.ts";
+import { missingDriveAt, reclaimDeadAnchors, stillDeadAnchors, type PurgeAnalysisFn } from "../backstop.ts";
 import { writeMarker } from "../marker.ts";
 
 const created: string[] = [];
@@ -235,5 +236,19 @@ describe("stillDeadAnchors", () => {
             { anchorId: "hung", path: "/x/hung", places: [{ path: "/x/hung", reason: "no_answer" }] },
             { anchorId: "locked", path: "/x/locked", places: [{ path: "/x/locked", reason: "unreadable" }] },
         ]);
+    });
+});
+
+describe("missingDriveAt with an empty folder above", () => {
+    test.each<[string, "drive" | "empty_folder"]>([
+        ["/mnt/usb", "drive"],
+        ["/Volumes/lab", "drive"],
+        ["/media/ada/usb", "drive"],
+        ["/home/ada/Inflexa", "empty_folder"],
+    ])("%s is `%s`", async (folder, reason) => {
+        const spy = spyOn(fs, "isEmptyFolder").mockImplementation(() => okAsync(true));
+        const missing = await missingDriveAt(join(folder, "study"), (path) => Promise.resolve(path === folder ? "there" : "gone"));
+        spy.mockRestore();
+        expect(missing).toEqual({ path: folder, reason });
     });
 });

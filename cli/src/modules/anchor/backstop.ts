@@ -157,20 +157,32 @@ const DRIVE_FOLDERS = ["/Volumes", "/mnt", "/media", "/run/media"];
 /** The folders that hold a folder of drives for each person. */
 const PERSON_DRIVE_FOLDERS = ["/media", "/run/media"];
 
+/** Whether the system makes a folder in `path` for each drive that is connected. */
+function holdsDrives(path: string): boolean {
+    return DRIVE_FOLDERS.includes(path) || PERSON_DRIVE_FOLDERS.includes(dirname(path));
+}
+
+/**
+ * A place where a folder that is gone can still belong. `empty_folder`: the nearest folder that is there is empty, thus it is the
+ * mount point of a drive that is not connected, or a folder whose only folder a person deleted. An empty folder in a folder of
+ * drives is a mount point, thus it is a `drive`.
+ */
+export type MissingDrive = UnclearPlace | { readonly path: string; readonly reason: "empty_folder" };
+
 /**
  * The place where a drive that is not connected can belong, for `path`, which is gone: the system gives the same answer
  * for a folder on such a drive and for a deleted folder. A link to nothing on the way up is such a place. Otherwise the
  * nearest folder that is there decides, because the mount point of a drive that is not connected is an empty folder, or
  * the system removed it from a folder of drives.
  */
-async function missingDriveAt(path: string, lookAt: (path: string) => Promise<PathLook>): Promise<UnclearPlace | null> {
+export async function missingDriveAt(path: string, lookAt: (path: string) => Promise<PathLook>): Promise<MissingDrive | null> {
     const walk = { at: path };
     const answer = await withinDeadline(walkUp(walk, lookAt), GONE_LIMIT_MS, { unref: true });
     return answer.kind === "timeout" ? { path: walk.at, reason: "no_answer" } : answer.value;
 }
 
 /** The walk of {@link missingDriveAt} from `walk.at` to the folders above it. `walk.at` is where it is now. */
-async function walkUp(walk: { at: string }, lookAt: (path: string) => Promise<PathLook>): Promise<UnclearPlace | null> {
+async function walkUp(walk: { at: string }, lookAt: (path: string) => Promise<PathLook>): Promise<MissingDrive | null> {
     for (; ; walk.at = dirname(walk.at)) {
         const at = walk.at;
         const drive: UnclearPlace = { path: at, reason: "drive" };
@@ -178,9 +190,9 @@ async function walkUp(walk: { at: string }, lookAt: (path: string) => Promise<Pa
         const look = await lookAt(at);
         if (look === "unreadable") return unreadable;
         if (look === "there") {
-            if (DRIVE_FOLDERS.includes(at) || PERSON_DRIVE_FOLDERS.includes(dirname(at))) return drive;
+            if (holdsDrives(at)) return drive;
             const empty = await isEmptyFolder(at, "look for a drive that is not connected");
-            if (empty.isOk()) return empty.value ? drive : null;
+            if (empty.isOk()) return empty.value ? (holdsDrives(dirname(at)) ? drive : { path: at, reason: "empty_folder" }) : null;
             // A file is there, thus no drive belongs there.
             if (errnoCode(empty.error.cause) === "ENOTDIR") return null;
             // A folder that went away since the look, for example an unmount, is gone: the walk goes on.
@@ -226,7 +238,8 @@ export function findDeadAnchors(
                         () => undefined,
                     );
                     if (notFound === undefined) continue;
-                    const drive = await missingDriveAt(a.cachedPath, lookAt);
+                    const missing = await missingDriveAt(a.cachedPath, lookAt);
+                    const drive: UnclearPlace | null = missing?.reason === "empty_folder" ? { path: missing.path, reason: "drive" } : missing;
                     const { unclear: places } = notFound;
                     // The search can read the same folder, for example the one of another anchor.
                     const known = drive === null || places.some((p) => p.path === drive.path && p.reason === drive.reason);
