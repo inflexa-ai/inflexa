@@ -8,9 +8,10 @@
  * leave such a member out, and the parse gives it back. The other defaults are the kind `region` of a region filter of
  * cells, and the plane `axial` of a volume.
  *
- * Browser-safe: imports only `zod` and the modules beside it.
+ * Browser-safe: imports only `zod`, `neverthrow`, and the modules beside it.
  */
 
+import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { type ChartType } from "./chart-types.js";
@@ -618,85 +619,177 @@ export type ViewOf<Kind extends View["kind"]> = Extract<View, { kind: Kind }>;
 /** A view of a file. */
 export type FileView = Extract<View, { source: unknown }>;
 
+export const FileViewSchema: z.ZodType<FileView> = ViewSchema.transform((view, ctx): FileView => {
+    if ("source" in view) return view;
+    ctx.addIssue({ code: "custom", message: "The view shows no file." });
+    return z.NEVER;
+});
+
 type MemberOf<Kind extends FileView["kind"]> = Exclude<keyof ViewOf<Kind>, "kind" | "source">;
 
 /** How the agent learns the value: `drawn`, the content reports the value that shows, also for a null of the state, or `held`, the state goes as it is. */
 type MemberRead = "drawn" | "held";
-/** What changes the member for the agent. `person`: no tool does, and a live view clears it. `none`: no tool does yet. */
-type MemberSetter = "show_file" | "draw_chart" | "person" | "none";
+/** Who changes the member: the agent with a `ViewUpdate`, or only the person. */
+type MemberSetter = "agent" | "person";
 
-const held = <Setter extends MemberSetter>(set: Setter): { readonly read: "held"; readonly set: Setter } => ({ read: "held", set });
-const drawn = <Setter extends MemberSetter>(set: Setter): { readonly read: "drawn"; readonly set: Setter } => ({ read: "drawn", set });
+const held = { read: "held", set: "agent" } as const;
+const drawn = { read: "drawn", set: "agent" } as const;
+const ofPerson = { read: "held", set: "person" } as const;
 
 /** The decision for each member of each view of a file: how the agent reads it, and what sets it. A member with no decision does not compile. */
 export const VIEW_MEMBERS = {
     table: {
-        sheet: drawn("show_file"),
-        form: drawn("show_file"),
-        chart: drawn("draw_chart"),
-        axes: held("show_file"),
-        camera: held("draw_chart"),
-        filters: held("show_file"),
-        table: held("show_file"),
-        labels: held("show_file"),
-        selection: held("person"),
-        look: held("draw_chart"),
-        columnNames: held("draw_chart"),
+        sheet: drawn,
+        form: drawn,
+        chart: drawn,
+        axes: held,
+        camera: held,
+        filters: held,
+        table: held,
+        labels: held,
+        selection: ofPerson,
+        look: held,
+        columnNames: held,
     },
-    file: { place: held("show_file"), hideCode: held("none") },
+    file: { place: held, hideCode: held },
     cells: {
-        form: drawn("show_file"),
-        map: drawn("show_file"),
-        color: drawn("show_file"),
-        range: held("none"),
-        split: held("show_file"),
-        opacity: held("none"),
-        pointSize: held("none"),
-        hiddenGroups: held("none"),
-        hideNames: held("none"),
-        hideRegions: held("none"),
-        camera: held("none"),
-        labels: drawn("none"),
-        filters: drawn("show_file"),
-        table: held("show_file"),
-        genes: held("show_file"),
-        selection: held("person"),
+        form: drawn,
+        map: drawn,
+        color: drawn,
+        range: held,
+        split: held,
+        opacity: held,
+        pointSize: held,
+        hiddenGroups: held,
+        hideNames: held,
+        hideRegions: held,
+        camera: held,
+        labels: drawn,
+        filters: drawn,
+        table: held,
+        genes: held,
+        selection: ofPerson,
     },
     image: {
-        image: drawn("show_file"),
-        plane: drawn("show_file"),
-        time: drawn("none"),
-        channels: drawn("show_file"),
-        ranges: drawn("none"),
-        colors: drawn("none"),
-        camera: held("none"),
-        hideRegions: held("none"),
-        region: held("person"),
+        image: drawn,
+        plane: drawn,
+        time: drawn,
+        channels: drawn,
+        ranges: drawn,
+        colors: drawn,
+        camera: held,
+        hideRegions: held,
+        region: ofPerson,
     },
     volume: {
-        plane: held("show_file"),
-        place: held("none"),
-        slice: drawn("show_file"),
-        camera: held("none"),
-        window: drawn("show_file"),
-        hideRegions: held("none"),
-        region: held("person"),
+        plane: held,
+        place: held,
+        slice: drawn,
+        camera: held,
+        window: drawn,
+        hideRegions: held,
+        region: ofPerson,
     },
-    genome: { locus: held("show_file"), hiddenTracks: held("none") },
-    structure: { coloring: held("show_file"), residues: held("show_file") },
+    genome: { locus: held, hiddenTracks: held },
+    structure: { coloring: held, residues: held },
 } as const satisfies { readonly [Kind in FileView["kind"]]: Readonly<Record<MemberOf<Kind>, { readonly read: MemberRead; readonly set: MemberSetter }>> };
 
+type AgentMember<Kind extends FileView["kind"]> = {
+    [Member in MemberOf<Kind>]: (typeof VIEW_MEMBERS)[Kind] extends Readonly<Record<Member, { readonly set: "agent" }>> ? Member : never;
+}[MemberOf<Kind>];
+
+/** A group of members, for example `look`, is an object that is always there. Each other object can be null, and it is one value. */
+type UpdateOf<Members> = {
+    [Member in keyof Members]?: null extends Members[Member]
+        ? Members[Member]
+        : Members[Member] extends readonly unknown[]
+          ? Members[Member]
+          : Members[Member] extends object
+            ? UpdateOf<Members[Member]>
+            : Members[Member];
+};
+
+/** The members of a view that the agent named. A group merges member by member, and each other member is a whole value. */
+export type ViewUpdate<Kind extends FileView["kind"]> = UpdateOf<Pick<ViewOf<Kind>, AgentMember<Kind>>>;
+
+/** The members of a group. The prefault of a schema marks one, and a value with a default of its own is no group. */
+function groupOf(schema: unknown): z.core.$ZodShape | undefined {
+    const inner = schema instanceof z.ZodPrefault ? schema.unwrap() : undefined;
+    return inner instanceof z.ZodObject ? inner.shape : undefined;
+}
+
+/** The schema of a member with no default, because a default would name a member that the agent did not name. */
+function withoutDefault(schema: z.core.$ZodType): z.core.$ZodType {
+    return schema instanceof z.ZodDefault ? withoutDefault(schema.unwrap()) : schema;
+}
+
+function updateSchemaOf(shape: z.core.$ZodShape): z.ZodObject {
+    const members = Object.entries(shape).map(([name, schema]) => {
+        const group = groupOf(schema);
+        const member = z.optional(group === undefined ? withoutDefault(schema) : updateSchemaOf(group));
+        const description = z.globalRegistry.get(schema)?.description;
+        return [name, description === undefined ? member : member.describe(description)] as const;
+    });
+    return z.strictObject(Object.fromEntries(members));
+}
+
+const viewShapes = new Map<View["kind"], z.core.$ZodShape>(ViewSchema.options.map(({ shape }) => [shape.kind.value, shape]));
+
+function shapeOf(kind: FileView["kind"]): z.core.$ZodShape {
+    const shape = viewShapes.get(kind);
+    if (shape === undefined) throw new Error(`no view of the kind ${kind}`);
+    return shape;
+}
+
+function agentSchemaOf(kind: FileView["kind"]): z.ZodObject {
+    const ofAgent = Object.entries<{ readonly set: MemberSetter }>(VIEW_MEMBERS[kind]).flatMap(([member, { set }]) => (set === "agent" ? [member] : []));
+    const shape = shapeOf(kind);
+    return updateSchemaOf(Object.fromEntries(Object.entries(shape).filter(([member]) => ofAgent.includes(member))));
+}
+
+/** The strict schema of the update of each kind, with no default in it. */
+export const ViewUpdateSchemas: Readonly<Record<FileView["kind"], z.ZodObject>> = {
+    table: agentSchemaOf("table"),
+    file: agentSchemaOf("file"),
+    cells: agentSchemaOf("cells"),
+    image: agentSchemaOf("image"),
+    volume: agentSchemaOf("volume"),
+    genome: agentSchemaOf("genome"),
+    structure: agentSchemaOf("structure"),
+};
+
+function merged(shape: z.core.$ZodShape, value: object, update: object): object {
+    const changes: [string, unknown][] = Object.entries(update);
+    const members = new Map<string, unknown>(Object.entries(value));
+    for (const [name, change] of changes) {
+        const group = groupOf(shape[name]);
+        const before = members.get(name);
+        const isGroup = group !== undefined && typeof before === "object" && before !== null && typeof change === "object" && change !== null;
+        members.set(name, isGroup ? merged(group, before, change) : change);
+    }
+    return Object.fromEntries(members);
+}
+
+/** The view with an update over it, as `ViewUpdateSchemas` reads one. The error names what does not go together. */
+export function viewWith(view: FileView, update: object): Result<FileView, string> {
+    const parsed = FileViewSchema.safeParse(merged(shapeOf(view.kind), view, update));
+    return parsed.success ? ok(parsed.data) : err(parsed.error.issues.map(({ path, message }) => `${path.join(".")}: ${message}`).join("; "));
+}
+
 /**
- * What a card opens beside the chat. `new` opens a tab, and `open` changes the tab that was open when the person sent
- * the message. Null is only a link. The view holds no selection, because that belongs to the person.
+ * What a card shows beside the chat. With an `update`, the agent shows it now: the app puts the update over the view of
+ * the file that is open, else it opens `view`. With none, the person opens `view` from the card. The view holds no
+ * selection, because that belongs to the person.
  */
-export const LiveViewSchema = z.object({
-    version: z.literal(VIEW_VERSION),
-    view: ViewSchema.transform((view, ctx): FileView => {
-        if ("source" in view) return view;
-        ctx.addIssue({ code: "custom", message: "A live view shows a file." });
-        return z.NEVER;
-    }),
-    tab: z.enum(["new", "open"]).nullable(),
-});
-export type LiveView = z.infer<typeof LiveViewSchema>;
+export type LiveView = {
+    [Kind in FileView["kind"]]: { version: typeof VIEW_VERSION; view: ViewOf<Kind>; update?: ViewUpdate<Kind> };
+}[FileView["kind"]];
+
+export const LiveViewSchema: z.ZodType<LiveView> = z
+    .object({ version: z.literal(VIEW_VERSION), view: FileViewSchema, update: z.unknown().optional() })
+    .transform(({ version, view, update }): LiveView => {
+        const read = ViewUpdateSchemas[view.kind].safeParse(update);
+        const isWhole = read.success && viewWith(view, read.data).isOk();
+        // The schema of the update is the one of the kind of the view, thus the two belong together.
+        return (isWhole ? { version, view, update: read.data } : { version, view }) as LiveView;
+    });

@@ -99,11 +99,12 @@ export function createShowFileTool({ readAccess }: Pick<WorkspaceFilesystem, "re
                 entries.push({ path, caption, fromAnalysis: decision.fromAnalysis });
                 canonical.push(decision.canonical);
             }
-            const live = await liveViewIn(input, shownTab(input.tab, ctx.messages), canonical, () => readOpenView(readAccess, ctx));
+            const tab = shownTab(input.tab, ctx.messages);
+            const live = await liveViewIn(input, tab, canonical, () => readOpenView(readAccess, ctx));
             if (live.isErr()) return ok({ shown: false as const, ...live.error });
             const card = fileReferenceCard(input.title, entries, live.value && { liveView: live.value, callId: ctx.invocationId });
             await ctx.emit({ type: "data-file-reference", source: ctx.session.provenance, data: card });
-            return ok({ shown: true as const, id: card.id, personGot: personGotFrom(live.value?.tab ?? null) });
+            return ok({ shown: true as const, id: card.id, personGot: personGotFrom(tab) });
         },
     });
 }
@@ -112,7 +113,7 @@ type NoView = { reason: "not_in_the_open_tab" | "invalid_view"; detail: string }
 
 async function liveViewIn(
     { view: short, tab: asked }: z.infer<typeof ShowFileInputSchema>,
-    tab: LiveView["tab"],
+    tab: "new" | "open" | null,
     [path, ...others]: readonly string[],
     openView: () => Promise<View | undefined>,
 ): Promise<Result<LiveView | undefined, NoView>> {
@@ -122,7 +123,7 @@ async function liveViewIn(
     const open = tab === "open" ? await openView() : ViewSchema.parse({ kind: short.kind, source: { path } });
     if (open?.kind !== short.kind || !("source" in open) || open.source.path !== path) return err(NOT_IN_THE_OPEN_TAB);
     return viewOfShort(short, open)
-        .map((view) => liveViewOf(view, path, tab))
+        .map((view) => liveViewOf(view, tab === null ? undefined : {}))
         .mapErr(invalid);
 }
 
