@@ -32,12 +32,13 @@ import { instanceLockPath, processIdentity } from "../../../lib/lock.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir, disposeWorkspace, type WorkspaceDisposal, type WorkspaceError } from "../../../modules/analysis/output.ts";
 import { lockProjects } from "../../../modules/project/project.ts";
+import { MARKER_READ_LIMIT_MS } from "../../../modules/anchor/anchor.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { analysisFarmPath } from "../../../modules/libs/composition.ts";
 import { loadOrGenerateKeypair, resetSigningForTests } from "../../../modules/prov/signing.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
-import { until } from "../../../test_support/until.ts";
+import { shortenLimit, until } from "../../../test_support/until.ts";
 import { stringContaining } from "../../../test_support/matchers.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
@@ -243,6 +244,7 @@ describe("POST /api/v1/analyses/resolve", () => {
     });
 
     test("a folder whose original does not answer resolves to `unverified`, and the row stays at the original", async () => {
+        shortenLimit(MARKER_READ_LIMIT_MS);
         const original = tmp();
         const pipe = hungMarker(original);
         const anchorId = randomUUIDv7();

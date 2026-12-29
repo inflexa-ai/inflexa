@@ -12,6 +12,7 @@ import { getAnchor, getProjectDownloads, listAnalysesByAnchor } from "../../../d
 import { present } from "../../../lib/present.ts";
 import { lookAtPath, type PathLook } from "../../../lib/fs.ts";
 import { asStr256 } from "../../../lib/types.ts";
+import { MARKER_READ_LIMIT_MS } from "../../../modules/anchor/anchor.ts";
 import { repairAnchorAt } from "../../../modules/anchor/backstop.ts";
 import { readMarker, writeMarker } from "../../../modules/anchor/marker.ts";
 import { resolveWorkspaceRootPort } from "../../../modules/project/legacy_inputs.ts";
@@ -21,7 +22,7 @@ import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker
 import { arrayContaining, stringContaining } from "../../../test_support/matchers.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleBoot } from "../../../test_support/server.ts";
-import { until } from "../../../test_support/until.ts";
+import { shortenLimit, until } from "../../../test_support/until.ts";
 import type { ServerBoot } from "../../boot.ts";
 import { anchorRoutes, type AnchorRouteOpts } from "../anchors.ts";
 
@@ -174,6 +175,7 @@ describe("a duplicated project folder", () => {
 
 describe("a folder whose original does not answer", () => {
     test("a repair and a new identity are refused with 409, and nothing changes", async () => {
+        shortenLimit(MARKER_READ_LIMIT_MS);
         const original = tmp();
         const pipe = hungMarker(original);
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: original, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
@@ -455,6 +457,7 @@ describe("a relocate during a profile that does not end", () => {
     });
 
     test("a tree that does not answer in time is not gone", async () => {
+        shortenLimit(MARKER_READ_LIMIT_MS);
         const { old, relocate } = duringProfile(() => new Promise<PathLook>(() => undefined));
 
         expect((await relocate({ from: old, to: "/new" })).status).toBe(409);
@@ -596,6 +599,7 @@ describe("POST /api/v1/anchors/prune", () => {
     });
 
     test("a folder that stops to answer keeps its anchor, and the prune frees its locks (scenario: A folder that does not answer under the locks)", async () => {
+        shortenLimit(MARKER_READ_LIMIT_MS);
         seedDead("D1", ["a1"]);
         seedDead("D2", ["b1"]);
         const t = opts();
@@ -716,6 +720,7 @@ describe("POST /api/v1/anchors/prune", () => {
     });
 
     test("a recorded folder that does not answer keeps its anchor only (scenario: A folder that does not answer)", async () => {
+        shortenLimit(MARKER_READ_LIMIT_MS);
         seedDead("D1", ["a1"]);
         seedDead("D2", ["b1"]);
         const t = opts();
@@ -757,6 +762,7 @@ describe("POST /api/v1/anchors/prune", () => {
             "a marker that does not answer",
             "no_answer",
             (dir) => {
+                shortenLimit(MARKER_READ_LIMIT_MS);
                 rmSync(join(dir, ".inflexa", "id"));
                 const pipe = hungMarker(dir);
                 return () => releaseHungMarker(pipe);
@@ -865,6 +871,7 @@ describe("POST /api/v1/anchors/prune", () => {
     ];
     for (const [name, cachedPath, at, look, reason] of above) {
         test(`${name} above the recorded folder is a warning (scenario: A drive that is not connected)`, async () => {
+            if (reason === "no_answer") shortenLimit(MARKER_READ_LIMIT_MS);
             insertAnchor({ id: "D1", createdAt: 1, updatedAt: 1, cachedPath, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
             const lookAt = (path: string): Promise<PathLook> => (path === at ? look() : Promise.resolve("gone"));
 
@@ -875,6 +882,7 @@ describe("POST /api/v1/anchors/prune", () => {
     }
 
     test("a folder above that the search reads too is one warning", async () => {
+        shortenLimit(MARKER_READ_LIMIT_MS);
         const place = searchPlace("K1");
         const pipe = hungMarker(place);
         insertAnchor({ id: "D1", createdAt: 1, updatedAt: 1, cachedPath: join(place, "study"), markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
