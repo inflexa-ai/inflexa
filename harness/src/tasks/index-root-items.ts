@@ -6,7 +6,7 @@
  * is listed, and no model is asked about it, because a step described it.
  */
 
-import { err, errAsync, ok, ResultAsync } from "neverthrow";
+import { err, errAsync, ok, ResultAsync, type Result } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
 import type { DataProfileInputSignature } from "../contracts/data-profile.js";
@@ -17,11 +17,11 @@ import type { Logger } from "../lib/logger.js";
 import { presentFirst } from "../lib/present.js";
 import type { Querier } from "../state/db.js";
 import { recordIndexRootListing } from "../state/index-root-profiles.js";
-import { readListedPage } from "../state/listed-files.js";
+import { readListedPage, type StoredListedFile } from "../state/listed-files.js";
 import { knownAnalyses } from "../state/outputs.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { belowRoot, bytesOf, canonicalRootOf, itemDigestOf, itemsOf, provesGone, writeListing, type ListingItem } from "./listed-items.js";
-import { askAfterLook, type LookPorts } from "./gone-files.js";
+import { askAfterLook, goneKeysOfEmptied, type LookPorts } from "./gone-files.js";
 import { withStoredItems } from "./stored-listing.js";
 
 export type IndexRootItemsDeps = LookPorts & {
@@ -38,6 +38,10 @@ type IndexRootListing = {
     /** The listing with no file in the folder of a known analysis. */
     readonly described: TreeListing;
     readonly places: readonly OutputPlace[];
+    /** The files that `all` does not name are gone: see {@link provesGone}, or the host said it of each one. */
+    readonly provesGone: boolean;
+    /** Whether a stored file that `all` does not name is gone. A file that came after the answer of the host is not. */
+    readonly isGone: (stored: StoredListedFile) => boolean;
 };
 
 /**
@@ -48,7 +52,7 @@ export type ListingSummary = {
     readonly count: number;
     readonly totalBytes: number;
     readonly signature: DataProfileInputSignature;
-    /** See {@link provesGone}, over the whole listing. */
+    /** The files that the whole listing does not name are gone. */
     readonly provesGone: boolean;
 };
 
@@ -61,8 +65,15 @@ export type IndexRootSyncFailure =
     | { readonly kind: "scan_failed"; readonly cause: unknown }
     /** The listing stopped at its ceiling, and the items that it does not name are more than a scan can hold. No item changed. */
     | { readonly kind: "too_large" }
-    /** The listing names no file, and the index root has items. A root that is not mounted looks the same. No item changed. */
+    /**
+     * The listing names no file, the index root has items, and the host did not say that each of them is gone. A root that is
+     * not mounted looks the same. No item changed.
+     */
     | { readonly kind: "emptied" };
+
+function storeFailed(cause: DbError): IndexRootSyncFailure {
+    return { kind: "store_failed", cause };
+}
 
 /** The outermost folder of a known analysis that holds the path, or that is the path of a dataset. */
 function placeOf(folders: string, known: ReadonlySet<string>): OutputPlace | undefined {
@@ -99,11 +110,13 @@ export function listIndexRoot(
     return listed.andThen((all) => {
         // A listing deletes each item that it does not hold, and a refusal does not say that the files are gone.
         if (all.refused) return errAsync<IndexRootListing, IndexRootSyncFailure>({ kind: "scan_failed", cause: new Error("the host refuses the listing") });
-        const storeFailed = (cause: DbError): IndexRootSyncFailure => ({ kind: "store_failed", cause });
         if (all.files.length + all.datasets.length === 0) {
             return readListedPage(pool, indexRootId, null)
                 .mapErr(storeFailed)
-                .andThen((items) => (items.length > 0 ? err({ kind: "emptied" } as const) : ok({ all, described: all, places: [] })));
+                .andThen((items): Result<IndexRootListing, IndexRootSyncFailure> => {
+                    if (items.length === 0) return ok({ all, described: all, places: [], provesGone: provesGone(all), isGone: () => provesGone(all) });
+                    return err(all.truncated ? { kind: "scan_failed", cause: new Error("the listing stopped before its first file") } : { kind: "emptied" });
+                });
         }
         return new ResultAsync(withStoredItems(pool, indexRootId, all)).mapErr(storeFailed).andThen((whole) => {
             if (whole === "too_large") return errAsync<IndexRootListing, IndexRootSyncFailure>({ kind: "too_large" });
@@ -144,10 +157,10 @@ function splitListing(root: string, all: TreeListing, known: ReadonlySet<string>
         datasets: all.datasets.filter(({ path }) => isDescribed(belowRoot(root, path))),
         unlisted: all.unlisted.filter((file) => isDescribed(foldersOf(root, file))),
     };
-    return { all, described, places: [...places.values()] };
+    return { all, described, places: [...places.values()], provesGone: provesGone(all), isGone: () => provesGone(all) };
 }
 
-function summaryOf(root: string, { all, described }: IndexRootListing): ListingSummary {
+function summaryOf(root: string, { described, provesGone }: IndexRootListing): ListingSummary {
     const { files, datasets, unlisted } = described;
     const inputs = [...files, ...datasets.flatMap(({ members }) => members)];
     const count = unlisted.reduce((sum, { dataset }) => sum + (dataset?.members ?? 1), inputs.length);
@@ -155,8 +168,21 @@ function summaryOf(root: string, { all, described }: IndexRootListing): ListingS
         count,
         totalBytes: unlisted.reduce((sum, { size }) => sum + size, bytesOf(inputs)),
         signature: { count, digest: itemDigestOf(root, described) },
-        provesGone: provesGone(all),
+        provesGone,
     };
+}
+
+const NO_FILES: TreeListing = { files: [], datasets: [], truncated: false, refused: false, unreadCandidates: [], unlisted: [] };
+
+/** The listing of an index root that shows no file but had some: empty when the host calls each of them gone, else a failure. */
+function listEmptied(deps: IndexRootItemsDeps, session: AgentSession, indexRootId: string): ResultAsync<IndexRootListing, IndexRootSyncFailure> {
+    return new ResultAsync(goneKeysOfEmptied(deps, session, indexRootId))
+        .mapErr(storeFailed)
+        .andThen((gone): Result<IndexRootListing, IndexRootSyncFailure> => {
+            if (gone === null) return err({ kind: "emptied" });
+            const isGone = ({ fileKey }: StoredListedFile): boolean => fileKey !== null && gone.has(fileKey);
+            return ok({ all: NO_FILES, described: NO_FILES, places: [], provesGone: true, isGone });
+        });
 }
 
 /** The time of the database, as text: a JS `Date` drops its microseconds. */
@@ -176,27 +202,35 @@ export function syncIndexRootItems(deps: IndexRootItemsDeps, session: AgentSessi
     const logger = deps.logger.named("index-root-items").with({ indexRootId });
     // The time from before the listing: a file that changes during it can be missing from it.
     return readDatabaseTime(deps.pool)
-        .mapErr((cause): IndexRootSyncFailure => ({ kind: "store_failed", cause }))
+        .mapErr(storeFailed)
         .andThen((listedAfter) =>
-            listIndexRoot(deps, session, indexRootId).andThen((listing) => {
-                const { files, truncated, unlisted, unreadCandidates } = listing.all;
-                if (truncated)
-                    logger.warn("the listing of the index root stopped before its end, thus no file that it does not name is gone", {
-                        files: files.length,
-                        unlisted: unlisted.length,
-                    });
-                if (unreadCandidates.length > 0)
-                    logger.warn("the metadata of folders that can be datasets was not read", { unreadCandidates: unreadCandidates.length });
-                const outputFolders = listing.places.map(({ folder }) => folder);
-                return new ResultAsync(writeListing({ pool: deps.pool, logger }, indexRootId, listing.all, outputFolders))
-                    .andThen(() => (truncated ? ok(undefined) : recordIndexRootListing(deps.pool, indexRootId, listedAfter)))
-                    .andThen(() => ResultAsync.fromSafePromise(askAfterLook({ ...deps, logger }, session, indexRootId)))
-                    .map((): SyncedIndexRoot => ({
-                        described: listing.described,
-                        summary: summaryOf(canonicalRootOf(indexRootId), listing),
-                        outputFolders,
-                    }))
-                    .mapErr((cause): IndexRootSyncFailure => ({ kind: "store_failed", cause }));
-            }),
+            listIndexRoot(deps, session, indexRootId)
+                .orElse((failure) => (failure.kind === "emptied" ? listEmptied({ ...deps, logger }, session, indexRootId) : err(failure)))
+                .andThen((listing) => {
+                    const { files, truncated, unlisted, unreadCandidates } = listing.all;
+                    if (truncated)
+                        logger.warn("the listing of the index root stopped before its end, thus no file that it does not name is gone", {
+                            files: files.length,
+                            unlisted: unlisted.length,
+                        });
+                    if (unreadCandidates.length > 0)
+                        logger.warn("the metadata of folders that can be datasets was not read", { unreadCandidates: unreadCandidates.length });
+                    const outputFolders = listing.places.map(({ folder }) => folder);
+                    return (
+                        new ResultAsync(writeListing({ pool: deps.pool, logger }, indexRootId, listing.all, { isGone: listing.isGone, outputFolders }))
+                            .mapErr(storeFailed)
+                            // A file came while the host answered, thus the index root is not empty. The next look goes on.
+                            .andThen(({ unnamed }): Result<unknown, IndexRootSyncFailure> =>
+                                listing.all === NO_FILES && unnamed > 0 ? err({ kind: "emptied" }) : ok(null),
+                            )
+                            .andThen(() => (truncated ? ok(undefined) : recordIndexRootListing(deps.pool, indexRootId, listedAfter).mapErr(storeFailed)))
+                            .andThen(() => ResultAsync.fromSafePromise(askAfterLook({ ...deps, logger }, session, indexRootId)))
+                            .map((): SyncedIndexRoot => ({
+                                described: listing.described,
+                                summary: summaryOf(canonicalRootOf(indexRootId), listing),
+                                outputFolders,
+                            }))
+                    );
+                }),
         );
 }

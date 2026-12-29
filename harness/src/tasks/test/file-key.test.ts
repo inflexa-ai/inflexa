@@ -14,6 +14,7 @@ import { replaceProfileNotes, upsertStepNotes } from "../../state/file-notes.js"
 import { listFileRegions, makeFileRegion } from "../../state/file-regions.js";
 import { searchFiles, type FileHit } from "../../state/file-search.js";
 import { claimWaitingWords, ensureIndexRootRow, setIndexRootProtected } from "../../state/index-root-profiles.js";
+import { upsertListedFiles } from "../../state/listed-files.js";
 import { queryArtifactOrigins, recordStoredFiles, upsertStepOutputs } from "../../state/outputs.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { FindGoneKeys, HostFiles } from "../../workspace/host-files.js";
@@ -61,7 +62,7 @@ const METADATA: Readonly<Record<string, string>> = { "zarr.json": '{"zarr_format
 const contentOf = (drive: Drive): Record<string, string> =>
     Object.fromEntries(Object.keys(drive).map((path) => [path, METADATA[path.slice(path.lastIndexOf("/") + 1)] ?? "x"]));
 
-function lookOver(files: HostFiles, indexRootId = "src1") {
+function lookOver(files: HostFiles, indexRootId = "src1", findGoneKeys = answer) {
     const root = { indexRootId, name: indexRootId, root: { hostPath: "/unused" }, protected: false };
     const view = { project: { indexRoots: [root] }, output: null, outputsProtected: false, siblings: [] };
     const workspaceFs = createWorkspaceFilesystem({ files, resolveProjectView: () => Promise.resolve(view) });
@@ -71,7 +72,7 @@ function lookOver(files: HostFiles, indexRootId = "src1") {
         provenance: { agentId: "test", callPath: ["test"] },
         auth: makeLocalAuth(),
     } as const;
-    const ports = { findGoneKeys: answer, profileIndexRoots };
+    const ports = { findGoneKeys, profileIndexRoots };
     return syncIndexRootItems({ pool, workspaceFs, logger: createCapturingLogger(), ...ports }, session, indexRootId);
 }
 
@@ -356,6 +357,24 @@ describe("a look erases the facts of a gone file", () => {
         expect(await wordsLeft()).toEqual(["k2"]);
     });
 
+    it("scenario: A host that fails after the first question", async () => {
+        const many = Object.fromEntries(Array.from({ length: 1_001 }, (_, i) => [`f${i}.csv`, `a${String(i).padStart(4, "0")}`]));
+        await look({ ...many, "b.csv": "k2" });
+        await describeFiles(Object.fromEntries(Object.values(many).map((key) => [key, "old"])));
+        let questions = 0;
+        answer = (_scope, keys) => {
+            questions += 1;
+            return questions === 1 ? okAsync([...keys]) : errAsync({ type: "fetch_failed", op: "test.gone", cause: new Error("down") });
+        };
+
+        await look({ "b.csv": "k2" });
+        expect(await wordsLeft()).toEqual(["a1000", "k1", "k2"]);
+
+        answer = (_scope, keys) => okAsync([...keys]);
+        await look({ "b.csv": "k2" });
+        expect(await wordsLeft()).toEqual(["k2"]);
+    });
+
     it("scenario: More keys than one question holds", async () => {
         const many = Object.fromEntries(Array.from({ length: 1_000 }, (_, i) => [`f${i}.csv`, `a${String(i).padStart(4, "0")}`]));
         await look({ ...many, "a.csv": "k1", "b.csv": "k2" });
@@ -388,6 +407,120 @@ describe("a look erases the facts of a gone file", () => {
         gone = new Set(["k7"]);
         await look({ "a.csv": "k1", "b.csv": "k2", "c.csv": "k3" });
         expect(await downloadsLeft()).toEqual(["k1"]);
+    });
+});
+
+describe("a drive whose last files went", () => {
+    const FILE = { kind: "file", sizeBytes: 1, format: "csv", columns: null, version: "1", modifiedAt: "2026-12-01T00:00:00.000Z" } as const;
+    const wordsLeft = async (): Promise<number | null> => (await pool.query("SELECT FROM cortex_file_notes")).rowCount;
+    const emptyLook = (findGoneKeys = answer) => lookOver(memoryHost({}).host, "src1", findGoneKeys);
+
+    beforeEach(async () => {
+        await look({ "a.csv": "k1", "b.csv": "k2" });
+        await describeFiles({ k1: "treated", k2: "control" });
+        await recordDownload("k1", "a.csv");
+        asked.length = 0;
+    });
+
+    /** The look fails as it does with no question, and each fact stays. */
+    async function expectKept(): Promise<void> {
+        expect((await emptyLook())._unsafeUnwrapErr()).toEqual({ kind: "emptied" });
+        expect([await wordsLeft(), await listedIn(), await sourceOf("src1", "a.csv")]).toEqual([2, { "a.csv": "k1", "b.csv": "k2" }, SOURCE]);
+    }
+
+    it("scenario: Each file is deleted for good", async () => {
+        gone = new Set(["k1", "k2"]);
+
+        const { summary } = (await emptyLook())._unsafeUnwrap();
+
+        expect(summary).toMatchObject({ count: 0, provesGone: true });
+        expect([await wordsLeft(), await listedIn(), await sourceOf("src1", "a.csv")]).toEqual([0, {}, undefined]);
+        expect((await pool.query("SELECT FROM cortex_unlisted_keys")).rowCount).toBe(0);
+    });
+
+    it("scenario: The last files are in the trash, and a person restores them", async () => {
+        await expectKept();
+        await look({ "a.csv": "k1", "b.csv": "k2" });
+        expect([await foundBy("treated"), await foundBy("control")]).toEqual([["src1/a.csv"], ["src1/b.csv"]]);
+    });
+
+    it("scenario: One file is in the trash, and the other one is deleted for good", async () => {
+        gone = new Set(["k1"]);
+        await expectKept();
+    });
+
+    it("scenario: The host answers with an error", async () => {
+        answer = () => errAsync({ type: "read_failed", op: "test.gone", cause: new Error("500") });
+        await expectKept();
+    });
+
+    it("scenario: The host does not answer in time", async () => {
+        answer = () => errAsync({ type: "fetch_failed", op: "test.gone", cause: new DOMException("The operation timed out", "TimeoutError") });
+        await expectKept();
+    });
+
+    it("scenario: The host fails after the first question", async () => {
+        const many = Object.fromEntries(Array.from({ length: 1_001 }, (_, i) => [`f${String(i).padStart(4, "0")}.csv`, `m${i}`]));
+        await look({ "a.csv": "k1", "b.csv": "k2", ...many });
+        let questions = 0;
+        answer = (_scope, keys) => {
+            questions += 1;
+            return questions === 1 ? okAsync([...keys]) : errAsync({ type: "fetch_failed", op: "test.gone", cause: new Error("down") });
+        };
+
+        expect((await emptyLook())._unsafeUnwrapErr()).toEqual({ kind: "emptied" });
+
+        expect(questions).toBe(2);
+        expect(await wordsLeft()).toBe(2);
+        expect(Object.keys(await listedIn())).toHaveLength(1_003);
+    });
+
+    it("a host that fails after it called each file gone: the next look erases the facts", async () => {
+        gone = new Set(["k1", "k2"]);
+        const answers = answer;
+        let questions = 0;
+        answer = (scope, keys) => {
+            questions += 1;
+            return questions === 1 ? answers(scope, keys) : errAsync({ type: "fetch_failed", op: "test.gone", cause: new Error("down") });
+        };
+        (await emptyLook())._unsafeUnwrap();
+        expect([await wordsLeft(), await listedIn()]).toEqual([2, {}]);
+
+        answer = answers;
+        (await emptyLook())._unsafeUnwrap();
+
+        expect(await wordsLeft()).toBe(0);
+    });
+
+    it("a file that is recorded while the host answers stays listed, and the look after it erases the facts of the others", async () => {
+        gone = new Set(["k1", "k2"]);
+        const answers = answer;
+        answer = (scope, keys) => {
+            answer = answers;
+            return upsertListedFiles(pool, "src1", [{ ...FILE, path: "a-new.csv", fileKey: "k9" }], [])
+                .mapErr((cause) => ({ type: "read_failed", op: "test.arrival", cause }) as const)
+                .andThen(() => answers(scope, keys));
+        };
+
+        expect((await emptyLook((scope, keys) => answer(scope, keys)))._unsafeUnwrapErr()).toEqual({ kind: "emptied" });
+        expect([await wordsLeft(), await listedIn()]).toEqual([2, { "a-new.csv": "k9" }]);
+
+        await look({ "a-new.csv": "k9" });
+        expect([await wordsLeft(), await listedIn()]).toEqual([0, { "a-new.csv": "k9" }]);
+    });
+
+    it("scenario: One listed file has no known key", async () => {
+        await look({ "a.csv": "k1", "b.csv": "k2", "c.csv": null });
+        gone = new Set(["k1", "k2"]);
+        expect((await emptyLook())._unsafeUnwrapErr()).toEqual({ kind: "emptied" });
+        expect([await wordsLeft(), await listedIn()]).toEqual([2, { "a.csv": "k1", "b.csv": "k2", "c.csv": null }]);
+    });
+
+    it("scenario: Another drive lists one of the files", async () => {
+        await look({ "moved.csv": "k1" }, {}, "src2");
+        gone = new Set(["k2"]);
+        expect((await emptyLook())._unsafeUnwrapErr()).toEqual({ kind: "emptied" });
+        expect(await foundBy("treated")).toEqual(["src1/a.csv", "src2/moved.csv"]);
     });
 });
 

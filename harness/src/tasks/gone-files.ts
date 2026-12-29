@@ -3,14 +3,15 @@
  * the files that left are gone, and the profiles of the other index roots whose words started to wait.
  */
 
-import type { ResultAsync } from "neverthrow";
+import { ok, type Result, type ResultAsync } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
-import type { Connectable } from "../lib/db-result.js";
+import type { Connectable, DbError } from "../lib/db-result.js";
 import { deliverNotice, type NoticeFailure } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import type { Querier } from "../state/db.js";
 import { readWaitingIndexRoots } from "../state/index-root-profiles.js";
+import { readListedPage, type StoredListedFile } from "../state/listed-files.js";
 import { eraseGoneKeys, readKeysToAsk } from "../state/unlisted-keys.js";
 import type { FindGoneKeys } from "../workspace/host-files.js";
 
@@ -60,6 +61,37 @@ async function eraseGoneFiles({ pool, findGoneKeys, logger }: AfterLookDeps, ses
         after = last;
     }
     if (erased > 0) logger.info("the facts of the gone files are erased", { erased });
+}
+
+/**
+ * The keys of the listed files of an index root, when the host calls each file gone. A file with no key, a key that the
+ * host does not call gone, and a host that does not answer each give `null`, because a drive that is not mounted lists no
+ * file either.
+ */
+export async function goneKeysOfEmptied(
+    { pool, findGoneKeys, logger }: AfterLookDeps,
+    session: AgentSession,
+    indexRootId: string,
+): Promise<Result<ReadonlySet<string> | null, DbError>> {
+    const all = new Set<string>();
+    let after: string | null = null;
+    for (;;) {
+        const page: Result<StoredListedFile[], DbError> = await readListedPage(pool, indexRootId, after);
+        if (page.isErr()) return page.map(() => null);
+        const last = page.value.at(-1);
+        if (last === undefined) return ok(after === null ? null : all);
+        const keys = [...new Set(page.value.flatMap(({ fileKey }) => fileKey ?? []))];
+        if (page.value.some(({ fileKey }) => fileKey === null)) return ok(null);
+        const answer = await findGoneKeys({ organizationId: session.identity.org }, keys);
+        if (answer.isErr()) {
+            logger.warn("the host did not say whether the files of an empty drive are gone, thus they stay", logger.errorFields(answer.error));
+            return ok(null);
+        }
+        const gone = new Set(answer.value);
+        if (!keys.every((key) => gone.has(key))) return ok(null);
+        for (const key of keys) all.add(key);
+        after = last.path;
+    }
 }
 
 /** Name the index roots whose words started to wait for this one to the host. A failure is logged, and the next look names them again. */
