@@ -106,9 +106,11 @@ A chart block MUST carry either the quick path or the composition, and never bot
 
 The annotations are typed members. A reference line names an axis and a constant. A reference band names an axis and two constants. Point labels name a rank rule over a named column, with a bounded count.
 
-The chart type enum holds the base types and the presets. The base types are `bar`, `line`, `scatter`, `histogram`, `box`, `heatmap`, `pie`, `violin`, `stacked-bar`, `normalized-bar`, and `radar`. The presets are `volcano`, `manhattan`, `ma`, `km`, `pca`, `embedding`, `dotplot`, `forest`, `roc`, `qq`, `gsea`, `oncoprint`, `lollipop`, `upset`, `sankey`, and `locuszoom`. Each preset draws through its figure module.
+The chart type enum holds the base types and the presets. The base types are `bar`, `line`, `scatter`, `histogram`, `box`, `heatmap`, `pie`, `violin`, `stacked-bar`, `normalized-bar`, and `radar`. The presets are `volcano`, `manhattan`, `ma`, `km`, `pca`, `embedding`, `dotplot`, `forest`, `roc`, `qq`, `gsea`, `oncoprint`, `lollipop`, `upset`, `sankey`, `locuszoom`, `network`, `chord`, `waterfall`, `swimmer`, and `beeswarm`. Each preset draws through its figure module.
 
 The `upset` reads `x` for the element and `group` for the set. The `sankey` reads `x` for the source node, `y` for the target node, `value` for the flow, and an optional `group`. The `locuszoom` reads `x` for the position and `y` for the p-value. It also reads `color` for the r² with the lead variant and `label` for the variant. It reads `metric` for the recombination rate, and the track of the genes.
+
+The `network` reads `x` and `y` for the two nodes of an edge and `value` for its weight. It also reads `size`, and `group` or `color`, in the row of a node. The `chord` reads `x` for the source, `y` for the target, and an optional `value`. The `waterfall` reads `x` for the patient, `y` for the change in percent, and an optional `group`. The `swimmer` reads `y` for the patient, `low` and `high` for the start and the end, and the optional `group` and `censor`. The `beeswarm` reads `x` for the value and `y` for the category. It also reads `group` or `color`, and `label`.
 
 The annotations ride the composition alone. A preset states its own guide lines, thus the quick path needs none of its own. As a result a quick path draws no point label, and a preset over a quick path draws none either.
 
