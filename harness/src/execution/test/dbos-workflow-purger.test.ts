@@ -259,10 +259,11 @@ describe("createDbosWorkflowPurger against an unreachable ledger", () => {
 });
 
 describe("dbosClientFor", () => {
-    // The client registers its handlers on the pool and reads `options` once; creating it opens no connection.
+    // The creation of a client asks the pool for a connection and ignores a failure. A real connect to a server that asks for
+    // a password stays half open, and each `DROP DATABASE` then waits for the login limit of the server, 60 seconds.
     function inertPool(): Pool {
         const base = new Pool();
-        return Object.assign(base, { on: () => base });
+        return Object.assign(base, { on: () => base, connect: () => Promise.reject(new Error("the pool is inert")) });
     }
 
     it("gives every caller of one pool the same client, and a different pool its own", async () => {
