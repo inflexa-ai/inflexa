@@ -4,7 +4,7 @@ import datetime as d
 import json
 from collections.abc import Iterable, Iterator
 from itertools import islice
-from typing import IO, NamedTuple, cast
+from typing import IO, Any, NamedTuple, cast
 from zipfile import ZipFile
 
 from python_calamine import CalamineSheet, CalamineWorkbook, SheetTypeEnum
@@ -15,6 +15,7 @@ from data_reader.limits import WORKBOOK_BYTES, WORKBOOK_PART_BYTES
 from data_reader.remote import Remote
 from data_reader.report import Report
 from data_reader.request import Read
+from data_reader.table_cell import EXACT
 
 _ZIP = b"PK\3\4"
 # The container of an XLS file, and also of a workbook with a password.
@@ -62,6 +63,8 @@ class Workbook:
                 return self._facts()
             case "rows":
                 return self._rows(read)
+            case "aggregate":
+                return self._aggregate(read)
             case _:
                 raise ReadError("not_found", "name")
 
@@ -75,15 +78,28 @@ class Workbook:
         return json.dumps({"viewer": "table", "tables": described}).encode()
 
     def _rows(self, read: Read) -> bytes:
-        at = next((at for at, name in self._sheets if name == read.name), None)
-        sheet = None if at is None else self._sheet(at)
-        if at is None or sheet is None or max(read.columns) >= len(sheet.names):
+        sheet = self._named(read.name)
+        if sheet is None or max(read.columns) >= len(sheet.names):
             raise ReadError("not_found", "name")
         kinds = _kinds(sheet, read.columns)
         shown = (
             [_shown(row[at], kind) for at, kind in zip(read.columns, kinds, strict=True)] for row in sheet.rows(read.first, read.count)
         )
         return tables.encoded(read, sheet.total, shown)
+
+    def _aggregate(self, read: Read) -> bytes:
+        sheet = self._named(read.table)
+        if sheet is None:
+            raise ReadError("not_found", "name")
+
+        def load(at: int) -> tuple[str, Iterable[Any]]:
+            [kind] = _kinds(sheet, [at])
+            return kind, (_shown(row[at], kind) for row in sheet.rows())
+
+        return tables.Loaded(sheet.total, sheet.names, load).answer(read)
+
+    def _named(self, name: str | None) -> Sheet | None:
+        return next((self._sheet(at) for at, other in self._sheets if other == name), None)
 
     def _sheet(self, at: int) -> Sheet | None:
         """The names of the columns, or None for a sheet with no cell."""
@@ -134,7 +150,7 @@ def _kinds(sheet: Sheet, columns: Iterable[int]) -> list[str]:
             # A logical value is an integer for Python.
             if not isinstance(cell, int | float) or isinstance(cell, bool):
                 kinds[at] = "text"
-            elif not float(cell).is_integer() or abs(cell) > tables.EXACT:
+            elif not float(cell).is_integer() or abs(cell) > EXACT:
                 kinds[at] = "number"
             elif not kinds[at]:
                 kinds[at] = "integer"
@@ -149,7 +165,7 @@ def _shown(cell: Cell, kind: str) -> int | float | str | None:
         case bool():
             return "true" if cell else "false"
         case int() | float():
-            number = int(cell) if abs(cell) <= tables.EXACT and float(cell).is_integer() else tables.number(cell)
+            number = int(cell) if abs(cell) <= EXACT and float(cell).is_integer() else tables.number(cell)
             return str(number) if kind == "text" else number
         case d.timedelta():
             return _hours(cell)

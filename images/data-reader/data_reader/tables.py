@@ -3,13 +3,14 @@
 import json
 import math
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from itertools import repeat
 from typing import Any, NamedTuple
 
 import numpy as np
 
 from data_reader import objects, table
+from data_reader.aggregate import aggregate, refuse
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Array
 from data_reader.limits import ANSWER_BYTES, SUMMARY_ENTRIES
@@ -38,9 +39,8 @@ from data_reader.r import (
     RFile,
 )
 from data_reader.request import Read
+from data_reader.table_cell import EXACT, MISSING
 
-# The largest integer that a browser holds exactly.
-EXACT = 1 << 53
 # The bits of the one number that is `NA_real_`, below the bits that each NaN has.
 _NA_BITS = 1954
 # No column has a shorter description in the facts.
@@ -83,6 +83,48 @@ def tables(file: RFile) -> list[Table]:
     return [one for one in found if one]
 
 
+class Loaded:
+    """A table in memory, as the rows of an answer over groups. `load` gives the kind of the column at a place, and its entries as values of
+    JSON."""
+
+    def __init__(self, count: int, names: Sequence[str], load: Callable[[int], tuple[str, Iterable[Any]]]) -> None:
+        self.count, self._names, self._load = count, names, load
+
+    def answer(self, read: Read) -> bytes:
+        return json.dumps(aggregate(self, read)).encode()
+
+    def has_column(self, name: str) -> bool:
+        return name in self._names
+
+    def column(self, name: str, rows: Array) -> table.Groups | Array:
+        kind, cells = self._load(place_of(self._names, name))
+        if kind == "text":
+            shown = ("" if cell is None else str(cell) for cell in cells)
+            return table.grouped(["" if cell in MISSING else cell for cell in shown])
+        # The texts of the numbers that JSON does not have are the ones of Python too.
+        return np.fromiter((math.nan if cell is None else float(cell) for cell in cells), dtype="f8", count=self.count)
+
+    def map(self, name: str) -> tuple[Array, Array]:
+        raise ReadError("not_found", "name")
+
+    def place(self, name: str) -> Any:
+        raise ReadError("not_found", "name")
+
+    def parts(self, rows: Array, places: Sequence[Any]) -> int:
+        return 1
+
+    def features(self, places: Sequence[Any], rows: Array) -> list[Array]:
+        return []
+
+
+def place_of(names: Sequence[str], name: str) -> int:
+    """The place of the column with the name. When two columns have it, an answer about one of them can be the wrong one."""
+    places = [at for at, other in enumerate(names) if other == name]
+    if not places:
+        raise ReadError("not_found", "name")
+    return places[0] if len(places) == 1 else refuse()
+
+
 def answer(file: RFile, found: list[Table], read: Read) -> bytes:
     if read.kind == "facts":
         described = [
@@ -94,6 +136,11 @@ def answer(file: RFile, found: list[Table], read: Read) -> bytes:
             for one in found
         ]
         return json.dumps({"viewer": "table", "tables": described}).encode()
+    if read.kind == "aggregate" and read.table is not None:
+        _, rows, columns = found[place_of([one.name for one in found], read.table)]
+        return Loaded(
+            rows, [column.name for column in columns], lambda at: (_kind(file, columns[at]), _cells(file, columns[at], 0, rows))
+        ).answer(read)
     one = next((one for one in found if one.name == read.name), None)
     if read.kind != "rows" or one is None or max(read.columns) >= len(one.columns):
         raise ReadError("not_found", "name")

@@ -25,14 +25,31 @@ SPECTRUM_POINTS = 400_000
 READ_SECONDS = 20
 READ_BYTES = 512 * MIB
 DECODER_MEMORY = 1 * GIB
-# A file of R has no index, thus its decoder unpacks all of it.
-R_DECODER_MEMORY = 3 * GIB
+# A file of R has no index, thus its decoder unpacks all of it. The engine that scans a table has memory of its own beside the text.
+LARGE_DECODER_MEMORY = 3 * GIB
+# What the code of the engine takes of the addresses of each decoder: 485 MiB are in use before the first byte, and 397 MiB without it.
+# All decoders share this memory, thus the room of the machine does not count it, and a file gets no more memory than before.
+SHARED_CODE = 88 * MIB
+SCAN_MEMORY = 2 * GIB
 
 # The parts of a feature are small while their count permits it. The largest mean part is half of the bound of a read, because the
 # cells of a file do not have equal sizes.
 PARTS = 16
 PART_BYTES = 128 * MIB
 LARGEST_PART_BYTES = 256 * MIB
+
+# The parts of one answer over groups: the filters of a view with its selection, the columns and the features, and the names and the corners
+# of one filter.
+FILTERS = 33
+MEASURES = 50
+SET_VALUES = 1_000
+CORNERS = 64
+# The groups of one answer, each counted one time for each of its measures. A measure takes at least 50 bytes of the answer.
+GROUPS = 100_000
+# The start of a text file, which tells the names and the kinds of its columns.
+HEAD_BYTES = 4 * MIB
+# The numbers of the features that one read holds at the same time, each with at most 8 bytes.
+MEASURED_NUMBERS = 16_000_000
 
 RANGES_AT_ONCE = 16
 RANGE_BYTES = 8 * MIB
@@ -54,9 +71,9 @@ KEYS_LIFE_SECONDS = 300
 KEYS_BYTES = 1 * MIB
 KEYS_FETCH_SECONDS = 5
 
-# The bounds of an image. A warm decoder has 378 MiB of its address space in use before the first byte. The library decodes a compressed
-# strip as a whole, and one call can touch two strips. Thus the packed and the unpacked strips, the blocks of the file, and the pixels of
-# the call must fit into the rest.
+# The bounds of an image. A warm decoder has 397 MiB of its address space in use before the first byte, next to SHARED_CODE. The library
+# decodes a compressed strip as a whole, and one call can touch two strips. Thus the packed and the unpacked strips, the blocks of the
+# file, and the pixels of the call must fit into the rest.
 # The bytes of a plane with no compression, with its pages and the blocks around it, must fit into READ_BYTES.
 PLANE_BYTES = 480 * MIB
 STRIP_BYTES = 64 * MIB
