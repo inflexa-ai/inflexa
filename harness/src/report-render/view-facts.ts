@@ -26,11 +26,12 @@ export function shortText(text: string, limit = MAX_NAME_CHARS): string {
 export const count = z.int().min(0);
 const name = z.string().max(MAX_NAME_CHARS);
 
-/** What the agent reads beside the picture. `leftOut` names what the view sets and the picture does not show. */
+/** What the agent reads beside the picture. `leftOut` names what the view sets and the picture does not show, and `cut` says what of the table is past the limit of the picture. */
 export const ViewFactsSchema = z.object({
     rows: z.object({ file: count, shown: count }),
     groups: z.array(z.object({ name, rows: count })).max(MAX_FACT_GROUPS),
     names: z.array(name).max(MAX_FACT_NAMES),
+    cut: z.string().optional(),
     leftOut: z
         .array(z.enum(LEFT_OUT))
         .max(LEFT_OUT.length)
