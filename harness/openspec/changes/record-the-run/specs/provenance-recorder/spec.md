@@ -83,6 +83,11 @@ When a step has no last write of its own, the writer that ends the run gives its
 - **WHEN** a person cancels it
 - **THEN** the log has a gap for the start of the run with the reason `no-person`, and the end of the run
 
+#### Scenario: An approval that names no person
+
+- **WHEN** the approval of a run has an empty user id
+- **THEN** the log has a gap for the approval with the reason `no-person`
+
 #### Scenario: A step row cannot be read
 
 - **GIVEN** a run with a step row that no parse accepts
@@ -104,7 +109,7 @@ When a step has no last write of its own, the writer that ends the run gives its
 
 ### Requirement: The body waits for the database at its end
 
-While the transaction that ends a run fails with an error that a later try can pass, the body MUST do it again, with no limit of the tries. A cancel of the run MUST end the wait, and so MUST a stop of the harness. After an error that no later try can pass, the body MUST keep no end of the run, because the row says `running`. The canceler that later ends the row MUST keep the end as one from outside, with the status that it writes.
+While the transaction that ends a run fails with an error that a later try is known to pass, the body MUST do it again, with no limit of the tries. Each other error MUST have 5 tries in total, because a database can also refuse a try for a moment with an error that no rule knows. A cancel of the run MUST end the wait, and so MUST a stop of the harness. After the fifth of the other errors, the body MUST keep no end of the run, because the row says `running`. The canceler that later ends the row MUST keep the end as one from outside, with the status that it writes.
 
 #### Scenario: The database is away at the end
 
@@ -112,6 +117,12 @@ While the transaction that ends a run fails with an error that a later try can p
 - **WHEN** the database answers again
 - **THEN** the row ends, and the log has the end of each started step and one end of the run from its body
 - **AND** the outcome of each step is counted one time
+
+#### Scenario: An unknown error at the end
+
+- **GIVEN** a run whose body is at its end, and a database that refuses one login with a code that no rule knows
+- **WHEN** the database takes the next login
+- **THEN** the row ends, and the log has the end of each started step and one end of the run from its body
 
 #### Scenario: A cancel while the body waits for the database
 

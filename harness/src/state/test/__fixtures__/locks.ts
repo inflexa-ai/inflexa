@@ -3,9 +3,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Pool, PoolClient } from "pg";
 
 /** A client in a transaction, with its backend, so that a test can see who waits for it. */
-export async function begin(pool: Pool): Promise<{ client: PoolClient; pid: number }> {
+export async function begin(pool: Pool, statement = "BEGIN"): Promise<{ client: PoolClient; pid: number }> {
     const client = await pool.connect();
-    await client.query("BEGIN");
+    await client.query(statement);
     const { rows } = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
     return { client, pid: rows[0]?.pid ?? 0 };
 }

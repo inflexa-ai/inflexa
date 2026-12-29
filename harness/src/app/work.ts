@@ -109,7 +109,8 @@ export type WorkSurface = {
     listByAnalyses(input: WorkByAnalysesInput): Promise<Work[]>;
     /**
      * Stop the work, in each state: a turn stops, a run cancels with its children, and a background call ends. Work of a
-     * different analysis than the session gives `not_found`.
+     * different analysis than the session gives `not_found`. It rejects when the run did not end. The run is still active then,
+     * and a later stop ends it.
      */
     stop(session: ChatTurnSession, workId: string): Promise<WorkStop>;
     /**
@@ -327,7 +328,9 @@ export function createWork(deps: WorkDeps): WorkSurface {
                     await deps.stopTurn(workId);
                     break;
                 case "run": {
-                    const { outcome, converged } = await deps.runCanceler.cancel(workId, { ...session, provenance: WORK_STOP_PROVENANCE });
+                    const { outcome, finalStatus, converged } = await deps.runCanceler.cancel(workId, { ...session, provenance: WORK_STOP_PROVENANCE });
+                    // The canceler logged the cause. The run is still in the list, thus the person can stop it again.
+                    if (finalStatus === "running") throw new Error(`the run ${workId} did not end, thus the stop must be tried again`);
                     // A run that ended before the cancel converged nothing, and needs nothing.
                     if (outcome === "canceled" && !(converged.steps && converged.charge && converged.mandate)) {
                         logger.warn("the stop of a run did not converge", { workId, ...converged });

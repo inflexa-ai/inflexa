@@ -736,6 +736,18 @@ describe("a fact with no entry is a gap", () => {
         expect(entryOf(fact, host)).toEqual({ analysisId, eventId, scope, kind: "gap", reason: "refused", cause: failure });
     });
 
+    test("a start of a run that names no person, also for a host whose program starts the runs", () => {
+        const { fact, eventId, scope } = golden.run_started[0];
+        for (const host of [accounts, noAccounts])
+            for (const userId of [null, ""])
+                expect(entryOf({ ...fact, userId }, host)).toEqual({ analysisId, eventId, scope, kind: "gap", reason: "no-person" });
+    });
+
+    test("an approval with an empty user id", () => {
+        const { fact, eventId, scope } = golden.plan_approved[0];
+        expect(entryOf({ ...fact, userId: "" }, accounts)).toEqual({ analysisId, eventId, scope, kind: "gap", reason: "no-person" });
+    });
+
     test("a run id that is not a UUID, and the two runs stay apart", () => {
         const { fact } = golden.step_completed[0];
         const entries = [

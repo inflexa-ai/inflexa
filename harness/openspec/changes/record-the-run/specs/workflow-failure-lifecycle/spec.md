@@ -136,7 +136,7 @@ rules in this order:
 - If all steps completed, the status is `"completed"`. If fewer steps completed than the plan holds, the status is `"partial"`.
 
 The status write SHALL run inside a `DBOS.runStep` named `persist-final-status`.
-When the write fails with an error that a later try can pass, the step MUST try
+When the write fails with an error that a later try is known to pass, the step MUST try
 again with backoff, and with no limit of the tries. Examples are a lost
 connection, a deadlock, and a server that stops. The first wait is 1 second, and
 each next wait is two times the wait before it, up to 10 seconds. Thus a run whose
@@ -144,15 +144,16 @@ database is away waits for it, and its row, its charge, and its authorization st
 open for that time. A cancel of the workflow MUST stop the retries. A refused write
 MUST NOT retry.
 
-An error that no later try can pass, for example a statement with no permission,
-MUST NOT retry, and it MUST NOT fail the step. The step SHALL log the failure
-with the `runId` and status, without masking the workflow error, and it MUST
-give a failed result. A replay MUST give the same result. The body MUST then
-take the failed-write path of "The body owns the end of the run unless the
-canceler wins the row".
+Each other error of the write MUST have 5 tries in total, with the same waits. An
+example is a statement with no permission. Such an error can also pass, because a
+pooler refuses a login with codes of its own. After the fifth one, the step SHALL
+log the failure with the `runId` and status, without masking the workflow error. It
+MUST NOT fail, and it MUST give a failed result. A replay MUST give the same result.
+The body MUST then take the failed-write path of "The body owns the end of the run
+unless the canceler wins the row".
 
-An exception that is no failed write is a defect. It has at most 5 tries, and then
-it fails the step.
+An exception that is no failed write is a defect. It counts as one of these 5 tries,
+and the fifth one fails the step.
 
 An attempt can emit `run_completed` in its transaction, and then its commit can
 fail. A later attempt of the same execution MUST NOT emit `run_completed` again.
@@ -212,6 +213,12 @@ step.
 - **WHEN** the database answers again
 - **THEN** the row holds the status of the run, and the same step closes the charge and revokes the authorization one time
 - **AND** the body records no run end in the engine
+
+#### Scenario: An error that no rule knows
+
+- **GIVEN** a `running` run row, and a database that refuses 4 attempts of the status write with an error that no rule knows
+- **WHEN** the database takes the fifth attempt
+- **THEN** the row holds the status of the run, and the same step closes the charge and revokes the authorization one time
 
 #### Scenario: A defect at the end
 

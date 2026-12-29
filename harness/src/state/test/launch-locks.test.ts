@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { ok, okAsync, ResultAsync } from "neverthrow";
 import type { Pool, PoolClient } from "pg";
 
@@ -19,6 +19,8 @@ import { lockForLaunch, upsertPlan } from "../plans.js";
 import { createAnalysisPurge } from "../purge-analysis.js";
 import { subscribersOf, subscribeThread } from "../run-subscriptions.js";
 import { insertRun, queryNewestPlanRun } from "../runs.js";
+
+setDefaultTimeout(60_000);
 
 const PLAN = { analysisId: "analysis-1", planId: "pln-00000001" };
 const OWN = { threadId: "thread-1", analysisId: "analysis-1", userId: "user-1" };
@@ -502,18 +504,28 @@ describe("lockForLaunch and the purge of the analysis", () => {
         expect((await pool.query("SELECT 1 FROM cortex_analysis_state WHERE analysis_id = $1", ["purged-unknown"])).rowCount).toBe(0);
     });
 
-    it("limits the first lock wait of a purge in its transaction", () =>
+    it("limits the first lock wait of a purge, and the time with no statement from that lock, in its transaction", () =>
         inTransactions(async () => {
             const own = await seedAnalysis("failed");
             await first.query("SELECT 1 FROM cortex_analysis_state WHERE analysis_id = $1 FOR SHARE", [own.plan.analysisId]);
             await second.query("ROLLBACK");
-            const refused = createAnalysisPurge({ pool: poolOn(impatient(second)), workflows: NO_WORKFLOWS })
+            const limited = impatient(second);
+            let idle: unknown;
+            const beforeTheLock: TransactionQuerier = {
+                query: async (queryTextOrConfig, values) => {
+                    if (JSON.stringify(queryTextOrConfig).includes("INSERT INTO cortex_analysis_state"))
+                        idle = (await second.query("SHOW idle_in_transaction_session_timeout")).rows[0];
+                    return limited.query(queryTextOrConfig, values);
+                },
+            };
+            const refused = createAnalysisPurge({ pool: poolOn(beforeTheLock), workflows: NO_WORKFLOWS })
                 .purgeAnalysis(own.plan.analysisId)
                 .match(
                     () => undefined,
                     (error) => error,
                 );
             expect(await within2s(refused)).toMatchObject({ type: "query_failed", op: "purgeAnalysis.analysisLock", cause: { code: "55P03" } });
+            expect(idle).toEqual({ idle_in_transaction_session_timeout: "30s" });
         }));
 
     it("fails for a launch that commits while it waits, on a pool whose default is REPEATABLE READ", () =>

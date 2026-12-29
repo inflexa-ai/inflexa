@@ -35,8 +35,8 @@ export const ON_CONFLICT_DO_UPDATE = /DO UPDATE/i;
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the parameterized terminal status write on the step ledger, across wrapped SQL lines
 export const STEP_STATUS_WRITE_PARAM = /UPDATE cortex_step_executions\s+SET status = \$1/i;
 
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the terminal sweep of pending steps to skipped, across wrapped SQL lines
-export const SKIPPED_SWEEP_WRITE = /UPDATE cortex_step_executions\s+SET status = 'skipped'/i;
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the end of the open steps of a run, across wrapped SQL lines
+export const OPEN_STEPS_END = /UPDATE cortex_step_executions AS step\s+SET status = CASE/i;
 
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the parameterized run status write, across wrapped SQL lines
 export const RUN_STATUS_WRITE_PARAM = /UPDATE cortex_runs\s+SET status = \$1/i;

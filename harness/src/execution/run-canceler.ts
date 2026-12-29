@@ -11,17 +11,18 @@
  * the ledgers the workflow would have.
  *
  * The writer that wins the conditional terminal write of the run row owns the
- * run end: the run emit, the charge close, and the mandate revoke. This module
- * does those acts only when its write changed the row. A refused write means
- * the body won the row and owns them; a failed write leaves the row `running`,
- * so a second cancel converges the run. The step rows settle on every path.
+ * run end: the end of the open steps and the facts for the provenance log in the
+ * transaction of that write, then the run emit, the charge close, and the mandate
+ * revoke. This module does those acts only when its write changed the row. A
+ * refused write means the body won the row and owns them; a failed transaction
+ * leaves the row and the steps `running`, so a second cancel does all of it.
  *
  * One exception: after a failed status write the body does the run end and
  * records it as a workflow event (`run-end-record.ts`), while the row stays
  * `running`. This module reads that record before its terminal write. A present
- * record makes the terminal write carry the recorded status and error, and no
- * act of the run end follows. A failed read writes nothing, so a second cancel
- * converges the run.
+ * record makes the terminal write carry the recorded status and error, and the
+ * steps and the facts end with it: the body did the other acts. A failed read
+ * writes no row, so a second cancel converges the run.
  *
  * The engine capability stays internal — the production default is the
  * purger's `DBOSClient`-backed child-cascading cancel, which needs no launched
@@ -49,22 +50,24 @@ import { deliverNotice } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { elapsedSinceIso, recordRunCompleted, recordStepCompleted } from "../lib/metrics.js";
 import { unwrapOrThrow } from "../lib/result.js";
+import type { ProvFactKeeper } from "../provenance/recorder.js";
 import type { ProvenanceSeam, RunProvenanceEvent } from "../provenance/seam.js";
 import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "../state/db.js";
-import { queryRun, updateRunStatus } from "../state/runs.js";
+import { lockRun, queryRun, updateRunStatus } from "../state/runs.js";
 import type { CortexRunRow, RunStatus, StepExecutionRow } from "../state/schema.js";
-import { cancelRunningStepExecutions, queryStepsByRun, sweepPendingStepExecutions } from "../state/step-executions.js";
+import { type EndedStep, queryStepsByRun } from "../state/step-executions.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
 import { abortPendingAsksOfRun } from "../tools/approval/queries.js";
 import { runAgentOfRun, type AgentInstance } from "../state/agent-instances.js";
 import { putRunItem } from "../inbox/run-items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import { runOutside } from "../background/promote.js";
-import { tryMutation, type DbError } from "../lib/db-result.js";
-import type { ResultAsync } from "neverthrow";
+import { tryMutation, withTransaction, type DbError } from "../lib/db-result.js";
+import { okAsync, type ResultAsync } from "neverthrow";
 import { createDbosWorkflowPurger, dbosClientFor } from "./dbos-workflow-purger.js";
 import type { RunAuthorizer } from "./run-authorizer.js";
+import { finishRunEnd } from "./run-facts.js";
 import { StoredRunSessionSchema } from "./run-input.js";
 import { runEndIdOf } from "./run-launcher.js";
 import { parseRecordedRunEnd, RUN_END_EVENT_KEY, type RecordedRunEnd } from "./run-end-record.js";
@@ -86,7 +89,7 @@ type ExternalEnd = {
      * The row then stays `running`, thus a later caller tries again.
      */
     readonly hostFirst?: true;
-    /** The transaction of a retry already wrote the end of the row, thus this end does each act of the writer that won the row. */
+    /** The transaction of a retry already ended the row, the steps, and their facts, thus this end does each other act of the writer that won the row. */
     readonly rowEnded?: true;
 };
 
@@ -144,6 +147,8 @@ export type RunCancelerDeps = {
     readonly logger?: Logger;
     /** Receives the end of a run that this canceler cancels. An absent binding, or a binding with no run emit, emits nothing. */
     readonly provenance?: ProvenanceSeam;
+    /** Keeps the end of a run for the provenance log. Absent: the host has no log. */
+    readonly provRecorder?: ProvFactKeeper;
     /** The engine cancel. Production default: the workflow
      * purger's `DBOSClient`-backed cancel, child-cascading and launch-free. */
     readonly cancelWorkflows?: (workflowIds: readonly string[]) => Promise<void>;
@@ -174,11 +179,11 @@ export type RunCanceler = {
 export type EndDeadRun = (runId: string, session: AgentSession) => Promise<boolean>;
 
 /**
- * End the work of a paused run whose row a retry set to `canceled` in the transaction of its launch: its workflows, its
- * leases, its steps, its charge, and its mandate. The pause suspended the mandate of the ended run, thus the end acts under
- * the session of the retry. Only the workflow that the launch of the retry enqueued calls it (`end-retried-run.ts`), thus it
- * has one caller for each run. Rejects when the engine cancel fails, thus the step that calls it tries again. After a crash
- * it does each act again, as the recovery of the body of a run does. It wakes no thread: it gives the threads to wake.
+ * End the work of a paused run that a retry ended in the transaction of its launch: its workflows, its leases, its charge, and
+ * its mandate. The pause suspended the mandate of the ended run, thus the end acts under the session of the retry. Only the
+ * workflow that the launch of the retry enqueued calls it (`end-retried-run.ts`), thus it has one caller for each run. Rejects
+ * when the engine cancel fails, thus the step that calls it tries again. After a crash it does each act again, as the recovery
+ * of the body of a run does. It wakes no thread: it gives the threads to wake.
  */
 export type EndRetriedRun = (runId: string, retryId: string) => Promise<readonly string[]>;
 
@@ -205,9 +210,11 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
         deps.readRecordedRunEnd ??
         (async (runId: string): Promise<unknown> => (await dbosClientFor(pool, logger)).getEvent<unknown>(runId, RUN_END_EVENT_KEY, 0));
 
-    /** Steps whose child started (a persisted child workflow id) and has not written its terminal row. */
-    const incompleteSteps = async (runId: string): Promise<StepExecutionRow[]> =>
-        unwrapOrThrow(await queryStepsByRun(pool, runId)).filter((step) => step.childWorkflowId !== null && step.completedAt === null);
+    /** Steps whose child started (a persisted child workflow id) and has not written its terminal row. A retry that ended the row canceled them. */
+    const incompleteSteps = async (runId: string, rowEnded = false): Promise<StepExecutionRow[]> =>
+        unwrapOrThrow(await queryStepsByRun(pool, runId)).filter(
+            (step) => step.childWorkflowId !== null && (step.completedAt === null || (rowEnded && step.status === "canceled")),
+        );
     const childIds = (steps: readonly StepExecutionRow[]): string[] => steps.flatMap((step) => (step.childWorkflowId !== null ? [step.childWorkflowId] : []));
 
     const emitRunEvent = deps.provenance?.emitRunEvent;
@@ -249,15 +256,16 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
      */
     const cancelWorkOf = async (
         runId: string,
+        rowEnded?: boolean,
     ): Promise<{ readonly cutSteps: readonly StepExecutionRow[] | undefined; readonly runAgent: AgentInstance | null }> => {
-        const knownChildren = childIds(await incompleteSteps(runId));
+        const knownChildren = childIds(await incompleteSteps(runId, rowEnded));
         const runAgent = unwrapOrThrow(await runAgentOfRun(pool, runId));
         await cancelWorkflows([runId, ...knownChildren, ...(runAgent?.activeTurnId === undefined ? [] : [runAgent.activeTurnId])]);
         // The steps the cancel cut: read after the cancel landed, so a child that
         // wrote its terminal row in the meantime is not among them.
         let cutSteps: StepExecutionRow[] | undefined;
         try {
-            cutSteps = await incompleteSteps(runId);
+            cutSteps = await incompleteSteps(runId, rowEnded);
             const late = childIds(cutSteps).filter((id) => !knownChildren.includes(id));
             if (late.length > 0) await cancelWorkflows(late);
         } catch (err) {
@@ -276,6 +284,23 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
 
     const closeCharge = ({ runId, analysisId }: Pick<CortexRunRow, "runId" | "analysisId">, end: ExternalEnd): Promise<boolean> =>
         deliverNotice(logger.with({ runId }), "RunCharge.close", runCharge.close({ analysisId, runId, outcome: end.charge, session: end.session }));
+
+    /**
+     * End the row of the run and its open steps, and keep their facts, in one transaction. It gives the steps that it ended, or
+     * `undefined` when another writer ended the row.
+     */
+    const endRows = (
+        run: Pick<CortexRunRow, "runId" | "analysisId">,
+        { reason }: ExternalEnd,
+        { status, error }: Pick<RecordedRunEnd, "status" | "error">,
+    ): ResultAsync<EndedStep[] | undefined, DbError> =>
+        withTransaction(pool, "runCanceler.endRows", (client) =>
+            lockRun(client, run)
+                .andThen(() => updateRunStatus(client, run.runId, status, error))
+                .andThen((changed): ResultAsync<EndedStep[] | undefined, DbError> =>
+                    changed ? finishRunEnd({ recorder: deps.provRecorder, logger }, client, run.runId, { reason }) : okAsync(undefined),
+                ),
+        );
 
     /** End the run. `wakes` holds the threads that the caller wakes after it. */
     const endRun = async (runId: string, end: ExternalEnd): Promise<{ readonly result: CancelRunResult; readonly wakes: readonly string[] }> => {
@@ -298,7 +323,7 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
             };
         }
 
-        const { cutSteps, runAgent } = await cancelWorkOf(runId);
+        const { cutSteps, runAgent } = await cancelWorkOf(runId, end.rowEnded);
         if (runAgent !== null) {
             const ended = await endRunAgent(pool, runAgent.threadId, end.status);
             if (ended.isErr()) logger.error("the run agent of the run did not end", { runId, op: ended.error.op });
@@ -339,36 +364,35 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
         // The terminal write has three outcomes: changed (this cancel won the row),
         // refused (the body won it), failed (the row is unchanged). A failed read of
         // the recorded run end is a failed write that never ran.
+        // The steps end only with the row: after a failed transaction, the second cancel must still find them to emit their ends.
         let writeOutcome: "changed" | "refused" | "failed" = "failed";
         if (end.rowEnded !== undefined) {
             writeOutcome = "changed";
+            countEndedSteps((cutSteps ?? []).map(({ agentId }) => ({ agentId, status: "canceled" })));
         } else if (!readFailed) {
-            try {
-                const changed =
-                    recorded === null
-                        ? unwrapOrThrow(await updateRunStatus(pool, runId, end.status, end.reason))
-                        : unwrapOrThrow(await updateRunStatus(pool, runId, recorded.status, recorded.error));
-                writeOutcome = changed ? "changed" : "refused";
-            } catch (err) {
-                logger.error("the terminal write of the run failed", { runId, ...logger.errorFields(err) });
+            const ended = await endRows(row, end, recorded ?? { status: end.status, error: end.reason });
+            if (ended.isErr()) {
+                logger.error("the transaction that ends the run failed", { runId, op: ended.error.op, ...logger.errorFields(ended.error.cause) });
+            } else {
+                writeOutcome = ended.value === undefined ? "refused" : "changed";
+                countEndedSteps(ended.value ?? []);
             }
         }
+
         const transitioned = writeOutcome === "changed";
         let wakes: readonly string[] = [];
         // A terminal step of the workflow that started before the cancel can still
         // write, but its write is conditional on a `running` row too. The first
         // write wins, and the run-end acts ride behind the write that won: a
         // refused write means the run settled on its own and its own terminal step
-        // does them. A cut child never reached its terminal row, so its step
-        // records here too. A recorded run end means the body did the acts, so
-        // only the run metric rides behind the repair write.
+        // does them. A recorded run end means the body did the acts, so only the
+        // run metric rides behind the repair write.
         if (transitioned && recorded !== null) {
             recordRunCompleted({ workflow: "analysis", status: recorded.status, durationMs: elapsedSinceIso(row.startedAt) });
         }
         if (transitioned && recorded === null) {
             recordRunCompleted({ workflow: "analysis", status: end.status, durationMs: elapsedSinceIso(row.startedAt) });
             wakes = await putCanceledItem(runId, runAgent?.handle, end.notice);
-            for (const step of cutSteps ?? []) recordStepCompleted({ agentId: step.agentId, status: "canceled" });
 
             // The end of the run rides the same condition. One wall-clock read stamps every event:
             // the canceler is not a workflow, so no replay fires these emits again.
@@ -402,22 +426,6 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
             );
         }
 
-        let pendingSwept = false;
-        try {
-            unwrapOrThrow(await sweepPendingStepExecutions(pool, runId));
-            pendingSwept = true;
-        } catch (err) {
-            logger.error("pending-step sweep failed", { runId, ...logger.errorFields(err) });
-        }
-        let runningSettled = false;
-        try {
-            unwrapOrThrow(await cancelRunningStepExecutions(pool, runId, end.reason));
-            runningSettled = true;
-        } catch (err) {
-            logger.error("running-step settle failed", { runId, ...logger.errorFields(err) });
-        }
-        const steps = pendingSwept && runningSettled;
-
         // Only the writer that won the row closes the charge and revokes. A refused
         // write left both to the body; a failed write left the row `running`, so a
         // second cancel converges the run. The flags of a refused write are true
@@ -437,7 +445,8 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
             finalStatus = reread?.status ?? end.status;
         }
 
-        return { result: { runId, workflowId, outcome: "canceled", finalStatus, converged: { steps, charge, mandate } }, wakes };
+        const converged = { steps: writeOutcome !== "failed", charge, mandate };
+        return { result: { runId, workflowId, outcome: "canceled", finalStatus, converged }, wakes };
     };
 
     const workflowOf = async (runId: string): Promise<WorkflowStatus> => {
@@ -485,7 +494,7 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
         if ((await (await dbosClientFor(pool, logger)).getWorkflow(runEndIdOf(runId))) === undefined) return nothingOpen;
         const source = unwrapOrThrow(await queryRun(pool, runId, { analysisId }));
         if (source === null) return nothingOpen;
-        await cancelWorkOf(runId);
+        await cancelWorkOf(runId, true);
         const end = endByPerson(runId, session);
         const charge = await closeCharge(source, end);
         return { charge, mandate: source.mandateId === null || (await end.revoke(source.mandateId)) };
@@ -542,6 +551,11 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler & { readon
             }
         },
     };
+}
+
+/** Count the outcome of each step that this writer ended. A step that never ran has no outcome. */
+export function countEndedSteps(steps: readonly Pick<EndedStep, "agentId" | "status">[]): void {
+    for (const { agentId, status } of steps) if (status !== "skipped") recordStepCompleted({ agentId, status });
 }
 
 /** End the run agent of a run that ends without it: its thread is free, its ask is gone, and an outcome that it gave stays. */

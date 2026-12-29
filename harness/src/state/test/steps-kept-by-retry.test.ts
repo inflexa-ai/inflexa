@@ -102,7 +102,7 @@ describe("the count of the steps that a retry keeps", () => {
         const statuses = ["failed", "partial", "canceled"] as const;
         await run("source", { status: "partial" });
         for (const status of statuses) {
-            await run(status, { status });
+            await run(status);
             await steps(status, {
                 done: "completed",
                 "done-too": "completed",
@@ -117,6 +117,7 @@ describe("the count of the steps that a retry keeps", () => {
             (
                 await seedStepExecutions(pool, [{ runId: status, stepId: "reused", analysisId: "a1", wave: 1, agentId: "agent", reusedFromRunId: "source" }])
             )._unsafeUnwrap();
+            (await updateRunStatus(pool, status, status))._unsafeUnwrap();
         }
 
         expect(await kept(statuses)).toEqual({ failed: 3, partial: 3, canceled: 3 });

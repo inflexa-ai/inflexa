@@ -62,8 +62,8 @@ export {
     insertStepExecution,
     recordStepModels,
     seedStepExecutions,
-    cancelRunningStepExecutions,
-    sweepPendingStepExecutions,
+    endOpenSteps,
+    endOpenStepsOfRun,
     updateStepExecution,
     queryFilesNotStored,
     queryStepModels,
@@ -71,7 +71,7 @@ export {
     countStepsByRuns,
     countStepsKeptByRetry,
 } from "./step-executions.js";
-export type { FileNotStored, InsertStepExecutionInput, RunStepCounts, SeedStepExecutionRow, UpdateStepExecutionInput } from "./step-executions.js";
+export type { EndedStep, FileNotStored, InsertStepExecutionInput, RunStepCounts, SeedStepExecutionRow, UpdateStepExecutionInput } from "./step-executions.js";
 
 export { insertPlan, upsertPlan, loadPlan, loadPlanRecord, queryPlanPage, queryWaitingPlans, lockAnalysis, lockForLaunch } from "./plans.js";
 export type {

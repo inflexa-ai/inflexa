@@ -3,7 +3,8 @@
  * `cancelWorkflows` seam, and the ledgers are an in-memory pool that answers
  * the canceler's queries and applies the conditional-write rules the real
  * `updateRunStatus` enforces — so the race assertions exercise state,
- * not stubs of it.
+ * not stubs of it. The pool knows no rollback: a transaction that fails after
+ * its first write has its tests in `run-canceler-rows.test.ts`.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -82,8 +83,8 @@ function pendingRow(stepId: string): Row {
 type FakeDb = {
     pool: Pool;
     /**
-     * `ledger` is the step table the two step writes act on; it starts as a copy of the last read batch. `pauses` is
-     * the table of the waiting workflows, keyed by `work_id`.
+     * `ledger` is the step table that the end of the open steps acts on; it starts as a copy of the last read batch, and `swept`
+     * counts the ends. `pauses` is the table of the waiting workflows, keyed by `work_id`.
      */
     state: { run: Row | null; swept: number; ledger: Row[]; pauses: Row[]; abortedAsksOfRuns: unknown[]; endedRunAgents: unknown[] };
 };
@@ -92,7 +93,7 @@ type FakeDb = {
 function fakeDb(
     run: Row | null,
     stepBatches: Row[][] = [[]],
-    opts: { sweepFails?: boolean; settleFails?: boolean; failStepReadsAfter?: number; runWriteFails?: boolean; pauses?: Row[]; runAgent?: Row } = {},
+    opts: { failStepReadsAfter?: number; runWriteFails?: boolean; pauses?: Row[]; runAgent?: Row } = {},
 ): FakeDb {
     const abortedAsksOfRuns: unknown[] = [];
     const endedRunAgents: unknown[] = [];
@@ -108,6 +109,7 @@ function fakeDb(
     const pool = Object.assign(new Pool(), {
         query: (config: string | { text: string; values?: unknown[] }, params?: unknown[]) => {
             const { text, values } = typeof config === "string" ? { text: config, values: params } : config;
+            if (["BEGIN", "COMMIT", "ROLLBACK"].includes(text) || text.startsWith("SET ")) return Promise.resolve({ rows: [], rowCount: 0 });
             if (text.includes("DELETE FROM cortex_paused_work WHERE work_id = $1")) {
                 const before = state.pauses.length;
                 state.pauses = state.pauses.filter((row) => row.work_id !== values?.[0]);
@@ -118,25 +120,14 @@ function fakeDb(
                 return Promise.resolve({ rowCount: 0 });
             }
             if (text.includes("UPDATE cortex_step_executions")) {
-                if (text.includes("SET status = 'skipped'")) {
-                    if (opts.sweepFails) return Promise.reject(new Error("sweep exploded"));
-                    state.swept += 1;
-                    for (const row of state.ledger) if (row.status === "pending") Object.assign(row, { status: "skipped", completed_at: values?.[1] });
-                    return Promise.resolve({ rowCount: 0 });
+                state.swept += 1;
+                const open = state.ledger.filter((row) => row.completed_at === null);
+                const completedAt = new Date().toISOString();
+                for (const row of open) {
+                    if (row.status === "pending") Object.assign(row, { status: "skipped", completed_at: completedAt });
+                    else Object.assign(row, { status: "canceled", completed_at: completedAt, error: values?.[1] });
                 }
-                if (text.includes("SET status = 'canceled'") && text.includes("status = 'running'")) {
-                    if (opts.settleFails) return Promise.reject(new Error("settle exploded"));
-                    // The statement's guard: only a row that is still running changes.
-                    for (const row of state.ledger) {
-                        if (row.status !== "running") continue;
-                        const finishedAt = values?.[1];
-                        const durationMs =
-                            typeof row.started_at === "string" && typeof finishedAt === "string" ? Date.parse(finishedAt) - Date.parse(row.started_at) : null;
-                        Object.assign(row, { status: "canceled", completed_at: finishedAt, duration_ms: durationMs, error: values?.[2] });
-                    }
-                    return Promise.resolve({ rowCount: 0 });
-                }
-                return Promise.reject(new Error(`unexpected step write: ${text}`));
+                return Promise.resolve({ rows: open, rowCount: open.length });
             }
             if (text.includes("FROM cortex_runs"))
                 return Promise.resolve({ rows: state.run === null ? [] : [state.run], rowCount: state.run === null ? 0 : 1 });
@@ -167,6 +158,7 @@ function fakeDb(
             }
             return Promise.reject(new Error(`unexpected query: ${text}`));
         },
+        connect: () => Promise.resolve({ query: pool.query, release: () => undefined }),
     });
     return { pool, state };
 }
@@ -459,13 +451,13 @@ describe("createRunCanceler", () => {
         expect(result.finalStatus).toBe("completed");
         expect(db.state.run?.status).toBe("completed");
         expect(db.state.run?.error).toBeNull();
-        // The sweep is still safe: it touches only rows a completed run no longer has pending.
-        expect(db.state.swept).toBe(1);
+        // The writer that won the row ended the steps in the same transaction.
+        expect(db.state.swept).toBe(0);
         expect(result.converged.steps).toBe(true);
     });
 
     it("closes no charge and revokes no mandate when the body won the row, and reports both converged", async () => {
-        const db = fakeDb(runRow({ mandate_id: "mandate-1" }), [[pendingRow("waiting")]]);
+        const db = fakeDb(runRow({ mandate_id: "mandate-1" }));
         const { cancelWorkflows } = recordingCancel(() => {
             if (db.state.run === null) throw new Error("the run row exists");
             db.state.run = { ...db.state.run, status: "completed", completed_at: "2026-08-12T02:00:00.000Z" };
@@ -478,7 +470,6 @@ describe("createRunCanceler", () => {
 
         expect(result.finalStatus).toBe("completed");
         expect(db.state.run?.status).toBe("completed");
-        expect(db.state.ledger.find((row) => row.step_id === "waiting")?.status).toBe("skipped");
         expect(closes).toEqual([]);
         expect(revoked).toEqual([]);
         expect(result.converged).toEqual({ steps: true, charge: true, mandate: true });
@@ -496,25 +487,10 @@ describe("createRunCanceler", () => {
         expect(result.outcome).toBe("canceled");
         expect(result.finalStatus).toBe("running");
         expect(db.state.run?.status).toBe("running");
-        expect(db.state.ledger.find((row) => row.step_id === "cut")?.status).toBe("canceled");
-        expect(db.state.ledger.find((row) => row.step_id === "waiting")?.status).toBe("skipped");
+        expect(db.state.swept).toBe(0);
         expect(closes).toEqual([]);
         expect(revoked).toEqual([]);
-        expect(result.converged).toEqual({ steps: true, charge: false, mandate: false });
-    });
-
-    it("isolates a sweep failure from the phases after it", async () => {
-        const db = fakeDb(runRow({ mandate_id: "mandate-1" }), [[]], { sweepFails: true });
-        const { charge, closes } = recordingCharge();
-        const { authorizer, revoked } = recordingAuthorizer();
-        const { cancelWorkflows } = recordingCancel();
-        const canceler = createRunCanceler({ pool: db.pool, runCharge: charge, runAuthorizer: authorizer, cancelWorkflows });
-
-        const result = await canceler.cancel("run-1", session);
-
-        expect(result.converged).toEqual({ steps: false, charge: true, mandate: true });
-        expect(closes).toHaveLength(1);
-        expect(revoked).toHaveLength(1);
+        expect(result.converged).toEqual({ steps: false, charge: false, mandate: false });
     });
 
     it("settles a step cut mid-flight as canceled and sweeps a pending step to skipped", async () => {
@@ -531,7 +507,6 @@ describe("createRunCanceler", () => {
         expect(cut?.status).toBe("canceled");
         expect(cut?.error).toBe("external_cancel");
         expect(cut?.completed_at).not.toBeNull();
-        expect(cut?.duration_ms).toBeGreaterThan(0);
         expect(db.state.ledger.find((row) => row.step_id === "waiting")?.status).toBe("skipped");
         expect(result.converged.steps).toBe(true);
     });
@@ -554,38 +529,6 @@ describe("createRunCanceler", () => {
         expect(first).toMatchObject({ status: "completed", completed_at: "2026-08-12T00:00:05.000Z", duration_ms: 4000, error: null });
         expect(db.state.ledger.find((row) => row.step_id === "cut")?.status).toBe("canceled");
         expect(result.converged.steps).toBe(true);
-    });
-
-    it("still settles the running steps when the pending sweep fails", async () => {
-        const db = fakeDb(runRow({ mandate_id: "mandate-1" }), [[stepRow("cut", "wf-child-1"), pendingRow("waiting")]], { sweepFails: true });
-        const { charge, closes } = recordingCharge();
-        const { authorizer, revoked } = recordingAuthorizer();
-        const { cancelWorkflows } = recordingCancel();
-        const canceler = createRunCanceler({ pool: db.pool, runCharge: charge, runAuthorizer: authorizer, cancelWorkflows });
-
-        const result = await canceler.cancel("run-1", session);
-
-        expect(db.state.ledger.find((row) => row.step_id === "cut")?.status).toBe("canceled");
-        expect(db.state.ledger.find((row) => row.step_id === "waiting")?.status).toBe("pending");
-        expect(result.converged).toEqual({ steps: false, charge: true, mandate: true });
-        expect(closes).toHaveLength(1);
-        expect(revoked).toHaveLength(1);
-    });
-
-    it("still sweeps the pending steps when the running settle fails", async () => {
-        const db = fakeDb(runRow({ mandate_id: "mandate-1" }), [[stepRow("cut", "wf-child-1"), pendingRow("waiting")]], { settleFails: true });
-        const { charge, closes } = recordingCharge();
-        const { authorizer, revoked } = recordingAuthorizer();
-        const { cancelWorkflows } = recordingCancel();
-        const canceler = createRunCanceler({ pool: db.pool, runCharge: charge, runAuthorizer: authorizer, cancelWorkflows });
-
-        const result = await canceler.cancel("run-1", session);
-
-        expect(db.state.ledger.find((row) => row.step_id === "waiting")?.status).toBe("skipped");
-        expect(db.state.ledger.find((row) => row.step_id === "cut")?.status).toBe("running");
-        expect(result.converged).toEqual({ steps: false, charge: true, mandate: true });
-        expect(closes).toHaveLength(1);
-        expect(revoked).toHaveLength(1);
     });
 
     it("rejects an unknown run id", async () => {
@@ -620,11 +563,11 @@ describe("createRunCanceler", () => {
 });
 
 describe("createRunCanceler outcome metrics", () => {
-    it("a cancel that wins the row records the run canceled from its ledger start, and each cut child as a canceled step", async () => {
+    it("a cancel that wins the row records the run canceled from its ledger start, and each step that it ended as canceled", async () => {
         const capture = captureMetrics();
         try {
             // s1 was cut mid-flight; s2 wrote its own terminal row before the cancel; s3 never started.
-            const steps = [stepRow("s1", "wf-child-1"), stepRow("s2", "wf-child-2", "2026-08-12T00:30:00.000Z"), stepRow("s3", null)];
+            const steps = [stepRow("s1", "wf-child-1"), stepRow("s2", "wf-child-2", "2026-08-12T00:30:00.000Z"), pendingRow("s3")];
             const db = fakeDb(runRow(), [steps]);
             const { charge } = recordingCharge();
             const { authorizer } = recordingAuthorizer();
@@ -935,7 +878,7 @@ describe("createRunCanceler recorded run end", () => {
         expect(result.converged).toEqual({ steps: true, charge: false, mandate: true });
     });
 
-    it("records the run outcome metric with the recorded status, and no step outcome metric", async () => {
+    it("records the run outcome metric with the recorded status, and the outcome of the step that the body left open", async () => {
         const capture = captureMetrics();
         try {
             const { canceler } = setup({ record: recordedEnd({ status: "failed", error: "boom" }) });
@@ -943,7 +886,7 @@ describe("createRunCanceler recorded run end", () => {
             await canceler.cancel("run-1", session);
 
             expect(await capture.sums("cortex.run.completed")).toEqual([[{ status: "failed", workflow: "analysis" }, 1]]);
-            expect(await capture.sums("cortex.step.completed")).toEqual([]);
+            expect(await capture.sums("cortex.step.completed")).toEqual([[{ status: "canceled", agent_id: "test-agent" }, 1]]);
         } finally {
             await capture.dispose();
         }
@@ -984,7 +927,7 @@ describe("createRunCanceler recorded run end", () => {
             expect(revoked).toEqual([]);
             expect(await capture.sums("cortex.run.completed")).toEqual([]);
             expect(result.finalStatus).toBe("running");
-            expect(result.converged).toEqual({ steps: true, charge: true, mandate: false });
+            expect(result.converged).toEqual({ steps: false, charge: true, mandate: false });
         } finally {
             await capture.dispose();
         }
@@ -1000,7 +943,7 @@ describe("createRunCanceler recorded run end", () => {
         expect(closes).toEqual([]);
         expect(revoked).toEqual([]);
         expect(result.finalStatus).toBe("running");
-        expect(result.converged).toEqual({ steps: true, charge: false, mandate: false });
+        expect(result.converged).toEqual({ steps: false, charge: false, mandate: false });
         expect(errors).toHaveLength(1);
     });
 
@@ -1013,11 +956,10 @@ describe("createRunCanceler recorded run end", () => {
         expect(received).toEqual([]);
         expect(closes).toEqual([]);
         expect(revoked).toEqual([]);
-        expect(db.state.ledger.find((row) => row.step_id === "cut")?.status).toBe("canceled");
-        expect(db.state.ledger.find((row) => row.step_id === "waiting")?.status).toBe("skipped");
+        expect(db.state.swept).toBe(0);
         expect(result.outcome).toBe("canceled");
         expect(result.finalStatus).toBe("running");
-        expect(result.converged).toEqual({ steps: true, charge: false, mandate: false });
+        expect(result.converged).toEqual({ steps: false, charge: false, mandate: false });
         expect(errors).toHaveLength(1);
     });
 
@@ -1026,7 +968,7 @@ describe("createRunCanceler recorded run end", () => {
 
         const result = await canceler.cancel("run-1", session);
 
-        expect(result.converged).toEqual({ steps: true, charge: false, mandate: true });
+        expect(result.converged).toEqual({ steps: false, charge: false, mandate: true });
     });
 
     it("keeps the current path when no run end is recorded", async () => {

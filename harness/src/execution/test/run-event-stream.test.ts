@@ -20,7 +20,7 @@ import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import type { ChatPart } from "../../contracts/chat-parts.js";
 import type { DbError } from "../../lib/db-result.js";
-import { insertRun, updateRunStatus } from "../../state/runs.js";
+import { insertRun, queryRun, updateRunStatus } from "../../state/runs.js";
 import type { RunStatus } from "../../state/schema.js";
 import { insertStepExecution } from "../../state/step-executions.js";
 import { createRunEventStream, type RunEventRunRead, type RunEventStreamDeps } from "../run-event-stream.js";
@@ -103,8 +103,11 @@ function startEmitter(workflowId: string, input: EmitInput): Promise<{ getResult
     return DBOS.startWorkflow(emitRunEvents, { workflowID: workflowId })(input);
 }
 
-/** Record a step's child workflow id the way a running child workflow does. */
+/** Record a step's child workflow id the way a running child workflow does. The run has its row before a step starts. */
 async function recordChild(pool: DbosTestRig["pool"], runId: string, stepId: string, childWorkflowId: string): Promise<void> {
+    if ((await queryRun(pool, runId))._unsafeUnwrap() === null) {
+        (await insertRun(pool, { runId, analysisId: `analysis-${runId}`, workflowName: "executeAnalysis" }))._unsafeUnwrap();
+    }
     (
         await insertStepExecution(pool, {
             runId,

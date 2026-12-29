@@ -106,12 +106,11 @@ describe("readRunMethods", () => {
         const planId = await storePlan(PLAN);
         for (const runId of [RUN_ID, "run-2"]) {
             (await insertRun(pool, { runId, analysisId: "an-1", planId, workflowName: "executeAnalysis" }))._unsafeUnwrap();
+            const reusedFromRunId = runId === RUN_ID ? undefined : RUN_ID;
+            (await seedStepExecutions(pool, [{ runId, stepId: "T1S1", analysisId: "an-1", wave: 0, agentId: "analyst", reusedFromRunId }]))._unsafeUnwrap();
             // One plan holds one active run.
             (await updateRunStatus(pool, runId, "partial"))._unsafeUnwrap();
         }
-        (
-            await seedStepExecutions(pool, [{ runId: "run-2", stepId: "T1S1", analysisId: "an-1", wave: 0, agentId: "analyst", reusedFromRunId: RUN_ID }])
-        )._unsafeUnwrap();
 
         const methods = (await readRunMethods({ pool, analysisId: "an-1", runId: "run-2", planId, stepIds: ["T1S1"] }))._unsafeUnwrap();
 

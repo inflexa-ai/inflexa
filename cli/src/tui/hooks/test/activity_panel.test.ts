@@ -684,7 +684,7 @@ describe("activity panel abort", () => {
         );
     });
 
-    test("a cancel that stopped the workflow but left the run row running reports an unsettled row, not a finished run", async () => {
+    test("a cancel that stopped the workflow but left the run row running is an error that asks for a second abort", async () => {
         await refreshSidebarData("analysis-1", optsFor([runRowFixture({ runId: "run-a", planTitle: "Differential expression" })]));
         const record = newRecord();
         await abortFocusedRun(
@@ -693,7 +693,7 @@ describe("activity panel abort", () => {
         );
 
         expect(record.notices).toEqual([
-            { kind: "error", text: "Differential expression did not settle: the workflow stopped, but the run row still shows running." },
+            { kind: "error", text: "Could not abort Differential expression completely: its work stopped, but it still shows as running. Abort it again." },
         ]);
         expect(record.notices.map((notice) => notice.text).join(" ")).not.toContain("already finished");
         expect(record.queued).toEqual([]);

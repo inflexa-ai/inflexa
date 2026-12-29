@@ -13,9 +13,10 @@
  *
  * The transaction of the `cortex_*` rows first locks the row of the analysis, which
  * it makes when the analysis has none. Thus it does not run beside the transaction of
- * a launch. Then it reads the runs again, and it fails before its first delete when
- * the collection of the workflow ids did not find a run. The rows stay, thus the next
- * purge finds that run.
+ * a launch. Then it locks the runs and reads them, and it fails before its first
+ * delete when the collection of the workflow ids did not find a run. The rows stay,
+ * thus the next purge finds that run. A writer that ends the steps of a run, or adds
+ * more than one, also locks the run first, thus the two cannot wait for each other.
  *
  * The purge finds no other work that starts after the collection, for example a chat
  * turn. A workflow of such work can stay with no row that names it. Thus the host
@@ -184,32 +185,36 @@ function refuse(op: string, message: string): ResultAsync<AnalysisPurgeOutcome, 
 }
 
 /**
- * Lock the row of the analysis against the transaction of a launch, then fail for a run whose workflow the purge did
- * not collect. The engine owns the workflow rows, thus this transaction cannot delete the workflow of such a run.
+ * Lock the row of the analysis against the transaction of a launch, then lock its runs and fail for a run whose workflow
+ * the purge did not collect. The engine owns the workflow rows, thus this transaction cannot delete the workflow of such a
+ * run. A writer that ends the steps of a run locks the run first, thus the purge takes the runs before it deletes a step.
  *
  * An analysis with only a chat has no row, and a lock of no row stops no launch. Thus one statement makes the row or locks
  * it, and the last delete of the purge removes it. The first launch then waits where it makes that row. The update of a
- * column that is in no key locks `FOR NO KEY UPDATE`. `FOR UPDATE` also stops each insert with a foreign key to the
- * analysis, and such a transaction can hold a row that the purge deletes.
+ * column that is in no key locks `FOR NO KEY UPDATE`, the same as the lock of the runs. `FOR UPDATE` also stops each insert
+ * with a foreign key to the analysis or to a run, and such a transaction can hold a row that the purge deletes.
  *
  * `READ COMMITTED`, thus the read of the runs sees the launch that the lock waited for. A transaction of a dead
  * connection, or launches that overlap without a break, can hold a lock, thus each lock wait of the transaction of the
- * purge fails after 10 s.
+ * purge fails after 10 s. A seed or a start of a step waits for the locks of the purge, thus the server ends the session of
+ * a lost purge after 30 s with no statement.
  */
 function excludeLaunches(client: TransactionQuerier, analysisId: string, collected: string[]): ResultAsync<void, DbError> {
     return tryQuery("purgeAnalysis.analysisLock", async () => {
         await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
         await client.query("SET LOCAL lock_timeout = '10s'");
+        await client.query("SET LOCAL idle_in_transaction_session_timeout = '30s'");
         await client.query({
             text: `INSERT INTO cortex_analysis_state (analysis_id, status, created_at, updated_at) VALUES ($1, 'active', $2, $2)
                    ON CONFLICT (analysis_id) DO UPDATE SET status = cortex_analysis_state.status`,
             values: [analysisId, new Date().toISOString()],
         });
         const { rows } = await client.query<{ run_id: string }>({
-            text: "SELECT run_id FROM cortex_runs WHERE analysis_id = $1 AND run_id <> ALL($2::text[]) LIMIT 1",
-            values: [analysisId, collected],
+            text: "SELECT run_id FROM cortex_runs WHERE analysis_id = $1 ORDER BY run_id FOR NO KEY UPDATE",
+            values: [analysisId],
         });
-        return rows[0]?.run_id;
+        const known = new Set(collected);
+        return rows.find((row) => !known.has(row.run_id))?.run_id;
     }).andThen((lateRunId) =>
         lateRunId === undefined
             ? okAsync(undefined)

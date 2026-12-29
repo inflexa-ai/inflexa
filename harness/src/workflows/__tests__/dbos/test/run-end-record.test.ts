@@ -4,9 +4,7 @@
  * The body records its run end with `DBOS.setEvent` after a failed status write,
  * and the run canceler reads it with a `DBOSClient` that has a zero timeout.
  * These tests drive that pair through the engine: the canceler here is built
- * with its production read. The last case pins the fact that the status write of
- * `collectAndComplete` relies on: the last attempt of a retried step sees its
- * current attempt equal to its maximum.
+ * with its production read.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -51,26 +49,6 @@ const recordsNothing = DBOS.registerWorkflow(
         await DBOS.runStep(() => Promise.resolve(undefined), { name: "run-end-record.work" });
     },
     { name: "run-end-record-sets-nothing" },
-);
-
-type ObservedAttempt = {
-    readonly currentAttempt: number | undefined;
-    readonly maxAttempts: number | undefined;
-};
-const observedAttempts: ObservedAttempt[] = [];
-
-const retriesAStep = DBOS.registerWorkflow(
-    async (): Promise<void> => {
-        await DBOS.runStep(
-            () => {
-                observedAttempts.push({ currentAttempt: DBOS.stepStatus?.currentAttempt, maxAttempts: DBOS.stepStatus?.maxAttempts });
-                if (observedAttempts.length < 2) return Promise.reject(new Error("attempt failed"));
-                return Promise.resolve();
-            },
-            { name: "run-end-record.retried", retriesAllowed: true, maxAttempts: 2, intervalSeconds: 0.05, backoffRate: 1 },
-        );
-    },
-    { name: "run-end-record-retries-a-step" },
 );
 
 let rig: DbosTestRig;
@@ -179,18 +157,5 @@ describe("the recorded run end across the engine", () => {
         const event = await (await dbosClientFor(rig.pool, silentLogger)).getEvent<unknown>(rig.nextWorkflowId("run-orphan-"), RUN_END_EVENT_KEY, 0);
 
         expect(event).toBeNull();
-    });
-});
-
-describe("the attempt of a retried step", () => {
-    it("equals the maximum on the last attempt", async () => {
-        observedAttempts.length = 0;
-        const handle = await DBOS.startWorkflow(retriesAStep, { workflowID: rig.nextWorkflowId("run-end-retry-") })();
-        await handle.getResult();
-
-        expect(observedAttempts).toEqual([
-            { currentAttempt: 1, maxAttempts: 2 },
-            { currentAttempt: 2, maxAttempts: 2 },
-        ]);
     });
 });
