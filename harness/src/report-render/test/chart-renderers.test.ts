@@ -64,7 +64,8 @@ function outlineItem(category: number, offset: number): number[] {
 }
 
 /** The parameters of an oncoprint series: the color of each class, and the ground of each cell. */
-const GLYPH_PARAMS = { itemPayload: { colors: ["#009e73", "#d55e00"], ground: "#e0e0e0" } };
+const COLORS = ["#009e73", "#d55e00"];
+const GLYPH_PARAMS = { itemPayload: { colors: COLORS, ground: "#e0e0e0" } };
 
 /** One rendered element that a page renderer built: the members the tests read, and the children one level down. */
 type PageElement = {
@@ -161,6 +162,44 @@ describe("the named renderers", () => {
         expect(glyph.height).toBeCloseTo(ground.height * CELL_GLYPH_SHARE, 10);
         expect(glyph.y + glyph.height / 2).toBeCloseTo(2, 10);
         expect(glyph.x + glyph.width / 2).toBeCloseTo(7, 10);
+    });
+
+    it("draws two types over each other in the place of one glyph, the first one at the top", () => {
+        const one = rectShape(cellGlyphRenderer(GLYPH_PARAMS, stubApi([7, 2, 1])), 1);
+        const pair = cellGlyphRenderer(GLYPH_PARAMS, stubApi([7, 2, 1, 0]));
+        expect(pair.children?.map((child) => child.style?.fill)).toEqual(["#e0e0e0", COLORS[1], COLORS[0]]);
+        expect(rectShape(pair, 1)).toEqual({ ...one, height: one.height / 2 });
+        expect(rectShape(pair, 2)).toEqual({ ...one, y: one.y + one.height / 2, height: one.height / 2 });
+        expect(cellGlyphRenderer(GLYPH_PARAMS, stubApi([7, 2, -1, 0])).children).toHaveLength(1);
+        // An option can come from outside, and a conversion of a deep color would run again for each cell.
+        const converted = {
+            toString: (): string => {
+                throw new Error("the renderer converted a value");
+            },
+        };
+        expect(cellGlyphRenderer({ itemPayload: { colors: [converted, converted], ground: "#e0e0e0" } }, stubApi([7, 2, 0, 1])).children).toHaveLength(1);
+    });
+
+    it("draws the two types of a cell in the chart runtime, also when the first cell has one value less", () => {
+        const svg = ssrSvg({
+            xAxis: { type: "category", data: ["a", "b", "c"], show: false },
+            yAxis: { type: "category", data: ["g"], show: false },
+            series: [
+                {
+                    type: "custom",
+                    renderItem: "cell-glyph",
+                    ...GLYPH_PARAMS,
+                    dimensions: ["sample", "gene", "class", "second class"],
+                    encode: { x: 0, y: 1 },
+                    data: [
+                        [0, 0, -1],
+                        [1, 0, 0, 1],
+                        [2, 0, 0],
+                    ],
+                },
+            ],
+        });
+        expect(COLORS.map((color) => svg.split(color).length - 1)).toEqual([2, 1]);
     });
 
     it("draws a stem from zero to the count and one head at the count, in the color of the series", () => {

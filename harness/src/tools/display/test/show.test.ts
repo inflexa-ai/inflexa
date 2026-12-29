@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -32,6 +32,7 @@ beforeAll(async () => {
     root = await realpath(await mkdtemp(join(tmpdir(), "show-")));
     await writeFiles(root, {
         "own/de.csv": "gene,x,y\nISG15,1,2\nMYC,2,3\n",
+        "own/data_mutations.txt": await readFile(new URL("../../../report-render/__fixtures__/tcga-laml.maf", import.meta.url)),
         "own/doc.pdf": "%PDF",
         "own/book.xlsx": "PK",
         "own/runs/run-abc/qc/figures/qc.png": "png",
@@ -82,6 +83,15 @@ describe("show a view", () => {
                 liveView: { view: { source: { path: OWN, version: null }, chart: SCATTER }, update: { chart: SCATTER } },
             },
         ]);
+    });
+
+    it("scenario: A real MAF with more than one mutation of a gene in a sample", async () => {
+        const chart = { type: "oncoprint", x: "Tumor_Sample_Barcode", y: "Hugo_Symbol", value: "Variant_Classification" };
+
+        const { result, parts } = await show(views({ kind: "table", path: "data_mutations.txt", chart }));
+
+        expect(result).toMatchObject({ shown: true, views: [{ path: "data_mutations.txt", facts: { rows: { file: 234, shown: 234 } } }] });
+        expect(parts).toMatchObject([{ type: "data-presentation", content: { kind: "svg", figure: { type: "oncoprint" } } }]);
     });
 
     it("scenario: A file with no member set", async () => {
