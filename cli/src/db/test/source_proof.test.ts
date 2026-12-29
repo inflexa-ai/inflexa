@@ -200,6 +200,8 @@ describe("the records of a source start as not whole", () => {
     function upgradeFrom(version: number, seed: (old: Database) => void): Database {
         resetDb();
         const old = new Database(env.dbPath);
+        // Else each commit of a migration waits for the disk, which is slow on Windows.
+        old.run("PRAGMA synchronous = OFF");
         old.run("PRAGMA foreign_keys = ON");
         runMigrations(
             old,

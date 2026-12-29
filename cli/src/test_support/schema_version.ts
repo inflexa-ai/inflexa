@@ -23,6 +23,8 @@ export function placeDatabase(path: string, version: number, journalMode: "WAL" 
     const source = join(dir, "source.db");
     const conn = new Database(source);
     try {
+        // Else each commit of a migration waits for the disk, which is slow on Windows.
+        conn.run("PRAGMA synchronous = OFF");
         conn.run(`PRAGMA journal_mode = ${journalMode}`);
         runMigrations(
             conn,

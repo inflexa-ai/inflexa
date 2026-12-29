@@ -464,6 +464,8 @@ describe("the migration of file_keys", () => {
     test("makes an empty table in a database at the version before it, and changes no row", () => {
         resetDb();
         const old = new Database(env.dbPath);
+        // Else each commit of a migration waits for the disk, which is slow on Windows.
+        old.run("PRAGMA synchronous = OFF");
         old.run("PRAGMA foreign_keys = ON");
         runMigrations(
             old,
