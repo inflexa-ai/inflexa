@@ -13,16 +13,19 @@ import { pathsOfView } from "../../app/turn-references.js";
 import type { AgentSession } from "../../auth/types.js";
 import { PresentationFigureSchema } from "../../contracts/schemas/chat-parts.js";
 import type { ViewOf } from "../../contracts/view.js";
+import { createSlotQueue } from "../../lib/host-workers.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import { TOOL_OUTPUT_KEEP_MAX } from "../../loop/tool-output.js";
 import { isPng, type DrawView } from "../../report-render/picture.js";
-import type { ViewFiles } from "../../report-render/view-card.js";
 import { chartParts, type ChartView } from "../../report-render/view-rows.js";
 import { count, shortText, ViewFactsSchema, type ViewFacts } from "../../report-render/view-facts.js";
 import type { HostTaskAnswer, ViewCardTask, ViewFile } from "../../workspace/decode-tasks.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import type { ReadableFile } from "../../workspace/read-access.js";
 import { archiveKindOf, gzipEntryName } from "../script/archive.js";
-import { readTableFile, TABLE_CELL_BUDGET, TABLE_READ_CAP_BYTES, tableRefusal } from "../script/file-tools.js";
+import { READS_AT_ONCE } from "../script/data-reader-tool.js";
+import { readTableFile, scriptTableFormat, TABLE_CELL_BUDGET, TABLE_READ_CAP_BYTES, tableRefusal } from "../script/file-tools.js";
+import type { AskAlterations } from "./ask-alterations.js";
 
 /** The largest markup that each client shows. */
 const MARKUP_MAX_BYTES = 1024 * 1024;
@@ -33,7 +36,13 @@ const TOO_LARGE = "nothing was drawn, and you did not see a picture; make a smal
 const viewCardSchema = z.object({ title: z.string().optional(), markup: z.string(), figure: PresentationFigureSchema.optional() });
 type ViewCard = z.infer<typeof viewCardSchema>;
 
-export type DrawnView = { readonly card: ViewCard; readonly png: Uint8Array; readonly facts: ViewFacts };
+export type DrawnView = {
+    readonly card: ViewCard;
+    readonly png: Uint8Array;
+    readonly facts: ViewFacts;
+    /** The files that the data reader counted, each at the version of the counts. None: the host read the rows. */
+    readonly counted?: readonly ReadableFile[];
+};
 
 const MAX_REASON_CHARS = 1_000;
 const MAX_REASON_COLUMNS = 200;
@@ -103,18 +112,30 @@ const SHARED_BYTES = `the files of the view hold at most ${String(TABLE_READ_CAP
 
 /**
  * Why a view did not draw. `wrong_view`: the view names what its files do not have, thus nobody can draw it. `no_picture`: the
- * picture has a limit that a client with the file does not have, for example the size or the format of the file.
+ * picture has a limit that a client with the file does not have, for example the format of the file. `too_large`: that limit is
+ * the size of the files.
  */
-export type DrawRefusal = { readonly kind: "wrong_view" | "no_picture"; readonly reason: string };
+export type DrawRefusal = { readonly kind: "wrong_view" | "no_picture" | "too_large"; readonly reason: string };
 
 const wrongView = (reason: string): DrawRefusal => ({ kind: "wrong_view", reason });
 const noPicture = (reason: string): DrawRefusal => ({ kind: "no_picture", reason });
+const tooLarge = (reason: string): DrawRefusal => ({ kind: "too_large", reason });
+
+/** An answer of the data reader has up to 5 MB, and only this many wait for a drawing. */
+const countedDraws = createSlotQueue(READS_AT_ONCE);
 
 /** Draw the chart of a view from its files. `besideChars` is the size of what the stored card holds beside its picture and its option. */
 export async function drawView(
     { chart, ...rest }: ViewOf<"table">,
     title: string | undefined,
-    deps: { readonly workspaceFs: WorkspaceFilesystem; readonly session: AgentSession; readonly draw: DrawView; readonly signal: AbortSignal | undefined },
+    deps: {
+        readonly workspaceFs: WorkspaceFilesystem;
+        readonly session: AgentSession;
+        readonly draw: DrawView;
+        readonly signal: AbortSignal | undefined;
+        /** Absent: the host has no data reader. */
+        readonly ask?: AskAlterations;
+    },
     besideChars = 0,
 ): Promise<Result<DrawnView, DrawRefusal>> {
     if (chart === null)
@@ -124,7 +145,7 @@ export async function drawView(
     const read = (path: string, maxBytes: number, tooLarge: string): Promise<Result<ViewFile, string>> =>
         readTableFile({ workspaceFs: deps.workspaceFs, session: deps.session, path, maxBytes, tooLarge });
 
-    const readFiles = async (): Promise<Result<ViewFiles<ViewFile>, string>> => {
+    const readFiles = async (): Promise<Result<ViewCardTask["files"], string>> => {
         const table = await read(view.source.path, TABLE_READ_CAP_BYTES, TOO_LARGE);
         if (table.isErr()) return err(table.error);
         const files: { x?: ViewFile; y?: ViewFile } = {};
@@ -144,14 +165,39 @@ export async function drawView(
         return file.map((shared) => ({ table: table.value, trees: files, tests: tests && shared, track: track && shared }));
     };
 
-    return drawRows(view, title, readFiles, deps, besideChars);
+    const drawn = await drawFrom(view, title, readFiles, deps, besideChars);
+    if (drawn.isOk() || deps.ask === undefined || chart.type !== "oncoprint" || !(await isForReader(view.source.path, drawn.error, deps))) return drawn;
+    const free = await countedDraws.acquire(deps.signal);
+    if (free === undefined) return drawn;
+    try {
+        const counted = await deps.ask(view);
+        if (counted.isErr()) return err(noPicture(`${drawn.error.reason}. The data reader did not count it: ${counted.error}`));
+        const { alterations, files } = counted.value;
+        return (await drawFrom(view, title, () => Promise.resolve(ok({ alterations })), deps, besideChars)).map((one) => ({ ...one, counted: files }));
+    } finally {
+        free();
+    }
 }
 
-/** Draw the chart of a view from the bytes that `readFiles` gives. */
-export async function drawRows(
+/** True when the size of a table is the reason of a refusal, and the data reader counts the rows of its format. */
+async function isForReader(
+    path: string,
+    { kind }: DrawRefusal,
+    { workspaceFs, session }: { readonly workspaceFs: WorkspaceFilesystem; readonly session: AgentSession },
+): Promise<boolean> {
+    const format = scriptTableFormat(gzipEntryOf(path) ?? path);
+    if (format === undefined || format === "json") return false;
+    if (kind !== "no_picture") return kind === "too_large";
+    // The read of a file gives its refusal as a text only.
+    const found = await workspaceFs.readAccess.find(session, path);
+    return found.isOk() && found.value.kind === "file" && found.value.file.size > TABLE_READ_CAP_BYTES;
+}
+
+/** Draw the chart of a view from the bytes or the counts that `readFiles` gives. */
+export async function drawFrom(
     view: ChartView,
     title: string | undefined,
-    readFiles: () => Promise<Result<ViewFiles<ViewFile>, string>>,
+    readFiles: () => Promise<Result<ViewCardTask["files"], string>>,
     { draw, signal }: { readonly draw: DrawView; readonly signal: AbortSignal | undefined },
     besideChars = 0,
 ): Promise<Result<DrawnView, DrawRefusal>> {
@@ -175,14 +221,14 @@ export async function drawRows(
                 case "file":
                     if (!pathsOfView(view).includes(answer.path)) return err(noPicture(OTHER_FORM));
                     return err({
-                        kind: answer.refusal.kind === "missing_columns" ? "wrong_view" : "no_picture",
+                        kind: refusalKind(answer.refusal),
                         reason: tableRefusal({ path: answer.path, entry: gzipEntryOf(answer.path), tooLarge: TOO_LARGE }, answer.refusal),
                     });
                 case "over_bytes":
-                    return err(noPicture(SHARED_BYTES));
+                    return err(tooLarge(SHARED_BYTES));
                 case "over_cells":
                     return err(
-                        noPicture(
+                        tooLarge(
                             `the files of the view hold ${String(answer.cells)} cells in the used columns${tests === undefined ? "" : " and in each column of the tests"}, over the limit of ${String(TABLE_CELL_BUDGET)} cells; ${TOO_LARGE}`,
                         ),
                     );
@@ -192,4 +238,21 @@ export async function drawRows(
                 }
             }
         });
+}
+
+function refusalKind(refusal: z.infer<typeof tableRefusalSchema>): DrawRefusal["kind"] {
+    switch (refusal.kind) {
+        case "missing_columns":
+            return "wrong_view";
+        case "over_budget":
+            return "too_large";
+        case "entry":
+            return refusal.refusal.kind === "too_large" ? "too_large" : "no_picture";
+        case "unparsable":
+            return "no_picture";
+        default: {
+            const unhandled: never = refusal;
+            throw new Error(`unhandled refusal of a table: ${JSON.stringify(unhandled)}`);
+        }
+    }
 }
