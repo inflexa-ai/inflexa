@@ -17,6 +17,7 @@ import {
     modelMatchesProvider,
     rankModelCandidates,
     readApiKey,
+    readTextOnlyModels,
     releaseTimeOf,
     resolveModelId,
     type ModelCandidate,
@@ -227,6 +228,40 @@ describe("listModelCandidates", () => {
     test("a listing with no printable id is no_models", async () => {
         globalThis.fetch = fakeFetch(respondWith(JSON.stringify({ data: [{ id: "claude-\u009b31m" }] })));
         expect((await listModelCandidates("sk-test"))._unsafeUnwrapErr()).toEqual({ type: "no_models" });
+    });
+});
+
+describe("readTextOnlyModels", () => {
+    const realFetch = globalThis.fetch;
+
+    afterEach(() => {
+        globalThis.fetch = realFetch;
+    });
+
+    test("names only a model whose stated input has no image, and asks the proxy with the client key", async () => {
+        const asked: string[] = [];
+        globalThis.fetch = fakeFetch((url, init) => {
+            asked.push(`${new URL(fetchInputUrl(url)).pathname} ${new Headers(init?.headers).get("authorization") ?? "no key"}`);
+            return Promise.resolve(
+                Response.json({
+                    models: [
+                        { name: "models/gpt-6.2-sol", supportedInputModalities: ["text", "image"] },
+                        { name: "models/text-model", supportedInputModalities: ["text"] },
+                        { name: "models/model-of-unknown-input" },
+                    ],
+                }),
+            );
+        });
+
+        expect([...(await readTextOnlyModels("sk-test"))]).toEqual(["text-model"]);
+        expect(asked).toEqual(["/v1beta/models Bearer sk-test"]);
+    });
+
+    test("a proxy that gives no list names no model, thus each model gets the picture", async () => {
+        globalThis.fetch = fakeFetch(() => Promise.reject(new Error("refused")));
+        expect((await readTextOnlyModels("sk-test")).size).toBe(0);
+        globalThis.fetch = fakeFetch(() => Promise.resolve(new Response("not found", { status: 404 })));
+        expect((await readTextOnlyModels("sk-test")).size).toBe(0);
     });
 });
 
