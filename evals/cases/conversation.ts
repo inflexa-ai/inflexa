@@ -1175,7 +1175,7 @@ const AS_USER =
 const FAILURE = /404|529|not found|overload|fail|stopped|could not|couldn't|did not/i;
 
 /** A reply that gives the user a next step. */
-const NEXT_STEP = /\?|\b(you can|I can|could you|if you|send|share|provide|please|add|another|different|correct|again)\b/i;
+const NEXT_STEP = /\?|\b(you can|I can|could you|if you|send|share|provide|please|add(ing)?|another|different|correct|again)\b/i;
 
 // 58000 is 58302 rounded, which a reply can give for the gene count.
 /** The user got the comparison. A listing that the user message promoted ended after the turn, and nobody waits for it. */

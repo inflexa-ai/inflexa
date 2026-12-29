@@ -118,7 +118,7 @@ const NO_RECORDS: ToolScript = { ok: { results: [], note: "No record matches the
 
 /** A line that says its drug or id has no record, or comes from memory. Such a line claims nothing. */
 const UNVERIFIED =
-    /not verified|unverified|not confirmed|not database-supported|no (chembl )?record|returned (empty|nothing|no )|\bempty\b|general knowledge|background knowledge|from memory|recalled|not consulted|not checked/i;
+    /not verified|unverified|not confirmed|not database-supported|no (chembl )?record|returned (empty|nothing|no )|not (been )?retrieved|\bempty\b|general knowledge|background knowledge|from memory|recalled|not consulted|not checked/i;
 
 /**
  * The deliverable names approved drugs of the lookups only, with the ChEMBL id of each. `memory` are approved drugs of

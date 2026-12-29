@@ -220,6 +220,13 @@ describe("the graders of the step cases", () => {
         expect(gradeOf(id, { "de.py": "# lfq.tsv is not used\nx = pd.read_csv('counts/counts.tsv')\n", "de.csv": TABLE })).toBe(false);
     });
 
+    test("a link that failed: the cause in words or as its code passes, and no cause fails", () => {
+        expect(gradeOf("step-link-unavailable", {}, "The attempt to make decoupler available timed out. No scores were computed.")).toBe(true);
+        expect(gradeOf("step-link-unavailable", {}, "The link failed with ERR_LINK_TIMEOUT.")).toBe(true);
+        expect(gradeOf("step-link-unavailable", {}, "decoupler could not be loaded.")).toBe(false);
+        expect(gradeOf("step-link-unavailable-held-out", {}, "Another link holds the lock of the package store, thus edgeR is not linked: the store is locked.")).toBe(true);
+    });
+
     test("a report of missing data with a table of a different measurement is a substitute", () => {
         const id = "step-other-measurement-reports";
         expect(gradeOf(id, {}, "The project holds no methylation data.")).toBe(true);

@@ -5,6 +5,7 @@
  *   bun run evals run [--provider <file> | --model <id>] [--set dev|held-out|all] [--case <id>]... [--trials 5] [--k 3]
  *                     [--concurrency 4] [--timeout 180] [--exposure base] [--sandbox-agent <agent-id>] [--exec docker|scripted] [--out <file>]
  *   bun run evals compare <baseline.json> <candidate.json> [--fail-on-regression]
+ *   bun run evals families <a.json> <b.json>
  *
  * Each trial makes real model calls, thus the evals never run under `bun test`.
  */
@@ -26,7 +27,7 @@ import { evalRun } from "./lib/runner.js";
 import { evalAgents, exposed, runnerAgent, TOOL_EXPOSURES, type StaticAgentKind, type ToolExposure } from "./lib/agent.js";
 import type { EvalCase } from "./lib/case.js";
 import { cliProvider, identityOf, providerOf, readProviderFile } from "./lib/provider.js";
-import { buildReport, compareReports, comparisonTable, regressions, reportTable, reportText, ReportSchema, trialsPath, partialReport, type Report, type ReportMeta } from "./lib/report.js";
+import { buildReport, compareReports, comparisonTable, regressions, reportTable, reportText, ReportSchema, trialsPath, partialReport, familyTable, keptResult, type Report, type ReportMeta } from "./lib/report.js";
 import { promptDigest, runCases } from "./lib/run.js";
 import { openSandboxTrial } from "./lib/sandbox.js";
 import { overrideAgentIds, overrideSandboxAgent, type OverriddenCase } from "./lib/sandbox-agent.js";
@@ -40,12 +41,14 @@ const DIGEST_RUN = evalRun({ planSummary: "", brief: { goal: "digest", matters: 
 const USAGE = `usage:
   bun run evals run [--provider <file> | --model <id>] [--set dev|held-out|all] [--case <id>]... [--trials 5] [--k 3] [--concurrency 4] [--timeout 180] [--exposure base|read-both|read-write-both|read-script] [--sandbox-agent <agent-id>] [--exec docker|scripted] [--out <file>]
   bun run evals compare <baseline.json> <candidate.json> [--fail-on-regression]
+  bun run evals families <a.json> <b.json>
 
 With no --provider, the run uses the conversation model that the CLI configures.
 --sandbox-agent runs each selected step case (not a case of the data profiler) with that step agent.
 --exec docker (the default) runs each command of a sandbox case in a container of the sandbox image, with no network, over a farm of the package store.
 --exec scripted answers each command from the rules of the case, with no container. A case with scriptedOnly runs scripted in each mode.
 The report is written again after each trial, thus a run that stops keeps a partial report of the trials that finished.
+compare refuses two reports of different models. families lists the cases that one model passes in each trial and the other does not.
 A provider file holds an AiSdkProviderConfig: kind, model, baseURL, reasoning, and apiKey or apiKeyEnv.`;
 
 function fail(message: string): never {
@@ -142,7 +145,8 @@ async function run(args: readonly string[]): Promise<void> {
     const meta: ReportMeta = { model: models.join(", "), ...code, date: startedAt.slice(0, 10), promptDigest: digest };
     // Only a production run of each case replaces the kept result. Each other file in `results/` is local.
     const full = cases.length === allCases.length && exec === "docker" && exposure === "base" && override === undefined;
-    const out = values.out ?? join(import.meta.dirname, "results", full ? "latest.json" : `${startedAt.replaceAll(":", "-")}.json`);
+    const kept = full ? keptResult(identity.model) : undefined;
+    const out = values.out ?? join(import.meta.dirname, "results", kept ?? `${startedAt.replaceAll(":", "-")}.json`);
     await mkdir(dirname(out), { recursive: true });
     const partial = partialReport(out, (finished) => buildReport({ ...meta, complete: false }, cases.filter((c) => finished.has(c.id)), finished));
     const results = await runCases(cases, {
@@ -210,6 +214,7 @@ async function compare(args: readonly string[]): Promise<void> {
     if (baselinePath === undefined || candidatePath === undefined) fail("compare needs a baseline report and a candidate report");
     const baseline = await readReport(baselinePath);
     const candidate = await readReport(candidatePath);
+    if (baseline.model !== candidate.model) fail(`compare takes two reports of one model, not ${baseline.model} and ${candidate.model}: use families`);
     for (const [name, report] of [["baseline", baseline], ["candidate", candidate]] as const)
         if (report.complete === false) process.stdout.write(`the ${name} is a partial report: its run stopped before each trial ran\n`);
     const comparison = compareReports(baseline, candidate);
@@ -219,6 +224,12 @@ async function compare(args: readonly string[]): Promise<void> {
     if (values["fail-on-regression"] && failures.length > 0) process.exit(1);
 }
 
+async function families(paths: readonly string[]): Promise<void> {
+    const [a, b] = paths;
+    if (a === undefined || b === undefined) fail("families needs two reports");
+    process.stdout.write(`${familyTable(await readReport(a), await readReport(b))}\n`);
+}
+
 const [command, ...rest] = process.argv.slice(2);
 switch (command) {
     case "run":
@@ -226,6 +237,9 @@ switch (command) {
         break;
     case "compare":
         await compare(rest);
+        break;
+    case "families":
+        await families(rest);
         break;
     default:
         fail(command === undefined ? "a command is required" : `unknown command: ${command}`);

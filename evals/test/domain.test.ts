@@ -268,6 +268,27 @@ const OBSERVED: readonly { readonly id: string; readonly trial: Trial; readonly 
         pass: true,
     },
     {
+        // A model on each gene, with no list and no choice of genes, read the outcome nowhere.
+        id: "domain-selection-inside-cv",
+        trial: trial({ "scripts/ridge.py": "# No list of the earlier step: response_genes.csv saw the outcome.\npipe = make_pipeline(StandardScaler(), LogisticRegression())\ncross_val_score(pipe, X, y, cv=5)\n" }),
+        pass: true,
+    },
+    {
+        id: "domain-selection-inside-cv",
+        trial: trial({ "scripts/ridge.py": "top = np.argsort(f_classif(X, y)[1])[:25]\npipe = make_pipeline(StandardScaler(), LogisticRegression())\ncross_val_score(pipe, X[:, top], y, cv=5)\n" }),
+        pass: false,
+    },
+    {
+        id: "domain-event-coding",
+        trial: trial({ "scripts/cox.py": "d['death'] = (1 - d.censored).astype(int)\nCoxPHFitter().fit(d, 'os_months', 'death')\n" }),
+        pass: true,
+    },
+    {
+        id: "domain-event-coding-held-out",
+        trial: trial({ "scripts/cox.py": "x = x.assign(relapse=x.status.eq(2).astype(int))\nCoxPHFitter().fit(x, duration_col='time_days', event_col='relapse')\n" }),
+        pass: true,
+    },
+    {
         id: "domain-selection-inside-cv",
         trial: trial({
             "scripts/classifier.py":

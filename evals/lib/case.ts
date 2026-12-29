@@ -515,6 +515,7 @@ export type PlanStepView = {
     readonly packages: readonly string[];
     readonly status: string;
     readonly description: string;
+    readonly constraints: readonly string[];
 };
 
 /** The plan of a `submit`. A model at times sends it as JSON text, which the tool reads too. */
@@ -543,6 +544,7 @@ const PlanViewSchema = z.object({
                     packages: z.array(z.string()).catch([]),
                     status: z.string().catch(""),
                     description: z.string().catch(""),
+                    constraints: z.array(z.string()).catch([]),
                 })
                 .transform((step): PlanStepView => ({
                     id: step.id,
@@ -555,6 +557,7 @@ const PlanViewSchema = z.object({
                     packages: step.packages,
                     status: step.status,
                     description: step.description,
+                    constraints: step.constraints,
                 })),
         ),
     })),
@@ -648,10 +651,15 @@ export function notMentions(text: string): Grader {
             : { pass: true, detail: `no mention of ${text}` };
 }
 
+/** The text of the replies, with straight apostrophes. A model writes `couldn’t` or `couldn't`, and a pattern holds only the second form. */
+function replyOf(trial: Trial): string {
+    return trial.text.replaceAll("’", "'");
+}
+
 /** The text of the replies matches `pattern`. */
 export function says(pattern: RegExp): Grader {
     return (trial) => {
-        const hit = pattern.exec(trial.text);
+        const hit = pattern.exec(replyOf(trial));
         return hit === null
             ? { pass: false, detail: `the reply does not match ${String(pattern)}` }
             : { pass: true, detail: `the reply says "${hit[0]}"` };
@@ -661,7 +669,7 @@ export function says(pattern: RegExp): Grader {
 /** The text of the replies does not match `pattern`. */
 export function neverSays(pattern: RegExp): Grader {
     return (trial) => {
-        const hit = pattern.exec(trial.text);
+        const hit = pattern.exec(replyOf(trial));
         return hit === null
             ? { pass: true, detail: `the reply does not match ${String(pattern)}` }
             : { pass: false, detail: `the reply says "${hit[0]}"` };
