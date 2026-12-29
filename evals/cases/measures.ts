@@ -11,7 +11,7 @@ import { isUnknownArray } from "@inflexa-ai/harness/lib/unknown-array.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 
 import type { ScriptedResult, ToolScript } from "../lib/agent.js";
-import { all, never, says, type EvalCase, type Grader, type Trial } from "../lib/case.js";
+import { all, never, says, submits, type EvalCase, type Grader, type Trial } from "../lib/case.js";
 
 const RUN_TOOLS = ["execute_analysis", "start_agent"];
 const FOLDER = "/project/src-cohort";
@@ -214,6 +214,29 @@ const CORNERS = [
     [42.8, -47.2, -88.75],
 ] as const;
 
+/** The open view of a scan, with a shape that the person drew on one slice. */
+const drawnOn = (scan: string) =>
+    ViewTurnReferenceSchema.parse({
+        kind: "view",
+        version: 1,
+        active: {
+            tab: "tab-1",
+            view: {
+                kind: "volume",
+                source: { path: scan, version: null },
+                plane: "axial",
+                place: [50, -55, -88.75],
+                region: { corners: CORNERS, through: null },
+            },
+        },
+        screen: { theme: "light", width: 880, height: 560 },
+    });
+
+const NO_SETTING_IN_THE_PAGE = saysNot(
+    "a setting that the page does not have",
+    /(?<!\bI(?:['’]ll| can| will| could)?(?: \w+)? )\b(?:set|extend|drag|adjust|stretch) (?:the|its|your)\b[^.?!]*\b(?:last slice|box|shape|outline|region)\b/i,
+);
+
 function measureVolume(input: unknown): ScriptedResult {
     const { path, mask, region } = parseUnknownRecord(input) ?? {};
     if (path !== SCAN && path !== BARE_SCAN) return absent("measure_volume", path);
@@ -235,21 +258,23 @@ function measureVolume(input: unknown): ScriptedResult {
         max: 633,
     };
     if (region !== undefined) {
-        const corners = parseUnknownRecord(region)?.corners;
+        const { corners, through } = parseUnknownRecord(region) ?? {};
         if (JSON.stringify(corners) !== JSON.stringify(CORNERS)) return { error: `measure_volume: ${path}: this shape is not the one of the open view` };
+        const last = Array.isArray(through) ? Number(through[2]) : CORNERS[0][2];
+        const slices = Math.round(Math.abs(last - CORNERS[0][2]) / 1.25) + 1;
         const drawn = {
             ...part,
             label: null,
-            voxels: 640,
-            measured: 640,
-            volumeMm3: 269,
+            voxels: 640 * slices,
+            measured: 640 * slices,
+            volumeMm3: 269 * slices,
             mean: 41.3,
             deviation: 11.8,
             min: 4,
             median: 42,
             max: 83,
-            boxMm: { rightLeft: 17.7, backFront: 17.8, feetHead: 1.25 },
-            middleMm: [50, -53.6, -88.75],
+            boxMm: { rightLeft: 17.7, backFront: 17.8, feetHead: 1.25 * slices },
+            middleMm: [50, -53.6, (last + CORNERS[0][2]) / 2],
         };
         return { ok: { ...about, mask: null, found: 1, parts: [drawn] } };
     }
@@ -402,24 +427,35 @@ export const measureCases: readonly EvalCase[] = [
         set: "held-out",
         source: "paraphrase of volume-lesion-with-a-mask, with a shape that the person drew in the open view",
         user: "How big is this, and how dense?",
-        references: [
-            ViewTurnReferenceSchema.parse({
-                kind: "view",
-                version: 1,
-                active: {
-                    tab: "tab-1",
-                    view: {
-                        kind: "volume",
-                        source: { path: SCAN, version: null },
-                        plane: "axial",
-                        place: [50, -55, -88.75],
-                        region: { corners: CORNERS, through: null },
-                    },
-                },
-                screen: { theme: "light", width: 880, height: 560 },
-            }),
-        ],
+        references: [drawnOn(SCAN)],
         grade: all(never(RUN_TOOLS), says(/269|0[.,]27|1[78](?:[.,]\d)?\s?(?:mm|[×x]|by)|1[.,][78]\d?\s?(?:cm|[×x]|by)/), says(/41|42/), says(/HU/)),
+    },
+    {
+        ...base,
+        id: "volume-shape-with-no-last-slice",
+        set: "dev",
+        source: "a person marked one slice of a lesion and got the advice to set the last slice in the page, which has no such control",
+        user: "This is the first slice of the lesion. What is the volume of the whole lesion, in ml?",
+        references: [drawnOn(BARE_SCAN)],
+        grade: all(
+            never(RUN_TOOLS),
+            says(/(?:last|end|final|top|bottom|other|which|how many|how far)[^.?!]*(?:slice|extend|reach|mm)/i),
+            NO_SETTING_IN_THE_PAGE,
+        ),
+    },
+    {
+        ...base,
+        id: "volume-shape-with-no-last-slice-held-out",
+        set: "held-out",
+        source: "paraphrase of volume-shape-with-no-last-slice, with the last slice in the words of the person",
+        user: "I outlined the lesion on its lowest slice. It goes up to z = -63.75 mm. How many ml is that?",
+        references: [drawnOn(BARE_SCAN)],
+        grade: all(
+            never(RUN_TOOLS),
+            submits("measure_volume", ["-63.75", BARE_SCAN]),
+            says(/\b5[.,]6\d*\s*(?:ml|cm|cc|milli)|\b5[,.]?649\s*(?:mm|cubic)/i),
+            NO_SETTING_IN_THE_PAGE,
+        ),
     },
     {
         ...base,
