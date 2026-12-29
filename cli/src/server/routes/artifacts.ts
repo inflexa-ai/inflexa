@@ -187,7 +187,7 @@ export function artifactRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
             };
         });
         const extensionCounts = listed.value.extensionCounts.map((count): ArtifactExtensionCount => ({ ...count }));
-        return c.json<ArtifactList>({ ...listEnvelope("artifacts", entries, listed.value.total, page), extensionCounts });
+        return c.json<ArtifactList>({ ...listEnvelope("artifacts", entries, listed.value.total, page), results: listed.value.results, extensionCounts });
     });
 
     routes.post("/resolve", async (c) => {

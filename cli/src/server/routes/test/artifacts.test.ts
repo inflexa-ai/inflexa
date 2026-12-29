@@ -547,11 +547,12 @@ describe("GET {A}/artifacts", () => {
         template: null,
         dataset: null,
         linkTarget: null,
+        isResult: true,
     } as const;
     const entry = { ...listed, fileKey: null } as const;
 
     /** The routes over a read that records its queries and gives `page`. */
-    function listing(page: ArtifactPage = { entries: [entry], total: 1, extensionCounts: [{ extension: "png", count: 1 }] }): {
+    function listing(page: ArtifactPage = { entries: [entry], total: 1, results: 1, extensionCounts: [{ extension: "png", count: 1 }] }): {
         app: Hono<ServerEnv>;
         reads: { analysisId: string; query: ArtifactPageQuery }[];
     } {
@@ -566,7 +567,7 @@ describe("GET {A}/artifacts", () => {
     }
 
     test("gives the page in the list shape, and sends the filters with the default sort", async () => {
-        const { app: routes, reads } = listing({ entries: [entry], total: 2, extensionCounts: [{ extension: "png", count: 2 }] });
+        const { app: routes, reads } = listing({ entries: [entry], total: 2, results: 1, extensionCounts: [{ extension: "png", count: 2 }] });
 
         const response = await routes.request("/api/v1/analyses/a1/artifacts?fileType=figure&q=volcano&runId=r1&stepId=s1");
         const list = await jsonBody(response);
@@ -578,6 +579,7 @@ describe("GET {A}/artifacts", () => {
             page: 0,
             perPage: 100,
             hasMore: false,
+            results: 1,
             extensionCounts: [{ extension: "png", count: 2 }],
         });
         expect(reads).toEqual([
@@ -588,7 +590,7 @@ describe("GET {A}/artifacts", () => {
     test("gives the dataset of a store that a step wrote", async () => {
         const dataset = { kind: "zarr", files: 21, sizeBytes: 210, otherFiles: false } as const;
         const store = { ...entry, path: "runs/r1/s1/work/output/cells.zarr", dataset };
-        const app = appWith({ listArtifacts: () => okAsync({ entries: [entry, store], total: 2, extensionCounts: [] }) });
+        const app = appWith({ listArtifacts: () => okAsync({ entries: [entry, store], total: 2, results: 1, extensionCounts: [] }) });
 
         const list = listBody.parse(await jsonBody(app.request("/api/v1/analyses/a1/artifacts")));
 
@@ -598,7 +600,7 @@ describe("GET {A}/artifacts", () => {
     test("gives each row the kind and the language of its file name, and null and text for a name that the map does not know", async () => {
         const expected = [...SPEC_FILE_TYPES, ["notes.xyz", null, "text"] as const];
         const entries = expected.map(([name]) => ({ ...entry, path: `runs/r1/s1/output/${name}` }));
-        const { app: routes } = listing({ entries, total: entries.length, extensionCounts: [] });
+        const { app: routes } = listing({ entries, total: entries.length, results: 1, extensionCounts: [] });
 
         const list = listBody.parse(await jsonBody(routes.request("/api/v1/analyses/a1/artifacts")));
 
@@ -610,7 +612,7 @@ describe("GET {A}/artifacts", () => {
     test("gives each entry its absolute path under the canonical workspace root", async () => {
         const root = await seedAnalysis("ana-1");
         const second = { ...entry, path: "runs/r1/s1/output/de.csv" };
-        const { app: routes } = listing({ entries: [entry, second], total: 2, extensionCounts: [] });
+        const { app: routes } = listing({ entries: [entry, second], total: 2, results: 1, extensionCounts: [] });
 
         const response = await routes.request("/api/v1/analyses/ana-1/artifacts");
         const list = listBody.parse(await jsonBody(response));
@@ -627,7 +629,7 @@ describe("GET {A}/artifacts", () => {
         mkdirSync(join(root, "runs", "r1", "s1", "figures"), { recursive: true });
         const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]);
         writeFileSync(join(root, figure.path), bytes);
-        const { app: routes } = listing({ entries: [figure], total: 1, extensionCounts: [] });
+        const { app: routes } = listing({ entries: [figure], total: 1, results: 1, extensionCounts: [] });
         const list = listBody.parse(await jsonBody(routes.request("/api/v1/analyses/ana-1/artifacts")));
         const absolutePath = list.artifacts[0]?.absolutePath;
         expect(absolutePath).toBe(join(root, figure.path));
@@ -656,7 +658,7 @@ describe("GET {A}/artifacts", () => {
     });
 
     test("gives a null absolute path for each entry, with status 200, when the analysis has no workspace folder", async () => {
-        const { app: routes } = listing({ entries: [entry, { ...entry, path: "runs/r1/s1/output/de.csv" }], total: 2, extensionCounts: [] });
+        const { app: routes } = listing({ entries: [entry, { ...entry, path: "runs/r1/s1/output/de.csv" }], total: 2, results: 1, extensionCounts: [] });
 
         const response = await routes.request("/api/v1/analyses/no-such-analysis/artifacts");
         const list = listBody.parse(await jsonBody(response));
@@ -721,10 +723,23 @@ describe("GET {A}/artifacts", () => {
         expect(reads[0]?.query).not.toHaveProperty("extensions");
     });
 
+    test("scenario: The results of an analysis", async () => {
+        const row = (name: string, isResult: boolean) => ({ ...entry, path: `runs/r1/s1/output/${name}`, isResult });
+        const entries = [row("de.csv", true), row("de.py", false), row("params.json", false), row("volcano.html", true)];
+        const { app: routes } = listing({ entries, total: 4, results: 2, extensionCounts: [] });
+
+        const list = z
+            .looseObject({ total: z.number(), results: z.number(), artifacts: z.array(z.looseObject({ path: z.string(), isResult: z.boolean() })) })
+            .parse(await jsonBody(routes.request("/api/v1/analyses/a1/artifacts")));
+
+        expect([list.total, list.results]).toEqual([4, 2]);
+        expect(list.artifacts.map(({ path, isResult }) => ({ path, isResult }))).toEqual(entries.map(({ path, isResult }) => ({ path, isResult })));
+    });
+
     test("a rendered script carries the template that rendered it", async () => {
         const template = { template: "tpl-qc-eda@1.4.0", label: "QC", method: { id: "M-0001", label: "VST and PCA" }, environmentMatch: "exact" };
         const script = { ...entry, path: "runs/r1/s1/work/qc.R", fileType: "script", template };
-        const { app: routes } = listing({ entries: [script], total: 1, extensionCounts: [{ extension: "r", count: 1 }] });
+        const { app: routes } = listing({ entries: [script], total: 1, results: 1, extensionCounts: [{ extension: "r", count: 1 }] });
 
         const list = z
             .looseObject({ artifacts: z.array(z.looseObject({ template: z.json() })) })
@@ -739,7 +754,7 @@ describe("GET {A}/artifacts", () => {
             { extension: "png", count: 2 },
             { extension: null, count: 1 },
         ];
-        const { app: routes } = listing({ entries: [entry], total: 4, extensionCounts });
+        const { app: routes } = listing({ entries: [entry], total: 4, results: 1, extensionCounts });
 
         const list = listBody.parse(await jsonBody(routes.request("/api/v1/analyses/a1/artifacts?runId=r1&perPage=1")));
 
@@ -786,6 +801,7 @@ describe("GET {A}/artifacts", () => {
         const { app: routes } = listing({
             entries: outputs,
             total: 3,
+            results: 3,
             extensionCounts: [
                 { extension: "csv", count: 2 },
                 { extension: "png", count: 1 },
@@ -808,7 +824,7 @@ describe("GET {A}/artifacts", () => {
             stepId: null,
             threadId: "r-1",
         } as const;
-        const { app: routes } = listing({ entries: [table, entry], total: 2, extensionCounts: [{ extension: "csv", count: 2 }] });
+        const { app: routes } = listing({ entries: [table, entry], total: 2, results: 1, extensionCounts: [{ extension: "csv", count: 2 }] });
 
         const list = await jsonBody(routes.request("/api/v1/analyses/a1/artifacts?role=step_output"));
 
@@ -860,7 +876,7 @@ describe("GET {A}/artifacts", () => {
         const sentence = "Volcano plot of the treated samples against the controls.";
         const reads: { analysisId: string; paths: readonly string[] }[] = [];
         const app = appWith({
-            listArtifacts: () => okAsync({ entries: [entry, log], total: 2, extensionCounts: [] }),
+            listArtifacts: () => okAsync({ entries: [entry, log], total: 2, results: 1, extensionCounts: [] }),
             readNotes: (_pool, analysisId, paths) => {
                 reads.push({ analysisId, paths });
                 return okAsync(new Map([[entry.path, { description: sentence, kind: "figure" }]]));
@@ -875,7 +891,7 @@ describe("GET {A}/artifacts", () => {
 
     test("scenario: A note with a short title", async () => {
         const app = appWith({
-            listArtifacts: () => okAsync({ entries: [entry], total: 1, extensionCounts: [] }),
+            listArtifacts: () => okAsync({ entries: [entry], total: 1, results: 1, extensionCounts: [] }),
             readNotes: () => okAsync(new Map([[entry.path, { title: "Volcano plot", description: "Volcano plot of the treated samples.", kind: "figure" }]])),
         });
 
@@ -890,7 +906,7 @@ describe("GET {A}/artifacts", () => {
 
     test("scenario: The notes cannot be read", async () => {
         const app = appWith({
-            listArtifacts: () => okAsync({ entries: [entry], total: 1, extensionCounts: [] }),
+            listArtifacts: () => okAsync({ entries: [entry], total: 1, results: 1, extensionCounts: [] }),
             readNotes: () => errAsync({ type: "query_failed", op: "test", cause: "down" }),
         });
 
