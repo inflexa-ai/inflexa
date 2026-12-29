@@ -24,7 +24,7 @@ import { err, ok, type Result } from "neverthrow";
 
 import { channelColumn, channelOrder, channelTransform, type ChartBlock, type ChartChannel } from "../../contracts/report-blocks.js";
 import { declaredForColumn } from "../../contracts/report-reference.js";
-import { MAX_NAMED_GENES } from "../../contracts/view.js";
+import { MAX_NAMED_GENES } from "../../contracts/row-rules.js";
 import { CELL_GLYPH_RENDERER } from "../chart-renderers.js";
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
 import {

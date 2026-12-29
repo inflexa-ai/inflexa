@@ -78,6 +78,18 @@ The change operation MUST replace the content of one block, named by its id. For
 - **WHEN** the agent changes a metric block with a section payload
 - **THEN** the operation refuses with the reason `payload-kind-mismatch`
 
+### Requirement: A new oncoprint states its genes
+A new chart block of the type `oncoprint` with no `genes` MUST get the `genes` `most altered`, also as a child of a new section. A change of a block that has no `genes` MUST NOT add them, thus a new caption does not change the picture of an older report.
+
+#### Scenario: A new oncoprint with no genes
+- **WHEN** an author adds an `oncoprint` and names no genes
+- **THEN** the stored block has the `genes` `most altered`
+
+#### Scenario: A new caption of an older oncoprint
+- **GIVEN** a stored `oncoprint` with no `genes`
+- **WHEN** an author changes its caption
+- **THEN** the stored block has no `genes`
+
 ### Requirement: Block removal by id
 The remove operation MUST remove one block, named by its id. A removed section takes its whole subtree with it. A removed id is free for a later add.
 

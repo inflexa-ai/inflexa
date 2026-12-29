@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 import { z } from "zod";
 
+import type { ChartBlock } from "../../contracts/report-blocks.js";
 import { ViewSchema, type ViewInput } from "../../contracts/view.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { registerChartParts } from "../chart-draw.js";
@@ -770,6 +771,15 @@ describe("the genes of an oncoprint", () => {
 
     it("of a report stay as they are", () => {
         expect(drawnGenes(reportOf(ONCOPRINT, cohort(61)))).toHaveLength(61);
+    });
+
+    it("of a new report block are the ones that the block states", () => {
+        const { type, ...encoding } = ONCOPRINT;
+        const binding = { kind: "artifact-table", path: "a.csv", hash: "none:0" } as const;
+        const genesOf = (genes: ChartBlock["genes"]) =>
+            drawnGenes(deriveChartOption({ kind: "chart", id: "figure", binding, chartType: type, encoding, genes }, cohort(61))._unsafeUnwrap());
+        expect(genesOf("most altered")).toEqual(Array.from({ length: 30 }, (_, place) => `G${String(61 - place)}`));
+        expect(genesOf(["G2", "G60"])).toEqual(["G2", "G60"]);
     });
 
     it.each([[[]], [Array.from({ length: 61 }, (_, i) => `G${String(i)}`)], [["G1", "G1"]]])("are 1 to 60 different names", (genes) => {

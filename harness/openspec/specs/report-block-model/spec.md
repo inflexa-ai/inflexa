@@ -130,6 +130,8 @@ The quick-path encoding MUST admit the channels of the canonical figures as cont
 - `metric` names a second numeric column. The `gsea` figure reads it as the ranking metric at the rank of the row. The `locuszoom` figure reads it as the recombination rate at the position of the row.
 - `tracks` names one to four category columns that draw as annotation strips along the x axis. The `heatmap` and the `oncoprint` read it.
 
+The chart block MUST take the member `genes` beside the type `oncoprint` alone. It holds 1 to 60 different names, or the text `most altered`.
+
 A chart type that does not read one of these channels refuses it at render, and the refusal names the chart types that read it.
 
 The chart block MUST admit an optional `statistics` list of one to four entries. Each entry holds a short label and one artifact value reference. The value is a reference and never a literal, thus a printed statistic is grounded as a metric is. The `km`, the `roc`, the `qq`, and the `gsea` figures read the statistics. A list of five entries is a parse failure.

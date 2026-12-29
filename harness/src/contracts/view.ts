@@ -22,6 +22,7 @@ import { groupValues, MAX_REGION_CORNERS, MIN_REGION_CORNERS, moreOutlines, outl
 import {
     boxRule,
     column,
+    GeneNamesSchema,
     group,
     isRising,
     lassoRule,
@@ -39,9 +40,6 @@ export { isInRange, lassoTest, MAX_FILTER_ITEMS, MAX_LASSO_CORNERS, ViewRegionSc
 
 /** The version of the shape. Each holder of a `View` keeps the version beside it: the reference of a message, and the state of an app. */
 export const VIEW_VERSION = 1;
-
-/** The most genes that an oncoprint draws with a name for each. */
-export const MAX_NAMED_GENES = 60;
 
 /** The names of a selection, of the labels, and of the values of a column. */
 export const MAX_VIEW_NAMES = 50;
@@ -322,13 +320,7 @@ export const VIEW_CHARTS = {
         y: column("The gene."),
         value: column("The class, for example `Missense_Mutation`."),
         tracks: z.array(column()).min(1).max(4).optional().describe("Strips over the matrix, for example the subtype of a sample."),
-        genes: z
-            .array(nonEmpty)
-            .min(1)
-            .max(MAX_NAMED_GENES)
-            .refine((names) => new Set(names).size === names.length, "a gene stands two times")
-            .optional()
-            .describe("Use no filter on `y` with it. Default: the 30 most altered."),
+        genes: GeneNamesSchema.optional().describe("Use no filter on `y` with it. Default: the 30 most altered."),
     }),
     lollipop: z.strictObject({
         type: z.literal("lollipop").describe("One row for each mutation of one protein."),

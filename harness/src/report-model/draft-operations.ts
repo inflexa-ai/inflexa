@@ -19,6 +19,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
+import type { AtomBlock } from "../contracts/report-blocks.js";
 import type { UnresolvedReference } from "../contracts/report-reference.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { walkBlocks } from "./block-walk.js";
@@ -98,6 +99,14 @@ export function setTitle(draft: DraftDocument, title: string): DraftDocument {
     return { ...draft, title };
 }
 
+/** A new block, where each oncoprint says which genes it draws. A stored block with none draws all of them, thus an older report keeps its picture. */
+function withGenes(block: AtomBlock): AtomBlock;
+function withGenes(block: DraftBlock): DraftBlock;
+function withGenes(block: DraftBlock): DraftBlock {
+    if (block.kind === "section") return { ...block, blocks: block.blocks.map((child) => withGenes(child)) };
+    return block.kind === "chart" && block.chartType === "oncoprint" ? { ...block, genes: block.genes ?? "most altered" } : block;
+}
+
 /**
  * Add a block at a destination.
  *
@@ -116,7 +125,7 @@ export function addBlock(draft: DraftDocument, operation: AddOperation, snapshot
     if (!parsed.success) {
         return err(malformed(parsed.error));
     }
-    const block = parsed.data;
+    const block = withGenes(parsed.data);
     return resolveDestination(draft, operation.destination).andThen((destination): Result<DraftDocument, DraftRefusal> => {
         if (destination.parentIsRoot && block.kind !== "section") {
             return err({ reason: "atom-at-root", detail: `a ${block.kind} block cannot sit at the root` });
@@ -169,7 +178,9 @@ export function changeBlock(draft: DraftDocument, operation: ChangeOperation, sn
     if (parsed.data.kind === "section") {
         return err({ reason: "payload-kind-mismatch", detail: `the block ${operation.targetId} is an atom, and it cannot take a section payload` });
     }
-    const replacement = parsed.data;
+    const { block } = target;
+    const isOlder = block.kind === "chart" && block.chartType === "oncoprint" && block.genes === undefined;
+    const replacement = isOlder ? parsed.data : withGenes(parsed.data);
     return replaceAt(draft, containerPath, index, replacement).andThen((candidate) => commit(candidate, replacement, snapshot));
 }
 
