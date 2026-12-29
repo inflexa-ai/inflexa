@@ -60,7 +60,15 @@ The analysis service SHALL NOT print, call `process.exit`, or render any TUI; it
 
 Deleting the analysis row SHALL NOT be the whole of deleting an analysis. The slug keys the workspace directory and `uniqueSlugForAnchor` hands a freed slug to the next analysis of the same name under the same anchor, so a tree left at `.inflexa/analyses/<slug>/` would be inherited by that successor — its `runs/`, `previews/`, `reports/`, and signed provenance exports appearing under an analysis that never produced them. The system SHALL therefore move the tree out of `analyses/` as part of the deletion.
 
-The system SHALL provide `disposeWorkspace(analysis, mode)` in `src/modules/analysis/output.ts` returning `Result<WorkspaceDisposal, WorkspaceError>`, where `mode` is `"archive"` or `"delete"`, and `WorkspaceDisposal` is `{ kind: "archived"; path }`, `{ kind: "deleted"; path }`, or `{ kind: "absent" }`. `"archive"` SHALL move the tree to `archivedOutputSubdir(slug)` (`.inflexa/analyses_archived/<slug>`), suffixing `-2`, `-3`, … when that destination is taken, so archiving a reused slug never clobbers an earlier archive. `"delete"` SHALL remove the tree. A tree that does not exist — never created, already removed, or living inside an anchor folder that can no longer be located — SHALL be `absent`, not an error.
+The system SHALL provide `workspaceToRetire(analysis)`, which gives the workspace folder of a delete, or `null` for an absent one, and `disposeWorkspace(analysis, found, mode)` in `src/modules/analysis/output.ts` returning `ResultAsync<WorkspaceDisposal, DbError>`, where `found` is that answer, and `mode` is `"archive"` or `"delete"`, and `WorkspaceDisposal` is `{ kind: "archived"; path }`, `{ kind: "deleted"; path }`, or `{ kind: "absent" }`. `"archive"` SHALL move the tree to `archivedOutputSubdir(slug)` (`.inflexa/analyses_archived/<slug>`), suffixing `-2`, `-3`, … when that destination is taken, so archiving a reused slug never clobbers an earlier archive. `"delete"` SHALL remove the tree. A tree that does not exist — never created, already removed, or living inside an anchor folder that the disk does not show — SHALL be `absent`, not an error.
+
+A folder SHALL count as absent only when the disk answers that nothing is there. A folder SHALL count as one that cannot be reached when the anchor folder or the workspace folder gives no answer in 2 seconds, when it gives another error, or when it belongs on a drive that is not connected. A drive that is not connected gives the same answer as a deleted folder, thus the server SHALL look at the nearest place above that is there: a folder of drives (`move-backstop`), or a link to nothing, means a missing drive. An empty folder there SHALL NOT refuse the delete, because a person who deletes their only project leaves one, unless it is in a folder of drives, where it is a mount point. The search for the folder SHALL end after 10 seconds, because the delete holds the lock of its project.
+
+For a folder that cannot be reached, the delete SHALL refuse with 409 `conflict`, the message "The folder of this analysis cannot be reached now. Connect the drive, then delete it again.", and `details.reason` `folder_unreachable`, in each mode and with each export. A workspace at the recorded folder with no marker SHALL refuse in the same way, with a message that names the marker. The refusal SHALL come before any step, thus the folder, the row, the conversations, and the signed history stay.
+
+A person can lose a drive. A delete with `folder=lost` SHALL then delete the analysis without its folder, with `workspace` `{ kind: "left" }`. The server SHALL first write the signed PROV-JSON export to `deleted-analyses/<slug>-<id>.json` in the data folder, whatever export the request names, and give its path as `exportPath`. The folder SHALL be for the owner only, and the files SHALL be on the disk before the purge. A failed export SHALL refuse a delete that keeps the files. A delete with `workspace=delete` SHALL go on after a failed export, because the person gave the history up with the files. For a folder that can be reached again, `folder=lost` SHALL refuse with 409 `conflict` and delete nothing, because the person was told that the files stay. The terminal UI SHALL send it only after the refusal, and only after the person confirms a second question whose default is to cancel.
+
+A delete that keeps the files SHALL refuse with 409 `conflict` when the disk does not take the export, and the message SHALL say that the person can delete the files too. The delete SHALL look for the folder one time, before the export, and the disposal SHALL use that answer. A folder that goes away between the look and its removal SHALL fail the disposal.
 
 The delete flow SHALL ask the user which mode to use, defaulting to keeping the files, and SHALL run the disposal BEFORE deleting the row: the filesystem operation is the one that realistically fails, and attempting it first means such a failure leaves both the row and the tree untouched. A failed disposal SHALL abort the deletion and say so. A delete that keeps the files and asks for a provenance export SHALL refuse before it changes anything when a workspace folder is on disk and the signing key file is damaged or cannot be read (`prov-signing`), because the row holds the only copy of the signed history. The refusal SHALL give the message of the damaged key, and SHALL say that the person can delete the analysis anyway if they delete its files too. Deletion SHALL be gated on the same workspace-quiescence predicate as rename.
 
@@ -96,6 +104,32 @@ The delete flow SHALL ask the user which mode to use, defaulting to keeping the 
 #### Scenario: A never-created workspace deletes cleanly
 
 - **WHEN** an analysis that was never opened is deleted
+- **THEN** the disposal reports `absent` and the row is deleted
+
+#### Scenario: A folder that cannot be reached refuses the delete
+
+- **GIVEN** an analysis whose home folder gives an error, answers only after 3 seconds, or is on a drive that is not connected
+- **WHEN** a client deletes the analysis
+- **THEN** the server refuses with 409 `conflict` and the message above, and nothing is deleted
+- **AND** a delete after the folder answers again continues as usual
+
+#### Scenario: A lost drive takes two steps
+
+- **GIVEN** an analysis on a drive that is lost
+- **WHEN** a client deletes the analysis, and then deletes it again with `folder=lost`
+- **THEN** the first delete is refused and changes nothing
+- **AND** the second delete writes the signed history to a file in the data folder, and deletes the row and the conversations
+
+#### Scenario: A drive that comes back between the two steps
+
+- **GIVEN** a refused delete of an analysis on a drive that is not connected
+- **WHEN** the drive connects, and a client then sends the delete with `folder=lost`
+- **THEN** the server refuses with 409 `conflict`, and nothing is deleted
+
+#### Scenario: A folder that is gone lets the delete continue
+
+- **GIVEN** an analysis whose home folder the disk does not show
+- **WHEN** a client deletes the analysis
 - **THEN** the disposal reports `absent` and the row is deleted
 
 #### Scenario: A damaged signing key refuses a delete that exports

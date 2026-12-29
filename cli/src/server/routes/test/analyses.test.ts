@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
 import {
     chmodSync,
@@ -12,6 +12,7 @@ import {
     realpathSync,
     renameSync,
     rmSync,
+    statSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs";
@@ -25,16 +26,20 @@ import { z } from "zod";
 
 import type { BusyReason } from "../../../api/analyses.ts";
 import type { ServerBootState } from "../../../api/server.ts";
+import type { DbError } from "../../../db/errors.ts";
 import { createProject, insertAnchor, recordAnalysisActivity, updateAnalysisProvenance, upsertLlmUsage } from "../../../db/primary_mutation.ts";
-import { findProjectByRef, getAnalysis, getAnchor, listAnalyses, listAnchors, listItemsOfSource } from "../../../db/primary_query.ts";
+import { findProjectByRef, getAnalysis, getAnalysisProvenance, getAnchor, listAnalyses, listAnchors, listItemsOfSource } from "../../../db/primary_query.ts";
 import { env } from "../../../lib/env.ts";
+import * as fs from "../../../lib/fs.ts";
 import { instanceLockPath, processIdentity } from "../../../lib/lock.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { defaultOutputSubdir, disposeWorkspace, type WorkspaceDisposal, type WorkspaceError } from "../../../modules/analysis/output.ts";
+import { defaultOutputSubdir, disposeWorkspace, workspaceToRetire, type WorkspaceDisposal, type WorkspaceError } from "../../../modules/analysis/output.ts";
 import { lockProjects } from "../../../modules/project/project.ts";
+import * as marker from "../../../modules/anchor/marker.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { analysisFarmPath } from "../../../modules/libs/composition.ts";
 import { loadOrGenerateKeypair, resetSigningForTests } from "../../../modules/prov/signing.ts";
+import { verifyExportFile } from "../../../modules/prov/verify_file.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { until } from "../../../test_support/until.ts";
@@ -1270,9 +1275,10 @@ describe("DELETE {A} — the ordered delete", () => {
     function ladder(
         out: {
             onDisk?: boolean;
-            exported?: boolean;
+            exported?: "written" | "failed" | "not_taken";
             flushed?: boolean;
-            disposalError?: WorkspaceError;
+            folderError?: WorkspaceError;
+            disposalError?: DbError;
             purgeError?: PgError;
             busy?: (analysisIds: readonly string[]) => BusyReason[];
         } = {},
@@ -1285,21 +1291,22 @@ describe("DELETE {A} — the ordered delete", () => {
             busyReasons: (analysisIds) => Promise.resolve(out.busy?.(analysisIds) ?? []),
             joinCheck: DEFAULT_ANALYSIS_ROUTE_OPTS.joinCheck,
             moveAnalysis: () => okAsync(false),
-            hasWorkspaceOnDisk: () => Promise.resolve(out.onDisk ?? true),
+            workspaceToRetire: () => {
+                if (out.folderError) return errAsync(out.folderError);
+                return okAsync(out.onDisk === false ? null : { home: "/work", root: "/work/.inflexa/analyses/alpha" });
+            },
             flushProvenance: () => {
                 steps.push("flush");
                 return Promise.resolve(out.flushed ?? true);
             },
             exportProvenance: (_a, format) => {
                 steps.push(`export:${format}`);
-                return Promise.resolve(out.exported ?? true);
+                return Promise.resolve(out.exported ?? "written");
             },
-            disposeWorkspace: (_a, mode) => {
+            disposeWorkspace: (_a, _found, mode) => {
                 steps.push(`dispose:${mode}`);
-                if (out.disposalError) return errAsync<WorkspaceDisposal, WorkspaceError>(out.disposalError);
-                return okAsync<WorkspaceDisposal, WorkspaceError>(
-                    mode === "archive" ? { kind: "archived", path: ARCHIVE } : { kind: "deleted", path: "/work/x" },
-                );
+                if (out.disposalError) return errAsync<WorkspaceDisposal, DbError>(out.disposalError);
+                return okAsync<WorkspaceDisposal, DbError>(mode === "archive" ? { kind: "archived", path: ARCHIVE } : { kind: "deleted", path: "/work/x" });
             },
             purgeAnalysis: (handle) => {
                 expect(handle).toBe(runtime.pool);
@@ -1373,7 +1380,7 @@ describe("DELETE {A} — the ordered delete", () => {
             const folder = join(dir, defaultOutputSubdir(analysis.slug));
             mkdirSync(folder, { recursive: true });
             const l = ladder();
-            const opts = { ...l.opts, hasWorkspaceOnDisk: DEFAULT_ANALYSIS_ROUTE_OPTS.hasWorkspaceOnDisk, disposeWorkspace };
+            const opts = { ...l.opts, workspaceToRetire, disposeWorkspace };
             return { analysis, folder, opts, steps: l.steps };
         }
 
@@ -1428,13 +1435,230 @@ describe("DELETE {A} — the ordered delete", () => {
         expect(getAnalysis(a.id)._unsafeUnwrap()).not.toBeNull();
     });
 
-    test("an unusable folder stops the delete before any store changes", async () => {
+    test("a failed disposal stops the delete before any store changes", async () => {
         const a = await seedAnalysis(tmp());
-        const l = ladder({ disposalError: { type: "workspace_unavailable", message: "the folder is not writable" } });
+        const l = ladder({ disposalError: { type: "mutation_failed", op: "disposeWorkspace", cause: new Error("EACCES") } });
         const response = await appWith(readyBoot, l.opts).request(`/api/v1/analyses/${a.id}`, { method: "DELETE" });
-        expect(response.status).toBe(409);
+        expect(response.status).toBe(500);
+        expect((await errorBody(response)).message).toContain("the analysis was NOT deleted");
         expect(l.steps).toEqual(["dispose:archive"]);
         expect(getAnalysis(a.id)._unsafeUnwrap()).not.toBeNull();
+    });
+
+    test.each(["failed", "not_taken"] as const)(
+        "a lost folder whose export is `%s` stops a delete that keeps the files, and not one that deletes them",
+        async (exported) => {
+            const a = await seedAnalysis(tmp());
+            const l = ladder({ folderError: { type: "workspace_unavailable", message: "gone" }, exported });
+            const app = appWith(readyBoot, l.opts);
+            // The export is not a choice for a lost folder, thus `none` writes one too.
+            const refused = await app.request(`/api/v1/analyses/${a.id}?workspace=keep&export=none&folder=lost`, { method: "DELETE" });
+            expect(refused.status).toBe(409);
+            expect((await errorBody(refused)).message).toEndWith("To delete the analysis anyway, delete its files too.");
+            expect(l.steps).toEqual(["flush", "export:json"]);
+            expect(getAnalysis(a.id)._unsafeUnwrap()).not.toBeNull();
+
+            const deleted = await jsonBody(app.request(`/api/v1/analyses/${a.id}?workspace=delete&export=none&folder=lost`, { method: "DELETE" }));
+            expect(deleted).toEqual({ deleted: true, workspace: { kind: "left" }, export: "failed" });
+        },
+    );
+
+    describe("with the real folder of the analysis", () => {
+        const UNREACHABLE = "The folder of this analysis cannot be reached now. Connect the drive, then delete it again.";
+        const HISTORY = JSON.stringify({ prefix: { inflexa: "https://inflexa.ai/prov#" }, activity: { "inflexa:run-r1": { "prov:type": "inflexa:Run" } } });
+        const KEEP = "workspace=keep&export=prov-json";
+        const QUERIES = [KEEP, "workspace=keep&export=none", "workspace=delete"];
+        type Target = { analysis: Analysis; dir: string; folder: string; send: (query: string) => Promise<Response>; steps: string[] };
+
+        /** An analysis with a file in its workspace folder and a stored history, and a delete that would really retire it. */
+        async function onDisk(dir = tmp()): Promise<Target> {
+            const analysis = await seedAnalysis(dir);
+            updateAnalysisProvenance(analysis.id, HISTORY, "chain", "signature")._unsafeUnwrap();
+            const folder = join(dir, defaultOutputSubdir(analysis.slug));
+            mkdirSync(folder, { recursive: true });
+            writeFileSync(join(folder, "result.csv"), "gene,count");
+            const { opts, steps } = ladder();
+            const { exportProvenance } = DEFAULT_ANALYSIS_ROUTE_OPTS;
+            const app = appWith(readyBoot, { ...opts, workspaceToRetire, exportProvenance, disposeWorkspace });
+            return { analysis, dir, folder, steps, send: async (query) => app.request(`/api/v1/analyses/${analysis.id}?${query}`, { method: "DELETE" }) };
+        }
+
+        /** An analysis on a drive, and the two states of the drive. A link to nothing stands for a drive that is not connected on each system. */
+        async function onDrive(): Promise<Target & { unplug: () => void; plugIn: () => void }> {
+            const disk = tmp();
+            const away = `${disk}-away`;
+            const link = join(tmp(), "drive");
+            symlinkSync(disk, link);
+            const dir = join(link, "study");
+            mkdirSync(dir);
+            return { ...(await onDisk(dir)), unplug: () => renameSync(disk, away), plugIn: () => renameSync(away, disk) };
+        }
+
+        async function expectRefusal(response: Response, message: unknown = UNREACHABLE): Promise<void> {
+            expect(response.status).toBe(409);
+            expect(await jsonBody(response)).toEqual({ error: "conflict", message, details: { reason: "folder_unreachable" } });
+        }
+
+        /** No step ran, and the row, its history, and its file are there. The folder must be reachable again. */
+        function expectUntouched({ analysis, folder, steps }: Target): void {
+            expect(steps).toEqual([]);
+            expect(getAnalysis(analysis.id)._unsafeUnwrap()).not.toBeNull();
+            expect(getAnalysisProvenance(analysis.id)._unsafeUnwrap()).toBe(HISTORY);
+            expect(readdirSync(folder)).toEqual(["result.csv"]);
+        }
+
+        test.each(QUERIES)("a folder that gives an error refuses the delete %s, and nothing changes", async (query) => {
+            const target = await onDisk();
+            chmodSync(target.dir, 0o000);
+            const response = await target.send(query);
+            chmodSync(target.dir, 0o755);
+            await expectRefusal(response);
+            expectUntouched(target);
+        });
+
+        test.each(QUERIES)("a folder on a drive that is not connected refuses the delete %s, and nothing changes", async (query) => {
+            const target = await onDrive();
+            target.unplug();
+            await expectRefusal(await target.send(query));
+            target.plugIn();
+            expectUntouched(target);
+
+            expect((await target.send(query)).status).toBe(200);
+            expect(getAnalysis(target.analysis.id)._unsafeUnwrap()).toBeNull();
+        });
+
+        test("a workspace folder that does not answer refuses the delete, and nothing changes", async () => {
+            const target = await onDisk();
+            const look = fs.lookAtPath;
+            const never = new Promise<fs.PathLook>(() => {});
+            const spy = spyOn(fs, "lookAtPath").mockImplementation((path) => (path === target.folder ? never : look(path)));
+            const response = await target.send(KEEP);
+            spy.mockRestore();
+            await expectRefusal(response);
+            expectUntouched(target);
+        });
+
+        test("a folder that answers after 3 s refuses the first delete, and a delete after the answer continues", async () => {
+            const target = await onDisk();
+            const read = marker.readMarkerStrict;
+            const answered = Promise.sleep(3_000);
+            const spy = spyOn(marker, "readMarkerStrict").mockImplementation((dir) => ResultAsync.fromSafePromise(answered).andThen(() => read(dir)));
+            await expectRefusal(await target.send(KEEP));
+            expectUntouched(target);
+
+            await answered;
+            spy.mockRestore();
+            expect(await jsonBody(target.send(KEEP))).toMatchObject({ deleted: true, workspace: { kind: "archived" }, export: "written" });
+            expect(getAnalysis(target.analysis.id)._unsafeUnwrap()).toBeNull();
+            expect(existsSync(target.folder)).toBe(false);
+        }, 10_000);
+
+        test("a folder with no marker refuses the delete, and nothing changes", async () => {
+            const target = await onDisk();
+            rmSync(join(target.dir, ".inflexa", "id"));
+            await expectRefusal(
+                await target.send(KEEP),
+                `The folder ${target.dir} has no .inflexa/id marker now. Restore the marker, then delete the analysis again.`,
+            );
+            expectUntouched(target);
+        });
+
+        test("a workspace folder of another anchor at the recorded path stays, and the delete continues", async () => {
+            const target = await onDisk();
+            rmSync(join(target.dir, ".inflexa", "id"));
+            (await writeMarker(target.dir, "another"))._unsafeUnwrap();
+            expect(await jsonBody(target.send("workspace=delete"))).toMatchObject({ deleted: true, workspace: { kind: "absent" } });
+            expect(readdirSync(target.folder)).toEqual(["result.csv"]);
+        });
+
+        test.each(QUERIES)("a folder that the disk does not show lets the delete %s continue", async (query) => {
+            const target = await onDisk();
+            rmSync(target.dir, { recursive: true });
+            expect(await jsonBody(target.send(query))).toEqual({ deleted: true, workspace: { kind: "absent" }, export: "none" });
+            expect(target.steps).toEqual(["purge", "delete-row", "remove-farm"]);
+            expect(getAnalysis(target.analysis.id)._unsafeUnwrap()).toBeNull();
+        });
+
+        test("the delete of the only project of a folder continues", async () => {
+            const projects = tmp();
+            const dir = join(projects, "study");
+            mkdirSync(dir);
+            const target = await onDisk(dir);
+            rmSync(dir, { recursive: true });
+            expect(readdirSync(projects)).toEqual([]);
+            expect(await jsonBody(target.send(KEEP))).toMatchObject({ deleted: true, workspace: { kind: "absent" } });
+        });
+
+        test("a lost drive is deleted in two steps, and the signed history goes to a file", async () => {
+            const target = await onDrive();
+            target.unplug();
+            await expectRefusal(await target.send(KEEP));
+            expect(target.steps).toEqual([]);
+            expect(getAnalysis(target.analysis.id)._unsafeUnwrap()).not.toBeNull();
+
+            const exportPath = join(env.dataDir, "deleted-analyses", `${target.analysis.slug}-${target.analysis.id}.json`);
+            expect(await jsonBody(target.send(`${KEEP}&folder=lost`))).toEqual({ deleted: true, workspace: { kind: "left" }, export: "written", exportPath });
+            expect(target.steps).toEqual(["flush", "purge", "delete-row", "remove-farm"]);
+            expect(getAnalysis(target.analysis.id)._unsafeUnwrap()).toBeNull();
+            expect(readFileSync(exportPath, "utf8")).toBe(HISTORY);
+            expect(await verifyExportFile(exportPath)).toMatchObject({ status: "valid" });
+            target.plugIn();
+            expect(readdirSync(target.folder)).toEqual(["result.csv"]);
+        });
+
+        test("the export of a lost folder is private, also for an analysis with a long name and no history", async () => {
+            const analysis = await seedAnalysis(tmp(), "Alpha", { slug: "a".repeat(210) });
+            const l = ladder({ folderError: { type: "workspace_unavailable", message: "gone" } });
+            const app = appWith(readyBoot, { ...l.opts, exportProvenance: DEFAULT_ANALYSIS_ROUTE_OPTS.exportProvenance });
+            const exportPath = join(env.dataDir, "deleted-analyses", `${"a".repeat(80)}-${analysis.id}.json`);
+            expect(await jsonBody(app.request(`/api/v1/analyses/${analysis.id}?${KEEP}&folder=lost`, { method: "DELETE" }))).toEqual({
+                deleted: true,
+                workspace: { kind: "left" },
+                export: "written",
+                exportPath,
+            });
+            expect(await verifyExportFile(exportPath)).toMatchObject({ status: "valid" });
+            expect(statSync(dirname(exportPath)).mode & 0o777).toBe(0o700);
+        });
+
+        test("a drive that connects while the server looks for it refuses the delete, and nothing changes", async () => {
+            const target = await onDrive();
+            target.unplug();
+            const isLink = fs.isLink;
+            const spy = spyOn(fs, "isLink").mockImplementationOnce((path, op) => {
+                target.plugIn();
+                return isLink(path, op);
+            });
+            const response = await target.send(KEEP);
+            spy.mockRestore();
+            await expectRefusal(response);
+            expectUntouched(target);
+        });
+
+        test.each(["workspace=keep", "workspace=delete"])(
+            "a drive that comes back before the second step refuses `folder=lost` with %s, and nothing changes",
+            async (query) => {
+                const target = await onDrive();
+                target.unplug();
+                await expectRefusal(await target.send(query));
+                target.plugIn();
+                const response = await target.send(`${query}&folder=lost`);
+                expect(response.status).toBe(409);
+                expect((await errorBody(response)).message).toStartWith("The folder of this analysis can be reached again. Nothing was deleted.");
+                expectUntouched(target);
+            },
+        );
+
+        test("a folder that does not take the export refuses the delete", async () => {
+            const target = await onDisk();
+            mkdirSync(join(target.folder, "provenance.json"));
+            const response = await target.send(KEEP);
+            expect(response.status).toBe(409);
+            expect((await errorBody(response)).message).toStartWith("The analysis was NOT deleted, because its provenance could not be exported.");
+            expect(getAnalysis(target.analysis.id)._unsafeUnwrap()).not.toBeNull();
+            expect(existsSync(join(target.folder, "result.csv"))).toBe(true);
+            expect(target.steps).toEqual(["flush"]);
+        });
     });
 
     test("a slow remove of the workspace folder holds no other request", async () => {
@@ -1452,8 +1676,8 @@ describe("DELETE {A} — the ordered delete", () => {
             ...IDLE,
             purgeAnalysis: () => okAsync(PURGED),
             removeFarm: () => Promise.resolve(),
-            disposeWorkspace: (analysis, mode) =>
-                disposeWorkspace(analysis, mode, (path) => {
+            disposeWorkspace: (analysis, found, mode) =>
+                disposeWorkspace(analysis, found, mode, (path) => {
                     removed.push(path);
                     return ResultAsync.fromSafePromise(removing);
                 }),
@@ -1484,10 +1708,7 @@ describe("DELETE {A} — the ordered delete", () => {
         const l = ladder();
         const app = appWith(readyBoot, {
             ...l.opts,
-            hasWorkspaceOnDisk: async (analysis) => {
-                await held;
-                return DEFAULT_ANALYSIS_ROUTE_OPTS.hasWorkspaceOnDisk(analysis);
-            },
+            workspaceToRetire: (analysis) => ResultAsync.fromSafePromise(held).andThen(() => workspaceToRetire(analysis)),
         });
         const pending = Promise.resolve(app.request(`/api/v1/analyses/${a.id}?workspace=keep&export=prov-json`, { method: "DELETE" }));
 
@@ -1542,7 +1763,7 @@ describe("DELETE {A} waits for the work of its project", () => {
             ...IDLE,
             disposeWorkspace: () => {
                 steps.push("dispose");
-                return okAsync<WorkspaceDisposal, WorkspaceError>({ kind: "absent" });
+                return okAsync<WorkspaceDisposal, DbError>({ kind: "absent" });
             },
             purgeAnalysis: () => okAsync({ threads: 0, messages: 0, workflows: 0 }),
         };

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { errAsync } from "neverthrow";
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -222,6 +222,22 @@ describe("a marker read that does not answer", () => {
         expect((await resolveAnchor("A1", { searchRoots: [copy] }))._unsafeUnwrap()?.path).toBeNull();
         expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(original);
     }, 10_000);
+
+    test.each([
+        ["gives an error", (original: string) => chmodSync(original, 0o000)],
+        ["has a damaged marker", (original: string) => writeFileSync(join(original, ".inflexa", "id"), "{")],
+    ])("a resolve from inside the copy does not heal the row while the original %s", async (_state, spoil) => {
+        const original = await canonicalPathAsync(tmp());
+        (await writeMarker(original, "A1"))._unsafeUnwrap();
+        insertAnchorRow("A1", original);
+        const copy = await canonicalPathAsync(tmp());
+        (await writeMarker(copy, "A1"))._unsafeUnwrap();
+        spoil(original);
+        const resolved = (await resolveAnchor("A1", { searchRoots: [copy] }))._unsafeUnwrap();
+        chmodSync(original, 0o755);
+        expect(resolved).toMatchObject({ path: null, unreachable: true });
+        expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe(original);
+    });
 
     test("the search does not count a single hit as unique while a candidate is unknown", async () => {
         const gone = tmp();

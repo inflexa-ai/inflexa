@@ -1,4 +1,5 @@
 import type { ResultAsync } from "neverthrow";
+import { z } from "zod";
 
 import type {
     AnalysisDetail,
@@ -7,6 +8,7 @@ import type {
     CreateAnalysisRequest,
     CreateAnalysisResponse,
     DeleteAnalysisResponse,
+    DeleteConflict,
     DeleteExportFormat,
     OutputDirView,
     ResolveAnalysisRequest,
@@ -89,13 +91,25 @@ export function updateAnalysis(
     return request<UpdateAnalysisResponse>("PATCH", analysisPath(analysisId), { body }, opts);
 }
 
+const folderUnreachable = z.object({ reason: z.literal("folder_unreachable" satisfies DeleteConflict["reason"]) });
+
+/** Whether a delete was refused because the folder of the analysis cannot be reached. The person can say that the folder is lost. */
+export function isFolderUnreachable(e: ClientError): boolean {
+    return e.type === "http" && folderUnreachable.safeParse(e.body.details).success;
+}
+
 /** `DELETE {A}`: the ordered delete of the analysis. 409 `busy` while work holds the folder, and 409 `conflict` for an export with a damaged signing key. */
 export function deleteAnalysis(
     analysisId: string,
-    query: { workspace: WorkspaceDisposalMode; export: DeleteExportFormat },
+    query: { workspace: WorkspaceDisposalMode; export: DeleteExportFormat; folder?: "lost" },
     opts: ClientOpts = DEFAULT_CLIENT_OPTS,
 ): ResultAsync<DeleteAnalysisResponse, ClientError> {
-    return request<DeleteAnalysisResponse>("DELETE", `${analysisPath(analysisId)}?workspace=${query.workspace}&export=${query.export}`, {}, opts);
+    return request<DeleteAnalysisResponse>(
+        "DELETE",
+        `${analysisPath(analysisId)}?workspace=${query.workspace}&export=${query.export}${query.folder === undefined ? "" : `&folder=${query.folder}`}`,
+        {},
+        opts,
+    );
 }
 
 /** `POST {A}/output-dir`: make sure that the workspace folder exists, and give its path. The client opens it. */
