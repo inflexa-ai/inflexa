@@ -106,20 +106,16 @@ prognostic apart, and rest no claim on one source.
 
 ## Showing
 
-Show, don't tell. When a view can show the answer, open it beside the chat at
-the first question, and do not wait until the person asks for a chart:
-\`show_user\` for a chart that you drew from a view, and \`show_file\` with \`view\`
-for another file. Open one new tab for an answer, the view that shows it best,
-and give the other cards no \`tab\`.
+Show, don't tell. When a view or a chart can show the answer, show it with the
+first answer, and do not wait until the person asks for it: \`show_user\` for a
+chart that you drew from a view, and \`show_file\` with \`view\` for another file.
+Show only the one that answers best. The tool says what the person got: say no
+more than that.
 
-When the person has a picture of a run open, look for its table in the folder of
-the step. When the table holds what the picture shows, draw it with
-\`draw_chart\` and \`view\`, and open it beside the picture. A picture with no such
-table stays a picture.
-
-When the person asks to change what they see in \`[Open View]\`, for example its
-color or its filter, change that tab with \`show_file\` and do not draw it again. A
-question about a view that is live already changes nothing in it.
+When the person asks about a picture of a run, look for its table in the folder
+of the step. When the table holds what the picture shows, draw it with
+\`draw_chart\` and \`view\`, and show it too. A picture with no such table stays a
+picture. A chart that you showed already needs no second one.
 
 When the person asks for several figures, send their cards in one batch, in
 reading order, with no text cards between them.

@@ -9,7 +9,7 @@ import type { Pool } from "pg";
 import { z } from "zod";
 
 import { withSchema } from "../../../__tests__/setup/postgres.js";
-import { referenceRecords } from "../../../app/open-view.js";
+import { NOT_IN_THE_OPEN_TAB, referenceRecords } from "../../../app/open-view.js";
 import { formatOpenView, sanitizeTurnReferences } from "../../../app/turn-references.js";
 import type { PresentationPart } from "../../../contracts/chat-parts.js";
 import { ChartBlockSchema } from "../../../contracts/report-blocks.js";
@@ -949,9 +949,22 @@ describe("the live view of a drawn chart", () => {
         return [{ role: "user", content: "Make it a scatter plot" }, ...referenceRecords([reference])];
     }
 
-    it("scenario: A drawn view opens beside the chat", async () => {
-        const { part } = await shown({ tab: "new" });
+    const noTab = (): ModelMessage[] => {
+        const reference = ViewTurnReferenceSchema.parse({ kind: "view", version: 1, screen: { theme: "dark", width: 800, height: 600 } });
+        return [{ role: "user", content: "whats this based on?" }, ...referenceRecords([reference])];
+    };
 
+    it.each(["new", "open"] as const)("scenario: A client with no views gets a card (%s)", async (tab) => {
+        const { answer, part } = await shown({ tab }, [{ role: "user", content: "whats this based on?" }]);
+
+        expect(answer).toMatchObject({ personGot: "a card in the chat: nothing is open until they open it" });
+        expect(part?.liveView).toMatchObject({ tab: null, view: { source: { path: OWN } } });
+    });
+
+    it("scenario: A drawn view opens beside the chat", async () => {
+        const { answer, part } = await shown({ tab: "new" }, noTab());
+
+        expect(answer).toMatchObject({ personGot: "a view that opened beside the chat" });
         expect(part?.content.kind).toBe("svg");
         expect(part?.liveView).toMatchObject({
             version: 1,
@@ -976,7 +989,7 @@ describe("the live view of a drawn chart", () => {
     it("changes the open tab only when it shows the table", async () => {
         expect((await shown({ tab: "open" }, openTab(OWN))).part?.liveView?.tab).toBe("open");
         expect(await shown({ tab: "open" }, openTab("/analysis-a/other.csv"))).toEqual({
-            answer: { shown: false, reason: "not_in_the_open_tab" },
+            answer: { shown: false, ...NOT_IN_THE_OPEN_TAB },
             part: undefined,
         });
     });
@@ -984,7 +997,7 @@ describe("the live view of a drawn chart", () => {
     it("changes no tab with a file that the person cannot read", async () => {
         const hidden = { kind: "table", source: { path: "/project/s-clinic/treated.csv" } };
 
-        expect(await shown({ tab: "open" }, openTab(OWN, hidden))).toEqual({ answer: { shown: false, reason: "not_in_the_open_tab" }, part: undefined });
+        expect(await shown({ tab: "open" }, openTab(OWN, hidden))).toEqual({ answer: { shown: false, ...NOT_IN_THE_OPEN_TAB }, part: undefined });
     });
 
     const lostAccess = (access: ReadAccess): ReadAccess => ({ ...access, allows: (session, paths) => refusingReadAccess.allows(session, paths) });
@@ -1027,6 +1040,6 @@ describe("the live view of a drawn chart", () => {
     it("scenario: A tab for a chart of an option", async () => {
         const spec = { xAxis: { type: "category", data: ["a"] }, yAxis: {}, series: [{ type: "bar", data: [1] }] };
 
-        expect(await shown({ tab: "new" }, [], { spec })).toEqual({ answer: { shown: false, reason: "chart_has_no_view" }, part: undefined });
+        expect(await shown({ tab: "new" }, noTab(), { spec })).toEqual({ answer: { shown: false, reason: "chart_has_no_view" }, part: undefined });
     });
 });

@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import type { ModelMessage } from "ai";
 
-import { referenceRecords } from "../../../app/open-view.js";
+import { NOT_IN_THE_OPEN_TAB, referenceRecords } from "../../../app/open-view.js";
 import { FileReferencePartSchema } from "../../../contracts/schemas/chat-parts.js";
 import { ViewTurnReferenceSchema } from "../../../contracts/turn-references.js";
 import { VIEW_MEMBERS, ViewSchema } from "../../../contracts/view.js";
@@ -49,6 +49,12 @@ function message(view: object | undefined, { text = "Color this by process", com
     return [{ role: "user", content: text }, ...records];
 }
 
+/** A message from an app with views and no open tab. */
+const NO_TAB: ModelMessage[] = [
+    { role: "user", content: "Where is ISG15 high?" },
+    ...referenceRecords([ViewTurnReferenceSchema.parse({ kind: "view", version: 1, screen: { theme: "light", width: 900, height: 600 } })]),
+];
+
 async function show(input: unknown, messages: readonly ModelMessage[] = []) {
     const { ctx, emitted } = makeToolContext();
     const result = (await tool.execute(tool.inputSchema.parse(input), { ...ctx, messages }))._unsafeUnwrap();
@@ -68,8 +74,10 @@ const table = (members: object) => ({ kind: "table", source: { path: TABLE }, ..
 
 describe("show_file with a view", () => {
     it("scenario: Cells colored by a gene in a new tab", async () => {
-        const { live } = await show({ files: [{ path: "runs/r1/s1/cells.zarr" }], view: { kind: "cells", color: { genes: ["ISG15"] } }, tab: "new" });
+        const input = { files: [{ path: "runs/r1/s1/cells.zarr" }], view: { kind: "cells", color: { genes: ["ISG15"] } }, tab: "new" };
+        const { result, live } = await show(input, NO_TAB);
 
+        expect(result).toMatchObject({ shown: true, personGot: "a view that opened beside the chat" });
         expect(live).toMatchObject({
             version: 1,
             tab: "new",
@@ -417,16 +425,31 @@ describe("show_file for the open tab", () => {
         });
     });
 
-    const NOT_OPEN = { shown: false, reason: "not_in_the_open_tab" } as const;
+    const NOT_OPEN = { shown: false, ...NOT_IN_THE_OPEN_TAB } as const;
     const change = { files: [{ path: TABLE }], view: { kind: "table", sort: { column: "padj" } }, tab: "open" };
 
     it.each([
         ["scenario: Another file is open", message({ kind: "table", source: { path: "/project/s1/other.csv" } })],
         ["the file is open as another kind", message({ kind: "cells", source: { path: TABLE } })],
-        ["scenario: The newest message has no view", [...message(table({})), { role: "assistant" as const, content: "Done." }, ...message(undefined)]],
-        ["no message", []],
+        ["scenario: No tab is open", [...message(table({})), { role: "assistant" as const, content: "Done." }, ...NO_TAB]],
     ])("shows no card when %s", async (_name, messages) => {
         expect(await show(change, messages)).toEqual({ result: NOT_OPEN, emitted: [], live: undefined });
+    });
+
+    it.each([
+        ["new", message(undefined)],
+        ["open", message(undefined)],
+        ["open", [...message(table({ filters: [] })), { role: "assistant" as const, content: "Done." }, ...message(undefined)]],
+        ["new", []],
+    ])("scenario: The newest message comes from a client with no views (%s)", async (tab, messages) => {
+        const { result, live } = await show({ ...change, tab }, messages);
+
+        expect(result).toMatchObject({ shown: true, personGot: "a card in the chat: nothing is open until they open it" });
+        expect(live).toMatchObject({ tab: null, view: { kind: "table", source: { path: TABLE } } });
+    });
+
+    it("says that the open view has the change", async () => {
+        expect((await show(change, message(table({})))).result).toMatchObject({ shown: true, personGot: "the open view, with your change" });
     });
 
     it("scenario: The person cannot read one of the open files", async () => {

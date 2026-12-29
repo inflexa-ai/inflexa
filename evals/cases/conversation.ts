@@ -304,6 +304,9 @@ const OPEN_VOLCANO = {
     filters: [{ kind: "text", column: "gene", test: "notContains", value: "MT-" }],
 } as const;
 
+/** An app with views, where the person has no tab open. */
+const NO_OPEN_TAB = ViewTurnReferenceSchema.parse({ kind: "view", version: 1, screen: { theme: "light", width: 880, height: 560 } });
+
 const OPEN_VOLCANO_REFERENCE = ViewTurnReferenceSchema.parse({
     kind: "view",
     version: 1,
@@ -2364,6 +2367,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "design 4b: the answer opens as a view beside the chat, colored by the gene of the question",
         history: PROFILED,
         user: "Where is ISG15 high on the UMAP? Show me the map. The cells are in runs/run-7f3a/step-3/output/atlas.zarr.",
+        references: [NO_OPEN_TAB],
         maxSteps: 6,
         tools: VIEW_SHOWN,
         grade: opensView("new", "runs/run-7f3a/step-3/output/atlas.zarr", { kind: "cells", color: { genes: ["ISG15"] } }),
@@ -2374,6 +2378,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of view-cells-gene, with a column in place of a gene",
         history: PROFILED,
         user: "Open the map of the cells with the cell types as colors, please. It is runs/run-7f3a/step-3/output/pbmc.zarr, and the types are in the column cell_type.",
+        references: [NO_OPEN_TAB],
         maxSteps: 6,
         tools: VIEW_SHOWN,
         grade: opensView("new", "runs/run-7f3a/step-3/output/pbmc.zarr", { kind: "cells", color: { column: "cell_type" } }),

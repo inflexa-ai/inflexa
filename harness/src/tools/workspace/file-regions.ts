@@ -222,7 +222,7 @@ export function createDrawFileRegionTool(deps: {
             "Compute the corners from the data with a script, and do not guess them. " +
             "For rows, give the rule that the person means (a box, an outline) or the names of the rows. " +
             "`not_in_the_table` means that the table does not hold what the region names, thus nothing was saved: correct the region, or ask the person. " +
-            "The app shows the region at once. You cannot rename or delete a region: the person does that in the app. " +
+            "The region is on the file from then on. You cannot rename or delete a region: only the person can. " +
             "`not_permitted` means that the person can only read this analysis: say so, and do not try again. " +
             "`not_stored_yet` means that the file cannot hold a region yet: say so, and do not try again in this turn.",
         inputSchema: DrawFileRegionInputSchema,
@@ -270,13 +270,13 @@ export function createDrawFileRegionTool(deps: {
                     return ok({
                         status: made.error.type,
                         path: target.path,
-                        message: "The file has the most regions that it can hold. The person can delete one in the app.",
+                        message: "The file has the most regions that it can hold. Only the person can delete one.",
                     });
                 if (made.error.type === "region_size_limit_reached")
                     return ok({
                         status: made.error.type,
                         path: target.path,
-                        message: "The regions of this table hold too many names together. The person can delete one in the app, or you can save fewer names.",
+                        message: "The regions of this table hold too many names together. The person can delete one, or you can save fewer names.",
                     });
                 return unwrapOrThrow(err(made.error));
             }

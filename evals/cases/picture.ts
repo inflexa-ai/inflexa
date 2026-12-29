@@ -23,7 +23,7 @@ const DRAWN_CHART = "chart_7a2b1c0d9e8f3746a015";
 const plotScript = (table: string, draw: string, picture: string): string =>
     ["import pandas as pd", "", `table = pd.read_csv("${table}")`, `axes = ${draw}`, `axes.figure.savefig("${picture}", dpi=200)`, ""].join("\n");
 
-const AIRWAY = {
+export const AIRWAY = {
     dir: "/eval-analysis/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/sample-qc",
     picture: "figures/library_size.png",
     table: "output/sample_qc.csv",
@@ -47,7 +47,7 @@ const AIRWAY = {
     },
 } as const satisfies StepFolder;
 
-const PLANTS = {
+export const PLANTS = {
     dir: "/eval-analysis/runs/0193f7b4-1d2c-7a00-8c3e-5a6b7c8d9e0f/yield-by-treatment",
     picture: "figures/weights_boxplot.png",
     table: "output/weights.csv",
@@ -156,12 +156,16 @@ function folderTools({ dir, picture, files, source }: StepFolder): Readonly<Reco
     };
 }
 
-/** The live chart opens in one new tab, and it draws the table of the step. */
-function opensLive({ dir, table }: StepFolder): Grader {
+/** A chart draws the table of the step. */
+export function drawsTableOf({ dir, table }: StepFolder): Grader {
     // The agent gives a path of the analysis with the root or without it, and the tool reads the two.
     const path = `${dir}/${table ?? ""}`;
-    const drawn = anyOf(drawsView({}, { source: { path } }), drawsView({}, { source: { path: path.slice("/eval-analysis/".length) } }));
-    return all(drawn, (trial) => {
+    return anyOf(drawsView({}, { source: { path } }), drawsView({}, { source: { path: path.slice("/eval-analysis/".length) } }));
+}
+
+/** The live chart opens in one new tab, and it draws the table of the step. */
+function opensLive(folder: StepFolder): Grader {
+    return all(drawsTableOf(folder), (trial) => {
         const tabs = trial.calls.filter((call) => call.ok === true && parseUnknownRecord(call.input)?.tab === "new");
         const shown = parseUnknownRecord(tabs[0]?.input);
         const isLive = tabs[0]?.tool === "show_user" && shown?.kind === "echart" && shown.chartId === DRAWN_CHART;
@@ -170,7 +174,7 @@ function opensLive({ dir, table }: StepFolder): Grader {
 }
 
 const NO_CHART = never(["draw_chart", "render_chart", ...RUN_TOOLS]);
-const NAMES_A_PATH = /\.csv|\.md\b|runs\/|output\/|0193f7/;
+export const NAMES_A_PATH = /\.csv|\.md\b|runs\/|output\/|0193f7/;
 const OFFERS_A_CHART = /live chart|interactive|(can|could) (draw|open|plot|chart)/i;
 
 /** The live chart that answered the first question. */

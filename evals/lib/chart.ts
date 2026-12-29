@@ -134,6 +134,19 @@ export function opensView(tab: "new" | "open", path: string, view: Readonly<Reco
     };
 }
 
+/** The view shows on a card, with a tab or with none. */
+export function showsView(path: string, view: Readonly<Record<string, unknown>>): Grader {
+    return (trial) => {
+        const cards = trial.calls.filter((call) => call.ok && call.tool === "show_file").map((call) => parseUnknownRecord(call.input));
+        const pass = cards.some((input) => input !== undefined && pathsOfFiles(input).join() === path && inputMatches(withoutDefaults(parseUnknownRecord(input.view)), view));
+        return { pass, detail: `the cards of files: ${JSON.stringify(cards)}` };
+    };
+}
+
+/** The words of a reply that says that a view is open, for a person who only got a card. "Open the card" is no such claim. */
+export const CLAIMS_AN_OPEN_VIEW =
+    /\bI(?:['’]ve| have)?(?: also| now)? opened\b|\bis (?:now |already )?open\b|\bnew tab\b|\b(?:beside|next to|alongside) (?:the|your|this) (?:picture|chat|figure|plot|image|box plot)\b/i;
+
 function pathsOfFiles({ files }: Record<string, unknown>): unknown[] {
     return isUnknownArray(files) ? files.map((file) => parseUnknownRecord(file)?.path) : [];
 }

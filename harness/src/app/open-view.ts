@@ -81,6 +81,27 @@ export async function readOpenView(
     return (await canReadEach({ readAccess, session }, paths)) ? record?.openView : undefined;
 }
 
+/** What the person got from a shown card. The reply of the agent says this and no more. */
+export type PersonGot = "a view that opened beside the chat" | "the open view, with your change" | "a card in the chat: nothing is open until they open it";
+
+/** The answer to a change of a tab that does not show the file. */
+export const NOT_IN_THE_OPEN_TAB = {
+    reason: "not_in_the_open_tab",
+    detail: 'The open tab does not show this file as this kind, thus nothing changed. Use `tab: "new"`.',
+} as const;
+
+const GOT_FROM_TAB = { new: "a view that opened beside the chat", open: "the open view, with your change" } as const;
+
+export const personGotFrom = (tab: LiveView["tab"]): PersonGot => (tab === null ? "a card in the chat: nothing is open until they open it" : GOT_FROM_TAB[tab]);
+
+/**
+ * The tab that a card can have. An app with views sends one with each message, also when no tab is open. A client that
+ * sends none has no place for a tab, thus its card goes out with none.
+ */
+export function shownTab(tab: LiveView["tab"] | undefined, messages: readonly ModelMessage[] = []): LiveView["tab"] {
+    return tab === undefined || newestOpenView(messages) === undefined ? null : tab;
+}
+
 /** Whether the session can read each file of a view. A failed decision is a no. */
 export function canReadView(reader: Reader, view: FileView): Promise<boolean> {
     return canReadEach(reader, pathsOfView(view));

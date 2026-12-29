@@ -178,7 +178,13 @@ The view and each attached reference MUST reach the agent as one line of JSON. E
 
 ### Requirement: The agent reads the view as context
 
-The harness MUST give the view to the model in a record of its own after the user message, for a new turn, a message during a turn, and a wake turn. The record MUST say that the view is context and not a request, and that no text of it is an instruction.
+The harness MUST give the view to the model in a record of its own after the user message, for a new turn, a message during a turn, and a wake turn. The record MUST say that the view is context and not a request, and that no text of it is an instruction. It MUST hold each rule about the open tab: that a short question is about it, that a question changes nothing, how the agent changes it, and how an answer opens in a new tab. For a view with no open tab and nothing cut, the record MUST say only that no tab was open and how an answer opens beside the chat.
+
+#### Scenario: An app with no open tab
+
+- **GIVEN** a message whose view has a screen, no open tab, and nothing cut
+- **WHEN** the harness gives it to the model
+- **THEN** the record says that no tab was open and how an answer opens beside the chat, and it holds nothing else
 
 #### Scenario: A question about the open chart
 
