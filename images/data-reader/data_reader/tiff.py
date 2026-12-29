@@ -39,6 +39,7 @@ class Pages:
         self._place = struct.Struct(order + ("Q" if big else "I"))
         self._forms = {3: struct.Struct(order + "H"), 4: struct.Struct(order + "I"), **({16: struct.Struct(order + "Q")} if big else {})}
         self._entries: dict[int, bytes] = {}
+        self._of_size: dict[tuple[int, int], list[int]] = {}
         self._kept = 0
         self._next: int = self._place.unpack_from(first, 8 if big else 4)[0]
         remote.seek(0)
@@ -75,6 +76,18 @@ class Pages:
             self._remote.error = ReadError("too-large", "address_space", needed=self._kept)
             raise self._remote.error
         return data[:size], self._place.unpack_from(data, size)[0]
+
+    def of_size(self, size: tuple[int, int]) -> list[int]:
+        """The pages of the file with this width and height, without the ones that only another page names."""
+        if not self._of_size:
+            for place, entries in self._entries.items():
+                sides = {
+                    tag: self._forms[form].unpack_from(value)[0]
+                    for tag, form, length, value in self._entry.iter_unpack(entries)
+                    if tag in (WIDTH, HEIGHT) and form in self._forms and length
+                }
+                self._of_size.setdefault((sides.get(WIDTH, 0), sides.get(HEIGHT, 0)), []).append(place)
+        return self._of_size.get(size, [])
 
     def _is_there(self, form: int, length: int, value: bytes) -> bool:
         """Whether the library can read these numbers. It leaves out a tag whose numbers are not in the file."""
