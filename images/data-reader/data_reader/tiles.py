@@ -70,8 +70,6 @@ _PHOTO_NAME = re.compile(r"(?<![a-z])(?:label|barcode|macro|overview|thumbnail|p
 _SCANNED_PIXEL = 5
 # The mark that a scanner puts on the photo of the whole slide.
 _PHOTO_PURPOSE = 8
-# A writer rounds the sides of a level up or down.
-_ROUNDED = 2
 # What the header of an answer takes for a tile and for an array, at most.
 _TOLD_BYTES = 100
 _SUM_NUMBERS = 1 << 20
@@ -153,11 +151,10 @@ class Images:
                         self._level_pages.setdefault(image_at, []).append(entry["offset"])
         self._images: dict[str, Image] = {}
         for at, told in enumerate(self._file.images):
-            # The label can have the name of a patient, thus no answer tells that the image is there.
-            if self._can_show_the_label(at):
+            if not (places := self._places(at)):
                 continue
             name = told.get("name") or f"Image {at + 1}"
-            image = self._image(at, told, _free_name(name, self._images))
+            image = self._image(at, told, places, _free_name(name, self._images))
             self._images[image.name] = image
         refusals = [image.refusal for image in self._images.values()]
         if None not in refusals:
@@ -194,14 +191,11 @@ class Images:
         ]
         return json.dumps({"viewer": "tiles", "images": images}).encode()
 
-    def _image(self, at: int, told: Any, name: str) -> Image:
+    def _image(self, at: int, told: Any, places: list[int], name: str) -> Image:
         dtype, samples = np.dtype(self._file.dtype(at)), told["samples_per_pixel"]
         found = self._file.levels(at)
         if min(min(level["size_x"], level["size_y"]) for level in found) <= 0:
             raise ReadError("unsupported", "layout")
-        # The library takes each smaller page of a plain TIFF for a level, also the photos of a slide.
-        is_plain = self._report.format == "tiff"
-        places = [0, *(place for place in range(1, len(found)) if not is_plain or self._is_level((at, place), (at, 0)))]
         stored = [Level(found[place]["size_x"], found[place]["size_y"]) for place in places]
         levels = list(stored)
         while max(levels[-1]) > TILE:
@@ -235,30 +229,47 @@ class Images:
             refusal,
         )
 
+    def _places(self, at: int) -> list[int]:
+        """The places of the levels of an image that the reader can show, in a file of each format. A photo of the slide has none.
+
+        The label can have the name of a patient. Each read of a pixel takes its level from this list, thus no other code asks what a photo
+        is, and no answer tells that one is there."""
+        if self._can_show_the_label(at):
+            return []
+        return [0, *(place for place in range(1, len(self._file.levels(at))) if self._is_level((at, place), (at, 0)))]
+
     def _can_show_the_label(self, at: int) -> bool:
-        """Whether an image is a photo of the label or of the whole slide, or can be one. The name tells it, or the slide of a Leica
-        scanner. Else a picture in colors with no pixel of a scan can be a photo, when a scan or a larger image is beside it."""
+        """Whether an image is a photo of the label or of the whole slide, or can be one. The name tells it, a mark in a TIFF, or the slide
+        of a Leica scanner. Else a picture in colors with no pixel of a scan can be a photo, when a scan or a larger image is beside it."""
         images = self._file.images
         told = images[at]
         if told["size_c"] == 1 and _PHOTO_NAME.search(told.get("name") or ""):
             return True
-        if ((told.get("extra") or {}).get("scn") or {}).get("covers_slide"):
+        if ((told.get("extra") or {}).get("scn") or {}).get("covers_slide") or self._has_the_mark(at):
             return True
         if told["samples_per_pixel"] < 3 or _is_scan(told):
             return False
         area = told["size_x"] * told["size_y"]
         larger = [other for other, one in enumerate(images) if one["size_x"] * one["size_y"] > area]
         # A file can have its smaller levels as images of their own.
-        if any(self._is_level((at, 0), (other, 0)) for other in larger):
+        if self._tiff and any(self._is_level((at, 0), (other, 0)) for other in larger):
             return False
         return bool(larger) or any(_is_scan(one) for one in images)
 
+    def _has_the_mark(self, at: int) -> bool:
+        """Whether a TIFF marks an image as a photo of the whole slide."""
+        return self._tiff is not None and bool(self._tiff.tags(self._level_pages[at][0]).get(PURPOSE, 0) & _PHOTO_PURPOSE)
+
     def _is_level(self, one: tuple[int, int], full: tuple[int, int]) -> bool:
-        """Whether a level of an image shows the same as another one. It has the same proportions, and tiles when the other one has them."""
+        """Whether a level of an image shows the same as another one. It has the same proportions. In a TIFF, it also has no mark of a
+        photo, and tiles when the other one has them."""
         level, whole = (self._file.levels(image)[place] for image, place in (one, full))
-        height = level["size_x"] * whole["size_y"] / whole["size_x"]
-        if abs(height - level["size_y"]) > _ROUNDED or self._tiff is None:
+        width, height, full_width, full_height = level["size_x"], level["size_y"], whole["size_x"], whole["size_y"]
+        # A writer rounds each side of a level up or down, by one pixel at most.
+        if abs(width * full_height - height * full_width) > full_width + full_height:
             return False
+        if self._tiff is None:
+            return True
         try:
             tags, whole_tags = (self._tiff.tags(self._level_pages[image][place]) for image, place in (one, full))
         except (KeyError, IndexError):
