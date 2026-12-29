@@ -171,7 +171,7 @@ describe("the profiles of the sources of a view", () => {
     it("marks a source whose re-profile runs as provisional", () => {
         const text = buildIndexRootProfilesOrientation([profiledSource("src1", 3, { status: "running" })]) ?? "";
 
-        expect(text).toContain('Index root /project/src1 "Source named src1" — PROVISIONAL: a re-profile is in progress');
+        expect(text).toContain('Index root /project/src1 "Source named src1" — PROVISIONAL: a profile is in progress');
     });
 
     it("gives nothing when no source holds a profile", () => {

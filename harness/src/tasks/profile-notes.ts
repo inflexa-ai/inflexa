@@ -5,33 +5,43 @@
  * one. A variation has a note too, because a person asks for "the visits" and not for a file.
  */
 
-import { ok, type ResultAsync } from "neverthrow";
+import { ok, type Result, type ResultAsync } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
 import type { DataProfileItem, DataProfileResult, DataProfileVariation, DataProfileVariationPlace } from "../contracts/data-profile.js";
-import { describeDbError, type DbError } from "../lib/db-result.js";
+import { describeDbError, type Connectable, type DbError } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import { presentFirst } from "../lib/present.js";
 import { freeKey, slugify } from "../lib/slug.js";
 import { embeddedText, embedNotes, noteText, type NoteToEmbed } from "../notes/embed-notes.js";
 import type { EmbeddingProvider } from "../providers/types.js";
 import type { Querier } from "../state/db.js";
-import { hasUnembeddedNote, queryEmbeddedDigests, readProfileWords, replaceProfileNotes, setListedGroups, type ProfileNote } from "../state/file-notes.js";
+import { updateIndexRootFacts, type FactsHolder } from "../state/index-root-profiles.js";
+import {
+    hasUnembeddedNote,
+    queryEmbeddedDigests,
+    readDescribedGroups,
+    readProfileWords,
+    replaceProfileNotes,
+    setListedGroups,
+    type ProfileNote,
+} from "../state/file-notes.js";
 import { isItemPath } from "../state/file-rows.js";
 import { writeListedColumns, writeListedKeys } from "../state/listed-files.js";
-import { isTableFile, readColumnsOf, type ReadColumns } from "../workspace/table-columns.js";
+import { isParquetFile, isTableFile, readColumnsOf, type ReadColumns } from "../workspace/table-columns.js";
 import type { ReadAccess } from "../workspace/read-access.js";
-import type { WordsOnFile } from "./data-profile-absorb.js";
+import type { WordsOnFile, WordsOnGroup } from "./data-profile-absorb.js";
 import type { KeyedFile } from "./index-root-items.js";
 import { belowRoot, canonicalRootOf } from "./listed-items.js";
 
 /** A key that the host made for a listed file. `path` is canonical, and `version` is that of the listing. */
 export type MadeKey = { readonly path: string; readonly version: string; readonly fileKey: string };
 
-/** A completed profile, with the files of each of its items by the id of the item. `"empty"`: it covers no file. */
-export type NotedProfile =
-    | { readonly result: DataProfileResult; readonly memberPaths: ReadonlyMap<string, readonly string[]>; readonly madeKeys: readonly MadeKey[] }
-    | "empty";
+/** A result, with the files of each of its items by the id of the item. */
+export type ProfileFacts = { readonly result: DataProfileResult; readonly memberPaths: ReadonlyMap<string, readonly string[]> };
+
+/** A completed profile. `"empty"`: it covers no file. */
+export type NotedProfile = (ProfileFacts & { readonly madeKeys: readonly MadeKey[] }) | "empty";
 
 type Columns = ReadonlyMap<string, ReadColumns>;
 
@@ -84,6 +94,12 @@ export function itemIdOf(indexRootId: string, key: string): string {
     return key.startsWith(FOLDER_GROUP) ? `${FOLDER_GROUP}${canonicalRootOf(indexRootId)}/${key.slice(FOLDER_GROUP.length)}` : key;
 }
 
+/** The group key of the item `id`: the inverse of {@link itemIdOf}. */
+function groupKeyOfId(indexRootId: string, id: string): string {
+    const folder = `${FOLDER_GROUP}${canonicalRootOf(indexRootId)}/`;
+    return id.startsWith(folder) ? `${FOLDER_GROUP}${id.slice(folder.length)}` : id;
+}
+
 /** The one file of a group whose header speaks for the group: the file that the scan read, else the first table. */
 function headerPathOf(item: DataProfileItem, members: readonly string[]): string | undefined {
     const read = item.facts.header?.path;
@@ -128,12 +144,12 @@ function itemNotes(item: DataProfileItem, members: readonly string[], below: Bel
     }
 }
 
-/** The tables whose header the notes of a profile need: each described table, and one file of each group. */
-function tablesOf({ result, memberPaths }: Exclude<NotedProfile, "empty">, below: Below): string[] {
+/** The tables whose columns a search has: one file of each group, and each file that `ownsColumns`. */
+function tablesOf({ result, memberPaths }: ProfileFacts, below: Below, ownsColumns: (item: DataProfileItem) => boolean): string[] {
     return result.items.flatMap((item) => {
         const members = memberPaths.get(item.id) ?? [];
         if (groupKeyOf(item, members, below) !== undefined) return headerPathOf(item, members) ?? [];
-        return item.target.kind === "file" && item.note !== null ? [item.target.path] : [];
+        return item.target.kind === "file" && ownsColumns(item) ? [item.target.path] : [];
     });
 }
 
@@ -161,6 +177,14 @@ export function profileNotes(
             });
         }),
     };
+}
+
+/** The words of the newest groups of the index root that `result` does not describe, because they matched no file at its save. */
+export function readWordsOnLostGroups(q: Querier, indexRootId: string, result: DataProfileResult | null): ResultAsync<WordsOnGroup[], DbError> {
+    const described = (result?.items ?? []).flatMap(({ id, note }) => (note === null ? [] : [groupKeyOfId(indexRootId, id)]));
+    return readDescribedGroups(q, indexRootId, described).map((groups) =>
+        groups.map(({ key, name, note }) => ({ id: itemIdOf(indexRootId, key), name, note })),
+    );
 }
 
 /** The words that a profile wrote on the files that the index root lists, also the profile of another drive. */
@@ -241,9 +265,11 @@ export async function writeProfileNotes(args: {
     readonly keepsOlder: boolean;
     /** The folders of the known analyses, below the root. No profile describes a file there, thus its words stay. */
     readonly outputFolders: readonly string[];
+    /** The caller stopped during a read of Parquet, thus a read here could stop the process again. */
+    readonly skipParquet?: boolean;
     readonly logger: Logger;
 }): Promise<boolean> {
-    const { pool, embedding, readAccess, indexRootId, session, profile, keepsOlder, outputFolders, logger } = args;
+    const { pool, embedding, readAccess, indexRootId, session, profile, keepsOlder, outputFolders, skipParquet = false, logger } = args;
     const root = canonicalRootOf(indexRootId);
     const lost: string[] = [];
     const failed = (part: string) => (error: DbError) => {
@@ -251,7 +277,13 @@ export async function writeProfileNotes(args: {
         logger.warn("a part of the notes of the profile did not land", { part, reason: describeDbError(error), ...logger.errorFields(error.cause) });
     };
     const below: Below = (path) => (path.startsWith(`${root}/`) ? belowRoot(root, path) : undefined);
-    const columns: Columns = profile === "empty" ? new Map() : await readColumnsOf(readAccess, session, tablesOf(profile, below), logger);
+    const tables = profile === "empty" ? [] : tablesOf(profile, below, ({ note }) => note !== null);
+    const asked = tables.filter((path) => !skipParquet || !isParquetFile(path));
+    if (asked.length < tables.length) {
+        lost.push("headers");
+        logger.warn("a restart skips the headers of Parquet, thus the next attempt reads them", { files: tables.length - asked.length });
+    }
+    const columns: Columns = await readColumnsOf(readAccess, session, asked, logger);
     const { notes, groups } = profileNotes(profile, below, columns);
 
     const ignore = (): void => undefined;
@@ -284,4 +316,47 @@ export async function writeProfileNotes(args: {
     const unembedded = await hasUnembeddedNote(pool, indexRootId, generation);
     if (unembedded.isErr()) failed("embeddings")(unembedded.error);
     return lost.length === 0 && unembedded.isOk() && !unembedded.value;
+}
+
+/**
+ * Save the facts of an index root: its result, and the columns and the groups for a search. It changes no words, computes
+ * no embedding, and gives `false` when the holder no longer holds the row.
+ */
+export async function saveProfileFacts(
+    args: {
+        readonly pool: Querier & Connectable;
+        readonly readAccess: ReadAccess;
+        readonly indexRootId: string;
+        readonly session: AgentSession;
+        readonly holder: FactsHolder;
+        /** The files of the listing behind the facts, by path. */
+        readonly files: ReadonlyMap<string, KeyedFile>;
+        /** The caller stopped during a read of Parquet, thus a read here could stop the process again. */
+        readonly skipParquet?: boolean;
+        readonly logger: Logger;
+    },
+    facts: ProfileFacts,
+): Promise<Result<boolean, DbError>> {
+    const { pool, readAccess, indexRootId, session, holder, files, skipParquet = false, logger } = args;
+    const root = canonicalRootOf(indexRootId);
+    const below: Below = (path) => (path.startsWith(`${root}/`) ? belowRoot(root, path) : undefined);
+    const tables = tablesOf(facts, below, () => true).filter((path) => !skipParquet || !isParquetFile(path));
+    const read = await readColumnsOf(readAccess, session, tables, logger);
+    const columns = new Map([...read].filter(([path, { version }]) => files.get(path)?.version === version));
+    const { notes, groups: members } = profileNotes({ ...facts, madeKeys: [] }, below, columns);
+    const groups = notes.flatMap(({ note }) => (note.target === "group" && note.note === null ? [note] : []));
+    const headers = [
+        ...facts.result.items.flatMap(({ target, note, facts: { header } }) =>
+            target.kind === "group" && note === null && header !== null ? [header.path] : [],
+        ),
+        ...groups.flatMap(({ header }) => (header === null ? [] : [`${root}/${header.path}`])),
+    ];
+    const versions = new Map(
+        headers.flatMap((canonical) => {
+            const path = below(canonical);
+            const version = files.get(canonical)?.version;
+            return path === undefined || version === undefined ? [] : [[path, version] as const];
+        }),
+    );
+    return updateIndexRootFacts(pool, indexRootId, holder, facts.result, { columns: [...columns.values()], groups, members, versions });
 }

@@ -182,7 +182,10 @@ export async function enrichShapes(args: EnrichShapesArgs): Promise<FileShape[]>
 
     return args.shapes.map((shape) => {
         const header = byShape.get(shape.id);
-        return header ? { ...shape, header } : shape;
+        if (header === undefined) return shape;
+        // A version is no fact for the agent that reads the shapes.
+        const { version: _version, ...shown } = header;
+        return { ...shape, header: shown };
     });
 }
 
@@ -192,15 +195,19 @@ async function readFromPrefixes(args: ReadHeadersArgs, targets: readonly Readout
         args.session,
         targets.map(({ path }) => path),
         READOUT_PREFIX_BYTES,
-        (prefix, file, index) => {
+        async (prefix, file, index) => {
             const { format, wrapper } = presentAt(targets, index, "a readout target");
-            return readPrefix({ prefix, format, wrapper, more: file.size > prefix.length });
+            return { version: file.version, readout: await readPrefix({ prefix, format, wrapper, more: file.size > prefix.length }) };
         },
     );
     for (const [index, { path }] of targets.entries()) {
         const outcome = presentAt(read, index, "the readout of a target");
-        const readout = outcome.kind === "ok" ? outcome.value : { fields: {}, unavailable: `prefix unreadable (${outcome.kind})` };
-        readouts.set(path, { path, fields: readout.fields, unavailable: readout.unavailable });
+        if (outcome.kind !== "ok") {
+            readouts.set(path, { path, fields: {}, unavailable: `prefix unreadable (${outcome.kind})` });
+            continue;
+        }
+        const { version, readout } = outcome.value;
+        readouts.set(path, { path, fields: readout.fields, unavailable: readout.unavailable, version });
     }
 }
 
@@ -212,23 +219,23 @@ async function readFromContainer(args: ReadHeadersArgs, path: string, format: Ho
     if (format === "parquet") {
         const header = await readParquetHeader(footerThrough(args.fs.readAccess, args.session), path, signal);
         if (header.isErr()) return { path, fields: {}, unavailable: header.error };
-        const { columns, columnCount, rowCount } = header.value;
-        return { path, fields: { columnCount, columns: joinKeys(columns), rowCount } };
+        const { columns, columnCount, rowCount, file } = header.value;
+        return { path, fields: { columnCount, columns: joinKeys(columns), rowCount }, version: file.version };
     }
     const held = await withDecodeSlot(signal, async (run): Promise<HeaderReadout> => {
-        const bytes = await documentBytes(args, path);
-        if (typeof bytes === "string") return { path, fields: {}, unavailable: bytes };
-        const answer = await run({ kind: "container-readout", bytes: ownBuffer(bytes), path, format }, { deadlineMs: CONTAINER_READOUT_DEADLINE_MS });
+        const document = await documentBytes(args, path);
+        if (typeof document === "string") return { path, fields: {}, unavailable: document };
+        const answer = await run({ kind: "container-readout", bytes: ownBuffer(document.bytes), path, format }, { deadlineMs: CONTAINER_READOUT_DEADLINE_MS });
         if (answer.isErr()) return { path, fields: {}, unavailable: readoutFailure(answer.error) };
-        return { path, fields: answer.value.readout.fields, unavailable: answer.value.readout.unavailable };
+        return { path, fields: answer.value.readout.fields, unavailable: answer.value.readout.unavailable, version: document.version };
     });
     return held.isOk() ? held.value : { path, fields: {}, unavailable: READOUT_CANCELLED };
 }
 
 /** The whole bytes of a document that its readout parses, or why the readout reads none. */
-async function documentBytes(args: ReadHeadersArgs, path: string): Promise<Buffer | string> {
+async function documentBytes(args: ReadHeadersArgs, path: string): Promise<{ readonly bytes: Buffer; readonly version: string } | string> {
     const read = await args.fs.readAccess.open(args.session, path, {}, async ({ file, bytes }) =>
-        file.size > DOCUMENT_READOUT_BYTES ? readoutTooLarge("file", DOCUMENT_READOUT_BYTES) : bytes(0, file.size),
+        file.size > DOCUMENT_READOUT_BYTES ? readoutTooLarge("file", DOCUMENT_READOUT_BYTES) : { bytes: await bytes(0, file.size), version: file.version },
     );
     return read.match(
         (outcome) => (outcome.kind === "ok" ? outcome.value : `container unreadable (${outcome.kind})`),

@@ -9,6 +9,9 @@
  * removes each control, separator, and bidi format character from the free text ({@link cleanText}), because a search
  * gives that text to the agents of the other analyses of a project.
  *
+ * A group note of an index root can have no words: the facts of a scan write it ({@link writeFactsGroups}), and so does a
+ * profile for a group that no agent described. It has no embedding.
+ *
  * Order of the row locks. A statement takes: the record of the analysis or the profile row of the drive; then the
  * output rows, by path; then the words, those on keys by `file_key COLLATE "C"` and those on outputs by path; then the
  * group notes, by key; then the listed rows, by path. A removal of a drive locks the profile row first, thus it waits for
@@ -420,7 +423,7 @@ const WordRowSchema = z.object({
     watch_out: z.string().nullable(),
 });
 
-function fileNoteOf({ title, words, kind, watch_out }: z.infer<typeof WordRowSchema>): FileNote {
+function fileNoteOf({ title, words, kind, watch_out }: Omit<z.infer<typeof WordRowSchema>, "path">): FileNote {
     const note: FileNote = { description: words, kind };
     if (title !== null) note.title = title;
     if (watch_out !== null) note.watchOut = watch_out;
@@ -533,6 +536,175 @@ export function hasUnembeddedNote(q: Querier, indexRootId: string, generation: s
     });
 }
 
+/** A group note of an index root that has words. */
+export type DescribedGroup = { readonly key: string; readonly name: string; readonly note: FileNote };
+
+const DescribedGroupRowSchema = WordRowSchema.pick({ words: true, kind: true, watch_out: true }).extend({ key: z.string(), name: z.string() });
+
+/**
+ * The group notes of an index root that have words and whose key is not in `except`, the newest words first, then by key,
+ * at most one page: a drive whose listing never ends keeps each group of its past. No rule of the rights applies.
+ */
+export function readDescribedGroups(q: Querier, indexRootId: string, except: readonly string[]): ResultAsync<DescribedGroup[], DbError> {
+    return tryQuery("fileNotes.readDescribedGroups", async () => {
+        const { rows } = await q.query({
+            text: `SELECT key, name, words, kind, watch_out FROM cortex_group_notes
+                   WHERE owner_id = $1 AND owner_kind = 'index_root' AND target = 'group' AND words IS NOT NULL AND key <> ALL($2::text[])
+                   ORDER BY updated_at DESC, key LIMIT ${ITEM_PAGE_ROWS}`,
+            values: [indexRootId, except],
+        });
+        return rows.map((row) => {
+            const { key, name, ...words } = DescribedGroupRowSchema.parse(row);
+            return { key, name, note: fileNoteOf({ ...words, title: null }) };
+        });
+    });
+}
+
+/** A group of the facts of a scan: a group note with no words. */
+export type FactsGroup = Pick<GroupNote, "key" | "name" | "pattern" | "files" | "header">;
+
+/**
+ * A condition of a page of a write of the index root `$1`, as SQL from the parameter `at`, with its values. A page that
+ * does not hold it writes nothing.
+ */
+export type PageGuard = { readonly sql: (at: number) => string; readonly values: readonly unknown[] };
+
+/**
+ * Whether the group note `alias` of the index root `$1` can be one of a replace that runs: it has the generation `$3` of
+ * the save, and the row of the index root is `running`, the only state in which a profile replaces its notes. The save of
+ * an attempt has the newest generation of the row when it began. A refresh has one of its own, which no note holds, and
+ * no replace runs beside it.
+ */
+const ofRunningReplace = (alias: string): string => `(${alias}.generation IS NOT DISTINCT FROM $3::bigint
+    AND (SELECT p.status FROM cortex_index_root_profiles p WHERE p.index_root_id = $1) = 'running')`;
+
+/**
+ * One page of the groups of the facts: `$1` the index root, `$2` the rows, `$3` the generation of the save. It changes a row
+ * only with no words, not one of a replace that can run, and only for another content. A new row has no generation, and a
+ * changed row keeps its own, thus the next replace of a profile deletes each one that it does not write.
+ */
+const upsertFactsGroupsSql = (held: PageGuard): string => `INSERT INTO cortex_group_notes AS n
+        (owner_id, owner_kind, target, key, name, pattern, files, header_path, header_columns)
+    SELECT $1, 'index_root', 'group', r.key, r.name, r.pattern, r.files, r.header_path, r.header_columns
+    FROM json_to_recordset($2::json) AS r(${GROUP_RECORD})
+    WHERE ${held.sql(4)}
+    ORDER BY r.key COLLATE "C"
+    ON CONFLICT (owner_id, owner_kind, target, key) DO UPDATE SET
+        name = EXCLUDED.name, pattern = EXCLUDED.pattern, files = EXCLUDED.files, header_path = EXCLUDED.header_path,
+        header_columns = EXCLUDED.header_columns, updated_at = now()
+    WHERE n.words IS NULL AND NOT ${ofRunningReplace("n")}
+      AND (n.name, n.pattern, n.files, n.header_path, n.header_columns)
+          IS DISTINCT FROM (EXCLUDED.name, EXCLUDED.pattern, EXCLUDED.files, EXCLUDED.header_path, EXCLUDED.header_columns)`;
+
+/** One page of the groups with no words of the index root `$1` whose key is not in `$2`, but not one of a replace that can run. */
+const deleteFactsGroupsSql = (held: PageGuard): string => `WITH gone AS (
+        SELECT n.key FROM cortex_group_notes n
+        WHERE n.owner_id = $1 AND n.owner_kind = 'index_root' AND n.target = 'group' AND n.words IS NULL AND n.key <> ALL($2::text[])
+          AND NOT ${ofRunningReplace("n")} AND ${held.sql(4)}
+        ORDER BY n.key LIMIT ${ITEM_PAGE_ROWS} FOR UPDATE)
+    DELETE FROM cortex_group_notes
+    WHERE owner_id = $1 AND owner_kind = 'index_root' AND target = 'group' AND key = ANY(ARRAY(SELECT key FROM gone))`;
+
+/** Whether the group that the listed file `t` of the index root `$1` names has no words: a probe of the primary key. */
+const GROUP_HAS_NO_WORDS = `(SELECT n.words FROM cortex_group_notes n
+    WHERE n.owner_id = $1 AND n.owner_kind = 'index_root' AND n.target = 'group' AND n.key = t.group_key COLLATE "C") IS NULL`;
+
+/** A file whose header speaks for the group `key`. `path` is below the index root. */
+export type GroupHeader = { readonly key: string; readonly path: string };
+
+/**
+ * The pairs of the paths `$2` and the keys `$3` whose listed file of the index root `$1` names the key and has the version
+ * `$4`. A scalar subquery is one probe of the primary key for each pair.
+ */
+const HEADERS_IN_GROUP = `SELECT h.key, h.path FROM unnest($2::text[], $3::text[], $4::text[]) AS h(path, key, version)
+    WHERE (SELECT t.group_key = h.key AND t.version = h.version FROM cortex_listed_files t WHERE t.index_root_id = $1 AND t.path = h.path)`;
+
+/** Which of `headers` name a listed file of the group that has the version of `versions`. */
+function readHeadersInGroup(
+    q: Querier,
+    indexRootId: string,
+    headers: readonly GroupHeader[],
+    versions: ReadonlyMap<string, string>,
+): ResultAsync<(header: GroupHeader) => boolean, DbError> {
+    const versioned = headers.flatMap(({ key, path }) => {
+        const version = versions.get(path);
+        // A path that breaks the rule is no listed path, and a text value cannot hold a NUL byte.
+        return version === undefined || !isItemPath(path) ? [] : [{ key, path, version }];
+    });
+    const asked = [...new Map(versioned.map((header) => [identityOf(header.key, header.path), header])).values()];
+    return eachPage(asked, (page) =>
+        tryQuery("fileNotes.readHeadersInGroup", async () => {
+            const values = [indexRootId, page.map(({ path }) => path), page.map(({ key }) => key), page.map(({ version }) => version)];
+            return (await q.query<GroupHeader>({ text: HEADERS_IN_GROUP, values })).rows;
+        }),
+    ).map((pages) => {
+        const found = new Set(pages.flat().map(({ key, path }) => identityOf(key, path)));
+        return ({ key, path }) => found.has(identityOf(key, path));
+    });
+}
+
+/**
+ * Write the groups of the facts of an index root: the group of each listed file, and a group note with no words for each
+ * group. A note that has words stays as it is, and a file that names such a group keeps it. Each other file gets the group
+ * of `members`, or none. The groups with no words that are not in `groups` go. Each statement is one page that commits
+ * alone, and it writes only while `held` holds. `generation` is that of the save: see `ofRunningReplace`.
+ *
+ * A group note takes a header only from a file of its group that has the version of `versions`, thus a row of the file
+ * that gave the header, listed or left, names the group, and the rights on that file shut the header. The files get their
+ * groups first: a file can keep the group of its old words, and a departure is recorded after the write of its group.
+ * Gives the same test for the headers `ofResult`.
+ */
+export function writeFactsGroups(
+    q: Querier,
+    indexRootId: string,
+    generation: string,
+    held: PageGuard,
+    {
+        groups,
+        members,
+        versions,
+    }: {
+        readonly groups: readonly FactsGroup[];
+        readonly members: readonly { readonly path: string; readonly key: string }[];
+        readonly versions: ReadonlyMap<string, string>;
+    },
+    ofResult: readonly GroupHeader[],
+): ResultAsync<(header: GroupHeader) => boolean, DbError> {
+    const headers = [...groups.flatMap(({ key, header }) => (header === null ? [] : [{ key, path: header.path }])), ...ofResult];
+    const grouped = setGroups(
+        q,
+        { ...listedScope(indexRootId), guard: { sql: (at) => `${held.sql(at)} AND ${GROUP_HAS_NO_WORDS}`, values: held.values } },
+        members,
+    );
+    return grouped
+        .andThen(() => readHeadersInGroup(q, indexRootId, headers, versions))
+        .andThen((inGroup) => {
+            const { kept } = writableNotes(
+                groups.map(({ key, name, pattern, files, header }): NoteWrite<ProfileNote> => {
+                    const own = header !== null && inGroup({ key, path: header.path }) ? header : null;
+                    return { note: { target: "group", key, name, pattern, files, header: own, note: null }, embedding: null, textDigest: null };
+                }),
+            );
+            const upsert = upsertFactsGroupsSql(held);
+            return eachPage(kept, (page) =>
+                tryMutation("fileNotes.writeFactsGroups", async () => {
+                    await q.query({ text: upsert, values: [indexRootId, JSON.stringify(page.map(recordOf)), generation, ...held.values] });
+                }),
+            )
+                .andThen(() =>
+                    tryMutation("fileNotes.deleteFactsGroups", async () => {
+                        const values = [indexRootId, kept.map(({ note }) => placeOf(note)), generation, ...held.values];
+                        const text = deleteFactsGroupsSql(held);
+                        for (;;) {
+                            const { rowCount } = await q.query({ text, values });
+                            if ((rowCount ?? 0) < ITEM_PAGE_ROWS) return;
+                        }
+                    }),
+                )
+                .map(() => inGroup);
+        });
+}
+
 /** The files that a call of a group write speaks about, in one table. `values` are `$1` and up of `condition`. */
 type GroupScope = {
     readonly table: "cortex_listed_files" | "cortex_outputs";
@@ -543,8 +715,8 @@ type GroupScope = {
     /** The condition of a write, which must let no index but the primary key find a path. */
     readonly written: string;
     readonly values: readonly unknown[];
-    /** A condition of each update, with its value, or none. */
-    readonly guard?: { readonly sql: (at: number) => string; readonly value: unknown };
+    /** A condition of each update on the row `t`, or none. */
+    readonly guard?: PageGuard;
 };
 
 /**
@@ -574,7 +746,7 @@ function setGroups(
                            FOR NO KEY UPDATE OF t) AS b)
                    UPDATE ${table} AS t SET group_key = l.key FROM locked l
                    WHERE ${written} AND t.path = ANY(ARRAY(SELECT path FROM locked)) AND t.path = l.path`,
-            values: [...values, paths, names, ...(guard === undefined ? [] : [guard.value])],
+            values: [...values, paths, names, ...(guard?.values ?? [])],
         });
         return rowCount ?? 0;
     };
@@ -619,6 +791,18 @@ function setGroups(
     );
 }
 
+/** The listed files of an index root, as the scope of a group write. */
+function listedScope(indexRootId: string): GroupScope {
+    return {
+        table: "cortex_listed_files",
+        condition: `EXISTS (${ROOT_SHARE})`,
+        // As in `AFTER_PATH`: the pair gives the walk of the primary key, and the upper bound stops it at the drive.
+        after: (at) => ({ where: `(t.index_root_id, t.path) > ($1, $${at}) AND t.index_root_id <= $1`, order: "t.index_root_id, t.path" }),
+        written: `t.index_root_id = $1 AND EXISTS (${ROOT_SHARE})`,
+        values: [indexRootId],
+    };
+}
+
 /** Set the groups of the listed files of a drive, for the replace `generation`. A newer replace makes it write nothing. */
 export function setListedGroups(
     q: Querier,
@@ -626,19 +810,7 @@ export function setListedGroups(
     groups: readonly { readonly path: string; readonly key: string }[],
     generation: string,
 ): ResultAsync<number, DbError> {
-    return setGroups(
-        q,
-        {
-            table: "cortex_listed_files",
-            condition: `EXISTS (${ROOT_SHARE})`,
-            // As in `AFTER_PATH`: the pair gives the walk of the primary key, and the upper bound stops it at the drive.
-            after: (at) => ({ where: `(t.index_root_id, t.path) > ($1, $${at}) AND t.index_root_id <= $1`, order: "t.index_root_id, t.path" }),
-            written: `t.index_root_id = $1 AND EXISTS (${ROOT_SHARE})`,
-            values: [indexRootId],
-            guard: { sql: (at) => generationHeld(`$${at}::bigint`), value: generation },
-        },
-        groups,
-    );
+    return setGroups(q, { ...listedScope(indexRootId), guard: { sql: (at) => generationHeld(`$${at}::bigint`), values: [generation] } }, groups);
 }
 
 /** Set the groups of the outputs of one step. */

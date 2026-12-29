@@ -41,10 +41,14 @@ export function namedColumns(
     return varies.flatMap((variation) => variation.seenIn.flatMap((place) => (place.kind === "column" ? [{ path: place.path, column: place.column }] : [])));
 }
 
-/** Read each named column of a kept file of the scan. A failed read is `unreadable`, never a throw. */
+/**
+ * Read each named column of a kept file of the scan. A failed read is `unreadable`, never a throw. With `versionOf`, the
+ * version of a file in the listing, a file that has another version by now is `unreadable` too.
+ */
 export async function readColumns(
     source: { readonly fs: WorkspaceFilesystem; readonly session: AgentSession; readonly detected: DetectedSets },
     named: readonly NamedColumn[],
+    versionOf?: (path: string) => string | undefined,
 ): Promise<ColumnReads> {
     const { fs, session, detected } = source;
     const members = scanMembers(detected);
@@ -58,8 +62,9 @@ export async function readColumns(
         session,
         held.map(({ file }) => file.path),
         READOUT_PREFIX_BYTES,
-        async (prefix, { size }, index): Promise<ColumnRead> => {
+        async (prefix, { size, version }, index): Promise<ColumnRead> => {
             const { column, file } = presentAt(held, index, "a named column");
+            if (versionOf !== undefined && versionOf(file.path) !== version) return { kind: "unreadable" };
             // The scan does not read a file that the listing did not reach, thus only these bytes show its compression.
             const { wrapper } = detectFormat({ extensions: extensionChain(file.name), prefix });
             const found = await readColumn({ prefix, wrapper, format: file.format, more: size > prefix.length, column });

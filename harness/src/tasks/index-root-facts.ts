@@ -9,38 +9,33 @@
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 
 import type { AgentSession, AuthContext, Identity, RunSession } from "../auth/types.js";
-import type { DataProfileInputSignature, DataProfileItem, DataProfileResult } from "../contracts/data-profile.js";
-import type { GroupMembers } from "../contracts/file-notes.js";
+import type { DataProfileResult } from "../contracts/data-profile.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
-import { detectSets } from "../input-scan/detect-sets.js";
 import { readHeaders } from "../input-scan/enrich.js";
-import { buildSetMenu } from "../input-scan/menu.js";
-import { MAX_LEFTOVER_READOUTS } from "../input-scan/readout-budget.js";
-import { scanListing, type TreeListing } from "../input-scan/scan.js";
+import type { TreeListing } from "../input-scan/scan.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
 import type { GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
-import { MAX_STORED_PATHS, scanMembers, UNCLASSIFIED_ID, type NotedTarget } from "../notes/note-targets.js";
 import type { Querier } from "../state/db.js";
 import {
     completeEmptyIndexRootProfile,
+    readFactsCover,
     readIndexRootProfiles,
     setIndexRootProtected,
-    updateIndexRootFacts,
     type IndexRootProfile,
 } from "../state/index-root-profiles.js";
 import { clearPausesOfWorks } from "../state/paused-work.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import type { ResolveProjectView } from "../workspace/project-view.js";
-import { followKeys, replayProfile, replayReadoutTargets, type EarlierProfile, type ProfileReplay, type ReplayScan } from "./data-profile-absorb.js";
-import { resolveProfile } from "./data-profile-resolve.js";
+import { followKeys, replayReadoutTargets, type EarlierProfile, type ReplayScan } from "./data-profile-absorb.js";
 import { DATA_PROFILE_AGENT_ID } from "./data-profile.js";
-import { fileKeysOf, keyedFilesOf, syncIndexRootItems, type IndexRootSyncFailure } from "./index-root-items.js";
+import { fileKeysOf, keyedFilesOf, syncIndexRootItems, type IndexRootSyncFailure, type KeyedFile } from "./index-root-items.js";
 import { canonicalRootOf } from "./listed-items.js";
 import { heldIndexRoot, revokeSessions, runSessionsOf } from "./index-root-profile.js";
 import { namedColumns, readColumns } from "./profile-columns.js";
-import { readWordsOnFiles } from "./profile-notes.js";
+import { factsProfile, headersOfListing, scanFiles } from "./profile-facts.js";
+import { readWordsOnFiles, saveProfileFacts } from "./profile-notes.js";
 
 export type IndexRootFactsDeps = {
     readonly logger?: Logger;
@@ -62,8 +57,13 @@ export type IndexRootFactsParams = {
  * - `updated`: the profile holds the facts of the files, and `undescribed` of its items wait for a model.
  * - `running`: a profile runs or ended during the refresh, and the refresh changed nothing. The embedder refreshes again after it.
  * - `empty`: the index root has no file to describe.
+ * - `absent`: the index root has no row, because the embedder made none ({@link ensureIndexRootRow}) or removed it.
  */
-export type IndexRootFacts = { readonly kind: "updated"; readonly undescribed: number } | { readonly kind: "running" } | { readonly kind: "empty" };
+export type IndexRootFacts =
+    | { readonly kind: "updated"; readonly undescribed: number }
+    | { readonly kind: "running" }
+    | { readonly kind: "empty" }
+    | { readonly kind: "absent" };
 
 export type IndexRootFactsRefusal = GateRefusal | IndexRootSyncFailure;
 
@@ -76,67 +76,9 @@ export function indexRootNeedsProfile(row: Pick<IndexRootProfile, "status" | "re
     return row.status === "completed" && (row.wordsWait || undescribedItems(row.result) > 0);
 }
 
-/** The items that no agent described. The rest of an earlier profile is not one of them: the agent left it out. */
+/** The count of the items that no agent described. The rest of an earlier profile is not one of them: the agent left it out. */
 function undescribedItems(result: DataProfileResult | null): number {
     return (result?.items ?? []).filter((item) => item.note === null && item.target.kind !== "unclassified").length;
-}
-
-/** The kept files of the scan that no stored note covers, and that no earlier profile left out. */
-function freshPaths({ detected }: ReplayScan, described: ProfileReplay | null): Set<string> {
-    const fresh = new Set(scanMembers(detected).keys());
-    for (const path of described?.leftOut ?? []) fresh.delete(path);
-    for (const [id, paths] of described?.resolution.memberPaths ?? []) if (id !== UNCLASSIFIED_ID) for (const path of paths) fresh.delete(path);
-    return fresh;
-}
-
-/** One target with no note for each listed set with a fresh member, and one for each of the first leftovers. */
-function factTargets({ detected, menu }: ReplayScan, fresh: ReadonlySet<string>, nameOf: (path: string) => string): NotedTarget[] {
-    const sets = menu.sets.flatMap((set): NotedTarget[] => {
-        const paths = set.members.map((member) => member.path).filter((path) => fresh.has(path));
-        if (paths.length === 0) return [];
-        const members: GroupMembers = paths.length === set.members.length ? { kind: "set", setId: set.id } : { kind: "paths", paths };
-        return [{ target: { kind: "group", name: nameOf(set.pathTemplate), members: [members] }, note: null }];
-    });
-    const leftovers = detected.leftoverMembers
-        .map((member) => member.path)
-        .filter((path) => fresh.has(path))
-        .sort((a, b) => a.localeCompare(b, "en"))
-        .slice(0, MAX_LEFTOVER_READOUTS);
-    return [...sets, ...leftovers.map((path): NotedTarget => ({ target: { kind: "file", path }, note: null }))];
-}
-
-/** A bounded form of an item with no note. Its paths serve a reader only, because no replay reads an item with no note. */
-function boundedItem(item: DataProfileItem): DataProfileItem {
-    if (item.note !== null || item.target.kind !== "group") return item;
-    const members = item.target.members.map((part) => (part.kind === "paths" ? { ...part, paths: part.paths.slice(0, MAX_STORED_PATHS) } : part));
-    return { ...item, target: { ...item.target, members } };
-}
-
-/** The profile of a scan with no model: the items of `prior` that still match keep their notes, and each other file has its facts. */
-export function factsProfile(args: {
-    /** Its result has the paths of now. */
-    readonly prior: EarlierProfile;
-    readonly scanned: ReplayScan;
-    /** The canonical root of the index root, which each scanned path starts with. */
-    readonly root: string;
-    readonly inputSignature: DataProfileInputSignature;
-    readonly profiledAt: string;
-}): DataProfileResult {
-    const { prior, scanned, root, inputSignature, profiledAt } = args;
-    const described = replayProfile(prior, scanned);
-    const fresh = freshPaths(scanned, described);
-    const nameOf = (path: string): string => (path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path);
-    const resolution = resolveProfile(
-        { entries: [...(described?.replayed.entries ?? []), ...factTargets(scanned, fresh, nameOf)], overview: described?.replayed.overview ?? null },
-        { ...scanned, final: true, leftOut: described?.leftOut ?? new Set() },
-    );
-    // Only a file that an agent left out is in the stored rest. A fresh leftover past the bound of the facts must reach the agent as new.
-    const items = resolution.items.map((item) =>
-        item.target.kind === "unclassified"
-            ? { ...item, target: { ...item.target, paths: item.target.paths.filter((path) => !fresh.has(path)) } }
-            : boundedItem(item),
-    );
-    return { overview: resolution.overview, items, partition: resolution.partition, inputSignature, profiledAt };
 }
 
 /** Write the items of an index root, and the facts of its files as its profile. The embedder calls it after each change of a file. */
@@ -162,14 +104,19 @@ async function refresh(deps: IndexRootFactsDeps, params: IndexRootFactsParams): 
     const rows = await readIndexRootProfiles(deps.pool, [indexRootId]);
     if (rows.isErr()) return storeFailed(rows.error);
     const row = rows.value[0];
-    if (row?.status === "running") return ok({ kind: "running" });
+    if (row === undefined) return ok({ kind: "absent" });
+    if (row.status === "running") return ok({ kind: "running" });
     const synced = await syncIndexRootItems({ pool: deps.pool, workspaceFs: deps.workspaceFs, logger }, session, indexRootId);
-    if (synced.isErr()) return err(synced.error);
+    if (synced.isErr()) {
+        // A removed index root has no row that its items can reference, and its host can refuse the listing.
+        const now = await missed(deps, indexRootId);
+        return now.isOk() && now.value.kind === "absent" ? now : err(synced.error);
+    }
     const { described, summary, outputFolders } = synced.value;
     if (summary.count === 0) {
         const dead: RunSession[] = [];
         const completed = await withTransaction(deps.pool, "indexRootFacts.empty", (client) =>
-            completeEmptyIndexRootProfile(client, indexRootId, { keepsNotes: !summary.provesGone, outputFolders }).andThen((completion) => {
+            completeEmptyIndexRootProfile(client, indexRootId, { seen: row, keepsNotes: !summary.provesGone, outputFolders }).andThen((completion) => {
                 const ended = completion.kind === "completed" && completion.deadWorkflowId !== null ? [completion.deadWorkflowId] : [];
                 return runSessionsOf(ended)
                     .andTee((sessions) => dead.push(...sessions))
@@ -179,16 +126,21 @@ async function refresh(deps: IndexRootFactsDeps, params: IndexRootFactsParams): 
         );
         await revokeSessions(deps, dead, "data-profile-ended", logger);
         if (completed.isErr()) return storeFailed(completed.error);
-        return ok({ kind: completed.value === "held" ? "running" : "empty" });
+        return completed.value === "completed" ? ok({ kind: "empty" }) : missed(deps, indexRootId);
     }
+
+    const stored = row.result;
+    const holdsFacts = await readFactsCover(deps.pool, indexRootId, { digest: summary.signature.digest, outputFolders });
+    if (holdsFacts.isErr()) return storeFailed(holdsFacts.error);
+    if (holdsFacts.value) return ok({ kind: "updated", undescribed: undescribedItems(stored) });
 
     const root = canonicalRootOf(indexRootId);
     const words = await readWordsOnFiles(deps.pool, indexRootId);
     if (words.isErr()) return storeFailed(words.error);
-    const fileKeys = fileKeysOf(keyedFilesOf(indexRootId, described));
-    const stored = row?.result ?? null;
-    const prior: EarlierProfile = { result: stored === null ? null : followKeys(stored, fileKeys), words: words.value, waiting: null };
-    const read = await ResultAsync.fromPromise(readFacts(deps.workspaceFs, session, root, described, prior.result), (cause) => cause);
+    const files = keyedFilesOf(indexRootId, described);
+    const fileKeys = fileKeysOf(files);
+    const prior: EarlierProfile = { result: stored === null ? null : followKeys(stored, fileKeys), words: words.value, groups: [], waiting: null };
+    const read = await ResultAsync.fromPromise(readFacts(deps.workspaceFs, session, root, described, files, prior.result), (cause) => cause);
     if (read.isErr()) {
         logger.warn("the files did not read for their facts", logger.errorFields(read.error));
         return err({ kind: "scan_failed", cause: read.error });
@@ -200,9 +152,28 @@ async function refresh(deps: IndexRootFactsDeps, params: IndexRootFactsParams): 
         inputSignature: summary.signature,
         profiledAt: new Date().toISOString(),
     });
-    const written = await updateIndexRootFacts(deps.pool, indexRootId, row, facts, !described.truncated);
+    const undescribed = undescribedItems(facts.result);
+    const written = await saveProfileFacts(
+        {
+            pool: deps.pool,
+            readAccess: deps.workspaceFs.readAccess,
+            indexRootId,
+            session,
+            holder: { seen: row, completeListing: !described.truncated, describesAll: undescribed === 0 },
+            files,
+            logger,
+        },
+        facts,
+    );
     if (written.isErr()) return storeFailed(written.error);
-    return ok(written.value ? { kind: "updated", undescribed: undescribedItems(facts) } : { kind: "running" });
+    return written.value ? ok({ kind: "updated", undescribed }) : missed(deps, indexRootId);
+}
+
+/** What a refresh did that wrote nothing: a removal took the row, or another write came first. */
+function missed({ pool }: IndexRootFactsDeps, indexRootId: string): ResultAsync<IndexRootFacts, IndexRootFactsRefusal> {
+    return readIndexRootProfiles(pool, [indexRootId])
+        .map(([row]): IndexRootFacts => ({ kind: row === undefined ? "absent" : "running" }))
+        .mapErr((cause) => ({ kind: "store_failed", cause }));
 }
 
 /** Scan the listed files, and read their headers and the columns that the stored overview names. */
@@ -211,12 +182,11 @@ async function readFacts(
     session: AgentSession,
     root: string,
     listing: TreeListing,
+    files: ReadonlyMap<string, KeyedFile>,
     prior: DataProfileResult | null,
 ): Promise<Omit<ReplayScan, "fileKeys">> {
-    const scan = await scanListing({ session, fs, root }, listing);
-    const detected = detectSets(scan.files);
-    const menu = buildSetMenu(detected, { truncated: scan.manifest.truncated });
-    const columns = await readColumns({ fs, session, detected }, namedColumns(prior?.overview?.varies ?? []));
+    const { detected, menu } = await scanFiles({ session, fs, root }, listing);
+    const columns = await readColumns({ fs, session, detected }, namedColumns(prior?.overview?.varies ?? []), (path) => files.get(path)?.version);
     const headers = await readHeaders({ targets: replayReadoutTargets(detected, prior), session, fs, mountRoot: root, emit: () => Promise.resolve() });
-    return { detected, menu: { ...menu, headers }, columns };
+    return { detected, menu: { ...menu, headers: headersOfListing(headers, files) }, columns };
 }

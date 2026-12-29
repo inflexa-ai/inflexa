@@ -14,6 +14,7 @@ import { makeSession } from "../../providers/__fixtures__/session.js";
 import { EMPTY_PROJECT_VIEW, resolveProjectViewOf, type ProjectView } from "../../workspace/project-view.js";
 import { completeProfileOfSource, sourceProfileResult, startSourceProfile, viewOfSources } from "../__fixtures__/session-profiles.js";
 import { completeEmpty } from "../../state/__fixtures__/index-root-profiles.js";
+import { ensureIndexRootRow } from "../../state/index-root-profiles.js";
 import { readSessionProfiles, type ProfiledIndexRoot, type SessionProfilesDeps } from "../session-profiles.js";
 
 const ANALYSIS_A: Scope = { kind: "analysis", analysisId: "A", projectId: "P" };
@@ -100,6 +101,7 @@ describe("a view with no profile", () => {
     });
 
     it("gives the row of a source that completed with no file, with no result", async () => {
+        (await ensureIndexRootRow(pool, "src1"))._unsafeUnwrap();
         expect((await completeEmpty(pool, "src1"))._unsafeUnwrap()).toEqual({ kind: "completed", deadWorkflowId: null });
 
         const profiles = await read(viewOfSources([{ indexRootId: "src1", name: "One" }]));

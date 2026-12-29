@@ -47,7 +47,8 @@ const TRACER_NAME = "inflexa.harness.run-launcher";
 function enqueueOptions(workflow: { readonly name: string }, opts: LaunchOptions): Parameters<DBOSClient["enqueue"]>[0] {
     return {
         workflowName: workflow.name,
-        queueName: opts.queue?.name ?? RUN_QUEUE,
+        queueName: opts.place?.queue.name ?? RUN_QUEUE,
+        queuePartitionKey: opts.place?.partitionKey,
         workflowID: opts.workflowId,
         appVersion: DBOS.applicationVersion,
         priority: opts.priority,
@@ -71,11 +72,13 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
     };
 
     /** Register a queue one time for each launcher. A failed registration runs again at the next launch. */
-    const registerQueue = (client: DBOSClient, name: string, globalConcurrency?: number): Promise<unknown> => {
+    const registerQueue = (client: DBOSClient, name: string, workerConcurrency?: number): Promise<unknown> => {
         const known = registered.get(name);
         if (known !== undefined) return known;
         const registering = (
-            globalConcurrency === undefined ? registerRunQueue(client, name) : client.registerQueue(name, { globalConcurrency, onConflict: "always_update" })
+            workerConcurrency === undefined
+                ? registerRunQueue(client, name)
+                : client.registerQueue(name, { workerConcurrency, partitionWorkerConcurrency: 1, onConflict: "always_update" })
         ).catch((cause: unknown) => {
             registered.delete(name);
             throw cause;
@@ -96,7 +99,7 @@ export function createDbosRunLauncher(deps: DbosRunLauncherDeps): RunLauncher {
                     // The registration takes a connection of its own, thus it comes before the transaction holds one.
                     const prepared = await tryMutation("runLauncher.prepare", async () => {
                         const client = await dbosClientFor(deps.pool, logger);
-                        await registerQueue(client, opts.queue?.name ?? RUN_QUEUE, opts.queue?.globalConcurrency);
+                        await registerQueue(client, opts.place?.queue.name ?? RUN_QUEUE, opts.place?.queue.workerConcurrency);
                         if (opts.endsRunId !== undefined) await registerQueue(client, RUN_END_QUEUE);
                         return client;
                     });
