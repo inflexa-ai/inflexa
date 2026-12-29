@@ -224,7 +224,7 @@ The image SHALL answer the calls of a function URL of AWS Lambda as the service 
 
 ### Requirement: The files that a read can use
 
-A read SHALL use only the first file of its grant, except for a slide in a folder, which can use each file of its grant. The version and the size of each used file SHALL be the ones of the grant.
+A read SHALL use only the first file of its grant, except for a slide in a folder and for a matrix folder of 10x, which can use each file of its grant. The version and the size of each used file SHALL be the ones of the grant.
 
 #### Scenario: A grant with two files
 - **WHEN** a grant has an H5AD file and a second file
