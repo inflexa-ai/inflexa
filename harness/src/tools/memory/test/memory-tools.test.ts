@@ -182,4 +182,38 @@ describe("remember and recall_memory tools", () => {
         const emptyRecall = (await recall.execute({ scope: "user", query: "concise", limit: 5, includeInactive: false }, toolCtx("")))._unsafeUnwrap();
         expect(emptyRecall).toEqual({ scope: "user", hits: [] });
     });
+
+    it("gives the whole text of a finding that the memory shows cut, and a rule that a full card leaves out", async () => {
+        const memory = createPostgresMemory({ pool });
+        const scope = { kind: "analysis", analysisId: ANALYSIS_ID } as const;
+        const title = "Interferon genes are higher in treated samples";
+        const text = `The genes with padj < 0.05 are ${Array.from({ length: 300 }, (_, at) => `SMG${String(101 + at)}`).join(", ")}, all higher in treated.`;
+        const author = { kind: "person", id: "user-1", chatId: "chat-other" } as const;
+        (await memory.write({ scope, draft: { kind: "entry", type: "finding", title, text }, author }))._unsafeUnwrap();
+        for (let at = 1; at <= 40; at += 1) {
+            (
+                await memory.write({
+                    scope,
+                    draft: { kind: "entry", type: "constraint", text: `Leave out sample QX${String(at)} because its ${"library is thin ".repeat(20)}` },
+                    author,
+                })
+            )._unsafeUnwrap();
+        }
+        const viewer = { analysisId: ANALYSIS_ID, orgId: ORG_ID, userId: "user-1", chatId: "chat-1", userMessage: "" };
+        const recall = createRecallMemoryTool({ memory });
+        const recalled = async (query: string): Promise<string | undefined> => {
+            const found = (await recall.execute({ scope: "analysis", query, limit: 10, includeInactive: false }, toolCtx(ORG_ID)))._unsafeUnwrap();
+            return found.scope === "analysis" ? found.hits[0]?.entry.text : undefined;
+        };
+
+        const delta = (await memory.readTurn({ ...viewer, fresh: false, cursor: 0 }))._unsafeUnwrap().records[0]?.text ?? "";
+        expect(delta.split("\n")[1]).toEndWith("… (cut, read the finding for the rest)");
+        expect(await recalled(title)).toBe(text);
+
+        const card = (await memory.readTurn({ ...viewer, fresh: true }))._unsafeUnwrap().records[0]?.text ?? "";
+        expect(card).toContain("(Older entries are not here, recall_memory gives them.)");
+        expect(card).toContain("sample QX40 ");
+        expect(card).not.toContain("sample QX1 ");
+        expect(await recalled("sample QX1")).toStartWith("Leave out sample QX1 because");
+    });
 });

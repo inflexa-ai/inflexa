@@ -3,6 +3,7 @@
  * and frozen report-session seeds.
  */
 
+import { collapseWhitespace, cutText } from "../lib/text.js";
 import { goalChainOf, isDuplicateEntry, runIdOfEntry } from "./derive.js";
 import type { EvidenceView, MemoryContextRecord, MemoryEntryWithState, UserPreference } from "./port.js";
 
@@ -22,28 +23,21 @@ export const MEMORY_DELTA_MAX_ENTRIES = 20;
 export const MEMORY_TURN_RECALL_LIMIT = 3;
 
 const MAX_LINE_TEXT_CHARS = 240;
-export const MAX_CARD_PREFERENCES = 20;
+
+/**
+ * Of 391 findings of real runs, 94 % fit in this limit and 6 % fit in 240. A line cut before its list of genes made an agent
+ * guess the list. Only a delta and a report seed hold findings, and their budgets bound them.
+ */
+const MAX_FINDING_LINE_CHARS = 800;
+const MAX_CARD_PREFERENCES = 20;
+/** One more than a card shows, thus the card knows that there are older ones. */
+export const CARD_PREFERENCES_READ = MAX_CARD_PREFERENCES + 1;
 const MAX_CARD_CONSTRAINTS_DECISIONS = 30;
+/** An analysis has one goal as a rule. The limit keeps the room for the rules of the person. */
+const MAX_CARD_GOALS = 3;
 
-function collapseWhitespace(text: string): string {
-    let out = "";
-    let inSpace = false;
-    for (const ch of text.trim()) {
-        const isSpace = ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
-        if (isSpace) {
-            if (!inSpace) out += " ";
-            inSpace = true;
-        } else {
-            out += ch;
-            inSpace = false;
-        }
-    }
-    return out;
-}
-
-function clampLine(text: string, limit = MAX_LINE_TEXT_CHARS): string {
-    const collapsed = collapseWhitespace(text);
-    return collapsed.length <= limit ? collapsed : `${collapsed.slice(0, limit - 1)}…`;
+function clampLine(text: string, rest?: string, limit = MAX_LINE_TEXT_CHARS): string {
+    return cutText(collapseWhitespace(text), limit, rest);
 }
 
 function formatEntryLine(entry: MemoryEntryWithState): string {
@@ -64,12 +58,13 @@ function formatEntryLine(entry: MemoryEntryWithState): string {
         )
         .map((link) => `${link.relation} ${link.target}`);
     const suffix = stateLinks.length > 0 ? ` (${stateLinks.join(", ")})` : "";
-    return `- [${tag}] ${clampLine(body)}${suffix}`;
+    return `- [${tag}] ${clampLine(body, `read the ${entry.type} for the rest`, entry.type === "finding" ? MAX_FINDING_LINE_CHARS : MAX_LINE_TEXT_CHARS)}${suffix}`;
 }
 
 function formatGoalLine(entry: MemoryEntryWithState, allEntries: readonly MemoryEntryWithState[]): string {
     const chain = goalChainOf(entry, allEntries);
-    const text = chain.refined ? `${clampLine(chain.rootText)} — now: ${clampLine(chain.currentText)}` : clampLine(chain.currentText);
+    const line = (goal: string): string => clampLine(goal, "read the goal for the rest");
+    const text = chain.refined ? `${line(chain.rootText)} — now: ${line(chain.currentText)}` : line(chain.currentText);
     return `- [goal ${entry.id}] ${text}`;
 }
 
@@ -97,10 +92,15 @@ export function stripPreferencesFromCard(cardText: string): string {
     return out.join("\n");
 }
 
+/** The line of a card that has no room for each entry. The strip of the preferences reads it as one of their lines. */
+const LEFT_OUT_LINE = "- (Older entries are not here, recall_memory gives them.)";
+
 /** The lines of the newest active preferences, the oldest of them first, below their heading. */
 function preferenceLines(preferences: readonly UserPreference[]): string[] {
-    const active = preferences.filter((preference) => preference.active).slice(-MAX_CARD_PREFERENCES);
-    return active.length === 0 ? [] : [CARD_PREFERENCES_HEADING, ...active.map(({ text }) => `- ${clampLine(text)}`)];
+    const active = preferences.filter((preference) => preference.active);
+    if (active.length === 0) return [];
+    const lines = active.slice(-MAX_CARD_PREFERENCES).map(({ text }) => `- ${clampLine(text)}`);
+    return [CARD_PREFERENCES_HEADING, ...(active.length > lines.length ? [LEFT_OUT_LINE] : []), ...lines];
 }
 
 /**
@@ -130,43 +130,41 @@ export function renderMemoryCard(args: {
     const lines: string[] = ["[Analysis memory]"];
     let length = lines[0]?.length ?? 0;
 
-    const tryPush = (line: string, entryId?: string): boolean => {
-        const added = line.length + 1;
-        if (length + added > MEMORY_CARD_MAX_CHARS) return false;
+    const push = (line: string): void => {
         lines.push(line);
-        length += added;
-        if (entryId !== undefined) seenEntryIds.push(entryId);
-        return true;
+        length += line.length + 1;
     };
 
-    for (const line of preferenceLines(preferences)) {
-        if (!tryPush(line)) break;
-    }
+    // The newest entry is the one that the person said last, thus a full card leaves out the oldest, and it says so.
+    const pushNewest = (heading: string, shown: readonly MemoryEntryWithState[], lineOf: (entry: MemoryEntryWithState) => string, most: number): void => {
+        if (shown.length === 0) return;
+        push(heading);
+        let room = MEMORY_CARD_MAX_CHARS - length - LEFT_OUT_LINE.length - 1;
+        const kept: { readonly id: string; readonly line: string }[] = [];
+        for (const entry of shown.slice(-most).reverse()) {
+            const line = lineOf(entry);
+            if (line.length + 1 > room) break;
+            room -= line.length + 1;
+            kept.unshift({ id: entry.id, line });
+        }
+        if (shown.length > kept.length) push(LEFT_OUT_LINE);
+        for (const { id, line } of kept) {
+            push(line);
+            seenEntryIds.push(id);
+        }
+    };
+
+    for (const line of preferenceLines(preferences)) push(line);
 
     const activeGoals = entries.filter((entry) => entry.type === "goal" && entry.state === "active" && entry.confidence !== "low");
-    if (activeGoals.length === 0) {
-        tryPush("No adopted goal yet.");
-    } else if (tryPush("Adopted goal:")) {
-        for (const goal of activeGoals) {
-            if (!tryPush(formatGoalLine(goal, entries), goal.id)) break;
-        }
-    }
+    if (activeGoals.length === 0) push("No adopted goal yet.");
+    pushNewest("Adopted goal:", activeGoals, (goal) => formatGoalLine(goal, entries), MAX_CARD_GOALS);
 
-    const activeRules = entries
-        .filter(
-            (entry) =>
-                (entry.type === "constraint" || entry.type === "decision") &&
-                entry.state === "active" &&
-                entry.confidence !== "low" &&
-                !isDuplicateEntry(entry),
-        )
-        .slice(-MAX_CARD_CONSTRAINTS_DECISIONS);
-
-    if (activeRules.length > 0 && tryPush("Constraints and decisions:")) {
-        for (const rule of activeRules) {
-            if (!tryPush(formatEntryLine(rule), rule.id)) break;
-        }
-    }
+    const activeRules = entries.filter(
+        (entry) =>
+            (entry.type === "constraint" || entry.type === "decision") && entry.state === "active" && entry.confidence !== "low" && !isDuplicateEntry(entry),
+    );
+    pushNewest("Constraints and decisions:", activeRules, formatEntryLine, MAX_CARD_CONSTRAINTS_DECISIONS);
 
     const record: { kind: "memory-card"; text: string; cursor: number; seenEntryIds: string[]; orgId?: string } = {
         kind: "memory-card",
@@ -242,7 +240,7 @@ export function renderMemoryDelta(args: {
                 // Guarantee forward progress even if one single line somehow exceeded remaining budget.
                 if (included === 0) {
                     const remaining = Math.max(80, MEMORY_DELTA_MAX_CHARS - length - 1);
-                    lines.push(`${line.slice(0, remaining - 1)}…`);
+                    lines.push(cutText(line, remaining, `read the ${item.type} for the rest`));
                     length = lines.join("\n").length;
                     addedSeenIds.push(item.id);
                     nextCursor = item.seq;
@@ -334,7 +332,7 @@ export function renderReportMemorySeedFromView(evidence: EvidenceView, rules: re
     const activeGoals = evidence.goals.filter((g) => g.state === "active");
     pushSection(
         "Goal",
-        activeGoals.map((g) => (g.refined ? `- ${clampLine(g.rootText, 240)} — now: ${clampLine(g.currentText, 240)}` : `- ${clampLine(g.currentText, 300)}`)),
+        activeGoals.map((g) => (g.refined ? `- ${clampLine(g.rootText)} — now: ${clampLine(g.currentText)}` : `- ${clampLine(g.currentText)}`)),
     );
 
     const activeRules = rules.filter(
@@ -348,7 +346,7 @@ export function renderReportMemorySeedFromView(evidence: EvidenceView, rules: re
         evidence.contestedPairs
             .slice()
             .reverse()
-            .map((pair) => `- ${clampLine(pair.target.text)} — challenged by: ${pair.challengers.map((c) => clampLine(c.text, 120)).join("; ")}`),
+            .map((pair) => `- ${clampLine(pair.target.text)} — challenged by: ${pair.challengers.map((c) => clampLine(c.text, undefined, 120)).join("; ")}`),
         "contested pairs",
     );
 

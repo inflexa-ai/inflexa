@@ -103,3 +103,32 @@ export function pairSafeIndex(text: string, index: number, direction: -1 | 1): n
     const splitsPair = before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
     return splitsPair ? index + direction : index;
 }
+
+/** How far a cut moves to find a space. A sequence and a long id have none near the cut, and they are cut where they are. */
+const WORD_REACH = 200;
+
+/**
+ * The index nearest to `index` toward `direction` that divides no word. A model completes a divided name: from
+ * `SMG107–SMG10` it made SMG110. With no space near `index` the index stays, off the middle of a surrogate pair.
+ */
+export function wordIndex(text: string, index: number, direction: -1 | 1): number {
+    if (index <= 0 || index >= text.length) return index;
+    const kept = direction < 0 ? index : text.length - index;
+    const reach = Math.min(WORD_REACH, Math.floor(kept / 2));
+    for (let moved = 0; moved <= reach; moved += 1) {
+        const at = index + direction * moved;
+        if (isWhitespace(text.charAt(at)) || isWhitespace(text.charAt(at - 1))) return at;
+    }
+    return pairSafeIndex(text, index, direction);
+}
+
+/**
+ * The one cut of a text for a model: at most `max` characters with the mark, cut at a space, and the mark says that it is
+ * cut. `rest` says where the whole text is, for example `read the finding for the rest`.
+ */
+export function cutText(text: string, max: number, rest?: string): string {
+    if (text.length <= max) return text;
+    const mark = rest === undefined ? "… (cut)" : `… (cut, ${rest})`;
+    const room = max - mark.length;
+    return room < 0 ? "" : `${text.slice(0, wordIndex(text, room, -1)).trimEnd()}${mark}`;
+}

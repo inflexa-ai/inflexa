@@ -150,7 +150,7 @@ Run synthesis is structured for extraction (not shown directly to a person) and 
 
 ### Requirement: Fresh turn reads return a compact card without findings
 
-When `readTurn` is called with `fresh: true` (first turn of a chat or after compaction), it MUST return a `memory-card` record bounded to 8,000 characters containing the user's preferences (when `orgId` is present), the adopted goal chain, and active constraints and decisions, and MUST contain no findings. It MUST also return the list of `seenEntryIds` included in the card so omitted older entries remain eligible for later recall.
+When `readTurn` is called with `fresh: true` (first turn of a chat or after compaction), it MUST return a `memory-card` record bounded to 8,000 characters containing the user's preferences (when `orgId` is present), the adopted goal chain, and active constraints and decisions, and MUST contain no findings. It MUST also return the list of `seenEntryIds` included in the card so omitted older entries remain eligible for later recall. A card with no room for each entry MUST keep the newest goals and rules, in the order of the log, and MUST say that older entries are left out. The same holds for a person with more preferences than a card shows. Thus no rule of a person goes away without a word.
 
 #### Scenario: Fresh turn returns card with preferences, goal chain, and constraints but no findings
 
@@ -160,7 +160,7 @@ When `readTurn` is called with `fresh: true` (first turn of a chat or after comp
 
 ### Requirement: Non-fresh turn reads return only unseen external deltas and bounded recall
 
-When `readTurn` is called with `fresh: false`, it MUST return at most one `memory-delta` record bounded to 6,000 characters holding entries after `cursor` not authored by the same `chatId` (excluding low-confidence, caveats, and duplicates), plus at most 3 relevant older entries not in `seenEntryIds`. When unseen external entries exceed the budget, `cursor` MUST advance only to the last included entry's `seq`. When both delta and recall are empty, `readTurn` MUST return no records.
+When `readTurn` is called with `fresh: false`, it MUST return at most one `memory-delta` record bounded to 6,000 characters holding entries after `cursor` not authored by the same `chatId` (excluding low-confidence, caveats, and duplicates), plus at most 3 relevant older entries not in `seenEntryIds`. When unseen external entries exceed the budget, `cursor` MUST advance only to the last included entry's `seq`. When both delta and recall are empty, `readTurn` MUST return no records. The line of a finding MUST hold at most 800 characters, thus the finding of a run is whole as a rule. The line of each other entry MUST hold at most 240. A longer entry MUST be cut by the rule for a cut text for a model (refer to the harness-agent-loop capability), and `recall_memory` MUST give its whole text.
 
 #### Scenario: Same-chat writes are omitted from delta and empty delta appends nothing
 
@@ -179,6 +179,18 @@ When `readTurn` is called with `fresh: false`, it MUST return at most one `memor
 - **GIVEN** a chat at cursor `C` and more unseen external entries past `C` than fit in the 6,000-character delta budget
 - **WHEN** `readTurn` is called with `fresh: false` and `cursor: C`
 - **THEN** the returned `memory-delta` stays within the budget, `cursor` equals the `seq` of the last included entry, and the next `readTurn` delivers the remaining entries
+
+#### Scenario: A full card keeps the newest rules
+
+- **GIVEN** 40 active rules of a person that together pass the budget of the card
+- **WHEN** `readTurn` runs with `fresh: true`
+- **THEN** the card holds the newest rules in their order, and the line `- (Older entries are not here, recall_memory gives them.)` before them
+
+#### Scenario: A cut finding is read whole
+
+- **GIVEN** a finding of 2,000 characters whose line in the delta ends with `… (cut, read the finding for the rest)`
+- **WHEN** the agent calls `recall_memory` with the title of the finding
+- **THEN** the first hit holds the whole text
 
 #### Scenario: Older finding omitted from the fresh card is recalled once
 
@@ -425,7 +437,7 @@ Two forms of normal text go with a secret: a name of the size of the groups dire
 - **THEN** the view gives the error `invalid_cursor`, and no preference
 
 ### Requirement: Each read of the preferences has a bound
-The harness MUST select the active preferences in the database. The memory card MUST read only the preferences that it shows. A recall of the preferences MUST rank at most the newest 1,000.
+The harness MUST select the active preferences in the database. The memory card MUST read at most one preference more than it shows, thus it knows that there are older ones. A recall of the preferences MUST rank at most the newest 1,000.
 
 #### Scenario: The card of a person with many preferences
 

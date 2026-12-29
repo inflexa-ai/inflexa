@@ -4,7 +4,7 @@
  * step-seed projections, and lexical relevance scoring.
  */
 
-import { cleanFreeText, collapseWhitespace } from "../lib/text.js";
+import { cleanFreeText, collapseWhitespace, cutText } from "../lib/text.js";
 import { deriveThreadTitle } from "./derive-thread-title.js";
 import type {
     CatchingUpView,
@@ -291,7 +291,7 @@ const SO_FAR_LIMITS = { goalChars: 500, findingChars: 300, findings: 5 } as cons
  */
 export function analysisSoFarOf(entries: readonly MemoryEntryWithState[]): AnalysisSoFar {
     // A model wrote each text, thus none of them can open a line or a heading of its own in the seed of an agent.
-    const line = (text: string, max: number): string => cleanFreeText(collapseWhitespace(text), max);
+    const line = (text: string, max: number): string => cutText(cleanFreeText(collapseWhitespace(text), text.length), max);
     const ordered = [...entries].sort((a, b) => a.seq - b.seq);
     const goal = ordered.filter((entry) => entry.type === "goal" && entry.state === "active" && entry.confidence !== "low").at(-1);
     const findings = ordered.filter((entry) => entry.confirmed && entry.confidence === "high");

@@ -48,6 +48,28 @@ describe("readPrefix — delimited text", () => {
     });
 });
 
+describe("readPrefix — long column names", () => {
+    it("gives only whole names, and says that names are left out", async () => {
+        const names = [
+            "gene",
+            "log2FoldChange_treated_vs_control",
+            "log2FoldChange_treated_vs_vehicle",
+            ...Array.from({ length: 9 }, (_, at) => `padj_of_the_contrast_${String(at)}`),
+        ];
+        const readout = await readPrefix({ prefix: prefix(`${names.join(",")}\n${names.map(() => "1").join(",")}\n`), format: "csv", more: false });
+
+        const columns = String(readout.fields["columns"]);
+        expect(columns.length).toBeLessThanOrEqual(200);
+        expect(columns).toEndWith("… (cut)");
+        const shown = columns
+            .replace("… (cut)", "")
+            .split(",")
+            .map((name) => name.trim())
+            .filter(Boolean);
+        expect(shown).toEqual(names.slice(0, shown.length));
+    });
+});
+
 describe("readPrefix — declared text headers", () => {
     it("reads a VCF preamble and its sample columns", async () => {
         const readout = await readPrefix({ prefix: prefix(VCF), format: "vcf", more: false });
