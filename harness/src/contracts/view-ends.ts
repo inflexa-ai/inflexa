@@ -10,7 +10,8 @@ export const isNew = (asked: Members, member: string, open: unknown): boolean =>
 /**
  * The members of the open view that a change of the agent ends, because they hold values of what was there before. The
  * harness puts them into the `update` of a view that the message carried. An app does the same for each other open tab:
- * `viewWith(tab, updateWith(tab.kind, endedBy(tab, update), update))`.
+ * `viewWith(tab, updateWith(tab.kind, endedBy(tab, update), update))`. This is only for a tab with the same sheet or image.
+ * Another one has other rows or channels, thus a tab takes the full view of the agent, and nothing of the open one stays.
  */
 export function endedBy(open: FileView, asked: Members): object {
     const ended: Record<string, unknown> = {};
