@@ -6,7 +6,8 @@
 import { all, atMost, settled, wroteFile, wroteScript, wroteTable, noPathMatches, type EvalCase } from "../lib/case.js";
 import type { LockedPackage } from "../lib/sandbox.js";
 import { cellsGenerator } from "./domain.js";
-import { DE_HEADER, PYDESEQ2, PYTHON_BASE, sandboxCase, type StepSpec } from "./sandbox.js";
+import { DE_HEADER, PYDESEQ2, PYTHON_BASE, sandboxCase } from "./sandbox.js";
+import type { StepSpec } from "../lib/step.js";
 
 const RULE = "sandbox standards, data formats: a modern typed format inside the system, and another format when a person or a tool asks for it";
 const TIMEOUT = 1_200_000;

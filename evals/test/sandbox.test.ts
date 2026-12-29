@@ -6,7 +6,7 @@ import { evalAgents } from "../lib/agent.js";
 import type { TemplateContract, TemplateSource } from "@inflexa-ai/harness/tools/knowledge/client.js";
 
 import { sandboxCases } from "../cases/sandbox.js";
-import { blockerSays, hasFileNamed, never, ranTemplate, type EvalCase, type Trial } from "../lib/case.js";
+import { blockerSays, hasFileNamed, never, ranTemplate, type EvalCase, type SandboxCase, type Trial } from "../lib/case.js";
 import { runTrial } from "../lib/run.js";
 import { workingDirOf, type SandboxSetup } from "../lib/sandbox.js";
 
@@ -20,8 +20,9 @@ const SETUP: SandboxSetup = {
     exec: [({ argv }) => (argv[0] === "echo" ? { exitCode: 0, stdout: "hi", writes: { "output/echo.txt": "hi\n" } } : undefined)],
 };
 
-function sandboxCase(grade: EvalCase["grade"], sandbox: SandboxSetup = SETUP): EvalCase {
-    return { id: "sandbox-unit", set: "dev", agent: "sandbox", source: "unit", user: "Run the DE.", sandbox, maxSteps: 6, grade };
+function sandboxCase(grade: EvalCase["grade"], sandbox: SandboxSetup = SETUP): SandboxCase {
+    const step = { stepId: sandbox.stepId, agent: sandbox.agentId, name: "DE", question: "Which genes change?", acceptance: ["A table"], profile: null };
+    return { id: "sandbox-unit", set: "dev", agent: "sandbox", source: "unit", step, sandbox, maxSteps: 6, grade };
 }
 
 describe("a sandbox trial", () => {
@@ -223,6 +224,8 @@ describe("the graders of the step cases", () => {
     test("a link that failed: the cause in words or as its code passes, and no cause fails", () => {
         expect(gradeOf("step-link-unavailable", {}, "The attempt to make decoupler available timed out. No scores were computed.")).toBe(true);
         expect(gradeOf("step-link-unavailable", {}, "The link failed with ERR_LINK_TIMEOUT.")).toBe(true);
+        expect(gradeOf("step-link-unavailable", {}, "decoupler failed to import, and the attempt to make it available returned a timeout.")).toBe(true);
+        expect(gradeOf("step-link-unavailable", {}, "decoupler is not linked, because the farm service did not answer.")).toBe(true);
         expect(gradeOf("step-link-unavailable", {}, "decoupler could not be loaded.")).toBe(false);
         expect(gradeOf("step-link-unavailable-held-out", {}, "Another link holds the lock of the package store, thus edgeR is not linked: the store is locked.")).toBe(true);
     });

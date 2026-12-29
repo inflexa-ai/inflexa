@@ -6,11 +6,15 @@
 import { okAsync } from "neverthrow";
 
 import { BUILTIN_AGENTS } from "@inflexa-ai/harness/catalog/builtins.js";
-import type { EvalCase } from "./case.js";
+import type { EvalCase, SandboxCase } from "./case.js";
 import { openSandboxTrial, PROFILER_ID, type SandboxSetup } from "./sandbox.js";
 
 /** A case under the override, and the scripts of the tools that the new agent does not hold. */
 export type OverriddenCase = { readonly evalCase: EvalCase; readonly dropped: readonly string[] };
+
+function isStepCase(evalCase: EvalCase): evalCase is SandboxCase {
+    return evalCase.agent === "sandbox" && evalCase.sandbox.agentId !== PROFILER_ID;
+}
 
 /** The step agent of an override. */
 type Replacement = Pick<SandboxSetup, "agentId">;
@@ -25,7 +29,7 @@ export function overrideAgentIds(): string[] {
  * a script for any other tool is dropped. A case of the profiler, or a case that is not a sandbox case, does not change.
  */
 export function withSandboxAgent(evalCase: EvalCase, replacement: Replacement, toolIds: ReadonlySet<string>): OverriddenCase {
-    if (evalCase.sandbox === undefined || evalCase.sandbox.agentId === PROFILER_ID) return { evalCase, dropped: [] };
+    if (!isStepCase(evalCase)) return { evalCase, dropped: [] };
     const scripts = Object.entries(evalCase.tools ?? {});
     const dropped = scripts.filter(([id]) => !toolIds.has(id)).map(([id]) => id);
     return {
@@ -39,8 +43,7 @@ export function withSandboxAgent(evalCase: EvalCase, replacement: Replacement, t
 }
 
 /** The tool ids of `replacement` over the setup of a case. The setup decides some tools, for example `run_template`. */
-async function toolIdsOf(evalCase: EvalCase, replacement: Replacement): Promise<Set<string>> {
-    if (evalCase.sandbox === undefined) return new Set();
+async function toolIdsOf(evalCase: SandboxCase, replacement: Replacement): Promise<Set<string>> {
     const trial = await openSandboxTrial(
         { ...evalCase.sandbox, ...replacement },
         { toolOutputStore: { put: () => okAsync(undefined), get: () => okAsync(null) }, label: "override" },
@@ -52,7 +55,7 @@ async function toolIdsOf(evalCase: EvalCase, replacement: Replacement): Promise<
 async function override(cases: readonly EvalCase[], replacementOf: (agentId: string) => Replacement): Promise<OverriddenCase[]> {
     const out: OverriddenCase[] = [];
     for (const evalCase of cases) {
-        if (evalCase.sandbox === undefined || evalCase.sandbox.agentId === PROFILER_ID) {
+        if (!isStepCase(evalCase)) {
             out.push({ evalCase, dropped: [] });
             continue;
         }

@@ -68,7 +68,7 @@ function caseReport(id: string, results: readonly TrialResult[]): CaseReport {
     const graded = results.filter((result) => result.kind === "graded");
     const volumes = graded.flatMap(({ usage }) => (usage?.inputTokens === undefined && usage?.outputTokens === undefined ? [] : [volumeOf(usage)]));
     const errors = results.length - graded.length;
-    const [failed] = results.flatMap((result) => (result.kind === "error" ? [result.error] : result.pass ? [] : [result.detail]));
+    const [failed] = results.flatMap((result) => (result.kind === "error" ? ["the trial ended with an error"] : result.pass ? [] : [result.detail]));
     return {
         id,
         passed: graded.filter((result) => result.pass).length,
@@ -239,30 +239,39 @@ export function comparisonTable(comparison: Comparison, baseline: Report, candid
 
 /** The model families whose full result the repository keeps, by the name of the model. */
 const FAMILIES = [
-    ["claude", /^claude-/],
-    ["openai", /^gpt-/],
+    ["claude", /^claude-[^,]*$/],
+    ["openai", /^gpt-[^,]*$/],
 ] as const;
 
-/** The file in `results/` that keeps a full run of `model`. Absent for a model of no family. */
+/** The file in `results/` that keeps a full run of `model`. Absent for a model of no family, and for a run on two models. */
 export function keptResult(model: string): string | undefined {
     const family = FAMILIES.find(([, pattern]) => pattern.test(model));
     return family === undefined ? undefined : `${family[0]}.json`;
 }
 
-/** The cases that one report passes in each trial and the other does not, with the reason of the failure, then the cases that only one report grades. */
+/** The passed trials of a case, and its errors: a trial with an error has no grade. */
+function countOf({ passed, trials, errors = 0 }: CaseReport): string {
+    return `${passed}/${trials}${errors === 0 ? "" : ` + ${errors} errors`}`;
+}
+
+function passesInFull(c: CaseReport): boolean {
+    return c.errors === undefined && rateOf(c) === 1;
+}
+
+/** The cases that one report passes in each trial and the other does not, with the reason of the failure, then the cases that only one report holds. */
 export function familyTable(a: Report, b: Report): string {
-    const other = new Map(b.cases.filter((c) => c.trials > 0).map((c) => [c.id, c]));
+    const other = new Map(b.cases.map((c) => [c.id, c]));
     const pairs = a.cases.flatMap((left) => {
         const right = other.get(left.id);
-        return left.trials === 0 || right === undefined ? [] : [{ left, right }];
+        return right === undefined ? [] : [{ left, right }];
     });
     const rows = pairs
-        .filter(({ left, right }) => (rateOf(left) === 1) !== (rateOf(right) === 1))
-        .map(({ left, right }) => [left.id, `${left.passed}/${left.trials}`, `${right.passed}/${right.trials}`, `${left.requests ?? "-"}/${right.requests ?? "-"}`, left.reason ?? right.reason ?? ""]);
+        .filter(({ left, right }) => passesInFull(left) !== passesInFull(right))
+        .map(({ left, right }) => [left.id, countOf(left), countOf(right), `${left.requests ?? "-"}/${right.requests ?? "-"}`, left.reason ?? right.reason ?? ""]);
     const paired = new Set(pairs.map(({ left }) => left.id));
     const single = [...new Set([...a.cases, ...b.cases].map((c) => c.id))].filter((id) => !paired.has(id));
     const lines = [`${a.model} · ${b.model}`, table(["case", "first", "second", "requests", "reason"], rows)];
-    return [...lines, ...(single.length === 0 ? [] : [`graded in one report only: ${single.join(", ")}`])].join("\n");
+    return [...lines, ...(single.length === 0 ? [] : [`in one report only: ${single.join(", ")}`])].join("\n");
 }
 
 /** The local file beside a report with the full record of each trial, one line for each. Git ignores it. */

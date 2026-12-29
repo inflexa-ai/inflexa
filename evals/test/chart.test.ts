@@ -7,7 +7,7 @@ import { readToolCallRecord, readToolResultImages, withToolResultImage, type Too
 import { A_CARD } from "@inflexa-ai/harness/tools/display/show.js";
 import { makeToolContext } from "@inflexa-ai/harness/tools/__fixtures__/tool-context.js";
 
-import { conversationAgent, withScriptedTools, type ScriptedResult, type WrittenFiles } from "../lib/agent.js";
+import { conversationAgent, withScriptedTools, type ScriptedResult, type ToolScripts, type WrittenFiles } from "../lib/agent.js";
 import { trialOf, type Trial } from "../lib/case.js";
 import { CLAIMS_AN_OPEN_VIEW, keepsOpenView, looksAt, opensView, SAYS_IT_IS_OPEN, showsChart, showsView, showsWrittenBars } from "../lib/chart.js";
 import { analysisScope } from "../lib/project.js";
@@ -83,8 +83,8 @@ describe("a scripted call of `look` and `show`", () => {
 
 test("a view of a file that the trial wrote", async () => {
     const seen: boolean[] = [];
-    const scripts = {
-        write_file: { ok: { path: "/analysis-001/counts.csv" } },
+    const scripts: ToolScripts = {
+        write_file: { ok: { status: "ok", path: "/analysis-001/counts.csv", bytesWritten: 27 } },
         show: (view: unknown, written: WrittenFiles): ScriptedResult => (seen.push(written.has("/analysis-001/counts.csv")), { ok: {} }),
     };
     const tools = new Map(withScriptedTools(agent, scripts).tools.map((tool) => [tool.id, tool]));

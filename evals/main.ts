@@ -118,7 +118,7 @@ async function run(args: readonly string[]): Promise<void> {
     if (override !== undefined && !overrideAgentIds().includes(override)) fail(`--sandbox-agent must be one of ${overrideAgentIds().join(", ")}`);
     const exec = values.exec === "docker" ? "docker" : values.exec === "scripted" ? "scripted" : fail("--exec must be scripted or docker");
     const cases = override !== undefined ? reported(await overrideSandboxAgent(selected, override), override) : selected;
-    if (exec === "docker" && cases.some((c) => c.sandbox !== undefined && c.sandbox.scriptedOnly !== true)) await assertSandboxImage();
+    if (exec === "docker" && cases.some((c) => c.agent === "sandbox" && c.sandbox.scriptedOnly !== true)) await assertSandboxImage();
 
     // EVALS_LOG=1 shows the log of the harness, for example the retries of a provider that stalls.
     const logger = process.env["EVALS_LOG"] === "1" ? createConsoleLogger() : createNoopLogger();
@@ -135,7 +135,7 @@ async function run(args: readonly string[]): Promise<void> {
     const code = codeOf();
     const digest = promptDigest(
         exposedAgents(agents, exposure),
-        [...(await sandboxAgentsOf(sandboxCases)), await runnerAgent(DIGEST_RUN.run, [])].map((agent) => exposed(agent, exposure)),
+        [...(await sandboxAgentsOf(sandboxCases)), await runnerAgent(DIGEST_RUN)].map((agent) => exposed(agent, exposure)),
     );
 
     process.stderr.write(
@@ -145,8 +145,8 @@ async function run(args: readonly string[]): Promise<void> {
     const meta: ReportMeta = { model: models.join(", "), ...code, date: startedAt.slice(0, 10), promptDigest: digest };
     // Only a production run of each case replaces the kept result. Each other file in `results/` is local.
     const full = cases.length === allCases.length && exec === "docker" && exposure === "base" && override === undefined;
-    const kept = full ? keptResult(identity.model) : undefined;
-    const out = values.out ?? join(import.meta.dirname, "results", kept ?? `${startedAt.replaceAll(":", "-")}.json`);
+    const kept = full ? keptResult(meta.model) : undefined;
+    const out = values.out ?? join(import.meta.dirname, "results", `${startedAt.replaceAll(":", "-")}.json`);
     await mkdir(dirname(out), { recursive: true });
     const partial = partialReport(out, (finished) => buildReport({ ...meta, complete: false }, cases.filter((c) => finished.has(c.id)), finished));
     const results = await runCases(cases, {
@@ -168,6 +168,8 @@ async function run(args: readonly string[]): Promise<void> {
 
     const report = buildReport(meta, cases, results);
     await writeFile(out, reportText(report));
+    // The kept result changes only now, thus a run that stops leaves it whole.
+    if (kept !== undefined) await writeFile(join(import.meta.dirname, "results", kept), reportText(report));
     process.stdout.write(`${reportTable(report, k)}\n\nreport: ${out}\ntrials (local, not for a commit): ${trialsPath(out)}\n`);
 }
 
@@ -190,7 +192,7 @@ function exposedAgents(agents: Readonly<Record<StaticAgentKind, AgentDefinition>
 
 /** One composition of each sandbox agent that a case names, for the prompt digest. */
 async function sandboxAgentsOf(cases: readonly EvalCase[]): Promise<AgentDefinition[]> {
-    const setups = new Map(cases.flatMap((c) => (c.sandbox === undefined ? [] : [[c.sandbox.agentId, c.sandbox] as const])));
+    const setups = new Map(cases.flatMap((c) => (c.agent === "sandbox" ? [[c.sandbox.agentId, c.sandbox] as const] : [])));
     const agents: AgentDefinition[] = [];
     for (const setup of setups.values()) {
         const trial = await openSandboxTrial(setup, { toolOutputStore: { put: () => okAsync(undefined), get: () => okAsync(null) }, label: "digest" });

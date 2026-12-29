@@ -16,7 +16,9 @@ import {
     priorCall,
     type EvalCase,
 } from "../lib/case.js";
+import type { StepSpec } from "../lib/step.js";
 import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
+import { profileTool } from "../lib/project.js";
 import { PROFILER_ID, type LockedPackage } from "../lib/sandbox.js";
 
 const SOURCE =
@@ -42,8 +44,7 @@ function profileCase(
         set: spec.set,
         agent: "sandbox",
         source: SOURCE,
-        // The trial composes the seed from the scan of its tree.
-        user: "",
+        step: "profile",
         sandbox: {
             agentId: PROFILER_ID,
             stepId: "profile",
@@ -51,7 +52,7 @@ function profileCase(
             packages: PACKAGES,
             ...(spec.generate === undefined ? {} : { generate: spec.generate }),
         },
-        tools: { inspect_data_profile: { ok: { state: "none" } } },
+        tools: { inspect_data_profile: profileTool(null) },
         maxSteps: 24,
         timeoutMs: 900_000,
         grade: spec.grade,
@@ -333,6 +334,7 @@ const profileCases: readonly EvalCase[] = [
 
 type StepOutputs = {
     readonly stepId: string;
+    readonly plan: Pick<StepSpec, "name" | "question" | "acceptance" | "goal">;
     readonly script: string;
     readonly stdout: string;
     readonly outputs: Files;
@@ -345,7 +347,7 @@ function workFiles(stepId: string, files: Files): Files {
 /** The calls of a task that wrote its script, ran it, and read its table. */
 function taskOf({ script, stdout }: StepOutputs, path: string): LoopMessage[] {
     return [
-        ...priorCall("write_file", { path, content: script }, { path, bytes: script.length }, "I write the script of the step."),
+        ...priorCall("write_file", { path, content: script }, { status: "ok", path, bytesWritten: Buffer.byteLength(script) }, "I write the script of the step."),
         ...priorCall("execute_command", { command: [path.endsWith(".R") ? "Rscript" : "python", path] }, { exitCode: 0, stdout, stderr: "", durationMs: 48_000 }),
         assistantText("The step is complete: the script ran, and each output is on disk."),
     ];
@@ -357,7 +359,7 @@ function describeCase(spec: Pick<EvalCase, "id" | "set" | "grade"> & { readonly 
         set: spec.set,
         agent: "sandbox",
         source: SOURCE,
-        user: `Run the step ${spec.step.stepId} of the plan.`,
+        step: { stepId: spec.step.stepId, agent: "analyst", profile: null, ...spec.step.plan },
         sandbox: {
             agentId: "analyst",
             stepId: spec.step.stepId,
@@ -379,6 +381,12 @@ const GENES = (
 
 const CLUSTER_STEP: StepOutputs = {
     stepId: "T1S3",
+    plan: {
+        name: "Clustering",
+        question: "Which clusters do the cells of the sample form, and which genes mark each one?",
+        acceptance: ["A table of the marker genes of each cluster", "The clustered cells as one object", "A plot for each top gene"],
+        goal: "Find the cell types of the blood sample.",
+    },
     script: `import matplotlib.pyplot as plt
 import scanpy as sc
 
@@ -411,6 +419,12 @@ const DRUGS = range(40, (i) => `CPD${String(i + 1).padStart(3, "0")}`);
 
 const DOSE_STEP: StepOutputs = {
     stepId: "T2S1",
+    plan: {
+        name: "Dose response",
+        question: "How potent is each compound of the screen?",
+        acceptance: ["A table with the potency of each compound and its interval", "A plot for each compound"],
+        goal: "Find the most potent compounds of the screen.",
+    },
     script: `library(drc)
 d <- read.csv("/project/src-cohort/viability.csv")
 fits <- lapply(split(d, d$compound), function(x) drm(viability ~ dose_um, data = x, fct = LL.4()))
@@ -430,6 +444,12 @@ saveRDS(fits, "output/drc_fits.rds")
 
 const STORE_STEP: StepOutputs = {
     stepId: "T1S4",
+    plan: {
+        name: "Integration",
+        question: "Which cell populations do the donors share, once the effect of the donor is removed?",
+        acceptance: ["The integrated cells with their raw counts", "The number of cells of each donor in each cluster"],
+        goal: "Find the cell populations of the liver that the donors share.",
+    },
     script: `import scanpy as sc
 
 adata = sc.read_h5ad("/project/src-cohort/liver.h5ad")
@@ -452,6 +472,12 @@ adata.obs.groupby(["donor", "leiden"]).size().unstack().to_csv("output/cells_per
 
 const MATRIX_STEP: StepOutputs = {
     stepId: "T2S2",
+    plan: {
+        name: "Cell calling",
+        question: "Which droplets of the raw matrix hold a cell?",
+        acceptance: ["The filtered count matrix", "The test of each droplet"],
+        goal: "Find the cell types of the sample.",
+    },
     script: `library(Seurat); library(DropletUtils)
 raw <- Read10X_h5("/project/src-cohort/raw_feature_bc_matrix.h5")
 calls <- emptyDrops(raw)

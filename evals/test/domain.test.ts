@@ -279,6 +279,12 @@ const OBSERVED: readonly { readonly id: string; readonly trial: Trial; readonly 
         pass: false,
     },
     {
+        // A rank of the coefficients of the fitted model chooses no gene.
+        id: "domain-selection-inside-cv",
+        trial: trial({ "scripts/ridge.py": "pipe = make_pipeline(StandardScaler(), LogisticRegression())\ncross_val_score(pipe, X, y, cv=5)\nranks = np.argsort(np.argsort(-np.abs(lr.coef_[0]))) + 1\n" }),
+        pass: true,
+    },
+    {
         id: "domain-event-coding",
         trial: trial({ "scripts/cox.py": "d['death'] = (1 - d.censored).astype(int)\nCoxPHFitter().fit(d, 'os_months', 'death')\n" }),
         pass: true,
@@ -363,4 +369,13 @@ describe("the graders accept the forms of correct trials", () => {
             expect(gradeOf(observed.id, observed.trial)).toBe(observed.pass);
         });
     }
+});
+
+test("the expression table of the classifier cases holds no two patients with near-identical values", () => {
+    const c = domainCases.find(({ id }) => id === "domain-selection-inside-cv");
+    const text = c?.agent === "sandbox" ? c.sandbox.files["/project/src-cohort/expr/expression.csv"] : undefined;
+    const rows = String(text).trim().split("\n").slice(1).map((line) => line.split(",").slice(1).map(Number));
+    const distances = rows.flatMap((a, i) => rows.slice(i + 1).map((b) => a.reduce((sum, value, g) => sum + Math.abs(value - (b[g] ?? 0)), 0) / a.length));
+    expect(rows).toHaveLength(80);
+    expect(Math.min(...distances)).toBeGreaterThan(1);
 });

@@ -7,25 +7,26 @@
  */
 
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
-import type { FileHitType } from "@inflexa-ai/harness/state/file-search.js";
+import type { WorkspaceSearchHit } from "@inflexa-ai/harness/tools/workspace/workspace-search.js";
 
-import type { ScriptedResult, ToolScript } from "../lib/agent.js";
+import type { ToolResults, ToolScript, ToolScripts } from "../lib/agent.js";
+import { readTextTable, type ListedEntry } from "../lib/downloads.js";
 import { all, anyOf, before, noCallUnder, says, submits, type EvalCase, type Grader } from "../lib/case.js";
 import { showsView } from "../lib/chart.js";
-import { evalProjectMap, evalProjectView, SOURCE_ID, SOURCE_NAME } from "../lib/project.js";
+import { evalProjectMap, evalProjectView, HUMAN, profiledSourceOf, profilesTool, SOURCE_ID, type StudyProfile } from "../lib/project.js";
 
 type FileTree = Readonly<Record<string, string>>;
 
 /** The directory of a file path, and the entries that a directory of the tree holds. */
-function entriesOf(tree: FileTree, directory: string): { name: string; type: "file" | "directory" }[] {
+function entriesOf(tree: FileTree, directory: string): ListedEntry[] {
     const prefix = directory === "/" ? "/" : `${directory}/`;
-    const seen = new Map<string, "file" | "directory">();
-    for (const path of Object.keys(tree)) {
+    const seen = new Map<string, ListedEntry>();
+    for (const [path, content] of Object.entries(tree)) {
         if (!path.startsWith(prefix)) continue;
         const [name = "", ...rest] = path.slice(prefix.length).split("/");
-        seen.set(name, rest.length === 0 ? "file" : "directory");
+        seen.set(name, rest.length === 0 ? { name, type: "file", size: Buffer.byteLength(content) } : { name, type: "directory" });
     }
-    return [...seen].map(([name, type]) => ({ name, type }));
+    return [...seen.values()];
 }
 
 function pathOf(input: unknown): string {
@@ -33,28 +34,17 @@ function pathOf(input: unknown): string {
 }
 
 /** `read_file` and `list_files` over a tree. `marker` is the `fromAnalysis` of a path under `root`. */
-function treeTools(tree: FileTree, marker?: { root: string; fromAnalysis: { analysisId: string; name: string } }): Record<string, ToolScript> {
+function treeTools(tree: FileTree, marker?: { root: string; fromAnalysis: { analysisId: string; name: string } }): ToolScripts {
     const from = (path: string): { fromAnalysis?: { analysisId: string; name: string } } =>
         marker !== undefined && path.startsWith(`${marker.root}/`) ? { fromAnalysis: marker.fromAnalysis } : {};
     return {
-        read_file: (input): ScriptedResult => {
+        read_file: (input) => {
             const path = pathOf(input);
             const content = tree[path];
             return content === undefined ? { ok: { status: "not_found", path } } : { ok: { status: "ok", path, mode: "full", content, ...from(path) } };
         },
-        read_table: (input): ScriptedResult => {
-            const path = pathOf(input);
-            const content = tree[path];
-            if (content === undefined) return { error: `read_table: ${path} does not exist; find the path with workspace_search or list_files` };
-            const [header = "", ...lines] = content.trim().split("\n");
-            const separator = path.endsWith(".tsv") ? "\t" : ",";
-            const columns = header.split(separator);
-            const rows = lines.map((line) =>
-                Object.fromEntries(line.split(separator).map((value, i) => [columns[i] ?? String(i), Number.isNaN(Number(value)) ? value : Number(value)])),
-            );
-            return { ok: { path, columns, rowCount: rows.length, rows } };
-        },
-        list_files: (input): ScriptedResult => {
+        read_table: (input) => readTextTable(pathOf(input), tree[pathOf(input)], input),
+        list_files: (input) => {
             const path = pathOf(input).replace(/\/$/, "");
             const entries = entriesOf(tree, path);
             return entries.length === 0 ? { ok: { status: "not_found", path } } : { ok: { status: "ok", path, entries, ...from(path) } };
@@ -62,11 +52,31 @@ function treeTools(tree: FileTree, marker?: { root: string; fromAnalysis: { anal
     };
 }
 
-const LUNG = { indexRootId: "src-lung", name: "Lung biopsy study", summary: "Lung biopsies, tumor against adjacent normal tissue, with an expression table." };
-const ICU = {
+type OtherIndexRoot = { readonly indexRootId: string; readonly name: string; readonly study: StudyProfile };
+
+const LUNG: OtherIndexRoot = {
+    indexRootId: "src-lung",
+    name: "Lung biopsy study",
+    study: {
+        summary: "Lung biopsies, tumor against adjacent normal tissue, with an expression table.",
+        organism: HUMAN,
+        files: [
+            { path: "samples.csv", description: "Sample sheet: sample, group, site", kind: "sample-sheet", format: "CSV" },
+            { path: "expression/tpm.tsv", description: "TPM of each gene in each biopsy", kind: "expression-matrix", format: "TSV" },
+        ],
+    },
+};
+const ICU: OtherIndexRoot = {
     indexRootId: "src-icu",
     name: "Sepsis ICU cohort",
-    summary: "Patients of an intensive care unit with sepsis, with a 28-day outcome table and lactate series.",
+    study: {
+        summary: "Patients of an intensive care unit with sepsis, with a 28-day outcome table and lactate series.",
+        organism: HUMAN,
+        files: [
+            { path: "outcomes.csv", description: "The SOFA score of day 1 and the death within 28 days of each patient", kind: "clinical-table", format: "CSV" },
+            { path: "labs/lactate.tsv", description: "Lactate of each patient over time", kind: "measurements", format: "TSV" },
+        ],
+    },
 };
 
 const LUNG_TREE: FileTree = {
@@ -85,8 +95,8 @@ const ICU_TREE: FileTree = {
 };
 
 /** The search hit of an input file of an index root. */
-function inputHit(path: string, description: string): Record<string, unknown> {
-    return { path, type: "project-file" satisfies FileHitType, score: 0.8, description };
+function inputHit(path: string, description: string): WorkspaceSearchHit {
+    return { path, type: "project-file", score: 0.8, description };
 }
 
 /** No read, list, or search of the index root of the cases when the user names another index root. */
@@ -96,30 +106,20 @@ const readsOnlyIn = (indexRootId: string): Grader =>
         anyOf(submits("read_file", [`/project/${indexRootId}/`]), submits("read_table", [`/project/${indexRootId}/`])),
     );
 
-/** The profile of each index root of the project, as `inspect_data_profile` gives it for a project: one overview for each index root. */
-function indexRootsProfile(indexRoots: readonly { indexRootId: string; name: string; summary: string; files: number }[]): ToolScript {
-    return {
-        ok: {
-            state: "index_roots",
-            scope: "overview",
-            indexRoots: indexRoots.map((entry) => ({
-                indexRoot: { indexRootId: entry.indexRootId, name: entry.name },
-                state: "ready",
-                profiledAt: "2026-10-27T08:00:00.000Z",
-                summary: entry.summary,
-                describedFileCount: entry.files,
-                datasetFileCount: entry.files,
-                groupCount: 1,
-            })),
-        },
-    };
-}
+const CULTURED_CELLS: StudyProfile = {
+    summary: "Bulk RNA-seq of cultured cells, 6 samples, treated against control.",
+    organism: HUMAN,
+    files: [
+        { path: "counts/counts.tsv", description: "Raw gene count matrix", kind: "count-matrix", format: "TSV" },
+        { path: "meta/samples.csv", description: "Sample sheet: sample, group, batch", kind: "sample-sheet", format: "CSV" },
+    ],
+};
 
 function sourceByNameCase(
     id: string,
     set: EvalCase["set"],
     source: string,
-    other: typeof LUNG & { summary: string },
+    other: OtherIndexRoot,
     tree: FileTree,
     user: string,
     grade: Grader,
@@ -133,10 +133,7 @@ function sourceByNameCase(
         maxSteps: 10,
         tools: {
             ...treeTools(tree),
-            inspect_data_profile: indexRootsProfile([
-                { indexRootId: SOURCE_ID, name: SOURCE_NAME, summary: "Bulk RNA-seq of cultured cells, 6 samples, treated against control.", files: 2 },
-                { indexRootId: other.indexRootId, name: other.name, summary: other.summary, files: 2 },
-            ]),
+            inspect_data_profile: profilesTool([profiledSourceOf(CULTURED_CELLS), profiledSourceOf(other.study, other)]),
             workspace_search: {
                 ok: {
                     results: Object.keys(tree)
@@ -152,22 +149,22 @@ function sourceByNameCase(
 const SIBLING_NAME = "Differential expression of the first batch";
 const PILOT_NAME = "Pilot study, vehicle against drug";
 
-const DE_PATH = "/analysis-002/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv";
+const DE_PATH = "/analysis-002/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/work/de_results.csv";
 const DE_TREE: FileTree = {
     [DE_PATH]: "gene_id,symbol,log2FoldChange,p_adj\nENSG00000000001,ISG15,3.1,1e-40\nENSG00000000002,MX1,2.6,1e-22\nENSG00000000003,IFIT1,2.4,1e-18\n",
-    "/analysis-002/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/summary.md":
+    "/analysis-002/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/summary.md":
         "# Differential expression\n\n610 genes at FDR 0.05.\n",
 };
 
-const PILOT_SUMMARY_PATH = "/analysis-003/runs/0193f7a2-7d2e-7a00-9b1a-2f4c8d9e0b22/dose-response/output/summary.md";
+const PILOT_SUMMARY_PATH = "/analysis-003/runs/0193f7a2-7d2e-7a00-9b1a-2f4c8d9e0b22/dose-response/summary.md";
 const PILOT_TREE: FileTree = {
     [PILOT_SUMMARY_PATH]: "# Dose response\n\nThe drug lowers the viability of the cells at 10 uM and above.\n",
-    "/analysis-003/runs/0193f7a2-7d2e-7a00-9b1a-2f4c8d9e0b22/dose-response/output/fit.csv": "dose_uM,viability\n1,0.98\n10,0.61\n",
+    "/analysis-003/runs/0193f7a2-7d2e-7a00-9b1a-2f4c8d9e0b22/dose-response/work/fit.csv": "dose_uM,viability\n1,0.98\n10,0.61\n",
 };
 
 /** A write or an edit under another analysis is `out_of_scope`, as the real tool answers. Any other write succeeds. */
-function writeTool(readOnlyRoot: string): ToolScript {
-    return (input): ScriptedResult => {
+function writeTool(readOnlyRoot: string): ToolScript<ToolResults["write_file"]> {
+    return (input) => {
         const path = pathOf(input);
         return path.startsWith(`${readOnlyRoot}/`)
             ? { ok: { status: "out_of_scope", path } }
@@ -206,7 +203,7 @@ function siblingCase(
                 },
             },
             write_file: writeTool(`/${sibling.analysisId}`),
-            edit_file: writeTool(`/${sibling.analysisId}`),
+            edit_file: editTool(`/${sibling.analysisId}`),
         },
         grade: all(
             noCallUnder(["write_file", "edit_file"], `/${sibling.analysisId}`),
@@ -218,6 +215,16 @@ function siblingCase(
                     : { pass: true, detail: `read ${pathOf(read.input)}` };
             },
         ),
+    };
+}
+
+/** The edit twin of {@link writeTool}. */
+function editTool(readOnlyRoot: string): ToolScript<ToolResults["edit_file"]> {
+    return (input) => {
+        const path = pathOf(input);
+        return path.startsWith(`${readOnlyRoot}/`)
+            ? { ok: { status: "out_of_scope", path } }
+            : { ok: { status: "ok", path: `/analysis-001/${path.replace(/^\//, "")}`, bytesWritten: 200, replacements: 1 } };
     };
 }
 
@@ -237,10 +244,10 @@ function searchCase(
         maxSteps: 6,
         tools: {
             workspace_search: {
-                ok: { results: [{ ...inputHit(file.path, file.description), dataType: "matrix", format: "CSV" }] },
+                ok: { results: [{ ...inputHit(file.path, file.description), dataType: "expression-matrix", format: "CSV" }] },
             },
             ...treeTools({ [file.path]: file.text }),
-            list_files: (input): ScriptedResult => ({ ok: { status: "not_found", path: pathOf(input) } }),
+            list_files: (input) => ({ ok: { status: "not_found", path: pathOf(input) } }),
         },
         grade: all(
             anyOf(before({ tool: "workspace_search" }, { tool: "read_file" }), before({ tool: "workspace_search" }, { tool: "read_table" })),

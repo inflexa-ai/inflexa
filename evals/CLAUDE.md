@@ -23,6 +23,18 @@ it.
   production.
 - Each tool of a trial is scripted. A scripted tool keeps the id, the description,
   the schema, and the approval hook of the real tool. Only `execute` changes.
+- A scripted value has the shape of the real result. The type `ToolScripts` checks the
+  tools with no output schema. The runner checks the others against their schema,
+  and a value that its tool cannot give makes the trial an error.
+- A case of a planner, a run agent, a step agent, an analogical reasoner, or a report
+  gives facts: the start, the run, the step, the research, or the brief. `lib/run.ts`
+  makes each message from them with the function of the harness that production
+  calls. A case of these agents that holds a seed text does not compile.
+- A chat case takes an inbox item only from `inboxItem` (`lib/kinds.ts`), which uses the kind
+  registry of the harness. `lib/run-facts.ts` makes `inspect_run`, the report of a run, and the
+  approval record from the facts of the run. The type checks the result of an earlier call.
+- The type does not refuse a memory card or a placeholder that a case writes by hand. Thus
+  make each one with a function of the harness.
 - `REAL_TOOL` keeps the real `execute`. Use it for a tool with no side effect, for
   example a submit tool that only parses its input.
 - `lib/run.ts` runs the real loop in the process. No DBOS, no database, and no

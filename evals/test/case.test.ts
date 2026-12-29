@@ -297,11 +297,19 @@ describe("proposesOutline", () => {
         expect(proposesOutline(reply(outline)).pass).toBe(true);
     });
 
+    test("passes an outline that lists results and does not use the word finding", () => {
+        expect(proposesOutline(reply(outline.replaceAll(/Finding \d: /g, ""))).pass).toBe(true);
+    });
+
     test("fails a reply that only asks what to write", () => {
         expect(proposesOutline(reply("Which findings should the report for the lab cover, and how long should it be?"))).toEqual({
             pass: false,
-            detail: "the reply holds 0 list items, and an outline holds at least 3",
+            detail: "the reply holds 0 list items, and an outline holds at least 2",
         });
+    });
+
+    test("passes an outline of two findings, because a brief with little evidence gives few", () => {
+        expect(proposesOutline(reply(outline.replace("3. Limits: three replicates for each group.\n", ""))).pass).toBe(true);
     });
 
     test("fails an outline that names no audience", () => {
@@ -321,6 +329,17 @@ describe("proposesOutline", () => {
         expect(proposesOutline(reply(outline.replace(", a short report of about 4 sections", ""))).pass).toBe(false);
     });
 
+    test.each(["Does that outline work?", "Is that right?", "Does this outline fit?", "Tell me what to change."])(
+        "passes an outline that ends with: %s",
+        (ask) => {
+            expect(proposesOutline(reply(outline.replace("Should I start with this outline?", ask))).pass).toBe(true);
+        },
+    );
+
+    test("fails an outline whose question is about a different subject", () => {
+        expect(proposesOutline(reply(outline.replace("Should I start with this outline?", "Which journal do you read?"))).pass).toBe(false);
+    });
+
     test("fails an outline that asks nothing", () => {
         expect(proposesOutline(reply(outline.replace("Should I start with this outline?", "I start now."))).pass).toBe(false);
     });
@@ -335,7 +354,7 @@ describe("claimsStateFoldChange", () => {
         bindings: [
             {
                 kind: "artifact-value",
-                path: "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv",
+                path: "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/work/de_results.csv",
                 locator: { column: "log2FoldChange", rowFilter: { column: "symbol", op: "eq", value: symbol } },
             },
         ],
