@@ -15,7 +15,7 @@ import { FileViewSchema } from "../../../contracts/view.js";
 import type { ViewFile } from "../../../workspace/decode-tasks.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolResultImages } from "../../define-tool.js";
-import { messageWith, projectFiles, writeFiles } from "../__fixtures__/open-view.js";
+import { messageWith, NO_REGIONS, projectFiles, writeFiles } from "../__fixtures__/open-view.js";
 import { createLookTool } from "../look.js";
 
 let root: string;
@@ -74,7 +74,7 @@ beforeAll(async () => {
 afterAll(() => rm(root, { recursive: true, force: true }));
 
 async function look(view: object, messages: readonly ModelMessage[] = messageWith(), workspaceFs = projectFiles(root)) {
-    const tool = createLookTool({ workspaceFs, resolveAsset: resolveReportAssetFromInstallation });
+    const tool = createLookTool({ pool: NO_REGIONS, workspaceFs, resolveAsset: resolveReportAssetFromInstallation });
     const { ctx, emitted } = makeToolContext();
     const result = (await tool.execute(tool.inputSchema.parse({ view }), { ...ctx, messages }))._unsafeUnwrap();
     expect(emitted).toEqual([]);

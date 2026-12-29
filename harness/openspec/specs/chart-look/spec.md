@@ -287,7 +287,7 @@ For a genome, a structure, and a document, `look` MUST give a reason. The same i
 
 ### Requirement: The agent looks at an image, a scan, and a map of cells
 
-When the host has a data reader, `look` MUST draw an image with channels, a slide, one slice of a scan, and a map of cells. A member that the agent does not name MUST stay as the person has it when they have the file open, and else it MUST have the default of the app. The result MUST name what the picture shows: the image, its part, its channels with their colors and ranges, the slice with its place, its window, and the side of the patient at the left, or the map with its color. `leftOut` MUST name each member that the view sets and the picture does not show. After the draw, a look MUST ask again for the right of the person to each file that the reader got, at the version that the reader got. The picture MUST go to the model and into the stored thread, and into no log and no error.
+When the host has a data reader, `look` MUST draw an image with channels, a slide, one slice of a scan, and a map of cells. A member that the agent does not name MUST stay as the person has it when they have the file open, and else it MUST have the default of the app. The result MUST name what the picture shows: the image, its part, its channels with their colors and ranges, the slice with its place, its window, and the side of the patient at the left, or the map with its color. `leftOut` MUST name each member that the view sets and the picture does not show. No picture has the saved regions of the file, thus each look MUST name `saved regions` in `leftOut` when the file has one and the view does not hide them. After the draw, a look MUST ask again for the right of the person to each file that the reader got, at the version that the reader got. The picture MUST go to the model and into the stored thread, and into no log and no error.
 
 #### Scenario: An image as the app opens it
 
@@ -309,6 +309,12 @@ When the host has a data reader, `look` MUST draw an image with channels, a slid
 
 - **WHEN** the agent looks at the folder of a DICOM series
 - **THEN** the reader gets each slice, and no other file of the folder
+
+#### Scenario: A chart with saved regions
+
+- **GIVEN** a table with a saved region
+- **WHEN** the agent looks at a chart of it
+- **THEN** `leftOut` holds `saved regions`, and it does not for a view that hides them, and not for a table with no region
 
 #### Scenario: A gene on the cells of a filter
 

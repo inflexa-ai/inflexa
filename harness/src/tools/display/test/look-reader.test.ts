@@ -15,7 +15,7 @@ import type { FindOutcome } from "../../../workspace/read-access.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolResultImages } from "../../define-tool.js";
 import { QUICK, reader, type Answer } from "../../script/__fixtures__/data-reader.js";
-import { messageWith, projectFiles, writeFiles } from "../__fixtures__/open-view.js";
+import { messageWith, NO_REGIONS, projectFiles, writeFiles } from "../__fixtures__/open-view.js";
 import { createLookTool, type LookOutput } from "../look.js";
 
 let root: string;
@@ -98,7 +98,13 @@ async function look(
     { messages = messageWith(), files = projectFiles(root) }: { messages?: readonly ModelMessage[]; files?: ReturnType<typeof projectFiles> } = {},
 ) {
     const { ask, asked } = reader(answer ?? (() => err({ type: "unsupported" })));
-    const tool = createLookTool({ workspaceFs: files, resolveAsset: resolveReportAssetFromInstallation, askDataReader: ask, readerOpts: QUICK });
+    const tool = createLookTool({
+        pool: NO_REGIONS,
+        workspaceFs: files,
+        resolveAsset: resolveReportAssetFromInstallation,
+        askDataReader: ask,
+        readerOpts: QUICK,
+    });
     const { ctx, emitted } = makeToolContext();
     const result = (await tool.execute(tool.inputSchema.parse({ view }), { ...ctx, messages }))._unsafeUnwrap();
     expect(emitted).toEqual([]);

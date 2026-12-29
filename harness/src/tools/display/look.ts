@@ -7,12 +7,14 @@ import { readOpenViews } from "../../app/open-view.js";
 import type { FileView } from "../../contracts/view.js";
 import type { ResolveReportAsset } from "../../report-render/assets.js";
 import { createDrawForModel, createDrawView } from "../../report-render/picture.js";
+import type { Querier } from "../../state/db.js";
 import type { AskDataReader } from "../../workspace/data-reader.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { ReadableFile } from "../../workspace/read-access.js";
 import { defineTool, withToolResultImage, type Tool, type ToolError } from "../define-tool.js";
 import type { DataReaderToolOpts } from "../script/data-reader-tool.js";
 import { isSlidePhoto, SLIDE_PHOTO } from "../lib/slide-photo.js";
+import { hasRegions } from "../workspace/file-regions.js";
 import { CalledViewSchema, calledView, lostRight } from "./called-view.js";
 import { drawPicture, isPicturePath, LOOK_BOUNDS } from "./draw-picture.js";
 import { drawReaderFile, type DrawnReaderFile } from "./draw-reader-file.js";
@@ -45,11 +47,13 @@ const ONLY_THE_APP: Readonly<Partial<Record<FileView["kind"], string>>> = {
 };
 
 export function createLookTool({
+    pool,
     workspaceFs,
     resolveAsset,
     askDataReader,
     readerOpts,
 }: {
+    readonly pool: Querier;
     readonly workspaceFs: WorkspaceFilesystem;
     readonly resolveAsset: ResolveReportAsset;
     /** Absent: the host has no data reader, and only the app draws a map of cells, an image with channels, and a scan. */
@@ -79,11 +83,16 @@ export function createLookTool({
             const { view } = called.value;
             // A refusal of a draw can hold a text of the file too, for example the names of its columns.
             const answer = async (
-                drawn: Result<{ readonly output: LookOutput; readonly png: Uint8Array }, string>,
+                drawn: Result<{ readonly output: Extract<LookOutput, { outcome: "looked" }>; readonly png: Uint8Array }, string>,
                 files?: readonly ReadableFile[],
             ): Promise<Result<LookOutput, ToolError>> => {
                 const lost = await lostRight([view], { readAccess, session }, files);
-                return lost === undefined ? drawn.match(({ output, png }) => ok(seen(output, png)), refused) : refused(lost);
+                if (lost !== undefined) return refused(lost);
+                if (drawn.isErr()) return refused(drawn.error);
+                const { output, png } = drawn.value;
+                const lacksRegions =
+                    !("hideRegions" in view && view.hideRegions === true) && (await hasRegions({ readAccess, pool }, session, view.source.path));
+                return ok(seen(lacksRegions ? { ...output, leftOut: [...(output.leftOut ?? []), "saved regions"] } : output, png));
             };
             if (view.kind === "table") {
                 const drawn = await drawView(view, undefined, { workspaceFs, session, draw, signal });

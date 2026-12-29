@@ -7,6 +7,7 @@ import type { ModelMessage } from "ai";
 
 import { referenceRecords } from "../../../app/open-view.js";
 import { ViewTurnReferenceSchema } from "../../../contracts/turn-references.js";
+import type { Querier } from "../../../state/db.js";
 import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../../../workspace/filesystem.js";
 
@@ -16,6 +17,9 @@ export function messageWith(view?: object, { compare, cut = [] }: { readonly com
     const reference = ViewTurnReferenceSchema.parse({ kind: "view", version: 1, active, cut, screen: { theme: "light", width: 900, height: 600 } });
     return [{ role: "user", content: "Color this by process" }, ...referenceRecords([reference])];
 }
+
+/** The files of these tests have no key, thus no look reads a region. */
+export const NO_REGIONS: Querier = { query: () => Promise.reject(new Error("a look read the regions of a file with no key")) };
 
 /** A message of a person in a client with no views, for example a terminal. */
 export const FROM_A_TERMINAL: ModelMessage[] = [{ role: "user", content: "Show me the sheet" }];
