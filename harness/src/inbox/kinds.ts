@@ -12,10 +12,11 @@ import type { InboxItem, InboxItemInput, ItemPayload } from "./items.js";
 
 /**
  * The first line of each notification. The model must not read a notification as a message of the user, and a
- * notification that opens a wake turn must not start work that nobody asked for.
+ * notification that opens a wake turn must not start work that nobody asked for. The model obeys this line before its system
+ * prompt, thus the way past a blocker stands here.
  */
 export const NOTIFICATION_ENVELOPE =
-    "This is a system notification, not a message of the user. Answer in proportion to the conversation. If the result needs nothing more, say so in one or two sentences. Do not start new work that nobody asked for. When in doubt, do less.";
+    "This is a system notification, not a message of the user. Answer in proportion to the conversation. If the result needs nothing more, say so in one or two sentences. Do not start new work that nobody asked for. When something stopped, end with what you can do about it, or with what the person can give. When in doubt, do less.";
 
 /** How the display shows an item. */
 export type ItemDisplay = { readonly title: string; readonly detail?: string };
