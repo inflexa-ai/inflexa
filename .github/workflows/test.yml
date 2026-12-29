@@ -23,6 +23,7 @@ jobs:
   cli:
     name: test (cli)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: cli
@@ -69,6 +70,7 @@ jobs:
   cli-windows:
     name: test (cli, windows)
     runs-on: windows-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: cli
@@ -93,9 +95,14 @@ jobs:
       - name: Run tests
         run: bun test src/db src/lib/test/paths.test.ts src/lib/test/source_entry.test.ts src/modules/staging src/modules/project/test/file_keys.test.ts src/server/routes/test/sources_win32.test.ts
 
-  harness:
-    name: test (harness)
+  harness-part:
+    name: test (harness, part ${{ matrix.part }})
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     defaults:
       run:
         working-directory: harness
@@ -146,24 +153,56 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # Bun cuts the sorted list of test files into parts of equal time, thus each
+      # file runs in exactly one part. A file that test-timings.json does not name
+      # counts with the median time. An old number makes the parts uneven, but it
+      # never drops a file. To write the numbers again, remove the file, then run
+      # `bun run test:full --timings=test-timings.json --update-timings`.
       - name: Run tests
-        run: bun test
+        run: bun test --shard=${{ matrix.part }}/${{ strategy.job-total }} --timings=test-timings.json
 
       # The input-scan container decoder is a Python file, and
       # bun:test cannot reach it. Pinned into a venv put on PATH, so `test:python`
       # resolves the same pytest here as on a developer machine.
       - name: Set up Python tooling
+        if: matrix.part == 1
         run: |
           python3 -m venv .venv
           .venv/bin/pip install --quiet --disable-pip-version-check pytest==8.4.1
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run Python tests
+        if: matrix.part == 1
         run: bun run test:python
+
+  # The ruleset of main and the release workflows wait for the name of this job.
+  # `always()` is necessary: without it, a red part skips this job, and GitHub
+  # accepts a skipped job as a passed required check.
+  harness:
+    name: test (harness)
+    needs: harness-part
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      # `needs.harness-part.result` can be `success` while GitHub canceled a part
+      # that no runner took (github.com/orgs/community/discussions/211624). Thus
+      # this step counts the parts that passed.
+      - name: Require each part to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name | startswith("test (harness, part ")) | select(.conclusion == "success")] | length')
+          echo "$passed of 4 parts passed"
+          [ "$passed" -eq 4 ]
 
   prov-kernel:
     name: test (prov-kernel)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: prov-kernel
@@ -192,6 +231,7 @@ jobs:
   images:
     name: test (images)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
