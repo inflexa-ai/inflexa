@@ -2,6 +2,7 @@
 
 from typing import Any
 
+import numpy as np
 import pytest
 import tifffile
 
@@ -52,9 +53,56 @@ def test_images_of_one_size_with_no_size_of_a_pixel(file: File) -> None:
     assert names(ome(file, [("a", SCAN, None), ("b", SCAN, None)])) == ["a", "b"]
 
 
-def test_levels_that_are_images_of_their_own(file: File) -> None:
-    ome(file, [("a", SCAN, None), ("b", SCAN[::2, ::2], None), ("c", LABEL, None)])
-    assert names(file) == ["a", "b"]
+def test_a_smaller_image_with_the_proportions_of_the_scan(file: File) -> None:
+    """No link in the file says that it is a level, thus it can be a photo."""
+    ome(file, [("a", SCAN, None), ("b", SCAN[::2, ::2], None), ("c", SCAN[::4, ::4], 20)])
+    assert names(file) == ["a"]
+
+
+@pytest.mark.parametrize("name", ["label image", None])
+def test_a_label_with_a_plane_for_each_color(file: File, name: str | None) -> None:
+    with tifffile.TiffWriter(file.path, ome=True) as out:
+        out.write(SCAN, photometric="rgb", metadata={"axes": "YXS", "Name": "a", "PhysicalSizeX": 0.5, "PhysicalSizeY": 0.5})
+        named = {"Name": name} if name else {}
+        out.write(np.moveaxis(LABEL, 2, 0), photometric="rgb", planarconfig="separate", metadata={"axes": "SYX", **named})
+    assert names(file) == ["a"]
+
+
+def test_a_stain_with_a_name_of_a_photo(file: File) -> None:
+    """Such an image has more than one channel and no colors."""
+    file.write(np.zeros((2, 600, 700), "u2"), photometric="minisblack", metadata={"axes": "CYX", "Name": "Overview"}, ome=True)
+    assert names(file) == ["Overview"]
+
+
+def test_a_mark_on_another_plane(file: File) -> None:
+    """The file names the page of a level only for the first plane, and each plane has its own."""
+    with tifffile.TiffWriter(file.path) as out:
+        for _ in range(2):
+            out.write(SCAN, metadata=None, **TILED)
+        for mark in (1, 9):
+            out.write(SCAN[::4, ::4], metadata=None, subfiletype=mark, **TILED)
+        for _ in range(2):
+            out.write(SCAN[::8, ::8], metadata=None, subfiletype=1, **TILED)
+    [image] = file.images
+    assert (image["planes"], {level["width"] for level in image["levels"]}) == (2, {1500, 188})
+
+
+def test_a_mark_on_another_plane_of_the_full_image(file: File) -> None:
+    file.write(np.stack([SCAN] * 2), photometric="rgb", subfiletype=2, metadata={"axes": "ZYXS", "Name": "a"}, ome=True)
+    assert names(file) == ["a"]
+    with tifffile.TiffFile(file.path, mode="r+b") as made:
+        made.pages[1].tags["NewSubfileType"].overwrite(9)
+    assert file.facts().refusal == (422, "unsupported")
+
+
+def test_a_level_of_another_plane_has_the_same_size(file: File) -> None:
+    """The library refuses a page of another size, thus the proportions hold for each plane."""
+    with tifffile.TiffWriter(file.path, ome=True) as out:
+        out.write(np.stack([SCAN[..., 0]] * 2), subifds=1, photometric="minisblack", tile=(256, 256), metadata={"axes": "CYX", "Name": "a"})
+        out.write(SCAN[::4, ::4, 0], subfiletype=1, photometric="minisblack", tile=(256, 256))
+        out.write(LABEL[..., 0], subfiletype=1, photometric="minisblack", tile=(64, 64))
+    assert file.read(level=1, channels=(0,), image="a").status == 200
+    assert file.read(level=1, channels=(1,), image="a").refusal == (422, "unsupported")
 
 
 def test_an_image_that_no_scanner_took_of_a_label(file: File) -> None:

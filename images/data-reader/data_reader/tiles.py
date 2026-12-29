@@ -4,7 +4,7 @@ memory is short. Thus each bound comes before the call."""
 import io
 import json
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from typing import IO, Any, NamedTuple, cast
 
@@ -234,47 +234,42 @@ class Images:
 
         The label can have the name of a patient. Each read of a pixel takes its level from this list, thus no other code asks what a photo
         is, and no answer tells that one is there."""
-        if self._can_show_the_label(at):
+        sizes = [(level["size_x"], level["size_y"]) for level in self._file.levels(at)]
+        whole = [] if self._tiff is None else _of_size(self._tiff, self._pages[at], sizes[0])
+        if self._can_show_the_label(at, whole):
             return []
-        return [0, *(place for place in range(1, len(self._file.levels(at))) if self._is_level((at, place), (at, 0)))]
+        return [0, *(place for place in range(1, len(sizes)) if self._is_level(at, place, sizes, whole))]
 
-    def _can_show_the_label(self, at: int) -> bool:
+    def _can_show_the_label(self, at: int, pages: Sequence[dict[int, int]]) -> bool:
         """Whether an image is a photo of the label or of the whole slide, or can be one. The name tells it, a mark in a TIFF, or the slide
         of a Leica scanner. Else a picture in colors with no pixel of a scan can be a photo, when a scan or a larger image is beside it."""
         images = self._file.images
         told = images[at]
-        if told["size_c"] == 1 and _PHOTO_NAME.search(told.get("name") or ""):
+        # The library gives an image with a plane for each color as three channels.
+        is_color = told["samples_per_pixel"] >= 3 or any(tags.get(COLORS) in (_RGB, _YCBCR) for tags in pages)
+        if (is_color or told["size_c"] == 1) and _PHOTO_NAME.search(told.get("name") or ""):
             return True
-        if ((told.get("extra") or {}).get("scn") or {}).get("covers_slide") or self._has_the_mark(at):
+        if ((told.get("extra") or {}).get("scn") or {}).get("covers_slide") or any(map(_is_marked, pages)):
             return True
-        if told["samples_per_pixel"] < 3 or _is_scan(told):
+        if not is_color or _is_scan(told):
             return False
         area = told["size_x"] * told["size_y"]
-        larger = [other for other, one in enumerate(images) if one["size_x"] * one["size_y"] > area]
-        # A file can have its smaller levels as images of their own.
-        if self._tiff and any(self._is_level((at, 0), (other, 0)) for other in larger):
-            return False
-        return bool(larger) or any(_is_scan(one) for one in images)
+        return any(one["size_x"] * one["size_y"] > area or _is_scan(one) for one in images)
 
-    def _has_the_mark(self, at: int) -> bool:
-        """Whether a TIFF marks an image as a photo of the whole slide."""
-        return self._tiff is not None and bool(self._tiff.tags(self._level_pages[at][0]).get(PURPOSE, 0) & _PHOTO_PURPOSE)
-
-    def _is_level(self, one: tuple[int, int], full: tuple[int, int]) -> bool:
-        """Whether a level of an image shows the same as another one. It has the same proportions. In a TIFF, it also has no mark of a
-        photo, and tiles when the other one has them."""
-        level, whole = (self._file.levels(image)[place] for image, place in (one, full))
-        width, height, full_width, full_height = level["size_x"], level["size_y"], whole["size_x"], whole["size_y"]
+    def _is_level(self, at: int, place: int, sizes: Sequence[tuple[int, int]], whole: Sequence[dict[int, int]]) -> bool:
+        """Whether a level of an image shows the same as the full image. It has the same proportions. In a TIFF, it also has no mark of a
+        photo, and tiles when the full image has them. `whole` has the tags of each page of the full image."""
+        (width, height), (full_width, full_height) = sizes[place], sizes[0]
         # A writer rounds each side of a level up or down, by one pixel at most.
         if abs(width * full_height - height * full_width) > full_width + full_height:
             return False
         if self._tiff is None:
             return True
-        try:
-            tags, whole_tags = (self._tiff.tags(self._level_pages[image][place]) for image, place in (one, full))
-        except (KeyError, IndexError):
-            return False
-        return not tags.get(PURPOSE, 0) & _PHOTO_PURPOSE and (TILE_WIDTH in tags or TILE_WIDTH not in whole_tags)
+        # The library names only the page of the first plane. It takes each other plane from a page of the same size, or refuses it.
+        others = self._tiff.of_size(sizes[place]) if len(whole) > 1 else []
+        pages = _of_size(self._tiff, {*self._level_pages[at][place : place + 1], *others}, sizes[place])
+        is_tiled = all(TILE_WIDTH in tags for tags in whole)
+        return bool(pages) and not any(_is_marked(tags) or (is_tiled and TILE_WIDTH not in tags) for tags in pages)
 
     def _check_pages(self, tiff: Pages, at: int, value_bytes: int, smallest: Level | None) -> bool:
         """Refuse what the library shows wrong or cannot hold, and tell whether the image is gray. `smallest` is the level that the reader
@@ -453,6 +448,16 @@ class Images:
             # Two bands do not fit beside a large strip.
             del pixels
         return np.stack(squares)
+
+
+def _of_size(tiff: Pages, places: Iterable[int], size: tuple[int, int]) -> list[dict[int, int]]:
+    """The tags of the pages that have a size."""
+    return [tags for tags in map(tiff.tags, places) if (tags[WIDTH], tags[HEIGHT]) == size]
+
+
+def _is_marked(tags: dict[int, int]) -> bool:
+    """Whether a page of a TIFF says that it is a photo of the whole slide."""
+    return bool(tags.get(PURPOSE, 0) & _PHOTO_PURPOSE)
 
 
 def _is_scan(told: Any) -> bool:
