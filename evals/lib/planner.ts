@@ -21,7 +21,6 @@ export function plannerSeedOf({ study, references, pool, request, brief }: Plann
     const census = queryPackages(pool, {});
     if (!("content" in census)) throw new Error("the pool gives no listing");
     const content = composePlannerSeed({
-        priorPlanBlock: null,
         dataContextBlock: renderDataContext(study === null ? { kind: "pending" } : { kind: "index_roots", indexRoots: [profiledSourceOf(withDownloads(study, references))] }),
         groundingBlock: [renderAvailablePackages(census.content), renderDownloads(true)].join("\n\n"),
         budget: PLANNER_BUDGET,

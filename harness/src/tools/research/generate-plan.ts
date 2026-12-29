@@ -1365,8 +1365,8 @@ export function buildPlannerSearchTools(
 }
 
 /**
- * The seed of the planner: the prior plan when the call revises one, the data context, the census of the packages,
- * and then what the caller gave. Each block is optional where the call holds none.
+ * The seed of the planner: the data context when the call has one, the census of the packages, the budget, and then
+ * what the caller gave.
  */
 export function composePlannerSeed(parts: {
     readonly dataContextBlock: string;
