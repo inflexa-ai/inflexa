@@ -851,23 +851,27 @@ esac
         expect(unselected.calls).toEqual([""]);
     }, 30_000);
 
+    function imageOfRun(calls: readonly string[]): string {
+        const run = present(
+            calls.find((call) => call.startsWith("run ")),
+            "the start of the container",
+        );
+        return present(run.split(" ").at(-1), "the image of the run");
+    }
+
     test("a build with no variable takes the public image by its digest (scenario: The image of a release build)", async () => {
         const { calls } = await startWith("pinned", { INFLEXA_DATA_READER_IMAGE: "" });
-        const image = present(
-            calls
-                .find((call) => call.startsWith("run "))
-                ?.split(" ")
-                .at(-1),
-            "the image of the run",
-        );
+        const image = imageOfRun(calls);
         const [name, digest = ""] = image.split("@sha256:");
         expect([name?.startsWith("ghcr.io/inflexa-ai/data-reader:"), digest.length]).toEqual([true, 64]);
         expect(calls).toContain(`image inspect ${image}`);
     }, 30_000);
 
-    test("the pinned image has no read for the questions of an agent, and the image of a developer has it", async () => {
+    test("only the image with no read for the questions of an agent stops them", async () => {
         const [pinned, own] = await Promise.all([startWith("pinned", { INFLEXA_DATA_READER_IMAGE: "" }), startWith("own")]);
-        expect([pinned.answersAgents, own.answersAgents]).toEqual([false, true]);
+        // Each later image has the read `aggregate`. If this fails after a new pin, remove READER_HAS_AGGREGATE and this test.
+        const hasAggregate = !imageOfRun(pinned.calls).endsWith("@sha256:5786c7eb643b2211f0b6149507400322e0a17c9cfa9e8875a4b64cc41e4919ef");
+        expect([pinned.answersAgents, own.answersAgents]).toEqual([hasAggregate, true]);
     }, 30_000);
 
     test("a start tells its download with the size, and then the start of the container (scenarios: A download of the image, A download with no known size)", async () => {
