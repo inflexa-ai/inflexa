@@ -727,6 +727,64 @@ function plotRightEdge(svg: string): number {
     return edge;
 }
 
+describe("the names of the rows of an export", () => {
+    const named = (count: number) => Array.from({ length: count }, (_, at) => `N${String(at)}`);
+    const rowsOf = (count: number, label: EchartOption = {}): EchartOption => ({
+        yAxis: { type: "category", data: named(count), axisLabel: { interval: 0, ...label } },
+    });
+    const intervalAt = (option: EchartOption, heightPx: number): unknown =>
+        optionAt(optionAt(exportOption(option, 12, 600, heightPx), "yAxis"), "axisLabel").interval;
+
+    it("scenario: Names that cover each other", () => {
+        // 0.8 of 1,480 px holds 75 lines of 15.6 px.
+        expect(intervalAt(rowsOf(5_000), 1_480)).toBe(66);
+        expect(intervalAt(rowsOf(151), 1_480)).toBe(2);
+    });
+
+    it("scenario: The first and the last name print", () => {
+        const texts = svgOf({ ...rowsOf(5_000), xAxis: { type: "value" }, series: [] })
+            .split("</text>")
+            .map((part) => part.slice(part.lastIndexOf(">") + 1))
+            .filter((text) => text.startsWith("N"));
+        expect(texts.length).toBeGreaterThan(10);
+        expect(texts.length).toBeLessThan(80);
+        expect(texts).toContain("N0");
+        expect(texts).toContain("N4999");
+    });
+
+    it("scenario: Names that a person can still read", () => {
+        expect(intervalAt(rowsOf(150), 1_480)).toBe(0);
+    });
+
+    it("the text column of a forest plot prints the rows of the names", () => {
+        const option = { yAxis: [rowsOf(3_000).yAxis, { type: "category", position: "right", data: named(3_000) }] };
+        const [names, texts] = optionsOf(exportOption(option, 12, 600, 400).yAxis).map((axis) => optionAt(axis, "axisLabel").interval);
+        expect(names).toBe(149);
+        expect(texts).toBe(names);
+    });
+
+    it("a panel of a facet counts the lines of its own height", () => {
+        const panel = { ...optionAt(rowsOf(100), "yAxis"), gridIndex: 1 };
+        const option = { grid: [{ height: "80%" }, { height: "20%" }], yAxis: [panel] };
+        expect(optionAt(optionEntry(optionArray(exportOption(option, 12, 600, 400), "yAxis"), 0, "y axis"), "axisLabel").interval).toBe(24);
+    });
+
+    it("an axis whose runtime hides the names, and an axis of values, stay", () => {
+        expect(intervalAt(rowsOf(5_000, { hideOverlap: true }), 1_480)).toBe(0);
+        const values = { yAxis: { type: "value" } };
+        expect(exportOption(values, 12, 600, 400).yAxis).toEqual(values.yAxis);
+    });
+
+    it("scenario: The corners of a radar whose names cover each other", () => {
+        const radarOf = (count: number) => ({ radar: { indicator: named(count).map((name) => ({ name, max: 1 })) } });
+        const namesOf = (count: number): unknown[] =>
+            optionsOf(optionAt(exportOption(radarOf(count), 12, 600, 400), "radar").indicator).flatMap(({ name }) => (name === "" ? [] : [name]));
+        expect(namesOf(82)).toHaveLength(82);
+        expect(namesOf(2_500)).toHaveLength(41);
+        expect(namesOf(2_500).slice(0, 2)).toEqual(["N0", "N61"]);
+    });
+});
+
 describe("the title of a color scale in the column export", () => {
     const TITLE = "Mito reads (%)";
 

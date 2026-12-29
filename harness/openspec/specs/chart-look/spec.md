@@ -136,13 +136,18 @@ A view MUST read at most 16 MiB and at most 500,000 cells in the columns that it
 
 ### Requirement: A look gives facts beside the picture
 
-The result of a drawn view MUST have the member `facts`. Its `rows` give the count `file` of the whole file and the count `shown` after the filters. Its `groups` give the `name` and the `rows` of each group of the chart, at most 50, the largest first. Its `names` are the points that the picture names, at most 100. A name of more than 200 characters MUST be cut. Its `leftOut` names each of `axes`, `camera`, `labels`, `look`, and `selection` that the view sets and that the picture does not show. When a figure draws only a part of its table, for example an oncoprint of more genes than fit, its `cut` MUST say which part. The oncoprint of a view that names no genes MUST draw the most altered genes first, and a tie goes by the name, with the gene that has no name last. For more than 60 genes it MUST draw the first 30. An oncoprint that names 1 to 60 `genes` MUST draw these in their order.
+The result of a drawn view MUST have the member `facts`. Its `rows` give the count `file` of the whole file and the count `shown` after the filters. Its `groups` give the `name` and the `rows` of each group of the chart, at most 50, the largest first. Its `names` are the points that the picture names, at most 100. A name of more than 200 characters MUST be cut. Its `leftOut` names each of `axes`, `camera`, `labels`, `look`, and `selection` that the view sets and that the picture does not show. When a figure draws only a part of its table, for example an oncoprint of more genes than fit, its `cut` MUST say which part. When the picture prints only some of the names of a y axis or of a radar, `cut` MUST say so. The oncoprint of a view that names no genes MUST draw the most altered genes first, and a tie goes by the name, with the gene that has no name last. For more than 60 genes it MUST draw the first 30. An oncoprint that names 1 to 60 `genes` MUST draw these in their order.
 
 #### Scenario: The groups of a volcano plot
 
 - **GIVEN** 3 genes up, 2 genes down, and 5 others after the filters
 - **WHEN** the agent draws the volcano plot
 - **THEN** the facts give the counts 3, 2, and 5, and the names of the labeled genes
+
+#### Scenario: A picture with some of its names
+
+- **WHEN** the agent draws a forest plot with 200 terms
+- **THEN** `cut` says `the picture prints only some of the 200 names`
 
 #### Scenario: An oncoprint of more genes than fit
 

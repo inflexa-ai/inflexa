@@ -828,6 +828,19 @@ describe("a view has a bounded draw", () => {
         expect((await tools().draw(viewOf(path, chart))).shown).toBe(true);
     });
 
+    it.each([
+        ["a swimmer plot", { type: "swimmer", y: "pair", low: "from", high: "to" }, 400, "the picture prints only some of the 200 names"],
+        ["a forest plot", { type: "forest", y: "name", x: "value", low: "low", high: "high" }, 200, "the picture prints only some of the 200 names"],
+        ["a radar chart", { type: "radar", x: "pair", y: "value", group: "arm" }, 400, "the picture prints only some of the 200 names"],
+        ["a swimmer plot with names that a person can read", { type: "swimmer", y: "pair", low: "from", high: "to" }, 40, undefined],
+    ])("scenario: The facts say that names are not in the picture: %s", async (_name, chart, rows, cut) => {
+        await writeFile(join(root, "names.csv"), manyRows(rows));
+        const result = await tools().draw(viewOf("names.csv", chart));
+
+        expect(result).toMatchObject({ shown: true });
+        expect("views" in result && result.views?.[0]?.facts?.cut).toBe(cut);
+    });
+
     it("the corners that have no value count, because each one has a place in the drawing", async () => {
         // 200 polygons over 400 axes, with one value on each axis.
         const rows = Array.from({ length: 400 }, (_, i) => ({ axis: `A${String(i)}`, polygon: `P${String(i % 200)}`, value: 1 }));

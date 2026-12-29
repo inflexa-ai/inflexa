@@ -167,6 +167,12 @@ The derived option MUST carry no toolbox. The derivation removes the toolbox tha
 ### Requirement: A dense category axis prints the labels that its plot holds
 The renderer MUST thin the upright x labels of a report chart after the layout discipline. One label takes 1.3 times the text size. The plot holds `fit = floor(width / line)` labels. An axis with more categories than `fit` MUST take the interval `ceil(count / fit) − 1`. The width is the page body of 600 px less the side margins of the grid. A facet panel uses its own width. A thinned chart with no tooltip MUST get the axis tooltip, thus a reader can name each bar. The export MUST calculate the interval again at 0.8 times its width and at its text size. The chat display keeps the interval 0.
 
+An export and the picture of a view MUST also thin the names of a y axis, and the names around a radar, when more than two of them stand on one line of text. They MUST then print at most the names that 0.8 times the height holds. A y axis MUST keep its first and its last name, and the text columns of a forest plot MUST keep the same rows as its names. Names that stand closer than a line and that a person can still read all print. An axis whose overlapping names the runtime hides, as on a heatmap, does not change.
+
+#### Scenario: Names that cover each other
+- **WHEN** a swimmer plot of 5,000 patients draws as a picture
+- **THEN** the picture has fewer than 80 names, and the first and the last patient are two of them
+
 #### Scenario: A bar of 200 samples thins its labels
 - **WHEN** the caller derives a bar over 200 samples
 - **THEN** the labels turn 90 degrees, and the axis prints 29 labels

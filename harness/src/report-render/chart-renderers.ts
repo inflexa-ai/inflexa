@@ -424,6 +424,59 @@ function fittedCategories(axis: unknown, textPx: number, widthPx: number): unkno
     return { ...fields, axisLabel: { ...label, rotate, ...interval } };
 }
 
+/** With this many names for each line of text, two names cover each other and nobody reads them. */
+const COVERED_NAMES = 2;
+
+/**
+ * The label interval of names that stand one under the other on a height. Names that a person can still read all print, also when
+ * they stand close.
+ */
+function coveredInterval(lines: number, textPx: number, heightPx: number): number {
+    const interval = categoryInterval(lines, textPx, heightPx * LABEL_ROOM);
+    return interval < COVERED_NAMES ? 0 : interval;
+}
+
+/** One y axis of categories, thinned to the names that the height of its grid holds when they cover each other. */
+function fittedRows(axis: unknown, grid: unknown, textPx: number, heightPx: number): unknown {
+    const fields = parseUnknownRecord(axis);
+    if (fields === undefined || fields.type !== "category" || !isUnknownArray(fields.data)) return axis;
+    const label = parseUnknownRecord(fields.axisLabel) ?? {};
+    // The runtime hides the names of such an axis itself, and a figure can hide its own texts with them.
+    if (label.hideOverlap === true) return axis;
+    // A figure can wrap a long name into more lines.
+    const lines = fields.data.reduce((sum: number, name) => sum + textOf(name).split("\n").length, 0);
+    const interval = coveredInterval(lines, textPx, gridSpan(grid, axis, "height", heightPx));
+    return interval === 0 ? axis : { ...fields, axisLabel: { ...label, interval, showMinLabel: true, showMaxLabel: true } };
+}
+
+/** Each y axis of an option, with the names that its height holds. */
+function fittedRowAxes(axes: unknown, grid: unknown, textPx: number, heightPx: number): unknown {
+    if (!isUnknownArray(axes)) return fittedRows(axes, grid, textPx, heightPx);
+    return axes.map((axis: unknown) => fittedRows(axis, grid, textPx, heightPx));
+}
+
+/** The count of the rows, or of the corners of a radar, whose names an export prints only in part. `undefined`: it leaves out no name. */
+export function thinnedNames({ yAxis, grid, radar }: Record<string, unknown>, textPx: number, heightPx: number): number | undefined {
+    const axes: readonly unknown[] = isUnknownArray(yAxis) ? yAxis : [yAxis];
+    const thinned = axes.find((axis) => fittedRows(axis, grid, textPx, heightPx) !== axis);
+    const names = thinned === undefined ? undefined : parseUnknownRecord(thinned)?.data;
+    if (isUnknownArray(names)) return names.length;
+    const corners = fittedCorners(radar, textPx, heightPx) === radar ? undefined : parseUnknownRecord(radar)?.indicator;
+    return isUnknownArray(corners) ? corners.length : undefined;
+}
+
+/** A radar whose names cover each other, with the names that its two sides hold. The last corner stands beside the first one, thus its name can go. */
+function fittedCorners(radar: unknown, textPx: number, heightPx: number): unknown {
+    const fields = parseUnknownRecord(radar);
+    if (fields === undefined || !isUnknownArray(fields.indicator)) return radar;
+    const interval = coveredInterval(fields.indicator.length, textPx, 2 * heightPx);
+    if (interval === 0) return radar;
+    const indicator = fields.indicator.map((corner: unknown, place: number) =>
+        place % (interval + 1) === 0 ? corner : { ...parseUnknownRecord(corner), name: "" },
+    );
+    return { ...fields, indicator };
+}
+
 /** The share of the scale band that one line of a scale title can fill. The rest keeps a gap to the plot. */
 const SCALE_TITLE_ROOM = 0.8;
 
@@ -453,23 +506,23 @@ function wrappedTitle(title: string, textPx: number, widthPx: number): string {
 }
 
 /**
- * The width in pixels of the grid that one axis draws in. A facet states the width of each grid in percent of
- * the chart, and a chart of one grid spans the export width.
+ * The width or the height in pixels of the grid that one axis draws in. A facet states them for each grid in percent of
+ * the chart, and a chart of one grid spans the export.
  */
-function gridWidth(grid: unknown, axis: unknown, widthPx: number): number {
+function gridSpan(grid: unknown, axis: unknown, side: "width" | "height", exportPx: number): number {
     const axisFields = parseUnknownRecord(axis);
     const place = axisFields !== undefined && typeof axisFields.gridIndex === "number" ? axisFields.gridIndex : 0;
     const entry = isUnknownArray(grid) ? grid[place] : grid;
-    const width = parseUnknownRecord(entry)?.width;
-    if (typeof width === "string" && width.endsWith("%")) return (widthPx * Number.parseFloat(width)) / 100;
-    if (typeof width === "number") return width;
-    return widthPx;
+    const span = parseUnknownRecord(entry)?.[side];
+    if (typeof span === "string" && span.endsWith("%")) return (exportPx * Number.parseFloat(span)) / 100;
+    if (typeof span === "number") return span;
+    return exportPx;
 }
 
 /** One x axis, or each x axis of a facet, with its category labels fitted to the width of its own grid. */
 function fittedAxes(axes: unknown, grid: unknown, textPx: number, widthPx: number): unknown {
-    if (!Array.isArray(axes)) return fittedCategories(axes, textPx, gridWidth(grid, axes, widthPx));
-    return axes.map((axis: unknown) => fittedCategories(axis, textPx, gridWidth(grid, axis, widthPx)));
+    if (!Array.isArray(axes)) return fittedCategories(axes, textPx, gridSpan(grid, axes, "width", widthPx));
+    return axes.map((axis: unknown) => fittedCategories(axis, textPx, gridSpan(grid, axis, "width", widthPx)));
 }
 
 /**
@@ -674,6 +727,8 @@ export function exportOption(option: Record<string, unknown>, textPx: number, wi
     if (out.yAxis !== undefined) out.yAxis = scaledAxes(out.yAxis, scale);
     if (Array.isArray(out.graphic)) out.graphic = out.graphic.map((element: unknown) => scaledGraphic(element, scale));
     if (out.xAxis !== undefined) out.xAxis = fittedAxes(out.xAxis, out.grid, textPx, widthPx);
+    if (out.yAxis !== undefined) out.yAxis = fittedRowAxes(out.yAxis, out.grid, textPx, heightPx);
+    if (out.radar !== undefined) out.radar = fittedCorners(out.radar, textPx, heightPx);
     if (Array.isArray(out.visualMap)) out.visualMap = out.visualMap.map((map: unknown) => stillScale(map, textPx, widthPx));
     else if (out.visualMap !== undefined) out.visualMap = stillScale(out.visualMap, textPx, widthPx);
     const gridFields = parseUnknownRecord(out.grid);

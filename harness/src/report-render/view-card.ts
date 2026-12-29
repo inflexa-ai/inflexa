@@ -7,6 +7,7 @@
 import type { PresentationFigure } from "../contracts/chat-parts.js";
 import { svgPng } from "../lib/svg-png.js";
 import { loadChartRuntime, plottedPoints, renderChartSvg, thinPointLayers } from "./chart-export.js";
+import { thinnedNames } from "./chart-renderers.js";
 import type { ChartRow } from "./chart.js";
 import { deriveView, type CountedTable } from "./derive-view.js";
 import { CHART_GROUND, chartPageSize, SCATTER_CROWD_ROWS, type ChartExportSize } from "./design.js";
@@ -92,7 +93,10 @@ export async function viewCard({ title, view, limits, wasm, fonts }: ViewCardInp
         card = cardOf(image, figure) ?? cardOf(marks) ?? cardOf(image);
     }
     if (card === undefined) return { kind: "over_marks", detail: `the picture of the chart is too large for the chat; ${FEWER_MARKS}` };
-    return { kind: "card", card, png: picture.png, facts };
+    const names = thinnedNames(option, size.textPx, size.heightPx);
+    if (names === undefined) return { kind: "card", card, png: picture.png, facts };
+    const some = `the picture prints only some of the ${names.toLocaleString("en-US")} names`;
+    return { kind: "card", card, png: picture.png, facts: { ...facts, cut: facts.cut === undefined ? some : `${facts.cut}, and ${some}` } };
 }
 
 function tableOf({ columns, rows, hasTypes, categories }: ViewFileRows): ViewTable {
