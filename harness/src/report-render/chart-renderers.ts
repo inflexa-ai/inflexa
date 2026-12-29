@@ -220,29 +220,34 @@ export function outlineRenderer(_params: RenderParams, api: RenderApi): Rendered
 /**
  * Draw one oncoprint cell.
  *
- * An item is `[x, y, class]`. `x` and `y` are the places of the sample and the gene on the two category axes,
- * and `class` is the place of the alteration class in the `colors` list of the payload, or `-1` for a cell
- * with no alteration. Each cell draws the `ground` color of the payload over its band less one gap. An altered
- * cell adds one glyph in the color of its class: the width of the ground and a share of its height, centered.
+ * An item is `[x, y, class]`, or `[x, y, class, second class]`. `x` and `y` are the places of the sample and the
+ * gene on the two category axes, and `class` is the place of the alteration class in the `colors` list of the
+ * payload, or `-1` for a cell with no alteration. Each cell draws the `ground` color of the payload over its band
+ * less one gap. An altered cell adds one glyph in the color of its class: the width of the ground and a share of
+ * its height, centered. Two classes share the glyph, the first one at the top. An app with an older harness reads
+ * the first three values, thus `class` always names a class that the cell has.
  */
 export function cellGlyphRenderer(params: RenderParams, api: RenderApi): RenderedElement {
     const payload = params.itemPayload ?? {};
-    const colors = Array.isArray(payload.colors) ? payload.colors : [];
+    const colors = isUnknownArray(payload.colors) ? payload.colors : [];
     const ground = typeof payload.ground === "string" ? payload.ground : CHART_INK;
     const center = api.coord([api.value(0), api.value(1)]);
-    const klass = api.value(2);
     const band = api.size([1, 1]);
     const width = band[0] - Math.min(CELL_GAP_PX, band[0] * CELL_GAP_MAX_SHARE);
     const height = band[1] - Math.min(CELL_GAP_PX, band[1] * CELL_GAP_MAX_SHARE);
     const children: RenderedElement[] = [
         { type: "rect", shape: { x: center[0] - width / 2, y: center[1] - height / 2, width, height }, style: { fill: ground } },
     ];
-    if (klass >= 0 && klass < colors.length) {
-        const glyph = height * CELL_GLYPH_SHARE;
+    // An option can come from outside, thus a color of another type draws nothing and is not converted.
+    const first = colors[api.value(2)];
+    const fills = typeof first === "string" ? [first, colors[api.value(3)]].filter((color) => typeof color === "string") : [];
+    const glyph = height * CELL_GLYPH_SHARE;
+    for (const [place, fill] of fills.entries()) {
+        const part = glyph / fills.length;
         children.push({
             type: "rect",
-            shape: { x: center[0] - width / 2, y: center[1] - glyph / 2, width, height: glyph },
-            style: { fill: String(colors[klass]) },
+            shape: { x: center[0] - width / 2, y: center[1] - glyph / 2 + place * part, width, height: part },
+            style: { fill },
         });
     }
     return { type: "group", children };

@@ -2,7 +2,8 @@
  * The oncoprint: the alteration matrix of a cohort, genes by samples.
  *
  * The canonical design is the one of cBioPortal, ComplexHeatmap, and maftools. Each cell draws a gray ground,
- * and an altered cell adds one glyph in the color of its class. A bar over the matrix draws the alteration
+ * and an altered cell adds one glyph in the color of its class. A real MAF often has more than one mutation of a
+ * gene in a sample: two classes share the glyph, and more than two draw as `Multi_Hit`. A bar over the matrix draws the alteration
  * count of each sample, stacked by class, and a bar at the right draws the share of altered samples of each
  * gene with its percent text. A cohort holds too many samples for their names, thus the names hide and the
  * axis title states the count.
@@ -36,6 +37,7 @@ import {
     MUTED_CHART_COLOR,
 } from "../design.js";
 import type { RenderProblem } from "../types.js";
+import { shortText } from "../view-facts.js";
 import {
     categoryAxis,
     categoryName,
@@ -151,29 +153,47 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
     const genes = mostAltered(allGenes.value, altered, Math.floor(CHART_SLOT_LIMIT / samples.value.length));
     const cut = genes.length < allGenes.value.length ? `the ${genes.length} most altered of ${allGenes.value.length} genes` : undefined;
 
-    const cells = classCells(context.blockId, rows, sample.value.column, gene.value.column, klass.value.column);
-    if (cells.isErr()) return err(cells.error);
-    const tracks = sampleTracks(context, rows, sample.value.column, block.encoding?.tracks ?? []);
-    if (tracks.isErr()) return err(tracks.error);
-    const classes = legendClasses(rows, klass.value.column);
-    for (const column of [klass.value.column, ...(block.encoding?.tracks ?? [])]) {
-        const tooMany = classFault(context.blockId, column, legendClasses(rows, column));
+    const stated = legendClasses(rows, klass.value.column);
+    for (const [column, names] of [
+        [klass.value.column, stated] as const,
+        ...(block.encoding?.tracks ?? []).map((track) => [track, legendClasses(rows, track)] as const),
+    ]) {
+        const tooMany = classFault(context.blockId, column, names);
         if (tooMany !== undefined) return err(tooMany);
     }
+    const cells = classCells(rows, new Set(genes), sample.value.column, gene.value.column, klass.value.column);
+    const tracks = sampleTracks(context, rows, sample.value.column, block.encoding?.tracks ?? []);
+    if (tracks.isErr()) return err(tracks.error);
+    const drawn = [...cells.values()].some(isMultiHit) ? [...stated, MULTI_HIT] : stated;
+    const classes = legendClasses(
+        drawn.map((name) => ({ name })),
+        "name",
+    );
     const trackValues = firstAppearance(tracks.value.flatMap((track) => samples.value.flatMap((name) => track.values.get(String(name)) ?? [])));
     const legendColors = classColors([...classes, ...trackValues]);
     const colors = legendColors.slice(0, classes.length);
     const places = new Map(classes.map((name, place) => [name, place]));
 
+    /** The places of the one or two classes that a cell draws. */
+    const glyphOf = (names: ReadonlySet<string>): number[] =>
+        (isMultiHit(names) ? [MULTI_HIT] : [...names]).map((name) => places.get(name) ?? -1).sort((a, b) => a - b);
+    const classTexts = classes.map((name) => [name, shortText(categoryName(name))] as const);
+    const textOfCell = (names: ReadonlySet<string>): string => {
+        const text = classTexts.flatMap(([name, short]) => (names.has(name) && (names.size === 1 || name !== MULTI_HIT) ? [short] : [])).join(", ");
+        return shortText(names.size > 1 && isMultiHit(names) ? `${categoryName(MULTI_HIT)} (${text})` : text);
+    };
+    const sampleTexts = samples.value.map((name) => shortText(String(name)));
+    const hasPair = [...cells.values()].some((names) => names.size > 1 && !isMultiHit(names));
     const data: Array<number[] | { name: string; value: number[] }> = [];
     for (const [geneIndex, geneName] of genes.entries()) {
+        const geneText = shortText(String(geneName));
         for (const [sampleIndex, sampleName] of samples.value.entries()) {
-            const name = cells.value.get(cellKey(sampleName, geneName));
-            if (name === undefined) {
+            const names = cells.get(cellKey(sampleName, geneName));
+            if (names === undefined) {
                 data.push([sampleIndex, geneIndex, -1]);
                 continue;
             }
-            data.push({ name: `${String(geneName)}, ${String(sampleName)}: ${categoryName(name)}`, value: [sampleIndex, geneIndex, places.get(name) ?? -1] });
+            data.push({ name: `${geneText}, ${sampleTexts[sampleIndex] ?? ""}: ${textOfCell(names)}`, value: [sampleIndex, geneIndex, ...glyphOf(names)] });
         }
     }
 
@@ -216,6 +236,9 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
                 type: "custom",
                 renderItem: CELL_GLYPH_RENDERER,
                 itemPayload: { colors, ground: CELL_GROUND_COLOR },
+                // The runtime counts the values of the first item only. The hash of a saved chart reads the series, thus a
+                // matrix with one class in each cell keeps the series that it had.
+                dimensions: hasPair ? ["sample", "gene", "class", "second class"] : undefined,
                 xAxisIndex: 0,
                 yAxisIndex: 0,
                 encode: { x: 0, y: 1 },
@@ -296,27 +319,30 @@ function cellKey(sample: Cell | undefined, gene: Cell | undefined): string {
     return JSON.stringify([typeof sample, String(sample), typeof gene, String(gene)]);
 }
 
-/**
- * The class of each altered cell. A cell that two rows name with a class has no one glyph, thus it refuses:
- * the MAF standard states `Multi_Hit` for it.
- */
-function classCells(blockId: string, rows: readonly ChartRow[], sample: string, gene: string, klass: string): Result<Map<string, string>, RenderProblem> {
-    const cells = new Map<string, string>();
+/** The class of a cell with more classes than one glyph shows. */
+const MULTI_HIT = "Multi_Hit";
+
+/** Three colors in one cell of a few pixels do not read. A table can also state the class itself, and it then names each other one. */
+const isMultiHit = (names: ReadonlySet<string>): boolean => names.size > 2 || names.has(MULTI_HIT);
+
+/** The classes of each altered cell of some genes. */
+function classCells(
+    rows: readonly ChartRow[],
+    genes: ReadonlySet<Cell | undefined>,
+    sample: string,
+    gene: string,
+    klass: string,
+): ReadonlyMap<string, ReadonlySet<string>> {
+    const cells = new Map<string, Set<string>>();
     for (const row of rows) {
         const name = classOf(row, klass);
-        if (name === undefined) continue;
+        if (name === undefined || !genes.has(row[gene])) continue;
         const key = cellKey(row[sample], row[gene]);
-        if (cells.has(key)) {
-            return err(
-                chartProblem(
-                    blockId,
-                    `The oncoprint holds the gene "${String(row[gene])}" and the sample "${String(row[sample])}" with two classes. One cell draws one class, thus the table states "Multi_Hit" for a gene with more than one class in a sample.`,
-                ),
-            );
-        }
-        cells.set(key, name);
+        const names = cells.get(key) ?? new Set<string>();
+        names.add(name);
+        cells.set(key, names);
     }
-    return ok(cells);
+    return cells;
 }
 
 /** Each class is one series over all samples, thus their product must stay small. The standard of the MAF files has fewer than 20. */
@@ -385,7 +411,8 @@ function countSeries(
         barCategoryGap: "10%",
         itemStyle: { color: colors[index] },
         tooltip: { formatter: "{b}<br/>{a}: {c}" },
-        data: counts[index],
+        // The class of the cells with many mutations can have no row. Its series gives only the entry of the legend.
+        data: counts[index]?.some((count) => count !== null) === true ? counts[index] : [],
     }));
 }
 

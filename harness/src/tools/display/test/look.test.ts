@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -50,6 +50,7 @@ beforeAll(async () => {
     const pngOf = async (widthPx: number) => (await createDrawSvg()(new TextEncoder().encode(SVG), widthPx))._unsafeUnwrap();
     await writeFiles(root, {
         "own/de.csv": "gene,x,y\nISG15,1,2\nMYC,2,3\nTP53,3,4\n",
+        "own/data_mutations.txt": await readFile(new URL("../../../report-render/__fixtures__/tcga-laml.maf", import.meta.url)),
         "own/doc.pdf": "%PDF",
         "own/small.png": await pngOf(200),
         "own/large.png": await pngOf(4_000),
@@ -88,6 +89,15 @@ describe("look", () => {
         const { result, box } = await look({ kind: "table", path: "de.csv" }, open);
 
         expect(result).toMatchObject({ outcome: "looked", facts: { rows: { file: 3, shown: 2 } } });
+        expect(box?.widthPx).toBeGreaterThan(0);
+    });
+
+    it("scenario: A real MAF with more than one mutation of a gene in a sample", async () => {
+        const chart = { type: "oncoprint", x: "Tumor_Sample_Barcode", y: "Hugo_Symbol", value: "Variant_Classification" };
+
+        const { result, box } = await look({ kind: "table", path: "data_mutations.txt", chart });
+
+        expect(result).toMatchObject({ outcome: "looked", facts: { rows: { file: 234, shown: 234 } } });
         expect(box?.widthPx).toBeGreaterThan(0);
     });
 

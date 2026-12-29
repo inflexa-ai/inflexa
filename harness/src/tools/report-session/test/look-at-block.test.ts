@@ -1,6 +1,7 @@
 /** The tests of the look tool, over a session in memory and the picture library of the installation. */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ import { computeSha256 } from "../../../lib/fs-helpers.js";
 import { withDrawingSlot } from "../../../lib/host-workers.js";
 import type { DraftBlock, DraftDocument } from "../../../report-model/draft.js";
 import { createFixtureResolver } from "../../../report-model/fixture-resolver.js";
+import { parseDelimited } from "../../../report-model/production-resolver.js";
 import type { ReportSnapshot } from "../../../report-model/reference-resolver.js";
 import { CHART_PAGE_WIDTH_PX } from "../../../report-render/design.js";
 import { imageBox } from "../../../report-render/figure-image.js";
@@ -27,8 +29,11 @@ const FIGURES = {
     "figures/large.png": Buffer.alloc(3_000_000),
 };
 const hashOf = (path: keyof typeof FIGURES): string => computeSha256(FIGURES[path]);
+/** The rows of a real MAF, in which a gene of a sample can have more than one mutation. */
+const mafRows = () => parseDelimited(readFileSync(new URL("../../../report-render/__fixtures__/tcga-laml.maf", import.meta.url), "utf8"), "\t") ?? [];
 const snapshot: ReportSnapshot = {
     artifacts: {
+        "data/data_mutations.tsv": { hash: "sha256:bb", rows: mafRows() },
         "data/x.csv": {
             hash: "sha256:aa",
             rows: [
@@ -162,6 +167,18 @@ describe("the look at a block", () => {
         (await held)._unsafeUnwrap();
         expect(result && detailOf(result._unsafeUnwrap())).toBe("the picture did not draw (aborted)");
     }, 20_000);
+
+    it("shows the oncoprint of a real MAF with more than one mutation of a gene in a sample", async () => {
+        const oncoprint: ChartBlock = {
+            kind: "chart",
+            id: "onco",
+            chartType: "oncoprint",
+            encoding: { x: "Tumor_Sample_Barcode", y: "Hugo_Symbol", value: "Variant_Classification" },
+            binding: { kind: "artifact-table", path: "data/data_mutations.tsv", hash: "sha256:bb" },
+        };
+        const session = memorySession("t1", draft(oncoprint, ...PROSE), snapshot);
+        expect(await look(session, "onco")).toMatchObject({ outcome: "looked", blocks: [{ blockId: "onco", shown: true }] });
+    });
 
     it("stops at the total size of one look, and a smaller picture after it still shows", async () => {
         const large = ["l1", "l2", "l3", "l4"].map((id) => figure(id, "figures/large.png"));

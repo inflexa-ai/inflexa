@@ -317,7 +317,7 @@ export const VIEW_CHARTS = {
         type: z.literal("oncoprint").describe("One row for each alteration. A row with an empty `value` is a sample with none."),
         x: column("The sample."),
         y: column("The gene."),
-        value: column("The class, for example `Missense_Mutation`, or `Multi_Hit` for more than one."),
+        value: column("The class, for example `Missense_Mutation`."),
         tracks: z.array(column()).min(1).max(4).optional().describe("Strips over the matrix, for example the subtype of a sample."),
     }),
     lollipop: z.strictObject({

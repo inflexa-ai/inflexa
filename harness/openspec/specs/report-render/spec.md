@@ -725,6 +725,7 @@ The figure computes no summary.
 An `oncoprint` chart MUST draw the alteration matrix of cBioPortal, ComplexHeatmap, and maftools. The figure reads the `x` channel for the sample and the `y` channel for the gene. It also reads the `value` channel for the alteration class, and the optional `tracks` channel.
 
 - Each cell of one gene and one sample draws a gray ground through the `cell-glyph` renderer. An altered cell adds one glyph in the color of its class. The glyph has the width of the ground and a part of its height.
+- One cell can have more than one mutation, as a real MAF often has. Two mutations of one class draw as this class. Two classes share the glyph, one over the other in the order of the legend. More than two classes draw as `Multi_Hit`, also when no row of the table has this class. A stated `Multi_Hit` draws as it is, also beside another class. The text of the cell names the gene, the sample, and each class, and each of these three parts has at most 200 characters. An app with an older harness draws the first of the two classes.
 - Each common class of the MAF standard takes a fixed color. Seven classes take the Okabe-Ito colors, and `Multi_Hit` takes black. A class that the fixed map does not hold takes the next color of the wide palette that the map does not use.
 - A bar over the matrix draws the alteration count of each sample, stacked by class. The bar shares the sample axis of the matrix.
 - A bar at the right of the matrix draws the altered share of each gene, with its percent text at the end of the bar. The bar shares the gene axis of the matrix.
@@ -746,7 +747,6 @@ The figure MUST refuse each of these faults, and the problem names the cause:
 
 - a block with no `x`, `y`, or `value` channel
 - a transform on a channel, or an order on the `value` channel
-- two rows with a class for one gene and one sample. One cell draws one class, and the MAF standard states `Multi_Hit` for such a cell.
 - a track column that holds two values for one sample
 - more samples than the slot bound of the design source, and the problem names the count
 
@@ -792,9 +792,14 @@ The figure MUST refuse each of these faults, and the problem names the cause:
 - **WHEN** the table names one gene and 100,001 samples
 - **THEN** the render returns a `RenderProblem` that states 100001 samples
 
-#### Scenario: Two classes in one cell refuse
-- **WHEN** two rows name the gene `FLT3` and one sample with two classes
-- **THEN** the render returns a `RenderProblem` that names the gene, the sample, and `Multi_Hit`
+#### Scenario: Two classes in one cell
+- **WHEN** a real MAF has a `Missense_Mutation` and a `Splice_Site` of the gene `DNMT3A` in one sample
+- **THEN** the cell draws the two colors over each other, and its text names the two classes
+- **AND** the bar over the matrix counts two mutations, and the bar at the right counts the sample one time
+
+#### Scenario: Three classes in one cell
+- **WHEN** a real MAF has three classes of the gene `CEBPA` in one sample
+- **THEN** the cell draws the color of `Multi_Hit`, the legend names it, and the text of the cell names the three classes
 
 ### Requirement: The lollipop figure
 A `lollipop` chart MUST draw the mutation plot of maftools and of the cBioPortal mutation view. The figure reads the `x` channel for the amino-acid position and the `y` channel for the count. It also reads the optional `group` channel for the class, the optional `label` channel, and the optional track.
