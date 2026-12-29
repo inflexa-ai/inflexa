@@ -5,6 +5,9 @@ import { open } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
+import { diskVersionOf } from "@inflexa-ai/harness/workspace/confined-open.js";
+import type { AskDataReader, DataReaderQuestion } from "@inflexa-ai/harness/workspace/data-reader.js";
+import type { ViewSession } from "@inflexa-ai/harness/workspace/project-view.js";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
@@ -16,6 +19,7 @@ import { present } from "../../lib/present.ts";
 import { asStr256 } from "../../lib/types.ts";
 import { workspaceRootForAnalysisId } from "../../modules/analysis/output.ts";
 import { writeMarker } from "../../modules/anchor/marker.ts";
+import { askReaderOnDisk } from "../../modules/harness/reader_questions.ts";
 import { readerRunArgs, type OnReaderStep, type ReaderFault, type RunningReader } from "../../modules/infra/reader_container.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../test_support/db.ts";
 import { errorBody } from "../../test_support/response_body.ts";
@@ -62,7 +66,9 @@ function standIn(over: Partial<DataReaderOpts> = {}): StandIn {
             hostname: "127.0.0.1",
             port: 0,
             fetch: async (request) => {
-                const { grant, read } = z.object({ grant: z.string(), read: z.string() }).parse(await request.json());
+                const { grant, read } = z
+                    .object({ grant: z.string(), read: z.union([z.string(), z.object({ kind: z.string() })]) })
+                    .parse(await request.json());
                 if (read === "unsupported") return Response.json({ error: "unsupported" }, { status: 422 });
                 const [head = "", claims = "", signature = ""] = grant.split(".");
                 const { keys } = keysSchema.parse(await (await fetch(`${storageOrigin}/keys`)).json());
@@ -81,6 +87,7 @@ function standIn(over: Partial<DataReaderOpts> = {}): StandIn {
                 if (range.status === 404 || range.status === 412) return Response.json({ error: "file_changed" }, { status: 409 });
                 expect(range.status).toBe(206);
                 expect(range.headers.get("Content-Range")).toBe(`bytes 2-${file.size - 1}/${file.size}`);
+                if (typeof read !== "string") return Response.json({ asked: read, bytes: await range.text() });
                 return new Response(await range.arrayBuffer(), { headers: { "Content-Type": "application/octet-stream", "X-Internal": "1" } });
             },
         });
@@ -198,6 +205,80 @@ describe("the grant", () => {
         expect(await refusal({ path: file, analysisId: "absent" })).toEqual([404, "not_found"]);
         const same = await app.opened(file);
         expect((await app.grant({ path: file, within: folder, versionTag: same.versionTag })).status).toBe(200);
+    });
+});
+
+describe("a question of an agent", () => {
+    const session: ViewSession = { identity: { user: "u1", org: "local" }, scope: { kind: "analysis", analysisId: "a1", projectId: "p1" }, auth: {} };
+    const signal = new AbortController().signal;
+
+    async function askerOver(app: Client): Promise<{ readonly ask: AskDataReader; readonly version: string }> {
+        const roots = { resolveWorkspaceRoot: () => Promise.resolve(folder), resolveProjectView: () => Promise.reject(new Error("no view")) };
+        return { ask: askReaderOnDisk(roots, app.reader.ask), version: await versionNow() };
+    }
+
+    async function versionNow(): Promise<string> {
+        const handle = await open(file);
+        const facts = await handle.stat({ bigint: true });
+        await handle.close();
+        return diskVersionOf(facts);
+    }
+
+    const questionOf = (path: string, version: string): DataReaderQuestion => ({
+        root: { kind: "own" },
+        file: { path, version, size: CONTENT.length },
+        read: { kind: "facts" },
+        signal,
+    });
+
+    test("the reader answers about the file at the asked version (scenario: A question about a file)", async () => {
+        const { ask, version } = await askerOver(client(standIn().opts));
+        const answer = await ask(session, questionOf("study.h5ad", version));
+        expect(answer._unsafeUnwrap()).toEqual({ asked: { kind: "facts" }, bytes: CONTENT.slice(2) });
+    });
+
+    test("another version, and a link that leaves the folder, give no answer (scenarios: A file that changed, A link out of the folder)", async () => {
+        const reader = standIn();
+        const { ask, version } = await askerOver(client(reader.opts));
+        writeFileSync(file, `${CONTENT}c,3\n`);
+        expect((await ask(session, questionOf("study.h5ad", version)))._unsafeUnwrapErr()).toEqual({ type: "changed" });
+        symlinkSync(join(homedir(), ".profile"), join(folder, "link.h5ad"));
+        expect((await ask(session, questionOf("link.h5ad", version)))._unsafeUnwrapErr()).toEqual({ type: "out_of_scope" });
+        expect((await ask(session, questionOf("absent.h5ad", version)))._unsafeUnwrapErr()).toEqual({ type: "not_found" });
+        expect(reader.started()).toBe(0);
+    });
+
+    test("a write during the answer gives no answer (scenario: A file that changed)", async () => {
+        const roots = { resolveWorkspaceRoot: () => Promise.resolve(folder), resolveProjectView: () => Promise.reject(new Error("no view")) };
+        const ask = askReaderOnDisk(roots, () => {
+            writeFileSync(file, CONTENT.replace("a,1", "a,7"));
+            return Promise.resolve(ok({ matching: 2 }));
+        });
+        expect((await ask(session, questionOf("study.h5ad", await versionNow())))._unsafeUnwrapErr()).toEqual({ type: "changed" });
+    });
+
+    test("a fault of the disk names no path of this machine (scenario: A file that cannot be read)", async () => {
+        const roots = {
+            resolveWorkspaceRoot: () => Promise.reject(new Error(`ENOENT: ${folder}`)),
+            resolveProjectView: () => Promise.reject(new Error("no view")),
+        };
+        const ask = askReaderOnDisk(roots, () => Promise.resolve(ok({})));
+        expect((await ask(session, questionOf("study.h5ad", "v")))._unsafeUnwrapErr()).toEqual({ type: "unavailable", message: "The file could not be read." });
+    });
+
+    test("many questions close no file of a page (scenario: Many questions beside the files of a page)", async () => {
+        const app = client(standIn().opts);
+        const first = await app.opened(file);
+        for (let i = 1; i < 64; i += 1) await app.opened(file);
+        const { ask, version } = await askerOver(app);
+        for (let i = 0; i < 10; i += 1) (await ask(session, questionOf("study.h5ad", version)))._unsafeUnwrap();
+        expect((await app.read(first.grant)).status).toBe(200);
+    });
+
+    test("a machine with no engine tells the person why (scenario: No reader)", async () => {
+        const fault: ReaderFault = { reason: "no_engine", message: "Install Docker." };
+        const { ask, version } = await askerOver(client(standIn({ start: () => Promise.resolve(err(fault)) }).opts));
+        expect((await ask(session, questionOf("study.h5ad", version)))._unsafeUnwrapErr()).toEqual({ type: "unavailable", message: "Install Docker." });
     });
 });
 
@@ -688,7 +769,7 @@ esac
         writeFileSync(calls, "");
         const script = `
             await import(${JSON.stringify(srcPath("extensions/index.ts"))});
-            const { READER_CONTAINER_NAME, startReaderContainer } = await import(${JSON.stringify(srcPath("modules/infra/reader_container.ts"))});
+            const { READER_CONTAINER_NAME, READER_HAS_AGGREGATE, startReaderContainer } = await import(${JSON.stringify(srcPath("modules/infra/reader_container.ts"))});
             const steps = [];
             const ended = new AbortController();
             const started = await startReaderContainer(1, ended.signal, (step) => {
@@ -699,7 +780,7 @@ esac
             });
             require("node:fs").writeFileSync(process.env.FAKE_CALLS + ".ended", "");
             await Bun.sleep(Number(process.env.FAKE_LATE_MS ?? 0));
-            console.log(JSON.stringify({ reason: started.isErr() ? started.error.reason : "started", name: READER_CONTAINER_NAME, steps }));
+            console.log(JSON.stringify({ reason: started.isErr() ? started.error.reason : "started", name: READER_CONTAINER_NAME, steps, answersAgents: READER_HAS_AGGREGATE }));
             process.exit(0);
         `;
         const child = await runStackChild(script, {
@@ -707,9 +788,9 @@ esac
             configText,
             killAfterMs: 20_000,
         });
-        const printed = z.object({ reason: z.string(), name: z.string(), steps: z.array(z.json()) });
-        const { reason, name: container, steps } = present(JSON.parseWith(child.stdout, printed), child.stderr);
-        return { reason, container, steps, calls: readFileSync(calls, "utf8").trim().split("\n") };
+        const printed = z.object({ reason: z.string(), name: z.string(), steps: z.array(z.json()), answersAgents: z.boolean() });
+        const { reason, name: container, steps, answersAgents } = present(JSON.parseWith(child.stdout, printed), child.stderr);
+        return { reason, container, steps, answersAgents, calls: readFileSync(calls, "utf8").trim().split("\n") };
     }
 
     test("each reason (scenarios: No container engine, A stopped engine)", async () => {
@@ -734,6 +815,11 @@ esac
         const [name, digest = ""] = image.split("@sha256:");
         expect([name?.startsWith("ghcr.io/inflexa-ai/data-reader:"), digest.length]).toEqual([true, 64]);
         expect(calls).toContain(`image inspect ${image}`);
+    }, 30_000);
+
+    test("the pinned image has no read for the questions of an agent, and the image of a developer has it", async () => {
+        const [pinned, own] = await Promise.all([startWith("pinned", { INFLEXA_DATA_READER_IMAGE: "" }), startWith("own")]);
+        expect([pinned.answersAgents, own.answersAgents]).toEqual([false, true]);
     }, 30_000);
 
     test("a start tells its download with the size, and then the start of the container (scenarios: A download of the image, A download with no known size)", async () => {
