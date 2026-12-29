@@ -89,7 +89,8 @@ describe("the test container of a run", () => {
         const { exit, record } = await run({ waitMs: 2_000 });
         expect(exit).toBe(0);
         expect(record).toEqual(["the last test", REMOVAL]);
-    });
+        // The wait and the start of two Bun processes take 3 to 5 s in CI. The limit of `spawn` must end a run that hangs.
+    }, 30_000);
 
     it("goes when a failure stops the run", async () => {
         const { exit, record, stderr } = await run({ last: `throw new Error("no");` });
