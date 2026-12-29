@@ -31,6 +31,8 @@ export function db(): Result<Database, DbError> {
         }
         conn.run("PRAGMA journal_mode = WAL");
         conn.run("PRAGMA synchronous = NORMAL");
+        // Else macOS can write a restarted WAL before the pages of the old one, and a commit that `flushCommits` wrote to the disk goes away.
+        conn.run("PRAGMA checkpoint_fullfsync = ON");
         conn.run("PRAGMA cache_size = -64000");
         conn.run("PRAGMA foreign_keys = ON");
         const migrated = runMigrations(conn, migrations);

@@ -10,6 +10,7 @@ import {
     lookAtPath,
     readBoundedFromHandle,
     readRegularFileBounded,
+    syncFileResult,
     type PositionedReader,
     type ProcessIdentity,
 } from "../fs.ts";
@@ -155,10 +156,19 @@ describe("readBoundedFromHandle", () => {
     });
 });
 
-describe("syncFolderResult", () => {
+describe("syncFileResult and syncFolderResult", () => {
     // CI has no macOS job for the CLI, thus this one holds the rule on each platform.
     test("the library of macOS has an absolute path", () => {
         expect(posix.isAbsolute(DARWIN_C_LIBRARY)).toBe(true);
+    });
+
+    // `/dev/null` takes an `fsync` on macOS and refuses an `F_FULLFSYNC`.
+    test.skipIf(process.platform !== "darwin")("a refused full flush is an error, and no `fsync` takes its place", () => {
+        expect(syncFileResult("/dev/null", "flush")._unsafeUnwrapErr()).toMatchObject({
+            type: "io_failed",
+            op: "flush",
+            cause: { message: "F_FULLFSYNC of /dev/null failed" },
+        });
     });
 
     // Without the tools, `cc` of macOS opens a dialog.
@@ -184,6 +194,11 @@ describe("syncFolderResult", () => {
             const { stdout, stderr } = Bun.spawnSync([process.execPath, "-e", code], { cwd: folder, env: { ...Bun.env, ...env } });
             return { stdout: stdout.toString(), stderr: stderr.toString() };
         }
+
+        const flush = `
+            const { syncFileResult } = await import(${JSON.stringify(join(import.meta.dir, "../fs.ts"))});
+            process.stdout.write(syncFileResult("library.c", "flush").match(() => "ok", ({ cause }) => cause.message));
+        `;
 
         const sync = `
             const { syncFolderResult } = await import(${JSON.stringify(join(import.meta.dir, "../fs.ts"))});
@@ -239,7 +254,30 @@ describe("syncFolderResult", () => {
             // The trap works: a name with no folder loads it.
             const byName = `require("bun:ffi").dlopen("${name}", { getpid: { args: [], returns: "i32" } });`;
             expect(said(byName)).toEqual({ stdout: "planted ", stderr: "" });
+            expect(said(flush)).toEqual({ stdout: "ok", stderr: "" });
             expect(said(sync)).toEqual({ stdout: "done", stderr: "" });
+        });
+
+        test("a volume that takes the full flush and refuses the barrier is an error", () => {
+            const refusal = library(
+                "refusal.dylib",
+                `#include <errno.h>
+                #include <fcntl.h>
+                #include <stdarg.h>
+                static int refuse(int fd, int command, ...) {
+                    va_list rest;
+                    va_start(rest, command);
+                    void *argument = va_arg(rest, void *);
+                    va_end(rest);
+                    if (command != F_BARRIERFSYNC) return fcntl(fd, command, argument);
+                    errno = ENOTSUP;
+                    return -1;
+                }
+                __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *to, *from; } hook = { refuse, fcntl };
+                `,
+            );
+
+            expect(said(flush, { DYLD_INSERT_LIBRARIES: refusal })).toEqual({ stdout: "F_BARRIERFSYNC of library.c failed", stderr: "" });
         });
     });
 });

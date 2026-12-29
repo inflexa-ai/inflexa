@@ -175,8 +175,9 @@ export function writeFileDurableResultAsync(path: string, data: string, op: stri
  */
 export const DARWIN_C_LIBRARY = "/usr/lib/libSystem.B.dylib";
 
-/** The command of `<fcntl.h>` on macOS that empties the cache of the drive. `fsync` stops at that cache. */
+/** The commands of `<fcntl.h>` on macOS that flush through the cache of the drive, where `fsync` stops, and that keep the order of the writes. */
 const F_FULLFSYNC = 51;
+const F_BARRIERFSYNC = 85;
 
 /** The answers of a volume that has no full flush, for example a network folder. Each other error says that the drive did not write its cache. */
 const NO_FULL_FLUSH: ReadonlySet<number> = new Set([osConstants.errno.ENOTSUP, osConstants.errno.ENOTTY, osConstants.errno.EINVAL]);
@@ -184,16 +185,50 @@ const NO_FULL_FLUSH: ReadonlySet<number> = new Set([osConstants.errno.ENOTSUP, o
 type DarwinLibrary = { readonly fcntl: (fd: number, command: number) => number; readonly __error: () => Pointer | bigint | null };
 let darwin: DarwinLibrary | undefined;
 
-/** The `errno` of the full flush of macOS, or `null` for a flush that is good. */
-function fullFlushErrno(fd: number): number | null {
-    // `fcntl` is variadic in C. Two fixed arguments are correct only for a command with no argument, as `F_FULLFSYNC` is.
+function darwinLibrary(): DarwinLibrary {
+    // `fcntl` is variadic in C. Two fixed arguments are correct only for a command with no argument, as these two are.
     darwin ??= dlopen(DARWIN_C_LIBRARY, {
         fcntl: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
         __error: { args: [], returns: FFIType.ptr },
     }).symbols;
+    return darwin;
+}
+
+/** The `errno` of the full flush of macOS, or `null` for a flush that is good. */
+function fullFlushErrno(fd: number): number | null {
+    const { fcntl, __error } = darwinLibrary();
     // The place of `errno` comes before the flush, because each call of the system between the flush and the read can change its value.
-    const place = present(darwin.__error(), "the place of errno");
-    return darwin.fcntl(fd, F_FULLFSYNC) === 0 ? null : read.i32(place, 0);
+    const place = present(__error(), "the place of errno");
+    return fcntl(fd, F_FULLFSYNC) === 0 ? null : read.i32(place, 0);
+}
+
+/**
+ * Writes the content of the file at `path` to the disk, also what another process wrote, thus it outlives a power loss. An `ok`
+ * comes only from the strongest flush of the platform: on macOS, `fsync` stops at the cache of the drive, thus it does not take
+ * the place of an `F_FULLFSYNC` that a volume refuses.
+ *
+ * On macOS, an `ok` also says that the volume takes an `F_BARRIERFSYNC`. When a checkpoint moves the pages of a WAL, SQLite
+ * trusts that barrier. If the volume refuses it, SQLite uses an `fsync` and says nothing, and a power loss can then take away
+ * the pages that this flush wrote to the WAL.
+ */
+export function syncFileResult(path: string, op: string): Result<void, FsError> {
+    try {
+        // Not read-only: `FlushFileBuffers` of Windows needs write access.
+        const fd = openSync(path, "r+");
+        try {
+            if (process.platform !== "darwin") fsyncSync(fd);
+            else {
+                const { fcntl } = darwinLibrary();
+                const failed = fcntl(fd, F_FULLFSYNC) !== 0 ? "F_FULLFSYNC" : fcntl(fd, F_BARRIERFSYNC) !== 0 ? "F_BARRIERFSYNC" : null;
+                if (failed !== null) return err({ type: "io_failed", op, cause: new Error(`${failed} of ${path} failed`) });
+            }
+        } finally {
+            closeSync(fd);
+        }
+        return ok(undefined);
+    } catch (cause) {
+        return err({ type: "io_failed", op, cause });
+    }
 }
 
 /**
