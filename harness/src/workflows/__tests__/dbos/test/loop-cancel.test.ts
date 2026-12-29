@@ -66,7 +66,6 @@ let rig: DbosTestRig;
 
 beforeAll(async () => {
     rig = await setupDbosForTests("loop_cancel");
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

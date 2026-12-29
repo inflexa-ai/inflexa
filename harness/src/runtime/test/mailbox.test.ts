@@ -92,7 +92,6 @@ async function methodsOf(objectID: string): Promise<{ workflowID: string; status
 
 beforeAll(async () => {
     rig = await setupDbosForTests("mailbox");
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

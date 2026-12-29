@@ -42,8 +42,8 @@
  *   launch. Every registration-heavy DBOS test file therefore self-heals:
  *   at module top it bounces an already-launched engine (a plain
  *   `DBOS.shutdown()` — no `deregister` — keeps every prior registration
- *   and reopens the registration window), then relaunches in `beforeAll`
- *   via `DBOS.launch()`, which reuses the config the rig already set.
+ *   and reopens the registration window), and `setupDbosForTests` launches
+ *   it again with the config that the rig already set.
  *   This makes the files order-independent within one bun process.
  */
 
@@ -292,9 +292,6 @@ let rig: DbosTestRig;
 
 beforeAll(async () => {
     rig = await setupDbosForTests("workflow_replay");
-    // Relaunch when the module-top registration-window bounce stopped the
-    // engine; a no-op when the rig's lazy launch above did the launching.
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

@@ -5,7 +5,6 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 
-import { DBOS } from "@dbos-inc/dbos-sdk";
 import { context, propagation, trace } from "@opentelemetry/api";
 import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
@@ -21,7 +20,6 @@ let provider: NodeTracerProvider;
 // The first database test of a run starts the Postgres container, which can take longer than the default hook limit.
 beforeAll(async () => {
     rig = await setupDbosForTests("sandbox_exec_span");
-    if (!DBOS.isInitialized()) await DBOS.launch();
 }, 120_000);
 
 afterAll(async () => {

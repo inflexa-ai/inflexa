@@ -238,7 +238,6 @@ let rig: DbosTestRig;
 
 beforeAll(async () => {
     rig = await setupDbosForTests("chat_turn_stream");
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

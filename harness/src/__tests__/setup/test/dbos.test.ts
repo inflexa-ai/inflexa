@@ -1,12 +1,14 @@
 /**
- * Smoke test for the DBOS testcontainer rig. If any of the six sub-tests
+ * Smoke test for the DBOS testcontainer rig. If any of the sub-tests
  * fails the rig is not ready to back integration tests #7-#11.
  *
  * Each sub-test:
  *   1. Trivial workflow returns its argument + 1.
  *   2. send/recv across two workflows.
- *   3. writeStream/readStream round-trip on a single workflow.
- *   4. cancel transitions a long-running workflow into CANCELLED.
+ *   3. a notification of Postgres reaches the engine.
+ *   4. writeStream/readStream round-trip on a single workflow.
+ *   5. cancel transitions a long-running workflow into CANCELLED.
+ *   6. a failed launch does not stop the next one, and two callers get one launch.
  *
  * Workflows are registered ONCE at module top level — DBOS demands
  * `registerWorkflow` before `launch`, but the rig launches lazily, so we
@@ -19,13 +21,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { DBOS } from "@dbos-inc/dbos-sdk";
+import { DBOSExecutor } from "@dbos-inc/dbos-sdk/internal/dbos-executor";
 
 import { setupDbosForTests, type DbosTestRig } from "../dbos.js";
 
 // Reopen the registration window if an earlier test file already launched
 // the shared DBOS engine: a plain shutdown (no `deregister`) keeps every
 // prior registration and lets the top-level `registerWorkflow` calls below
-// through; `beforeAll` relaunches via `DBOS.launch()`.
+// through; `setupDbosForTests` launches it again.
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
 }
@@ -78,9 +81,6 @@ let rig: DbosTestRig;
 
 beforeAll(async () => {
     rig = await setupDbosForTests("dbos_rig_smoke");
-    // Relaunch when the module-top registration-window bounce stopped the
-    // engine; a no-op when the rig's lazy launch above did the launching.
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {
@@ -113,6 +113,24 @@ describe("DBOS testcontainer rig — smoke", () => {
 
         const received = await handle.getResult();
         expect(received).toBe("world");
+    });
+
+    // The polls of the rig hide a lost notification from each other test, and in production a lost one costs 10 s. A
+    // `recv` also reads the table, thus only a callback of the listener proves the notification.
+    it("a notification of Postgres reaches the engine when a workflow gets a message", async () => {
+        const wfId = rig.nextWorkflowId("notified-");
+        await (await DBOS.startWorkflow(incrementAndWait, { workflowID: wfId })(1)).getResult();
+        const systemDatabase = DBOSExecutor.globalInstance?.systemDatabase;
+        if (systemDatabase === undefined) throw new Error("DBOS is not launched.");
+        const { promise: notified, resolve } = Promise.withResolvers<string>();
+        const callback = systemDatabase.notificationsMap.registerCallback(systemDatabase.waiter(wfId, "notified"), () => resolve("notified"));
+        try {
+            await DBOS.send(wfId, "world", "notified");
+
+            expect(await Promise.race([notified, sleep(2_000, "no notification")])).toBe("notified");
+        } finally {
+            systemDatabase.notificationsMap.deregisterCallback(callback);
+        }
     });
 
     it("writeStream values are readable via readStream", async () => {
@@ -161,5 +179,26 @@ describe("DBOS testcontainer rig — smoke", () => {
             await sleep(100);
         }
         expect(status?.status).toBe("CANCELLED");
+    });
+
+    it("a failed launch does not stop the next one, and two callers at the same time get one launch", async () => {
+        await DBOS.shutdown();
+        const launch = DBOS.launch.bind(DBOS);
+        let launches = 0;
+        DBOS.launch = async (...args): Promise<void> => {
+            launches += 1;
+            if (launches === 1) throw new Error("the first launch fails");
+            await launch(...args);
+        };
+        try {
+            await expect(setupDbosForTests("dbos_rig_failed")).rejects.toThrow("the first launch fails");
+
+            const rigs = await Promise.all([setupDbosForTests("dbos_rig_one"), setupDbosForTests("dbos_rig_two")]);
+
+            for (const one of rigs) await one.drop();
+            expect(launches).toBe(2);
+        } finally {
+            DBOS.launch = launch;
+        }
     });
 });
