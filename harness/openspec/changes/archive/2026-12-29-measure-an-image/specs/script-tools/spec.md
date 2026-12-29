@@ -24,17 +24,24 @@ When the host gives `askDataReader`, the conversation agent MUST have the script
 
 ### Requirement: An answer about an image names its choices
 
-The answer of `measure_image` MUST name the file, its version, the image, and the method with its version. A share of positive objects MUST come with its limit, with who set the limit, and with the shares at a limit 20 % lower and 20 % higher. When no object is found, the count MUST be null and never 0, and the answer MUST say why. The share MUST be a text with its range, thus an agent cannot take the share without the range.
+The answer of `measure_image` MUST name the file, its version, the image, and the method with its version. A share of positive objects MUST come with its limit, with who set the limit, and with the range of the share between a limit 20 % lower and one 20 % higher. When no object is found, the estimated count MUST be null and never 0, and the answer MUST say why. The share MUST be a text with its range, thus an agent cannot take the share without the range.
+
+Each number of the brightness MUST have its statistic in its name. The text of the median of a channel MUST also hold the count of the objects above a limit of the tool, because a median of 0 does not show a stain in fewer than half of the objects. The channel of the objects and a channel with no name MUST have no such count.
 
 A channel with no name in the file MUST have the name null. A search for objects or a share on such a channel MUST fail until the call gives its stain, and the error MUST tell the agent to ask the person.
 
 #### Scenario: The share of positive cells
 - **WHEN** a script asks which share of the objects is above 100 around them
-- **THEN** the answer has this share, the limit 100 from the caller, and the shares for 80 and 120
+- **THEN** the answer has this share, the limit 100 from the caller, and the range between the shares for 120 and 80
 
 #### Scenario: A limit of the tool
 - **WHEN** a script gives no limit
 - **THEN** the tool takes one, and the answer says that it is from the tool
+
+#### Scenario: A stain in some of the objects
+- **GIVEN** 95 objects, and 22 of them are bright in a channel that is 0 in the others
+- **WHEN** a script asks for the objects and this channel
+- **THEN** the median is 0, and the same text says that 22 of 95 objects are above the limit
 
 #### Scenario: Nothing is found
 - **WHEN** the reader finds no object in the range, and 40 narrower ones
