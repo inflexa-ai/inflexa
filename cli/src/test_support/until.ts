@@ -1,5 +1,7 @@
 import { jest } from "bun:test";
 
+import { replaceProperty } from "./replace_property.ts";
+
 /** Wait until `done` holds, or about `limitMs` passes. The assertion after the wait reports a condition that never held. */
 export async function until(done: () => boolean, limitMs: number = 1_000): Promise<void> {
     for (let waited = 0; waited < limitMs && !done(); waited += 10) await Promise.sleep(10);
@@ -18,6 +20,23 @@ export async function untilUnderFakeClock(done: () => boolean, limitTurns: numbe
         await new Promise(setImmediate);
     }
     return done();
+}
+
+/** The time that {@link shortenLimit} gives. A read of a local file that does answer must end in it, also on a loaded machine. */
+const SHORT_LIMIT_MS = 400;
+
+/**
+ * Make each limit of exactly `limitMs` end after {@link SHORT_LIMIT_MS}, until the end of the current test. Use it for a
+ * test that waits out a limit of the product, for example of a read of a named pipe. If a test has a signal that the wait
+ * started, {@link runPastLimit} needs no real time. A test that bounds the time of the product keeps the real limit,
+ * because more than one short wait can pass its bound. The limits of the anchor module have one value, thus one call makes
+ * each of them short.
+ */
+export function shortenLimit(limitMs: number): void {
+    const real = globalThis.setTimeout;
+    const short = (fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]): ReturnType<typeof setTimeout> =>
+        real(fn, ms === limitMs ? SHORT_LIMIT_MS : ms, ...args);
+    replaceProperty(globalThis, "setTimeout", Object.assign(short, real));
 }
 
 /**
