@@ -12,13 +12,13 @@ import type { ArtifactTableReference } from "../contracts/report-reference.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { onePathLayers } from "./chart-export.js";
-import { deriveChart, LARGE_SCATTER_THRESHOLD, type DerivedChart, type EchartOption, type MarkSettings } from "./chart.js";
+import { deriveChart, LARGE_SCATTER_THRESHOLD, type Cell, type ChartRow, type DerivedChart, type EchartOption, type MarkSettings } from "./chart.js";
 import { SCATTER_CROWD_ROWS } from "./design.js";
 import { toNumber, type ChartGroup } from "./figures/common.js";
 import { groupTests } from "./p-brackets.js";
 import type { RenderTrack } from "./types.js";
 import { MAX_FACT_GROUPS, MAX_FACT_NAMES, shortText, type ViewFacts } from "./view-facts.js";
-import { drawSettings, type ChartSize, type LookedChart } from "./view-look.js";
+import { drawSettings, groupHider, type ChartSize, type LookedChart } from "./view-look.js";
 import { cellOf, chartColumns, chartParts, chartRows, shownRows, type ChartView, type ViewTable } from "./view-rows.js";
 
 /**
@@ -66,7 +66,8 @@ export function deriveView(view: ChartView, { table, trees, tests: testTable, tr
         track: renderTable(track),
         file: { places: shown.value, groups: (column: string) => fileGroups(table, column) },
     };
-    const derived = deriveChart(blockOf(view), chartRows(table, shown.value), chartColumns(view.chart), inputs);
+    const rows = chartRows(table, shown.value);
+    const derived = deriveChart(rankBars(view, table, blockOf(view), rows), rows, chartColumns(view.chart), inputs);
     if (derived.isErr()) return err(derived.error.detail);
     const looked = drawSettings(derived.value, { view, table, shown: shown.value, tests: tests.value, size });
     if (looked.isErr()) return err(looked.error);
@@ -126,7 +127,9 @@ function markFault(view: ChartView, table: ViewTable, shown: readonly number[]):
     return `the bar ${repeated.name} has ${String(repeated.rows)} rows, and \`low\` and \`high\` are for one row for each bar; leave them out for the mean with its standard deviation; nothing was drawn`;
 }
 
-function blockOf({ chart, source, columnNames }: ChartView): ChartBlock & { readonly chartType: string } {
+type ViewBlock = ChartBlock & { readonly chartType: string };
+
+function blockOf({ chart, source, columnNames }: ChartView): ViewBlock {
     const { type, trees, thresholds, encoding, track, orientation } = chartParts(chart);
     const bound = <File extends { readonly dataPath: string }>(
         file: File | undefined,
@@ -146,6 +149,56 @@ function blockOf({ chart, source, columnNames }: ChartView): ChartBlock & { read
         trees: trees && { x: bound(trees.x), y: bound(trees.y) },
         track: bound(track),
     };
+}
+
+/** The order of texts in the table of an app, where `Day 2` comes before `Day 10`. */
+const TEXT_ORDER = new Intl.Collator("en", { numeric: true });
+
+/** The order of two cells of one column. All cells of a column are numbers, or all are texts. */
+function compareCells(a: Cell, b: Cell): number {
+    if (typeof a === "number" && typeof b === "number") return Number(a > b) - Number(a < b);
+    return TEXT_ORDER.compare(String(a), String(b));
+}
+
+/**
+ * The block whose bars take the sort of the view: a bar stands where the first of the rows that it draws stands. The rows
+ * keep the order of the file, because the colors of the groups and the places of the marks read it, and each one gets the
+ * rank of its bar. A key that the chart does not read orders nothing, because an app loads only the columns of the chart.
+ */
+function rankBars({ chart, look, table: { sort } }: ChartView, { columns }: ViewTable, block: ViewBlock, rows: readonly ChartRow[]): ViewBlock {
+    const named = chartColumns(chart);
+    const keys = sort.filter(({ column }) => named.includes(column));
+    if (chart.type !== "bar" || keys.length === 0) return block;
+    const { x, y, group } = chart;
+    const compare = (a: ChartRow, b: ChartRow): number => {
+        for (const { column, descending } of keys) {
+            const [left, right] = [a[column], b[column]];
+            if (left === undefined && right === undefined) continue;
+            if (left === undefined || right === undefined) return left === undefined ? 1 : -1;
+            const order = compareCells(left, right);
+            if (order !== 0) return descending ? -order : order;
+        }
+        return 0;
+    };
+    const hides = groupHider(look.hiddenGroups);
+    const firsts = new Map<Cell | undefined, ChartRow>();
+    for (const row of rows) {
+        const cell = group === undefined ? undefined : row[group];
+        if (toNumber(row[y]) === null || (group !== undefined && hides(cell === undefined ? null : String(cell)))) continue;
+        const first = firsts.get(row[x]);
+        if (first !== undefined && compare(row, first) >= 0) continue;
+        // A key that comes again keeps its old place in a map, and two bars that tie stand in the order of these rows.
+        firsts.delete(row[x]);
+        firsts.set(row[x], row);
+    }
+    const ranks = new Map([...firsts].sort(([, a], [, b]) => compare(a, b)).map(([category], place) => [category, firsts.size - place]));
+    // A name of a column would hide its cells, or stand in for a column that the file lacks.
+    const taken = new Set([...columns.keys(), ...named]);
+    let rank = "bar rank";
+    while (taken.has(rank)) rank += "+";
+    for (const row of rows) row[rank] = ranks.get(row[x]) ?? 0;
+    // The ranks go down, thus a category with no bar, and then the rows with no category, come last.
+    return { ...block, encoding: { ...block.encoding, x: { column: x, orderBy: rank, order: "desc" } } };
 }
 
 /** A chat figure pins no file. The derivation reads only the names of the columns from the binding. */

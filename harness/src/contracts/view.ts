@@ -494,7 +494,9 @@ const form = orNull(z.enum(["chart", "both", "table"])).describe("Null lets the 
 
 const tableState = z
     .strictObject({
-        sort: listOf(z.strictObject({ column: column(), descending: z.boolean().default(false) }), 8).describe("The first key first."),
+        sort: listOf(z.strictObject({ column: column(), descending: z.boolean().default(false) }), 8).describe(
+            "The first key first. A `bar` chart sorts by its own columns.",
+        ),
         hidden: listOf(column(), 1_000).describe("The hidden columns."),
         search: orNull(nonEmpty),
     })

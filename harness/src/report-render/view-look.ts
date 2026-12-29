@@ -365,14 +365,19 @@ function limitsText(axis: AxisName, { min, max, log }: ChartView["axes"][AxisNam
 
 // ── The groups and the look ─────────────────────────────────────────────────
 
+/** Says if a view hides a group. An app knows a long name only as the facts cut it. */
+export function groupHider(hiddenGroups: readonly (string | null)[]): (group: string | null) => boolean {
+    const hidden = new Set(hiddenGroups);
+    return (group) => hidden.has(group) || (group !== null && hidden.has(shortText(group)));
+}
+
 /** The chart with nothing in each hidden group. Its series stay, thus the other groups keep their colors and the guide lines stay. */
 function withoutGroups(
     { option, seriesRows, seriesGroups }: Omit<LookedChart, "leftOut">,
     hiddenGroups: readonly (string | null)[],
 ): Pick<DerivedChart, "option" | "seriesRows"> {
-    const hidden = new Set(hiddenGroups);
-    // An app knows a long name only as the facts cut it.
-    const isHidden = seriesGroups.map((group) => group !== undefined && (hidden.has(group) || (group !== null && hidden.has(shortText(group)))));
+    const hides = groupHider(hiddenGroups);
+    const isHidden = seriesGroups.map((group) => group !== undefined && hides(group));
     if (!isHidden.includes(true)) return { option, seriesRows };
     const series = seriesOf(option);
     const shownNames = new Set(series.filter((_entry, index) => isHidden[index] !== true).map(({ name }) => name));

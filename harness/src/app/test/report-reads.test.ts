@@ -13,11 +13,13 @@ import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
 import type { DraftDocument } from "../../report-model/draft.js";
 import { createFixtureResolver } from "../../report-model/fixture-resolver.js";
 import type { ReportSnapshot } from "../../report-model/reference-resolver.js";
+import { optionOf } from "../../report-render/test/options.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { createReportSessionStateStore } from "../../state/report-session-state.js";
 import { createReportVersionStore } from "../../state/report-versions.js";
 import { createReportAuthoringTools } from "../../tools/report-authoring/authoring-tools.js";
 import { sessionContext, SESSION_ANALYSIS_ID } from "../../tools/report-session/__fixtures__/session.js";
+import { createLookAtBlockTool } from "../../tools/report-session/look-at-block.js";
 import { createPreviewReportTool } from "../../tools/report-session/preview-report.js";
 import { createRecordVersionTool } from "../../tools/report-session/record-version.js";
 import { createStartReportSessionTool } from "../../tools/start-report-session.js";
@@ -83,10 +85,10 @@ afterAll(async () => {
 });
 
 /** A report thread whose session holds the given draft. */
-async function seed(threadId: string, draft: DraftDocument): Promise<void> {
+async function seed(threadId: string, draft: DraftDocument, snapshot = SNAPSHOT): Promise<void> {
     (await createThreadStore(pool).createThread({ userId: "u-1", threadId, analysisId: SESSION_ANALYSIS_ID, type: "report" }))._unsafeUnwrap();
     const store = createReportSessionStateStore({ pool });
-    (await store.writeSnapshot({ threadId, analysisId: SESSION_ANALYSIS_ID, snapshot: SNAPSHOT }))._unsafeUnwrap();
+    (await store.writeSnapshot({ threadId, analysisId: SESSION_ANALYSIS_ID, snapshot }))._unsafeUnwrap();
     expect((await store.persistDocument({ threadId, document: draft, expected: null }))._unsafeUnwrap()).toBe("persisted");
 }
 
@@ -265,6 +267,50 @@ describe("the recorded version of a report", () => {
         } finally {
             resolverOf = createFixtureResolver;
         }
+    });
+
+    it("draws its bars as they stood at the record, from the saved view and from its pins", async () => {
+        const rows = [
+            { gene: "IL6", fold: 2 },
+            { gene: "TP53", fold: 5 },
+            { gene: "MYC", fold: 3 },
+        ];
+        const chart = (id: string, rowBound?: { column: string; count: number }) => ({
+            kind: "chart" as const,
+            id,
+            chartType: "bar" as const,
+            encoding: { x: "gene", y: "fold" },
+            binding: { kind: "artifact-table" as const, path: "data/genes.csv", hash: "sha256:bb", rowBound },
+        });
+        const draft: DraftDocument = {
+            title: "Bars",
+            sections: [{ kind: "section", id: "s1", title: "Genes", blocks: [chart("all"), chart("top", { column: "fold", count: 2 })] }],
+        };
+        await seed("t-bars", draft, { artifacts: { "data/genes.csv": { hash: "sha256:bb", rows } } });
+        const look = createLookAtBlockTool({
+            gateway: runtime.gateway,
+            makeResolver,
+            readAccess: readAccessOver(root),
+        });
+        expect((await look.execute({ blockIds: ["all", "top"] }, sessionContext("t-bars").ctx))._unsafeUnwrap()).toMatchObject({
+            outcome: "looked",
+            blocks: [{ shown: true }, { shown: true }],
+        });
+        await record("t-bars");
+        const bars = async (): Promise<unknown[]> => {
+            const read = (await reads.versionView(sessionOf("t-bars")))._unsafeUnwrap();
+            return ["all", "top"].map((id) => {
+                const value = read?.view.values[id];
+                return value?.type === "chart" ? optionOf(value.option.xAxis).data : value;
+            });
+        };
+        const recorded = [
+            ["IL6", "TP53", "MYC"],
+            ["TP53", "MYC"],
+        ];
+        expect(await bars()).toEqual(recorded);
+        await pool.query("UPDATE cortex_report_versions SET view = NULL WHERE thread_id = 't-bars'");
+        expect(await bars()).toEqual(recorded);
     });
 
     it("builds the view of a version with no saved view from its pins, and refuses with a sentence when a source changed", async () => {
