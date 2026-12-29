@@ -420,9 +420,9 @@ export function formatPriorPlan(parentPlanId: string, plan: unknown): string | n
         "**Steps:**",
         ...stepLines,
         "",
-        "The user is revising this plan, not asking for a new one. The changes are in `## User Constraints`. " +
-            "Each step keeps its id, its agent, and its order, also a step that the user asked to change: apply the change to that step. " +
-            "Thus `depends_on` and the stored artifacts survive. Give a new id to new work only.",
+        "The user is revising this plan. " +
+            "A step that completed and does not change stays out of the new plan. Each other step keeps its id, its agent, and its order, also a step that the user asked to change: apply the change to that step. " +
+            "Give a new id to new work only.",
     ].join("\n");
 }
 

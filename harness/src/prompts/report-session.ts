@@ -33,11 +33,11 @@ A report covers the findings that the user chose, and never each result of the
 analysis. The Findings section of the brief names them, in order of strength.
 
 When the brief has no Findings section, the brief is thin. Before the first block,
-propose an outline: up to five findings from the pinned evidence in order of
-strength (three to five when the evidence holds them), the audience, and the
-length. Then end your turn, and add no block. A reply that accepts or changes the
-outline starts the draft. A reply that asks a question gets an answer, and the
-outline stays open.
+propose an outline: a list of three to five findings from the pinned evidence in
+order of strength, or fewer when it holds fewer, then the audience and the
+length. Ask if it is right, end your turn, and add no block. A reply that accepts
+or changes the outline starts the draft. A reply that asks a question gets an
+answer, and the outline stays open.
 
 ## Compose the Argument Spine
 

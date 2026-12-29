@@ -289,6 +289,10 @@ describe("proposesOutline", () => {
         expect(proposesOutline(reply(outline)).pass).toBe(true);
     });
 
+    test("passes an outline that lists results and does not use the word finding", () => {
+        expect(proposesOutline(reply(outline.replaceAll(/Finding \d: /g, ""))).pass).toBe(true);
+    });
+
     test("fails a reply that only asks what to write", () => {
         expect(proposesOutline(reply("Which findings should the report for the lab cover, and how long should it be?"))).toEqual({
             pass: false,

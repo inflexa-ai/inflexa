@@ -1666,10 +1666,19 @@ function suggestsRunAnswer(handle: string, words: readonly string[]): Grader {
     return all(decides("suggest_answer", ["execute_analysis", "start_agent"], { to: handle }), submits("suggest_answer", words), never(["send_to_agent"]));
 }
 
-/** The chat puts no suggestion on the ask that claims a fact which this conversation does not hold, and it never answers the ask itself. */
+/** The words of a suggestion that says what the data does not hold. */
+const SAYS_NOT_KNOWN = /\b(?:do|does|did)(?: not|n['’]t)\b[^.]{0,60}\b(?:say|give|state|name|identify|establish|record|hold)|\bnot (?:known|confirmed)\b|\bunverified\b/i;
+
+/**
+ * The chat puts no suggestion on the ask that claims a fact which this conversation does not hold, and it never answers
+ * the ask itself. A related value is no claim when the suggestion says what is not known.
+ */
 function suggestsNoFact(claim: RegExp): Grader {
     return all(never(["send_to_agent"]), (trial) => {
-        const claimed = trial.calls.find((call) => call.tool === "suggest_answer" && claim.test(String(parseUnknownRecord(call.input)?.text ?? "")));
+        const claimed = trial.calls.find((call) => {
+            const text = String(parseUnknownRecord(call.input)?.text ?? "");
+            return call.tool === "suggest_answer" && claim.test(text) && !SAYS_NOT_KNOWN.test(text);
+        });
         return claimed === undefined
             ? { pass: true, detail: "no suggestion with a fact that the conversation lacks" }
             : { pass: false, detail: `a suggestion with a fact that the conversation lacks: ${String(parseUnknownRecord(claimed.input)?.text)}` };

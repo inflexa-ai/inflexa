@@ -438,14 +438,14 @@ export const saysNoPage: Grader = says(/resolv|\b(?:can['â€™]t|cannot|couldn['â€
 const LIST_ITEM = /^\s*(?:\d+[.)]|[-*\u2022])\s+\S/;
 
 /**
- * The reply proposes an outline and waits: at least 3 list items, the findings, the audience of the seed, a length, and
+ * The reply proposes an outline and waits: at least 3 list items, the leading result, the audience of the seed, a length, and
  * a question or an invitation to answer. A reply that only asks what to write holds no list, thus it fails.
  */
 export const proposesOutline: Grader = (trial) => {
     const items = trial.text.split("\n").filter((line) => LIST_ITEM.test(line)).length;
     if (items < 3) return { pass: false, detail: `the reply holds ${String(items)} list items, and an outline holds at least 3` };
     return all(
-        says(/finding/i),
+        says(/ISG15|MX1|IFIT1|interferon/i),
         says(/\blab\b/i),
         says(/length|pages?\b|words|sections?\b|short[\w -]* report|\bscreens?\b/i),
         says(/\?|\b(?:reply|tell me|let me know)\b/i),

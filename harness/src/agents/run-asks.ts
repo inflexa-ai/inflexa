@@ -245,7 +245,7 @@ export function createSuggestAnswerTool(deps: { readonly pool: Connectable }): T
         id: "suggest_answer",
         description:
             "Suggest an answer to the open question of a run agent, when the user asks you for help with it. " +
-            "The suggestion shows on the question, and the user sends it or changes it. Base it on the facts of this conversation, and say why in your reply.",
+            "The suggestion shows on the question, and the user sends it or changes it. Give only facts of this conversation or of the files, and name the fact that they do not hold. Say why in your reply.",
         inputSchema: z.object({
             to: z.string().min(1).describe("The handle of the run agent, for example run-3f9a1c2e."),
             text: terminalTextSchema("The answer that you suggest, in the words that the run agent gets."),

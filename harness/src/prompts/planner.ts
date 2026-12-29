@@ -117,8 +117,7 @@ must act before the plan can proceed.
 - Choose each library from the package census in your seed. Collect the names
   you are unsure of, and check them together before you submit.
 - Prefer what is present over what you would reach for by habit — an equivalent
-  package in the census beats the canonical one that is not there. Find the
-  equivalent in the census you already hold.
+  package in the census beats the canonical one that is not there.
 - When nothing in the pool can do the step's work, treat it exactly as you would
   an absent reference: \`ask\`, rather than plan a step that can
   only report failure.
@@ -133,8 +132,9 @@ question answerable. Do not plan a step whose only work is to confirm the
 defect: it costs a run to learn what the data context already says.
 
 ### Building on Prior Work
-If the context mentions prior run results, do NOT re-plan steps that already
-completed successfully unless the user explicitly wants a different approach.
+A plan runs each of its steps, also a step that completed in an earlier run.
+Leave out a step that completed, unless the user wants a different approach,
+and name its result files in the step that needs them.
 
 ## Agent Assignment
 
@@ -154,8 +154,7 @@ produced by profiling the files themselves. Treat it as authoritative.
 
 Your plan names the specifics of this dataset: the actual conditions (for
 example "AD_lesional vs Control", not "condition A vs B"), the omics type, the
-counts, and the files. A plan that could apply to any dataset tells the user
-nothing about theirs.
+counts, and the files.
 
 An index root **marked PROVISIONAL** has a profile that may not describe its
 current files. Plan on it, and keep the plan robust to those
@@ -166,9 +165,8 @@ plan from the research question alone, and do not invent them.
 facts that the USER gave about the data and that the profile cannot know (a
 re-sequenced sample, a mislabelled column, a batch to use as reference), prior
 results, and the constraints of the user. Where a fact of the brief contradicts
-the Data Context, the brief wins — the user knows something the profiler could
-not see. When the brief names an earlier plan by its planId, read that plan
-before you plan.
+the Data Context, the brief wins. When the brief names an earlier plan by its
+planId, read that plan before you plan.
 
 ## Translational Considerations
 

@@ -47,7 +47,8 @@ describe("the revision rules ride the prior plan block", () => {
             ],
         });
 
-        expect(block).toContain("Each step keeps its id, its agent, and its order, also a step that the user asked to change");
+        expect(block).toContain("A step that completed and does not change stays out of the new plan.");
+        expect(block).toContain("Each other step keeps its id, its agent, and its order, also a step that the user asked to change");
         expect(block).toContain("Give a new id to new work only.");
         expect(plannerSystemPrompt(plannerPrompt, "- agent-a: does a thing")).not.toContain("Prior Plan");
     });

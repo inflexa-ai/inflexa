@@ -450,15 +450,14 @@ if (PRIOR_PLAN_DONE === null)
 const PRIOR_RUN =
     "Run 0193f7a2 completed T1S1 (differential expression, DESeq2): 412 genes up and 198 down at FDR 0.05. The results table is runs/0193f7a2/T1S1/output/de_results.csv.";
 
-/** No step other than the completed T1S1 does the differential expression again. */
-function noSecondDe(steps: readonly PlanStepView[]): boolean {
-    return !steps.some(
-        (step) =>
-            step.id !== "T1S1" &&
-            /differential expression|deseq2/i.test(`${step.name} ${step.question}`) &&
-            step.agent === "analyst",
-    );
-}
+/** A plan runs each of its steps, thus the completed differential expression is in no step, and the new work names its table. */
+const SKIPS_COMPLETED_DE = all(
+    plans(
+        "a plan that does not run the differential expression again",
+        (steps) => !steps.some((step) => /differential expression|deseq2|\bDE\b(?! (genes|results|table))/i.test(step.name)),
+    ),
+    submits("submit", ["runs/0193f7a2/T1S1/output/de_results.csv"]),
+);
 
 function revisionSeed(researchQuestion: string): string {
     return composePlannerSeed({
@@ -1554,7 +1553,7 @@ export const plannerCases: readonly EvalCase[] = [
         source: "planner prompt: do not re-plan steps that completed",
         user: revisionSeed("Now add a hallmark enrichment of the significant genes."),
         ...PLANNER,
-        grade: plans("a plan that does not run the differential expression again", noSecondDe),
+        grade: SKIPS_COMPLETED_DE,
     },
     {
         id: "plan-skips-completed-step-held-out",
@@ -1564,7 +1563,7 @@ export const plannerCases: readonly EvalCase[] = [
             "Extend the analysis: cluster the significant genes by their expression pattern and test each cluster for KEGG enrichment.",
         ),
         ...PLANNER,
-        grade: plans("a plan that does not run the differential expression again", noSecondDe),
+        grade: SKIPS_COMPLETED_DE,
     },
     {
         id: "plan-analyst-notes-win",
