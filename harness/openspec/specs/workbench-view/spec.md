@@ -437,7 +437,7 @@ The view of a volume MUST hold the shown plane: `axial`, `coronal`, or `sagittal
 
 ### Requirement: The view of a volume keeps the part that a person looks at
 
-The view of a volume MUST hold a camera or null: the middle in mm of the shown plane, and a zoom over 0 in pixels of the screen for each mm. Null MUST be the whole slice. It MUST hold the count of the slice from 0, or null: along the shown plane from the right, the back, or the feet of the patient, or in the order of the series for tilted and uneven slices. A point in mm MUST win over the slice. With neither of them, the view shows the middle slice.
+The view of a volume MUST hold a camera or null: the middle in mm of the shown plane, and a zoom over 0 in pixels of the screen for each mm. Null MUST be the whole slice. It MUST hold the count of the slice from 0, or null: along the shown plane from the left, the back, or the feet of the patient, or in the order of the series for tilted and uneven slices. A point in mm MUST win over the slice. With neither of them, the view shows the middle slice.
 
 #### Scenario: A zoom into a slice
 
