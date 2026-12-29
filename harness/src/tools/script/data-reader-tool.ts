@@ -12,7 +12,7 @@ import { createSlotQueue } from "../../lib/host-workers.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { projectFileHash } from "../../provenance/types.js";
-import type { AskDataReader, DataReaderFault, DataReaderRead } from "../../workspace/data-reader.js";
+import type { AskDataReader, DataReaderFault, DataReaderFile, DataReaderRead } from "../../workspace/data-reader.js";
 import type { ReadableFile, ReadAccess } from "../../workspace/read-access.js";
 import { withToolCallRecord, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import type { ScriptFileEffect } from "./file-tools.js";
@@ -25,18 +25,21 @@ const readerSlots = createSlotQueue(READS_AT_ONCE);
 export const ERROR_NAMES = 40;
 const ERROR_NAME_CHARS = 80;
 
-/** How long a call asks a busy reader again. The first use of a reader can start it. */
 export type DataReaderToolOpts = {
+    /** How long a call asks a busy reader again. The first use of a reader can start it. */
     readonly busyLimitMs: number;
     readonly retryMs: number;
+    /** How long a call takes with all its waits and reads. A person waits for it in the chat. */
+    readonly callLimitMs: number;
 };
 export const DEFAULT_DATA_READER_TOOL_OPTS: DataReaderToolOpts = {
     busyLimitMs: 60_000,
     retryMs: 1_000,
+    callLimitMs: 110_000,
 };
 
 export type DataReaderToolDeps = {
-    readonly readAccess: Pick<ReadAccess, "find">;
+    readonly readAccess: Pick<ReadAccess, "find" | "findEach" | "list">;
     readonly askDataReader: AskDataReader;
 };
 
@@ -52,11 +55,15 @@ export const refusal = (message: string): Refusal => ({
 /** What each refusal of the reader means for the question of one tool. */
 export type RefusedReads = Readonly<Record<"bad_request" | "too_large" | "unsupported", string>>;
 
+export const NO_FILE = "no file is there; find the path with workspace_search or list_files";
+
 /** The answer does not have the form of the contract, for example with parts that do not fit together. */
 export const WRONG_ANSWER: DataReaderFault = {
     type: "unavailable",
     message: "The data reader gave an answer that does not fit the question.",
 };
+
+const LATE: DataReaderFault = { type: "busy", message: "The data reader took too long. Ask for less of the file, or let an analysis run answer it." };
 
 /** A name of the file as a quoted text, thus no line break and no sentence of a name reads as a part of the error. */
 export function quoted(name: string): string {
@@ -91,31 +98,38 @@ export function answerList<T>(entry: z.ZodType<T>, most = Number.POSITIVE_INFINI
         });
 }
 
+/** The files of one question, in the order of the contract of the reader. */
+export type AskedFiles = readonly [ReadableFile, ...ReadableFile[]];
+
 export type AskFile = <T>(read: DataReaderRead, answer: z.ZodType<T>) => Promise<Result<T, DataReaderFault>>;
 
-/** Ask about one file at one version. A busy reader is asked again until `until`. */
+/** Ask about files at one version. A busy reader is asked again until `until`, and no wait goes on after `limit`. */
 function askerOf(
     { askDataReader }: DataReaderToolDeps,
     {
         session,
-        file,
-        signal,
+        files,
+        signal: cancelled,
+        limit,
         until,
         retryMs,
     }: {
         session: AgentSession;
-        file: ReadableFile;
+        files: AskedFiles;
         signal: AbortSignal;
+        limit: AbortSignal;
         until: number;
         retryMs: number;
     },
 ): AskFile {
-    const { target, version, size } = file;
+    const readerFile = ({ target, version, size }: ReadableFile): DataReaderFile => ({ root: target.root, path: target.relative, version, size });
+    const [first, ...others] = files;
+    const signal = AbortSignal.any([cancelled, limit]);
+    const isLate = (): boolean => limit.aborted && !cancelled.aborted;
     const askOnce = async (free: () => void, read: DataReaderRead): Promise<Result<unknown, DataReaderFault>> => {
         try {
             return await askDataReader(session, {
-                root: target.root,
-                file: { path: target.relative, version, size },
+                files: [readerFile(first), ...others.map(readerFile)],
                 read,
                 signal,
             });
@@ -126,6 +140,7 @@ function askerOf(
     return async (read, answer) => {
         for (;;) {
             const free = await readerSlots.acquire(signal);
+            if (free === undefined && isLate()) return err(LATE);
             if (free === undefined)
                 throw new Error("the read of the file was cancelled", {
                     cause: signal.reason,
@@ -135,6 +150,7 @@ function askerOf(
                 const parsed = answer.safeParse(given.value);
                 return parsed.success ? ok(parsed.data) : err(WRONG_ANSWER);
             }
+            if (isLate()) return err(LATE);
             if (given.error.type !== "busy" || Date.now() + retryMs > until) return err(given.error);
             await sleep(retryMs);
         }
@@ -197,57 +213,68 @@ function toolError(path: string, failure: Failure, reads: RefusedReads): ToolErr
     }
 }
 
-/** The answer of `answerOf` about the file at `path`, with its path, its version, and the read in the call record. */
-export async function answerAboutFile<A extends object>(
+/** Find the one file that is at `path`. */
+export async function findOneFile({ readAccess }: DataReaderToolDeps, session: AgentSession, path: string): Promise<Result<AskedFiles, Failure>> {
+    const found = unwrapOrThrow(await readAccess.find(session, path));
+    switch (found.kind) {
+        case "file":
+            return ok([found.file]);
+        case "not_found":
+            return err(refusal(NO_FILE));
+        case "out_of_scope":
+            return err({ type: "out_of_scope" });
+        case "directory":
+            return err(refusal("this is a folder, and the data reader opens one file; an analysis run reads a Zarr store"));
+        default: {
+            const unhandled: never = found;
+            throw new Error(`unhandled outcome: ${JSON.stringify(unhandled)}`);
+        }
+    }
+}
+
+/** The path of a file as an agent names it. */
+export function pathOf({ target: { root, relative, canonical } }: ReadableFile): string {
+    return root.kind === "own" ? relative : canonical;
+}
+
+/**
+ * The answer of `answerOf` about the files that `findFiles` gives, with the path and the version of the first one, and each read in the
+ * call record. `path` is what the caller asked for.
+ */
+export async function answerAboutFiles<A extends object>(
     deps: DataReaderToolDeps,
     opts: DataReaderToolOpts,
     { session, signal }: Pick<ToolContext, "session" | "signal">,
     {
         path,
         refused,
+        findFiles = () => findOneFile(deps, session, path),
         answerOf,
     }: {
         readonly path: string;
         readonly refused: RefusedReads;
-        readonly answerOf: (ask: AskFile) => Promise<Result<A, Failure>>;
+        readonly findFiles?: () => Promise<Result<AskedFiles, Failure>>;
+        readonly answerOf: (ask: AskFile, files: AskedFiles) => Promise<Result<A, Failure>>;
     },
 ): Promise<Result<WithToolCallRecord<{ path: string; version: string } & A, ScriptFileEffect>, ToolError>> {
     const until = Date.now() + opts.busyLimitMs;
+    const limit = AbortSignal.timeout(opts.callLimitMs);
     let failure: Failure = { type: "changed" };
-    // A new version of the file starts the question again one time, because the parts of two versions do not add up.
+    // A new version of a file starts the question again one time, because the parts of two versions do not add up.
     for (let tries = 0; tries < 2 && failure.type === "changed"; tries += 1) {
-        const found = unwrapOrThrow(await deps.readAccess.find(session, path));
-        if (found.kind === "not_found") return err(toolError(path, refusal("no file is there; find the path with workspace_search or list_files"), refused));
-        if (found.kind === "out_of_scope") return err(toolError(path, { type: "out_of_scope" }, refused));
-        if (found.kind === "directory")
-            return err(toolError(path, refusal("this is a folder, and the data reader opens one file; an analysis run reads a Zarr store"), refused));
-        const { file } = found;
-        const answer = await answerOf(
-            askerOf(deps, {
-                session,
-                file,
-                signal,
-                until,
-                retryMs: opts.retryMs,
-            }),
-        );
+        const found = await findFiles();
+        if (found.isErr()) return err(toolError(path, found.error, refused));
+        const files = found.value;
+        const answer = await answerOf(askerOf(deps, { session, files, signal, limit, until, retryMs: opts.retryMs }), files);
         if (answer.isErr()) {
             failure = answer.error;
             continue;
         }
-        const { root, relative, canonical } = file.target;
-        const read = root.kind === "own" ? relative : canonical;
         // The bytes never reach the host, thus no checksum exists, and the version names them.
         const effect: ScriptFileEffect = {
-            reads: [
-                {
-                    path: read,
-                    hash: projectFileHash(file.version),
-                    size: file.size,
-                },
-            ],
+            reads: files.map((file) => ({ path: pathOf(file), hash: projectFileHash(file.version), size: file.size })),
         };
-        return ok(withToolCallRecord({ path: read, version: file.version, ...answer.value }, effect));
+        return ok(withToolCallRecord({ path: pathOf(files[0]), version: files[0].version, ...answer.value }, effect));
     }
     return err(toolError(path, failure, refused));
 }

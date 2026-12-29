@@ -1,0 +1,352 @@
+{
+    "exome": {
+        "facts": {
+            "viewer": "alignments",
+            "sequences": [
+                {
+                    "name": "1",
+                    "length": 249250621
+                },
+                {
+                    "name": "17",
+                    "length": 81195210
+                },
+                {
+                    "name": "X",
+                    "length": 155270560
+                },
+                {
+                    "name": "MT",
+                    "length": 16569
+                }
+            ],
+            "samples": ["HG00096"],
+            "indexed": true
+        },
+        "coverage": {
+            "places": [
+                {
+                    "bases": 102,
+                    "reads": 31,
+                    "leftOut": 1,
+                    "lowQuality": 0,
+                    "mean": 20.04901960784314,
+                    "min": 15,
+                    "median": 20,
+                    "max": 25,
+                    "covered": 102,
+                    "enough": 67,
+                    "gapCount": 3,
+                    "gaps": [
+                        [7579839, 7579855],
+                        [7579866, 7579870],
+                        [7579928, 7579940]
+                    ]
+                },
+                {
+                    "bases": 1001,
+                    "reads": 0,
+                    "leftOut": 0,
+                    "lowQuality": 0,
+                    "mean": 0,
+                    "min": 0,
+                    "median": 0,
+                    "max": 0,
+                    "covered": 0,
+                    "enough": 0,
+                    "gapCount": 1,
+                    "gaps": [[1000, 2000]]
+                }
+            ]
+        }
+    },
+    "variants": {
+        "facts": {
+            "viewer": "variants",
+            "sequences": [
+                {
+                    "name": "chr1",
+                    "length": 248956422
+                },
+                {
+                    "name": "chr17",
+                    "length": 83257441
+                },
+                {
+                    "name": "chrX",
+                    "length": 156040895
+                },
+                {
+                    "name": "chrM",
+                    "length": 16569
+                }
+            ],
+            "samples": ["HG001"],
+            "indexed": true
+        },
+        "variants": {
+            "places": [
+                {
+                    "variants": 14,
+                    "passing": 14,
+                    "refused": 0,
+                    "snvs": 10,
+                    "indels": 4,
+                    "others": 0,
+                    "referenceRecords": 0
+                },
+                {
+                    "variants": 0,
+                    "passing": 0,
+                    "refused": 0,
+                    "snvs": 0,
+                    "indels": 0,
+                    "others": 0,
+                    "referenceRecords": 0
+                }
+            ],
+            "variants": [
+                {
+                    "places": [0],
+                    "sequence": "chr17",
+                    "position": 7671457,
+                    "id": null,
+                    "ref": "C",
+                    "alts": ["T"],
+                    "altCount": 1,
+                    "kind": "snv",
+                    "quality": 50,
+                    "filter": "PASS",
+                    "genotypes": {
+                        "reference": 0,
+                        "one": 1,
+                        "all": 0,
+                        "missing": 0
+                    },
+                    "samples": {
+                        "HG001": {
+                            "genotype": "0/1",
+                            "depth": 675,
+                            "quality": 579,
+                            "alleleDepths": [206, 155]
+                        }
+                    }
+                },
+                {
+                    "places": [0],
+                    "sequence": "chr17",
+                    "position": 7671461,
+                    "id": null,
+                    "ref": "C",
+                    "alts": ["T"],
+                    "altCount": 1,
+                    "kind": "snv",
+                    "quality": 50,
+                    "filter": "PASS",
+                    "genotypes": {
+                        "reference": 0,
+                        "one": 1,
+                        "all": 0,
+                        "missing": 0
+                    },
+                    "samples": {
+                        "HG001": {
+                            "genotype": "0/1",
+                            "depth": 676,
+                            "quality": 640,
+                            "alleleDepths": [204, 158]
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "scan": {
+        "volume": {
+            "viewer": "volume",
+            "size": [512, 512, 236],
+            "voxel": [0.576172, 0.576172, 1.25],
+            "unit": "HU",
+            "maskVoxel": [0.576172, 0.576172, 1.25],
+            "isSameGrid": true,
+            "found": 1,
+            "parts": [
+                {
+                    "label": 1,
+                    "name": "Segmentation",
+                    "voxels": 108766,
+                    "volume": 45134.37870504668,
+                    "box": [47.822276, 51.85548, 50],
+                    "middle": [57.39333699999999, -53.56234699999999, -121.875],
+                    "pieces": 1,
+                    "measured": 108766,
+                    "noNumber": 0,
+                    "mean": 22.782588308846513,
+                    "deviation": 127.94092587165709,
+                    "min": -1013,
+                    "median": 35,
+                    "max": 633
+                }
+            ]
+        },
+        "volumeFacts": {
+            "viewer": "volume",
+            "size": [512, 512, 236],
+            "voxel": [0.576172, 0.576172, 1.25],
+            "unit": "HU",
+            "maskVoxel": [0.576172, 0.576172, 1.25],
+            "isSameGrid": true,
+            "found": 0,
+            "parts": []
+        }
+    },
+    "run": {
+        "facts": {
+            "viewer": "spectra",
+            "scans": 48
+        },
+        "trace": {
+            "scans": 14,
+            "levelScans": 14,
+            "levelTime": [0.29610000000000003, 25.993299999999998],
+            "isProfile": true,
+            "windows": [
+                {
+                    "from": 0.29610000000000003,
+                    "to": 13.1447,
+                    "scans": 8
+                },
+                {
+                    "from": 13.1447,
+                    "to": 25.993299999999998,
+                    "scans": 6
+                }
+            ],
+            "total": {
+                "scans": 14,
+                "sum": 196436475.63360333,
+                "highest": {
+                    "scan": 29,
+                    "time": 17.129,
+                    "intensity": 23485592.06866455
+                },
+                "area": 355436785.126332,
+                "half": [17.129, 21.5135],
+                "windows": [13627372.437101498, 14569582.689465227]
+            },
+            "ranges": [
+                {
+                    "scans": 7,
+                    "sum": 13396412.75024414,
+                    "highest": {
+                        "scan": 29,
+                        "time": 17.129,
+                        "intensity": 2784653.486328125
+                    },
+                    "area": 25415923.346249208,
+                    "half": [17.129, 17.129],
+                    "windows": [927086.6830749512, 996619.8809407552],
+                    "beside": null
+                },
+                {
+                    "scans": 0,
+                    "sum": 0,
+                    "highest": null,
+                    "area": null,
+                    "half": null,
+                    "windows": [0, 0],
+                    "beside": [524.2787475585938, 32893.8671875]
+                }
+            ],
+            "loudest": {
+                "scan": 29,
+                "time": 17.129,
+                "peaks": [
+                    [637.308837890625, 146553.203125],
+                    [643.3761596679688, 193869.90625],
+                    [674.3753051757812, 207953.5]
+                ]
+            }
+        }
+    },
+    "map": {
+        "facts": {
+            "viewer": "contacts",
+            "resolutions": [
+                {
+                    "size": 10000,
+                    "bins": 1226,
+                    "balanced": true
+                }
+            ],
+            "sequences": [
+                {
+                    "name": "chrMito",
+                    "length": 85781
+                },
+                {
+                    "name": "chrI",
+                    "length": 230221
+                },
+                {
+                    "name": "chrII",
+                    "length": 813183
+                },
+                {
+                    "name": "chrIII",
+                    "length": 316623
+                },
+                {
+                    "name": "chrIV",
+                    "length": 1531932
+                },
+                {
+                    "name": "chrX",
+                    "length": 745749
+                }
+            ]
+        },
+        "pairs": {
+            "parts": [
+                {
+                    "values": 1275,
+                    "filled": 1271,
+                    "sum": 3281917,
+                    "highest": {
+                        "column": 190,
+                        "row": 190,
+                        "value": 88865
+                    },
+                    "balanced": {
+                        "values": 1176,
+                        "mean": 0.02312043990115217,
+                        "highest": {
+                            "column": 150,
+                            "row": 150,
+                            "value": 0.29798554636578917
+                        }
+                    }
+                },
+                {
+                    "values": 264,
+                    "filled": 236,
+                    "sum": 16449,
+                    "highest": {
+                        "column": 27,
+                        "row": 52,
+                        "value": 253
+                    },
+                    "balanced": {
+                        "values": 231,
+                        "mean": 0.0006545137685158312,
+                        "highest": {
+                            "column": 27,
+                            "row": 52,
+                            "value": 0.0014258680386274346
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}

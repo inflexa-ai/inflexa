@@ -95,7 +95,10 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import type { AgentSession } from "../auth/types.js";
 import type { CompactionRules } from "../loop/compaction.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
+import { createMeasureGenomeTool } from "../tools/script/measure-genome.js";
 import { createMeasureRowsTool } from "../tools/script/measure-rows.js";
+import { createMeasureSignalTool } from "../tools/script/measure-signal.js";
+import { createMeasureVolumeTool } from "../tools/script/measure-volume.js";
 import type { ScriptRuntime } from "../tools/script/run-script.js";
 import { createScriptFileTools } from "../tools/script/file-tools.js";
 import { createScriptScratch } from "../tools/script/scratch.js";
@@ -168,7 +171,7 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
     readonly workspaceFs: WorkspaceFilesystem;
     /** The right of the person to draw a region. It has no default, because only the host knows it. */
     readonly canMakeRegion: CanMakeRegion;
-    /** Asks the data reader of the host about a file. Absent: the host has no reader, and the agent has no `measure_rows`. */
+    /** Asks the data reader of the host about a file. Absent: the host has no reader, and the agent has no `measure_` tool. */
     readonly askDataReader?: AskDataReader;
     /** Model id — provenance / metric label; the provider owns the wire model. */
     readonly model: string;
@@ -336,7 +339,16 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
     // that the user names, and its content never passes through the reply of the model.
     const writeFileTool = createWriteFileTool({ mutator });
     const { askDataReader } = deps;
-    const measureRowsTool = askDataReader === undefined ? undefined : createMeasureRowsTool({ readAccess: workspaceFs.readAccess, askDataReader });
+    const readerDeps = askDataReader === undefined ? undefined : { readAccess: workspaceFs.readAccess, askDataReader };
+    const readerTools =
+        readerDeps === undefined
+            ? []
+            : [
+                  createMeasureRowsTool(readerDeps),
+                  createMeasureSignalTool(readerDeps),
+                  createMeasureGenomeTool(readerDeps),
+                  createMeasureVolumeTool(readerDeps),
+              ];
 
     // Each sub-agent registers its workflow here, one time, before DBOS launches.
     const plannerRole = createPlannerRole(
@@ -427,7 +439,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
                 scratch: scriptScratch,
             }),
             writeFileTool,
-            ...(measureRowsTool === undefined ? [] : [measureRowsTool]),
+            ...readerTools,
             // The attached connectors: by default the identifier, annotation, network, structure, literature, web,
             // compound, target, variant, safety, trial, and dataset lookups.
             ...equipment.connectorTools,

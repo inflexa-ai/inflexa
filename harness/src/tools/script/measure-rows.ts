@@ -16,7 +16,7 @@ import type { DataReaderFilter } from "../../workspace/data-reader.js";
 import { defineTool, type Tool, type WithToolCallRecord } from "../define-tool.js";
 import {
     allParts,
-    answerAboutFile,
+    answerAboutFiles,
     answerList,
     DEFAULT_DATA_READER_TOOL_OPTS,
     ERROR_NAMES,
@@ -341,7 +341,7 @@ export function createMeasureRowsTool(
         describeResult: (_input, { matching, rows }) => `${matching.toLocaleString("en-US")} of ${rows.toLocaleString("en-US")} rows`,
         execute: ({ path, table, by = null, measures = [], filters = [] }, ctx) => {
             const question: Question = { by, measures: [...new Set(measures)], filters };
-            return answerAboutFile(deps, opts, ctx, { path, refused: REFUSED, answerOf: (ask) => answerOf(ask, question, table) });
+            return answerAboutFiles(deps, opts, ctx, { path, refused: REFUSED, answerOf: (ask) => answerOf(ask, question, table) });
         },
     });
 }

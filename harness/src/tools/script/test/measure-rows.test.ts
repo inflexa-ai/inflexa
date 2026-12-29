@@ -1,14 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import { err, ok, ResultAsync, type Result } from "neverthrow";
+import { err, ok, ResultAsync } from "neverthrow";
 
-import { makeSession } from "../../../providers/__fixtures__/session.js";
-import { memoryHost } from "../../../workspace/__fixtures__/read-access.js";
-import { dataReaderAnswer, type AskDataReader, type DataReaderFault, type DataReaderQuestion } from "../../../workspace/data-reader.js";
-import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
-import { createReadAccess } from "../../../workspace/read-access.js";
-import { makeToolContext } from "../../__fixtures__/tool-context.js";
-import { readToolCallRecord, type ToolContext } from "../../define-tool.js";
+import { dataReaderAnswer, type AskDataReader, type DataReaderFault } from "../../../workspace/data-reader.js";
+import { readToolCallRecord } from "../../define-tool.js";
+import { ctx, depsOver, QUICK, reader, type Answer } from "../__fixtures__/data-reader.js";
+import { READS_AT_ONCE } from "../data-reader-tool.js";
 import { createMeasureRowsTool } from "../measure-rows.js";
 
 const PATH = "runs/r1/s1/output/blood.h5ad";
@@ -48,34 +45,15 @@ const PARTS = [
     },
 ];
 
-type Answer = (question: DataReaderQuestion) => Result<unknown, DataReaderFault>;
-
-function reader(answer: Answer): { readonly ask: AskDataReader; readonly asked: DataReaderQuestion[] } {
-    const asked: DataReaderQuestion[] = [];
-    return {
-        asked,
-        ask: (_session, question) => {
-            asked.push(question);
-            return new ResultAsync(Promise.resolve(answer(question)));
-        },
-    };
-}
-
 /** The reader of a file that answers each question as the contract does. */
 const usual: Answer = ({ read }) => {
     if (read.kind === "facts") return ok(FACTS);
     if (read.kind === "features") return ok({ names: ["GNLY"].filter((name) => name.toLowerCase().includes(read.text.toLowerCase())) });
-    return read.measures.every((name) => name === "GNLY") ? ok(PARTS[read.part]) : err({ type: "not_found" });
+    return read.kind === "aggregate" && read.measures.every((name) => name === "GNLY") ? ok(PARTS[read.part]) : err({ type: "not_found" });
 };
 
-function ctx(): ToolContext {
-    return { ...makeToolContext().ctx, session: makeSession({ scope: { kind: "analysis", analysisId: "analysis-001", projectId: "p1", threadId: "t1" } }) };
-}
-
 function toolOver(ask: AskDataReader, versions: Record<string, string> = { [PATH]: "v1" }): ReturnType<typeof createMeasureRowsTool> {
-    const { host } = memoryHost({ [PATH]: "0123456789" }, versions);
-    const readAccess = createReadAccess({ files: host, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) });
-    return createMeasureRowsTool({ readAccess, askDataReader: ask }, { busyLimitMs: 50, retryMs: 1 });
+    return createMeasureRowsTool(depsOver(ask, versions), QUICK);
 }
 
 async function run(tool: ReturnType<typeof createMeasureRowsTool>, input: Record<string, unknown>): ReturnType<typeof tool.execute> {
@@ -178,9 +156,10 @@ describe("measure_rows", () => {
     test("a new version starts the question again, also when another part fails at the same time (scenario: A file that changes)", async () => {
         const versions: Record<string, string> = { [PATH]: "v1" };
         const inThree = PARTS.map((part) => ({ ...part, parts: 3 }));
-        const { ask } = reader(({ read, file }) => {
-            if (read.kind !== "aggregate") return usual({ root: { kind: "own" }, file, read, signal: new AbortController().signal });
-            if (file.version === "v2" || read.part === 0) return ok(inThree[read.part] ?? inThree[1]);
+        const { ask } = reader((question) => {
+            const { read, files } = question;
+            if (read.kind !== "aggregate") return usual(question);
+            if (files[0].version === "v2" || read.part === 0) return ok(inThree[read.part] ?? inThree[1]);
             versions[PATH] = "v2";
             return read.part === 1 ? err({ type: "changed" }) : err({ type: "too_large" });
         });
@@ -210,7 +189,7 @@ describe("measure_rows", () => {
         const { ask } = reader((question) => {
             if (question.read.kind !== "aggregate" || question.read.part === 0) return usual(question);
             versions[PATH] = "v2";
-            return question.file.version === "v2" ? usual(question) : err({ type: "changed" });
+            return question.files[0].version === "v2" ? usual(question) : err({ type: "changed" });
         });
         const value = (await run(toolOver(ask, versions), { path: PATH, by: "cell_type", measures: ["GNLY"] }))._unsafeUnwrap();
         expect(value).toMatchObject({ version: "v2", matching: 7 });
@@ -228,6 +207,23 @@ describe("measure_rows", () => {
 
         const error = (await run(toolOver(reader(() => err(starting)).ask), { path: PATH }))._unsafeUnwrapErr();
         expect(error).toEqual({ error: `${PATH}: The data reader starts.`, retryable: true });
+    });
+
+    test("a call ends at its limit, also when its read does not (scenario: A reader that takes too long)", async () => {
+        const ask: AskDataReader = (_session, { signal }) =>
+            new ResultAsync(
+                new Promise((resolve) => {
+                    signal.addEventListener("abort", () => resolve(err({ type: "unavailable", message: "The read was cancelled." })));
+                }),
+            );
+        const tool = createMeasureRowsTool(depsOver(ask, { [PATH]: "v1" }), { ...QUICK, callLimitMs: 20 });
+        // More calls than the reads at the same time, thus one of them waits for a place.
+        const calls = await Promise.all(Array.from({ length: READS_AT_ONCE + 1 }, () => run(tool, { path: PATH })));
+        for (const call of calls) {
+            const { error, retryable } = call._unsafeUnwrapErr();
+            expect(error).toContain("took too long");
+            expect(retryable).toBe(true);
+        }
     });
 
     test("a name that the file does not have comes back with the names that it has (scenario: A name that the file does not have)", async () => {
