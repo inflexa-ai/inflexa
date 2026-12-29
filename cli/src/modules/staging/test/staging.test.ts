@@ -4,7 +4,7 @@ import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { present } from "../../../lib/present.ts";
-import { ageFile, writeOldFile } from "../../../test_support/old_file.ts";
+import { ageFiles, writeOldFile } from "../../../test_support/old_file.ts";
 import { realTempDir } from "../../../test_support/temp_dir.ts";
 
 import { DEFAULT_WALK_OPTS, fileIdentityOf, isIgnoredWalkDir, lastingIdentityOf, METADATA_WIDTH, walkFiles, type WalkOpts } from "../staging.ts";
@@ -371,7 +371,7 @@ describe("the lasting identity of a real file", () => {
     test("a copy gets another one, and the original keeps its own", async () => {
         const identity = await identityOf("a.csv");
         copyFileSync(at("a.csv"), at("copy.csv"));
-        ageFile(at("copy.csv"));
+        ageFiles([at("copy.csv")]);
         expect(await identityOf("copy.csv")).not.toBeNull();
         expect(await identityOf("copy.csv")).not.toBe(identity);
         expect(await identityOf("a.csv")).toBe(identity);
