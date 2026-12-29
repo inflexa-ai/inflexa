@@ -15,7 +15,7 @@ import { FileViewSchema, updateWith, ViewChartSchema, viewWith, ViewUpdateSchema
 import { unwrapOrThrow } from "../../lib/result.js";
 import { chartParts } from "../../report-render/view-rows.js";
 import { isSafeId, RUNS_ROOT, SYNTHESIS_STEP_ID } from "../../workspace/paths.js";
-import { below, parseReadPath, type ReadAccess, type ReadTarget } from "../../workspace/read-access.js";
+import { below, parseReadPath, type ReadableFile, type ReadAccess, type ReadTarget } from "../../workspace/read-access.js";
 import { validatePath } from "../lib/path-validation.js";
 
 const path = z.string().min(1);
@@ -127,11 +127,22 @@ export type ViewDeps = { readonly readAccess: Pick<ReadAccess, "findEach">; read
  * The refusal of a call whose session lost a file of its views, or `undefined`. A draw takes seconds, and the person can
  * lose the right in this time. The host lists each file again, because the path of an own file needs no other decision.
  */
-export async function lostRight(views: readonly FileView[], { readAccess, session }: Pick<ViewDeps, "readAccess" | "session">): Promise<string | undefined> {
-    const paths = [...new Set(views.flatMap(pathsOfView))];
+export async function lostRight(
+    views: readonly FileView[],
+    { readAccess, session }: Pick<ViewDeps, "readAccess" | "session">,
+    /** The files that a draw read, for example the slices of a scan. Another file at one of their paths gives no right to the drawn one. */
+    drawn: readonly ReadableFile[] = [],
+): Promise<string | undefined> {
+    const paths = [...new Set(views.flatMap(pathsOfView)), ...drawn.map(({ target }) => target.canonical)];
     const found = paths.length === 0 ? [] : (await readAccess.findEach(session, paths)).unwrapOr([]);
-    const hasEach = paths.every((_path, index) => found[index]?.kind === "file" || found[index]?.kind === "directory");
-    return hasEach ? undefined : "you cannot read each file of the call any more; nothing was shown";
+    if (!paths.every((_path, index) => found[index]?.kind === "file" || found[index]?.kind === "directory"))
+        return "you cannot read each file of the call any more; nothing was shown";
+    const now = found.slice(paths.length - drawn.length);
+    const isSame = drawn.every(({ version }, index) => {
+        const one = now[index];
+        return one?.kind === "file" && one.file.version === version;
+    });
+    return isSame ? undefined : "a file of the call changed while it was drawn; nothing was shown, and you can look again";
 }
 
 /** The view of one call. The error is a sentence for the agent. */

@@ -88,6 +88,17 @@ async function regionFileOf(
     return key?.status === "key" ? { projectId, fileKey: key.fileKey } : null;
 }
 
+/** Whether the file or the dataset at `path` has saved regions. */
+export async function hasRegions(
+    { readAccess, pool }: { readonly readAccess: ReadAccess; readonly pool: Querier },
+    session: AgentSession,
+    path: string,
+): Promise<boolean> {
+    const target = await targetOf(readAccess, session, path, undefined);
+    const file = target.status === "ok" ? await regionFileOf(readAccess, session, target, { make: false }) : null;
+    return file !== null && !("status" in file) && unwrapOrThrow(await listFileRegions(pool, file)).length > 0;
+}
+
 const pathInput = z
     .string()
     .min(1)
