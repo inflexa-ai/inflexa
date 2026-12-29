@@ -199,6 +199,28 @@ describe("the columns", () => {
         expect(artifact?.columns).toEqual(["gene", "padj", "log2fc"]);
     });
 
+    it("reads the header of a MAF below its version line", async () => {
+        const root = await makeRoot();
+        await writeUnder(root, "runs/r1/step-a/output/cohort.maf", "#version 2.4\nHugo_Symbol\tVariant_Classification\nTP53\tSilent\n");
+        const gateway = makeFakeGateway();
+        gateway.seed("t1", { artifacts: { "runs/r1/step-a/output/cohort.maf": { hash: "sha256:aaa", fileType: "output" } } });
+        const tool = createListPinnedArtifactsTool({ gateway, readAccess: readAccessOver(root) });
+
+        const artifact = await artifactAt(tool, "runs/r1/step-a/output/cohort.maf");
+
+        expect(artifact?.columns).toEqual(["Hugo_Symbol", "Variant_Classification"]);
+    });
+
+    it("names no column of a table whose comments pass the read of the header", async () => {
+        const root = await makeRoot();
+        await writeUnder(root, "runs/r1/step-a/output/long.maf", `${"#a\tb\tc\td\te\n".repeat(20_000)}Hugo_Symbol\tVariant_Classification\nTP53\tSilent\n`);
+        const gateway = makeFakeGateway();
+        gateway.seed("t1", { artifacts: { "runs/r1/step-a/output/long.maf": { hash: "sha256:aaa", fileType: "output" } } });
+        const tool = createListPinnedArtifactsTool({ gateway, readAccess: readAccessOver(root) });
+
+        expect((await artifactAt(tool, "runs/r1/step-a/output/long.maf"))?.columns).toBeUndefined();
+    });
+
     it("splits the header of a TSV on the tab", async () => {
         const root = await makeRoot();
         await writeUnder(root, "runs/r1/step-a/output/de.tsv", "gene\tpadj\tlog2fc\nTP53\t0.01\t2.5\n");

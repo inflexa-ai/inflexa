@@ -84,7 +84,7 @@ A GSEA plot of more than 8 gene sets, and a Sankey diagram of more than 12 categ
 
 ### Requirement: The chat agent looks at a view of a table
 
-`look` and `show` MUST take a view of the kind `table`. They MUST draw each type of a chart of the view from the columns that the view names, and the figure MUST be the one that a report draws from the same rows and columns. They MUST draw only the rows that pass the filters of the view. The file can be CSV, TSV, JSON, or Parquet, of the analysis or of the project. A look at a view with no chart, a file that the read refuses, a column that the file does not have, and a view with no row left MUST each give a reason and no picture.
+`look` and `show` MUST take a view of the kind `table`. They MUST draw each type of a chart of the view from the columns that the view names, and the figure MUST be the one that a report draws from the same rows and columns. They MUST draw only the rows that pass the filters of the view. The file can be CSV, TSV, MAF, JSON, or Parquet, of the analysis or of the project. A look at a view with no chart, a file that the read refuses, a column that the file does not have, and a view with no row left MUST each give a reason and no picture.
 
 #### Scenario: The view of a message
 

@@ -30,6 +30,7 @@ import { createNoopLogger } from "../../lib/console-logger.js";
 import { splitLines } from "../../lib/text.js";
 import { presentAt } from "../../lib/present.js";
 import type { Logger } from "../../lib/logger.js";
+import { tableStart } from "../../input-scan/delimited-table.js";
 import { footerThrough, readParquetHeaders } from "../../input-scan/parquet-header.js";
 import { detectFormat } from "../../report-model/production-resolver.js";
 import { citationRecordOf, fileTypeHoldsNoCell, snapshotEntry } from "../../report-model/reference-resolver.js";
@@ -112,7 +113,7 @@ const HEADER_CAP_BYTES = 16 * 1024;
 const LISTING_CAP = 200;
 
 /**
- * The two extensions that carry a header line, each with its delimiter.
+ * The extensions that carry a header line, each with its delimiter.
  *
  * The extension decides, because the bytes carry no declaration and a file type states a role alone. A
  * minified JSON under `output/` splits into hundreds of names that address nothing, and a binary splits
@@ -121,6 +122,7 @@ const LISTING_CAP = 200;
 const HEADER_DELIMITERS: ReadonlyMap<string, string> = new Map([
     [".csv", ","],
     [".tsv", "\t"],
+    [".maf", "\t"],
 ]);
 
 /** The header delimiter of a path, or `undefined` when the extension carries no header. */
@@ -129,7 +131,7 @@ function delimiterOf(path: string): string | undefined {
 }
 
 /**
- * The column names of the first line of a file, or `undefined` when no whole name comes out of it. `more` says that
+ * The column names of the header line of a file, or `undefined` when no whole name comes out of it. `more` says that
  * the file has bytes after `head`.
  *
  * A double quote makes a field that can hold the delimiter itself, thus the naive split gives wrong
@@ -137,10 +139,14 @@ function delimiterOf(path: string): string | undefined {
  * conditions give no columns, because a wrong name is worse than an absent one.
  */
 function headerColumns(head: string, more: boolean, delimiter: string): string[] | undefined {
-    const [line = ""] = splitLines(head).slice(0, 1);
+    const { header, body } = tableStart(head, delimiter);
+    // Without the whole first line below the hashes, no count says which of them names the columns.
+    if (more && body > 0 && !head.slice(body).includes("\n")) return undefined;
+    const below = head.slice(header);
+    const [line = ""] = splitLines(below).slice(0, 1);
     if (line.length === 0 || line.includes('"')) return undefined;
     const names = line.split(delimiter).map((name) => name.trim());
-    const whole = more && !head.includes("\n") ? names.slice(0, -1) : names;
+    const whole = more && !below.includes("\n") ? names.slice(0, -1) : names;
     return whole.length > 0 ? whole : undefined;
 }
 

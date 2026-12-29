@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import type { ArtifactTableReference, ArtifactValueReference, Reference } from "../../contracts/report-reference.js";
 import { computeSha256File } from "../../lib/fs-helpers.js";
 import { createFixtureResolver } from "../fixture-resolver.js";
-import { coerceCell, createArtifactReadStore, createProductionResolver, decodeTable, type TableDecodeOptions } from "../production-resolver.js";
+import { coerceCell, createArtifactReadStore, createProductionResolver, decodeTable, parseDelimited, type TableDecodeOptions } from "../production-resolver.js";
 import type { ArtifactSnapshot, ReportSnapshot, ResolvedValue } from "../reference-resolver.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { readAccessOver } from "../../workspace/__fixtures__/read-access.js";
@@ -839,5 +839,42 @@ describe("production resolver, a blank line in a delimited file", () => {
         );
 
         expect(result._unsafeUnwrap()).toEqual({ type: "scalar", value: "0.8" });
+    });
+});
+
+describe("the lines with a hash above a table", () => {
+    test.each([
+        ["a version", "#version 2.4\nHugo_Symbol\tClass\nTP53\tSilent\n", { Hugo_Symbol: "TP53", Class: "Silent" }],
+        ["a header with a hash", "#chrom\tstart\nchr1\t100\n", { "#chrom": "chr1", start: "100" }],
+        ["a header of numpy", "# a\tb\n1\t2\n", { "# a": "1", b: "2" }],
+        ["a header of numpy over one column", "# value\n1.5\n", { "# value": "1.5" }],
+        ["two hashes before a header", "##a\tb\n1\t2\n", { "##a": "1", b: "2" }],
+        ["a comment and then a header with a hash", "# made by hand\n#chrom\tstart\nchr1\t100\n", { "#chrom": "chr1", start: "100" }],
+        ["two comments of different widths", "#a\tb\tc\n#version 2.4\ngene\tclass\nTP53\tSilent\n", { gene: "TP53", class: "Silent" }],
+        ["empty lines", "\n#version 2.4\n\ngene\tclass\nTP53\tSilent\n", { gene: "TP53", class: "Silent" }],
+        ["a hash in a later line", "gene\tclass\n#1\tSilent\n", { gene: "#1", class: "Silent" }],
+    ])("%s", (_name, text, row) => {
+        expect(parseDelimited(text, "\t")).toEqual([row]);
+    });
+
+    test("a first row that starts with a hash stays below its header", () => {
+        expect(parseDelimited("#id\tx\n#1\t5\n2\t6\n", "\t")).toEqual([
+            { "#id": "#1", x: "5" },
+            { "#id": "2", x: "6" },
+        ]);
+        expect(parseDelimited("#id\tx\n#1\t5\n", "\t")).toEqual([{ "#id": "#1", x: "5" }]);
+    });
+
+    test("a broken quote below a header with a hash refuses the table, and drops no row", () => {
+        expect(parseDelimited('#id\tsize\n#1\t5" pipe\n2\t6\n', "\t")).toBeUndefined();
+        expect(parseDelimited('# a 5" pipe\nid\tsize\n2\t6\n', "\t")).toEqual([{ id: "2", size: "6" }]);
+    });
+
+    test("a first line of spaces is the header, as each other text", () => {
+        expect(parseDelimited(" \n15\n16\n", "\t")).toEqual([{ " ": "15" }, { " ": "16" }]);
+    });
+
+    test("a file with one comment holds no row", () => {
+        expect(parseDelimited("#version 2.4\n", "\t")).toEqual([]);
     });
 });
