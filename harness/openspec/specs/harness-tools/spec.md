@@ -219,9 +219,9 @@ The tool MUST read the record of `ref` in the analysis of `ctx.session.scope`. A
 
 Without a pattern, the tool MUST give the characters of the window, with a default limit of 8,192. With a pattern, the tool MUST search the window. When the call gives no limit, the window reaches the end of the kept text.
 
-A search MUST give at most 20 matches, in order. Each match MUST give its offset and a text: up to 150 characters before the match and up to 250 characters from its start. A match of zero length MUST move the search on by one character.
+A search MUST give at most 20 matches, in order. Each match MUST give its offset and a text: up to 150 characters before the match and up to 250 characters from its start, cut at a space. A match of zero length MUST move the search on by one character.
 
-A page and a search MUST give `end`, the offset where the tool stopped. They MUST also give `more`, which is true when the next call can continue at `end`.
+A page MUST end at a space, or at the asked limit when a word is longer than the page. A page and a search MUST NOT read past the asked limit. A page and a search MUST give `end`, the offset where the tool stopped. They MUST also give `more`, which is true when the next call can continue at `end`.
 
 The JSON text of each result MUST have at most 32,768 characters minus 512. When a result is longer, the tool MUST shorten the text or drop the last matches, and `end` gives the true stop. Thus the loop never cuts a result of `read_tool_output`.
 

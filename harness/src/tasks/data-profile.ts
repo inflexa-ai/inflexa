@@ -15,7 +15,7 @@ import { ok, type Result } from "neverthrow";
 
 import { forStep, forSubAgent, type AgentSession, type RunSession } from "../auth/types.js";
 import { presentFirst } from "../lib/present.js";
-import { collapseWhitespace } from "../lib/text.js";
+import { collapseWhitespace, cutText } from "../lib/text.js";
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import type { ExtendAnalysisFarm } from "../sandbox/types.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
@@ -752,5 +752,5 @@ export function profileFailureReason(err: unknown): string {
     const refused = model !== undefined && (model.type !== "provider" || model.refusedByHost === true);
     const raw = (refused ? modelFailureClass(err) : errorMessageOf(err)) ?? textOf(err);
     const firstLine = collapseWhitespace(presentFirst(raw.split("\n", 1), "the first line of the error"));
-    return firstLine.length > PROFILE_ERROR_MAX_LEN ? firstLine.slice(0, PROFILE_ERROR_MAX_LEN - 1) + "…" : firstLine || "Data profiling failed";
+    return cutText(firstLine, PROFILE_ERROR_MAX_LEN) || "Data profiling failed";
 }

@@ -13,7 +13,7 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { apiFetchValidated, type ApiError } from "../lib/api-utils.js";
-import { isAllDigits, trimTrailingOf } from "../../lib/text.js";
+import { cutText, isAllDigits, trimTrailingOf } from "../../lib/text.js";
 import type { WebSearchAnswer, WebSearchEngine, WebSearchEngineError, WebSearchPage, WebSearchRequest, WebSearchResult } from "./web-search.js";
 
 // SearXNG sends an explicit null for a snippet no engine produced, and it omits
@@ -70,7 +70,7 @@ export function normalizeSearxngBaseUrl(raw: string): string {
 
 /** The first 300 characters of a body, as the HTTP-error text reports it. */
 function bodyExcerpt(body: string): string {
-    return body.length > 300 ? body.slice(0, 300) : body;
+    return cutText(body, 300);
 }
 
 /** Map one `ApiError` of the helper to the error data variant it names. */

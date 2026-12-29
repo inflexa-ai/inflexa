@@ -8,7 +8,7 @@ import type { ResultAsync } from "neverthrow";
 import { MAX_REFERENCE_ID_CHARS } from "../contracts/turn-references.js";
 import { passGate, type GateFailure } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
-import { cleanFreeText, collapseWhitespace } from "../lib/text.js";
+import { cleanFreeText, collapseWhitespace, cutText } from "../lib/text.js";
 import type { FindingRef, FindingsView } from "../memory/port.js";
 import { isSafeId } from "./paths.js";
 import { cleanDisplayName, resolveProjectViewOf, type ResolveProjectView, type ViewSession } from "./project-view.js";
@@ -117,7 +117,8 @@ function render(
     let length = PINNED_FINDINGS_HEADER.length;
     for (const { analysisId, id, verdict, state, title, text } of findings) {
         const facts = [names.get(analysisId), `finding ${id}`, verdict, state === "contested" ? state : undefined].filter((fact) => fact !== undefined);
-        const line = `- ${facts.join(", ")}: ${cleanFreeText(collapseWhitespace(title === undefined ? text : `${title}: ${text}`), MAX_FINDING_CHARS)}`;
+        const words = collapseWhitespace(title === undefined ? text : `${title}: ${text}`);
+        const line = `- ${facts.join(", ")}: ${cutText(cleanFreeText(words, words.length), MAX_FINDING_CHARS)}`;
         if (length + 1 + line.length + COUNT_LINE_CHARS > PINNED_FINDINGS_MAX_CHARS) break;
         lines.push(line);
         length += 1 + line.length;

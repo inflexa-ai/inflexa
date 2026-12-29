@@ -178,7 +178,7 @@ A landed operation MUST return the child order of each container that it changed
 
 A move across two containers reports both, and an operation that changes no child order reports none. The read of the whole outline stays one call away.
 
-The label of every block kind MUST clip, because a title, a caption, and a note are free prose too. A clipped label MUST carry a marker, thus the agent can tell a clipped label from a whole one. The clip MUST count code points, thus it never splits a character.
+The label of every block kind MUST clip, because a title, a caption, and a note are free prose too. A clipped label MUST obey the rule for a cut text for a model (refer to the harness-agent-loop capability), thus the agent can tell a clipped label from a whole one.
 
 A read of a section MUST give the title of the section and the id of each child, and never the subtree. The outline already names every block under the section. Thus a subtree returns the tree that the outline exists to keep out of the context.
 

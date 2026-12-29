@@ -21,7 +21,7 @@
 import { errorMessageOf, findInCauseChain } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
 import { redactSecrets } from "../input-sanitization.js";
-import { collapseWhitespace } from "../lib/text.js";
+import { collapseWhitespace, cutText } from "../lib/text.js";
 
 /**
  * The sentinel that the request-timeout guard uses as an abort reason. The guard
@@ -289,11 +289,7 @@ const PROVIDER_BODY_EXCERPT_MAX_LEN = 120;
  * strings) and is safe on biological data, so a legitimate error body passes through intact.
  */
 function excerptResponseBody(body: string): string {
-    const singleLine = collapseWhitespace(redactSecrets(body));
-    // Slice by CODE POINT, not UTF-16 unit: a raw byte body can carry astral characters, and a plain
-    // `.slice` could bisect a surrogate pair into a lone half that renders as U+FFFD.
-    const chars = Array.from(singleLine);
-    return chars.length > PROVIDER_BODY_EXCERPT_MAX_LEN ? chars.slice(0, PROVIDER_BODY_EXCERPT_MAX_LEN - 1).join("") + "…" : singleLine;
+    return cutText(collapseWhitespace(redactSecrets(body)), PROVIDER_BODY_EXCERPT_MAX_LEN);
 }
 
 /**

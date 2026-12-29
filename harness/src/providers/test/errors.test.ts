@@ -322,7 +322,7 @@ describe("the provider arm's composed message", () => {
 
         const excerpt = presentAt(wrapped.message.split("response body: "), 1);
         expect(excerpt.length).toBe(120);
-        expect(excerpt.endsWith("…")).toBe(true);
+        expect(excerpt.endsWith("… (cut)")).toBe(true);
         // The lead survives, and leads: truncation downstream eats the excerpt first.
         expect(wrapped.message.startsWith("Provider call failed for analysis:abc (HTTP 400): Bad Request")).toBe(true);
     });

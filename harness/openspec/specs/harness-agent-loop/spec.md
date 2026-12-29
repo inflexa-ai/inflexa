@@ -222,7 +222,9 @@ A tool result can carry an ordered list of pictures beside its data. When the pr
 
 ### Requirement: A cut text for a model divides no word and says that it is cut
 
-One function, `cutText`, MUST cut a line of the analysis memory and a field of a header readout that is longer than its limit. The cut MUST be at a space, and the text MUST end with `… (cut)`. When the reader has a way to the whole text, the mark can name it, for example `… (cut, read the finding for the rest)`. The mark counts toward the limit. A model completes a divided name: from `SMG107–SMG10` it made the name of a different gene. When no space is near the limit, as in a sequence, the cut MUST be at the limit and MUST have the mark.
+One function, `cutText`, MUST cut each text for a model that is longer than its limit. The cut MUST be at a space, and the text MUST end with `… (cut)`. When the reader has a way to the whole text, the mark can name it, for example `… (cut, read the finding for the rest)`. The mark counts toward the limit. A model completes a divided name: from `SMG107–SMG10` it made the name of a different gene. When no space is near the limit, as in a sequence, the cut MUST be at the limit and MUST have the mark. An excerpt, a page, and a search that state the cut in their own line or field MUST use the same index, and they carry no second mark.
+
+A text that only a person or a log reads is out of the scope of this rule, for example the title of a thread and the detail of a tool call.
 
 #### Scenario: The line of a finding in the memory delta
 
@@ -238,7 +240,7 @@ One function, `cutText`, MUST cut a line of the analysis memory and a field of a
 
 ### Requirement: A long tool result is cut to an excerpt
 
-When the text of a tool result is longer than the cap of its tool, the model MUST get an excerpt. The cap is 32,768 characters, and a tool can declare a different cap. The excerpt holds a line that states the cut and the cap, and the reference when the text is kept. Then it holds the first 4,096 characters, a marker with the count of the characters left out, and the last 8,192 characters. A denial keeps its text. The excerpt depends only on the text, the cap, the reference, and the choice to keep.
+When the text of a tool result is longer than the cap of its tool, the model MUST get an excerpt. The cap is 32,768 characters, and a tool can declare a different cap. The excerpt holds a line that states the cut and the cap, and the reference when the text is kept. Then it holds at most the first 4,096 characters, a marker with the count of the characters left out, and at most the last 8,192 characters. Each of the two is cut at a space. A denial keeps its text. The excerpt depends only on the text, the cap, the reference, and the choice to keep.
 
 #### Scenario: A tool declares a larger cap
 

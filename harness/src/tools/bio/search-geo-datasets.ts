@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import { defineTool } from "../define-tool.js";
 import { apiFetchValidated, describeApiError } from "../lib/api-utils.js";
+import { cutText } from "../../lib/text.js";
 
 const ESEARCH_BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils";
 
@@ -78,7 +79,7 @@ export function mapGeoDatasets(ids: string[], summary: z.infer<typeof GeoEsummar
         datasets.push({
             accession: r.accession ?? r.gse ?? `GDS${id}`,
             title: r.title ?? "",
-            summary: (r.summary ?? "").slice(0, 300),
+            summary: cutText(r.summary ?? "", 300),
             platform: r.gpl ?? null,
             sampleCount: r.n_samples ? Number(r.n_samples) : null,
             organism: r.taxon ?? null,

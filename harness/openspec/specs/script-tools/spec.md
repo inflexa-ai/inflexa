@@ -157,12 +157,12 @@ A script that fails MUST give an ok result with `ok: false` and no `value`. Its 
 
 ### Requirement: The printed output of a script is bounded
 
-When the printed text of a script is longer than 24,000 characters, `output` MUST keep its first and its last 12,000 characters. A line between the two MUST give the count of the characters that it cut. The bound applies to `output` only.
+When the printed text of a script is longer than 24,000 characters, `output` MUST keep at most its first and its last 12,000 characters, each cut at a space. A line between the two MUST give the count of the characters that it cut. The bound applies to `output` only.
 
 #### Scenario: A long output keeps its head and its tail
 
 - **WHEN** a script prints 30,000 characters
-- **THEN** `output` holds the first and the last 12,000 characters, with the line `[... 6000 characters cut ...]` between them
+- **THEN** `output` holds at most the first and the last 12,000 characters, and a line between them gives the count of the characters that it cut
 
 ### Requirement: A script runs in an isolated VM with a deadline and a heap limit
 

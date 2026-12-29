@@ -50,6 +50,7 @@ import { blockerOf, createReportBlockerToolFor, REPORT_TOOL_ID } from "../sandbo
 import { agentReportSummary } from "../../inbox/agent-kinds.js";
 import type { AgentRole } from "../agents.js";
 import { buildPausing } from "../../workflows/pause.js";
+import { cutText } from "../../lib/text.js";
 
 /** Sub-agent identity — appended to `callPath`, set as `agentId`. */
 const AGENT_ID = "analogical-reasoner";
@@ -385,7 +386,7 @@ export function createAnalogyRole(deps: GenerateAnalogyReportDeps, registerSubAg
         } catch (err) {
             const message = errorMessageOf(err) ?? textOf(err);
             return {
-                output: { schemaVersion: "1", error: { kind: "extraction-failed", message: `Analogy research failed: ${message}`.slice(0, 240) } },
+                output: { schemaVersion: "1", error: { kind: "extraction-failed", message: cutText(`Analogy research failed: ${message}`, 240) } },
                 messages: ran,
                 reported: false,
             };

@@ -16,7 +16,7 @@ import { z } from "zod";
 
 import type { SkillInfo, SkillStore } from "../../catalog/types.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
-import { collapseWhitespace, splitLines } from "../../lib/text.js";
+import { collapseWhitespace, cutText, splitLines } from "../../lib/text.js";
 
 /** Bounds — keep a search over a deep skill tree cheap and context-safe. */
 export const MAX_SKILL_FILE_BYTES = 512 * 1024;
@@ -107,7 +107,7 @@ export function createSkillTools(deps: SkillToolsDeps): {
                         return tokens.some((t) => ll.includes(t));
                     });
                     const line = lines[hitIdx] ?? "";
-                    matches.push({ skill, path, line: hitIdx + 1, snippet: line.trim().slice(0, MAX_SNIPPET), score: distinct });
+                    matches.push({ skill, path, line: hitIdx + 1, snippet: cutText(line.trim(), MAX_SNIPPET), score: distinct });
                 }
             }
 

@@ -19,7 +19,7 @@ import {
     type DataProfileVariation,
     type WithheldReason,
 } from "../contracts/data-profile.js";
-import { collapseWhitespace } from "../lib/text.js";
+import { collapseWhitespace, cutText } from "../lib/text.js";
 import { PROJECT_ROOT, toIndexRootFilePath } from "../workspace/read-access.js";
 import { profileStaleReasons } from "./profile-staleness.js";
 import type { ProfiledIndexRoot } from "./session-profiles.js";
@@ -48,20 +48,14 @@ const LIMITS: readonly Limits[] = [
     SMALLEST,
 ];
 
-const MAX_VALUE_CHARS = 24;
+const MAX_VALUE_CHARS = 32;
 
 /** Stated whenever the bound cost the text something. */
 const ELISION_MARKER = "… trimmed to fit";
 
-/** Clamp to `max` characters, and mark a cut with an ellipsis. */
-function clamp(text: string, max: number): string {
-    if (text.length <= max) return text;
-    return max <= 1 ? "" : `${text.slice(0, max - 1).trimEnd()}…`;
-}
-
 /** One line of at most `max` characters. The prose of an agent can hold line breaks. */
 function clip(text: string, max: number): string {
-    return clamp(collapseWhitespace(text), max);
+    return cutText(collapseWhitespace(text), max);
 }
 
 function accountingLine({ partition }: DataProfileResult): string {
@@ -161,7 +155,7 @@ function projectProfile(read: ReadResult, rootPath: (path: string) => string, ma
         const text = render(read, rootPath, SMALLEST, shown);
         if (text.length <= room) return `${text}\n${ELISION_MARKER}`;
     }
-    return clamp(render(read, rootPath, SMALLEST, 0), maxChars);
+    return cutText(render(read, rootPath, SMALLEST, 0), maxChars);
 }
 
 /** The cost of lines once joined. */
@@ -252,7 +246,7 @@ export function buildIndexRootProfilesOrientation(
         const separator = blocks.length > 0 ? 2 : 0;
         const left = projected.length - index;
         const room = Math.floor((maxChars - tailCost - used - separator - 2 * (left - 1)) / left);
-        const head = clamp(indexRootHead(indexRoot), room);
+        const head = cutText(indexRootHead(indexRoot), room);
         const bodyRoom = room - head.length - 1;
         const block =
             bodyRoom > 0 && indexRoot.result !== null

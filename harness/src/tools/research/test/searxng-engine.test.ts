@@ -113,7 +113,7 @@ describe("createSearxngEngine — the error variants", () => {
         const error = outcome._unsafeUnwrapErr();
         if (error.status !== "http_error") throw new Error("expected http_error");
 
-        expect(error.text).toBe(`SearXNG answered HTTP 500: ${"x".repeat(300)}`);
+        expect(error.text).toBe(`SearXNG answered HTTP 500: ${"x".repeat(293)}… (cut)`);
     });
 
     it("names a retryable status that spent its attempt", async () => {

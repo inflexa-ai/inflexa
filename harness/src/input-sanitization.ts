@@ -15,7 +15,7 @@
 
 import { toUSVString } from "node:util";
 import { isUnknownArray } from "./lib/unknown-array.js";
-import { isWhitespace } from "./lib/text.js";
+import { cutText, isWhitespace } from "./lib/text.js";
 import { parseUnknownRecord } from "./lib/unknown-containers.js";
 
 /**
@@ -291,7 +291,7 @@ const UNSEEN_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]
 /** The text of another system as one line of at most `maxChars`, with a space for each line break and each hidden character. */
 export function singleLineOf(text: string, maxChars: number): string {
     const line = text.replace(UNSEEN_CHARS, " ").trim();
-    return toUSVString(line.length <= maxChars ? line : `${line.slice(0, maxChars - 1)}…`);
+    return toUSVString(cutText(line, maxChars));
 }
 
 /** Whether a text holds a credential, also one that a space, a line break, or a hidden character splits. */

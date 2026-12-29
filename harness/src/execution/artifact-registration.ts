@@ -91,7 +91,7 @@ export type RegisteredStep = { readonly title: string; readonly dir: string; rea
 function cleanNotStored(entries: readonly FileNotStored[]): FileNotStored[] {
     const byPath = new Map(
         entries.map(({ path, error }) => [
-            singleLineOf(path, NOT_STORED_PATH_MAX_CHARS),
+            path,
             { path: singleLineOf(path, NOT_STORED_PATH_MAX_CHARS), error: singleLineOf(error, NOT_STORED_ERROR_MAX_CHARS) },
         ]),
     );

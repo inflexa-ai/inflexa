@@ -171,5 +171,23 @@ def test_names_are_whole_and_a_cut_list_says_so():
     assert shown == names[: len(shown)]
 
 
+def test_a_list_with_too_many_names_says_that_it_is_cut():
+    names = [f"n{at}" for at in range(13)]
+    assert join_names(names) == ", ".join(names[:12]) + "… (cut)"
+    assert join_names(names[:12]) == ", ".join(names[:12])
+
+
+def test_a_table_with_20000_columns_gives_the_first_names():
+    names = [f"sample {at}" for at in range(20_000)]
+    assert join_names(names) == ", ".join(names[:12]) + "… (cut)"
+
+
+def test_a_name_with_spaces_is_whole_in_a_cut_list():
+    names = [f"normalized counts of the sample {at}" for at in range(12)]
+    joined = join_names(names)
+    assert joined.endswith("… (cut)")
+    assert joined.removesuffix("… (cut)").split(", ") == names[: joined.count(", ") + 1]
+
+
 def test_a_text_with_no_space_near_the_limit_keeps_its_start():
     assert clip("a" * 300, 100) == "a" * 93 + "… (cut)"
