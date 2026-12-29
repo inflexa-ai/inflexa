@@ -55,6 +55,7 @@ import type { ExecuteAnalysisResult } from "@inflexa-ai/harness/workflows/execut
 import type { EnsureSessionStateResult } from "@inflexa-ai/harness/app/report-session-runtime.js";
 import type { RunLauncher } from "@inflexa-ai/harness/execution/run-launcher.js";
 import { createPool } from "@inflexa-ai/harness/lib/storage.js";
+import { isUnknownArray } from "@inflexa-ai/harness/lib/unknown-array.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 import { inProcessSubAgent } from "@inflexa-ai/harness/loop/sub-agent.js";
 import type { ToolOutputStore } from "@inflexa-ai/harness/loop/tool-output.js";
@@ -62,9 +63,18 @@ import type { AgentDefinition } from "@inflexa-ai/harness/loop/types.js";
 import { unusedChatProvider } from "@inflexa-ai/harness/providers/__fixtures__/chat-provider.js";
 import type { EmbeddingProvider } from "@inflexa-ai/harness/providers/types.js";
 import type { AskRequest } from "@inflexa-ai/harness/tools/approval/contract.js";
-import { personGotFrom, shownTab } from "@inflexa-ai/harness/app/open-view.js";
-import type { Tool, ToolContext } from "@inflexa-ai/harness/tools/define-tool.js";
-import { INLINE_KINDS } from "@inflexa-ai/harness/tools/display/show-user.js";
+import { readOpenViews } from "@inflexa-ai/harness/app/open-view.js";
+import { parseStructureUrl } from "@inflexa-ai/harness/contracts/structure-source.js";
+import type { FileView } from "@inflexa-ai/harness/contracts/view.js";
+import { readToolResultImages, withToolCallRecord, withToolResultImages, type Tool, type ToolContext, type ToolResultImage } from "@inflexa-ai/harness/tools/define-tool.js";
+import { calledView, readCalledView, type ViewDeps } from "@inflexa-ai/harness/tools/display/called-view.js";
+import { drawView } from "@inflexa-ai/harness/tools/display/draw-view.js";
+import { A_CARD, personGotOf, type PersonGot } from "@inflexa-ai/harness/tools/display/show.js";
+import { rowsText, tableFileName, type Cell } from "@inflexa-ai/harness/tools/script/file-tools.js";
+import { createDrawView } from "@inflexa-ai/harness/report-render/picture.js";
+import { memoryHost, memoryWorkspace } from "@inflexa-ai/harness/workspace/__fixtures__/read-access.js";
+import type { WorkspaceFilesystem } from "@inflexa-ai/harness/workspace/filesystem.js";
+import { createReadAccess } from "@inflexa-ai/harness/workspace/read-access.js";
 import { defaultKindRegistry } from "@inflexa-ai/harness/inbox/kinds.js";
 import { createAgentInstances, type AgentInstances } from "@inflexa-ai/harness/agents/instances.js";
 import type { InstanceKind } from "@inflexa-ai/harness/state/agent-instances.js";
@@ -73,7 +83,8 @@ import type { KnowledgeClient } from "@inflexa-ai/harness/tools/knowledge/client
 import type { PoolInventorySection } from "@inflexa-ai/harness/config/environment-stores.js";
 
 import { evalDownloads } from "./downloads.js";
-import { analysisScope, evalProjectView } from "./project.js";
+import { VIEW_TOOLS } from "./case.js";
+import { ANALYSIS_ID, analysisScope, evalProjectView } from "./project.js";
 import { createRunInflexaTool } from "../../cli/src/modules/harness/inflexa_tool.ts";
 import { createManageSourcesTool } from "../../cli/src/modules/harness/sources_tool.ts";
 import { createLaunchDirTool } from "../../cli/src/modules/harness/launch_dir_tool.ts";
@@ -84,8 +95,15 @@ export type ScriptedResult = { readonly ok: unknown } | { readonly error: string
 /** A script that keeps the real tool, for a tool whose `execute` is pure, such as the check of the `submit` of a planner. */
 export const REAL_TOOL = "real";
 
-/** The scripted result of a call, from its input. A tool with no script gives {@link UNSCRIPTED_ERROR}. */
-export type ToolScript = ScriptedResult | ((input: unknown) => ScriptedResult) | typeof REAL_TOOL;
+/** The scripted result of a call, from its input and the files that the trial wrote before it. A tool with no script gives {@link UNSCRIPTED_ERROR}. */
+export type ToolScript = ScriptedResult | ((input: unknown, written: WrittenFiles) => ScriptedResult) | typeof REAL_TOOL;
+
+/** The text of each file that the write tools of one trial made, by its canonical path. */
+export type WrittenFiles = ReadonlyMap<string, string>;
+
+const WRITE_TOOLS: readonly string[] = ["write_file", "write_derived", "render_chart"];
+
+export const canonicalPath = (path: string): string => (path.startsWith("/") ? path : `/${ANALYSIS_ID}/${path}`);
 
 /** The agents that a case can run. A sandbox agent is built for each trial, over the tree of the trial. */
 export type AgentKind =
@@ -520,17 +538,90 @@ const SCRIPTED_APPROVALS: Readonly<Record<string, (input: unknown) => AskRequest
     },
 };
 
-/** What the person got from a card depends on the messages of the turn. No script knows them, thus the harness gives it. */
-function withPersonGot(toolId: string, input: unknown, messages: ToolContext["messages"], result: unknown): unknown {
-    const card = parseUnknownRecord(result);
-    if ((toolId !== "show_user" && toolId !== "show_file") || card === undefined || card.shown === false) return result;
-    const { tab, kind } = parseUnknownRecord(input) ?? {};
-    const isInline = toolId === "show_user" && INLINE_KINDS.has(String(kind));
-    const asked = tab === "new" || tab === "open" ? tab : undefined;
-    return { ...card, personGot: isInline ? "the content, in the chat" : personGotFrom(shownTab(asked, messages)) };
+const access = createReadAccess({ files: memoryHost({}).host, resolveProjectView: () => Promise.resolve(evalProjectView()) });
+/** Each path that the session can read is there. A folder needs no version of a file. */
+const viewReads: Pick<typeof access, "allows"> & ViewDeps["readAccess"] = {
+    allows: access.allows,
+    findEach: (session, paths) =>
+        access.allows(session, paths).map((decisions) =>
+            decisions.map((decision) => {
+                if (decision.kind === "ok") return { kind: "directory" as const, target: decision };
+                return decision.kind === "project_root" ? { kind: "directory" as const } : decision;
+            }),
+        ),
+};
+
+const drawTable = createDrawView(resolveReportAssetFromInstallation);
+
+const workspaceOf = (written: WrittenFiles): WorkspaceFilesystem =>
+    memoryWorkspace(Object.fromEntries([...written].map(([path, text]) => [path.slice(`/${ANALYSIS_ID}/`.length), text]))).fs;
+
+/** The text that a write tool puts into its file, as the real tool makes it. */
+function writtenText(input: unknown): string {
+    const { content, name, rows } = parseUnknownRecord(input) ?? {};
+    if (typeof content === "string") return content;
+    // The schema of `write_derived` checked the rows before the call.
+    return isUnknownArray(rows) ? (rowsText(tableFileName(String(name)), rows as readonly Record<string, Cell>[]) ?? "") : "";
 }
 
-function scriptedTool(tool: Tool, script: ToolScript | undefined): Tool {
+/** The full views of an ok call of `look` or `show`, in the order of the call. A grader reads them. */
+export type CalledViews = { readonly views: readonly FileView[] };
+
+/**
+ * A call of `look` or `show` with its real reading of each view. A chart of a table that the trial wrote is really drawn.
+ * For each other file, the script gives what a draw gives for one view, for example its `facts`, because no eval holds it.
+ */
+async function calledViews(toolId: string, input: unknown, drawn: (view: unknown) => ScriptedResult, written: WrittenFiles, ctx: ToolContext): Promise<object> {
+    const { view, views, plan } = parseUnknownRecord(input) ?? {};
+    if (plan !== undefined) return { shown: true };
+    const isLook = toolId === "look";
+    const refused = (reason: string): object => (isLook ? { outcome: "refused", reason } : { shown: false, reason });
+    const open = await readOpenViews(viewReads, ctx);
+    const full: FileView[] = [];
+    const results: object[] = [];
+    const got: PersonGot[] = [];
+    const pictures: ToolResultImage[] = [];
+    let isGallery = !isLook && isUnknownArray(views) && views.length > 1;
+    for (const named of isUnknownArray(views) ? views.map((one) => parseUnknownRecord(one)?.view) : [view]) {
+        const path = String(parseUnknownRecord(named)?.path);
+        const answer = drawn(named);
+        if ("error" in answer) return refused(answer.error);
+        const parsed = readCalledView(named);
+        if (parsed.isErr()) return refused(parsed.error);
+        if (parseStructureUrl(path) !== null) {
+            isGallery = false;
+            results.push({ path });
+            got.push(A_CARD);
+            continue;
+        }
+        const called = await calledView(parsed.value, { readAccess: viewReads, session: ctx.session, open });
+        if (called.isErr()) return refused(called.error);
+        const { view: whole, isPlain, isOpen } = called.value;
+        if (isLook && whole.kind !== "table" && whole.kind !== "file") return refused(`you did not see ${path}, thus do not say what it shows: only the app draws this file. The person sees it with \`show\``);
+        if (isLook && whole.kind === "table" && whole.chart === null) return refused("the view names no chart; give `chart` with its type and its columns");
+        isGallery &&= isPlain;
+        got.push(personGotOf({ isFirst: got.length === 0, hasViews: open !== undefined, isOpen, isPlain, isChart: whole.kind === "table" && whole.chart !== null && whole.form !== "table" }));
+        full.push(whole);
+        if (whole.kind === "table" && whole.chart !== null && written.has(whole.source.path)) {
+            const real = await drawView(whole, undefined, { workspaceFs: workspaceOf(written), session: ctx.session, draw: drawTable, signal: ctx.signal });
+            if (real.isErr()) return refused(real.error.reason);
+            const { facts, png } = real.value;
+            pictures.push({ base64: Buffer.from(png).toString("base64"), mediaType: "image/png", label: path });
+            results.push({ path, facts });
+            continue;
+        }
+        const hasFacts = isLook || (whole.kind === "table" && whole.chart !== null);
+        if (hasFacts && typeof answer.ok === "object" && answer.ok !== null) {
+            pictures.push(...readToolResultImages(answer.ok));
+            results.push({ path, ...answer.ok });
+        } else results.push({ path });
+    }
+    const personGot = (index: number): PersonGot => (isGallery ? A_CARD : (got[index] ?? A_CARD));
+    const output = isLook ? { outcome: "looked", ...results[0] } : { shown: true, views: results.map((one, index) => ({ ...one, personGot: personGot(index) })) };
+    return withToolCallRecord(pictures.length === 0 ? output : withToolResultImages(output, pictures), { views: full } satisfies CalledViews);
+}
+
+function scriptedTool(tool: Tool, script: ToolScript | undefined, written = new Map<string, string>()): Tool {
     if (script === REAL_TOOL) return tool;
     const scriptedApproval = SCRIPTED_APPROVALS[tool.id];
     const approval =
@@ -543,16 +634,18 @@ function scriptedTool(tool: Tool, script: ToolScript | undefined): Tool {
         inputSchema: tool.inputSchema,
         jsonSchema: tool.jsonSchema,
         ...(approval === undefined ? {} : { approval }),
-        execute: (input, ctx) => {
-            const result =
-                script === undefined
-                    ? { error: UNSCRIPTED_ERROR }
-                    : typeof script === "function"
-                      ? script(input)
-                      : script;
-            return Promise.resolve(
-                "ok" in result ? ok(withPersonGot(tool.id, input, ctx.messages, result.ok)) : err({ error: result.error, retryable: false }),
-            );
+        execute: async (input, ctx) => {
+            // The two view tools are always there: a case scripts them only for the facts or the picture that they give.
+            const isView = VIEW_TOOLS.includes(tool.id);
+            const scripted = (value: unknown): ScriptedResult => {
+                if (script === undefined) return isView ? { ok: {} } : { error: UNSCRIPTED_ERROR };
+                return typeof script === "function" ? script(value, written) : script;
+            };
+            if (isView) return ok(await calledViews(tool.id, input, scripted, written, ctx));
+            const result = scripted(input);
+            const path = "ok" in result && WRITE_TOOLS.includes(tool.id) ? parseUnknownRecord(result.ok)?.path : undefined;
+            if (typeof path === "string") written.set(canonicalPath(path), writtenText(input));
+            return "ok" in result ? ok(result.ok) : err({ error: result.error, retryable: false });
         },
     };
 }
@@ -672,11 +765,12 @@ export function withScriptedTools(
     const unknown = Object.keys(scripts).filter((id) => !ids.has(id));
     if (unknown.length > 0)
         throw new Error(`the agent ${agent.id} has no tool ${unknown.join(", ")}`);
+    const written = new Map<string, string>();
     return {
         ...agent,
-        tools: agent.tools.map((tool) => scriptedTool(tool, scripts[tool.id])),
+        tools: agent.tools.map((tool) => scriptedTool(tool, scripts[tool.id], written)),
         scriptTools: scriptTools.map((tool) =>
-            recorded(scriptedTool(tool, scripts[tool.id]), record),
+            recorded(scriptedTool(tool, scripts[tool.id], written), record),
         ),
     };
 }

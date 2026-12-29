@@ -279,7 +279,6 @@ const TOOLS: Readonly<Record<string, ToolScript>> = {
     execute_analysis: { ok: { status: "started", runId: "run-1f2e3d4c" } },
     read_file_regions: { ok: { status: "ok", path: BARE_SCAN, regions: [], units: {} } },
     workspace_search: { ok: { results: [], total: 0 } },
-    show_file: { ok: { shown: true, id: "pres-3c4d5e6f70819203" } },
     inspect_data_profile: {
         ok: {
             state: "ready",
