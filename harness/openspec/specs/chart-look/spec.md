@@ -21,7 +21,7 @@ The card of a figure MUST be a presentation part of the kind `svg`. Its `markup`
 
 ### Requirement: A large figure stays in the size limits
 
-The `markup` MUST have at most 1,048,576 bytes of UTF-8, and the kept card at most 1,048,576 characters of JSON. When the SVG of the figure is too large, the `markup` MUST be an SVG that holds the picture as one PNG with a `data:` URL. When no picture fits beside the option, the card MUST have the picture and no `figure`. When no picture fits, the tool MUST give a reason.
+The `markup` MUST have at most 1,048,576 bytes of UTF-8, and the kept card at most 1,048,576 characters of JSON. A heatmap of more than 7,000 cells MUST draw its cells as one image with a `data:` URL, with the names, the strips, and the scale as they are. The image MUST hold each cell, and its colors have 255 steps of the scale. A matrix with a side of more than 16,000 cells MUST give a reason with this limit. When the SVG of the figure is still too large, the `markup` MUST be an SVG that holds the picture as one PNG with a `data:` URL. When no picture fits beside the option, the card MUST have the picture and no `figure`. When no picture fits, the tool MUST give a reason.
 
 #### Scenario: A heatmap of 100 genes and 100 samples
 
@@ -31,7 +31,12 @@ The `markup` MUST have at most 1,048,576 bytes of UTF-8, and the kept card at mo
 #### Scenario: A heatmap of 200 genes and 100 samples
 
 - **WHEN** the agent draws it
-- **THEN** the card has the picture and no `figure`
+- **THEN** the markup holds one PNG, and the card has its `figure`
+
+#### Scenario: A heatmap of 1,000 genes and 100 samples
+
+- **WHEN** the agent draws it
+- **THEN** the cells are one PNG, the names of the genes are text, and the card has the picture and no `figure`
 
 ### Requirement: Each figure of a field names its columns
 
@@ -110,7 +115,7 @@ A GSEA plot of more than 8 gene sets, and a Sankey diagram of more than 12 categ
 
 ### Requirement: A picture has limits, and the agent knows when there is none
 
-A view MUST read at most 16 MiB and at most 500,000 cells in the columns that it uses. The table and the trees of a heatmap MUST share both limits, and a compressed file MUST count with its decompressed bytes. Above a limit, the result MUST name the limit and say that nothing was drawn. A reason MUST be short: it names at most 200 columns, and it says how many it leaves out. The reason for a compressed file MUST name the format of the file inside. A draw that passes the memory or the time of its worker MUST give this as the reason. An answer of the worker in another form MUST be a reason too. In each of these cases, the result MUST have no picture. A picture of more than 10,000 points MUST keep one point for each pixel and the points at the ends of each axis, also of a log axis. A layer whose points have their own colors or sizes MUST keep them. Each count MUST come from all rows.
+A view MUST read at most 16 MiB and at most 500,000 cells in the columns that it uses. The table and the trees of a heatmap MUST share both limits, and a compressed file MUST count with its decompressed bytes. Above a limit, the result MUST name the limit and say that nothing was drawn. A reason MUST be short: it names at most 200 columns, and it says how many it leaves out. The reason for a compressed file MUST name the format of the file inside. A draw that passes the memory or the time of its worker MUST say that the chart has more marks than a picture can hold. An answer of the worker in another form MUST be a reason too. In each of these cases, the result MUST have no picture. A picture of more than 10,000 points MUST keep one point for each pixel and the points at the ends of each axis, also of a log axis. A layer whose points have their own colors or sizes MUST keep them. Each count MUST come from all rows.
 
 #### Scenario: A volcano plot of 60,000 genes
 
@@ -210,8 +215,20 @@ The cut-off of the effect of a volcano plot of a view MUST be 0 or more. At 0, t
 
 #### Scenario: A draw that passes the memory of its worker
 
-- **WHEN** the draw of a chart passes the memory of the decode worker
-- **THEN** the result holds the reason, and the host process continues
+- **WHEN** the draw of a chart passes the memory or the time of the decode worker
+- **THEN** the result says that the chart has more marks than a picture can hold and what helps, and the host process continues
+
+#### Scenario: A chart with more marks than a picture shows
+
+- **WHEN** a chart whose rows are one mark each has more marks than its type can show, for example a forest plot of 12,000 terms
+- **THEN** the result names the count of the marks, the count that a picture shows, and what helps: a filter, the top rows in a smaller table, or the table itself
+- **AND** a chart with as many marks as its type can show draws, also with long names
+- **AND** a client that has the file can still draw the chart
+
+#### Scenario: A chart with too many groups
+
+- **WHEN** a chart has more than 1,000 groups
+- **THEN** the result names the count of the groups, the limit, and what helps
 
 #### Scenario: A figure of many marks does not stop the host
 
