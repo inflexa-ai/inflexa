@@ -278,13 +278,15 @@ describe("the routes", () => {
         expect(await regionsOf(path)).toEqual([region]);
     });
 
-    test("scenario: Too many names in the regions of a table", async () => {
+    test("scenario: The regions of a file are too large", async () => {
         const path = file(folder, "de.csv");
         const region = await added(path);
         tooLarge = true;
         const refused = [await add(path), await change(path, region.id, { place: REGION.place, versionTag: null })];
         for (const response of refused) {
-            expect([response.status, await errorBody(response)]).toMatchObject([409, { error: "conflict", details: { reason: "region_size_limit_reached" } }]);
+            const body = await errorBody(response);
+            expect([response.status, body]).toMatchObject([409, { error: "conflict", details: { reason: "region_size_limit_reached" } }]);
+            expect(body.message).toContain("names and outlines");
         }
         expect(await regionsOf(path)).toEqual([region]);
     });

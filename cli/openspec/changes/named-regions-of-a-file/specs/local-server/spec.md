@@ -12,7 +12,7 @@
 
 ### Requirement: A person adds a named region
 
-`POST /api/v1/projects/:projectId/files/regions` MUST answer 201 with the region, and 400 `validation_error` for a body that the contract refuses. For a file with 200 regions in the project, it MUST answer 409 `conflict` with `details.reason` `region_limit_reached`. When the regions of a table hold too many names together, it MUST answer 409 `conflict` with `details.reason` `region_size_limit_reached`.
+`POST /api/v1/projects/:projectId/files/regions` MUST answer 201 with the region, and 400 `validation_error` for a body that the contract refuses. For a file with 200 regions in the project, it MUST answer 409 `conflict` with `details.reason` `region_limit_reached`. When the regions of a file hold too many names and outlines together, it MUST answer 409 `conflict` with `details.reason` `region_size_limit_reached`.
 
 #### Scenario: A full file
 
@@ -20,9 +20,9 @@
 - **WHEN** a client adds one more
 - **THEN** the server answers 409 `conflict` with the reason `region_limit_reached`
 
-#### Scenario: Too many names in the regions of a table
+#### Scenario: The regions of a file are too large
 
-- **GIVEN** a table whose regions are at the limit of their size
+- **GIVEN** a file whose regions are at the limit of their size
 - **WHEN** a client adds a region, or gives one a larger place
 - **THEN** the server answers 409 `conflict` with the reason `region_size_limit_reached`, and each region stays
 
