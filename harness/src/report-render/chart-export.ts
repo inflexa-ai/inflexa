@@ -4,9 +4,8 @@
  * The render draws the option of the report view in the theme of the size, through the same named renderers
  * as each client. Thus the chart that a reader sees is the chart that a file gets.
  *
- * The bytes are a pure function of the option. The chart runtime numbers its instances and its style
- * classes with counters of the whole process, thus two renders of one option differ in those tokens alone.
- * The export renumbers each token in order of first appearance, and two renders give one byte sequence.
+ * The bytes are a pure function of the option. The chart runtime numbers its instances with a
+ * counter of the whole process, thus `drawnSvg` gives each clip path and each gradient an id of its own.
  */
 
 import { errorMessageOf } from "../lib/thrown.js";
@@ -18,21 +17,10 @@ import { err, ok, type Result } from "neverthrow";
 import type { EchartOption } from "./chart.js";
 import { drawableOption, registerChartParts } from "./chart-draw.js";
 import { exportOption, OUTLINE_RENDERER } from "./chart-renderers.js";
+import { drawnSvg } from "./drawn-svg.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { CHART_THEMES, type ChartExportSize, type ChartStyle } from "./design.js";
-
-/** One instance token of the chart runtime: a class, a clip path, or a gradient, for example `zr1-cls-2`. */
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the chart-runtime token grammar (zr<digits>-<family>-<n>); the renumbering rewrites exactly these tokens and nothing else.
-const INSTANCE_TOKEN = /zr\d+-[a-z]+-?\d+/g;
-
-/**
- * The places where the chart runtime writes an instance token: the value of an `id` or a `class` attribute,
- * a `url(#...)` reference, and the style block. A text node is none of them, thus a category name that
- * reads as a token keeps its text.
- */
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the three attribute and reference places carry the tokens; the alternation bounds the rewrite to them.
-const TOKEN_PLACES = /\s(?:id|class)="[^"]*"|url\(#[^)]*\)|<style[^>]*>[\s\S]*?<\/style>/g;
 
 /** The module of the chart runtime. The SVG export draws with it on the server. */
 export type ChartRuntime = typeof Echarts;
@@ -99,8 +87,8 @@ export function renderChartSvg(echarts: ChartRuntime, option: EchartOption, size
  * Render the option of a chat card to SVG text, with the layout that a host gives it. A host draws the option as it is,
  * thus the axis and legend fit of an export would hide a label that a person sees cut.
  *
- * The runtime does not escape each style of the option in its SVG, and it keeps the URL of an image. Thus the SVG of an
- * untrusted option goes only to a renderer that runs no script and loads no resource, never to a browser.
+ * The SVG keeps the address of each picture of the option. Thus the SVG of an untrusted option goes only to a renderer
+ * that loads no resource, never to a browser.
  */
 export function renderCardSvg(echarts: ChartRuntime, option: EchartOption, size: ChartExportSize): Result<string, string> {
     return stillSvg(echarts, () => ({ ...option, tooltip: undefined, toolbox: undefined, animation: false }), size);
@@ -115,7 +103,7 @@ function stillSvg(echarts: ChartRuntime, optionOf: () => EchartOption, size: Cha
     Math.random = seededRandom(EXPORT_RANDOM_SEED);
     try {
         chart = drawnChart(echarts, optionOf(), size);
-        return ok(finishedSvg(chart.renderToSVGString(), size));
+        return ok(millimeterRoot(drawnSvg(chart), size));
     } catch (cause) {
         return err(errorMessageOf(cause) ?? textOf(cause));
     } finally {
@@ -331,33 +319,6 @@ function seededRandom(seed: number): () => number {
 function millimeterRoot(svg: string, size: ChartExportSize): string {
     if (size.widthMm === undefined || size.heightMm === undefined) return svg;
     return svg.replace(`<svg width="${size.widthPx}" height="${size.heightPx}"`, `<svg width="${size.widthMm}mm" height="${size.heightMm}mm"`);
-}
-
-/**
- * The SVG text with its root at the millimeter size, and with each instance token renumbered.
- *
- * The root states the width and the height of the column in millimeters, and the view box keeps the pixel
- * space of the render. Thus a vector editor opens the file at the column width. The renumber reads the
- * places of the tokens in document order in one pass, thus the style block, each clip path, each gradient,
- * and each element that names one of them agree.
- */
-function finishedSvg(svg: string, size: ChartExportSize): string {
-    const tokens = new Map<string, string>();
-    const renumber = (token: string): string => {
-        let next = tokens.get(token);
-        if (next === undefined) {
-            const family =
-                // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the token family (zr<digits>-<letters>) is the runtime's own naming scheme, read verbatim from the token it renumbers.
-                /^zr\d+-([a-z]+)/.exec(token)?.[1] ?? "t";
-            next = `zr0-${family}-${tokens.size}`;
-            tokens.set(token, next);
-        }
-        return next;
-    };
-    return millimeterRoot(
-        svg.replace(TOKEN_PLACES, (place) => place.replace(INSTANCE_TOKEN, renumber)),
-        size,
-    );
 }
 
 /**

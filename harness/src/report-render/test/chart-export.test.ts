@@ -2,8 +2,6 @@
 const XML_TAG = /<[a-zA-Z][^>]*>/g;
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the well-formed tag grammar that the XML reader of the file accepts
 const WELL_FORMED_TAG = /^<[a-zA-Z][\w:-]*(\s+[\w:-]+="[^"]*")*\s*\/?>$/;
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the instance token that the chart runtime renumbers, the shape that chart-export.ts names INSTANCE_TOKEN
-const INSTANCE_TOKEN = /zr\d+-[a-z]+-?\d+/g;
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the id attribute of one SVG element
 const SVG_ID = /id="([^"]+)"/g;
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the page count of the wrapped legend, drawn as text
@@ -151,11 +149,10 @@ describe("the SVG export", () => {
         }
     });
 
-    it("renumbers each instance token in order of first appearance, thus each reference still resolves", () => {
+    it("gives each definition an id with no number of the instance, thus each reference still resolves", () => {
         const svg = svgOf(GRADIENT_OPTION);
-        const tokens = [...new Set([...svg.matchAll(INSTANCE_TOKEN)].map((match) => match[0]))];
-        expect(tokens.length).toBeGreaterThan(2);
-        expect(tokens.every((token) => token.startsWith("zr0-"))).toBe(true);
+        expect(svg).not.toContain("zr");
+        expect([...svg.matchAll(SVG_ID)].map((match) => match[1])).toEqual(["part-0", "part-1"]);
         // A clip path and a gradient each carry an id, and an element names it in a `url(#...)`.
         for (const id of svg.matchAll(SVG_ID)) {
             expect(svg).toContain(`url(#${String(id[1])})`);
@@ -648,8 +645,8 @@ describe("the title of a category axis in an export", () => {
     });
 });
 
-describe("the renumber of the instance tokens", () => {
-    it("keeps a category name that reads as a token, and renumbers the tokens of the runtime alone", () => {
+describe("the ids of the definitions", () => {
+    it("keeps a category name that reads as a token, and renames the ids of the runtime alone", () => {
         const option = { ...GRADIENT_OPTION, xAxis: { type: "category", data: ["zr123-cls-1", "b", "c"] } };
         const svg = svgOf(option);
         expect(svg).toContain(">zr123-cls-1<");
