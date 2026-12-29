@@ -8,11 +8,13 @@ from data_reader.errors import ReadError
 from data_reader.limits import DIRECTORY_BYTES, MIB
 from data_reader.remote import Remote
 
-CZI, ND2, LIF = "czi", "nd2", "lif"
+CZI, ND2, LIF, GEL = "czi", "nd2", "lif", "biorad-scn"
 
 _CZI_FIRST = b"ZISRAWFILE"
 _CHUNK_MARK = 0x0ABECEDA
 _ND2_FIRST = struct.pack("<I", _CHUNK_MARK)
+# A gel of Bio-Rad is a message of many parts, and the library finds what the message holds.
+_GEL_FIRST = b"MIME-Version: "
 # A LIF file starts with a block of XML: its mark, its size, and a second mark.
 _LIF_FIRST, _LIF_SECOND = struct.pack("<I", 0x70), b"\x2a"
 
@@ -50,6 +52,8 @@ def vendor_of(first: bytes) -> str | None:
         return CZI
     if first.startswith(_ND2_FIRST):
         return ND2
+    if first.startswith(_GEL_FIRST):
+        return GEL
     return LIF if first.startswith(_LIF_FIRST) and first[8:9] == _LIF_SECOND else None
 
 

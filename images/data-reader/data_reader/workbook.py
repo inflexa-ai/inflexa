@@ -168,14 +168,8 @@ def _shown(cell: Cell, kind: str) -> int | float | str | None:
             number = int(cell) if abs(cell) <= EXACT and float(cell).is_integer() else tables.number(cell)
             return str(number) if kind == "text" else number
         case d.timedelta():
-            return _hours(cell)
+            return tables.hours(cell)
         case d.date() | d.time():
             return cell.isoformat()
         case _:
             return cell
-
-
-def _hours(long: d.timedelta) -> str:
-    seconds, rest = divmod(abs(long) // d.timedelta(microseconds=1), 1_000_000)
-    sign, fraction = "-" if long < d.timedelta() else "", f".{rest:06}" if rest else ""
-    return f"{sign}{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}{fraction}"

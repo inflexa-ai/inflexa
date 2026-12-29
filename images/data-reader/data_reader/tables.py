@@ -1,5 +1,6 @@
 """The viewer of tables, and the summary of a file of R that no other viewer can show."""
 
+import datetime as d
 import json
 import math
 from collections import deque
@@ -234,6 +235,13 @@ def _cells(file: RFile, column: Column, first: int, count: int) -> Iterable[Any]
 def number(value: float) -> float | str:
     # JSON has no form for these numbers.
     return value if math.isfinite(value) else "NaN" if math.isnan(value) else "Infinity" if value > 0 else "-Infinity"
+
+
+def hours(long: d.timedelta) -> str:
+    """A time of a day or a duration, which can be longer than a day."""
+    seconds, rest = divmod(abs(long) // d.timedelta(microseconds=1), 1_000_000)
+    sign, fraction = "-" if long < d.timedelta() else "", f".{rest:06}" if rest else ""
+    return f"{sign}{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}{fraction}"
 
 
 def _names(groups: table.Groups, names: list[str]) -> Iterator[str | None]:

@@ -14,7 +14,7 @@ from aiohttp import web
 from yarl import URL
 
 from data_reader import grant, storage
-from data_reader.decoder import check_lock, is_named_r, is_named_scan, is_named_slide, read_file
+from data_reader.decoder import check_lock, is_named_r, is_named_scan, members, read_file
 from data_reader.errors import REASONS, Code, ReadError
 from data_reader.limits import (
     ANSWER_BYTES,
@@ -41,10 +41,11 @@ STATUS: dict[Code, int] = {
     "busy": 503,
 }
 
-_CELL_FORMATS = ("h5ad", "h5mu", "loom", "10x", "h5seurat", "rds", "rdata")
-_IMAGE_FORMATS = ("ome-tiff", "tiff", "imagej", "svs", "ndpi", "czi", "nd2", "lif", "mrxs")
-_RUN_FORMATS = ("thermo-raw", "mzml", "mzxml")
-_FORMATS = (*_CELL_FORMATS, *_IMAGE_FORMATS, *_RUN_FORMATS, "xlsx", "xlsb", "xls", "ods", "parquet", "csv")
+_CELL_FORMATS = ("h5ad", "h5mu", "loom", "10x", "h5seurat", "rds", "rdata", "10x-folder", "fcs")
+_IMAGE_FORMATS = ("ome-tiff", "tiff", "imagej", "svs", "ndpi", "czi", "nd2", "lif", "mrxs", "lsm", "qptiff", "leica-scn", "biorad-scn")
+_RUN_FORMATS = ("thermo-raw", "mzml", "mzxml", "mgf")
+_TABLE_FORMATS = ("xlsx", "xlsb", "xls", "ods", "sas7bdat", "xpt", "sav", "dta", "parquet", "csv")
+_FORMATS = (*_CELL_FORMATS, *_IMAGE_FORMATS, *_RUN_FORMATS, *_TABLE_FORMATS, "cool", "mcool")
 # The first ending that fits a name gives its format.
 _ENDINGS = {
     ".ome.tif": "ome-tiff",
@@ -54,6 +55,9 @@ _ENDINGS = {
     ".h5": "10x",
     ".raw": "thermo-raw",
     **{f".{name}{packed}": "csv" for name in ("csv", "tsv", "tab", "txt") for packed in ("", ".gz")},
+    "matrix.mtx": "10x-folder",
+    "matrix.mtx.gz": "10x-folder",
+    ".zsav": "sav",
     **{f".{name}": name for name in _FORMATS},
 }
 _LAYOUTS = ("by_cell", "by_feature", "dense", "none", "tiles", "strips", "planes", "made")
@@ -154,8 +158,7 @@ class Reader:
     async def _body(self, files: list[grant.GrantFile], read: Read, line: Line) -> bytes:
         file = files[0]
         # The decoder gets only the files that it needs.
-        if not is_named_slide(file.path):
-            files = files[:1]
+        files = [file, *(files[at] for at in members([one.path for one in files]))]
         named_r = is_named_r(file.path)
         memory = self._room.memory_of(named_r or is_named_scan(file.path))
         try:
