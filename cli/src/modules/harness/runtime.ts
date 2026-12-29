@@ -74,7 +74,15 @@ import { resolveEmbedder, type EmbeddingResolveError } from "../embedding/resolv
 import { measureWidth } from "../embedding/width.ts";
 import { ensurePostgresLogin, ensurePostgresReady } from "../infra/postgres.ts";
 import type { PostgresConnection, PostgresError } from "../infra/postgres_types.ts";
-import { checkModelAccess, modelMatchesProvider, readApiKey, resolveModelId, type ChatSetupError, type ModelAccess } from "../proxy/models.ts";
+import {
+    checkModelAccess,
+    modelMatchesProvider,
+    readApiKey,
+    readTextOnlyModels,
+    resolveModelId,
+    type ChatSetupError,
+    type ModelAccess,
+} from "../proxy/models.ts";
 import {
     clampPolicyToEngine,
     resolveHarnessConfig,
@@ -462,6 +470,8 @@ export type BootSeams = {
     readonly resolveModel: (apiKey: string) => Promise<Result<string, ChatSetupError>>;
     /** Whether the proxy serves a model. Real: {@link checkModelAccess}. */
     readonly checkModelAccess: (apiKey: string, modelId: string) => Promise<ModelAccess>;
+    /** The ids of the models of the proxy that take no picture. Real: {@link readTextOnlyModels}. */
+    readonly readTextOnlyModels: (apiKey: string) => Promise<ReadonlySet<string>>;
     /** Read the context window of a model, for the provider build to read through {@link probedContextWindow}. Real: {@link probeContextWindow}. */
     readonly probeContextWindow: (model: string) => Promise<ContextWindow>;
     readonly resolveEmbedding: () => Result<EmbeddingProvider, EmbeddingResolveError>;
@@ -512,6 +522,7 @@ const realSeams: BootSeams = {
     readStoredModelKey: readModelKeyAccount,
     resolveModel: resolveModelId,
     checkModelAccess: (apiKey, modelId) => checkModelAccess(apiKey, modelId, AbortSignal.timeout(ELECTION_TIMEOUT_MS)),
+    readTextOnlyModels: (apiKey) => readTextOnlyModels(apiKey, AbortSignal.timeout(ELECTION_TIMEOUT_MS)),
     probeContextWindow: (model) => probeContextWindow(model),
     resolveEmbedding: () => resolveEmbedder(readConfig()),
     boot: bootHarness,
@@ -688,6 +699,8 @@ export function agentProviderConfig(args: {
     readonly connection: ResolvedModelConnection;
     readonly selection: AgentSelection;
     readonly apiKey: string;
+    /** The models of the proxy that take no picture. A direct connection reads none. */
+    readonly textOnlyModels: ReadonlySet<string>;
     readonly fetch?: ReturnType<typeof buildAuthInjectingFetch>;
 }): AiSdkProviderConfig {
     const { connection, apiKey, fetch } = args;
@@ -698,10 +711,8 @@ export function agentProviderConfig(args: {
     const requestBounds = pickRequestBounds(connection);
     const fallbacks = connection.fallbacks === undefined ? {} : { fallbacks: connection.fallbacks };
     // `imageToolResults` is a fact about the endpoint, thus each arm states its own value. The proxy
-    // sends each request to the account that `inflexa setup` authenticated. A Claude account gets the
-    // Messages body with no translation, thus an image block inside a `tool_result` reaches the model.
-    // An account of a different vendor gets a translated body, and that wire carries no picture inside a
-    // tool result. Without the picture, the report agent cannot see the page that it renders. A direct
+    // carries an image block inside a `tool_result` to the account of each vendor, thus only the model decides
+    // there. Without the picture, the report agent cannot see the page that it renders. A direct
     // endpoint with the Anthropic protocol speaks the Messages wire, which renders an image block
     // inside a `tool_result`, and the Responses wire of the `openai` protocol renders one inside a
     // function-call output. The chat-completions wire carries a tool result as text, unless the
@@ -714,7 +725,7 @@ export function agentProviderConfig(args: {
             apiKey,
             model,
             reasoning: effort,
-            capabilities: { toolCalling: true, imageToolResults: connection.provider === "anthropic" },
+            capabilities: { toolCalling: true, imageToolResults: !args.textOnlyModels.has(model) },
             ...requestBounds,
             ...fallbacks,
         };
@@ -1002,6 +1013,8 @@ async function bootHarnessRuntimeOnce(
     // Only a chat thread compacts, thus only the window of the chat model caps the hard cap. A model switch probes in the
     // agents route, before the rebuild of the provider.
     await seams.probeContextWindow(conversationModel);
+    // The list has each model of the proxy, thus a model switch reads the same set.
+    const textOnlyModels = connection.mode === "cliproxy" ? await seams.readTextOnlyModels(providerApiKey) : new Set<string>();
 
     // Resolve the pinned container runtime and the Docker-API socket the sandbox
     // client will dial, BEFORE Postgres (which is provisioned on that same runtime)
@@ -1118,6 +1131,7 @@ async function bootHarnessRuntimeOnce(
                 connection,
                 selection,
                 apiKey: providerApiKey,
+                textOnlyModels,
                 fetch: authFetch,
             });
         // The logger is what makes the retry envelope visible. It backs off up to 10 times

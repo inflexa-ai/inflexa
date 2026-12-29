@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { readPrefix } from "../../lib/bytes.ts";
 import { env } from "../../lib/env.ts";
-import { isPrintableAscii } from "../../lib/text.ts";
+import { isPrintableAscii, withoutPrefix } from "../../lib/text.ts";
 import { messageOf } from "../../lib/cause.ts";
 
 // CLIProxyAPI (provisioned by `inflexa setup`) exposes an OpenAI-compatible endpoint that routes to
@@ -190,6 +190,24 @@ export async function listModelCandidates(apiKey: string, signal?: AbortSignal):
     const candidates = listedCandidates(models?.data ?? []);
     if (candidates.length === 0) return err({ type: "no_models" });
     return ok(candidates);
+}
+
+/** The model list of the Gemini route of the proxy, the only list of the proxy that states the input of each model, for each vendor. */
+const modelInputsSchema = z.object({
+    models: z.array(z.object({ name: z.string(), supportedInputModalities: z.array(z.string()).optional() })),
+});
+
+/**
+ * The ids of the models that take no picture, as the proxy states them. A list that does not come, or an entry that
+ * states no input, gives no id: a model of unknown input gets the picture, because without it the model works blind,
+ * and nearly each chat model takes one.
+ */
+export async function readTextOnlyModels(apiKey: string, signal?: AbortSignal): Promise<ReadonlySet<string>> {
+    const list = await fetch(new URL("/v1beta/models", env.cliproxyApiUrl), { headers: { Authorization: `Bearer ${apiKey}` }, signal })
+        .then((res) => (res.ok ? res.jsonWith(modelInputsSchema) : null))
+        .catch(() => null);
+    const textOnly = (list?.models ?? []).filter((m) => m.supportedInputModalities?.includes("image") === false);
+    return new Set(textOnly.map((m) => withoutPrefix(m.name, "models/")));
 }
 
 /**
