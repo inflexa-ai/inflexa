@@ -135,6 +135,8 @@ export async function canonicalView(
     }
     if (chart?.type === "bar") return ok({ ...placed, chart: { ...chart, tests: ofFile(chart.tests) } });
     if (chart?.type === "box") return ok({ ...placed, chart: { ...chart, tests: ofFile(chart.tests) } });
+    if (chart?.type === "lollipop") return ok({ ...placed, chart: { ...chart, track: ofFile(chart.track) } });
+    if (chart?.type === "locuszoom") return ok({ ...placed, chart: { ...chart, track: ofFile(chart.track) } });
     return ok(placed);
 }
 
@@ -146,7 +148,7 @@ export async function drawView(
 ): Promise<Result<DrawnView, string>> {
     if (chart === null) return err("the view names no chart, because the app picked one from the columns; give `chart` with its type and its columns");
     const view = { ...rest, chart };
-    const { trees, tests } = chartParts(chart);
+    const { trees, tests, track } = chartParts(chart);
     if (tests !== undefined && !isStepFile(tests.dataPath)) {
         return err(
             "the `tests` of a chart come from a run: `dataPath` is a file of a step of a run, for example `runs/run-abc/step-2/output/tests.csv`; nothing was drawn",
@@ -168,9 +170,11 @@ export async function drawView(
             rest -= file.value.bytes.byteLength;
             files[axis] = file.value;
         }
-        if (tests === undefined) return ok({ table: table.value, trees: files });
-        const tested = await read(tests.dataPath, rest, SHARED_BYTES);
-        return tested.map((file) => ({ table: table.value, trees: files, tests: file }));
+        // No type has both.
+        const second = tests ?? track;
+        if (second === undefined) return ok({ table: table.value, trees: files });
+        const file = await read(second.dataPath, rest, SHARED_BYTES);
+        return file.map((shared) => ({ table: table.value, trees: files, tests: tests && shared, track: track && shared }));
     };
 
     const limits = { markupBytes: MARKUP_MAX_BYTES, cardChars: TOOL_OUTPUT_KEEP_MAX };
@@ -183,7 +187,7 @@ export async function drawView(
             case "unreadable":
                 return err(answer.detail);
             case "file":
-                if (![view.source.path, trees?.x?.dataPath, trees?.y?.dataPath, tests?.dataPath].includes(answer.path)) return err(OTHER_FORM);
+                if (!pathsOfView(view).includes(answer.path)) return err(OTHER_FORM);
                 return err(tableRefusal({ path: answer.path, entry: gzipEntryOf(answer.path), tooLarge: TOO_LARGE }, answer.refusal));
             case "over_bytes":
                 return err(SHARED_BYTES);

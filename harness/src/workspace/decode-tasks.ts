@@ -21,7 +21,7 @@ import { parquetColumns, type ParquetColumns } from "../report-model/parquet-foo
 import { loadChartRuntime, renderCardSvg } from "../report-render/chart-export.js";
 import type { ChartExportSize } from "../report-render/design.js";
 import { viewCard, type ViewCardAnswer, type ViewCardInput, type ViewFileRows, type ViewFiles } from "../report-render/view-card.js";
-import { regionCount, ruleColumns, viewColumns, viewTable, type RegionCount } from "../report-render/view-rows.js";
+import { chartParts, regionCount, ruleColumns, viewColumns, viewTable, type RegionCount } from "../report-render/view-rows.js";
 import { decodeTable, type TableDecode, type TableDecodeOptions, type TabularFormat } from "../report-model/production-resolver.js";
 import { listArchive, readArchiveEntry, type ArchiveEntry, type ArchiveKind, type EntryRefusal } from "../tools/script/archive.js";
 
@@ -202,10 +202,11 @@ async function viewFileRows({ files, view, budget }: ViewCardTask): Promise<View
     // Only a map of cells draws its groups in the order of the file.
     const table = await rowsOf(files.table, viewColumns(view), view.chart.type === "embedding" ? view.chart.group : undefined);
     if ("kind" in table) return table;
+    const parts = chartParts(view.chart);
     const trees: { x?: ViewFileRows; y?: ViewFileRows } = {};
     for (const axis of ["x", "y"] as const) {
         const file = files.trees[axis];
-        const tree = view.chart.type === "heatmap" ? view.chart.trees?.[axis] : undefined;
+        const tree = parts.trees?.[axis];
         if (file === undefined || tree === undefined) continue;
         const rows = await rowsOf(file, [tree.parent, tree.child, tree.height]);
         if ("kind" in rows) return rows;
@@ -214,7 +215,10 @@ async function viewFileRows({ files, view, budget }: ViewCardTask): Promise<View
     // Each column, because a filter of the view can name one that the chart does not read.
     const tests = files.tests === undefined ? undefined : await rowsOf(files.tests, undefined);
     if (tests !== undefined && "kind" in tests) return tests;
-    return { table, trees, tests };
+    if (files.track === undefined || parts.track === undefined) return { table, trees, tests };
+    const { dataPath: _path, ...columns } = parts.track;
+    const track = await rowsOf(files.track, Object.values(columns));
+    return "kind" in track ? track : { table, trees, tests, track };
 }
 
 /** The counts, in the order of the places. A column that is gone fails only the regions that need it. */

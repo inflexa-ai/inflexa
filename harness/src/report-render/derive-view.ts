@@ -23,12 +23,14 @@ import { cellOf, chartColumns, chartParts, chartRows, shownRows, type ChartView,
 
 /**
  * The tables of a view: its own, the ones of the trees of a heatmap, and the one of the tests of a bar chart or a box
- * plot. `tests` holds each column of its file, because a filter of the view also picks the tests.
+ * plot, and the one of the domains of a lollipop or of the genes of a locus. `tests` holds each column of its file, because
+ * a filter of the view also picks the tests.
  */
 export type ViewTables = {
     readonly table: ViewTable;
     readonly trees: { readonly x?: ViewTable; readonly y?: ViewTable };
     readonly tests?: ViewTable;
+    readonly track?: ViewTable;
 };
 
 /** `shown` is the place in the file of each row of the chart. */
@@ -41,7 +43,7 @@ const MAX_VIEW_BINS = 200;
 const MAX_HISTOGRAM_GROUPS = 500;
 
 /** Derive the chart of a view from its tables. `size` is the size of the chart in an app, and the page has its own. The error is a sentence for the reader of a refusal. */
-export function deriveView(view: ChartView, { table, trees, tests: testTable }: ViewTables, size?: ChartSize): Result<DerivedView, string> {
+export function deriveView(view: ChartView, { table, trees, tests: testTable, track }: ViewTables, size?: ChartSize): Result<DerivedView, string> {
     const shown = shownRows(view, table);
     if (shown.isErr()) return err(shown.error);
     if (shown.value.length === 0) return err(`no row passes the filters of the view, and the file has ${String(table.rowCount)} rows; nothing was drawn`);
@@ -55,11 +57,13 @@ export function deriveView(view: ChartView, { table, trees, tests: testTable }: 
         means: true,
         samples: view.look.samples,
         arrangement: chartParts(view.chart).arrangement ?? "stacked",
+        donut: chartParts(view.chart).donut ?? false,
         maxBins: MAX_VIEW_BINS,
     };
     const inputs = {
         marks,
-        trees: { x: treeOf(trees.x), y: treeOf(trees.y) },
+        trees: { x: renderTable(trees.x), y: renderTable(trees.y) },
+        track: renderTable(track),
         file: { places: shown.value, groups: (column: string) => fileGroups(table, column) },
     };
     const derived = deriveChart(blockOf(view), chartRows(table, shown.value), chartColumns(view.chart), inputs);
@@ -122,11 +126,10 @@ function markFault(view: ChartView, table: ViewTable, shown: readonly number[]):
 }
 
 function blockOf({ chart, source, columnNames }: ChartView): ChartBlock & { readonly chartType: string } {
-    const { type, trees, thresholds, encoding } = chartParts(chart);
-    const treeOn = (axis: "x" | "y"): NonNullable<ChartBlock["trees"]>["x"] => {
-        const tree = trees?.[axis];
-        if (tree === undefined) return undefined;
-        const { dataPath, ...columns } = tree;
+    const { type, trees, thresholds, encoding, track } = chartParts(chart);
+    const bound = <File extends { readonly dataPath: string }>(file: File | undefined) => {
+        if (file === undefined) return undefined;
+        const { dataPath, ...columns } = file;
         return { binding: unpinned(dataPath), ...columns };
     };
     return {
@@ -136,7 +139,8 @@ function blockOf({ chart, source, columnNames }: ChartView): ChartBlock & { read
         chartType: type,
         encoding,
         thresholds,
-        trees: trees === undefined ? undefined : { x: treeOn("x"), y: treeOn("y") },
+        trees: trees && { x: bound(trees.x), y: bound(trees.y) },
+        track: bound(track),
     };
 }
 
@@ -145,7 +149,7 @@ function unpinned(path: string): ArtifactTableReference {
     return { kind: "artifact-table", path, hash: "none:0" };
 }
 
-function treeOf(table: ViewTable | undefined): RenderTrack | undefined {
+function renderTable(table: ViewTable | undefined): RenderTrack | undefined {
     if (table === undefined) return undefined;
     return {
         rows: chartRows(table, allRows(table)),
