@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
-import { withSchema } from "../../__tests__/setup/postgres.js";
+import { withMigratedSchema, withSchema } from "../../__tests__/setup/postgres.js";
 import { initCortexState } from "../init.js";
 import { forgetMigrationsForReplay, forgetMigrationsFrom } from "./migration-replay.js";
 
@@ -89,7 +89,7 @@ describe("the migration that references the run mandate", () => {
     });
 
     it("gives a new schema the column when a different schema of the database holds it", async () => {
-        const other = await withSchema("run-mandate-migration-other");
+        const other = await withMigratedSchema("run-mandate-migration-other");
         try {
             expect(await mandateColumns(other.pool)).toEqual(["mandate_id"]);
         } finally {
