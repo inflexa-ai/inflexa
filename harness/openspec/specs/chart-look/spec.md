@@ -136,7 +136,7 @@ A view MUST read at most 16 MiB and at most 500,000 cells in the columns that it
 
 ### Requirement: A look gives facts beside the picture
 
-The result of a drawn view MUST have the member `facts`. Its `rows` give the count `file` of the whole file and the count `shown` after the filters. Its `groups` give the `name` and the `rows` of each group of the chart, at most 50, the largest first. Its `names` are the points that the picture names, at most 100. A name of more than 200 characters MUST be cut. Its `leftOut` names each of `axes`, `camera`, `labels`, `look`, and `selection` that the view sets and that the picture does not show. When a figure draws only a part of its table, for example an oncoprint of more genes than fit, its `cut` MUST say which part. The oncoprint of a view of more than 60 genes MUST draw the 30 with the most altered samples, and a tie goes by the name. An oncoprint that names 1 to 60 `genes` MUST draw these in their order.
+The result of a drawn view MUST have the member `facts`. Its `rows` give the count `file` of the whole file and the count `shown` after the filters. Its `groups` give the `name` and the `rows` of each group of the chart, at most 50, the largest first. Its `names` are the points that the picture names, at most 100. A name of more than 200 characters MUST be cut. Its `leftOut` names each of `axes`, `camera`, `labels`, `look`, and `selection` that the view sets and that the picture does not show. When a figure draws only a part of its table, for example an oncoprint of more genes than fit, its `cut` MUST say which part. The oncoprint of a view that names no genes MUST draw the most altered genes first, and a tie goes by the name, with the gene that has no name last. For more than 60 genes it MUST draw the first 30. An oncoprint that names 1 to 60 `genes` MUST draw these in their order.
 
 #### Scenario: The groups of a volcano plot
 
@@ -153,7 +153,7 @@ The result of a drawn view MUST have the member `facts`. Its `rows` give the cou
 
 #### Scenario: An oncoprint of named genes
 
-- **WHEN** the oncoprint of a view names three genes, and the table does not have one of them
+- **WHEN** the oncoprint of a view names three genes, and one of them has no alteration in the table
 - **THEN** the picture has the three genes in their order, and the share of the absent one is 0
 - **AND** each share counts each sample of the table
 
@@ -161,6 +161,52 @@ The result of a drawn view MUST have the member `facts`. Its `rows` give the cou
 
 - **WHEN** a view sets the limits of an axis, and the picture does not draw them
 - **THEN** `leftOut` holds `axes`
+
+### Requirement: The data reader counts a cohort that is too large for the host
+
+When an oncoprint of a text table or of a Parquet file has too many bytes or cells for the host, and the host has a data reader, `look` and `show` MUST ask it for the counts (`alterations`), and the chart MUST draw from them. The figure MUST draw from one structure for the rows and for the counts, thus both give the same picture. A refusal for another reason, another format, a view with a filter of single rows, and a view with a sheet MUST NOT ask. When the reader gives no counts, the reason MUST say why the host did not draw it and why the reader did not count it.
+
+The answer is data from outside. An answer that does not fit together, or that does not fit the question, MUST give no picture. When the file changes before the picture goes out, the tools MUST give no picture.
+
+#### Scenario: One picture for a small and a large table
+
+- **GIVEN** a table, and the answer of the data reader about the same table
+- **WHEN** the oncoprint draws from the rows, and then from the answer
+- **THEN** the two options and the two facts are equal
+
+#### Scenario: The most altered genes of a large table
+
+- **GIVEN** counts of a table with 70 genes
+- **WHEN** the oncoprint draws
+- **THEN** it has the 30 genes with the most altered samples, a tie goes by the name, and `cut` gives the count of all genes
+
+#### Scenario: A whole cohort of many samples
+
+- **GIVEN** a `.maf` file with more cells than the host can hold
+- **WHEN** the agent looks at its oncoprint
+- **THEN** the reader gets one question with the filters of the view, and the facts have the count of all rows
+
+#### Scenario: A workbook that is too large
+
+- **GIVEN** a workbook that is too large for the host
+- **WHEN** the agent looks at an oncoprint of its first sheet
+- **THEN** the reader gets no question, and the reason is the one of the host
+
+#### Scenario: An answer about other genes
+
+- **WHEN** a view names two genes, and the answer has them in another order
+- **THEN** no picture draws, and the reason says that the answer does not fit the question
+
+#### Scenario: Another version of the file
+
+- **WHEN** the file changes after the reader counted it
+- **THEN** no picture goes out, and the agent can look again
+
+#### Scenario: A data reader that does not count alterations
+
+- **GIVEN** an older data reader
+- **WHEN** the agent looks at the same file
+- **THEN** no picture draws, and the reason names the limit of the host and the answer of the reader
 
 ### Requirement: A volcano plot takes its colors from a column
 

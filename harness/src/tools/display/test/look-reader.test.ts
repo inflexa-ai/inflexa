@@ -10,6 +10,7 @@ import { err, ok, okAsync, type Result } from "neverthrow";
 
 import { resolveReportAssetFromInstallation } from "../../../report-render/asset-lookup.js";
 import { createDrawSvg } from "../../../report-render/picture.js";
+import type { Querier } from "../../../state/db.js";
 import type { DataReaderFault, DataReaderQuestion, DataReaderRead } from "../../../workspace/data-reader.js";
 import type { FindOutcome } from "../../../workspace/read-access.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
@@ -17,6 +18,7 @@ import { readToolResultImages } from "../../define-tool.js";
 import { QUICK, reader, type Answer } from "../../script/__fixtures__/data-reader.js";
 import { messageWith, NO_REGIONS, projectFiles, writeFiles } from "../__fixtures__/open-view.js";
 import { createLookTool, type LookOutput } from "../look.js";
+import { createShowTool } from "../show.js";
 
 let root: string;
 let png: Uint8Array<ArrayBuffer>;
@@ -98,14 +100,19 @@ function reasonOf(result: LookOutput): string {
 async function look(
     view: object,
     answer: Answer | undefined,
-    { messages = messageWith(), files = projectFiles(root) }: { messages?: readonly ModelMessage[]; files?: ReturnType<typeof projectFiles> } = {},
+    {
+        messages = messageWith(),
+        files = projectFiles(root),
+        hasReader = true,
+        pool = NO_REGIONS,
+    }: { messages?: readonly ModelMessage[]; files?: ReturnType<typeof projectFiles>; hasReader?: boolean; pool?: Querier } = {},
 ) {
     const { ask, asked } = reader(answer ?? (() => err({ type: "unsupported" })));
     const tool = createLookTool({
-        pool: NO_REGIONS,
+        pool,
         workspaceFs: files,
         resolveAsset: resolveReportAssetFromInstallation,
-        askDataReader: ask,
+        askDataReader: hasReader ? ask : undefined,
         readerOpts: QUICK,
     });
     const { ctx, emitted } = makeToolContext();
@@ -408,6 +415,187 @@ describe("look at a scan", () => {
 
         expect(reads).toEqual([{ kind: "slice", plane: "axial", at: [1, 2, 3], window: null }]);
         expect(asked[0]?.files.map(({ path }) => path).sort()).toEqual(["ct/IM1.dcm", "ct/IM2.dcm"]);
+    });
+});
+
+describe("look at an oncoprint of a table that is too large for the host", () => {
+    const chart = { type: "oncoprint", x: "sample", y: "gene", value: "class" };
+    const view = { kind: "table", path: "large.maf", chart };
+    const SAMPLES = 90;
+    const ROWS = 170_000;
+    const samples = Array.from({ length: SAMPLES }, (_, at) => `S${String(at)}`);
+    /** Each sample has each gene that it can have, thus each count follows from the rows of `large.maf`. */
+    const counted = {
+        rows: ROWS,
+        matching: ROWS,
+        geneCount: 2,
+        genes: [
+            { name: "G0", samples: 45 },
+            { name: "G1", samples: 45 },
+        ],
+        samples,
+        classes: ["Silent"],
+        cells: samples.map((_, at) => [at % 2, at, 0]).sort(([a = 0, b = 0], [c = 0, d = 0]) => a - c || b - d),
+        counts: samples.map((_, at) => [at, 0, Math.ceil((ROWS - at) / SAMPLES)]),
+        tracks: [],
+    };
+    const alterations = () => counted;
+
+    beforeAll(async () => {
+        const rows = Array.from({ length: ROWS }, (_, at) => `S${String(at % SAMPLES)}\tG${String(at % 2)}\tSilent\n`).join("");
+        const text = `sample\tgene\tclass\n${rows}`;
+        await writeFiles(root, {
+            "own/large.maf": text,
+            "own/wide.maf": `sample\tgene\tclass\tnote\nS0\tG0\tSilent\t${"a".repeat(17 * 1024 * 1024)}\n`,
+            "own/large.xlsx": Buffer.alloc(17 * 1024 * 1024),
+            "own/large.json": `[${Array.from({ length: ROWS }, () => '{"sample":"S0","gene":"G0","class":"Silent"}').join(",")}]`,
+            "own/ragged.maf": "sample\tgene\tclass\nS0\tG0\n",
+        });
+    });
+
+    it("scenario: A whole cohort of many samples", async () => {
+        const filter = { kind: "set" as const, column: "class", values: ["Silent"], exclude: false };
+        const { result, picture, reads } = await look({ ...view, filters: [filter] }, answers({ alterations }));
+
+        expect(reads).toEqual([
+            {
+                kind: "alterations",
+                table: "",
+                sample: "sample",
+                gene: "gene",
+                value: "class",
+                tracks: [],
+                genes: null,
+                most: 60,
+                filters: [filter],
+            },
+        ]);
+        expect(result).toMatchObject({ outcome: "looked", facts: { rows: { file: ROWS, shown: ROWS } } });
+        expect(picture?.length).toBeGreaterThan(1_000);
+    });
+
+    it("scenario: A cohort of many bytes", async () => {
+        const { result, reads } = await look({ ...view, path: "wide.maf" }, answers({ alterations }));
+
+        expect(reads).toHaveLength(1);
+        expect(result).toMatchObject({ outcome: "looked", facts: { rows: { file: ROWS } } });
+    });
+
+    it.each([
+        ["a workbook", "large.xlsx"],
+        ["a JSON file", "large.json"],
+        ["a table that does not parse", "ragged.maf"],
+        ["a file that is not there", "absent.maf"],
+    ])("scenario: %s does not go to the data reader", async (_name, path) => {
+        const { result, reads } = await look({ ...view, path }, answers({ alterations }));
+
+        expect(result.outcome).toBe("refused");
+        expect(reads).toEqual([]);
+    });
+
+    it("scenario: A host with no data reader", async () => {
+        const { result } = await look(view, undefined, { hasReader: false });
+
+        expect(reasonOf(result)).toContain("over the limit of 500000 cells");
+        expect(reasonOf(result)).not.toContain("data reader");
+    });
+
+    it("scenario: A data reader that does not count alterations", async () => {
+        const { result } = await look(view, () => err({ type: "bad_request" }));
+
+        expect(reasonOf(result)).toContain("over the limit of 500000 cells");
+        expect(reasonOf(result)).toContain("this installation has an older data reader");
+        expect(reasonOf(result)).toContain("a sample has two values in a track");
+    });
+
+    it("scenario: A column that the table does not have", async () => {
+        const { result } = await look({ ...view, path: "wide.maf", chart: { ...chart, tracks: ["sex"] } }, () => err({ type: "not_found" }));
+
+        expect(reasonOf(result)).toContain('"sample", "gene", "class", "sex"');
+        expect(reasonOf(result)).not.toContain("the file is not there");
+    });
+
+    it.each([
+        ["other genes", { genes: ["G1", "G0"] }, counted],
+        ["a gene too few", { genes: ["G0", "G1", "KIT"] }, counted],
+        ["a track that nobody asked for", {}, { ...counted, tracks: [samples] }],
+        ["fewer genes than it says", {}, { ...counted, geneCount: 9 }],
+    ])("scenario: An answer about %s draws no picture", async (_name, asked, answer) => {
+        const { result, picture } = await look({ ...view, chart: { ...chart, ...asked } }, answers({ alterations: () => answer }));
+
+        expect(reasonOf(result)).toContain("does not fit the question");
+        expect(picture).toBeUndefined();
+    });
+
+    it("scenario: Another file is at the path when the counts are drawn", async () => {
+        const files = projectFiles(root);
+        let isCounted = false;
+        const readAccess: typeof files.readAccess = {
+            ...files.readAccess,
+            findEach: (session, paths) =>
+                files.readAccess
+                    .findEach(session, paths)
+                    .map((found) => found.map((one) => (isCounted && one.kind === "file" ? { ...one, file: { ...one.file, version: "later" } } : one))),
+        };
+        const { result, picture } = await look(
+            view,
+            answers({
+                alterations: () => {
+                    isCounted = true;
+                    return counted;
+                },
+            }),
+            { files: { ...files, readAccess } },
+        );
+
+        expect(reasonOf(result)).toContain("a file of the call changed");
+        expect(picture).toBeUndefined();
+    });
+
+    it("scenario: The person loses the right to the file while the look reads its regions", async () => {
+        const files = projectFiles(root);
+        let hasRight = true;
+        const readAccess: typeof files.readAccess = {
+            ...files.readAccess,
+            fileKeysOf: (_session, paths) => okAsync(paths.map(() => ({ status: "key" as const, fileKey: "k1" }))),
+            findEach: (session, paths) =>
+                files.readAccess.findEach(session, paths).map((found) => found.map((one) => (hasRight ? one : { kind: "out_of_scope" as const }))),
+        };
+        const pool: Querier = {
+            query: () => {
+                hasRight = false;
+                return Promise.resolve({ rows: [], rowCount: 0 });
+            },
+        };
+        const { result, picture } = await look(view, answers({ alterations }), { files: { ...files, readAccess }, pool });
+
+        expect(hasRight).toBe(false);
+        expect(reasonOf(result)).toContain("you cannot read each file of the call any more");
+        expect(picture).toBeUndefined();
+    });
+
+    it("a filter of single rows gives no picture of other rows", async () => {
+        const { result, reads } = await look({ ...view, filters: [{ kind: "rows", rows: [{ row: 1, name: "S1" }] }] }, answers({ alterations }));
+
+        expect(reasonOf(result)).toContain("no filter of single rows");
+        expect(reads).toEqual([]);
+    });
+
+    it("scenario: The person gets the picture of a large cohort", async () => {
+        const { ask, asked } = reader(answers({ alterations }));
+        const tool = createShowTool({
+            pool: { query: () => Promise.resolve({ rows: [], rowCount: 0 }) },
+            workspaceFs: projectFiles(root),
+            resolveAsset: resolveReportAssetFromInstallation,
+            askDataReader: ask,
+        });
+        const { ctx, emitted } = makeToolContext();
+        const result = (await tool.execute(tool.inputSchema.parse({ views: [{ view }] }), { ...ctx, messages: messageWith() }))._unsafeUnwrap();
+
+        expect(result).toMatchObject({ shown: true, views: [{ path: "large.maf", facts: { rows: { file: ROWS, shown: ROWS } } }] });
+        expect(emitted).toMatchObject([{ type: "data-presentation" }]);
+        expect(readToolResultImages(result)).toHaveLength(1);
+        expect(asked).toHaveLength(1);
     });
 });
 

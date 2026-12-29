@@ -226,7 +226,7 @@ function wrongNames({ by, measures, filters }: Question, { source, columns }: Fa
     return twice === undefined ? undefined : refusal(`more than one column has the name ${quoted(twice)}, thus an answer about it can be the wrong one`);
 }
 
-function readerFilter(condition: RowCondition): DataReaderFilter {
+export function readerFilter(condition: RowCondition): DataReaderFilter {
     if (!("map" in condition)) return condition;
     const { region } = condition;
     return { ...condition, region: region.kind === "box" ? { kind: region.kind, x: region.x, y: region.y } : { kind: region.kind, corners: region.corners } };

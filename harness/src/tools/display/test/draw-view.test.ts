@@ -1033,3 +1033,43 @@ describe("the tests of a run on a plot", () => {
         expect(await refusalOf(view)).toContain("padj");
     });
 });
+
+describe("the draws of large cohorts at the same time", () => {
+    it("hold two answers of the data reader at most, and a stopped call leaves the line", async () => {
+        const view = tableView(viewOf("cohort.maf", { type: "oncoprint", x: "s", y: "g", value: "c" }));
+        const { files } = tools();
+        const drawings: Array<() => void> = [];
+        const draw: DrawView = async (_view, readFiles) => {
+            const read = (await readFiles())._unsafeUnwrap();
+            if (!("alterations" in read)) return ok({ kind: "over_cells", cells: 600_000 });
+            await new Promise<void>((resolve) => drawings.push(resolve));
+            return ok({ kind: "over_marks", detail: "drawn" });
+        };
+        await writeFile(join(root, "cohort.maf"), "s\tg\tc\n");
+        let asked = 0;
+        const alterations = { rows: 1, matching: 1, geneCount: 0, genes: [], samples: [], classes: [], cells: [], counts: [], tracks: [] };
+        const ask = () => {
+            asked += 1;
+            return Promise.resolve(ok({ alterations, files: [] }));
+        };
+        const stop = new AbortController();
+        const start = (signal: AbortSignal) => drawView(view, undefined, { ...files, draw, signal, ask });
+        const settled = () => Bun.sleep(20);
+
+        const draws = [start(stop.signal), start(stop.signal)];
+        await settled();
+        const stopped = start(stop.signal);
+        const last = start(new AbortController().signal);
+        await settled();
+        expect(asked).toBe(2);
+
+        stop.abort();
+        expect((await stopped)._unsafeUnwrapErr().kind).toBe("too_large");
+        for (const end of drawings.splice(0)) end();
+        await Promise.all(draws);
+        await settled();
+        expect(asked).toBe(3);
+        for (const end of drawings) end();
+        expect((await last)._unsafeUnwrapErr().reason).toBe("drawn");
+    });
+});

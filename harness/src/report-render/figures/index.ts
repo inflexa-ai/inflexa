@@ -17,6 +17,7 @@ import type { Result } from "neverthrow";
 
 import type { ChartBlock, ChartComposition, ChartEncoding, ChartType } from "../../contracts/report-blocks.js";
 import type { PresetAxisTitles, PresetClassification } from "../chart-presets.js";
+import type { Alterations } from "../alterations.js";
 import type { ChartFile, ChartRow, EchartOption } from "../chart.js";
 import type { RenderProblem } from "../types.js";
 import type { ColumnLabels, ColumnMeanings, FigureStatistic } from "./common.js";
@@ -167,6 +168,8 @@ export type FigureContext = {
     readonly textPx: number;
     readonly file?: ChartFile;
     readonly genes: readonly string[] | "most altered" | "all";
+    /** The counts of an oncoprint whose table is too large for its rows. The rows are empty then. */
+    readonly alterations?: Alterations;
     readonly compose: (composition: ChartComposition, extras?: FigureComposeExtras) => Result<EchartOption, RenderProblem>;
 };
 

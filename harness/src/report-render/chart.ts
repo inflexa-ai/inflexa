@@ -48,6 +48,7 @@ import {
 } from "../contracts/report-blocks.js";
 import { declaredForColumn } from "../contracts/report-reference.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
+import type { Alterations } from "./alterations.js";
 import { nullProtoRecord } from "../lib/null-proto.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { normalizeEchartSpec } from "../tools/display/normalize-echart-spec.js";
@@ -334,6 +335,7 @@ export type ChartInputs = {
     readonly file?: ChartFile;
     /** Absent in a report. */
     readonly marks?: MarkSettings;
+    readonly alterations?: Alterations;
 };
 
 /** The options of the chart derivation: the figure modules that the dispatch asks first. */
@@ -727,6 +729,7 @@ function deriveFigure(
         textPx: CHART_PAGE_TEXT_PX,
         file: inputs.file,
         genes: inputs.marks?.genes ?? block.genes ?? "all",
+        alterations: inputs.alterations,
         compose: (composition, extras) =>
             deriveComposition(block.id, composition, rows, columns, labels, { ...extras, focus: block.focus, meanings, file: inputs.file }),
     };

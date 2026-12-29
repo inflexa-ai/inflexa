@@ -745,9 +745,9 @@ describe("the genes of an oncoprint", () => {
         expect(optionArray(option, "xAxis")[0]?.name).toBe("sample (n = 1), the 30 most altered of 61 genes");
     });
 
-    it("are all of them up to 60, in the order of the table", () => {
+    it("are all of them up to 60, the most altered first", () => {
         const { genes, cut } = drawn(ONCOPRINT, cohort(60));
-        expect(genes).toEqual(Array.from({ length: 60 }, (_, place) => `G${String(place + 1)}`));
+        expect(genes).toEqual(Array.from({ length: 60 }, (_, place) => `G${String(60 - place)}`));
         expect(cut).toBeUndefined();
     });
 
@@ -755,7 +755,7 @@ describe("the genes of an oncoprint", () => {
         const view = viewOf({ ...ONCOPRINT, genes: ["G9", "TP53", "G61"] });
         const { option, facts } = pictureOf(view, cohort(61));
         expect(drawnGenes(option)).toEqual(["G9", "TP53", "G61"]);
-        expect(facts.cut).toBe("2 of 61 genes, and 1 that the table does not have");
+        expect(facts.cut).toBe("2 of 61 genes, and 1 with no alteration in the table");
         const shares = seriesOf(option).find(({ xAxisIndex, type }) => type === "bar" && xAxisIndex === 2);
         expect(shares?.data).toMatchObject([{ value: 9 / 90 }, { value: 0 }, { value: 61 / 90 }]);
         expect(drawnGenes(appOf(view, cohort(61)).option)).toEqual(["G9", "TP53", "G61"]);
@@ -780,6 +780,18 @@ describe("the genes of an oncoprint", () => {
             drawnGenes(deriveChartOption({ kind: "chart", id: "figure", binding, chartType: type, encoding, genes }, cohort(61))._unsafeUnwrap());
         expect(genesOf("most altered")).toEqual(Array.from({ length: 30 }, (_, place) => `G${String(61 - place)}`));
         expect(genesOf(["G2", "G60"])).toEqual(["G2", "G60"]);
+    });
+
+    it("of a report block keep the order that the block names", () => {
+        const { type, y, ...encoding } = ONCOPRINT;
+        const binding = { kind: "artifact-table", path: "a.csv", hash: "none:0" } as const;
+        const rows = cohort(9).map((row) => ({ ...row, rank: Number(String(row.gene).slice(1)) }));
+        const named = { ...encoding, y: { column: y, orderBy: "rank", order: "asc" as const } };
+        const option = deriveChartOption(
+            { kind: "chart", id: "figure", binding, chartType: type, encoding: named, genes: "most altered" },
+            rows,
+        )._unsafeUnwrap();
+        expect(drawnGenes(option)).toEqual(Array.from({ length: 9 }, (_, place) => `G${String(place + 1)}`));
     });
 
     it.each([[[]], [Array.from({ length: 61 }, (_, i) => `G${String(i)}`)], [["G1", "G1"]]])("are 1 to 60 different names", (genes) => {

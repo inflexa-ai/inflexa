@@ -15,6 +15,7 @@ import { defineTool, withToolResultImage, type Tool, type ToolError } from "../d
 import type { DataReaderToolOpts } from "../script/data-reader-tool.js";
 import { isSlidePhoto, SLIDE_PHOTO } from "../lib/slide-photo.js";
 import { hasRegions } from "../workspace/file-regions.js";
+import { askAlterations } from "./ask-alterations.js";
 import { CalledViewSchema, calledView, lostRight } from "./called-view.js";
 import { drawPicture, isPicturePath, LOOK_BOUNDS } from "./draw-picture.js";
 import { drawReaderFile, type DrawnReaderFile } from "./draw-reader-file.js";
@@ -86,17 +87,24 @@ export function createLookTool({
                 drawn: Result<{ readonly output: Extract<LookOutput, { outcome: "looked" }>; readonly png: Uint8Array }, string>,
                 files?: readonly ReadableFile[],
             ): Promise<Result<LookOutput, ToolError>> => {
+                const lacksRegions =
+                    drawn.isOk() &&
+                    !("hideRegions" in view && view.hideRegions === true) &&
+                    (await hasRegions({ readAccess, pool }, session, view.source.path));
+                // Nothing waits between this check and the answer.
                 const lost = await lostRight([view], { readAccess, session }, files);
                 if (lost !== undefined) return refused(lost);
                 if (drawn.isErr()) return refused(drawn.error);
                 const { output, png } = drawn.value;
-                const lacksRegions =
-                    !("hideRegions" in view && view.hideRegions === true) && (await hasRegions({ readAccess, pool }, session, view.source.path));
                 return ok(seen(lacksRegions ? { ...output, leftOut: [...(output.leftOut ?? []), "saved regions"] } : output, png));
             };
             if (view.kind === "table") {
-                const drawn = await drawView(view, undefined, { workspaceFs, session, draw, signal });
-                return answer(drawn.map(({ facts, png }) => ({ output: { outcome: "looked" as const, facts }, png })).mapErr(({ reason }) => reason));
+                const ask = askDataReader && askAlterations({ readAccess, askDataReader }, ctx, readerOpts);
+                const drawn = await drawView(view, undefined, { workspaceFs, session, draw, signal, ask });
+                return answer(
+                    drawn.map(({ facts, png }) => ({ output: { outcome: "looked" as const, facts }, png })).mapErr(({ reason }) => reason),
+                    drawn.unwrapOr(undefined)?.counted,
+                );
             }
             if (view.kind === "file" && isPicturePath(view.source.path)) {
                 if (await isSlidePhoto(readAccess, session, view.source.path)) return refused(`${input.view.path}: ${SLIDE_PHOTO}`);

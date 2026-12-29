@@ -479,7 +479,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             }),
             // Display.
             createLookTool({ pool, workspaceFs, resolveAsset: deps.resolveReportAsset, askDataReader }),
-            createShowTool({ pool, workspaceFs, resolveAsset: deps.resolveReportAsset }),
+            createShowTool({ pool, workspaceFs, resolveAsset: deps.resolveReportAsset, askDataReader }),
             createReadPlanTool(pool),
             // Workspace semantic search + raw read/grep over the read seam.
             createWorkspaceSearchTool(pool, embedding, workspaceFs.readAccess, { logger: deps.logger }),
