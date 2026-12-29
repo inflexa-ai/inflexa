@@ -7,7 +7,7 @@ The data reader tells how large and how bright a marked part of a scan is, from 
 
 ### Requirement: The facts of a volume
 
-For a NIfTI file and for a DICOM series, the reader SHALL name the viewer `volume`, and give the count of the voxels on each side, the sides of a voxel in mm, and the unit of the values when the file has one. The slices of a series can come in any order. Slices of more than one series, and slices with uneven gaps, SHALL give 422 `unsupported`. A file whose image type is `LABEL` or `OVERVIEW` SHALL also give it, because the label of a slide can have the name of a patient.
+For a NIfTI file and for a DICOM series, the reader SHALL name the viewer `volume`, and give the count of the voxels on each side, the sides of a voxel in mm, and the unit of the values when the file has one. The slices of a series can come in any order. Slices of more than one series, and slices with uneven gaps, SHALL give 422 `unsupported`. A file whose image type is `LABEL` or `OVERVIEW`, or that says that the label is in the image, SHALL also give it, because the label of a slide can have the name of a patient.
 
 #### Scenario: The label of a slide in DICOM
 - **WHEN** a grant has a DICOM file with the image type `LABEL`

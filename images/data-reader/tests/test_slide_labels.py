@@ -7,6 +7,7 @@ import pytest
 import tifffile
 
 from tests.image_file import Array, File, assert_fields, fields
+from tests.microscope_file import Series, lif
 from tests.slide_kinds import leica
 
 SCAN, LABEL, MACRO = fields(1200, 1500), fields(200, 190), fields(300, 900)
@@ -68,6 +69,13 @@ def test_a_label_with_a_plane_for_each_color(file: File, name: str | None) -> No
     assert names(file) == ["a"]
 
 
+def test_a_photo_in_a_lif(file: File) -> None:
+    stain = np.zeros((2, 1, 1, 60, 70), "u1")
+    images = [Series("a", stain, ("Green", "Red")), Series("Macro", stain, ("Green", "Red")), Series("Overview", LABEL[None, None, None])]
+    file.path.write_bytes(lif(images))
+    assert [name.rpartition("/")[2] for name in names(file)] == ["a", "Macro"]
+
+
 def test_a_stain_with_a_name_of_a_photo(file: File) -> None:
     """Such an image has more than one channel and no colors."""
     file.write(np.zeros((2, 600, 700), "u2"), photometric="minisblack", metadata={"axes": "CYX", "Name": "Overview"}, ome=True)
@@ -95,12 +103,53 @@ def test_a_mark_on_another_plane_of_the_full_image(file: File) -> None:
     assert file.facts().refusal == (422, "unsupported")
 
 
-def test_a_level_of_another_plane_has_the_same_size(file: File) -> None:
-    """The library refuses a page of another size, thus the proportions hold for each plane."""
+def stack(file: File, images: int = 1) -> File:
+    """An image of three channels. Each channel has its own page for the level, and only the one of the first channel is in the list."""
     with tifffile.TiffWriter(file.path, ome=True) as out:
-        out.write(np.stack([SCAN[..., 0]] * 2), subifds=1, photometric="minisblack", tile=(256, 256), metadata={"axes": "CYX", "Name": "a"})
-        out.write(SCAN[::4, ::4, 0], subfiletype=1, photometric="minisblack", tile=(256, 256))
-        out.write(LABEL[..., 0], subfiletype=1, photometric="minisblack", tile=(64, 64))
+        for name in ("a", "b")[:images]:
+            planes = np.stack([SCAN[..., 0]] * 3)
+            how: dict[str, Any] = {"photometric": "minisblack", "tile": (256, 256)}
+            out.write(planes, subifds=1, subfiletype=2, metadata={"axes": "CYX", "Name": name}, **how)
+            out.write(planes[:, ::4, ::4], subfiletype=1, **how)
+    return file
+
+
+def test_a_mark_on_the_level_of_another_channel(file: File) -> None:
+    stack(file)
+    with tifffile.TiffFile(file.path, mode="r+b") as made:
+        made.pages[1].pages[0].tags["NewSubfileType"].overwrite(9)
+    read = [file.read(level=1, channels=(channel,), image="a").refusal[0] for channel in range(3)]
+    # The level of each channel is a page of its own, and the one with the mark never goes out.
+    assert (read[0], read[1]) == (200, 422)
+    assert [file.read(level=0, channels=(channel,), image="a").status for channel in range(3)] == [200] * 3
+
+
+def test_a_page_that_two_images_share(file: File) -> None:
+    """The library lists the page for the first image only, and the second image starts with it."""
+    stack(file, images=2)
+    with tifffile.TiffFile(file.path, mode="r+b") as made:
+        text = made.ome_metadata
+        assert text and 'IFD="3"' in text
+        made.pages[0].tags["ImageDescription"].overwrite(text.replace('IFD="3"', 'IFD="1"'))
+        made.pages[1].tags["NewSubfileType"].overwrite(9)
+    assert file.facts().refusal == (422, "unsupported")
+
+
+def test_a_full_image_with_tiles_on_one_plane_only(file: File) -> None:
+    with tifffile.TiffWriter(file.path) as out:
+        out.write(SCAN, metadata=None, photometric="rgb")
+        out.write(SCAN, metadata=None, **TILED)
+        for _ in range(2):
+            out.write(SCAN[::4, ::4], metadata=None, photometric="rgb", subfiletype=1)
+    assert {level["width"] for image in file.images for level in image["levels"]} == {1500, 750, 375}
+    assert all(image["levels"][1]["width"] == 750 for image in file.images)
+
+
+def test_a_level_of_another_channel_with_another_size(file: File) -> None:
+    """The library refuses it, thus the proportions hold for each plane."""
+    stack(file)
+    with tifffile.TiffFile(file.path, mode="r+b") as made:
+        made.pages[1].pages[0].tags["ImageWidth"].overwrite(300)
     assert file.read(level=1, channels=(0,), image="a").status == 200
     assert file.read(level=1, channels=(1,), image="a").refusal == (422, "unsupported")
 

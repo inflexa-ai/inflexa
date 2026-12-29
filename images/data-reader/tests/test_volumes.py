@@ -288,10 +288,13 @@ def slices(values: Array, form: UID = ExplicitVRLittleEndian, **more: Any) -> li
     return out
 
 
-@pytest.mark.parametrize("photo", ["LABEL", "OVERVIEW"])
-def test_the_photos_of_a_dicom_slide(volumes: Volumes, photo: str) -> None:
+@pytest.mark.parametrize(
+    "photo",
+    [{"ImageType": ["ORIGINAL", "PRIMARY", "LABEL", "NONE"]}, {"ImageType": "OVERVIEW"}, {"SpecimenLabelInImage": "YES"}],
+)
+def test_the_photos_of_a_dicom_slide(volumes: Volumes, photo: dict[str, Any]) -> None:
     """The kind of the image tells it, also with a place in the patient. The label can have the name of a patient."""
-    names = save(volumes, slices(stored()[:3], ImageType=["ORIGINAL", "PRIMARY", photo, "NONE"]))
+    names = save(volumes, slices(stored()[:3], **photo))
     assert volumes.reader.read(volumes.host.grant(*names), "facts").refusal == UNSUPPORTED
     everywhere = {"plane": "axial", "corners": [[-900, -900, 100], [900, -900, 100], [0, 900, 100]], "through": None}
     assert volumes.ask(*names, shape=everywhere).refusal == UNSUPPORTED

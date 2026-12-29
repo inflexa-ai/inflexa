@@ -235,7 +235,8 @@ class Images:
         The label can have the name of a patient. Each read of a pixel takes its level from this list, thus no other code asks what a photo
         is, and no answer tells that one is there."""
         sizes = [(level["size_x"], level["size_y"]) for level in self._file.levels(at)]
-        whole = [] if self._tiff is None else _of_size(self._tiff, self._pages[at], sizes[0])
+        # Two images of a file can share a page, and the library lists it for the first one only.
+        whole = [] if self._tiff is None else _of_size(self._tiff, {*self._pages[at], *self._tiff.of_size(sizes[0])}, sizes[0])
         if self._can_show_the_label(at, whole):
             return []
         return [0, *(place for place in range(1, len(sizes)) if self._is_level(at, place, sizes, whole))]
@@ -245,8 +246,9 @@ class Images:
         of a Leica scanner. Else a picture in colors with no pixel of a scan can be a photo, when a scan or a larger image is beside it."""
         images = self._file.images
         told = images[at]
-        # The library gives an image with a plane for each color as three channels.
-        is_color = told["samples_per_pixel"] >= 3 or any(tags.get(COLORS) in (_RGB, _YCBCR) for tags in pages)
+        # The library gives an image with a plane for each color as three channels, and so the colors of a LIF.
+        has_planes = {channel.get("name") for channel in told["channels"]} >= {"Red", "Green", "Blue"}
+        is_color = told["samples_per_pixel"] >= 3 or has_planes or any(tags.get(COLORS) in (_RGB, _YCBCR) for tags in pages)
         if (is_color or told["size_c"] == 1) and _PHOTO_NAME.search(told.get("name") or ""):
             return True
         if ((told.get("extra") or {}).get("scn") or {}).get("covers_slide") or any(map(_is_marked, pages)):
@@ -268,8 +270,7 @@ class Images:
         # The library names only the page of the first plane. It takes each other plane from a page of the same size, or refuses it.
         others = self._tiff.of_size(sizes[place]) if len(whole) > 1 else []
         pages = _of_size(self._tiff, {*self._level_pages[at][place : place + 1], *others}, sizes[place])
-        is_tiled = all(TILE_WIDTH in tags for tags in whole)
-        return bool(pages) and not any(_is_marked(tags) or (is_tiled and TILE_WIDTH not in tags) for tags in pages)
+        return bool(pages) and not _has_a_photo(pages, whole)
 
     def _check_pages(self, tiff: Pages, at: int, value_bytes: int, smallest: Level | None) -> bool:
         """Refuse what the library shows wrong or cannot hold, and tell whether the image is gray. `smallest` is the level that the reader
@@ -413,6 +414,11 @@ class Images:
             pixels: Array = self._file.read_plane(
                 image=image.at, c=channel, z=read.plane, t=read.time, level=image.places[level], region=region
             )
+            if self._tiff and level:
+                # Each plane can have its own page for a level, and only now the reader can know it. No pixel of a photo goes out.
+                full, size = image.stored[0], image.stored[level]
+                if _has_a_photo(_of_size(self._tiff, self._tiff.opened(), size), _of_size(self._tiff, self._tiff.of_size(full), full)):
+                    raise ReadError("unsupported", "layout")
             return pixels.reshape(region[3], region[2], image.samples)
 
         if read.level < len(image.stored):
@@ -453,6 +459,12 @@ class Images:
 def _of_size(tiff: Pages, places: Iterable[int], size: tuple[int, int]) -> list[dict[int, int]]:
     """The tags of the pages that have a size."""
     return [tags for tags in map(tiff.tags, places) if (tags[WIDTH], tags[HEIGHT]) == size]
+
+
+def _has_a_photo(pages: Iterable[dict[int, int]], whole: Sequence[dict[int, int]]) -> bool:
+    """Whether a page of a level is a photo of the slide, beside the pages of the full image. A scanner writes a photo in strips."""
+    is_tiled = any(TILE_WIDTH in tags for tags in whole)
+    return any(_is_marked(tags) or (is_tiled and TILE_WIDTH not in tags) for tags in pages)
 
 
 def _is_marked(tags: dict[int, int]) -> bool:
