@@ -299,7 +299,7 @@ Inside a workflow, a `run_script` call MUST be one durable step of the loop, the
 
 ### Requirement: render_chart writes an SVG file for a document
 
-`render_chart` MUST render an ECharts option, the option that `show_user` takes, to an SVG file at a journal column width. It MUST refuse a chart of more than 10,000 points.
+`render_chart` MUST render an ECharts option, to an SVG file at a journal column width. It MUST refuse a chart of more than 10,000 points.
 
 #### Scenario: A bar chart at the double column
 

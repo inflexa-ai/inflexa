@@ -1,7 +1,7 @@
 # structure-presentation Specification
 
 ## Purpose
-How the agent shows a predicted protein structure from AlphaFold to the user. `show_user` accepts a structure by URL, and one shared grammar admits only a versioned AlphaFold model file. The card builder makes the content from the parse, and it refuses each URL that the grammar refuses.
+How the agent shows a predicted protein structure from AlphaFold to the user. `show` takes a structure by its URL, and one shared grammar admits only a versioned AlphaFold model file. The card builder makes the content from the parse, and it refuses each URL that the grammar refuses.
 
 ## Requirements
 
@@ -43,40 +43,21 @@ How the agent shows a predicted protein structure from AlphaFold to the user. `s
 - **WHEN** the URL uses `http`, or names a host other than `alphafold.ebi.ac.uk`
 - **THEN** `parseStructureUrl` returns `null`
 
-### Requirement: show_user accepts a structure by URL and reports a refused source as data
+### Requirement: show takes a structure of AlphaFold DB by its URL
 
-The input schema of `show_user` MUST list `"structure"` in `kind`. It MUST carry an optional `url` string. The description of `url` MUST say that the agent passes the `pdbUrl` or the `cifUrl` that `alphafold_prediction` returned, without a change. The tool MUST emit one `data-presentation` part with the normalized content, and it MUST return `{ id }`. If the builder refuses the URL, the tool MUST return `ok({ shown: false, reason: "invalid_source" })`, and it MUST emit nothing. That is an expected outcome that the model can correct, not an `err` and not a throw.
+A view of the kind `structure` whose `path` is the URL of a model file of AlphaFold DB MUST give one `data-presentation` card, with the content from the parse of the URL. The content MUST hold exactly `kind`, `format`, `url`, `provider`, `accession`, and `version`. The agent gives the `pdbUrl` or the `cifUrl` that `alphafold_prediction` returned. Each other URL MUST be refused with a reason, and no card. The id of the card MUST come from the title and the URL, thus the same call gives the same card. A structure file of the project has a path, and it shows as each other file.
 
 #### Scenario: An AlphaFold URL becomes a card
 
-- **WHEN** the agent calls `show_user(kind: "structure", title: "BRCA1 — AlphaFold model", url: <the cifUrl of the tool>)`
-- **THEN** one `data-presentation` part is emitted whose content is the normalized structure, and the tool returns its id
+- **WHEN** the agent shows a structure with the `cifUrl` of the tool and a title
+- **THEN** the turn emits one `data-presentation` part with the structure, and the result says that the person got a card that they open
 
-#### Scenario: A foreign URL is refused as data
+#### Scenario: A foreign URL
 
-- **WHEN** the agent calls `show_user(kind: "structure", url: "https://files.rcsb.org/download/1YCR.cif")`
-- **THEN** the tool returns `{ shown: false, reason: "invalid_source" }` and emits no part
+- **WHEN** the agent shows a structure with the path `https://files.rcsb.org/download/1YCR.cif`
+- **THEN** no card shows, and the reason says that only a model file of AlphaFold DB shows by its URL
 
-#### Scenario: The same call two times resolves to the same card
+#### Scenario: The same call two times
 
-- **WHEN** an identical structure call is made again
-- **THEN** the emitted part carries the same id as the first emission
-
-### Requirement: The card of a structure comes from the parse of its URL
-
-For `kind: "structure"`, `buildPresentationCardData` MUST run `parseStructureUrl` over the input `url`, and it MUST construct the content from the parse. It MUST NOT spread the raw input. If the parse is `null`, the builder MUST return `null`. The card `id` MUST stay keyed to the raw input.
-
-#### Scenario: Two calls with one URL give one card id
-
-- **WHEN** the agent calls `show_user(kind: "structure", url)` two times with the same input
-- **THEN** the content of the two cards deep-equals, and their ids match
-
-#### Scenario: A refused URL builds no card
-
-- **WHEN** the builder is given `{ kind: "structure", url: "https://example.org/model.pdb" }`
-- **THEN** it returns `null`
-
-#### Scenario: A stray field does not ride along
-
-- **WHEN** the input also carries `body` or `spec`
-- **THEN** the built content holds exactly `kind`, `format`, `url`, `provider`, `accession`, and `version`
+- **WHEN** the agent shows one URL two times with the same title
+- **THEN** the two cards have one id

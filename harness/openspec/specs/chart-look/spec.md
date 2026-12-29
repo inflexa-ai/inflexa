@@ -1,122 +1,9 @@
 # chart-look Specification
 
 ## Purpose
-The chat agent looks at each chart before the person sees it. `draw_chart` draws the chart in a bounded worker and gives its picture to the model, and `show_user` shows only a chart that `draw_chart` drew.
+The chat agent sees each chart and each picture that it speaks about. `look` gives it the picture and the facts of a file, and the person gets nothing. `show` gives it the picture of each chart that it shows. A bounded worker draws each one.
 
 ## Requirements
-
-### Requirement: The chat agent draws a chart before it shows it
-
-The chat agent MUST have the tool `draw_chart`. It MUST take an optional `title` and exactly one of two forms: an ECharts option as the object `spec` with an optional `dataPath`, or a `figure`. The tool MUST give the picture of the chart to the model and a `chartId`. It MUST NOT emit a card. The picture of an option MUST show the option of the card, after the layout rules of `echart-layout` and with no other change of the layout.
-
-#### Scenario: A chart draws
-
-- **WHEN** the agent calls `draw_chart` with an option that holds its rows
-- **THEN** the result holds a `chartId` and one PNG picture, and the turn emits no card
-
-#### Scenario: Names that overlap in the card overlap in the picture
-
-- **GIVEN** ten categories with long names on the x axis, and no rotation
-- **WHEN** the agent draws the chart
-- **THEN** the picture shows the names with no rotation, as the card does
-
-#### Scenario: A chart that does not draw
-
-- **WHEN** the chart runtime refuses the option
-- **THEN** the result holds the reason and no `chartId`
-
-#### Scenario: Two charts whose rows name their members in another order
-
-- **WHEN** the agent draws two charts whose row objects hold equal members in a different order
-- **THEN** each chart has its own `chartId`, because the order gives the columns
-
-#### Scenario: Both forms in one call, or none
-
-- **WHEN** a call gives a `spec` and a `figure`, or neither
-- **THEN** the check of the input refuses it
-
-### Requirement: A chart has a bounded draw
-
-`draw_chart` MUST make each chart in a decode worker: the picture of an option, and the option, the markup, and the picture of a figure. Thus the memory and the deadline of the worker bound each chart, and the host process does not block. A chart whose JSON is longer than 1,048,576 characters MUST give the reason and no `chartId`, before the draw.
-
-#### Scenario: A chart that is too long
-
-- **WHEN** the agent calls `draw_chart` with an option over the limit
-- **THEN** the result holds the reason, and the store holds no chart
-
-#### Scenario: A draw that passes the memory of its worker
-
-- **WHEN** the draw of an option passes the memory of the decode worker
-- **THEN** the result holds the reason and no `chartId`, and the host process continues
-
-#### Scenario: A figure of many marks does not stop the host
-
-- **WHEN** the agent draws a forest plot of some thousand rows
-- **THEN** the host process answers other requests during the draw
-
-### Requirement: show_user shows only a drawn chart
-
-`show_user` with `kind: "echart"` MUST take the `chartId` of a drawn chart of the same analysis, and it MUST take no option and no data path. The title is the one of the drawing, and a `title` of the `show_user` call has no effect on a chart. The card of an option MUST hold the title, the normalized option, and the data path of the drawn chart. The card of a figure MUST be the `svg` card that `draw_chart` made, with the drawn view as its live view. `show_user` MUST take the tab of the live view. For a message with a view, a tab for a chart with no view, and the tab `open` when the open tab does not show the table of the chart, MUST give no card, and the result MUST say why. An id that names no drawn chart, and a drawn view with a file that the person of the session cannot read, MUST give `shown: false` with the reason `chart_not_drawn`, and no card. `read_tool_output` MUST answer `not_found` for the id of a drawn chart, because it decides no file of the view. `draw_chart` MUST refuse a chart that passes the limit of the store with its view, and a view with a file that the person cannot read after the drawing.
-
-#### Scenario: The agent shows the drawn chart
-
-- **GIVEN** a chart that `draw_chart` drew
-- **WHEN** the agent calls `show_user` with its `chartId`, also in another process
-- **THEN** the turn emits one card with the title, the normalized option, and the data path of that chart
-
-#### Scenario: The agent shows a drawn figure after its file changed
-
-- **GIVEN** a figure that `draw_chart` drew, and a CSV file that changed after it
-- **WHEN** the agent calls `show_user` with its `chartId`
-- **THEN** the card holds the picture that the agent saw
-
-#### Scenario: An unknown chart
-
-- **WHEN** the agent calls `show_user` with an id that `draw_chart` did not give in this analysis
-- **THEN** the result is `shown: false` with the reason `chart_not_drawn`, and the turn emits no card
-
-#### Scenario: A drawn view opens beside the chat
-
-- **GIVEN** a view that `draw_chart` drew
-- **WHEN** the agent calls `show_user` with its `chartId` and the tab `new`
-- **THEN** the card holds the picture and the live view with the canonical path of the table
-
-#### Scenario: A tab for a chart of an option
-
-- **GIVEN** a message from an app with views
-- **WHEN** the agent gives a tab for a chart that it drew from an option
-- **THEN** no card shows, and the result says that the chart has no view
-
-#### Scenario: The person cannot read the file of a drawn chart
-
-- **GIVEN** a view that `draw_chart` drew for one person
-- **WHEN** the agent of a person with no right to its table calls `show_user` with its `chartId`
-- **THEN** the result is `shown: false` with the reason `chart_not_drawn`, and the turn emits no card
-
-### Requirement: The look reads the rows of the data file
-
-For a chart with a `dataPath`, `draw_chart` MUST read the CSV file through the read access of the session, and draw its rows as the source of the first dataset. The picture MUST take a maximum of 20,000 rows, and the result MUST say when the file has more. A file that the read refuses MUST give its reason and no `chartId`.
-
-#### Scenario: A chart of a CSV file
-
-- **GIVEN** a CSV file of the analysis
-- **WHEN** the agent draws a chart with its path
-- **THEN** the picture shows the rows of the file, and the stored chart holds the path and not the rows
-
-#### Scenario: A file that does not exist
-
-- **WHEN** the path names no file, or a file outside the view of the session
-- **THEN** the result holds the reason and no `chartId`
-
-### Requirement: The look names the missing columns
-
-When an `encode` of a series names a column that the data does not have, the result of `draw_chart` MUST name the column and the columns of the data, beside the picture and the `chartId`. The check covers an option with one dataset, whose rows come from the data file or from `dataset.source`. It does not cover a series with its own rows, its own dimensions, or `seriesLayoutBy: "row"`. An inline source with `sourceHeader: false` has no column names.
-
-#### Scenario: A wrong column name
-
-- **GIVEN** a dataset with the columns `gene` and `lfc`
-- **WHEN** a series encodes `y: "log2fc"`
-- **THEN** the result names `log2fc` as a missing column, gives `gene` and `lfc` as the columns of the data, and still holds the picture and a `chartId`
 
 ### Requirement: A figure card is a complete picture for each client
 
@@ -134,7 +21,7 @@ The card of a figure MUST be a presentation part of the kind `svg`. Its `markup`
 
 ### Requirement: A large figure stays in the size limits
 
-The `markup` MUST have at most 1,048,576 bytes of UTF-8, and the kept card at most 1,048,576 characters of JSON. When the SVG of the figure is too large, the `markup` MUST be an SVG that holds the picture as one PNG with a `data:` URL. When no picture fits beside the option, the card MUST have the picture and no `figure`. When no picture fits, the tool MUST give a reason and no `chartId`.
+The `markup` MUST have at most 1,048,576 bytes of UTF-8, and the kept card at most 1,048,576 characters of JSON. When the SVG of the figure is too large, the `markup` MUST be an SVG that holds the picture as one PNG with a `data:` URL. When no picture fits beside the option, the card MUST have the picture and no `figure`. When no picture fits, the tool MUST give a reason.
 
 #### Scenario: A heatmap of 100 genes and 100 samples
 
@@ -148,7 +35,7 @@ The `markup` MUST have at most 1,048,576 bytes of UTF-8, and the kept card at mo
 
 ### Requirement: Each figure of a field names its columns
 
-Each of these types of `draw_chart` MUST take the columns of its row, and no other column:
+Each of these types of a chart of a view MUST take the columns of its row, and no other column:
 
 | Type | Necessary | Optional |
 | --- | --- | --- |
@@ -192,12 +79,12 @@ A GSEA plot of more than 8 gene sets, and a Sankey diagram of more than 12 categ
 
 ### Requirement: The chat agent looks at a view of a table
 
-`draw_chart` MUST take a `view` of the kind `table`, in the form that a message carries. It MUST draw each type of a chart of the view from the columns that the view names, and the figure MUST be the one that a report draws from the same rows and columns. It MUST draw only the rows that pass the filters of the view. The file can be CSV, TSV, JSON, or Parquet, of the analysis or of the project. A view with no chart, a file that the read refuses, a column that the file does not have, and a view with no row left MUST each give a reason and no `chartId`.
+`look` and `show` MUST take a view of the kind `table`. They MUST draw each type of a chart of the view from the columns that the view names, and the figure MUST be the one that a report draws from the same rows and columns. They MUST draw only the rows that pass the filters of the view. The file can be CSV, TSV, JSON, or Parquet, of the analysis or of the project. A look at a view with no chart, a file that the read refuses, a column that the file does not have, and a view with no row left MUST each give a reason and no picture.
 
 #### Scenario: The view of a message
 
 - **GIVEN** a message whose view shows a volcano plot of a Parquet file with a filter
-- **WHEN** the agent gives this view to `draw_chart`
+- **WHEN** the agent looks at the file of this view
 - **THEN** the picture shows the volcano plot of the rows that pass the filter
 
 #### Scenario: A survival curve with its risk table
@@ -209,7 +96,7 @@ A GSEA plot of more than 8 gene sets, and a Sankey diagram of more than 12 categ
 #### Scenario: A wrong column
 
 - **WHEN** a view names a column that the file does not have
-- **THEN** the result holds a reason that names the column, and no `chartId`
+- **THEN** the result holds a reason that names the column, and no picture
 
 #### Scenario: One threshold of a volcano plot
 
@@ -219,11 +106,11 @@ A GSEA plot of more than 8 gene sets, and a Sankey diagram of more than 12 categ
 #### Scenario: Each filter together leaves no row
 
 - **WHEN** no row passes the filters of the view
-- **THEN** the result holds a reason with the count of the rows of the file, and no `chartId`
+- **THEN** the result holds a reason with the count of the rows of the file, and no picture
 
 ### Requirement: A picture has limits, and the agent knows when there is none
 
-A view MUST read at most 16 MiB and at most 500,000 cells in the columns that it uses. The table and the trees of a heatmap MUST share both limits, and a compressed file MUST count with its decompressed bytes. Above a limit, the result MUST name the limit and say that nothing was drawn. A reason MUST be short: it names at most 200 columns, and it says how many it leaves out. The reason for a compressed file MUST name the format of the file inside. A draw that passes the memory or the time of its worker MUST give this as the reason. An answer of the worker in another form MUST be a reason too. In each of these cases, the result MUST have no picture and no `chartId`. A picture of more than 10,000 points MUST keep one point for each pixel and the points at the ends of each axis, also of a log axis. A layer whose points have their own colors or sizes MUST keep them. Each count MUST come from all rows.
+A view MUST read at most 16 MiB and at most 500,000 cells in the columns that it uses. The table and the trees of a heatmap MUST share both limits, and a compressed file MUST count with its decompressed bytes. Above a limit, the result MUST name the limit and say that nothing was drawn. A reason MUST be short: it names at most 200 columns, and it says how many it leaves out. The reason for a compressed file MUST name the format of the file inside. A draw that passes the memory or the time of its worker MUST give this as the reason. An answer of the worker in another form MUST be a reason too. In each of these cases, the result MUST have no picture. A picture of more than 10,000 points MUST keep one point for each pixel and the points at the ends of each axis, also of a log axis. A layer whose points have their own colors or sizes MUST keep them. Each count MUST come from all rows.
 
 #### Scenario: A volcano plot of 60,000 genes
 
@@ -244,13 +131,19 @@ A view MUST read at most 16 MiB and at most 500,000 cells in the columns that it
 
 ### Requirement: A look gives facts beside the picture
 
-The result of a drawn view MUST have the member `facts`. Its `rows` give the count `file` of the whole file and the count `shown` after the filters. Its `groups` give the `name` and the `rows` of each group of the chart, at most 50, the largest first. Its `names` are the points that the picture names, at most 100. A name of more than 200 characters MUST be cut. Its `leftOut` names each of `axes`, `camera`, `labels`, `look`, and `selection` that the view sets and that the picture does not show.
+The result of a drawn view MUST have the member `facts`. Its `rows` give the count `file` of the whole file and the count `shown` after the filters. Its `groups` give the `name` and the `rows` of each group of the chart, at most 50, the largest first. Its `names` are the points that the picture names, at most 100. A name of more than 200 characters MUST be cut. Its `leftOut` names each of `axes`, `camera`, `labels`, `look`, and `selection` that the view sets and that the picture does not show. When a figure draws only a part of its table, for example an oncoprint of more genes than fit, its `cut` MUST say which part.
 
 #### Scenario: The groups of a volcano plot
 
 - **GIVEN** 3 genes up, 2 genes down, and 5 others after the filters
 - **WHEN** the agent draws the volcano plot
 - **THEN** the facts give the counts 3, 2, and 5, and the names of the labeled genes
+
+#### Scenario: An oncoprint of more genes than fit
+
+- **GIVEN** a table with 1,611 genes and 193 samples
+- **WHEN** the agent draws its oncoprint
+- **THEN** `cut` says `the 518 most altered of 1611 genes`
 
 #### Scenario: A member that the picture leaves out
 
@@ -310,3 +203,60 @@ The cut-off of the effect of a volcano plot of a view MUST be 0 or more. At 0, t
 
 - **WHEN** a view sets the cut-off of the effect to 0
 - **THEN** a significant gene with the effect 0.1 is up, the plot has one line at 0, and a cut-off under 0 is refused
+
+### Requirement: The draw of a chart has a bound
+
+`look` and `show` MUST make each chart in a decode worker: the option, the markup, and the picture. Thus the memory and the deadline of the worker bound each chart, and the host process does not block.
+
+#### Scenario: A draw that passes the memory of its worker
+
+- **WHEN** the draw of a chart passes the memory of the decode worker
+- **THEN** the result holds the reason, and the host process continues
+
+#### Scenario: A figure of many marks does not stop the host
+
+- **WHEN** the agent draws a forest plot of some thousand rows
+- **THEN** the host process answers other requests during the draw
+
+### Requirement: The agent sees a picture that a run made
+
+`look` MUST take a file of the format PNG, JPEG, GIF, or SVG as a view of the kind `file`, and it MUST give the picture to the model. The picture MUST have at most 1,568 pixels on its longer side and at most 3,750,000 bytes, the limit of a model provider. A picture with more bytes MUST get smaller. For a bitmap, the result MUST give its own size in pixels. The host MUST read at most 16 MiB of the file, and it MUST read it only after the drawing got its slot (`host-memory-bounds`). A decode worker MUST draw it, because the bytes are not trusted. A file that does not decode, that shows nothing, or that is over the limit, MUST give a reason.
+
+#### Scenario: A figure of a step
+
+- **WHEN** the agent looks at a PNG of 3,000 by 2,000 pixels
+- **THEN** the model gets a picture of 1,568 pixels in width, and the result gives 3,000 and 2,000
+
+#### Scenario: A picture with more bytes than a model takes
+
+- **WHEN** the agent looks at a photo whose PNG of 1,568 pixels holds 8 MB
+- **THEN** the model gets a smaller picture of at most 3,750,000 bytes
+
+#### Scenario: A PNG that is cut
+
+- **WHEN** the agent looks at a PNG whose second half is missing
+- **THEN** the result holds a reason, and it has no picture
+
+### Requirement: A look says when only the app can draw a file
+
+For a map of cells, an image with channels, a scan, a genome, a structure, and a document, `look` MUST give a reason that says that `show` works.
+
+#### Scenario: A genome
+
+- **WHEN** the agent looks at a genome
+- **THEN** the result holds the reason, and it has no picture
+
+### Requirement: A shown chart gives its picture to the agent
+
+`show` MUST draw each chart of a table before a card goes out, and it MUST give the picture and the facts to the agent. A chart that cannot draw MUST be refused with its reason. There is one exception: when the person has the file open and only a limit of the picture stops it, the card MUST go out with the live view, because the app draws the file, and the result MUST say why the agent got no picture.
+
+#### Scenario: A chart with no look before it
+
+- **WHEN** the agent shows a volcano plot
+- **THEN** the turn emits one card with the picture and the live view, and the agent gets the same picture with its facts
+
+#### Scenario: An open table over the limit
+
+- **GIVEN** an open table with more cells than a picture takes
+- **WHEN** the agent changes the color of its chart
+- **THEN** the card has the live view, and the result says why there is no picture
