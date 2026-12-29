@@ -1716,7 +1716,6 @@ describe("plannerAgentOf", () => {
 describe("composePlannerSeed", () => {
     it("states the request cap, the time limit, and the limits of the search guard before the question", () => {
         const seed = composePlannerSeed({
-            priorPlanBlock: null,
             dataContextBlock: "",
             groundingBlock: "## Available Packages",
             budget: { maxRequests: 300, timeoutMs: 1_800_000, guard: { identicalLimit: 2, perToolLimit: 12, totalLimit: 40 } },
