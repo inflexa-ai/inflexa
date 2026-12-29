@@ -92,13 +92,15 @@ export const NOT_IN_THE_OPEN_TAB = {
 
 const GOT_FROM_TAB = { new: "a view that opened beside the chat", open: "the open view, with your change" } as const;
 
-export const personGotFrom = (tab: LiveView["tab"]): PersonGot => (tab === null ? "a card in the chat: nothing is open until they open it" : GOT_FROM_TAB[tab]);
+type Tab = "new" | "open" | null;
+
+export const personGotFrom = (tab: Tab): PersonGot => (tab === null ? "a card in the chat: nothing is open until they open it" : GOT_FROM_TAB[tab]);
 
 /**
  * The tab that a card can have. An app with views sends one with each message, also when no tab is open. A client that
  * sends none has no place for a tab, thus its card goes out with none.
  */
-export function shownTab(tab: LiveView["tab"] | undefined, messages: readonly ModelMessage[] = []): LiveView["tab"] {
+export function shownTab(tab: Tab | undefined, messages: readonly ModelMessage[] = []): Tab {
     return tab === undefined || newestOpenView(messages) === undefined ? null : tab;
 }
 

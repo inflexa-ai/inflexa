@@ -23,7 +23,6 @@ import { z } from "zod";
 
 import { canReadView, NOT_IN_THE_OPEN_TAB, personGotFrom, readOpenView, shownTab, type PersonGot } from "../../app/open-view.js";
 import { analysisScopeOf } from "../../auth/types.js";
-import type { LiveView } from "../../contracts/view.js";
 import type { ToolOutputStore } from "../../loop/tool-output.js";
 import { buildPresentationCardData, liveViewOf, type PresentationCardData } from "../../memory/card-builders.js";
 import type { ReadAccess } from "../../workspace/read-access.js";
@@ -67,8 +66,8 @@ const ShowUserInputSchema = z.object({
         ),
 });
 
-function figureCard({ view, ...figure }: Extract<DrawnChart, { markup: string }>, tab: LiveView["tab"], callId: string): PresentationCardData | null {
-    return buildPresentationCardData({ kind: "svg", ...figure }, { liveView: liveViewOf(view, view.source.path, tab), callId });
+function figureCard({ view, ...figure }: Extract<DrawnChart, { markup: string }>, isNow: boolean, callId: string): PresentationCardData | null {
+    return buildPresentationCardData({ kind: "svg", ...figure }, { liveView: liveViewOf(view, isNow ? { chart: view.chart } : undefined), callId });
 }
 
 export function createShowUserTool({
@@ -118,7 +117,7 @@ export function createShowUserTool({
             const card =
                 drawn === undefined
                     ? buildPresentationCardData(chart === undefined ? content : { kind: "echart", ...chart })
-                    : figureCard(drawn, tab, ctx.invocationId);
+                    : figureCard(drawn, tab !== null, ctx.invocationId);
             if (card === null) return ok({ shown: false as const, reason: "invalid_source" as const });
 
             await ctx.emit({

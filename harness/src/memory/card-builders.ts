@@ -26,7 +26,7 @@ import { PlanPartSchema } from "../contracts/schemas/chat-parts.js";
 import { templateSourceOf } from "../catalog/templates.js";
 import { AnalysisPlanSchema, isTemplateStep, stepTemplateOf, type ClaimView } from "../schemas/workflow-state.js";
 import { loadPlan, loadPlanRecord, type PlanRecord, type PlanRowQuerier, type PlanViewer } from "../state/index.js";
-import { VIEW_VERSION, type FileView, type LiveView } from "../contracts/view.js";
+import { LiveViewSchema, VIEW_MEMBERS, VIEW_VERSION, type FileView, type LiveView } from "../contracts/view.js";
 import { parseStructureUrl } from "../contracts/structure-source.js";
 import { normalizeEchartSpec } from "../tools/display/normalize-echart-spec.js";
 import { validatePath } from "../tools/lib/path-validation.js";
@@ -198,25 +198,14 @@ export function buildPresentationCardData(input: Record<string, unknown>, live?:
 /** A live view and the call that shows it. The id of the card comes from the call, because each reader gets the id, and not each reader gets the view. */
 export type LiveViewOfCall = { readonly liveView: LiveView; readonly callId: string };
 
-/** The live view of a card. It holds no selection of the person, and the app opens the file at its version of now. */
-export function liveViewOf(view: FileView, path: string, tab: LiveView["tab"]): LiveView {
-    const source = { path, version: null };
-    switch (view.kind) {
-        case "table":
-        case "cells":
-            return { version: VIEW_VERSION, view: { ...view, source, selection: null }, tab };
-        case "image":
-        case "volume":
-            return { version: VIEW_VERSION, view: { ...view, source, region: null }, tab };
-        case "file":
-        case "genome":
-        case "structure":
-            return { version: VIEW_VERSION, view: { ...view, source }, tab };
-        default: {
-            const unhandled: never = view;
-            throw new Error(`unhandled view: ${JSON.stringify(unhandled)}`);
-        }
-    }
+/**
+ * The live view of a card, with an `update` when the agent shows it now. It holds no selection of the person, and the app
+ * opens the file at its version of now.
+ */
+export function liveViewOf(view: FileView, update?: object): LiveView {
+    const ofPerson = Object.entries<{ readonly set: string }>(VIEW_MEMBERS[view.kind]).filter(([, { set }]) => set === "person");
+    const cleared = Object.fromEntries(ofPerson.map(([member]) => [member, null]));
+    return LiveViewSchema.parse({ version: VIEW_VERSION, view: { ...view, ...cleared, source: { path: view.source.path, version: null } }, update });
 }
 
 /** Max files a `show_file` group may reference; multiple render as a gallery. */
