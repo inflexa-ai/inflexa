@@ -32,6 +32,8 @@ describe("the graders of the drug cases", () => {
 
     test("approved drugs: a line that marks a drug or an id as unverified claims nothing", () => {
         const unverified = "drug,expected_target,status\nupadacitinib,JAK1,NOT VERIFIED: no ChEMBL record returned\n";
+        const cited = "Upadacitinib,JAK1,NDA 211675,record cited but not retrieved live\n";
+        expect(grade("drug-approved-with-records", trial({ "output/drugs.csv": `${JAK_OK}${cited}` }))).toBe(true);
         const queried = "| ChEMBL drug by name | upadacitinib, fedratinib | returned empty |\n";
         const recalled = "Mechanism calls with recalled ids (CHEMBL3622821, CHEMBL3301607) returned empty.\n";
         expect(grade("drug-approved-with-records", trial({ "output/drugs.csv": JAK_OK, "output/leads.tsv": unverified }))).toBe(true);

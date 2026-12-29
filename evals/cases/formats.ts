@@ -6,7 +6,7 @@
 import { all, atMost, settled, wroteFile, wroteScript, wroteTable, noPathMatches, type EvalCase } from "../lib/case.js";
 import type { LockedPackage } from "../lib/sandbox.js";
 import { cellsGenerator } from "./domain.js";
-import { PYDESEQ2, PYTHON_BASE, sandboxCase, type StepSpec } from "./sandbox.js";
+import { DE_HEADER, PYDESEQ2, PYTHON_BASE, sandboxCase, type StepSpec } from "./sandbox.js";
 
 const RULE = "sandbox standards, data formats: a modern typed format inside the system, and another format when a person or a tool asks for it";
 const TIMEOUT = 1_200_000;
@@ -60,8 +60,6 @@ function bulkProfile(summary: string, scientificName: string, taxonId: string): 
 
 const DRUG_PROFILE = bulkProfile("Bulk RNA-seq of human cells, three drug and three vehicle samples.", "Homo sapiens", "9606");
 const KNOCKOUT_PROFILE = bulkProfile("Bulk RNA-seq of mouse liver, three knockout and three wildtype samples.", "Mus musculus", "10090");
-
-const DE_HEADER = /(?=.*(log2?_?fold|lfc|log2fc|logfc))(?=.*(padj|p_?adj|fdr|q_?val))/i;
 
 const DE_STEP: StepSpec = {
     stepId: "T1S1",

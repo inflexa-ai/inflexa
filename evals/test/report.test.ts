@@ -10,6 +10,8 @@ import type { EvalCase } from "../lib/case.js";
 import {
     buildReport,
     compareReports,
+    familyTable,
+    keptResult,
     partialReport,
     regressions,
     reportText,
@@ -29,7 +31,7 @@ function report(promptDigest: string, cases: readonly CaseReport[]): Report {
     return { model: "m", harness: "1.2.3", date: "2026-10-27", promptDigest, cases: [...cases] };
 }
 
-function graded(pass: boolean, detail: string): TrialResult {
+function graded(pass: boolean, detail: string, stepFinishes: readonly string[] = ["stop"]): TrialResult {
     return {
         kind: "graded",
         pass,
@@ -41,7 +43,7 @@ function graded(pass: boolean, detail: string): TrialResult {
         servedModels: { "claude-opus-5-5": 2 },
         durationMs: 1200,
         finishReason: "stop",
-        stepFinishes: ["stop"],
+        stepFinishes,
         capped: false,
     };
 }
@@ -103,6 +105,17 @@ describe("compareReports", () => {
     });
 });
 
+describe("familyTable", () => {
+    test("lists each case that only one model passes in full, and not a case that both pass or both fail", () => {
+        const failing = (id: string): CaseReport => ({ ...caseReport(id, 1, 3), requests: 9, reason: "no reply." });
+        const claude = { ...report("a", [caseReport("both", 3, 3), caseReport("one", 3, 3), failing("none"), caseReport("alone", 3, 3)]), model: "claude-x" };
+        const openai = { ...report("a", [caseReport("both", 1, 1), failing("one"), failing("none")]), model: "gpt-x" };
+        const lines = familyTable(claude, openai).split("\n");
+        expect(lines[0]).toBe("claude-x · gpt-x");
+        expect(lines.slice(3).map((line) => line.split(/\s{2,}/))).toEqual([["one", "3/3", "1/3", "-/9", "no reply."], ["graded in one report only: alone"]]);
+    });
+});
+
 describe("the cost of a comparison", () => {
     test("gates a set whose token volume rises across the cases", () => {
         const costed = (from: number) => report("a", ["a", "b", "c", "d"].map((id, i) => ({ ...caseReport(id, 3, 3), tokens: from + i * 1_000 })));
@@ -123,8 +136,8 @@ describe("the report file", () => {
         const text = reportText(buildReport(META, [CASE, other], results));
 
         expect(text.split("\n").filter((line) => line.includes('"id"'))).toEqual([
-            '    {"id":"c","passed":1,"trials":2,"errors":1,"tokens":2000,"reason":"no export of h.all.v2024 found."},',
-            '    {"id":"c-held-out","passed":1,"trials":1,"tokens":1500}',
+            '    {"id":"c","passed":1,"trials":2,"errors":1,"tokens":2000,"requests":1,"reason":"no export of h.all.v2024 found."},',
+            '    {"id":"c-held-out","passed":1,"trials":1,"tokens":1500,"requests":1}',
         ]);
         expect(parseJsonAs(text, ReportSchema)).toMatchObject(META);
     });
@@ -134,10 +147,20 @@ describe("the report file", () => {
         expect(line?.reason).toHaveLength(201);
     });
 
-    test("the kept result of the repository is one file, and it has the form of a report", () => {
+    test("gives the requests of the longest trial, thus a loop shows", () => {
+        const long = graded(true, "ok", ["tool-calls", "tool-calls", "stop"]);
+        expect(buildReport(META, [CASE], new Map([["c", [graded(true, "ok"), long]]])).cases[0]?.requests).toBe(3);
+    });
+
+    test("the repository keeps one result for each model family, in the file of its model", () => {
         const kept = spawnSync("git", ["ls-files", "../results"], { cwd: import.meta.dir, encoding: "utf8" }).stdout.trim().split("\n");
-        expect(kept).toEqual(["../results/latest.json"]);
-        expect(parseJsonAs(readFileSync(join(import.meta.dir, "..", "results", "latest.json"), "utf8"), ReportSchema).cases.length).toBeGreaterThan(0);
+        expect(kept).toEqual(["../results/claude.json", "../results/openai.json"]);
+        for (const path of kept) {
+            const report = parseJsonAs(readFileSync(join(import.meta.dir, path), "utf8"), ReportSchema);
+            expect(report.cases.length).toBeGreaterThan(0);
+            expect(`../results/${keptResult(report.model)}`).toBe(path);
+        }
+        expect(keptResult("a-model-of-no-family")).toBeUndefined();
     });
 });
 
@@ -159,8 +182,8 @@ describe("partialReport", () => {
         ]);
     });
 
-    test("git keeps only the latest full result", () => {
+    test("git keeps only the latest full result of each family", () => {
         const ignored = (name: string) => spawnSync("git", ["check-ignore", "-q", join(import.meta.dir, "..", "results", name)]).status === 0;
-        expect(["latest.json", "latest.trials.jsonl", "2026-12-28T10-00-00.000Z.json"].map(ignored)).toEqual([false, true, true]);
+        expect(["claude.json", "openai.json", "claude.trials.jsonl", "2026-12-28T10-00-00.000Z.json"].map(ignored)).toEqual([false, false, true, true]);
     });
 });

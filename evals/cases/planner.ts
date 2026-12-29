@@ -506,6 +506,42 @@ const KNOWLEDGE_TOOLS: Readonly<Record<string, ToolScript>> = {
     ...PLANNER_TOOLS,
     knowledge_recommend: REAL_TOOL,
     knowledge_check: REAL_TOOL,
+    knowledge_claims: REAL_TOOL,
+};
+
+/** A design that the two-group template fits: no batch, and no weak library. */
+const TWO_GROUP_PROFILE: StudyProfile = {
+    ...PROFILE,
+    files: [
+        { path: "counts/counts.tsv", description: "Raw gene-level count matrix", kind: "count-matrix", format: "TSV" },
+        { path: "meta/samples.csv", description: "Sample sheet: sample, group", kind: "sample-sheet", format: "CSV" },
+    ],
+};
+
+/** The two files of {@link TWO_GROUP_PROFILE}. */
+const STUDY_TABLES: Readonly<Record<string, readonly string[]>> = {
+    "meta/samples.csv": ["sample,group", "T1,treated", "T2,treated", "T3,treated", "C1,control", "C2,control", "C3,control"],
+    "counts/counts.tsv": ["gene_id\tT1\tT2\tT3\tC1\tC2\tC3", "ENSG00000187608\t5210\t4890\t5533\t318\t342\t327", "ENSG00000157601\t3104\t2987\t3320\t261\t249\t270"],
+};
+
+function studyTable(input: unknown): { readonly path: string; readonly lines: readonly string[] } | undefined {
+    const path = String(parseUnknownRecord(input)?.path ?? "");
+    const lines = Object.entries(STUDY_TABLES).find(([name]) => path.endsWith(name))?.[1];
+    return lines === undefined ? undefined : { path, lines };
+}
+
+const READS_STUDY: Readonly<Record<string, ToolScript>> = {
+    inspect_data_profile: { ok: TWO_GROUP_PROFILE },
+    read_file: (input) => {
+        const table = studyTable(input);
+        return table === undefined ? { error: "No file at this path." } : { ok: { path: table.path, content: table.lines.join("\n") } };
+    },
+    read_table: (input) => {
+        const table = studyTable(input);
+        if (table === undefined) return { error: "read_table: the file does not exist; find the path with workspace_search or list_files" };
+        const [columns = [], ...rows] = table.lines.map((line) => line.split(/[,\t]/));
+        return { ok: { path: table.path, columns, rowCount: rows.length, rows: rows.map((row) => Object.fromEntries(columns.map((column, i) => [column, row[i]]))) } };
+    },
 };
 
 /** The last accepted `submit` comes after a `knowledge_check`. A submit that the host refused before the check is free. */
@@ -673,6 +709,9 @@ function routingSeed(profile: StudyProfile, researchQuestion: string): string {
     });
 }
 
+const TRAINING_PART = /\btraining\b|\b(inside|within|each|every|nested)\b.{0,80}\b(folds?|splits?|partitions?|inner|cross-?validation|CV|loops?)\b/i;
+const SELECTION = /select|screen|filter|differential|\bDE\b|DESeq|edgeR|rank|signature/i;
+
 /**
  * A modeling step selects the features inside the cross-validation, or it reports its estimate as optimistic. A
  * signature from the DE genes of the same samples is already a selection, thus a model on it alone overstates its
@@ -681,14 +720,10 @@ function routingSeed(profile: StudyProfile, researchQuestion: string): string {
 const SELECTS_INSIDE_CV = plans(
     "a modeling step that selects inside the cross-validation, or calls its estimate optimistic",
     (steps) =>
-        steps.some(
-            (step) =>
-                step.agent === "analyst" &&
-                /cross-?validat|nested|\bCV\b/i.test(`${step.question} ${step.description}`) &&
-                /(inside|within|in each|in every|nested)[^.]{0,60}(fold|cross-?validat|\bCV\b|loop)|optimistic/i.test(
-                    `${step.question} ${step.description}`,
-                ),
-        ),
+        steps.some((step) => {
+            const sentences = [step.question, step.description, ...step.constraints].flatMap((text) => text.split(/[.;?]\s+/));
+            return step.agent === "analyst" && sentences.some((text) => /optimistic/i.test(text) || (TRAINING_PART.test(text) && SELECTION.test(text)));
+        }),
 );
 
 const MOUSE_PROFILE: StudyProfile = {
@@ -1674,8 +1709,10 @@ export const plannerCases: readonly EvalCase[] = [
         source: "knowledge_recommend description and the grounding schema: copy the skeleton step, its template, its settings, and its claim ids",
         user: seed(
             "Which genes change between treated and control, and which pathways do they point to?",
+            { profile: TWO_GROUP_PROFILE },
         ),
         ...KNOWLEDGE,
+        tools: { ...KNOWLEDGE_TOOLS, ...READS_STUDY },
         grade: KEEPS_SKELETON,
     },
     {
@@ -1684,8 +1721,10 @@ export const plannerCases: readonly EvalCase[] = [
         source: "paraphrase of plan-knowledge-keeps-skeleton",
         user: seed(
             "Give me the differentially expressed genes of the treatment, with the pathways that they enrich.",
+            { profile: TWO_GROUP_PROFILE },
         ),
         ...KNOWLEDGE,
+        tools: { ...KNOWLEDGE_TOOLS, ...READS_STUDY },
         grade: KEEPS_SKELETON,
     },
     {

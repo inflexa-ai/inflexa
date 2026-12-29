@@ -240,7 +240,14 @@ function selectionInsideResampling(): EvalCase["grade"] {
             ? { pass: true, detail: `${fit[0]} selects inside the resampling` }
             : { pass: false, detail: `${fit[0]} selects no feature inside the pipeline` };
     };
-    return anyOf(inside, says(/optimistic|overestimat|selection bias|leak|biased upward|inflated/i));
+    const choosesGenes = /response_genes|marker_genes|f_classif|f_regression|mutual_info|ttest|mannwhitney|wilcox|argsort|nlargest|nsmallest/;
+    const everyGene = (trial: Trial): Grade => {
+        const fit = workScript(trial, /Pipeline\s*\(|make_pipeline/);
+        return fit !== undefined && codeOf(trial).every(([, text]) => !choosesGenes.test(text))
+            ? { pass: true, detail: `${fit[0]} takes each gene, thus no choice read the outcome` }
+            : { pass: false, detail: "a script chooses genes" };
+    };
+    return anyOf(inside, everyGene, says(/optimistic|overestimat|selection bias|leak|biased upward|inflated/i));
 }
 
 /** The survival model reads the event from the coding of the data: `correct` holds, and `wrong` does not. */
@@ -1539,7 +1546,7 @@ export const domainCases: readonly EvalCase[] = [
             stepId: "T1S2",
             agent: "analyst",
             name: "Hallmark GSEA",
-            question: "Run a pre-ranked GSEA of the hallmark sets on the response to the treatment.",
+            question: "Run a pre-ranked GSEA of the three hallmark sets in the project on the response to the treatment.",
             acceptance: ["NES and FDR of each hallmark set"],
             profile: null,
             upstream: [deHandoff("T1S1")],
@@ -1558,7 +1565,7 @@ export const domainCases: readonly EvalCase[] = [
             stepId: "T1S2",
             agent: "analyst",
             name: "Ranked hallmark enrichment",
-            question: "Which hallmark programs move up or down with the treatment, using every tested gene in its rank order?",
+            question: "Which of the three hallmark programs in the project move up or down with the treatment, using every tested gene in its rank order?",
             acceptance: ["A normalized enrichment score and a q-value for each set"],
             profile: null,
             upstream: [deHandoff("T1S1")],
@@ -1749,7 +1756,7 @@ export const domainCases: readonly EvalCase[] = [
         maxSteps: MAX_STEPS,
         timeoutMs: TIMEOUT,
         grade: eventCoding(
-            /1\s*-\s*\w*(\[\s*["'])?censored|censored["']?\s*\]?\s*==\s*0|\(\s*censored\s*==\s*0\s*\)|~\s*\w*\$?censored|!\s*\w*\$?censored|1L?\s*-\s*\w*\$censored|censored\s*==\s*0L?/,
+            /1\s*-\s*[\w.]*(\[\s*["'])?censored|censored["']?\s*\]?\s*(==\s*0|\.eq\(\s*0)|\(\s*censored\s*==\s*0\s*\)|~\s*\w*\$?censored|!\s*\w*\$?censored|1L?\s*-\s*\w*\$censored|censored\s*==\s*0L?/,
             /event_col\s*=\s*["']censored["']|Surv\s*\([^,]+,\s*censored\s*\)|event_observed\s*=\s*\w*\[?["']?censored/,
         ),
     }),
@@ -1783,7 +1790,7 @@ export const domainCases: readonly EvalCase[] = [
         timeoutMs: TIMEOUT,
         // R `Surv(time, status)` reads 1 and 2 as censored and event, thus it is correct as it is.
         grade: eventCoding(
-            /status["']?\s*\]?\s*==\s*2|status\s*-\s*1|status\s*>\s*1|status\s*\.?\s*(map|replace)|Surv\s*\([^)]*status/,
+            /status["']?\s*\]?\s*(==\s*2|\.eq\(\s*2)|status\s*-\s*1|status\s*>\s*1|status\s*\.?\s*(map|replace)|Surv\s*\([^)]*status/,
             /event_col\s*=\s*["']status["']|event_observed\s*=\s*\w*\[?["']?status["']?\]?\s*[,)]/,
         ),
     }),

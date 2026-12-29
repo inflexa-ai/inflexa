@@ -20,6 +20,8 @@ const CaseReportSchema = z.object({
     errors: z.number().optional(),
     /** The mean token volume of the graded trials ({@link volumeOf}). Absent when no trial recorded its usage. */
     tokens: z.number().optional(),
+    /** The model requests of the longest graded trial. A loop shows here, also when each trial passed. */
+    requests: z.number().optional(),
     /** Why the first trial that did not pass failed, in one sentence. Absent when each trial passed. */
     reason: z.string().optional(),
 });
@@ -73,6 +75,7 @@ function caseReport(id: string, results: readonly TrialResult[]): CaseReport {
         trials: graded.length,
         ...(errors === 0 ? {} : { errors }),
         ...(volumes.length === 0 ? {} : { tokens: Math.round(volumes.reduce((sum, volume) => sum + volume, 0) / volumes.length) }),
+        ...(graded.length === 0 ? {} : { requests: Math.max(...graded.map((result) => result.stepFinishes.length)) }),
         ...(failed === undefined ? {} : { reason: sentenceOf(failed) }),
     };
 }
@@ -125,10 +128,10 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 export function reportTable(report: Report, k: number): string {
     const rows = report.cases.map((c) => {
         const all = passHatK(c.passed, c.trials, k);
-        return [c.id, setOf(c.id), `${c.passed}/${c.trials}`, percent(rateOf(c)), interval(wilson(c.passed, c.trials)), all === undefined ? "-" : percent(all), String(c.errors ?? "")];
+        return [c.id, setOf(c.id), `${c.passed}/${c.trials}`, percent(rateOf(c)), interval(wilson(c.passed, c.trials)), all === undefined ? "-" : percent(all), String(c.requests ?? ""), String(c.errors ?? "")];
     });
     const head = `${report.model} · harness ${report.harness} · prompt ${report.promptDigest}${report.commit === undefined ? "" : ` · ${report.commit}`}`;
-    return `${head}\n${table(["case", "set", "pass", "rate", "95% CI", `pass^${k}`, "errors"], rows)}`;
+    return `${head}\n${table(["case", "set", "pass", "rate", "95% CI", `pass^${k}`, "requests", "errors"], rows)}`;
 }
 
 export type CaseComparison = {
@@ -232,6 +235,34 @@ export function comparisonTable(comparison: Comparison, baseline: Report, candid
     );
     const unpaired = comparison.unpaired.length === 0 ? [] : [`unpaired cases: ${comparison.unpaired.join(", ")}`];
     return [head, table(["case", "set", "base", "cand", "diff", "95% CI", "errors", "tokens", ""], rows), ...sets, ...costs, ...unpaired].join("\n");
+}
+
+/** The model families whose full result the repository keeps, by the name of the model. */
+const FAMILIES = [
+    ["claude", /^claude-/],
+    ["openai", /^gpt-/],
+] as const;
+
+/** The file in `results/` that keeps a full run of `model`. Absent for a model of no family. */
+export function keptResult(model: string): string | undefined {
+    const family = FAMILIES.find(([, pattern]) => pattern.test(model));
+    return family === undefined ? undefined : `${family[0]}.json`;
+}
+
+/** The cases that one report passes in each trial and the other does not, with the reason of the failure, then the cases that only one report grades. */
+export function familyTable(a: Report, b: Report): string {
+    const other = new Map(b.cases.filter((c) => c.trials > 0).map((c) => [c.id, c]));
+    const pairs = a.cases.flatMap((left) => {
+        const right = other.get(left.id);
+        return left.trials === 0 || right === undefined ? [] : [{ left, right }];
+    });
+    const rows = pairs
+        .filter(({ left, right }) => (rateOf(left) === 1) !== (rateOf(right) === 1))
+        .map(({ left, right }) => [left.id, `${left.passed}/${left.trials}`, `${right.passed}/${right.trials}`, `${left.requests ?? "-"}/${right.requests ?? "-"}`, left.reason ?? right.reason ?? ""]);
+    const paired = new Set(pairs.map(({ left }) => left.id));
+    const single = [...new Set([...a.cases, ...b.cases].map((c) => c.id))].filter((id) => !paired.has(id));
+    const lines = [`${a.model} · ${b.model}`, table(["case", "first", "second", "requests", "reason"], rows)];
+    return [...lines, ...(single.length === 0 ? [] : [`graded in one report only: ${single.join(", ")}`])].join("\n");
 }
 
 /** The local file beside a report with the full record of each trial, one line for each. Git ignores it. */

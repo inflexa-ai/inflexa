@@ -101,7 +101,7 @@ A case with `scriptedOnly` runs scripted in each mode, because its rules answer
 a link or make a command fail. A case with `generate` writes binary inputs that
 only a real run reads, thus give its result only from a docker run. Compare two
 reports only when they ran in the same mode. A report does not name the
-mode, and a scripted run never replaces `results/latest.json`.
+mode, and a scripted run never replaces a kept result.
 
 ### Reports
 
@@ -113,7 +113,8 @@ partial report. A partial report is not a baseline.
 A report holds the model, the version of the harness, the date, the prompt
 digest, and one line for each case. It holds the commit only when `origin/main`
 has it. The line of a case gives the passed trials, the graded trials, the mean
-token volume, and one sentence for a failure. The prompt digest identifies the
+token volume, the requests of the longest trial, and one sentence for a failure.
+The requests show a loop, also when each trial passes. The prompt digest identifies the
 prompt variant that ran. A run reads its version at its start. The version of a
 run with uncommitted changes carries `-dirty`, thus its report is no baseline.
 
@@ -121,21 +122,29 @@ The full record of each trial goes to a local file beside the report, with the
 ending `.trials.jsonl`. It holds the calls with their inputs and values, the
 text, the usage, and the models that answered. Never commit it.
 
-`results/latest.json` is the only result that the repository keeps.
-A new run of each case replaces it, and Git ignores each other file in `results/`.
+The repository keeps one result for each model family: `results/claude.json` and
+`results/openai.json`. A new run of each case replaces the file of its family, and
+Git ignores each other file in `results/`.
+
+`compare` refuses two reports of different models, because a difference between two
+models is no effect of a change. `families <a.json> <b.json>` lists the cases that
+one model passes in each trial and the other does not. The cause of such a failure
+is an unclear text, or a case that knows only the habits of one model. Repair the
+text or the case for all models. Never write a sentence for one model.
 
 ## Measure a change
 
 Do these steps for each change of a prompt or of a tool description:
 
 1. Run the baseline on the code before the change, for example in a worktree.
-   For a run of each case, `results/latest.json` is the baseline when its prompt
-   digest is the digest of that code. Match on the digest, not on the commit: a
+   For a run of each case, the kept result of the family is the baseline when its
+   prompt digest is the digest of that code. Match on the digest, not on the commit: a
    rebase merge gives each commit a new id, and the digest names what the model saw.
 2. Make one change.
 3. Run the candidate with the same provider, exec mode, cases, and trial count.
 4. Run `compare` on the two reports. A regression of a case, a regression of a
    set, a case that only one report holds, or a trial error fails the gate.
+   Do this for each model family, and each one must pass.
 5. Read each failed trial before you change a prompt. Find the cause in its calls
    and its text, in the `.trials.jsonl` file of the run on your machine.
 6. Compare the cost, not only the pass rate. `compare` gives the token volume
@@ -229,8 +238,9 @@ history helpers are in `lib/case.ts`.
 - Grade the decision: the tool calls first. Use the reply text for a fact that the
   reply must state, for example a count.
 - Give the trial what a correct path uses. The scripted results hold the data of
-  the question. A file that the user names has a path. `maxSteps` covers the full
-  path, and a script path can use more steps.
+  the question. A file that the user names has a path. `maxSteps` stops a loop, and
+  it does not measure the agent. Give more than the longest correct path of each
+  model family uses.
 - Script each tool that a correct path calls. A tool with no script gives an
   error result. A script for a tool that the agent does not hold stops the run.
 
