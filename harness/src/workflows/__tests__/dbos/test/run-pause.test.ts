@@ -31,6 +31,7 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
+import { executionLeft } from "../../../../__tests__/setup/dbos-crash.js";
 import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
 import { createCapturingLogger, silentLogger } from "../../../../__tests__/setup/logger.js";
 import { asKept, keepingRecorder, keptFacts } from "../../../../__tests__/setup/prov-facts.js";
@@ -171,6 +172,8 @@ type RunCase = {
     readonly childStarts: string[];
     /** The ids of the steps whose body ended, one for each execution. */
     readonly childEnds: string[];
+    /** The body of the run started. The engine takes a run from a queue, thus the body starts some time after the launch. */
+    bodyStarted: boolean;
     /** The body of the run ended. */
     bodyEnded: boolean;
     /** The charge closes and the revokes, in order. */
@@ -463,6 +466,7 @@ const parent = DBOS.registerWorkflow(
         const runId = DBOS.workflowID;
         if (runId === undefined) throw new Error("the run has no workflow id");
         const current = caseOf(runId);
+        current.bodyStarted = true;
         try {
             await current.holds?.body;
             return await runExecuteAnalysisBody(
@@ -595,6 +599,7 @@ async function prepareRun(
         provRecorder: values.provRecorder,
         childStarts: [],
         childEnds: [],
+        bodyStarted: false,
         bodyEnded: false,
         ends,
     };
@@ -1500,6 +1505,7 @@ describe("the retry of a paused run", () => {
             beforeEngineCancel: undefined,
             childStarts: [],
             childEnds: [],
+            bodyStarted: false,
             bodyEnded: false,
             ends: [],
         };
@@ -1838,11 +1844,13 @@ describe("the retry of a paused run", () => {
             return Promise.resolve();
         };
 
+        await waitFor("the start of the new run", () => Promise.resolve(next.bodyStarted || undefined));
         await cancelerOf(next, { releaseLeasesOf }).cancel(attemptId, stopSession(source.current));
         held.resolve(null);
 
         expect(await statusOf(attemptId)).toBe("canceled");
         await expect(DBOS.retrieveWorkflow(attemptId).getResult()).rejects.toThrow("cancel");
+        await executionLeft(attemptId, 15_000);
         await DBOS.retrieveWorkflow(runEndIdOf(source.runId)).getResult();
         await expect(source.handle.getResult()).rejects.toThrow("has been cancelled");
         expect(source.current.ends).toEqual(["close:canceled", "revoke:external_cancel"]);
@@ -1922,10 +1930,12 @@ describe("the retry of a paused run", () => {
         const held = Promise.withResolvers<null>();
         const { attemptId, next, run } = retryOf(source, { holds: { body: held.promise } });
         expect((await run()).isOk()).toBe(true);
+        await waitFor("the start of the new run", () => Promise.resolve(next.bodyStarted || undefined));
 
         await cancelerOf(next).cancel(attemptId, stopSession(source.current));
         held.resolve(null);
         await expect(DBOS.retrieveWorkflow(attemptId).getResult()).rejects.toThrow("cancel");
+        await executionLeft(attemptId, 15_000);
 
         expect(await DBOS.getWorkflowStatus(runEndIdOf(source.runId))).toBeNull();
         expect((await DBOS.getWorkflowStatus(source.runId))?.status).toBe("PENDING");

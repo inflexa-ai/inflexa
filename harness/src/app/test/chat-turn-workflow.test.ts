@@ -2574,6 +2574,7 @@ describe("the promoted sub-agents of a chat turn workflow", () => {
 
         expect(await turns.stopCall(callId)).toEqual({ kind: "stopped" });
         await waitUntilAsync(async () => (await DBOS.getWorkflowStatus(`${turnId}-s1`))?.status === "CANCELLED");
+        await executionLeft(`${turnId}-s1`, 15_000);
         expect((await itemsOf(threadId, "call.canceled")).map((item) => [item.wake, item.payload.reason])).toEqual([[false, "user"]]);
         expect((await callRows(threadId)).map((row) => row.state)).toEqual(["canceled"]);
         const childRows = usageRows.filter((row) => row.scope.kind === "analysis" && row.scope.threadId === threadId && row.agentId === RESEARCHER);

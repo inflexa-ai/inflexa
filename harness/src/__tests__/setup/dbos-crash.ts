@@ -41,7 +41,8 @@ async function waitFor(condition: () => boolean | Promise<boolean>, what: string
  * Settles when DBOS runs no execution of the workflow in this process. The status
  * row says CANCELLED before the cancelled body leaves, and a resume gives the
  * workflow back to this executor. Thus a body that the cancel ends, and that still
- * runs at the resume, can record a step at an id of the replay.
+ * runs at the resume, can record a step at an id of the replay. That body can also
+ * still write, thus a test that a canceled workflow left nothing waits here first.
  */
 export function executionLeft(workflowId: string, timeoutMs = 5_000): Promise<void> {
     return waitFor(() => DBOSExecutor.globalInstance?.systemDatabase.checkForRunningWorkflow(workflowId) !== true, `the exit of ${workflowId}`, timeoutMs);
