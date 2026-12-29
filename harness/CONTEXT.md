@@ -37,11 +37,12 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
   ([index-root-data-profile](openspec/specs/index-root-data-profile/spec.md)). The
   embedder starts it with `CoreRuntime.triggerIndexRootProfile`, and no read starts
   it. One transaction claims the row of the index root and puts the workflow
-  `index-root-profile` into the queue `data-profile`. A trigger during a profile sets
-  a flag, and the end of that profile starts one more attempt in its transaction.
-  The host gives the count of profiles that run at one time (`profileConcurrency`)
-  and the priority of a trigger. The workflow lists the files, and it runs the
-  profiler agent in a sandbox. A profile whose workflow died reads as `failed`, and
+  `index-root-profile` into the queue `data-profile-by-organization`. A trigger
+  during a profile sets a flag, and the end of that profile starts one more attempt
+  in its transaction. The host gives the count of profiles that run at one time on
+  one server (`profileConcurrency`), and one organization has at most one of them.
+  The host also gives the priority of a trigger. The workflow lists the files and
+  saves their facts. Then it runs the profiler agent in a sandbox. A profile whose workflow died reads as `failed`, and
   the next trigger starts it again. The work list of an analysis does not hold a
   profile.
 - **Run** — One execution of a workflow against an analysis. Its identifier is
