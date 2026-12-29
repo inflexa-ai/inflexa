@@ -59,7 +59,7 @@ import { getLogger } from "../../lib/log.ts";
 import { canonicalPathAsync } from "../../lib/paths.ts";
 import { present } from "../../lib/present.ts";
 import { ASCII_LOWERCASE, ASCII_UPPERCASE, consistsOf, trimTrailing } from "../../lib/text.ts";
-import { ABSENT_CODES, contains, locateWorkspaceReadRoot } from "../../modules/analysis/boundary.ts";
+import { ABSENT_CODES, contains, locateWorkspaceReadRoot, type ReadRoot } from "../../modules/analysis/boundary.ts";
 import { defaultOutputSubdir } from "../../modules/analysis/output.ts";
 import { extensionOf, fileKindOf, languageOf } from "../../modules/fs/file_kind.ts";
 import { analysisPathOf } from "../../modules/project/analysis_links.ts";
@@ -413,7 +413,7 @@ function hiddenOf(c: Context<ServerEnv>): Result<boolean, Response> {
 const READ_ROUTE_RESPONSE: FileResponseOpts = { download: false, headers: {}, notAFile };
 
 /** The 400 for a path that is not a regular file. */
-export function notAFile(c: Context<ServerEnv>): Response {
+function notAFile(c: Context<ServerEnv>): Response {
     return apiError(c, "validation_error", "`path` must name a file.", { formErrors: [], fieldErrors: { path: ["The path is not a file."] } });
 }
 
@@ -463,22 +463,32 @@ async function locatePath(c: Context<ServerEnv>, path: string, field = "path"): 
 const OUTSIDE_PROJECT_MESSAGE =
     "The path goes through a link that leads outside the project, and a script can make such a link. To see the target, open its folder directly.";
 
+/** What limits an open: an analysis, and a folder. */
+export type OpenScope = { readonly analysisId: string | undefined; readonly root: ReadRoot | null };
+
+/**
+ * The folder `within` of a request as a root, for the open of `path` as text in it. A request with more than one open resolves
+ * the folder one time, because a script can replace it with a link between two opens.
+ */
+export async function readRootOf(c: Context<ServerEnv>, within: string | undefined, path: string): Promise<Result<ReadRoot | null, Response>> {
+    if (within === undefined) return ok(null);
+    // The text decides before the disk does, thus the answer for a path outside the folder does not tell whether it exists.
+    if (!contains(within, path)) return err(apiError(c, "forbidden", FORBIDDEN_MESSAGE));
+    return ok({ text: within, canonical: await canonicalPathAsync(within) });
+}
+
 /**
  * The open of `path` for a preview, a read, or a list. With an `analysisId`, a link that an agent can write must not lead outside
- * the project. With `within`, the path must be in that folder as text, and it must lead to that folder or below it. With one
+ * the project. With a `root` of {@link readRootOf}, the path must lead to that folder or below it. With one
  * of the two, the open refuses a link that comes into the path after this test. The caller owns the handle. The error channel holds the response to send.
  */
 export async function openTarget(
     c: Context<ServerEnv>,
     opts: FileRouteOpts,
     path: string,
-    scope: { readonly analysisId: string | undefined; readonly within: string | undefined },
+    { analysisId, root }: OpenScope,
     notAFile: (c: Context<ServerEnv>) => Response,
 ): Promise<Result<OpenedPath, Response>> {
-    const { analysisId, within } = scope;
-    // The text decides before the disk does, thus the answer for a path outside the folder does not tell whether it exists.
-    if (within !== undefined && !contains(within, path)) return err(apiError(c, "forbidden", FORBIDDEN_MESSAGE));
-    const root = within === undefined ? null : { text: within, canonical: await canonicalPathAsync(within) };
     if (analysisId === undefined) {
         if (root === null) return openRealPath(c, opts, "unlimited", path, notAFile);
         return openRealPath(c, { ...opts, open: (real) => openWithNoLink(real, root.canonical) }, [root], path, notAFile);
@@ -610,7 +620,7 @@ function keepFirstNames(names: FolderEntry[], entry: FolderEntry): void {
 }
 
 /** The refusal when `realPath` is no longer the folder that a handle opened, or `null` when it is. The handle must still be open, thus no new folder has its inode. */
-async function replacedFolder(c: Context<ServerEnv>, realPath: string, opened: BigIntStats): Promise<Response | null> {
+export async function replacedFolder(c: Context<ServerEnv>, realPath: string, opened: BigIntStats): Promise<Response | null> {
     const after = await ResultAsync.fromPromise(lstat(realPath, { bigint: true }), (cause) => cause);
     if (after.isErr()) return unreadable(c, after.error);
     return after.value.isDirectory() && after.value.dev === opened.dev && after.value.ino === opened.ino ? null : folderChanged(c);
@@ -628,7 +638,7 @@ async function withFolder(c: Context<ServerEnv>, opts: FsRouteOpts, path: string
         return canonical.isErr() ? readErrorResponse(c, canonical.error) : respond(canonical.value);
     }
     const notAFolder = (): Response => readErrorResponse(c, { type: "not_folder", path, cause: null });
-    const opened = await openTarget(c, opts, path, { analysisId, within: undefined }, notAFolder);
+    const opened = await openTarget(c, opts, path, { analysisId, root: null }, notAFolder);
     if (opened.isErr()) return opened.error;
     const { handle, realPath } = opened.value;
     try {
@@ -1118,7 +1128,9 @@ export function fsRoutes(boot: ServerBoot<PoolRuntime>, opts: FsRouteOpts = DEFA
         if (within.isErr()) return within.error;
         // The real path of a file on a hung mount can take more than 10 s.
         holdConnection(c);
-        const opened = await openTarget(c, opts, path.value, { analysisId: filterValue(c.req.query("analysisId")), within: within.value }, notAFile);
+        const root = await readRootOf(c, within.value, path.value);
+        if (root.isErr()) return root.error;
+        const opened = await openTarget(c, opts, path.value, { analysisId: filterValue(c.req.query("analysisId")), root: root.value }, notAFile);
         if (opened.isErr()) return opened.error;
         return serveHandle(c, opts, opened.value.handle, path.value, { ...READ_ROUTE_RESPONSE, download: download === "1" });
     });
@@ -1128,7 +1140,7 @@ export function fsRoutes(boot: ServerBoot<PoolRuntime>, opts: FsRouteOpts = DEFA
         if (path.isErr()) return path.error;
         // The real path of a file on a hung mount can take more than 10 s.
         holdConnection(c);
-        const opened = await openTarget(c, opts, path.value, { analysisId: filterValue(c.req.query("analysisId")), within: undefined }, notAFileOrFolder);
+        const opened = await openTarget(c, opts, path.value, { analysisId: filterValue(c.req.query("analysisId")), root: null }, notAFileOrFolder);
         if (opened.isErr()) return opened.error;
         try {
             return await previewOpened(c, opts, opened.value.handle, opened.value.realPath);
