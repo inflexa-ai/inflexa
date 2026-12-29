@@ -91,6 +91,8 @@ import {
     FIGURE_GROUPS_MEMBER,
     FIGURE_RANK_MEMBER,
     SERIES_GROUP_MEMBER,
+    roundExtent,
+    SERIES_LINKS_MEMBER,
     SERIES_ROWS_MEMBER,
     type ChartGroup,
     type PointRank,
@@ -358,7 +360,7 @@ function reportLayout(raw: EchartOption, title: string | undefined): EchartOptio
 function withoutPrivateMembers(entry: unknown): unknown {
     const series = parseUnknownRecord(entry);
     if (series?.[SERIES_ROWS_MEMBER] === undefined && series?.[SERIES_GROUP_MEMBER] === undefined) return entry;
-    const { [SERIES_ROWS_MEMBER]: _rows, [SERIES_GROUP_MEMBER]: _group, ...rest } = series;
+    const { [SERIES_ROWS_MEMBER]: _rows, [SERIES_LINKS_MEMBER]: _links, [SERIES_GROUP_MEMBER]: _group, ...rest } = series;
     return rest;
 }
 
@@ -367,9 +369,17 @@ function seriesRowsOf({ series }: EchartOption): DerivedChart["seriesRows"] {
     if (!isUnknownArray(series)) return [];
     return series.map((entry) => {
         const rows = parseUnknownRecord(entry)?.[SERIES_ROWS_MEMBER];
-        if (rows instanceof Uint32Array) return rows;
-        return isUnknownArray(rows) && rows.every((mark) => mark instanceof Uint32Array) ? rows : undefined;
+        return rows instanceof Uint32Array ? rows : rowLists(rows);
     });
+}
+
+/** The rows of each link of the one series that has links. */
+function linksOf({ series }: EchartOption): DerivedChart["links"] {
+    return isUnknownArray(series) ? rowLists(parseUnknownRecord(series[0])?.[SERIES_LINKS_MEMBER]) : undefined;
+}
+
+function rowLists(rows: unknown): readonly Uint32Array[] | undefined {
+    return isUnknownArray(rows) && rows.every((mark) => mark instanceof Uint32Array) ? rows : undefined;
 }
 
 /** The group that each series states. A series that states none is `undefined`. */
@@ -443,6 +453,8 @@ export type DerivedChart = {
     readonly ranked?: PointRank;
     /** For each series, the places of its items in the rows of the chart, or `undefined` where an item stands for no row. */
     readonly seriesRows: readonly (SeriesRows | undefined)[];
+    /** For a network and a chord, the rows of each link by its `dataIndex`: the runtime counts the links apart from the items. */
+    readonly links: readonly Uint32Array[] | undefined;
     /** For each series, the value of its group column, null for the rows with no value, or `undefined` where the series states none. */
     readonly statedGroups: readonly (string | null | undefined)[];
 };
@@ -471,6 +483,7 @@ export function deriveChart(
             cut: typeof raw[FIGURE_CUT_MEMBER] === "string" ? raw[FIGURE_CUT_MEMBER] : undefined,
             ranked: rank.success ? rank.data : undefined,
             seriesRows: seriesRowsOf(raw),
+            links: linksOf(raw),
             statedGroups: statedGroupsOf(raw),
         };
     });
@@ -3027,28 +3040,6 @@ function sharedRange(axis: EchartOption, values: readonly number[], room: boolea
     }
     const [min, max] = roundExtent(low, high);
     return { ...axis, min, max };
-}
-
-/**
- * The range of some values, widened to multiples of a round step.
- *
- * The step is one, two, two and a half, five, or ten times a power of ten, near one fifth of the range. A
- * range of one value widens by a tenth of that value on each side. The ends round to twelve significant
- * digits, thus a float residue never reaches an axis label.
- */
-export function roundExtent(low: number, high: number): [number, number] {
-    let min = low;
-    let max = high;
-    if (min === max) {
-        const pad = min === 0 ? 1 : Math.abs(min) / 10;
-        min -= pad;
-        max += pad;
-    }
-    const raw = (max - min) / 5;
-    const base = Math.pow(10, Math.floor(Math.log10(raw)));
-    const fraction = raw / base;
-    const step = (fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 2.5 ? 2.5 : fraction <= 5 ? 5 : 10) * base;
-    return [Number((Math.floor(min / step) * step).toPrecision(12)), Number((Math.ceil(max / step) * step).toPrecision(12))];
 }
 
 /** Resolve each channel of one declared series against the rows. An absent column is a refusal. */

@@ -188,6 +188,7 @@ TABLES = [
     ("singlecell", "cells", "pbmc3k.py", whole),
     ("singlecell", "marker_dotplot", "pbmc3k.py", whole),
     ("singlecell", "composition", "kang_composition.py", whole),
+    ("singlecell", "monocyte_change", "waterfall_kang.py", whole),
     ("singlecell", "cells_by_condition_umap", "kang_composition.py", thin_kang),
     ("survival", "km_curve", "survival_lung.R", whole),
     ("survival", "km_risk_table", "survival_lung.R", whole),
@@ -210,6 +211,7 @@ TABLES = [
     ("cancer_mut", "domains_FLT3", "tcga_laml.py", whole),
     ("cancer_mut", "upset_membership", "upset_cancer_mut.py", whole),
     ("cancer_mut", "sankey_flows", "sankey_cancer_mut.py", whole),
+    ("cancer_mut", "followup_m3", "swimmer_cancer_mut.py", whole),
 ]
 
 

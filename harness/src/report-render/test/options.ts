@@ -11,6 +11,7 @@ import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { textOf } from "../../lib/unknown-text.js";
 import type { EchartOption, SeriesRows } from "../chart.js";
+import { registerChartParts } from "../chart-draw.js";
 import { renderChartSvg } from "../chart-export.js";
 import { CHART_BODY_PX, CHART_EXPORT_SIZES, exportSizeFor, type ChartExportSize } from "../design.js";
 
@@ -140,4 +141,41 @@ export function optionPair(value: unknown): [number, number] {
 export function columnSvgs(option: EchartOption, bodyPx: number = CHART_BODY_PX): { single: string; double: string } {
     const draw = (size: ChartExportSize): string => renderChartSvg(echarts, option, exportSizeFor(size, bodyPx))._unsafeUnwrap();
     return { single: draw(CHART_EXPORT_SIZES.single), double: draw(CHART_EXPORT_SIZES.double) };
+}
+
+type HoverSeries = { formatTooltip(dataIndex: number, multiple: boolean, dataType: "edge" | undefined): unknown };
+
+/** The runtime declares no type for its model. The harness pins the exact version of the runtime, thus the shape holds. */
+function holdsSeries(chart: object): chart is { getModel(): { getSeriesByIndex(index: number): HoverSeries } } {
+    return "getModel" in chart;
+}
+
+/** The lines that the runtime writes in the tooltip of the first item of a series: the name of the series, then a name and a value. */
+export function hoverOf(option: EchartOption, seriesIndex: number, dataType?: "edge"): string[] {
+    registerChartParts(echarts);
+    const drawn = echarts.init(null, null, { renderer: "svg", ssr: true, width: 600, height: 400 });
+    try {
+        drawn.setOption({ ...option, animation: false });
+        // The declared type hides the model, thus the guard reads the chart as a plain object.
+        const held: object = drawn;
+        if (!holdsSeries(held)) return fail("a model", held);
+        const lines: string[] = [];
+        const read = (part: unknown): void => {
+            const block = parseUnknownRecord(part);
+            if (block === undefined) return;
+            if (typeof block.header === "string" && block.header !== "") lines.push(block.header);
+            if (block.type === "nameValue")
+                lines.push(
+                    [block.name, block.noValue === true || isUnknownArray(block.value) ? "" : block.value]
+                        .map(textOf)
+                        .filter((text) => text !== "")
+                        .join(" "),
+                );
+            for (const inner of isUnknownArray(block.blocks) ? block.blocks : []) read(inner);
+        };
+        read(held.getModel().getSeriesByIndex(seriesIndex).formatTooltip(0, false, dataType));
+        return lines;
+    } finally {
+        drawn.dispose();
+    }
 }

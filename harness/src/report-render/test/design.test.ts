@@ -43,6 +43,8 @@ describe("the theme of a chart", () => {
             expect(asObj(axis.axisLine).onZero).toBe(type === "categoryAxis" ? undefined : false);
             expect(asObj(axis.axisTick)).toMatchObject({ show: true, inside: false });
             expect(asObj(axis.splitLine).show).toBe(false);
+            // A figure with lanes shows the lines, and the runtime draws light ones where the theme names no color.
+            expect(asObj(asObj(axis.splitLine).lineStyle).color).toBe(asObj(asObj(light.radar.splitLine).lineStyle).color);
         }
         // The chart runtime reads the axis style of a theme by the axis type alone, thus no member names an axis by place.
         expect("xAxis" in light).toBe(false);

@@ -104,19 +104,19 @@ export const ChartChannelSchema = z.union([
 
 /** The teaching text of the continuous color channel. The quick path and a series both carry it. */
 const COLOR_DESCRIPTION =
-    "A numeric column that colors each point or bar on a continuous scale, for example the expression of a gene over an embedding or the adjusted p of an enriched set. A column that holds values on both sides of zero takes a diverging scale centered on zero, and every other column takes a sequential scale. It is legal on a `scatter`, a `bar`, an `embedding`, a `dotplot`, and a `locuszoom`, and never beside a `group` channel. On an `embedding` a zero draws in a light gray ground, the scale clips at the 99th percentile, and the high values draw on top. On a `dotplot` the scale is sequential. On a `locuszoom` it names the r² of each variant with the lead variant, and the points take the five LD bins of LocusZoom. A row whose cell is not numeric draws no point, except on a `locuszoom`, where it draws gray.";
+    "A numeric column that colors each point or bar on a continuous scale, for example the expression of a gene over an embedding or the adjusted p of an enriched set. A column that holds values on both sides of zero takes a diverging scale centered on zero, and every other column takes a sequential scale. It is legal on a `scatter`, a `bar`, an `embedding`, a `dotplot`, a `locuszoom`, a `network`, and a `beeswarm`, and never beside a `group` channel. On an `embedding` a zero draws in a light gray ground, the scale clips at the 99th percentile, and the high values draw on top. On a `dotplot` the scale is sequential. On a `locuszoom` it names the r² of each variant with the lead variant, and the points take the five LD bins of LocusZoom. On a `network` it colors the nodes, in the row of each node. A row whose cell is not numeric draws no point, except on a `locuszoom`, a `network`, and a `beeswarm`, where it draws gray.";
 
 /** The teaching text of the size channel. The quick path and a series both carry it. */
 const SIZE_DESCRIPTION =
-    "A numeric column that sizes each point, for example the gene count of an enrichment dot plot. It is legal on a `scatter`, a `forest`, and a `dotplot`. On a `forest` it sets the area of each square, for example the weight of a study. On a `dotplot` a size legend of three reference circles names it. A row whose cell is not numeric draws no point.";
+    "A numeric column that sizes each point, for example the gene count of an enrichment dot plot. It is legal on a `scatter`, a `forest`, a `dotplot`, and a `network`. On a `network` it sizes each node, in the row of the node. On a `forest` it sets the area of each square, for example the weight of a study. On a `dotplot` a size legend of three reference circles names it. A row whose cell is not numeric draws no point.";
 
 /** The teaching text of the lower interval bound. The quick path and a series both carry it. */
 const LOW_DESCRIPTION =
-    "The column of the lower bound of an interval around each plotted value, for example the lower confidence limit of a forest plot or of an error bar. Give `high` with it. The bound sits on the value axis, and a lower bound above its value is a fault. It is legal on a `bar`, a `scatter`, a `km`, a `forest`, and a `qq`. On a `km` the two bounds draw the confidence band of each curve as a step band. On a `qq` the two bounds draw the band of the null expectation under the points.";
+    "The column of the lower bound of an interval around each plotted value, for example the lower confidence limit of a forest plot or of an error bar. Give `high` with it. The bound sits on the value axis, and a lower bound above its value is a fault. It is legal on a `bar`, a `scatter`, a `km`, a `forest`, a `qq`, and a `swimmer`. On a `km` the two bounds draw the confidence band of each curve as a step band. On a `qq` the two bounds draw the band of the null expectation under the points. On a `swimmer` it is the start of a period, or the time of an event.";
 
 /** The teaching text of the upper interval bound. The quick path and a series both carry it. */
 const HIGH_DESCRIPTION =
-    "The column of the upper bound of an interval around each plotted value. Give `low` with it. An upper bound under its value is a fault. It is legal on a `bar`, a `scatter`, a `km`, a `forest`, and a `qq`. On a `km` the two bounds draw the confidence band of each curve as a step band. On a `qq` the two bounds draw the band of the null expectation under the points.";
+    "The column of the upper bound of an interval around each plotted value. Give `low` with it. An upper bound under its value is a fault. It is legal on a `bar`, a `scatter`, a `km`, a `forest`, a `qq`, and a `swimmer`. On a `km` the two bounds draw the confidence band of each curve as a step band. On a `qq` the two bounds draw the band of the null expectation under the points. On a `swimmer` it is the end of a period, and an empty cell makes the row an event.";
 
 /** The teaching text of the facet channel. The quick path and a composition both carry it. */
 const FACET_DESCRIPTION =
@@ -132,7 +132,7 @@ const P_DESCRIPTION =
 
 /** The teaching text of the censor channel. */
 const CENSOR_DESCRIPTION =
-    "The count of subjects censored at the time of the row. A row with a count above zero carries a small tick on its curve. It is legal on a `km`.";
+    "The count of subjects censored at the time of the row. A row with a count above zero carries a small tick on its curve. On a `swimmer` a number above zero says that the patient goes on after the end of the period, and the bar ends in an arrow. It is legal on a `km` and a `swimmer`.";
 
 /** The teaching text of the risk channel. */
 const RISK_DESCRIPTION =
@@ -162,14 +162,16 @@ const LONE_BOUND = { message: "An interval has two bounds. Give `low` and `high`
 const ChartEncodingSchema = z
     .strictObject({
         x: ChartChannelSchema.optional().describe(
-            "The channel on the x axis. On an `upset` it names the element of each membership row, for example a sample. On a `sankey` it names the source node of each flow. On a `locuszoom` it names the position in base pairs on one chromosome, and the axis reads in megabases.",
+            "The channel on the x axis. On an `upset` it names the element of each membership row, for example a sample. On a `sankey` and a `chord` it names the source of each flow. On a `network` it names one node of each edge. On a `waterfall` it names the patient. On a `locuszoom` it names the position in base pairs on one chromosome, and the axis reads in megabases.",
         ),
-        y: ChartChannelSchema.optional().describe("The channel on the y axis. On a `sankey` it names the target node of each flow."),
+        y: ChartChannelSchema.optional().describe(
+            "The channel on the y axis. On a `sankey` and a `chord` it names the target of each flow. On a `network` it names the other node of the edge, and a row with an empty cell is the node `x` itself. On a `waterfall` it is the best change in percent. On a `swimmer` it names the patient, and on a `beeswarm` the category.",
+        ),
         group: ChartChannelSchema.optional().describe(
-            "The column that splits and colors the series. On a `pie` it names the slices. On a `lollipop` it names the mutation class of each row, and a common class of the MAF standard takes its fixed color. On an `upset` it names the set of each membership row, for example a mutated gene. At most 12 sets. On a `sankey` it is optional, and it names the category of each flow: each flow takes the palette color of its category, and the nodes draw gray. On a `locuszoom` it is optional, and it names the chromosome of each row. The rows must hold one chromosome, and the x title names it.",
+            "The column that splits and colors the series. On a `pie` it names the slices. On a `lollipop` it names the mutation class of each row, and a common class of the MAF standard takes its fixed color. On an `upset` it names the set of each membership row, for example a mutated gene. At most 12 sets. On a `sankey` it is optional, and it names the category of each flow: each flow takes the palette color of its category, and the nodes draw gray. On a `locuszoom` it is optional, and it names the chromosome of each row. The rows must hold one chromosome, and the x title names it. On a `network` it names the category of each node, in the row of the node. On a `swimmer` it names the kind of each period and of each event.",
         ),
         value: ChartChannelSchema.optional().describe(
-            "The value column of a `pie`, a `heatmap`, and a `sankey`. On a `pie` it sizes each slice, and `group` names the slices. On a `heatmap` it colors each cell. On a `sankey` it gives the size of each flow. On an `oncoprint` it names the alteration class of each gene and sample, for example `Missense_Mutation`. A row with an empty class names a sample with no alteration.",
+            "The value column of a `pie`, a `heatmap`, a `sankey`, a `network`, and a `chord`. On a `network` it is the weight of each edge. On a `chord` it is the size of each flow, the rows of one pair add up, and without it a flow counts its rows. On a `pie` it sizes each slice, and `group` names the slices. On a `heatmap` it colors each cell. On a `sankey` it gives the size of each flow. On an `oncoprint` it names the alteration class of each gene and sample, for example `Missense_Mutation`. A row with an empty class names a sample with no alteration.",
         ),
         label: z
             .string()
@@ -429,7 +431,10 @@ export const ChartBlockSchema = z
                 "`forest` (y term, x estimate, low, high, p, size), `roc` (x false positive rate, y true positive rate, group), `qq` (x expected, y observed, low, high), " +
                 "`gsea` (x rank, y running score, group set, hit, metric), `oncoprint` (x sample, y gene, value alteration class, tracks), `lollipop` (x amino-acid position, y count, group class, label, and the track of the protein domains), " +
                 "`upset` (x element, group set, one row for each member of each set, and the figure counts the intersections), `sankey` (x source node, y target node, value flow, group, one row for each flow with no cycle), " +
-                "and `locuszoom` (x position on one chromosome, y p, color r² with the lead variant, label variant, metric recombination rate, group chromosome, and the track of the genes). " +
+                "`locuszoom` (x position on one chromosome, y p, color r² with the lead variant, label variant, metric recombination rate, group chromosome, and the track of the genes), " +
+                "`network` (x and y the two nodes of an edge, value weight, and size, group, or color in the row of a node, whose y is empty), `chord` (x source, y target, value flow, and the rows of one pair add up), " +
+                "`waterfall` (x patient, y best change in percent, group response), `swimmer` (y patient, low start, high end, group kind of the period or of the event, censor, and a row with an empty high is an event), " +
+                "and `beeswarm` (x value, y category, group or color, label). " +
                 "A preset applies its own transform and its own guide lines.",
         ),
         encoding: ChartEncodingSchema.optional().describe("The channels of the quick path."),

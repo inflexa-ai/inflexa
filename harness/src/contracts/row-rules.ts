@@ -9,7 +9,9 @@ import { z } from "zod";
 
 export const MAX_LASSO_CORNERS = 64;
 
-export const column = (text?: string): z.ZodString => (text === undefined ? z.string().min(1) : z.string().min(1).describe(text));
+// A refinement and not `min(1)`: the tools of each request carry this schema many times, and `minLength` tells a model nothing.
+export const nonEmpty = z.string().refine((text) => text !== "", "Give a text that is not empty.");
+export const column = (text?: string): z.ZodString => (text === undefined ? nonEmpty : nonEmpty.describe(text));
 export const orNull = <Schema extends z.ZodType>(schema: Schema): z.ZodDefault<z.ZodNullable<Schema>> => schema.nullable().default(null);
 
 const corner = z.tuple([z.number(), z.number()]);

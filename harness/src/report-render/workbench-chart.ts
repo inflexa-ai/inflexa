@@ -36,6 +36,11 @@ export type WorkbenchChart = {
      */
     readonly rows: readonly (SeriesRows | undefined)[];
     /**
+     * For a network and a chord, the places in the file of each link, by the `dataIndex` of an event whose `dataType` is
+     * `edge`. The `dataIndex` of a `node` belongs to `rows`.
+     */
+    readonly links: readonly Uint32Array[] | undefined;
+    /**
      * For a histogram, the least and the greatest value in each bin, by its `dataIndex`, and `undefined` for an empty bin.
      * A bin does not hold its upper edge, thus a range of its edges can hold a row of the next bin.
      */
@@ -51,7 +56,7 @@ export type WorkbenchChart = {
 
 /** The chart of a view for a live plot of the given size, because the names have their places for one size. The error is a sentence for the person. */
 export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartSize): Result<WorkbenchChart, string> {
-    return deriveView(view, tables, size).map(({ option, seriesRows, seriesGroups, shown, facts }) => {
+    return deriveView(view, tables, size).map(({ option, seriesRows, seriesGroups, links, shown, facts }) => {
         const { legend, tooltip: _tooltip, [SIZED_SERIES_MEMBER]: _sized, xAxis, yAxis, ...rest } = option;
         const [across, up] = chartParts(view.chart).orientation === "horizontal" ? [yAxis, xAxis] : [xAxis, yAxis];
         const colors = new Map<string, string>();
@@ -103,6 +108,19 @@ export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartS
             const { tooltip: _hover, ...fields } = parseUnknownRecord(entry) ?? {};
             const places = seriesRows[index];
             if (places !== undefined && (view.chart.type === "pie" || view.chart.type === "radar")) return itemsOf(fields, places, view.chart.group);
+            if (view.chart.type === "network" || view.chart.type === "chord") {
+                const isChord = view.chart.type === "chord";
+                const named = isChord ? fields.data : fields.categories;
+                const entries = (isUnknownArray(named) ? named : []).map((entry) => {
+                    const { group, ...item } = parseUnknownRecord(entry) ?? {};
+                    const color = parseUnknownRecord(item.itemStyle)?.color;
+                    // The facts cut the name of a group, and they hold no name of a sector.
+                    const name = isChord ? textOf(item.name) : shortText(textOf(group));
+                    if (typeof color === "string") colors.set(name, color);
+                    return { ...item, name };
+                });
+                return isChord ? fields : { ...fields, categories: entries };
+            }
             if (view.chart.type === "oncoprint" && inLegend.has(fields.name)) {
                 const color = parseUnknownRecord(fields.itemStyle)?.color;
                 // The classes come before the values of the tracks.
@@ -122,6 +140,7 @@ export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartS
                 series: series.map(seriesOf),
             },
             rows,
+            links: links?.map((list) => list.map((place) => fileRow(shown, place))),
             bins: view.chart.type === "histogram" ? binRanges(rows, tables.table, view.chart.x) : undefined,
             axes: {
                 x: { title: titleOf(across), scale: scaleOf(across, view.chart, "x") },
