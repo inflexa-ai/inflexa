@@ -116,18 +116,34 @@ export type DrawnRegion = z.infer<typeof DrawnRegionSchema>;
 export const NewFileRegionSchema = z.strictObject({ path: z.string().min(1), ...DrawnRegionSchema.shape });
 export type NewFileRegion = z.infer<typeof NewFileRegionSchema>;
 
+const RELOAD = "Reload the page";
+
+/** The exact form of a time that a read gives. Another form can name a time between two milliseconds, and PostgreSQL has no year 0. */
+const readTime = z.iso.datetime({ precision: 3, error: RELOAD }).refine((time) => !time.startsWith("0000"), { error: RELOAD });
+
 /**
  * The body of a change of a region: its name, its place, or both. The kind of the place cannot change. A new place comes
- * with the version of the file that it was drawn on, because the version of the old place is not true for it.
+ * with the version of the file that it was drawn on, because the version of the old place is not true for it. `updatedAt`
+ * is the text of the region that the person had open, thus a change of another person in between refuses this one.
  */
 export const UpdateFileRegionSchema = z
-    .strictObject({ name: RegionNameSchema.optional(), place: RegionPlaceSchema.optional(), versionTag: versionTag.optional() })
+    .strictObject({
+        updatedAt: readTime,
+        name: RegionNameSchema.optional(),
+        place: RegionPlaceSchema.optional(),
+        versionTag: versionTag.optional(),
+    })
     .refine(({ name, place }) => name !== undefined || place !== undefined, { message: "a name, a place, or both" })
     .refine(({ place, versionTag }) => (place === undefined) === (versionTag === undefined), {
         message: "with a place, and only with it: the version of the file, or null",
         path: ["versionTag"],
     });
 export type UpdateFileRegion = z.infer<typeof UpdateFileRegionSchema>;
+
+/** The message for a person when a refused change has no correct `updatedAt`, else `undefined`. Only a page that is older than its host sends none. */
+export function reloadMessageOf(error: z.ZodError): string | undefined {
+    return error.issues.find(({ path }) => path[0] === "updatedAt")?.message;
+}
 
 /** A place of a kind that a newer version stored. `stored` is that kind. One such region must not hide the other ones of its file. */
 const unknownPlace = z.strictObject({ kind: z.literal("unknown"), stored: z.string() });

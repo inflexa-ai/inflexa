@@ -78,6 +78,10 @@ const CELLS: RegionPlace = {
     ],
 };
 
+function rowsOf(...values: string[]): RegionPlace {
+    return { kind: "table", sheet: null, nameColumn: "gene", rule: { kind: "values", column: "gene", values } };
+}
+
 function drawn(over: Partial<DrawnRegion> = {}): DrawnRegion {
     return { name: "Tumor", versionTag: "v1", place: IMAGE, ...over };
 }
@@ -98,6 +102,12 @@ async function read(file: RegionFile = FILE): Promise<FileRegion[]> {
     return (await listFileRegions(pool, file))._unsafeUnwrap();
 }
 
+async function oldest(): Promise<FileRegion> {
+    const [region] = await read();
+    if (region === undefined) throw new Error("the file has no region");
+    return region;
+}
+
 async function namesOf(file: RegionFile = FILE): Promise<string[]> {
     return (await read(file)).map((region) => region.name);
 }
@@ -110,6 +120,26 @@ async function fill(count: number, file: RegionFile = FILE, place: RegionPlace =
                FROM generate_series(1, $4::int) AS n`,
         values: [file.projectId, file.fileKey, JSON.stringify(place), count],
     });
+}
+
+function rename(region: FileRegion, name: string, db: Connectable = pool) {
+    return updateFileRegion(db, { projectId: FILE.projectId, regionId: region.id, updatedAt: region.updatedAt, name });
+}
+
+/** A pool whose connections run `setting` first, and close at their release. */
+function sessionWith(setting: string): Connectable {
+    return {
+        async connect() {
+            const client = await pool.connect();
+            try {
+                await client.query(setting);
+                return { query: client.query.bind(client), release: () => client.release(true) };
+            } catch (error) {
+                client.release(true);
+                throw error;
+            }
+        },
+    };
 }
 
 async function countRows(): Promise<number> {
@@ -245,14 +275,14 @@ describe("the regions belong to a project and to the key of a file", () => {
         const made = await make();
         const other = { projectId: "p2", regionId: made.id };
         expect(await read({ ...FILE, projectId: "p2" })).toEqual([]);
-        expect((await updateFileRegion(pool, { ...other, name: "Mine" }))._unsafeUnwrap()).toBeNull();
+        expect((await updateFileRegion(pool, { ...other, updatedAt: made.updatedAt, name: "Mine" }))._unsafeUnwrap()).toBeNull();
         (await deleteFileRegion(pool, other))._unsafeUnwrap();
         expect(await read()).toEqual([made]);
     });
 
     it("renames a region, keeps its version tag, and records the time of the change", async () => {
         const made = await make();
-        const renamed = (await updateFileRegion(pool, { projectId: "p1", regionId: made.id, name: "Necrosis" }))._unsafeUnwrap();
+        const renamed = (await rename(made, "Necrosis"))._unsafeUnwrap();
         expect(renamed).toEqual({ ...made, name: "Necrosis", updatedAt: renamed?.updatedAt ?? "" });
         expect(Date.parse(renamed?.updatedAt ?? "")).toBeGreaterThanOrEqual(Date.parse(made.updatedAt));
         const { rows } = await pool.query<{ later: boolean }>("SELECT updated_at > created_at AS later FROM cortex_file_regions");
@@ -273,10 +303,12 @@ describe("the regions belong to a project and to the key of a file", () => {
         };
         const region = { projectId: "p1", regionId: made.id };
 
-        const moved = (await updateFileRegion(pool, { ...region, place, versionTag: "v2" }))._unsafeUnwrap();
+        const moved = (await updateFileRegion(pool, { ...region, updatedAt: made.updatedAt, place, versionTag: "v2" }))._unsafeUnwrap();
         expect(moved).toEqual({ ...made, place, versionTag: "v2", updatedAt: moved?.updatedAt ?? "" });
         expect<(FileRegion | null)[]>(await read()).toEqual([moved]);
-        const both = (await updateFileRegion(pool, { ...region, name: "Edge", place: IMAGE, versionTag: "v3" }))._unsafeUnwrap();
+        const both = (
+            await updateFileRegion(pool, { ...region, updatedAt: moved?.updatedAt ?? "", name: "Edge", place: IMAGE, versionTag: "v3" })
+        )._unsafeUnwrap();
 
         const expected = { ...made, name: "Edge", versionTag: "v3", updatedAt: both?.updatedAt ?? "" };
         expect(both).toEqual(expected);
@@ -287,7 +319,9 @@ describe("the regions belong to a project and to the key of a file", () => {
         const made = await make();
         const place: RegionPlace = { ...IMAGE, layers: null };
 
-        const moved = (await updateFileRegion(pool, { projectId: "p1", regionId: made.id, place, versionTag: null }))._unsafeUnwrap();
+        const moved = (
+            await updateFileRegion(pool, { projectId: "p1", regionId: made.id, updatedAt: made.updatedAt, place, versionTag: null })
+        )._unsafeUnwrap();
 
         expect(moved).toMatchObject({ place, versionTag: null });
         expect<(FileRegion | null)[]>(await read()).toEqual([moved]);
@@ -297,11 +331,13 @@ describe("the regions belong to a project and to the key of a file", () => {
         const made = await make();
         const place: RegionPlace = { kind: "cells", map: "umap", corners: IMAGE.corners };
 
-        const refused = await updateFileRegion(pool, { projectId: "p1", regionId: made.id, name: "Edge", place, versionTag: "v2" });
+        const refused = await updateFileRegion(pool, { projectId: "p1", regionId: made.id, updatedAt: made.updatedAt, name: "Edge", place, versionTag: "v2" });
 
         expect(refused._unsafeUnwrapErr()).toEqual({ type: "region_kind_fixed" });
         expect(await read()).toEqual([made]);
-        expect((await updateFileRegion(pool, { projectId: "p1", regionId: randomUUID(), place, versionTag: "v2" }))._unsafeUnwrap()).toBeNull();
+        expect(
+            (await updateFileRegion(pool, { projectId: "p1", regionId: randomUUID(), updatedAt: made.updatedAt, place, versionTag: "v2" }))._unsafeUnwrap(),
+        ).toBeNull();
     });
 
     it("deletes one region", async () => {
@@ -312,9 +348,9 @@ describe("the regions belong to a project and to the key of a file", () => {
     });
 
     it("scenario: a rename of a region that is gone", async () => {
-        await make();
+        const { updatedAt } = await make();
         for (const regionId of [randomUUID(), "region-7", "", "a\u0000b"]) {
-            expect((await updateFileRegion(pool, { projectId: "p1", regionId, name: "x" }))._unsafeUnwrap()).toBeNull();
+            expect((await updateFileRegion(pool, { projectId: "p1", regionId, updatedAt, name: "x" }))._unsafeUnwrap()).toBeNull();
             (await deleteFileRegion(pool, { projectId: "p1", regionId }))._unsafeUnwrap();
         }
         expect(await namesOf()).toEqual(["Tumor"]);
@@ -354,7 +390,7 @@ describe("a value that the schema of a region refuses", () => {
     ])("is no change of a region: %s", async (_, change) => {
         const made = await make();
 
-        const refused = await updateFileRegion(pool, { projectId: "p1", regionId: made.id, ...change });
+        const refused = await updateFileRegion(pool, { projectId: "p1", regionId: made.id, updatedAt: made.updatedAt, ...change });
 
         expectRefusedBySchema(refused._unsafeUnwrapErr());
         expect(await read()).toEqual([made]);
@@ -409,10 +445,6 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
     const PART = MAX_TABLE_REGION_BYTES / PARTS;
     const TOO_LARGE = { type: "region_size_limit_reached" } as const;
 
-    function rowsOf(...values: string[]): RegionPlace {
-        return { kind: "table", sheet: null, nameColumn: "gene", rule: { kind: "values", column: "gene", values } };
-    }
-
     async function bytesOf(place: RegionPlace): Promise<number> {
         const { rows } = await pool.query<{ n: number }>("SELECT octet_length($1::jsonb::text) AS n", [JSON.stringify(place)]);
         return rows[0]?.n ?? 0;
@@ -440,8 +472,10 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         return rows[0]?.n ?? 0;
     }
 
-    function change(regionId: string, over: UpdateFileRegion, db: Connectable = pool) {
-        return updateFileRegion(db, { projectId: FILE.projectId, regionId, ...over });
+    type Change = Omit<UpdateFileRegion, "updatedAt">;
+
+    function change(region: Pick<FileRegion, "id" | "updatedAt">, over: Change, db: Connectable = pool) {
+        return updateFileRegion(db, { projectId: FILE.projectId, regionId: region.id, updatedAt: region.updatedAt, ...over });
     }
 
     function outcomeOfMake(db: Connectable, place: RegionPlace) {
@@ -451,8 +485,8 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         );
     }
 
-    function outcomeOfChange(db: Connectable, regionId: string, place: RegionPlace) {
-        return change(regionId, { place, versionTag: "v2" }, db).match(
+    function outcomeOfChange(db: Connectable, region: FileRegion, place: RegionPlace) {
+        return change(region, { place, versionTag: "v2" }, db).match(
             () => "written",
             (error) => error.type,
         );
@@ -500,7 +534,7 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         await make({ region: drawn({ place: CELLS }) });
         const larger: RegionPlace = { ...IMAGE, image: "a long name of an image" };
 
-        expect((await change(image.id, { place: larger, versionTag: "v2" }))._unsafeUnwrap()?.place).toEqual(larger);
+        expect((await change(image, { place: larger, versionTag: "v2" }))._unsafeUnwrap()?.place).toEqual(larger);
     });
 
     it("gives the region of an earlier call with the same id, at the limit and over it", async () => {
@@ -518,10 +552,10 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
     it("permits a change that fills the limit exactly, and refuses one byte more", async () => {
         await fillParts(PARTS - 1);
         const made = await make({ region: drawn({ place: rowsOf("TP53") }) });
-        const full = (await change(made.id, { place: await placeOf(PART), versionTag: "v2" }))._unsafeUnwrap();
+        const full = (await change(made, { place: await placeOf(PART), versionTag: "v2" }))._unsafeUnwrap();
         expect(await tableBytes()).toBe(MAX_TABLE_REGION_BYTES);
 
-        const refused = await change(made.id, { name: "Longer", place: await placeOf(PART + 1), versionTag: "v3" });
+        const refused = await change(full ?? made, { name: "Longer", place: await placeOf(PART + 1), versionTag: "v3" });
 
         expect(refused._unsafeUnwrapErr()).toEqual(TOO_LARGE);
         expect((await read()).find((region) => region.id === made.id)).toEqual(full ?? undefined);
@@ -531,21 +565,37 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         const place = await placeOf(PART);
         const made = await make({ region: drawn({ place }) });
         await fillParts(PARTS);
-        const region = async (over: UpdateFileRegion) => (await change(made.id, over))._unsafeUnwrap();
+        let current = made;
+        const region = async (over: Change) => {
+            const changed = (await change(current, over))._unsafeUnwrap();
+            current = changed ?? current;
+            return changed;
+        };
 
         expect(await region({ name: "Renamed" })).toMatchObject({ name: "Renamed", place });
         expect(await region({ place, versionTag: "v2" })).toMatchObject({ place });
         const smaller = await placeOf(PART - 1);
         expect(await region({ name: "Smaller", place: smaller, versionTag: "v3" })).toMatchObject({ name: "Smaller", place: smaller });
         expect(await tableBytes()).toBeGreaterThan(MAX_TABLE_REGION_BYTES);
-        expect((await change(made.id, { place: await placeOf(PART), versionTag: "v4" }))._unsafeUnwrapErr()).toEqual(TOO_LARGE);
+        expect((await change(current, { place: await placeOf(PART), versionTag: "v4" }))._unsafeUnwrapErr()).toEqual(TOO_LARGE);
     });
 
     it("keeps the kind of a region fixed, also over the limit", async () => {
         await fillParts(PARTS + 1);
         const image = await make();
-        const refused = await change(image.id, { place: await placeOf(PART), versionTag: "v2" });
+        const refused = await change(image, { place: await placeOf(PART), versionTag: "v2" });
         expect(refused._unsafeUnwrapErr()).toEqual({ type: "region_kind_fixed" });
+    });
+
+    it("refuses a stale change before the size limit", async () => {
+        await fillParts(PARTS - 1);
+        const made = await make({ region: drawn({ place: rowsOf("TP53") }) });
+        const full = (await change(made, { place: await placeOf(PART), versionTag: "v2" }))._unsafeUnwrap();
+
+        const refused = await change(made, { place: await placeOf(PART + 1), versionTag: "v3" });
+
+        const error: unknown = refused._unsafeUnwrapErr();
+        expect(error).toEqual({ type: "stale_revision", region: full });
     });
 
     it("leaves a region alone when its insert commits after the update's key lookup", async () => {
@@ -574,7 +624,7 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
 
         try {
             await Promise.race([reached, inserted]);
-            const changed = await change(id, { place: rowsOf("TP53", "BRCA1"), versionTag: "v2" }, afterLookup);
+            const changed = await change({ id, updatedAt: new Date().toISOString() }, { place: rowsOf("TP53", "BRCA1"), versionTag: "v2" }, afterLookup);
             expect(changed._unsafeUnwrap()).toBeNull();
         } finally {
             release();
@@ -599,18 +649,7 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
     it("makes two concurrent saves count each other with a default of REPEATABLE READ", async () => {
         await fillParts(PARTS - 1);
         const place = await placeOf(PART);
-        const repeatableRead: Connectable = {
-            async connect() {
-                const client = await pool.connect();
-                try {
-                    await client.query("SET default_transaction_isolation = 'repeatable read'");
-                    return { query: client.query.bind(client), release: () => client.release(true) };
-                } catch (error) {
-                    client.release(true);
-                    throw error;
-                }
-            },
-        };
+        const repeatableRead = sessionWith("SET default_transaction_isolation = 'repeatable read'");
 
         const answers = await atOnce(
             (held) => outcomeOfMake(held, place),
@@ -629,8 +668,8 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
         const larger = await placeOf(PART - (await bytesOf(rowsOf("TP53"))));
 
         const answers = await atOnce(
-            (held) => outcomeOfChange(held, one.id, larger),
-            () => outcomeOfChange(pool, other.id, larger),
+            (held) => outcomeOfChange(held, one, larger),
+            () => outcomeOfChange(pool, other, larger),
         );
 
         expect(answers).toEqual(["written", "region_size_limit_reached"]);
@@ -645,11 +684,108 @@ describe("the places of the regions on the table of one file have at most 1 MiB"
 
         const answers = await atOnce(
             (held) => outcomeOfMake(held, added),
-            () => outcomeOfChange(pool, made.id, larger),
+            () => outcomeOfChange(pool, made, larger),
         );
 
         expect(answers).toEqual(["written", "region_size_limit_reached"]);
         expect(await tableBytes()).toBeLessThanOrEqual(MAX_TABLE_REGION_BYTES);
+    });
+});
+
+describe("a change of a region names the time of the region that it changes", () => {
+    /** Each column that a change can write, with the time at its full precision. */
+    async function stored(): Promise<unknown[]> {
+        const { rows } = await pool.query<Record<string, unknown>>("SELECT name, version_tag, place, updated_at::text AS updated_at FROM cortex_file_regions");
+        return rows;
+    }
+
+    it.each(["UTC", "America/St_Johns"])("lands with the text of a read, on a time with microseconds, in a session of %s", async (zone) => {
+        await make();
+        // The default time has microseconds. One time in 1000 has none, thus give that one a microsecond.
+        await pool.query(
+            "UPDATE cortex_file_regions SET updated_at = updated_at + interval '1 microsecond' WHERE extract(microseconds FROM updated_at)::int % 1000 = 0",
+        );
+        const { rows } = await pool.query("SELECT FROM cortex_file_regions WHERE updated_at <> date_trunc('milliseconds', updated_at, 'UTC')");
+        expect(rows).toHaveLength(1);
+        const listed = await oldest();
+
+        const renamed = await rename(listed, "Necrosis", sessionWith(`SET timezone = '${zone}'`));
+
+        expect(renamed._unsafeUnwrap()?.name).toBe("Necrosis");
+        expect(await namesOf()).toEqual(["Necrosis"]);
+    });
+
+    it("refuses a second change with the same time, gives the region as it is, and writes nothing", async () => {
+        const made = await make();
+        const renamed = (await rename(made, "Necrosis"))._unsafeUnwrap();
+        const before = await stored();
+
+        const refused = await rename(made, "Edge");
+
+        const error: unknown = refused._unsafeUnwrapErr();
+        expect(error).toEqual({ type: "stale_revision", region: renamed });
+        expect(await stored()).toEqual(before);
+    });
+
+    it("gives each change a time of at least 1 ms after the old one, also when the clock goes back", async () => {
+        await make();
+        await pool.query("UPDATE cortex_file_regions SET updated_at = now() + interval '1 day'");
+        let current = await oldest();
+
+        for (const name of ["a", "b", "c"]) {
+            (await rename(current, name))._unsafeUnwrap();
+            const next = await oldest();
+            expect(Date.parse(next.updatedAt) - Date.parse(current.updatedAt)).toBeGreaterThanOrEqual(1);
+            current = next;
+        }
+    });
+
+    it("refuses a stale change before the kind of the place", async () => {
+        const made = await make();
+        const renamed = (await rename(made, "Necrosis"))._unsafeUnwrap();
+        const region = { projectId: FILE.projectId, regionId: made.id, updatedAt: made.updatedAt };
+
+        const refused = await updateFileRegion(pool, { ...region, place: CELLS, versionTag: "v2" });
+
+        const error: unknown = refused._unsafeUnwrapErr();
+        expect(error).toEqual({ type: "stale_revision", region: renamed });
+    });
+
+    it("gives null for a stale change of a region that is gone", async () => {
+        const made = await make();
+        (await rename(made, "Necrosis"))._unsafeUnwrap();
+        (await deleteFileRegion(pool, { projectId: FILE.projectId, regionId: made.id }))._unsafeUnwrap();
+
+        expect((await rename(made, "Edge"))._unsafeUnwrap()).toBeNull();
+    });
+
+    // A new place of a table takes the advisory lock. A new name takes only the lock of the row, thus the second
+    // statement starts before the first one commits.
+    it.each([
+        ["a name", drawn(), [{ name: "first" }, { name: "second" }]],
+        [
+            "a place of a table",
+            drawn({ place: rowsOf("TP53") }),
+            [
+                { place: rowsOf("BRCA1"), versionTag: "v2" },
+                { place: rowsOf("EGFR"), versionTag: "v3" },
+            ],
+        ],
+    ] as const)("lets one of two changes of %s with one time land, and gives its region to the other", async (_, region, [one, two]) => {
+        const made = await make({ region });
+        const target = { projectId: FILE.projectId, regionId: made.id, updatedAt: made.updatedAt };
+
+        const [landed, refused] = await atOnce(
+            (held) => updateFileRegion(held, { ...target, ...one }),
+            () => updateFileRegion(pool, { ...target, ...two }),
+        );
+
+        const winner = landed._unsafeUnwrap();
+        expect(winner).toMatchObject(one);
+        const error: unknown = refused._unsafeUnwrapErr();
+        expect(error).toEqual({ type: "stale_revision", region: winner });
+        const listed: unknown = await read();
+        expect(listed).toEqual([winner]);
     });
 });
 

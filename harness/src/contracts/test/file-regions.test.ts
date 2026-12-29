@@ -1,7 +1,11 @@
 import { describe, expect, it } from "bun:test";
 
-import { datasetFileOf, FileRegionsSchema, NewFileRegionSchema, UpdateFileRegionSchema } from "../file-regions.js";
+import { datasetFileOf, FileRegionsSchema, NewFileRegionSchema, reloadMessageOf, UpdateFileRegionSchema } from "../file-regions.js";
 import { ViewSchema } from "../view.js";
+
+const UPDATED_AT = "2026-12-26T10:00:00.123Z";
+const refusalOfChange = (change: object): string =>
+    UpdateFileRegionSchema.safeParse({ updatedAt: UPDATED_AT, ...change }).error?.issues[0]?.path.join(".") ?? "accepted";
 
 const square = [
     [0, 0],
@@ -59,7 +63,7 @@ describe("a new region", () => {
     it("scenario: A name with a line break", () => {
         for (const name of ["", "a\nb", "a\u0085b", "a\u2028b", "a\u202eb", "\ufeffa", "\ud800", "x".repeat(101)]) {
             expect(refusalOf(region({ name }))).toBe("name");
-            expect(UpdateFileRegionSchema.safeParse({ name }).success).toBe(false);
+            expect(refusalOfChange({ name })).toBe("name");
         }
         // 100 characters are 200 UTF-16 code units here.
         expect(refusalOf(region({ name: "🧬".repeat(100) }))).toBe("accepted");
@@ -70,7 +74,21 @@ describe("a new region", () => {
 });
 
 describe("a change of a region", () => {
-    const refusedAt = (change: object): string => UpdateFileRegionSchema.safeParse(change).error?.issues[0]?.path.join(".") ?? "accepted";
+    const refusedAt = refusalOfChange;
+
+    it("scenario: A page that is older than its host", () => {
+        const messageOf = (change: object): string | undefined => {
+            const { error } = UpdateFileRegionSchema.safeParse(change);
+            return error === undefined ? "accepted" : reloadMessageOf(error);
+        };
+        expect(messageOf({ name: "Edge" })).toBe("Reload the page");
+        expect(messageOf({ name: "" })).toBe("Reload the page");
+        for (const updatedAt of ["today", "2026-12-26T10:00:00.1231Z", "2026-12-26T10:00:00Z", "2026-12-26T11:00:00.123+01:00", "0000-01-01T00:00:00.000Z"]) {
+            expect(messageOf({ name: "Edge", updatedAt })).toBe("Reload the page");
+        }
+        expect(messageOf({ name: "", updatedAt: UPDATED_AT })).toBeUndefined();
+        expect(messageOf({ name: "Edge", updatedAt: UPDATED_AT })).toBe("accepted");
+    });
 
     it("takes a name, a place with the version of the file, or both", () => {
         for (const change of [
@@ -176,7 +194,7 @@ describe("the regions that an app reads", () => {
 
     it("nobody saves an unknown kind", () => {
         expect(refusalOf(region({ place: { kind: "unknown", stored: "sphere" } }))).toBe("place.kind");
-        expect(UpdateFileRegionSchema.safeParse({ place: { kind: "unknown", stored: "sphere" }, versionTag: null }).success).toBe(false);
+        expect(refusalOfChange({ place: { kind: "unknown", stored: "sphere" }, versionTag: null })).not.toBe("accepted");
     });
 });
 
