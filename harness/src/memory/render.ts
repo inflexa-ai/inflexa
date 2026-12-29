@@ -96,11 +96,11 @@ export function stripPreferencesFromCard(cardText: string): string {
 const LEFT_OUT_LINE = "- (Older entries are not here, recall_memory gives them.)";
 
 /** The lines of the newest active preferences, the oldest of them first, below their heading. */
-function preferenceLines(preferences: readonly UserPreference[]): string[] {
+function preferenceLines(preferences: readonly UserPreference[], leftOut: string): string[] {
     const active = preferences.filter((preference) => preference.active);
     if (active.length === 0) return [];
     const lines = active.slice(-MAX_CARD_PREFERENCES).map(({ text }) => `- ${clampLine(text)}`);
-    return [CARD_PREFERENCES_HEADING, ...(active.length > lines.length ? [LEFT_OUT_LINE] : []), ...lines];
+    return [CARD_PREFERENCES_HEADING, ...(active.length > lines.length ? [leftOut] : []), ...lines];
 }
 
 /**
@@ -108,7 +108,8 @@ function preferenceLines(preferences: readonly UserPreference[]): string[] {
  * is no active preference.
  */
 export function renderPreferencesCard(preferences: readonly UserPreference[], orgId: string): MemoryContextRecord | null {
-    const lines = preferenceLines(preferences);
+    // The report agent has no `recall_memory`.
+    const lines = preferenceLines(preferences, "- (Older entries are not here.)");
     if (lines.length === 0) return null;
     return { kind: "memory-card", text: ["[Preferences from earlier chats]", ...lines].join("\n"), cursor: 0, seenEntryIds: [], orgId };
 }
@@ -154,7 +155,7 @@ export function renderMemoryCard(args: {
         }
     };
 
-    for (const line of preferenceLines(preferences)) push(line);
+    for (const line of preferenceLines(preferences, LEFT_OUT_LINE)) push(line);
 
     const activeGoals = entries.filter((entry) => entry.type === "goal" && entry.state === "active" && entry.confidence !== "low");
     if (activeGoals.length === 0) push("No adopted goal yet.");

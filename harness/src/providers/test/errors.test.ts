@@ -406,6 +406,17 @@ describe("modelFailureClass", () => {
         expect(label).toBe("the model refused the request (context too long)");
     });
 
+    it("gives no part of a secret of the body, also a password and a token over two lines", () => {
+        const [first, second] = ["Xk29fQz81LmPv0Rt", "7wBn3HcYs5JdUe6GaT4qKo8"];
+        const body = `gateway log: password=hunter2 and sk-ant-api03-${first}\n${second}`;
+        const { message } = toProviderError(nonConformingApiError(502, "Bad Gateway", body), "the step");
+
+        expect(message).toContain("gateway log");
+        expect(message).not.toContain("hunter2");
+        expect(message).not.toContain(first);
+        expect(message).not.toContain(second);
+    });
+
     it("gives each other class from the status and the kind of the error", () => {
         expect(modelFailureClass(toProviderError(apiError(401), "w"))).toBe("the model endpoint refused the credential");
         expect(modelFailureClass(toProviderError(apiError(402), "w"))).toBe("the host refused the model request");

@@ -13,7 +13,8 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { apiFetchValidated, type ApiError } from "../lib/api-utils.js";
-import { cutText, isAllDigits, trimTrailingOf } from "../../lib/text.js";
+import { cutWithoutSecrets } from "../../input-sanitization.js";
+import { isAllDigits, trimTrailingOf } from "../../lib/text.js";
 import type { WebSearchAnswer, WebSearchEngine, WebSearchEngineError, WebSearchPage, WebSearchRequest, WebSearchResult } from "./web-search.js";
 
 // SearXNG sends an explicit null for a snippet no engine produced, and it omits
@@ -68,10 +69,8 @@ export function normalizeSearxngBaseUrl(raw: string): string {
     return `${parsed.protocol}//${parsed.host}${trimTrailingOf(parsed.pathname, "/")}`;
 }
 
-/** The first 300 characters of a body, as the HTTP-error text reports it. */
-function bodyExcerpt(body: string): string {
-    return cutText(body, 300);
-}
+/** The most characters of a body that the HTTP-error text gives. */
+const BODY_EXCERPT_CHARS = 300;
 
 /** Map one `ApiError` of the helper to the error data variant it names. */
 export function describeSearchFailure(error: ApiError): WebSearchEngineError {
@@ -80,7 +79,7 @@ export function describeSearchFailure(error: ApiError): WebSearchEngineError {
             return {
                 status: "http_error",
                 httpStatus: error.status,
-                text: `SearXNG answered HTTP ${error.status}${error.body ? `: ${bodyExcerpt(error.body)}` : ""}`,
+                text: `SearXNG answered HTTP ${error.status}${error.body ? `: ${cutWithoutSecrets(error.body, BODY_EXCERPT_CHARS)}` : ""}`,
             };
         case "invalid_response":
             return { status: "schema_mismatch", text: `SearXNG response did not match the expected schema: ${error.issues}` };

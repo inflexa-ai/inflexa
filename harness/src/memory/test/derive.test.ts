@@ -14,10 +14,11 @@ import {
 import {
     MEMORY_CARD_MAX_CHARS,
     MEMORY_DELTA_MAX_CHARS,
-    REPORT_MEMORY_SEED_MAX_CHARS,
     renderMemoryCard,
     renderMemoryDelta,
+    renderPreferencesCard,
     renderReportMemorySeedFromView,
+    REPORT_MEMORY_SEED_MAX_CHARS,
     stripPreferencesFromCard,
 } from "../render.js";
 
@@ -504,6 +505,13 @@ describe("renderMemoryCard and renderMemoryDelta — bounds, seen tracking, curs
             expect(card.text).toContain("(Older entries are not here, recall_memory gives them.)\n- [");
             expect(card.seenEntryIds).toHaveLength(shown.length + 1);
         }
+    });
+
+    it("the card of a report names no tool that the report agent does not have", () => {
+        const preferences = Array.from({ length: 21 }, (_, at) => pref({ id: `P${String(at)}`, seq: at + 1, text: `Preference ${String(at)}` }));
+        const text = renderPreferencesCard(preferences, "org-1")?.text;
+        expect(text).toContain("- (Older entries are not here.)\n- Preference 1\n");
+        expect(text).not.toContain("recall_memory");
     });
 
     it("delta omits same-chat entries, low-confidence, caveats, and duplicates; returns null when empty", () => {

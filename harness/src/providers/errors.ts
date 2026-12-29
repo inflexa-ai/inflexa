@@ -20,8 +20,7 @@
 
 import { errorMessageOf, findInCauseChain } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
-import { redactSecrets } from "../input-sanitization.js";
-import { collapseWhitespace, cutText } from "../lib/text.js";
+import { cutWithoutSecrets } from "../input-sanitization.js";
 
 /**
  * The sentinel that the request-timeout guard uses as an abort reason. The guard
@@ -285,11 +284,10 @@ const PROVIDER_BODY_EXCERPT_MAX_LEN = 120;
  * `error` of a profile row (surfaced to the UI) and the logs, whereas the composed lead does not — so
  * secrets are redacted here and nowhere else on the message. Redaction runs on the FULL body before
  * truncation: a token straddling the cut would otherwise be sliced into an unmatchable fragment that
- * leaks. `redactSecrets` matches only prefixed formats (API keys, JWTs, bearer tokens, connection
- * strings) and is safe on biological data, so a legitimate error body passes through intact.
+ * leaks.
  */
 function excerptResponseBody(body: string): string {
-    return cutText(collapseWhitespace(redactSecrets(body)), PROVIDER_BODY_EXCERPT_MAX_LEN);
+    return cutWithoutSecrets(body, PROVIDER_BODY_EXCERPT_MAX_LEN);
 }
 
 /**

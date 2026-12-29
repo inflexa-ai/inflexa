@@ -11,7 +11,7 @@ import { err, errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow
 
 import type { AgentSession } from "../auth/types.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
-import { redactSecrets, redactSplitSecrets } from "../input-sanitization.js";
+import { withoutSecrets } from "../input-sanitization.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { clampLimit, decodeCursor, encodeCursor, isBigintText, type InvalidCursor } from "../lib/cursor.js";
 import type { Connectable } from "../lib/db-result.js";
@@ -82,11 +82,6 @@ function entryEmbedText(entry: { readonly type: string; readonly title?: string;
     return entry.title !== undefined && entry.title.trim().length > 0
         ? `${entry.type} | ${entry.title.trim()} | ${entry.text}`
         : `${entry.type} | ${entry.text}`;
-}
-
-/** The text without its secrets. Each person who can read the analysis reads its entries. */
-function withoutSecrets(text: string): string {
-    return redactSecrets(redactSplitSecrets(text));
 }
 
 function entryWithoutSecrets(row: NewAnalysisEntryRow): NewAnalysisEntryRow {

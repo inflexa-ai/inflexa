@@ -15,7 +15,7 @@
 
 import { toUSVString } from "node:util";
 import { isUnknownArray } from "./lib/unknown-array.js";
-import { cutText, isWhitespace } from "./lib/text.js";
+import { collapseWhitespace, cutText, isWhitespace } from "./lib/text.js";
 import { parseUnknownRecord } from "./lib/unknown-containers.js";
 
 /**
@@ -294,11 +294,28 @@ export function singleLineOf(text: string, maxChars: number): string {
     return toUSVString(cutText(line, maxChars));
 }
 
+/** The text without its secrets, also one that a space or a line break splits. Do this before a cut: no rule finds the rest of a divided secret. */
+export function withoutSecrets(text: string): string {
+    return redactSecrets(redactSplitSecrets(text));
+}
+
+/** The rules look at each character, and a body of another system has no limit of its own. */
+const MAX_SCANNED_CHARS = 65_536;
+
+/**
+ * The cut of a text that can hold any secret, for example prose of an agent or the body of another system. Each rule runs on the
+ * whole text, thus no part of a divided secret stays.
+ */
+export function cutWithoutSecrets(text: string, max: number): string {
+    if (text.length > MAX_SCANNED_CHARS) return `(a text of ${String(text.length)} characters, too long to show)`;
+    return cutText(collapseWhitespace(redactSecretForms(withoutSecrets(text))), max);
+}
+
 /** Whether a text holds a credential, also one that a space, a line break, or a hidden character splits. */
 export function holdsSecret(text: string): boolean {
     // The shape rules of a split key let a short or a uniform one pass. A key wrapped over lines is whole without its breaks.
     const joined = text.replace(UNSEEN_CHARS, "");
-    return redactSecrets(redactSplitSecrets(text)) !== text || redactSecrets(joined) !== joined;
+    return withoutSecrets(text) !== text || redactSecrets(joined) !== joined;
 }
 
 type CharKind = "small" | "capital" | "digit" | "other";
