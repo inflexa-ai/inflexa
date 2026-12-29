@@ -24,6 +24,7 @@ import {
     type UpdateFileRegion,
 } from "../contracts/file-regions.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import { isUuid } from "../lib/uuid.js";
 import type { Querier } from "./db.js";
 
 /** A file in a project, by the key that the host gives for it. */
@@ -70,7 +71,7 @@ function toRegion(row: RegionRow): FileRegion {
 
 /** An ID that is no UUID names no region, and the database refuses it as a value of the column. */
 function isRegionId(regionId: string): boolean {
-    return z.guid().safeParse(regionId).success;
+    return isUuid(regionId);
 }
 
 /** A value goes to the database only when its schema admits it, because one bad row makes each later list of the file throw. */

@@ -85,7 +85,7 @@ const ANALYSIS_KEYED_TABLES = [
 const OWNER_KEYED: ReadonlySet<string> = new Set(["cortex_group_notes"]);
 
 /** Tables whose rows stay after the purge of their analysis. The header of `purge-analysis.ts` gives the reason for each one. */
-const KEPT_TABLES = ["cortex_downloads", "cortex_prov_events"] as const;
+const KEPT_TABLES = ["cortex_downloads", "cortex_prov_events", "cortex_purged_analyses"] as const;
 
 const NOTHING_LEFT: Record<string, number> = {
     cortex_analysis_state: 0,

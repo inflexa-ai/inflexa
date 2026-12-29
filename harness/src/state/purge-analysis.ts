@@ -32,8 +32,11 @@
  * analysis that made it), the words that the profile of a drive wrote, the regions of files (`cortex_file_regions`: a row belongs to a
  * project and to the key of a file, thus it stays), the provenance facts (`cortex_prov_events`: its
  * rows are the only memory of the numbers and of the event ids that the permanent log has, thus a
- * delete would give a number two times. A fact that waits, and a gap, keeps its content), and
- * workspace files on disk (the embedder owns their disposal).
+ * delete would give a number two times. The purge empties the content of a gap. A fact that waits
+ * keeps its content, and it goes to the permanent log), the id of the analysis
+ * (`cortex_purged_analyses`: a fact that the log refuses after the purge finds it, and keeps no
+ * content), the old bytes of a deleted or emptied row (no query reads them, and they stay on
+ * the disk at least until `VACUUM`), and workspace files on disk (the embedder owns their disposal).
  */
 
 import { ResultAsync, errAsync, okAsync } from "neverthrow";
@@ -46,6 +49,7 @@ import { tryMutation, tryQuery, withTransaction, type DbError, type TransactionQ
 import type { Logger } from "../lib/logger.js";
 import { waitForMessageIdBackfill } from "../memory/message-ids.js";
 import type { MemoryPort } from "../memory/port.js";
+import { purgeProvEvents } from "./prov-events.js";
 
 /**
  * The workflow lookup uses id prefixes such as `dataprofile:{analysisId}:`.
@@ -161,8 +165,9 @@ export type AnalysisPurgeDeps = {
 
 export type AnalysisPurge = {
     /**
-     * Remove the analysis's entire persisted Postgres footprint. Absence is a
-     * normal outcome: an unknown or already-purged analysis succeeds with zeroes.
+     * Remove the persisted Postgres footprint of the analysis, except what the module
+     * note excludes. Absence is a normal outcome: an unknown or already-purged analysis
+     * succeeds with zeroes.
      * Every failure rides the error channel — the operation never reports a purge
      * it did not achieve. The caller quiesces the analysis first (module note).
      */
@@ -322,7 +327,8 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
                         (stage, { op, sql }) => stage.andThen(() => runStatement(client, op, sql, analysisId).map(() => undefined)),
                         okAsync(undefined),
                     ).map(() => counts),
-                ),
+                )
+                .andThen((counts) => purgeProvEvents(client, analysisId).map(() => counts)),
         );
 
     const purgeAnalysis = (analysisId: string): ResultAsync<AnalysisPurgeOutcome, DbError> => {

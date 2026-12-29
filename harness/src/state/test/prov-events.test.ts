@@ -4,20 +4,26 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
+import type { ResultAsync } from "neverthrow";
 import { Pool, type PoolClient } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { NO_WORKFLOWS } from "../../__tests__/setup/workflow-purger.js";
+import type { DbError } from "../../lib/db-result.js";
+import { upsertAnalysis } from "../analyses.js";
 import type { Querier } from "../db.js";
 import {
     insertProvEvents,
     markProvEventsAppended,
     numberProvEvents,
     type ProvEventRow,
+    purgeProvEvents,
     queryAnalysesWithWaitingProvEvents,
     readWaitingProvEvents,
     turnProvEventIntoGap,
     type WaitingProvEvent,
 } from "../prov-events.js";
+import { createAnalysisPurge } from "../purge-analysis.js";
 
 // Each test makes a schema with all migrations, which is slow on a machine with other work.
 setDefaultTimeout(60_000);
@@ -25,15 +31,18 @@ setDefaultTimeout(60_000);
 let pool: Pool;
 let drop: () => Promise<void>;
 let open: PoolClient[];
+let pools: Pool[];
 
 beforeEach(async () => {
     open = [];
+    pools = [];
     ({ pool, drop } = await withSchema("prov_events"));
 });
 
 afterEach(async () => {
     // The end of the connection ends its transaction, thus a test that failed in the middle leaves no lock.
     for (const client of open) client.release(true);
+    await Promise.all(pools.map((other) => other.end()));
     await drop();
 });
 
@@ -47,6 +56,28 @@ async function transaction(from = pool): Promise<PoolClient> {
     const client = await connection(from);
     await client.query("BEGIN");
     return client;
+}
+
+/** A pool whose connections have other defaults than the ones of the test. */
+function poolWith(...settings: string[]): Pool {
+    const other = new Pool({ ...pool.options, options: [pool.options.options ?? "", ...settings].join(" -c ") });
+    pools.push(other);
+    return other;
+}
+
+const REPEATABLE_READ = "default_transaction_isolation=repeatable\\ read";
+
+/** The error of a call whose lock does not come. The limit is 100 ms in the place of the one that the code sets, thus the test does not wait for 10 s. */
+async function refusalOf(client: PoolClient, call: (impatient: Querier) => ResultAsync<unknown, DbError>): Promise<unknown> {
+    const impatient: Querier = {
+        query: (text, values) => client.query(typeof text === "string" ? text.replace("lock_timeout = '10s'", "lock_timeout = '100ms'") : text, values),
+    };
+    const waited = sleep(5_000, { op: "it waits with no limit" }, { ref: false });
+    const end = call(impatient).match(
+        () => ({ op: "it passed" }),
+        (error) => error,
+    );
+    return Promise.race([end, waited]);
 }
 
 const ANALYSIS = "0b5f0a54-2a0c-4f0e-9a53-6d1c1f6a7b01";
@@ -69,8 +100,12 @@ async function mark(...eventIds: string[]): Promise<void> {
     (await markProvEventsAppended(pool, ANALYSIS, eventIds))._unsafeUnwrap();
 }
 
-async function toGap(eventId: string, reason: string): Promise<string | undefined> {
-    return (await turnProvEventIntoGap(pool, ANALYSIS, eventId, reason))._unsafeUnwrap();
+async function toGap(eventId: string, reason: string, analysisId = ANALYSIS, q: Querier = pool): Promise<string | undefined> {
+    return (await turnProvEventIntoGap(q, analysisId, eventId, reason))._unsafeUnwrap();
+}
+
+async function purge(from = pool): Promise<void> {
+    (await createAnalysisPurge({ pool: from, workflows: NO_WORKFLOWS }).purgeAnalysis(ANALYSIS))._unsafeUnwrap();
 }
 
 async function read(limit = NO_LIMIT, after = "0"): Promise<WaitingProvEvent[]> {
@@ -270,10 +305,7 @@ describe("numberProvEvents", () => {
     it.each(["read committed", "repeatable read"])(
         "two callers at the same time on 1,000 facts of two scopes make no hole and no double, by default %s",
         async (level) => {
-            const callers = new Pool({
-                ...pool.options,
-                options: `${pool.options.options ?? ""} -c default_transaction_isolation=${level.replace(" ", "\\ ")}`,
-            });
+            const callers = poolWith(`default_transaction_isolation=${level.replace(" ", "\\ ")}`);
             const facts = Array.from({ length: 1_000 }, (_, index) => fact(`f${String(index)}`, { scope: index % 3 === 0 ? "s" : "t" }));
             const act = await transaction();
             await insert([fact("late")], act);
@@ -294,7 +326,6 @@ describe("numberProvEvents", () => {
 
             // The second caller sees the numbers of the first one, and the fact that committed while it waited.
             await Promise.all([first, second]);
-            await callers.end();
             const all = (await stored()).filter((row) => row.event_id !== "other");
             const ordsOf = (scope: string): (number | null)[] => all.filter((row) => row.scope === scope && row.event_id !== "late").map((row) => row.ord);
             expect(ordsOf("s")).toEqual(Array.from({ length: 334 }, (_, index) => index));
@@ -326,7 +357,7 @@ describe("numberProvEvents", () => {
     it("reads each fact a fixed number of times, also for an analysis that the statistics do not know", async () => {
         await insertAfterAnalyze(500, "waits");
         // The transaction of the test stays open, thus its counters are there after the call.
-        const client = await transaction(new Pool(pool.options));
+        const client = await transaction(poolWith());
         await number(ANALYSIS, client);
 
         const read = await rowsRead(client);
@@ -365,16 +396,7 @@ describe("numberProvEvents", () => {
         const first = number();
         await blockedBehind(gate, 1);
         const second = await connection();
-        // A wait of 100 ms in the place of the limit that the code sets, thus the test does not wait for 10 s.
-        const impatient: Querier = {
-            query: (text, values) => second.query(typeof text === "string" ? text.replace("lock_timeout = '10s'", "lock_timeout = '100ms'") : text, values),
-        };
-        const waited = sleep(5_000, { op: "it waits with no limit" }, { ref: false });
-        const refusal = numberProvEvents(impatient, ANALYSIS).match(
-            () => ({ op: "it gave the numbers" }),
-            (error) => error,
-        );
-        const end = await Promise.race([refusal, waited]);
+        const end = await refusalOf(second, (impatient) => numberProvEvents(impatient, ANALYSIS));
         const atTheEnd = await numbers();
         await gate.query("COMMIT");
         await first;
@@ -531,7 +553,7 @@ describe("markProvEventsAppended", () => {
     it("reads only the rows of its list, also for an analysis that the statistics do not know", async () => {
         await insertAfterAnalyze(500, "sent");
         await number();
-        const client = await transaction(new Pool(pool.options));
+        const client = await transaction(poolWith());
         (await markProvEventsAppended(client, ANALYSIS, ["f7", "f8"]))._unsafeUnwrap();
 
         const read = await rowsRead(client);
@@ -570,6 +592,194 @@ describe("markProvEventsAppended", () => {
 
         expect(refusal).toMatchObject({ type: "constraint_violation", constraint: "cortex_prov_events_state_check" });
         expect((await stored()).map((row) => row.sent)).toEqual([false, false]);
+    });
+});
+
+describe("a purge of the analysis", () => {
+    it("empties the content of a gap that the log has and of one that waits, and changes nothing else", async () => {
+        await insert([fact("sent-gap"), fact("gap"), fact("sent"), fact("waits"), fact("gap", { analysisId: OTHER })]);
+        await number();
+        await number(OTHER);
+        await toGap("sent-gap", "too-large");
+        await toGap("gap", "too-large");
+        await toGap("gap", "too-large", OTHER);
+        await mark("sent-gap", "sent");
+        await purge();
+
+        expect(await stored()).toEqual([
+            { event_id: "sent-gap", scope: "s", ord: 0, delta: null, gap: "too-large", sent: true },
+            { event_id: "gap", scope: "s", ord: 1, delta: null, gap: "too-large", sent: false },
+            { event_id: "sent", scope: "s", ord: 2, delta: null, gap: null, sent: true },
+            { event_id: "waits", scope: "s", ord: 3, delta: '{"id":"waits"}', gap: null, sent: false },
+            { event_id: "gap", scope: "s", ord: 0, delta: '{"id":"gap"}', gap: "too-large", sent: false },
+        ]);
+    });
+
+    it("leaves no content of a fact that gets its refusal later, also of one that came after the purge", async () => {
+        await insert([fact("waited")]);
+        await purge();
+        await insert([fact("came-later"), fact("a", { analysisId: OTHER })]);
+        await number();
+        expect((await read()).map((row) => row.delta)).toEqual(['{"id":"waited"}', '{"id":"came-later"}']);
+
+        expect(await toGap("waited", "refused")).toBe("refused");
+        expect(await toGap("came-later", "replay-differs")).toBe("replay-differs");
+        expect(await toGap("a", "refused", OTHER)).toBe("refused");
+
+        expect(await stored()).toEqual([
+            { event_id: "waited", scope: "s", ord: 0, delta: null, gap: "refused", sent: false },
+            { event_id: "came-later", scope: "s", ord: 1, delta: null, gap: "replay-differs", sent: false },
+            { event_id: "a", scope: "s", ord: null, delta: '{"id":"a"}', gap: "refused", sent: false },
+        ]);
+    });
+
+    it("passes a second time, and does not write the emptied rows again", async () => {
+        const versions = async (): Promise<unknown[]> => (await pool.query<Record<string, unknown>>("SELECT delta, xmin::text FROM cortex_prov_events")).rows;
+        await insert([fact("a")]);
+        await number();
+        await toGap("a", "refused");
+        await purge();
+        const first = await versions();
+        await purge();
+
+        expect(first).toMatchObject([{ delta: null }]);
+        expect(await versions()).toEqual(first);
+    });
+
+    it("limits each lock wait and the time with no message, until the end of its transaction", async () => {
+        const client = await connection();
+        const limits = async (): Promise<unknown> =>
+            (await client.query("SELECT current_setting('lock_timeout') AS lock, current_setting('idle_in_transaction_session_timeout') AS idle")).rows[0];
+        const before = await limits();
+        await client.query("BEGIN");
+        (await purgeProvEvents(client, ANALYSIS))._unsafeUnwrap();
+        const during = await limits();
+        await client.query("COMMIT");
+
+        expect(during).toEqual({ lock: "10s", idle: "30s" });
+        expect(await limits()).toEqual(before);
+    });
+
+    it.each([
+        ["a refusal", (q: Querier) => turnProvEventIntoGap(q, ANALYSIS, "waits", "refused")],
+        ["a mark of a gap", (q: Querier) => markProvEventsAppended(q, ANALYSIS, ["gap"])],
+    ])("that does not go on: %s gives up its wait, and the rows stay as they were", async (_name, act) => {
+        await insert([fact("gap"), fact("waits")]);
+        await number();
+        await toGap("gap", "too-large");
+        const before = await stored();
+        const lost = await transaction();
+        (await purgeProvEvents(lost, ANALYSIS))._unsafeUnwrap();
+        const end = await refusalOf(await connection(), act);
+        await lost.query("ROLLBACK");
+
+        expect(end).toMatchObject({ type: "mutation_failed", cause: { code: "55P03" } });
+        expect(await stored()).toEqual(before);
+    });
+
+    describe("and a refusal at the same time leave no content, also on a host with a stricter default level", () => {
+        const emptied = { event_id: "a", scope: "s", ord: 0, delta: null, gap: "refused", sent: false };
+        let host: Pool;
+        beforeEach(async () => {
+            host = poolWith(REPEATABLE_READ);
+            await insert([fact("a"), fact("gate")]);
+            await number();
+            await toGap("gate", "too-large");
+        });
+
+        it("when the refusal has the lock first", async () => {
+            const refusal = await transaction(host);
+            await toGap("a", "refused", ANALYSIS, refusal);
+            const purged = purge(host);
+            await blockedBehind(refusal, 1);
+            await refusal.query("COMMIT");
+            await purged;
+
+            expect((await stored())[0]).toEqual(emptied);
+        });
+
+        it("when the purge has the lock first", async () => {
+            const gate = await transaction();
+            await gate.query("SELECT FROM cortex_prov_events WHERE event_id = 'gate' FOR UPDATE");
+            const purged = purge(host);
+            await blockedBehind(gate, 1);
+            const refused = toGap("a", "refused", ANALYSIS, host);
+            await blockedBehind(gate, 2);
+            await gate.query("COMMIT");
+            await Promise.all([purged, refused]);
+
+            expect((await stored())[0]).toEqual(emptied);
+        });
+
+        it("when the purge still deletes, and the refusal does not wait for it", async () => {
+            (await upsertAnalysis(pool, ANALYSIS))._unsafeUnwrap();
+            const gate = await transaction();
+            // The one mode that stops only the last delete of the purge.
+            await gate.query("SELECT FROM cortex_analysis_state FOR KEY SHARE");
+            const purged = purge(host);
+            await blockedBehind(gate, 1);
+            await toGap("a", "refused", ANALYSIS, host);
+            await gate.query("COMMIT");
+            await purged;
+
+            expect((await stored())[0]).toEqual(emptied);
+        });
+    });
+
+    it.each(["purge", "mark"])(
+        "and a mark of the same gaps do not wait for each other, also on a host with a stricter default level, when the %s is first",
+        async (name) => {
+            const ids = ["b", "gate", "a"];
+            await insert(ids.map((id) => fact(id)));
+            await number();
+            for (const id of ids) await toGap(id, "refused");
+            const gate = await transaction();
+            await gate.query("SELECT FROM cortex_prov_events WHERE event_id = 'gate' FOR UPDATE");
+            const markAll = async (host: Pool): Promise<void> => (await markProvEventsAppended(host, ANALYSIS, ids))._unsafeUnwrap();
+            const [first, second] = name === "purge" ? [purge, markAll] : [markAll, purge];
+            // With no index, the first one finds the gaps in the order of the table: b, gate, a. The second one finds a, then b.
+            const one = first(poolWith(REPEATABLE_READ, "enable_indexscan=off", "enable_bitmapscan=off"));
+            await blockedBehind(gate, 1);
+            const other = second(poolWith(REPEATABLE_READ));
+            await blockedBehind(gate, 2);
+            await gate.query("COMMIT");
+            await Promise.all([one, other]);
+
+            expect((await stored()).map((row) => [row.event_id, row.delta, row.sent])).toEqual([
+                ["b", null, true],
+                ["gate", null, true],
+                ["a", null, true],
+            ]);
+        },
+    );
+
+    it("reads each fact a fixed number of times, also for an analysis that the statistics do not know", async () => {
+        await insertAfterAnalyze(500, "sent");
+        await number();
+        await pool.query("UPDATE cortex_prov_events SET gap = 'refused' WHERE analysis_id = $1", [ANALYSIS]);
+        const client = await transaction(poolWith());
+        (await purgeProvEvents(client, ANALYSIS))._unsafeUnwrap();
+
+        const read = await rowsRead(client);
+        expect(read).toBeGreaterThanOrEqual(500);
+        expect(read).toBeLessThan(1_200);
+    });
+});
+
+describe("the statistics of the server", () => {
+    it("hold no content of a gap", async () => {
+        const ids = Array.from({ length: 20 }, (_, index) => `f${String(index)}`);
+        await insert(ids.map((id) => fact(id, { delta: `"content of ${id}"` })));
+        await number();
+        for (const id of ids.slice(0, 5)) await toGap(id, "too-large");
+        await mark(...ids);
+        await pool.query("ANALYZE cortex_prov_events");
+
+        const { rows } = await pool.query<{ name: string; content: boolean }>(
+            "SELECT attname AS name, s::text LIKE '%content of%' AS content FROM pg_stats s WHERE schemaname = current_schema() AND tablename = 'cortex_prov_events'",
+        );
+        expect(rows).toContainEqual({ name: "event_id", content: false });
+        expect(rows.filter((row) => row.content)).toEqual([]);
     });
 });
 
