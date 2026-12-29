@@ -77,7 +77,7 @@ export async function readPinnedFindings(deps: PinnedFindingsDeps, session: View
             log.warn("the view of the session could not be resolved for the pinned findings", { failure: view.error.kind });
             return undefined;
         }
-        for (const { analysisId, name } of view.value.siblings) names.set(analysisId, `analysis /${analysisId} ${JSON.stringify(cleanDisplayName(name))}`);
+        for (const { analysisId, name } of view.value.siblings) names.set(analysisId, analysisLabel(analysisId, name));
     }
     const refs = newest.filter(({ analysisId }) => names.has(analysisId));
 
@@ -89,7 +89,7 @@ export async function readPinnedFindings(deps: PinnedFindingsDeps, session: View
     // An embedder can bind its own memory, thus only a finding that this read asked for reaches the text.
     const asked = new Set(refs.map(keyOf));
     const findings = read.value.findings.filter(({ analysisId, id }) => asked.has(keyOf({ analysisId, findingId: id })));
-    const { text, shown } = render(findings, names, olderPins);
+    const { text, shown } = renderPinnedFindings(findings, names, olderPins);
     return { text, analysisIds: [...new Set(shown.map(({ analysisId }) => analysisId))].filter((id) => id !== ownId) };
 }
 
@@ -102,8 +102,13 @@ function keyOf({ analysisId, findingId }: FindingRef): string {
     return `${analysisId}/${findingId}`;
 }
 
-/** The text, and the findings that it had room for. */
-function render(
+/** How a line of the record names another analysis of the project. */
+export function analysisLabel(analysisId: string, name: string): string {
+    return `analysis /${analysisId} ${JSON.stringify(cleanDisplayName(name))}`;
+}
+
+/** The text of the record, and the findings that it had room for. `names` holds the name of each analysis by its id. */
+export function renderPinnedFindings(
     findings: FindingsView["findings"],
     names: ReadonlyMap<string, string>,
     olderPins: number,
