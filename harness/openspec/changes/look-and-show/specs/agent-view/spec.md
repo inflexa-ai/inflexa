@@ -1,0 +1,172 @@
+## ADDED Requirements
+
+### Requirement: One view names what the agent looks at and what it shows
+
+The chat agent MUST have the tools `look` and `show`, and no other tool that shows a view. `look` MUST take one view, and it MUST show nothing to the person. `show` MUST take 1 to 10 views, each with an optional title, or the id of one stored plan, and not both. A view of the two tools MUST be the view of the contract (`workbench-view`): its kind, its path, and only the members that the agent sets. It MUST NOT take a selection or a selected region, because those belong to the person. The schema of `look` MUST declare each member. `show` MUST declare the kind and the path, and it MUST check each view with the schema of `look`.
+
+A path MUST name a file or a folder that the session can read, also each second table of a chart. A path that names nothing, and a path that the session cannot read, MUST be refused with a sentence that says how to find the file. A draw takes seconds, thus the host MUST find each file for the session again after the last draw of the call, also when a draw failed. Else the call MUST give a reason with no text of a file, no picture, and no card.
+
+#### Scenario: A member of another kind
+
+- **WHEN** the agent gives a locus for a table
+- **THEN** no card shows, and the reason names the member
+
+#### Scenario: A path that names nothing
+
+- **WHEN** the agent shows a path where no file is
+- **THEN** no card shows, and the reason says to find the file with `workspace_search` or `list_files`
+
+#### Scenario: The person loses the right to a file while its chart draws
+
+- **GIVEN** a chart of a file of a drive, and a person who loses the drive after the host read the file
+- **WHEN** the draw ends
+- **THEN** the agent gets a reason and no picture, and no card shows
+
+#### Scenario: A plan
+
+- **WHEN** the agent gives `show` the id of a stored plan
+- **THEN** the turn emits its `data-plan` card, and an unknown id gives a reason and no card
+
+### Requirement: A view of the agent goes over the view that the person has open
+
+When the newest message of the person has the file open as the same kind, `look` and `show` MUST put the named members over that view. Else they MUST put them over the defaults. Each side of a comparison is open. A member that the agent names MUST take its whole new value, also a list. The groups `table`, `look`, `labels`, and `axes`, and each axis, MUST merge member by member. A member that the agent does not name MUST stay.
+
+These members of the open view MUST end, because they hold values of what was there before:
+
+- another column or another type of a chart ends the limits of its axis and the camera
+- another `group` or `color` of a chart ends its hidden groups
+- another color of cells ends the range of the color and the hidden groups, and another map ends the camera
+- another plane of a volume ends the slice and the camera, and a slice ends the point of the three planes
+- new axes end the camera
+- a chart ends the form `table`, unless the call names the form, thus the chart shows
+
+A message holds only the open tab that the person sees. Thus the harness MUST export this rule as a function that a browser can load, and an app applies it to each other tab that the change reaches.
+
+Another sheet and another image MUST start with no state of the open one, but the saved regions of an image stay hidden when they were. When a part of the open view had to go because it was not safe, a call that names `filters` MUST be refused, because the part can be a filter of the person.
+
+#### Scenario: Color the open volcano by a column
+
+- **GIVEN** an open volcano plot with a filter and changed cut-offs
+- **WHEN** the agent shows it with the same chart and the group `process`
+- **THEN** the view on the card has the group, the filter, and the cut-offs of the call
+
+#### Scenario: A look at the open chart
+
+- **GIVEN** an open volcano plot with a filter
+- **WHEN** the agent looks at its path and names no member
+- **THEN** the picture shows the plot with the filter
+
+#### Scenario: A chart of a table that the person reads as rows
+
+- **GIVEN** an open table with the form `table`
+- **WHEN** the agent shows a chart of it and names no form
+- **THEN** the card has the picture of the chart, and its view has the form `chart`
+
+#### Scenario: Another plane of a scan
+
+- **GIVEN** an open volume with a slice, a camera, and a point in mm
+- **WHEN** the agent shows another plane
+- **THEN** the point stays, and the slice and the camera are null
+
+#### Scenario: Another sheet
+
+- **GIVEN** an open sheet with a filter, a sort, and a chart
+- **WHEN** the agent shows another sheet of the workbook
+- **THEN** the view has the new sheet, and nothing of the sheet before
+
+#### Scenario: A filter that the agent did not get
+
+- **GIVEN** a message whose open view lost a part that was not safe
+- **WHEN** the agent names `filters` for this file
+- **THEN** no card shows, and the reason says that the person can set the filter
+
+### Requirement: The first view of a call is the one that the agent shows now
+
+The live view of the first view of a call MUST hold an `update`: the members that the agent named, and the ones that a named one ends. An `update` with no member shows the file and changes nothing. A live view of each other view MUST have no `update`: the person opens it from its card. The harness MUST NOT say in what tab a view opens, because the app decides that.
+
+An `update` MUST have the members of the kind of its view, with no default. A member of another kind, a selection, and a selected region MUST NOT be in it. When only the `update` is wrong, a reader MUST read it as absent and keep the view.
+
+Two or more files with no named member and with no chart MUST make one gallery card. When one view of a call cannot show, the call MUST show none, and the reason MUST say so.
+
+#### Scenario: A question with an answer in the open file
+
+- **WHEN** the agent shows the open table with a filter
+- **THEN** the `update` holds `filters` only, thus the app keeps each other change of the person
+
+#### Scenario: Two charts in one call
+
+- **WHEN** the agent shows two charts
+- **THEN** the turn emits two cards in their order, and only the first one has an `update`
+
+#### Scenario: Three files
+
+- **WHEN** the agent shows three files and names no member
+- **THEN** the turn emits one card with the three files
+
+#### Scenario: A wrong update
+
+- **WHEN** a card arrives with an `update` that names a member of another kind
+- **THEN** the card keeps its view, and it has no `update`
+
+## MODIFIED Requirements
+
+### Requirement: A card can hold a live view
+
+The card of a chart and the card of files MUST be able to hold a live view: the version of the contract, one complete view of a file, and the optional `update` of the agent. The source of the view MUST name the canonical path of the file, and its version MUST be null. The view MUST hold no selection and no selected region. A reader that cannot read the live view MUST keep the rest of the card. The live view MUST be the same on the stream and after a reload. The id of the card MUST come from its content without the live view, and from the call that shows it, because a reader who does not get the live view gets the id.
+
+#### Scenario: A live view that the reader does not know
+
+- **WHEN** a reader checks a card whose live view has a later version
+- **THEN** the card is valid, and it has no live view
+
+#### Scenario: A reload
+
+- **WHEN** a stored card with a live view is read again
+- **THEN** the live view is the one of the stream
+
+#### Scenario: A card of an old tool
+
+- **WHEN** a reader checks a stored card whose live view names a `tab`
+- **THEN** the card is valid, and its live view has no `update`
+
+### Requirement: The result of a card says what the person got
+
+An app with views sends a view with each message, also when no tab is open (`workbench-view`). A client that sends none, for example a terminal, has no place for a view. When the newest message of the person holds a view, the result of `show` MUST say `they can see it` for the first view of the call. For each other view, for a gallery, for a structure of AlphaFold DB, and for a message with no view, it MUST say `a card: nothing is open until they open it`. A message that the system wrote, for example at the end of a run, MUST NOT count as the newest message.
+
+A client with no views opens the file of a card with another program. Thus, for a message with no view, the result of a view with a named member and with no picture of a chart MUST say that the card opens the plain file, and that it shows nothing of what the agent set.
+
+The result is the one source of what the agent says about a card. Thus the prompt of the chat and the descriptions of the tools MUST NOT say that a view opens beside the chat, and they MUST NOT name the record of the open view. The rules about the open view MUST be in that record, which comes only with a view.
+
+#### Scenario: The newest message comes from a client with no views
+
+- **GIVEN** an older message with an open table, and a newer message with no view
+- **WHEN** the agent shows a file
+- **THEN** the result says that the person got a card, and that nothing is open
+
+#### Scenario: A client with no views gets a card
+
+- **GIVEN** a message with no view
+- **WHEN** the agent shows a chart
+- **THEN** the card holds the picture and the live view, and the result says that the person got a card, and that nothing is open
+
+#### Scenario: A terminal gets an image with chosen channels
+
+- **GIVEN** a message with no view
+- **WHEN** the agent shows an image with two channels on
+- **THEN** the result says that the card opens the plain file, and that it shows nothing of what the agent set
+
+#### Scenario: Two views in an app
+
+- **GIVEN** a message with a view state
+- **WHEN** the agent shows two charts in one call
+- **THEN** the result says `they can see it` for the first one, and `a card: nothing is open until they open it` for the second one
+
+## REMOVED Requirements
+
+### Requirement: show_file opens one file with a view
+**Reason**: The short form had its own names and rules beside the view of the contract.
+**Migration**: `show` takes the view of the contract. A stored card of an old tool stays readable.
+
+### Requirement: A change of the open view keeps what the agent does not name
+**Reason**: The harness does not know what is open now, thus it names no tab. The rule is "A view of the agent goes over the view that the person has open".
+**Migration**: None.
