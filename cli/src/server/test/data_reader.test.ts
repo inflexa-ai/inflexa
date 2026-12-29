@@ -33,11 +33,12 @@ const TOKEN = "a".repeat(64);
 const CONTENT = "cell,count\na,1\nb,2\n";
 
 const grantSchema = z.object({ readerUrl: z.string(), grant: z.string(), versionTag: z.string(), expiresAt: z.string() });
+const grantedFile = z.object({ path: z.string(), url: z.string(), headers: z.record(z.string(), z.string()), size: z.number() });
 const claimsSchema = z.object({
     aud: z.literal("data-reader"),
     iat: z.number(),
     exp: z.number(),
-    files: z.tuple([z.object({ path: z.string(), url: z.string(), headers: z.record(z.string(), z.string()), size: z.number() })]),
+    files: z.tuple([grantedFile]).rest(grantedFile),
 });
 const keysSchema = z.object({ keys: z.array(z.object({ kid: z.string(), kty: z.string(), n: z.string(), e: z.string() })) });
 
@@ -82,12 +83,15 @@ function standIn(over: Partial<DataReaderOpts> = {}): StandIn {
                     Buffer.from(signature, "base64url"),
                 );
                 if (!valid) return Response.json({ error: "grant_invalid" }, { status: 401 });
-                const [file] = claimsOf(grant).files;
-                const range = await fetch(file.url, { headers: { ...file.headers, Range: `bytes=2-${file.size - 1}` } });
+                const [file, ...others] = claimsOf(grant).files;
+                const rangeOf = (one: z.infer<typeof grantedFile>): Promise<Response> =>
+                    fetch(one.url, { headers: { ...one.headers, Range: `bytes=2-${one.size - 1}` } });
+                const range = await rangeOf(file);
                 if (range.status === 404 || range.status === 412) return Response.json({ error: "file_changed" }, { status: 409 });
                 expect(range.status).toBe(206);
                 expect(range.headers.get("Content-Range")).toBe(`bytes 2-${file.size - 1}/${file.size}`);
-                if (typeof read !== "string") return Response.json({ asked: read, bytes: await range.text() });
+                const texts = await Promise.all(others.map(async (one) => [one.path, await (await rangeOf(one)).text()]));
+                if (typeof read !== "string") return Response.json({ asked: read, bytes: await range.text(), others: texts.length > 0 ? texts : undefined });
                 return new Response(await range.arrayBuffer(), { headers: { "Content-Type": "application/octet-stream", "X-Internal": "1" } });
             },
         });
@@ -217,16 +221,15 @@ describe("a question of an agent", () => {
         return { ask: askReaderOnDisk(roots, app.reader.ask), version: await versionNow() };
     }
 
-    async function versionNow(): Promise<string> {
-        const handle = await open(file);
+    async function versionNow(name = "study.h5ad"): Promise<string> {
+        const handle = await open(join(folder, name));
         const facts = await handle.stat({ bigint: true });
         await handle.close();
         return diskVersionOf(facts);
     }
 
     const questionOf = (path: string, version: string): DataReaderQuestion => ({
-        root: { kind: "own" },
-        file: { path, version, size: CONTENT.length },
+        files: [{ root: { kind: "own" }, path, version, size: CONTENT.length }],
         read: { kind: "facts" },
         signal,
     });
@@ -246,6 +249,51 @@ describe("a question of an agent", () => {
         expect((await ask(session, questionOf("link.h5ad", version)))._unsafeUnwrapErr()).toEqual({ type: "out_of_scope" });
         expect((await ask(session, questionOf("absent.h5ad", version)))._unsafeUnwrapErr()).toEqual({ type: "not_found" });
         expect(reader.started()).toBe(0);
+    });
+
+    test("the reader gets each file of a question in its order (scenario: A question about more files)", async () => {
+        const app = client(standIn().opts);
+        const { ask, version } = await askerOver(app);
+        // More files than the pages can have open.
+        const names = Array.from({ length: 70 }, (_, at) => `slice-${at}.dcm`);
+        for (const name of names) writeFileSync(join(folder, name), `--${name}`);
+        const question = questionOf("study.h5ad", version);
+        const others = await Promise.all(
+            names.map(async (path) => ({ root: { kind: "own" } as const, path, version: await versionNow(path), size: path.length + 2 })),
+        );
+        const answer = await ask(session, { ...question, files: [question.files[0], ...others] });
+        expect(answer._unsafeUnwrap()).toEqual({ asked: { kind: "facts" }, bytes: CONTENT.slice(2), others: names.map((name) => [name, name]) });
+
+        writeFileSync(join(folder, "slice-7.dcm"), "--changed");
+        const changed = await ask(session, { ...question, files: [question.files[0], ...others] });
+        expect(changed._unsafeUnwrapErr()).toEqual({ type: "changed" });
+    });
+
+    test("one question with many files runs at a time, and the others go on (scenario: Two questions about a series)", async () => {
+        const roots = { resolveWorkspaceRoot: () => Promise.resolve(folder), resolveProjectView: () => Promise.reject(new Error("no view")) };
+        const running: number[] = [];
+        const most: number[] = [];
+        const ask = askReaderOnDisk(roots, async (files) => {
+            running.push(files.length);
+            most.push(running.filter((count) => count > 1).length);
+            await Bun.sleep(20);
+            running.splice(running.indexOf(files.length), 1);
+            return ok(files.length);
+        });
+        const version = await versionNow();
+        const one = questionOf("study.h5ad", version);
+        const series: DataReaderQuestion = { ...one, files: [one.files[0], ...Array.from({ length: 19 }, () => one.files[0])] };
+        const answers = await Promise.all([series, series, one].map((question) => ask(session, question).unwrapOr(null)));
+        expect(answers).toEqual([20, 20, 1]);
+        expect(Math.max(...most)).toBe(1);
+        expect(most).toHaveLength(3);
+
+        // A question that nobody waits for opens nothing after its wait.
+        const ended = new AbortController();
+        const late = [series, { ...series, signal: ended.signal }].map((question) => ask(session, question).unwrapOr(null));
+        ended.abort();
+        expect(await Promise.all(late)).toEqual([20, null]);
+        expect(most).toHaveLength(4);
     });
 
     test("a write during the answer gives no answer (scenario: A file that changed)", async () => {
