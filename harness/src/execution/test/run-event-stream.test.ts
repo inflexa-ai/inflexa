@@ -53,7 +53,6 @@ let rig: DbosTestRig;
 
 beforeAll(async () => {
     rig = await setupDbosForTests("run_event_stream");
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

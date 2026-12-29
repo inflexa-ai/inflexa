@@ -746,7 +746,6 @@ beforeAll(async () => {
             findQuotedUserTurn: (args) => findQuotedUserTurn(rig.pool, args),
         }),
     );
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

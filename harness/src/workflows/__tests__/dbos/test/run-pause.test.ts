@@ -111,7 +111,7 @@ const WORK_DEPS = {
 // Reopen the registration window if an earlier test file already launched
 // the shared DBOS engine: a plain shutdown (no `deregister`) keeps every
 // prior registration and lets this module's top-level `registerWorkflow`
-// calls through; `beforeAll` relaunches via `DBOS.launch()`.
+// calls through; `setupDbosForTests` launches it again.
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
 }
@@ -496,9 +496,6 @@ registerEndRetriedRun((runId, retryId) => cancelerOf(caseOf(runId)).endRetriedRu
 beforeAll(async () => {
     rig = await setupDbosForTests("run_pause");
     workspaceRoot = await mkdtemp(join(tmpdir(), "cortex-run-pause-"));
-    // Relaunch when the module-top registration-window bounce stopped the
-    // engine; a no-op when the rig's lazy launch above did the launching.
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

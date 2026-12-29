@@ -74,7 +74,6 @@ const stepWorkflow = DBOS.registerWorkflow(
 
 beforeAll(async () => {
     rig = await setupDbosForTests("workflow_approval");
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

@@ -299,7 +299,6 @@ beforeAll(async () => {
         resolveProjectView,
         workflow: sourceWorkflow,
     };
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {
@@ -487,9 +486,14 @@ function groupNote(key: string): NoteWrite<ProfileNote> {
     return { note: { target: "group", key, name: key, pattern: "raw/{}", files: 1, note: null, header: null }, embedding: null, textDigest: null };
 }
 
-async function runningWorkflowOf(indexRootId: string): Promise<string> {
+const attemptsSeen = new Set<string>();
+
+/** The attempt of the source that a trigger started. A short attempt can end before this read, thus an ended one counts one time. */
+async function startedWorkflowOf(indexRootId: string): Promise<string> {
     const row = await rowOf(indexRootId);
-    if (row?.status !== "running" || row.workflowId === null) throw new Error(`no running profile of ${indexRootId}`);
+    if (row === undefined || row.workflowId === null || (row.status !== "running" && attemptsSeen.has(row.workflowId)))
+        throw new Error(`no new profile of ${indexRootId}`);
+    attemptsSeen.add(row.workflowId);
     return row.workflowId;
 }
 
@@ -516,7 +520,7 @@ describe("the profile of a drive that only the host files give", () => {
         cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs });
 
         expect(await trigger(indexRootId)).toBe("started");
-        const row = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        const row = await settled(indexRootId, await startedWorkflowOf(indexRootId));
 
         expect(row.result?.items.map((item) => [item.id, item.note?.kind])).toEqual([[table, "sample-sheet"]]);
         expect(run.calls.length).toBeGreaterThan(0);
@@ -537,7 +541,7 @@ describe("a listing that takes longer than a trigger can wait", () => {
         cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs: createWorkspaceFilesystem({ files, resolveProjectView }) });
 
         expect(await trigger(indexRootId)).toBe("started");
-        const workflowId = await runningWorkflowOf(indexRootId);
+        const workflowId = await startedWorkflowOf(indexRootId);
         await listing.entered;
         expect(await trigger(indexRootId)).toBe("requested");
         expect((await rowOf(indexRootId))?.status).toBe("running");
@@ -551,7 +555,7 @@ describe("a listing that takes longer than a trigger can wait", () => {
         const indexRootId = await newSource(READS);
         caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
-        await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        await settled(indexRootId, await startedWorkflowOf(indexRootId));
         const itemsOf = async (): Promise<unknown[]> =>
             (
                 await pool.query<{ path: string; version: string }>("SELECT path, version FROM cortex_listed_files WHERE index_root_id = $1 ORDER BY path", [
@@ -564,7 +568,7 @@ describe("a listing that takes longer than a trigger can wait", () => {
         cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs: createWorkspaceFilesystem({ files, resolveProjectView }) });
 
         expect(await trigger(indexRootId)).toBe("started");
-        const row = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        const row = await settled(indexRootId, await startedWorkflowOf(indexRootId));
 
         expect(row).toMatchObject({ status: "failed", error: "This drive is not reachable: its files did not list. Its notes stay." });
         expect(before).toHaveLength(3);
@@ -580,7 +584,7 @@ describe("the profile of a source", () => {
         caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
 
         expect(await trigger(indexRootId)).toBe("started");
-        const workflowId = await runningWorkflowOf(indexRootId);
+        const workflowId = await startedWorkflowOf(indexRootId);
         const row = await settled(indexRootId, workflowId);
 
         expect(row).toMatchObject({ status: "completed", workflowId, requested: false, error: null });
@@ -601,7 +605,7 @@ describe("the profile of a source", () => {
         const notesOf = async (indexRootId: string) => {
             caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
             expect(await trigger(indexRootId)).toBe("started");
-            const row = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+            const row = await settled(indexRootId, await startedWorkflowOf(indexRootId));
             expect(row).toMatchObject({ status: "completed" });
             return profileWordsOf(rig.pool, indexRootId);
         };
@@ -619,12 +623,12 @@ describe("the profile of a source", () => {
         const indexRootId = await newSource(READS);
         const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
-        const first = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        const first = await settled(indexRootId, await startedWorkflowOf(indexRootId));
         const callsOfFirst = run.calls.length;
 
         await stage(indexRootId, { "raw/s9.fastq": fastq("s9") });
         expect(await trigger(indexRootId)).toBe("started");
-        const second = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        const second = await settled(indexRootId, await startedWorkflowOf(indexRootId));
 
         expect(second.status).toBe("completed");
         expect(second.workflowId).not.toBe(first.workflowId);
@@ -641,7 +645,7 @@ describe("the profile of a source", () => {
     ): Promise<{ readonly row: IndexRootProfile; readonly modelCalls: number; readonly embedded: string[] }> {
         const before = { calls: calls.length, texts: embeddedTexts.length };
         expect(await trigger(indexRootId)).toBe("started");
-        const row = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        const row = await settled(indexRootId, await startedWorkflowOf(indexRootId));
         return { row, modelCalls: calls.length - before.calls, embedded: embeddedTexts.slice(before.texts) };
     }
 
@@ -663,7 +667,7 @@ describe("the profile of a source", () => {
         const indexRootId = await newSource(READS);
         const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
-        const first = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        const first = await settled(indexRootId, await startedWorkflowOf(indexRootId));
         const notes = await notesOf(indexRootId);
         expect(notes).toHaveLength(3);
 
@@ -687,7 +691,7 @@ describe("the profile of a source", () => {
         const done = reply([text("done")]);
         const run = caseOf(indexRootId, [lost, done, done, ...Array.from({ length: 6 }, () => done)]);
         expect(await trigger(indexRootId)).toBe("started");
-        const first = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        const first = await settled(indexRootId, await startedWorkflowOf(indexRootId));
         expect(first.status).toBe("completed");
         expect(first.result?.items.map((item) => item.note)).toEqual([null]);
 
@@ -875,7 +879,7 @@ describe("the profile of a source", () => {
         const done = reply([text("done")]);
         caseOf(indexRootId, [lost, done, done]);
         expect(await trigger(indexRootId)).toBe("started");
-        await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        await settled(indexRootId, await startedWorkflowOf(indexRootId));
         await stage(indexRootId, { "raw/s1.fastq": fastq("s1 with a longer read") });
         const held = gate();
         caseOf(indexRootId, [held.step(reported), reported]);
@@ -885,7 +889,7 @@ describe("the profile of a source", () => {
         const workflowId = await (async () => {
             expect(await trigger(indexRootId)).toBe("started");
             await held.entered;
-            return runningWorkflowOf(indexRootId);
+            return startedWorkflowOf(indexRootId);
         })().finally(() => earlier.mockRestore());
         // The cancel is the crash.
         await DBOS.cancelWorkflow(workflowId);
@@ -927,7 +931,7 @@ describe("the profile of a source", () => {
             const refresh = await slowRefresh(indexRootId, WITHOUT_SHEET);
             const embeddingHeld = moment === "during the write of the notes" ? holdNextEmbedding() : undefined;
             expect(await trigger(indexRootId)).toBe("started");
-            const workflowId = await runningWorkflowOf(indexRootId);
+            const workflowId = await startedWorkflowOf(indexRootId);
             if (embeddingHeld !== undefined) {
                 await embeddingHeld.entered;
                 expect(await refresh.land()).toEqual({ kind: "running" });
@@ -958,7 +962,7 @@ describe("the profile of a source", () => {
         const ended = bodyEnd(indexRootId);
         expect(await trigger(indexRootId)).toBe("started");
         await held.entered;
-        const workflowId = await runningWorkflowOf(indexRootId);
+        const workflowId = await startedWorkflowOf(indexRootId);
         // The cancel is the crash.
         await DBOS.cancelWorkflow(workflowId);
         held.open();
@@ -1045,7 +1049,7 @@ describe("the profile of a source", () => {
         const indexRootId = await newSource(READS);
         const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
-        const first = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        const first = await settled(indexRootId, await startedWorkflowOf(indexRootId));
         const callsOfFirst = run.calls.length;
 
         const analysisId = rig.nextWorkflowId("an-");
@@ -1073,7 +1077,7 @@ describe("the profile of a source", () => {
         );
         expect((await recordStoredFiles(pool, { analysisId, indexRootId, folder: `out/${analysisId}` }, copies))._unsafeUnwrap()).toBe(40);
         expect(await trigger(indexRootId)).toBe("started");
-        const second = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        const second = await settled(indexRootId, await startedWorkflowOf(indexRootId));
 
         expect(run.calls).toHaveLength(callsOfFirst);
         expect(second.status).toBe("completed");
@@ -1095,7 +1099,7 @@ describe("the profile of a source", () => {
         caseOf(indexRootId, [held.step(submission(indexRootId, await setIdOf(indexRootId, "raw/"))), reply([text("done")])]);
 
         expect(await trigger(indexRootId)).toBe("started");
-        const first = await runningWorkflowOf(indexRootId);
+        const first = await startedWorkflowOf(indexRootId);
         await held.entered;
         await stage(indexRootId, { "raw/s3.fastq": fastq("s3") });
         expect(await trigger(indexRootId)).toBe("requested");
@@ -1171,7 +1175,7 @@ describe("the profile of a source", () => {
         const indexRootId = await newSource(READS);
         caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
-        await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        await settled(indexRootId, await startedWorkflowOf(indexRootId));
 
         const first = await notesOf(indexRootId);
         expect(first).toEqual([
@@ -1183,7 +1187,7 @@ describe("the profile of a source", () => {
 
         await stage(indexRootId, { "raw/s9.fastq": fastq("s9") });
         expect(await trigger(indexRootId)).toBe("started");
-        await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        await settled(indexRootId, await startedWorkflowOf(indexRootId));
 
         expect(await notesOf(indexRootId)).toEqual(first);
     }, 30_000);
@@ -1198,7 +1202,7 @@ describe("the profile of a source", () => {
         }
         caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
-        await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        await settled(indexRootId, await startedWorkflowOf(indexRootId));
         expect(await notesOf(indexRootId)).not.toEqual([]);
 
         (await removeIndexRootProfiles({ pool, logger: silentLogger, runAuthorizer }, { indexRootIds: [indexRootId, removedId] }))._unsafeUnwrap();
@@ -1214,7 +1218,7 @@ describe("the profile of a source", () => {
         const held = gate();
         caseOf(indexRootId, [held.step(submission(indexRootId, await setIdOf(indexRootId, "raw/"))), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
-        const workflowId = await runningWorkflowOf(indexRootId);
+        const workflowId = await startedWorkflowOf(indexRootId);
         await held.entered;
 
         // The delete of a removal whose read of the rows came before the claim, thus it cancelled no workflow.
@@ -1234,7 +1238,7 @@ describe("the profile of a source", () => {
         const replace = holdNextEmbedding();
         const ended = bodyEnd(indexRootId);
         expect(await trigger(indexRootId)).toBe("started");
-        const workflowId = await runningWorkflowOf(indexRootId);
+        const workflowId = await startedWorkflowOf(indexRootId);
         await replace.entered;
 
         (await removeIndexRootProfiles({ pool, logger: silentLogger, runAuthorizer }, { indexRootIds: [indexRootId] }))._unsafeUnwrap();
@@ -1283,7 +1287,7 @@ describe("the profile of a source", () => {
             const indexRootId = await newSource(READS);
             const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
             expect(await trigger(indexRootId)).toBe("started");
-            const first = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+            const first = await settled(indexRootId, await startedWorkflowOf(indexRootId));
             const heldNow = async (): Promise<unknown> => [
                 await notesOf(indexRootId),
                 (await pool.query("SELECT path, group_key FROM cortex_listed_files WHERE index_root_id = $1 ORDER BY path", [indexRootId])).rows,
@@ -1311,7 +1315,7 @@ describe("the profile of a source", () => {
         const indexRootId = await newSource(READS);
         caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
-        await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        await settled(indexRootId, await startedWorkflowOf(indexRootId));
         expect(await notesOf(indexRootId)).not.toEqual([]);
 
         await leaveOnlyOutputs(indexRootId);
@@ -1327,7 +1331,7 @@ describe("the profile of a source", () => {
         const held = gate();
         caseOf(indexRootId, [held.step(submission(indexRootId, await setIdOf(indexRootId, "raw/"))), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
-        const workflowId = await runningWorkflowOf(indexRootId);
+        const workflowId = await startedWorkflowOf(indexRootId);
         await held.entered;
 
         (await removeIndexRootProfiles({ pool, logger: silentLogger, runAuthorizer }, { indexRootIds: [indexRootId] }))._unsafeUnwrap();
@@ -1343,7 +1347,7 @@ describe("the profile of a source", () => {
         const completedId = await newSource(READS);
         caseOf(completedId, [submission(completedId, await setIdOf(completedId, "raw/")), reply([text("done")])]);
         expect(await trigger(completedId)).toBe("started");
-        const completedWorkflow = await runningWorkflowOf(completedId);
+        const completedWorkflow = await startedWorkflowOf(completedId);
         await settled(completedId, completedWorkflow);
         const emptyId = await newSource({});
         caseOf(emptyId, []);
@@ -1351,7 +1355,7 @@ describe("the profile of a source", () => {
         const waiting = gate();
         caseOf(runningId, [waiting.step(submission(runningId, await setIdOf(runningId, "raw/"))), reply([text("done")])]);
         expect(await trigger(runningId)).toBe("started");
-        const runningWorkflow = await runningWorkflowOf(runningId);
+        const runningWorkflow = await startedWorkflowOf(runningId);
         await waiting.entered;
 
         (
@@ -1393,7 +1397,7 @@ describe("the profile of a source", () => {
         const indexRootId = await newSource(READS);
         caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
         expect(await trigger(indexRootId)).toBe("started");
-        const profiled = await settled(indexRootId, await runningWorkflowOf(indexRootId));
+        const profiled = await settled(indexRootId, await startedWorkflowOf(indexRootId));
 
         const projectP = rig.nextWorkflowId("p-");
         const projectQ = rig.nextWorkflowId("q-");
@@ -1422,7 +1426,7 @@ describe("the profile of a source", () => {
         const indexRootId = await newSource(READS);
         caseOf(indexRootId, [{ fail: Object.assign(new Error("HTTP 402"), { statusCode: 402 }) }]);
         expect(await trigger(indexRootId)).toBe("started");
-        const workflowId = await runningWorkflowOf(indexRootId);
+        const workflowId = await startedWorkflowOf(indexRootId);
 
         const row = await settled(indexRootId, workflowId);
 
@@ -1458,7 +1462,7 @@ async function heldProfile(
     caseOf(indexRootId, [held.step(submission(indexRootId, await setIdOf(indexRootId, "raw/"))), reply([text("done")])]);
     expect((await triggerWith(over, indexRootId, priority))._unsafeUnwrap()).toBe("started");
     await held.entered;
-    return { indexRootId, workflowId: await runningWorkflowOf(indexRootId), open: held.open };
+    return { indexRootId, workflowId: await startedWorkflowOf(indexRootId), open: held.open };
 }
 
 /** The process of the test still runs a dead body, and it holds the one place of its organization. The process of a real dead workflow is gone. */
@@ -1482,7 +1486,7 @@ describe("the start of a profile", () => {
 
         expect(outcomes.filter((outcome) => outcome === "started")).toHaveLength(1);
         expect(outcomes.filter((outcome) => outcome === "requested")).toHaveLength(7);
-        const first = await runningWorkflowOf(indexRootId);
+        const first = await startedWorkflowOf(indexRootId);
         held.open();
         await nextSettled(indexRootId, first);
         // The row settles inside the body, and DBOS writes the status of the workflow after the body.
@@ -1757,7 +1761,7 @@ describe("a listing that is not complete deletes no note", () => {
     async function profileOver(indexRootId: string, workspaceFs: WorkspaceFilesystem): Promise<IndexRootProfile> {
         cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs });
         expect(await trigger(indexRootId)).toBe("started");
-        return settled(indexRootId, await runningWorkflowOf(indexRootId));
+        return settled(indexRootId, await startedWorkflowOf(indexRootId));
     }
 
     it.each<[name: string, reached: string[]]>([
@@ -1843,7 +1847,7 @@ describe("a listing that is not complete deletes no note", () => {
         const ended = bodyEnd(indexRootId);
         expect(await trigger(indexRootId)).toBe("started");
         await held.entered;
-        const workflowId = await runningWorkflowOf(indexRootId);
+        const workflowId = await startedWorkflowOf(indexRootId);
         // The cancel is the crash.
         await DBOS.cancelWorkflow(workflowId);
         held.open();
@@ -1967,7 +1971,7 @@ describe("the words about one file hang on its key", () => {
     async function profileOver(indexRootId: string, workspaceFs: WorkspaceFilesystem): Promise<IndexRootProfile> {
         cases.set(indexRootId, { ...presentCase(indexRootId), workspaceFs });
         expect(await trigger(indexRootId)).toBe("started");
-        return settled(indexRootId, await runningWorkflowOf(indexRootId));
+        return settled(indexRootId, await startedWorkflowOf(indexRootId));
     }
 
     async function describedDrive() {
@@ -2131,7 +2135,7 @@ describe("the words of a drive after a file left into a protected drive", () => 
 
     async function profile(indexRootId: string): Promise<IndexRootProfile> {
         expect(await trigger(indexRootId)).toBe("started");
-        return settled(indexRootId, await runningWorkflowOf(indexRootId));
+        return settled(indexRootId, await startedWorkflowOf(indexRootId));
     }
 
     async function refresh(indexRootId: string): Promise<void> {
@@ -2483,7 +2487,7 @@ describe("a removal and the queue", () => {
             cases.set(indexRootId, { ...presentCase(indexRootId), runLauncher });
             expect(await trigger(indexRootId)).toBe("started");
             await end.entered;
-            const workflowId = await runningWorkflowOf(indexRootId);
+            const workflowId = await startedWorkflowOf(indexRootId);
             expect(await trigger(indexRootId)).toBe("requested");
 
             const holder = await pool.connect();

@@ -391,7 +391,6 @@ async function leasesOfSource(indexRootId: string): Promise<LeaseRecord[]> {
 beforeAll(async () => {
     rig = await setupDbosForTests("sandbox_leases");
     root = await mkdtemp(join(tmpdir(), "harness-leases-"));
-    if (!DBOS.isInitialized()) await DBOS.launch();
     await applyWorkflowSchedules();
     // The schedule sweeps each minute, also while a test expects a machine to stay. `sweep` also starts a paused schedule.
     await DBOS.pauseSchedule("sandbox-reconciler");
