@@ -13,7 +13,7 @@ import { z } from "zod";
 import type { AgentSession, ReadScope } from "../auth/types.js";
 import { RESERVED_RESOURCE_ID } from "../auth/scope.js";
 import type { Logger } from "../lib/logger.js";
-import { cleanFreeText } from "../lib/text.js";
+import { cleanFreeText, cutText } from "../lib/text.js";
 import { isItemPath } from "../state/file-rows.js";
 import { isSafeId } from "./paths.js";
 
@@ -224,5 +224,5 @@ export const MAX_DISPLAY_NAME_CHARS = 128;
 
 /** A name of a person as the harness gives it to an agent: free text of at most {@link MAX_DISPLAY_NAME_CHARS} characters. */
 export function cleanDisplayName(name: string): string {
-    return cleanFreeText(name, MAX_DISPLAY_NAME_CHARS);
+    return cutText(cleanFreeText(name, name.length), MAX_DISPLAY_NAME_CHARS);
 }

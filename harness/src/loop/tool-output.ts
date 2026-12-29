@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 
 import type { ResultAsync } from "neverthrow";
 
-import { pairSafeIndex } from "../lib/text.js";
+import { wordIndex } from "../lib/text.js";
 import type { DomainError } from "../lib/result.js";
 
 /** Keeps each skill file whole, because the largest one gives about 29,300 characters. A tool can declare its own cap. */
@@ -51,15 +51,15 @@ export function toolOutputRef(key: string): string {
 
 export function keptTextOf(text: string): string {
     if (text.length <= TOOL_OUTPUT_KEEP_MAX) return text;
-    const headEnd = pairSafeIndex(text, TOOL_OUTPUT_KEEP_MAX / 2, -1);
-    const tailStart = pairSafeIndex(text, text.length - TOOL_OUTPUT_KEEP_MAX / 2, 1);
+    const headEnd = wordIndex(text, TOOL_OUTPUT_KEEP_MAX / 2, -1);
+    const tailStart = wordIndex(text, text.length - TOOL_OUTPUT_KEEP_MAX / 2, 1);
     return `${text.slice(0, headEnd)}\n[... ${tailStart - headEnd} characters not kept ...]\n${text.slice(tailStart)}`;
 }
 
 /** The excerpt of a text longer than `cap`, the cap of its tool. `kept` is absent when the loop kept no text. */
 export function excerptOf(text: string, kept: { readonly ref: string; readonly keptLength: number } | undefined, cap: number = TOOL_RESULT_CAP): string {
-    const headEnd = pairSafeIndex(text, EXCERPT_HEAD_CHARS, -1);
-    const tailStart = pairSafeIndex(text, text.length - EXCERPT_TAIL_CHARS, 1);
+    const headEnd = wordIndex(text, EXCERPT_HEAD_CHARS, -1);
+    const tailStart = wordIndex(text, text.length - EXCERPT_TAIL_CHARS, 1);
     const shown = `Shown: the first ${headEnd} and the last ${text.length - tailStart} characters.`;
     const lines = [`[Tool result cut: ${text.length} characters, over the limit of ${cap}. ${shown}${kept === undefined ? " The rest is not kept." : ""}]`];
     if (kept !== undefined) {

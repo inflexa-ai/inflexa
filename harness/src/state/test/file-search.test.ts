@@ -436,7 +436,7 @@ describe("searchFiles", () => {
         (await upsertListedFiles(pool, DRIVE, [{ ...cells, kind: "dataset", dataset: "zarr", members: 501 }]))._unsafeUnwrap();
         await driveNotes(DRIVE, [
             {
-                note: { target: "item", fileKey: "k-cells", note: { description: "x".repeat(395), kind: "single-cell", watchOut: "batch" } },
+                note: { target: "item", fileKey: "k-cells", note: { description: "SMG107 ".repeat(56).trim(), kind: "single-cell", watchOut: "batch" } },
                 embedding: NEAR,
                 textDigest: null,
             },
@@ -444,7 +444,7 @@ describe("searchFiles", () => {
 
         const [hit] = (await search())._unsafeUnwrap().hits;
 
-        expect(hit?.words).toBe(`${"x".repeat(395)} Watc`);
+        expect(hit?.words).toBe(`${"SMG107 ".repeat(56).trim()}… (cut)`);
         expect(hit?.shape).toEqual({ kind: "dataset", dataset: "zarr", members: 501 });
     });
 
@@ -1173,6 +1173,8 @@ describe("the reason of a hit", () => {
         const [match] = (await whyOf("hepatocyte")) ?? [];
 
         expect(match?.text.length).toBeLessThanOrEqual(REASON_TEXT_CHARS);
+        expect(match?.text).toStartWith("… filler ");
+        expect(match?.text).toEndWith("hepatocyte at the end");
         expect(match?.text.slice(match.start, match.start + match.length)).toBe("hepatocyte");
     });
 });

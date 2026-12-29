@@ -327,4 +327,4 @@ def test_a_damaged_line(genome: Genome, line: str) -> None:
 def test_a_long_allele_is_cut_with_a_mark(genome: Genome) -> None:
     (genome.folder / "study.vcf").write_text(HEAD + f"1\t10\t.\tA\t{'ACGT' * 100}\t50\tPASS\t.\tGT\t0/1\t0/1\t0/1\n")
     [one] = genome.variants("study.vcf", places=[("1", 1, 100)])["variants"]
-    assert one["alts"] == [("ACGT" * 25) + "…"]
+    assert one["alts"] == [("ACGT" * 25)[:93] + "… (cut)"]

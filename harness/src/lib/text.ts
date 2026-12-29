@@ -109,18 +109,22 @@ const WORD_REACH = 200;
 
 /**
  * The index nearest to `index` toward `direction` that divides no word. A model completes a divided name: from
- * `SMG107–SMG10` it made SMG110. With no space near `index` the index stays, off the middle of a surrogate pair.
+ * `SMG107–SMG10` it made SMG110. With no space near `index`, or only past `stop`, the index stays, off the middle of a
+ * surrogate pair.
  */
-export function wordIndex(text: string, index: number, direction: -1 | 1): number {
+export function wordIndex(text: string, index: number, direction: -1 | 1, stop?: number): number {
     if (index <= 0 || index >= text.length) return index;
     const kept = direction < 0 ? index : text.length - index;
     const reach = Math.min(WORD_REACH, Math.floor(kept / 2));
     for (let moved = 0; moved <= reach; moved += 1) {
         const at = index + direction * moved;
+        if (stop !== undefined && (stop - at) * direction < 0) break;
         if (isWhitespace(text.charAt(at)) || isWhitespace(text.charAt(at - 1))) return at;
     }
     return pairSafeIndex(text, index, direction);
 }
+
+const CUT_MARK = "… (cut)";
 
 /**
  * The one cut of a text for a model: at most `max` characters with the mark, cut at a space, and the mark says that it is
@@ -128,7 +132,31 @@ export function wordIndex(text: string, index: number, direction: -1 | 1): numbe
  */
 export function cutText(text: string, max: number, rest?: string): string {
     if (text.length <= max) return text;
-    const mark = rest === undefined ? "… (cut)" : `… (cut, ${rest})`;
+    const mark = rest === undefined ? CUT_MARK : `… (cut, ${rest})`;
     const room = max - mark.length;
     return room < 0 ? "" : `${text.slice(0, wordIndex(text, room, -1)).trimEnd()}${mark}`;
+}
+
+/** The start and the end of a text, with a line between them that states the cut: at most `max` characters together, and no word is divided. */
+export function cutMiddle(text: string, max: number): string {
+    if (text.length <= max) return text;
+    const line = (cut: number): string => `\n[... ${String(cut)} characters cut ...]\n`;
+    const half = Math.max(0, Math.floor((max - line(text.length).length) / 2));
+    const head = wordIndex(text, half, -1);
+    const tail = wordIndex(text, text.length - half, 1);
+    return `${text.slice(0, head)}${line(tail - head)}${text.slice(tail)}`;
+}
+
+/** The first `maxNames` names of a list, joined, at most `max` characters. A cut list ends after a whole name, because a name can hold spaces. */
+export function cutList(names: readonly string[], max: number, maxNames = names.length): string {
+    const shown = names.slice(0, maxNames);
+    const joined = shown.join(", ");
+    if (joined.length <= max && shown.length === names.length) return joined;
+    let end = 0;
+    for (const [at, name] of shown.entries()) {
+        const next = end + (at === 0 ? 0 : ", ".length) + name.length;
+        if (next + CUT_MARK.length > max) return at === 0 ? cutText(joined, max) : `${joined.slice(0, end)}${CUT_MARK}`;
+        end = next;
+    }
+    return `${joined.slice(0, end)}${CUT_MARK}`;
 }

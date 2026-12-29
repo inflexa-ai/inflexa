@@ -20,8 +20,6 @@ import { z } from "zod";
 import { apiFetchValidated, describeApiError } from "./api-utils.js";
 import { DRUGBANK_BASE, getDrugbankHeaders } from "./drugbank-config.js";
 
-/** Hard ceiling on each prose field at the parse boundary; callers trim further. */
-const PROSE_CEILING = 500;
 /** The page ceiling of the `per_page` parameter. There is no `limit` parameter. */
 const MAX_PER_PAGE = 50;
 
@@ -47,7 +45,7 @@ const DrugResultSchema = z
     .transform((raw) => ({
         drugbankId: raw.drugbank_id,
         name: raw.name ?? "",
-        description: (raw.description ?? "").slice(0, PROSE_CEILING),
+        description: raw.description ?? "",
         type: raw.type ?? "",
         groups: raw.groups ?? [],
     }));

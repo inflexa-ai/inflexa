@@ -11,6 +11,7 @@ import { readTableCell } from "../contracts/table-cell.js";
 import { isInRange, lassoTest, type ViewChart, type ViewFilter, type ViewGroup, type ViewOf, type ViewRegion, type ViewRow } from "../contracts/view.js";
 import { nullProtoRecord } from "../lib/null-proto.js";
 import type { ChartRow } from "./chart.js";
+import { cutText } from "../lib/text.js";
 
 /**
  * One column of a table. A missing cell is `NaN` in a column of numbers, and `undefined` in a column of text. `categories`
@@ -362,7 +363,7 @@ export function regionCount(place: TableRegionPlace, table: ViewTable, totalRows
     for (const row of column === undefined ? [] : found.rows) {
         if (names.length === mostNames) break;
         const name = column === undefined ? undefined : cellOf(column, row);
-        if (name !== undefined) names.push(String(name).slice(0, ROW_NAME_CHARS));
+        if (name !== undefined) names.push(cutText(String(name), ROW_NAME_CHARS));
     }
     const missing = { count: found.missingNames.length, names: found.missingNames.slice(0, mostNames) };
     return { status: "ok", count: found.rows.length, names, missing, read: found.read };
@@ -426,5 +427,5 @@ const SAMPLE_CHARS = 40;
 /** The first cell that is no number, short enough for one sentence. A file with types can hold only texts that look like numbers. */
 function sampleOf({ values }: Extract<ViewColumn, { kind: "text" }>): string {
     const texts = values.filter((value) => value !== undefined);
-    return (texts.find((text) => readTableCell(text).kind === "text") ?? texts[0] ?? "").slice(0, SAMPLE_CHARS);
+    return cutText(texts.find((text) => readTableCell(text).kind === "text") ?? texts[0] ?? "", SAMPLE_CHARS);
 }

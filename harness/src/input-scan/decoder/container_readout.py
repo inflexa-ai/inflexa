@@ -50,7 +50,17 @@ def reason(exc: BaseException) -> str:
 
 
 def join_names(names: list) -> str:
-    return clip(", ".join(str(name) for name in names[:MAX_NAMES_REPORTED]))
+    whole = [" ".join(str(name).split()) for name in names[:MAX_NAMES_REPORTED]]
+    joined = ", ".join(whole)
+    if len(joined) <= MAX_FIELD_CHARS and len(names) <= MAX_NAMES_REPORTED:
+        return joined
+    end = 0
+    for at, name in enumerate(whole):
+        longer = end + (2 if at else 0) + len(name)
+        if longer + len(CUT_MARK) > MAX_FIELD_CHARS:
+            return joined[:end] + CUT_MARK if at else clip(joined)
+        end = longer
+    return joined[:end] + CUT_MARK
 
 
 def hdf5_fields(path: str) -> dict:

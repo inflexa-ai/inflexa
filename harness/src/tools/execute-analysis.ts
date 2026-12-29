@@ -59,7 +59,7 @@ import { queryPackages, readInventorySections, type ListAvailablePackagesDeps } 
 import { callExtendAnalysisFarm } from "./sandbox/link-packages.js";
 
 import { PLAN_ID_RE } from "../contracts/schemas/chat-parts.js";
-import { collapseWhitespace } from "../lib/text.js";
+import { collapseWhitespace, cutText } from "../lib/text.js";
 
 /** The executor of an ad hoc step that names none. */
 const AD_HOC_DEFAULT_AGENT_ID = "analyst";
@@ -354,7 +354,7 @@ async function linkPlanPackages(
 }
 
 function planSummary(plan: AnalysisPlan): string {
-    return plan.title?.trim() || plan.analytical_narrative.trim().slice(0, 280);
+    return plan.title?.trim() || cutText(plan.analytical_narrative.trim(), 280);
 }
 
 /**

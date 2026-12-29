@@ -35,6 +35,7 @@ import type { Querier } from "./db.js";
 import type { DatasetKind, ItemOwner } from "./file-rows.js";
 import { findWord, sentenceAround, type SearchWord } from "./search-words.js";
 import { keySetSql as keySet, rightsSql, shutFilesSql, type ListingSql } from "./word-rights.js";
+import { cutText } from "../lib/text.js";
 
 export const FILE_HIT_TYPES = ["output", "output-group", "summary", "synthesis", "project-file", "project-file-group", "dimension"] as const;
 export type FileHitType = (typeof FILE_HIT_TYPES)[number];
@@ -468,7 +469,7 @@ export function fileSearchStatement(query: FileSearchQuery): { readonly text: st
 
     // A file has its words on its key, else on its output, and a group or a dimension in its own row.
     const first = (column: string): string => `COALESCE(n.${column}, u.${column}, gn.${column})`;
-    const cut = (words: string, watchOut: string): string => `left(concat_ws(' Watch out: ', ${words}, ${watchOut}), ${FILE_HIT_WORDS_CHARS})`;
+    const cut = (words: string, watchOut: string): string => `left(concat_ws(' Watch out: ', ${words}, ${watchOut}), ${FILE_HIT_WORDS_CHARS + 1})`;
     const statement = `WITH ${withs.join(",\n")}
         SELECT c.items, h.owner_id, h.owner_kind, h.scope, h.key, h.rank, h.places, 1 - h.distance AS score,
                CASE WHEN l.path IS NULL THEN o.origin ELSE 'listed' END AS origin, o.role,
@@ -563,8 +564,8 @@ function factsOf(row: HitRow): FileHit["facts"] {
 
 /** The words of a hit: its own note, or for a file with none the note of its group. */
 function wordsOf(row: HitRow): Pick<FileHit, "words" | "descriptionOf" | "kind"> {
-    if (row.words !== "") return { words: row.words, descriptionOf: row.scope === "group" ? "group" : "item", kind: row.kind };
-    if (row.group_words !== "") return { words: row.group_words, descriptionOf: "group", kind: row.group_kind };
+    if (row.words !== "") return { words: cutText(row.words, FILE_HIT_WORDS_CHARS), descriptionOf: row.scope === "group" ? "group" : "item", kind: row.kind };
+    if (row.group_words !== "") return { words: cutText(row.group_words, FILE_HIT_WORDS_CHARS), descriptionOf: "group", kind: row.group_kind };
     return { words: "", descriptionOf: "none", kind: null };
 }
 

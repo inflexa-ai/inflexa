@@ -182,7 +182,7 @@ describe("sandbox-error", () => {
             expect(description.startsWith(`${head} — `)).toBe(true);
             const line = description.slice(head.length + 3);
             expect(line).toHaveLength(200);
-            expect(line.endsWith("…")).toBe(true);
+            expect(line.endsWith("… (cut)")).toBe(true);
         });
 
         it("a cause with no message adds nothing", () => {

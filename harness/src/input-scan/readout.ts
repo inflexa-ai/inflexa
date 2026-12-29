@@ -18,7 +18,7 @@ import { z } from "zod";
 import { parseJsonAs } from "../lib/parse-json.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import { collapseWhitespace, cutText, splitLines } from "../lib/text.js";
+import { collapseWhitespace, cutList, cutText, splitLines } from "../lib/text.js";
 import { presentAt, presentFirst } from "../lib/present.js";
 import { delimitedTable, READOUT_TEXT_BYTES, textPrefix, type TextPrefix } from "./delimited-table.js";
 
@@ -314,7 +314,7 @@ function parseJson(text: string): unknown {
 }
 
 export function joinKeys(keys: readonly string[]): string {
-    return clip(keys.slice(0, MAX_COLUMNS_REPORTED).join(", "), MAX_FIELD_CHARS);
+    return cutList(keys.slice(0, MAX_COLUMNS_REPORTED + 1).map(collapseWhitespace), MAX_FIELD_CHARS, MAX_COLUMNS_REPORTED);
 }
 
 function countPrefixed(lines: readonly string[], prefix: string): number {

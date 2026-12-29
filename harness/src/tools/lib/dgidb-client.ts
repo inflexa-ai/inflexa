@@ -14,6 +14,7 @@
 import { z } from "zod";
 
 import { apiFetchValidated, describeApiError } from "./api-utils.js";
+import { cutText } from "../../lib/text.js";
 
 const DGIDB_GRAPHQL_URL = "https://dgidb.org/api/graphql";
 
@@ -151,7 +152,7 @@ function mapInteraction(
         attributes: includeAttributes
             ? (raw.interactionAttributes ?? []).slice(0, MAX_ATTRIBUTES).map((a) => ({
                   name: a.name ?? "",
-                  value: (a.value ?? "").slice(0, MAX_ATTRIBUTE_CHARS),
+                  value: cutText(a.value ?? "", MAX_ATTRIBUTE_CHARS),
               }))
             : undefined,
     };

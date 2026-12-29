@@ -6,6 +6,7 @@
  */
 
 import { err, ok, type Result } from "neverthrow";
+import { wordIndex } from "../lib/text.js";
 
 export const MAX_SEARCH_WORDS = 16;
 
@@ -104,6 +105,8 @@ export function findWord(text: string, { needle }: SearchWord): Span | null {
     return null;
 }
 
+/** The mark at each end where a sentence is cut. */
+const CUT = "…";
 const SENTENCES = new Intl.Segmenter("en", { granularity: "sentence" });
 
 /** The sentence of the text that holds the span, at most {@link REASON_TEXT_CHARS} characters, and the span in it. */
@@ -114,11 +117,11 @@ export function sentenceAround(text: string, { start, length }: Span): { readonl
     const to = last === undefined ? text.length : last.index + last.segment.trimEnd().length;
     if (to - from <= REASON_TEXT_CHARS) return { text: text.slice(from, to), start: start - from, length };
 
-    const before = Math.max(0, Math.floor((REASON_TEXT_CHARS - length) / 2));
-    let cutFrom = Math.max(from, Math.min(start - before, to - REASON_TEXT_CHARS));
-    let cutTo = cutFrom + REASON_TEXT_CHARS;
-    // A cut between the two halves of a character gives a broken character.
-    if (isBetween(text.charAt(cutFrom), "\udc00", "\udfff")) cutFrom += 1;
-    if (isBetween(text.charAt(cutTo - 1), "\ud800", "\udbff")) cutTo -= 1;
-    return { text: text.slice(cutFrom, cutTo), start: start - cutFrom, length: Math.min(length, cutTo - start) };
+    const room = REASON_TEXT_CHARS - 2 * CUT.length;
+    const before = Math.max(0, Math.floor((room - length) / 2));
+    const first = Math.max(from, Math.min(start - before, to - room));
+    const cutFrom = wordIndex(text, first, 1, start);
+    const cutTo = wordIndex(text, first + room, -1, start + length);
+    const [head, tail] = [cutFrom > from ? CUT : "", cutTo < to ? CUT : ""];
+    return { text: `${head}${text.slice(cutFrom, cutTo)}${tail}`, start: start - cutFrom + head.length, length: Math.min(length, cutTo - start) };
 }

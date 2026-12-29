@@ -11,6 +11,7 @@ import { z } from "zod";
 
 import { apiFetchValidated, describeApiError } from "./api-utils.js";
 import { UNIPROT_BASE, UNIPROT_HEADERS } from "./uniprot-config.js";
+import { cutText } from "../../lib/text.js";
 
 /** One protein of a UniProtKB search. */
 export type UniProtProtein = {
@@ -105,7 +106,7 @@ function extractFunctionText(raw: UniProtSearchResult): string | null {
         if (comment.commentType !== "FUNCTION") continue;
         for (const text of comment.texts ?? []) {
             const value = text.value?.trim();
-            if (value) return value.length > MAX_FUNCTION_CHARS ? `${value.slice(0, MAX_FUNCTION_CHARS)}…` : value;
+            if (value) return cutText(value, MAX_FUNCTION_CHARS);
         }
     }
     return null;

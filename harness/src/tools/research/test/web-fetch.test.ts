@@ -780,6 +780,30 @@ describe("web_fetch — the returned text and the kept remainder", () => {
         };
     }
 
+    it("divides no name at the end of the returned text", async () => {
+        const names = Array.from({ length: 6_000 }, (_, at) => `SMG${String(1_000 + at)}`);
+        const output = await fetchUrl(
+            "http://example.test/names",
+            {
+                ...longTextDeps(),
+                hopRequest: recordedHopRequest(
+                    { "http://example.test/names": { status: 200, headers: { "content-type": "text/plain" }, body: names.join(" ") } },
+                    emptyHopLog(),
+                ),
+            },
+            makeCtx(),
+        );
+
+        if (output.status !== "ok") throw new Error(output.status);
+        expect(output.totalLength).toBeGreaterThan(output.text.length);
+        expect(
+            output.text
+                .trim()
+                .split(" ")
+                .filter((name) => !names.includes(name)),
+        ).toEqual([]);
+    });
+
     it("returns the first 30,000 characters and keeps the remainder for read_tool_output through the store", async () => {
         const rows = new Map<string, KeptToolOutput>();
         const output = await fetchUrl("http://example.test/long", longTextDeps(memoryStore(rows)), makeCtx());

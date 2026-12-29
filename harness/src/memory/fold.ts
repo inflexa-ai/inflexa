@@ -19,6 +19,7 @@ import { safeParseJsonAs } from "../lib/parse-json.js";
 import type { ObserverModel } from "../loop/compaction.js";
 import { continueLoop, finalText } from "../loop/run-loop.js";
 import type { AgentDefinition } from "../loop/types.js";
+import { cutWithoutSecrets } from "../input-sanitization.js";
 import { cutText, isAllDigits } from "../lib/text.js";
 import { isSafeEvidencePath, MAX_EVIDENCE_LINKS_PER_KIND, MAX_PMID_CHARS, type RunSynthesis } from "../schemas/run-synthesis.js";
 import { recordMemoryFold, type MemoryFoldResult } from "./metrics.js";
@@ -136,11 +137,11 @@ function buildFoldPayload(active: readonly MemoryEntryWithState[], synthesis: Ru
         }));
     const newFindings = synthesis.findings.map((finding, k) => ({
         k,
-        title: finding.title,
-        description: cutText(finding.description, 450),
+        title: cutWithoutSecrets(finding.title, 220),
+        description: cutWithoutSecrets(finding.description, 450),
         verdict: finding.verdict,
         confidence: finding.confidence,
-        confirmation: cutText(finding.confirmation, 200),
+        confirmation: cutWithoutSecrets(finding.confirmation, 200),
         citations: finding.references.map((r) => `pmid:${r.pmid} (${r.concordance})`),
         files: finding.files,
         deliverables: finding.deliverables,
@@ -148,7 +149,7 @@ function buildFoldPayload(active: readonly MemoryEntryWithState[], synthesis: Ru
     }));
     const limitations = synthesis.limitations.map((text, i) => ({
         i,
-        text: cutText(text, 300),
+        text: cutWithoutSecrets(text, 300),
     }));
     return JSON.stringify({ active_log: activeLog, new_findings: newFindings, limitations });
 }

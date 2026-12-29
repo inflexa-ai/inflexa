@@ -26,7 +26,7 @@ describe("renderProjectMap", () => {
     it("cleans a name of bidi and control characters, and cuts it to 128 characters", () => {
         const name = `Cohort‮ B\n${"x".repeat(300)}`;
         const map = renderProjectMap({ project: { indexRoots: [] }, output: null, outputsProtected: false, siblings: [sibling("B", name)] });
-        expect(map).toContain(`- /B ${JSON.stringify(`Cohort B${"x".repeat(120)}`)}`);
+        expect(map).toContain(`- /B ${JSON.stringify(`Cohort B${"x".repeat(113)}… (cut)`)}`);
         expect(map).not.toContain("‮");
     });
 
