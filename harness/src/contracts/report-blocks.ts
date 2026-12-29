@@ -15,7 +15,7 @@
  */
 
 import { z } from "zod";
-import { CHART_TYPES } from "./chart-types.js";
+import { CHART_TYPES, CHART_ORIENTATIONS } from "./chart-types.js";
 import {
     ArtifactFileReferenceSchema,
     ArtifactTableReferenceSchema,
@@ -33,12 +33,6 @@ const ChartTypeSchema = z.enum(CHART_TYPES);
 
 /** The per-row transforms of a channel. Each derived value comes from one cell. */
 const ChartTransformSchema = z.enum(["log10", "neg_log10", "abs", "rank"]);
-
-/**
- * The arrangement of a bar. The channels keep their data meaning under both values, thus one encoding
- * serves both and the author flips this one field.
- */
-const ChartOrientationSchema = z.enum(["vertical", "horizontal"]);
 
 /**
  * The thresholds of a preset that classifies its rows.
@@ -63,6 +57,12 @@ const ChartThresholdsSchema = z.strictObject({
             "The effect cut of a `volcano`, for example `1`. One guide line sits at each side of zero, and a point past a line reads as a signal on that side. A `volcano` needs it beside the significance cut, and an `ma` refuses it.",
         ),
 });
+
+/**
+ * The arrangement of a bar. The channels keep their data meaning under both values, thus one encoding
+ * serves both and the author flips this one field.
+ */
+const ChartOrientationSchema = z.enum(CHART_ORIENTATIONS);
 
 /** The teaching text of the orientation. The quick path and the bar series form both carry it. */
 const ORIENTATION_DESCRIPTION =
