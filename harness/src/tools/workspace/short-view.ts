@@ -44,7 +44,7 @@ export const shortViewInput = z.strictObject({
         .enum(["table", "file", "cells", "image", "volume", "genome", "structure"])
         .describe("`cells` is a map of cells, and `file` is a document, a notebook, or code."),
     form: z.enum(["chart", "both", "table"]).optional().describe("Table and cells."),
-    sheet: name.optional().describe("The sheet of a workbook. In the open tab, only to show another sheet: it starts with no control of the open one."),
+    sheet: name.optional().describe('The sheet of a workbook. With `tab: "open"`, only to show another sheet: it starts with no control of the open one.'),
     color: z
         .strictObject({
             column: name.optional(),
@@ -52,7 +52,7 @@ export const shortViewInput = z.strictObject({
             genes: z.array(name).min(1).max(3).optional(),
         })
         .optional()
-        .describe("One column for the chart of the open table, or one column or 1 to 3 genes for cells."),
+        .describe("One column for the chart of a table that the person has open, or one column or 1 to 3 genes for cells."),
     filters: z
         .array(filterInput)
         .max(MAX_VIEW_FILTERS)

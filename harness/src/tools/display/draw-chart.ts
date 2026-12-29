@@ -51,7 +51,7 @@ const chartOption = z.object({
 const ONE_FORM = "Give `spec`, with an optional `dataPath`, or `view`, which names its own file. Never both.";
 
 const VIEW_DESCRIPTION =
-    "A chart of a table, in place of `spec`: the form that `[Open View]` gives for the open tab. To look at what the person sees, copy the view of the tab, then change only what you want to change. `source.path` is a CSV, TSV, JSON, or Parquet file of at most 16 MiB, and the used columns hold at most 500,000 cells. `chart` names the type and its columns, and `filters` pick the rows. `columnNames` gives the name that a person reads for a column, for example `Adjusted p-value` for `padj`. Leave out each member that you do not set.";
+    "A chart of a table, in place of `spec`. To look at a chart that the person has open, copy its view, then change only what you want to change. `source.path` is a CSV, TSV, JSON, or Parquet file of at most 16 MiB, and the used columns hold at most 500,000 cells. `chart` names the type and its columns, and `filters` pick the rows. `columnNames` gives the name that a person reads for a column, for example `Adjusted p-value` for `padj`. Leave out each member that you do not set.";
 
 const drawChartInput = chartOption
     .partial({ spec: true })

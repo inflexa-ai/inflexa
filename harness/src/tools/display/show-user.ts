@@ -21,7 +21,7 @@
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import { canReadView, readOpenView } from "../../app/open-view.js";
+import { canReadView, NOT_IN_THE_OPEN_TAB, personGotFrom, readOpenView, shownTab, type PersonGot } from "../../app/open-view.js";
 import { analysisScopeOf } from "../../auth/types.js";
 import type { LiveView } from "../../contracts/view.js";
 import type { ToolOutputStore } from "../../loop/tool-output.js";
@@ -30,7 +30,13 @@ import type { ReadAccess } from "../../workspace/read-access.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { readDrawnChart, type DrawnChart } from "./draw-chart.js";
 
-type ShowUserOutput = { shown: false; reason: "chart_not_drawn" | "chart_has_no_view" | "not_in_the_open_tab" | "invalid_source" } | { id: string };
+type ShowUserOutput =
+    | { shown: false; reason: "chart_not_drawn" | "chart_has_no_view" | "invalid_source" }
+    | ({ shown: false } & typeof NOT_IN_THE_OPEN_TAB)
+    | { id: string; personGot: PersonGot | "the content, in the chat" };
+
+/** The kinds that each client writes into the chat as they are. */
+export const INLINE_KINDS: ReadonlySet<string> = new Set(["markdown", "code", "table"]);
 
 // Flat object schema — Anthropic requires top-level "type": "object" in tool
 // input_schema. A z.discriminatedUnion produces a top-level "oneOf" without
@@ -44,7 +50,7 @@ const ShowUserInputSchema = z.object({
         .enum(["new", "open"])
         .optional()
         .describe(
-            "kind=echart only, for a chart that you drew from a `view`. `new` opens it beside the chat in a new tab, for the one chart that is your answer. `open` changes the tab of `[Open View]`, only when the person asks to change what they see. Absent: the card links to the live chart.",
+            "kind=echart only, for a chart that you drew from a `view`. `new` is for the one chart that is your answer. `open` changes the chart that the person has open, only when they ask for that. Absent: the card links to the live chart.",
         ),
     body: z.string().optional().describe("Markdown content to render (kind=markdown)"),
     code: z.string().optional().describe("Code content (kind=code)"),
@@ -96,22 +102,23 @@ export function createShowUserTool({
 
             // The builder refuses a structure whose `url` the source grammar does not admit: an expected outcome that the
             // model corrects with the URL that the lookup tool returned.
-            const { tab, ...content } = input;
+            const { tab: asked, ...content } = input;
+            const tab = shownTab(asked, ctx.messages);
             const drawn = chart !== undefined && "markup" in chart ? chart : undefined;
             // Each person of the analysis can name a kept chart, and the rights of the person can change after the drawing.
             if (drawn !== undefined && !(await canReadView({ readAccess, session: ctx.session }, drawn.view))) {
                 return ok({ shown: false as const, reason: "chart_not_drawn" as const });
             }
-            if (tab !== undefined && drawn === undefined) return ok({ shown: false as const, reason: "chart_has_no_view" as const });
+            if (tab !== null && drawn === undefined) return ok({ shown: false as const, reason: "chart_has_no_view" as const });
             if (tab === "open") {
                 const open = await readOpenView(readAccess, ctx);
                 const isShown = open?.kind === "table" && open.source.path === drawn?.view.source.path;
-                if (!isShown) return ok({ shown: false as const, reason: "not_in_the_open_tab" as const });
+                if (!isShown) return ok({ shown: false as const, ...NOT_IN_THE_OPEN_TAB });
             }
             const card =
                 drawn === undefined
                     ? buildPresentationCardData(chart === undefined ? content : { kind: "echart", ...chart })
-                    : figureCard(drawn, tab ?? null, ctx.invocationId);
+                    : figureCard(drawn, tab, ctx.invocationId);
             if (card === null) return ok({ shown: false as const, reason: "invalid_source" as const });
 
             await ctx.emit({
@@ -120,7 +127,7 @@ export function createShowUserTool({
                 data: card,
             });
 
-            return ok({ id: card.id });
+            return ok({ id: card.id, personGot: INLINE_KINDS.has(input.kind) ? "the content, in the chat" : personGotFrom(tab) });
         },
     });
 }

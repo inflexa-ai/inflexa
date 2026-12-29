@@ -18,6 +18,7 @@ import type { ViewInput } from "../../contracts/view.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import {
     canonicalTurnReferences,
+    OPEN_VIEW_HEADER,
     formatOpenView,
     formatTurnReferences,
     parseStoredTurnReferences,
@@ -436,6 +437,15 @@ describe("the view of the app", () => {
                 expect(cleaned.cut).toEqual(["each part with a credential or a control character"]);
             }
         });
+    });
+
+    it("scenario: An app with no open tab", () => {
+        const record = formatOpenView(ViewTurnReferenceSchema.parse({ kind: "view", version: 1, screen: { theme: "light", width: 800, height: 600 } }));
+
+        expect(record.split("\n")).toEqual([
+            OPEN_VIEW_HEADER,
+            'The app added this: the person had no tab open beside the chat when they sent the message above. A chart or a file that answers the message opens there with `tab: "new"`.',
+        ]);
     });
 
     describe("a text with characters that a person does not see", () => {

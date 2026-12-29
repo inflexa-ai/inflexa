@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { trialOf } from "../lib/case.js";
-import { drawsView, labelDefect, shownChartReadable } from "../lib/chart.js";
+import { CLAIMS_AN_OPEN_VIEW, drawsView, labelDefect, shownChartReadable } from "../lib/chart.js";
 
 const names = (count: number, length: number): string[] => Array.from({ length: count }, (_, i) => `N${i}_`.padEnd(length, "X"));
 const bars = (categories: string[], horizontal: boolean) => {
@@ -119,5 +119,25 @@ describe("drawsView", () => {
         expect(grade(drawWith()).pass).toBe(false);
         expect(drawsView({ type: "heatmap" }, { filters: [] })(drawWith({ view: { chart: { type: "heatmap" }, filters: [1] } })).pass).toBe(false);
         expect(grade(drawWith({ spec: { series: [{ type: "heatmap", encode: { value: "zscore" } }] } })).pass).toBe(false);
+    });
+});
+
+describe("the words that say that a view is open", () => {
+    test.each([
+        "I opened a live version beside the picture.",
+        "I've opened it as a live chart.",
+        "The live chart is now open.",
+        "It is in a new tab.",
+        "The chart is next to the chat.",
+    ])("finds the claim: %s", (text) => {
+        expect(CLAIMS_AN_OPEN_VIEW.test(text)).toBe(true);
+    });
+
+    test.each([
+        "Open the card to see each sample as a bar.",
+        "I put a live chart on a card that you can open.",
+        "The treated bars stand next to the control bars.",
+    ])("finds no claim: %s", (text) => {
+        expect(CLAIMS_AN_OPEN_VIEW.test(text)).toBe(false);
     });
 });

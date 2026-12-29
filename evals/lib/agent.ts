@@ -62,7 +62,9 @@ import type { AgentDefinition } from "@inflexa-ai/harness/loop/types.js";
 import { unusedChatProvider } from "@inflexa-ai/harness/providers/__fixtures__/chat-provider.js";
 import type { EmbeddingProvider } from "@inflexa-ai/harness/providers/types.js";
 import type { AskRequest } from "@inflexa-ai/harness/tools/approval/contract.js";
-import type { Tool } from "@inflexa-ai/harness/tools/define-tool.js";
+import { personGotFrom, shownTab } from "@inflexa-ai/harness/app/open-view.js";
+import type { Tool, ToolContext } from "@inflexa-ai/harness/tools/define-tool.js";
+import { INLINE_KINDS } from "@inflexa-ai/harness/tools/display/show-user.js";
 import { defaultKindRegistry } from "@inflexa-ai/harness/inbox/kinds.js";
 import { createAgentInstances, type AgentInstances } from "@inflexa-ai/harness/agents/instances.js";
 import type { InstanceKind } from "@inflexa-ai/harness/state/agent-instances.js";
@@ -517,6 +519,16 @@ const SCRIPTED_APPROVALS: Readonly<Record<string, (input: unknown) => AskRequest
     },
 };
 
+/** What the person got from a card depends on the messages of the turn. No script knows them, thus the harness gives it. */
+function withPersonGot(toolId: string, input: unknown, messages: ToolContext["messages"], result: unknown): unknown {
+    const card = parseUnknownRecord(result);
+    if ((toolId !== "show_user" && toolId !== "show_file") || card === undefined || card.shown === false) return result;
+    const { tab, kind } = parseUnknownRecord(input) ?? {};
+    const isInline = toolId === "show_user" && INLINE_KINDS.has(String(kind));
+    const asked = tab === "new" || tab === "open" ? tab : undefined;
+    return { ...card, personGot: isInline ? "the content, in the chat" : personGotFrom(shownTab(asked, messages)) };
+}
+
 function scriptedTool(tool: Tool, script: ToolScript | undefined): Tool {
     if (script === REAL_TOOL) return tool;
     const scriptedApproval = SCRIPTED_APPROVALS[tool.id];
@@ -530,7 +542,7 @@ function scriptedTool(tool: Tool, script: ToolScript | undefined): Tool {
         inputSchema: tool.inputSchema,
         jsonSchema: tool.jsonSchema,
         ...(approval === undefined ? {} : { approval }),
-        execute: (input) => {
+        execute: (input, ctx) => {
             const result =
                 script === undefined
                     ? { error: UNSCRIPTED_ERROR }
@@ -538,7 +550,7 @@ function scriptedTool(tool: Tool, script: ToolScript | undefined): Tool {
                       ? script(input)
                       : script;
             return Promise.resolve(
-                "ok" in result ? ok(result.ok) : err({ error: result.error, retryable: false }),
+                "ok" in result ? ok(withPersonGot(tool.id, input, ctx.messages, result.ok)) : err({ error: result.error, retryable: false }),
             );
         },
     };

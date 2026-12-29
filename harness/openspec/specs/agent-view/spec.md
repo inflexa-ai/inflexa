@@ -43,9 +43,27 @@ A filter MUST be one shape for tables and cells: a column with a set of values, 
 - **WHEN** the agent gives a locus for a table
 - **THEN** no card shows, and the result names the control and the kind
 
+### Requirement: The result of a card says what the person got
+
+An app with views sends a view with each message, also when no tab is open (`workbench-view`). A client that sends none, for example a terminal, has no place for a tab. When the newest message of the person holds no view, the card of `show_file` and of `show_user` MUST show with no tab, whatever tab the agent gives, and the call MUST NOT fail for the tab. A message that the system wrote, for example at the end of a run, MUST NOT count as the newest message.
+
+The result of a shown card MUST say what the person got: a view that opened beside the chat, the open view with the change, a card in the chat that they open, or the content in the chat. It is the one source of what the agent says about it. Thus the prompt of the chat and the descriptions of the tools MUST NOT say that a view opens beside the chat, they MUST NOT name the record of the open view, and the prompt MUST NOT name a tab. The rules about the open tab MUST be in that record, which comes only with a view.
+
+#### Scenario: The newest message comes from a client with no views
+
+- **GIVEN** an older message with an open table, and a newer message with no view
+- **WHEN** the agent shows a file with a view and the tab `new` or `open`
+- **THEN** the card holds the view and no tab, and the result says that the person got a card that they open
+
+#### Scenario: A client with no views gets a card
+
+- **GIVEN** a message with no view
+- **WHEN** the agent shows a drawn view with the tab `new` or `open`
+- **THEN** the card holds the picture and the live view with no tab, and the result says that the person got a card that they open
+
 ### Requirement: A change of the open view keeps what the agent does not name
 
-With the tab `open`, `show_file` MUST put the short form over the open view of the newest message of the person. When that message holds no view, no card MUST show, also when an older message holds one. Each member that the agent does not name MUST stay, also one end of an axis whose other end the agent gives. A limit of null MUST be the limit of the data. A new color MUST show each group again, and it MUST end the limits of the color scale, because both hold values of the color before. A slice MUST replace the point of the three planes. Another plane of a volume MUST end the slice and the camera, and the point MUST stay. New limits of the axes, and another map, MUST end the camera of the chart, because the camera hides them. A filter MUST replace the filters of its column only, and a filter with a column and no condition MUST remove them. A color by genes MUST keep the mean of the genes. The newest message MUST include one that came during the request that made the call. When the open tab does not show this file, shows it as another kind, or shows a file that the person of the session cannot read, no card MUST show, and the result MUST say so. Two forms of one path MUST name the same file.
+With the tab `open`, `show_file` MUST put the short form over the open view of the newest message of the person. When the view of that message has no open tab, no card MUST show, also when an older message has one. Each member that the agent does not name MUST stay, also one end of an axis whose other end the agent gives. A limit of null MUST be the limit of the data. A new color MUST show each group again, and it MUST end the limits of the color scale, because both hold values of the color before. A slice MUST replace the point of the three planes. Another plane of a volume MUST end the slice and the camera, and the point MUST stay. New limits of the axes, and another map, MUST end the camera of the chart, because the camera hides them. A filter MUST replace the filters of its column only, and a filter with a column and no condition MUST remove them. A color by genes MUST keep the mean of the genes. The newest message MUST include one that came during the request that made the call. When the open tab does not show this file, shows it as another kind, or shows a file that the person of the session cannot read, no card MUST show, and the result MUST say so. Two forms of one path MUST name the same file.
 
 Another image of a file MUST start with no state of the open image, but the saved regions stay hidden when they were. Another sheet of a workbook MUST start with no state of the open sheet: no filter, sort, search, selection, chart, or other control of the open sheet MUST stay. Each control that the agent gives with the new sheet MUST apply. The name of the open sheet MUST change nothing. An open view with no name of its sheet shows the first sheet, and each name of a sheet is another sheet there, because the view does not hold the name of the first sheet.
 
@@ -99,9 +117,9 @@ A color of a chart MUST change only the member that gives its colors. For a char
 - **WHEN** the agent changes the view and names the open sheet
 - **THEN** the filter, the sort, the search, and the chart stay
 
-#### Scenario: The newest message has no view
+#### Scenario: No tab is open
 
-- **GIVEN** an older message with an open table, and a newer message with no view
+- **GIVEN** an older message with an open table, and a newer message whose view has no open tab
 - **WHEN** the agent changes the open tab
 - **THEN** no card shows, and the result says that the open tab does not show this file
 
