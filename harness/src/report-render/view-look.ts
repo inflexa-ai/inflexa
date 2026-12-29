@@ -32,6 +32,10 @@ const isMarkChart = (chart: ViewChart): chart is MarkChart => MARK_CHARTS.has(ch
 
 const markChartOf = (chart: ViewChart): MarkChart | undefined => (isMarkChart(chart) ? chart : undefined);
 
+const isHorizontal = (chart: ViewChart): boolean => chartParts(chart).orientation === "horizontal";
+
+export const withAxesSwapped = (option: EchartOption): EchartOption => ({ ...option, xAxis: option.yAxis, yAxis: option.xAxis });
+
 /** The text sizes of a view, in pixels. */
 export const VIEW_TEXT_PX = { small: 10, medium: CHART_PAGE_TEXT_PX, large: 15 } as const;
 
@@ -99,7 +103,12 @@ export function drawSettings(derived: DerivedChart, input: LookInput): Result<Lo
     const leftOut = new Set(set);
     const listed = (): ViewFacts["leftOut"] => LEFT_OUT.filter((member) => leftOut.has(member));
     const marks = markChartOf(view.chart);
-    if (marks !== undefined) return drawMarkSettings(derived, marks, seriesGroups, input);
+    if (marks !== undefined) {
+        if (!isHorizontal(marks)) return drawMarkSettings(derived, marks, seriesGroups, input);
+        // The settings read the category on x and the value on y, as the view names them.
+        const upright = { ...derived, option: withAxesSwapped(derived.option) };
+        return drawMarkSettings(upright, marks, seriesGroups, input).map((looked) => ({ ...looked, option: withAxesSwapped(looked.option) }));
+    }
     if (!POINT_CHARTS.has(view.chart.type)) return ok({ option: derived.option, seriesRows: derived.seriesRows, seriesGroups, leftOut: listed() });
 
     const chosen = checkedRows(view.labels.points, view, table);
@@ -273,7 +282,10 @@ function markExtents(option: EchartOption, chart: MarkChart, { table, shown }: L
     const numberIn = (value: unknown): number => toNumber(value) ?? Number.NaN;
     switch (chart.type) {
         case "bar":
-            return pairs.flat().map(([, value]) => [ANYWHERE, [Math.min(0, numberIn(value)), Math.max(0, numberIn(value))]]);
+            return pairs
+                .flat()
+                .map((pair) => pair[isHorizontal(chart) ? 0 : 1])
+                .map((value) => [ANYWHERE, [Math.min(0, numberIn(value)), Math.max(0, numberIn(value))]]);
         case "stacked-bar":
         case "normalized-bar": {
             const ends: [number, number][] = [];

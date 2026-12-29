@@ -14,7 +14,7 @@
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import { type ChartType } from "./chart-types.js";
+import { CHART_ORIENTATIONS, type ChartType } from "./chart-types.js";
 import { MAX_REGION_CORNERS, MIN_REGION_CORNERS, RegionPointSchema, VOLUME_PLANES } from "./file-regions.js";
 import {
     boxRule,
@@ -254,9 +254,19 @@ export const VIEW_CHARTS = {
             low: column("The lower end of the error bar, with `high`.").optional(),
             high: column().optional(),
             tests: testTable,
+            orientation: z
+                .enum(CHART_ORIENTATIONS)
+                .optional()
+                .describe(
+                    "`horizontal` for long names of the categories, for example gene sets: vertical bars cut them. It takes one row for each bar. `x` stays the category, and `y` the value.",
+                ),
         })
         .refine(bothLimits, LONE_LIMIT)
-        .refine(categoryHasGroup, LONE_CATEGORY),
+        .refine(categoryHasGroup, LONE_CATEGORY)
+        .refine(({ orientation, tests }) => orientation !== "horizontal" || tests === undefined, {
+            message: "`tests` draw over vertical bars only.",
+            path: ["orientation"],
+        }),
     line: z.strictObject({
         type: z.literal("line").describe("One row for each point of each line."),
         x: column(),

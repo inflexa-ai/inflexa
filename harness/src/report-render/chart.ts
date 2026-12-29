@@ -1176,6 +1176,14 @@ function deriveMeanBars(
     const { x, y, categories } = axes.value;
     const buckets = slotBuckets(block, rows, x, y);
     if (![...buckets.values()].some(({ values }) => values.length > 1)) return ok(undefined);
+    if (block.orientation === "horizontal") {
+        return err(
+            problem(
+                block.id,
+                "A horizontal bar takes one row for each bar. Give a table of the means, or leave the orientation out for the mean with its standard deviation.",
+            ),
+        );
+    }
     const layout = slotGroupsOf(block, rows, categories);
     if (layout.isErr()) return err(layout.error);
     const { groups } = layout.value;

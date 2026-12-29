@@ -35,3 +35,6 @@ export const CHART_TYPES = [
 ] as const;
 
 export type ChartType = (typeof CHART_TYPES)[number];
+
+/** The arrangement of bars. `x` stays the category in both. */
+export const CHART_ORIENTATIONS = ["vertical", "horizontal"] as const;

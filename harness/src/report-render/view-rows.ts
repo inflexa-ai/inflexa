@@ -93,15 +93,24 @@ type ChartParts = {
     readonly arrangement: Extract<ViewChart, { type: "histogram" }>["arrangement"];
     readonly tests: Extract<ViewChart, { type: "bar" | "box" }>["tests"];
     readonly donut: boolean | undefined;
+    readonly orientation: Extract<ViewChart, { type: "bar" }>["orientation"];
     readonly track: Extract<ViewChart, { type: "lollipop" }>["track"];
     /** The members that name a column of the table. */
     readonly encoding: Readonly<Record<string, string | string[] | undefined>>;
 };
 
 export function chartParts(chart: ViewChart): ChartParts {
-    const absent = { trees: undefined, thresholds: undefined, arrangement: undefined, tests: undefined, track: undefined, donut: undefined };
-    const { type, trees, thresholds, arrangement, tests, track, donut, ...encoding } = { ...absent, ...chart };
-    return { type, trees, thresholds, arrangement, tests, track, donut, encoding };
+    const absent = {
+        trees: undefined,
+        thresholds: undefined,
+        arrangement: undefined,
+        tests: undefined,
+        track: undefined,
+        donut: undefined,
+        orientation: undefined,
+    };
+    const { type, trees, thresholds, arrangement, tests, track, donut, orientation, ...encoding } = { ...absent, ...chart };
+    return { type, trees, thresholds, arrangement, tests, track, donut, orientation, encoding };
 }
 
 /** The columns that a chart reads from its table, without the ones of its trees and of its tests. */
