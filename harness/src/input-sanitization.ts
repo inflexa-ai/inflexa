@@ -583,7 +583,7 @@ function isSecretName(name: string): boolean {
 
 const SECRET_FIELD_MARKER = "[REDACTED: Secret Field]";
 const SECRET_ASSIGNMENT_MARKER = "[REDACTED: Secret Assignment]";
-const PASSWORD_MARKER = "[REDACTED: Password]";
+const REDACTED_PASSWORD = "[REDACTED: Password]";
 const SECRET_FLAG_MARKER = "[REDACTED: Secret Flag]";
 
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- an argv element that is a long option, `--name`, with no value in it. The name is bounded, thus the test of an element is bounded.
@@ -601,7 +601,7 @@ function redactArgvValues(array: readonly unknown[]): unknown[] {
     return array.map((element, index) => {
         const before = array[index - 1];
         if (typeof element !== "string" || typeof before !== "string") return redactSecretFields(element);
-        if (before === "-u" || before === "--user") return element.replace(ARGV_CREDENTIAL, `$1:${PASSWORD_MARKER}`);
+        if (before === "-u" || before === "--user") return element.replace(ARGV_CREDENTIAL, `$1:${REDACTED_PASSWORD}`);
         const flag = ARGV_FLAG.exec(before);
         if (flag?.[1] !== undefined && isSecretName(flag[1]) && !element.startsWith("--")) return SECRET_FLAG_MARKER;
         return element;
@@ -733,13 +733,13 @@ function redactNameValuePairs(text: string): string {
  */
 export function redactSecretForms(text: string): string {
     const withoutKeys = redactPrivateKeyBlocks(text);
-    const withoutUrlPasswords = withoutKeys.replace(URL_PASSWORD, `$1:${URL_PASSWORD_MARKER}@`);
-    const withoutUserOptions = withoutUrlPasswords.replace(
+    const withRedactedUrls = withoutKeys.replace(URL_PASSWORD, `$1:${URL_PASSWORD_MARKER}@`);
+    const withoutUserOptions = withRedactedUrls.replace(
         USER_OPTION,
         (_whole, lead: string, option: string, joint: string, double: string | undefined, single: string | undefined, bare: string | undefined) => {
             const quote = double !== undefined ? '"' : single !== undefined ? "'" : "";
             const user = double ?? single ?? bare ?? "";
-            return `${lead}${option}${joint}${quote}${user}:${PASSWORD_MARKER}${quote}`;
+            return `${lead}${option}${joint}${quote}${user}:${REDACTED_PASSWORD}${quote}`;
         },
     );
     const withoutCookies = withoutUserOptions.replace(COOKIE_HEADER, `$1$2$3${COOKIE_MARKER}`);
