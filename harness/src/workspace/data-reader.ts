@@ -8,9 +8,10 @@
 import { err, ok, Result, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
-import type { RegionPair, RegionPlace } from "../contracts/file-regions.js";
+import type { RegionPair, RegionPlace, RegionPoint } from "../contracts/file-regions.js";
 import type { RowCondition } from "../contracts/view.js";
 import { parseJsonAs } from "../lib/parse-json.js";
+import { readBytesUpTo } from "../lib/read-body.js";
 import type { FileAtVersion, ReadRoot } from "./host-files.js";
 import type { ViewSession } from "./project-view.js";
 
@@ -25,9 +26,17 @@ export type DataReaderFilter = Exclude<RowCondition, MapCondition> | (Omit<MapCo
 /** Some bases of a sequence of a genome. They count from 1, and both ends are in it. */
 export type GenomePlace = { readonly sequence: string; readonly from: number; readonly to: number };
 
-/** The reads of the contract that an agent uses. Each one gives JSON. */
+/** `limit` is the most cells of the answer. All reads with one limit give the same cells in the same order. */
+type CellsRead = { readonly limit: number } & (
+    | { readonly kind: "map"; readonly map: string }
+    | { readonly kind: "column"; readonly column: string }
+    | { readonly kind: "feature"; readonly feature: string; readonly part: number }
+);
+
+/** The reads of the contract that an agent uses. */
 export type DataReaderRead =
-    | { readonly kind: "facts" }
+    /** `limit` is the one of the reads of cells that come after it, because the count of the parts of a gene depends on it. */
+    | { readonly kind: "facts"; readonly limit?: number }
     | { readonly kind: "features"; readonly text: string }
     | {
           readonly kind: "aggregate";
@@ -69,7 +78,25 @@ export type DataReaderRead =
           readonly exclude: boolean;
           readonly objects: { readonly channel: number; readonly width: readonly [number, number]; readonly dark: boolean } | null;
           readonly part: number;
-      };
+      }
+    | {
+          readonly kind: "picture";
+          readonly image: string;
+          readonly plane: number;
+          readonly time: number;
+          /** In pixels of the full image, or null for the whole image. */
+          readonly box: { readonly x: RegionPair; readonly y: RegionPair } | null;
+          /** None for an image of colors. A null range comes from the values of the image. */
+          readonly channels: readonly { readonly channel: number; readonly color: string; readonly range: RegionPair | null; readonly ground: boolean }[];
+      }
+    | {
+          readonly kind: "slice";
+          readonly plane: VolumeRegionPlace["plane"];
+          /** The number of the slice, a point on it in mm of the patient, or null for the middle one. */
+          readonly at: number | RegionPoint | null;
+          readonly window: RegionPair | null;
+      }
+    | CellsRead;
 
 export type DataReaderFault =
     /** A file is not at the asked version any more. */
@@ -100,26 +127,47 @@ export type DataReaderQuestion = {
     readonly signal: AbortSignal;
 };
 
+/** The answer of a read whose numbers come as bytes. */
+export type DataReaderBytes = { readonly type: typeof BYTES_TYPE; readonly bytes: Uint8Array };
+const BYTES_TYPE = "application/octet-stream";
+/** The reader stops at 5,000,000 bytes. */
+const MAX_ANSWER_BYTES = 6 * 1024 * 1024;
+
 /**
- * Ask one read about files that `ReadAccess` decided. The value is the JSON of the answer, and the caller parses it.
+ * Ask one read about files that `ReadAccess` decided. The value is the JSON of the answer, or {@link DataReaderBytes}, and the caller parses it.
  *
  * The host decides the right of the person again at each question, because a person can lose it between two parts. An `ok` answer
  * is about the asked versions only: a host whose files can change in place checks each version after the read too.
  */
 export type AskDataReader = (session: ViewSession, question: DataReaderQuestion) => ResultAsync<unknown, DataReaderFault>;
 
-/** The body of a request to the reader. Only the variants have a limit, and the contract asks for one in each request. */
+/** The body of a request to the reader. The contract asks for a limit in each request, and only some reads use it. */
 export function dataReaderBody(grant: string, read: DataReaderRead): string {
-    if (read.kind !== "variants") return JSON.stringify({ grant, limit: 1, read });
-    const { listed, ...asked } = read;
-    return JSON.stringify({ grant, limit: listed, read: asked });
+    if (read.kind === "variants") {
+        const { listed, ...asked } = read;
+        return JSON.stringify({ grant, limit: listed, read: asked });
+    }
+    if (read.kind === "facts" || read.kind === "map" || read.kind === "column" || read.kind === "feature") {
+        const { limit = 1, ...asked } = read;
+        return JSON.stringify({ grant, limit, read: asked });
+    }
+    return JSON.stringify({ grant, limit: 1, read });
 }
 
 const ReaderErrorSchema = z.object({ error: z.string() });
 
 /** The answer of the reader to a request with {@link dataReaderBody}. It rejects when the body of the answer breaks off. */
 export async function dataReaderAnswer(response: Response): Promise<Result<unknown, DataReaderFault>> {
-    const text = await response.text();
+    const type = response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase();
+    const isBytes = response.ok && type === BYTES_TYPE;
+    if (!isBytes && type !== "application/json") {
+        await response.body?.cancel();
+        return err({ type: "unavailable", message: `The data reader gave no answer of its contract (status ${response.status}).` });
+    }
+    const { bytes, whole } = await readBytesUpTo(response, MAX_ANSWER_BYTES);
+    if (!whole) return err({ type: "too_large" });
+    if (isBytes) return ok({ type: BYTES_TYPE, bytes } satisfies DataReaderBytes);
+    const text = bytes.toString("utf8");
     if (response.ok) return ok(parseJsonAs(text, z.looseObject({})));
     const error = errorOf(text) ?? `status ${response.status}`;
     switch (error) {
@@ -140,7 +188,7 @@ export async function dataReaderAnswer(response: Response): Promise<Result<unkno
     }
 }
 
-/** The error that the reader names. A gateway between can answer with no JSON. */
+/** The error that the reader names. A gateway between can answer with other JSON. */
 function errorOf(text: string): string | undefined {
     const parsed = Result.fromThrowable(() => parseJsonAs(text, ReaderErrorSchema))();
     return parsed.isOk() ? parsed.value.error : undefined;

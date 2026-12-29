@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
 import { err, ok, ResultAsync } from "neverthrow";
+import { z } from "zod";
 
-import { dataReaderAnswer, type AskDataReader, type DataReaderFault } from "../../../workspace/data-reader.js";
+import { parseJsonAs } from "../../../lib/parse-json.js";
+import { dataReaderAnswer, dataReaderBody, type AskDataReader, type DataReaderFault } from "../../../workspace/data-reader.js";
 import { readToolCallRecord } from "../../define-tool.js";
 import { ctx, depsOver, QUICK, reader, type Answer } from "../__fixtures__/data-reader.js";
 import { READS_AT_ONCE } from "../data-reader-tool.js";
@@ -378,5 +380,41 @@ describe("dataReaderAnswer", () => {
             grant_invalid: "unavailable",
         });
         expect((await dataReaderAnswer(new Response("<html>", { status: 500 })))._unsafeUnwrapErr()).toMatchObject({ type: "unavailable" });
+    });
+
+    test("the limit of a read is beside it, and never in it", () => {
+        const bodyOf = (read: Parameters<typeof dataReaderBody>[1]): unknown => parseJsonAs(dataReaderBody("g", read), z.looseObject({}));
+        expect(bodyOf({ kind: "map", map: "umap", limit: 9 })).toEqual({ grant: "g", limit: 9, read: { kind: "map", map: "umap" } });
+        expect(bodyOf({ kind: "slice", plane: "axial", at: null, window: null })).toMatchObject({ limit: 1 });
+    });
+
+    test("an answer above 6 MiB stops the read", async () => {
+        for (const type of ["application/json", "application/octet-stream"]) {
+            let given = 0;
+            const endless = new ReadableStream<Uint8Array>({
+                pull: (controller) => {
+                    given += 1;
+                    controller.enqueue(new Uint8Array(1024 * 1024));
+                    if (given === 40) controller.close();
+                },
+            });
+            const answer = await dataReaderAnswer(new Response(endless, { headers: { "Content-Type": type } }));
+            expect(answer._unsafeUnwrapErr()).toEqual({ type: "too_large" });
+            expect(given).toBeLessThan(12);
+        }
+    });
+
+    test("the type of an answer tells its form, also for an error", async () => {
+        const typed = (body: string, type: string, status = 200): Response => new Response(body, { status, headers: { "Content-Type": type } });
+        expect((await dataReaderAnswer(typed('{"a":1}', "application/json; charset=utf-8")))._unsafeUnwrap()).toEqual({ a: 1 });
+        const given = (await dataReaderAnswer(typed("abc", "application/octet-stream")))._unsafeUnwrap();
+        expect(given).toEqual({ type: "application/octet-stream", bytes: new TextEncoder().encode("abc") });
+        // A page between the host and the reader is no answer, whatever its text says.
+        for (const response of [
+            typed('{"a":1}', "text/html"),
+            typed('{"error":"unsupported"}', "text/html", 422),
+            typed('{"error":"busy"}', "application/octet-stream", 503),
+        ])
+            expect((await dataReaderAnswer(response))._unsafeUnwrapErr()).toMatchObject({ type: "unavailable" });
     });
 });
