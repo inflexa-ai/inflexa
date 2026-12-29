@@ -242,7 +242,7 @@ The run agent is a child of the analysis, thus its parent is the person: each pe
 
 ### Requirement: A chat helps the person with the ask on request
 
-A chat gets the ask only from the person, for example from the request for help of the card of the ask, which carries the question. `suggest_answer({ to, text })` of the chat MUST put the suggestion on the open ask, and `openAsksOf` MUST give it. It MUST NOT answer the ask.
+A chat gets the ask only from the person, for example from the request for help of the card of the ask, which carries the question. `suggest_answer({ to, text })` of the chat MUST put the suggestion on the open ask, and `openAsksOf` MUST give it. It MUST NOT answer the ask. The description of the tool MUST say that the run agent gets only the text, thus an assumption of the answer stands in it.
 
 #### Scenario: The chat suggests an answer
 
