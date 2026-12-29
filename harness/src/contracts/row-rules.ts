@@ -8,6 +8,8 @@
 import { z } from "zod";
 
 export const MAX_LASSO_CORNERS = 64;
+/** The rows that one filter names, and the values of one filter. */
+export const MAX_FILTER_ITEMS = 100;
 
 // A refinement and not `min(1)`: the tools of each request carry this schema many times, and `minLength` tells a model nothing.
 export const nonEmpty = z.string().refine((text) => text !== "", "Give a text that is not empty.");

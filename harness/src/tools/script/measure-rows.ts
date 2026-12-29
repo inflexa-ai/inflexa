@@ -10,10 +10,11 @@
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
+import type { CellGroupsPlace } from "../../contracts/file-regions.js";
 import { MAX_VIEW_FILTERS, RowConditionSchema, type RowCondition } from "../../contracts/view.js";
 import { allWithConcurrency } from "../../lib/async-utils.js";
 import type { DataReaderFilter } from "../../workspace/data-reader.js";
-import { defineTool, type Tool, type WithToolCallRecord } from "../define-tool.js";
+import { defineTool, type Tool, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import {
     allParts,
     answerAboutFiles,
@@ -263,6 +264,8 @@ async function missingNames(ask: AskFile, question: Question, facts: Facts): Pro
     const columns = new Set(facts.columns.map(({ name }) => name));
     if (facts.source.kind === "cells" && facts.source.index !== null) columns.add(facts.source.index);
     const genes = [...new Set([...question.measures, ...namesOfFilters(question.filters)])].filter((name) => !columns.has(name));
+    // The file has each name of the question, thus the file itself is gone.
+    if (genes.length === 0) return { type: "not_found" };
     const searched = await allWithConcurrency(
         genes.slice(0, ERROR_NAMES).map((name) => async () => ({ name, near: await ask({ kind: "features", text: name }, NamesSchema) })),
         READS_AT_ONCE,
@@ -316,6 +319,43 @@ const REFUSED: RefusedReads = {
         "the question needs more of the file than the data reader can hold; ask for fewer measures or for a `by` with fewer groups, or let an analysis run answer it",
     unsupported: "the data reader does not open this file; an analysis run reads it",
 };
+
+/** Whether a file has the groups of a region. `not_read` is a file that the data reader does not open, which proves no absence. */
+export type CellGroupsCheck =
+    | { readonly status: "ok" }
+    | { readonly status: "wrong"; readonly message: string }
+    | { readonly status: "not_read"; readonly detail: string };
+
+export async function checkCellGroups(
+    deps: DataReaderToolDeps,
+    ctx: Pick<ToolContext, "session" | "signal">,
+    { path, place: { column, values } }: { readonly path: string; readonly place: CellGroupsPlace },
+): Promise<Result<CellGroupsCheck, ToolError>> {
+    return answerAboutFiles(deps, DEFAULT_DATA_READER_TOOL_OPTS, ctx, {
+        path,
+        refused: REFUSED,
+        answerOf: async (ask): Promise<Result<CellGroupsCheck, Failure>> => {
+            const facts = await ask({ kind: "facts" }, z.looseObject({ viewer: z.string() }));
+            if (facts.isOk() && facts.value.viewer !== "cells")
+                return ok({
+                    status: "wrong",
+                    message: "the file has no cells, thus it has no groups of cells",
+                });
+            const answer = await answerOf(ask, { by: column, measures: [], filters: [{ kind: "set", column, values: [...values], exclude: false }] }, undefined);
+            if (answer.isErr()) {
+                if (answer.error.type === "refused") return ok({ status: "wrong", message: answer.error.message });
+                return answer.error.type === "unsupported" ? ok({ status: "not_read", detail: REFUSED.unsupported }) : err(answer.error);
+            }
+            const names = new Set(answer.value.groups.flatMap(({ name }) => (name === null ? [] : [name])));
+            const missing = values.filter((value) => !names.has(value));
+            if (missing.length === 0) return ok({ status: "ok" });
+            return ok({
+                status: "wrong",
+                message: `the column ${quoted(column)} has no group ${namesText(missing)}; \`measure_rows\` by this column gives its groups`,
+            });
+        },
+    });
+}
 
 export function createMeasureRowsTool(
     deps: DataReaderToolDeps,

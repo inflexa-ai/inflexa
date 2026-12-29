@@ -11,6 +11,7 @@ import { REGION_UNITS } from "../../../prompts/region-units.js";
 import { listFileRegions, makeFileRegion, type RegionFile } from "../../../state/file-regions.js";
 import { memoryHost } from "../../../workspace/__fixtures__/read-access.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
+import type { AskDataReader } from "../../../workspace/data-reader.js";
 import type { HostFiles } from "../../../workspace/host-files.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../workspace/project-view.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
@@ -60,6 +61,7 @@ const TREE = {
     "series/IM10": "x",
     "de.csv": DE,
     "book.xlsx": "x",
+    "blood.h5ad": "x",
 };
 const keyOf = (path: string): string => `key of ${path}`;
 const workspaceOver = (files: HostFiles) => createWorkspaceFilesystem({ files, resolveProjectView: () => Promise.resolve(view) });
@@ -131,6 +133,46 @@ describe("read_file_regions", () => {
         expect(await read("p-out", "/project/src2/a.tif")).toEqual({ status: "out_of_scope", path: "/project/src2/a.tif" });
         expect(await read("p-out", "/project/src1/none.tif")).toEqual({ status: "not_found", path: "/project/src1/none.tif" });
         expect(await read("p-out", "/project")).toEqual({ status: "not_found", path: "/project" });
+    });
+});
+
+/** `count` triangles, each one at its own place. */
+const triangles = (count: number): [number, number][][] =>
+    Array.from({ length: count }, (_, at) => [
+        [20 * at, 0],
+        [20 * at + 9, 0],
+        [20 * at + 9, 9],
+    ]);
+
+describe("read_file_regions on many outlines and groups of cells", () => {
+    it("scenario: A region of many outlines in a list", async () => {
+        const place: RegionPlace = { ...image, moreOutlines: triangles(49) };
+        const region = await drawn(onDrive("p-outlines", "a.tif"), "Largest nuclei", place);
+        await drawn(onDrive("p-outlines", "a.tif"), "Five", { ...image, moreOutlines: triangles(4) });
+
+        const listed = await read("p-outlines", "/project/src1/a.tif");
+        expect(listed).toMatchObject({
+            regions: [
+                { place: { ...image, moreOutlines: triangles(4) }, hiddenOutlines: 45 },
+                { name: "Five", place: { ...image, moreOutlines: triangles(4) } },
+            ],
+        });
+        expect(listed.status === "ok" ? listed.regions[1] : listed).not.toHaveProperty("hiddenOutlines");
+
+        const { ctx } = contextOf("p-outlines");
+        const one = await createReadFileRegionsTool({ workspaceFs, pool }).execute({ path: "/project/src1/a.tif", region: region.id }, ctx);
+        const found = one._unsafeUnwrap();
+        expect(found.status === "ok" ? found.regions[0]?.place : undefined).toEqual(place);
+        expect(JSON.stringify(found)).not.toContain("hiddenOutlines");
+    });
+
+    it("gives the first names of a region of many groups, with what its place means", async () => {
+        const values = Array.from({ length: 25 }, (_, at) => String(at));
+        await drawn(onDrive("p-groups", "blood.h5ad"), "Many", { kind: "cell_groups", column: "leiden", values });
+        expect(await read("p-groups", "/project/src1/blood.h5ad")).toMatchObject({
+            regions: [{ place: { kind: "cell_groups", column: "leiden", values: values.slice(0, 20) }, hiddenNames: 5 }],
+            units: { cell_groups: REGION_UNITS.cell_groups },
+        });
     });
 });
 
@@ -223,7 +265,7 @@ describe("the keys of the host at a read", () => {
 
 describe("draw_file_region", () => {
     const path = "/project/src1/a.tif";
-    const drawWith = (canMakeRegion: CanMakeRegion) => createDrawFileRegionTool({ workspaceFs, pool, canMakeRegion });
+    const drawWith = (canMakeRegion: CanMakeRegion) => createDrawFileRegionTool({ workspaceFs, pool, canMakeRegion, askDataReader: undefined });
     const yes: CanMakeRegion = () => okAsync(true);
 
     it("scenario: A person who asks for a region", async () => {
@@ -243,6 +285,118 @@ describe("draw_file_region", () => {
         expect(asked).toEqual([ctx.session]);
         expect(emitted).toEqual([{ type: "data-file-region", source: ctx.session.provenance, data: { path, region } }]);
         expect(ChatPartSchema.safeParse({ type: "data-file-region", path, region }).success).toBe(true);
+    });
+
+    it("scenario: Many outlines from one request", async () => {
+        const { ctx, emitted } = contextOf("p-nuclei");
+        const place: RegionPlace = { ...image, moreOutlines: triangles(49) };
+
+        const result = (await drawWith(yes).execute({ path, name: "Largest nuclei", place }, ctx))._unsafeUnwrap();
+
+        expect(result.status).toBe("ok");
+        const regions = (await listFileRegions(pool, onDrive("p-nuclei", "a.tif")))._unsafeUnwrap();
+        expect(regions.map((region) => region.place)).toEqual([place]);
+        expect(emitted).toEqual([{ type: "data-file-region", source: ctx.session.provenance, data: { path, region: regions[0] } }]);
+    });
+
+    describe("groups of cells", () => {
+        const blood = "/project/src1/blood.h5ad";
+        const groupsOf = (column: string, ...values: string[]): RegionPlace => ({ kind: "cell_groups", column, values });
+        const facts = {
+            ...{ viewer: "cells", cells: 9, index: null, maps: [] },
+            columns: [
+                { name: "cell_type", kind: "groups" },
+                { name: "n_counts", kind: "values" },
+            ],
+        };
+        const counted = { matching: 9, parts: 1, groups: ["B cells", "NK cells"].map((name) => ({ name, count: 3, measures: [] })) };
+        /** The reader of a file with these groups, which gives only the ones that the conditions name. */
+        const reader: AskDataReader = (_session, { read: asked }) => {
+            if (asked.kind !== "aggregate") return okAsync(facts);
+            const named = new Set(asked.filters.flatMap((filter) => (filter.kind === "set" ? filter.values : [])));
+            return okAsync({ ...counted, groups: counted.groups.filter(({ name }) => named.has(name)) });
+        };
+        const drawOn = async (projectId: string, file: string, place: RegionPlace, askDataReader: AskDataReader | undefined) => {
+            const { ctx, emitted } = contextOf(projectId);
+            const tool = createDrawFileRegionTool({ workspaceFs, pool, canMakeRegion: yes, askDataReader });
+            return { result: (await tool.execute({ path: file, name: "Mine", place }, ctx))._unsafeUnwrap(), emitted };
+        };
+        const placesOf = async (file: RegionFile) => (await listFileRegions(pool, file))._unsafeUnwrap().map(({ place }) => place);
+
+        it("scenario: Two clusters", async () => {
+            const place = groupsOf("cell_type", "B cells", "NK cells");
+            const { result } = await drawOn("p-two-groups", blood, place, reader);
+            expect(result).toMatchObject({ status: "ok", today: undefined });
+            expect(await placesOf(onDrive("p-two-groups", "blood.h5ad"))).toEqual([place]);
+        });
+
+        it.each([
+            ["an absent name", groupsOf("cell_type", "NK", "B cells"), ['no group "NK";', "measure_rows"]],
+            ["a column of values", groupsOf("n_counts", "3"), ['the column "n_counts" has no group "3"', "measure_rows"]],
+            ["an absent column", groupsOf("leiden", "3"), ['no column "leiden"', '"cell_type"']],
+        ] as const)("scenario: A cluster that the file does not have: %s", async (_case, place, said) => {
+            const { result, emitted } = await drawOn("p-wrong-group", blood, place, reader);
+            for (const text of said) expect(result.status === "not_in_the_table" ? result.message : result.status).toContain(text);
+            expect(await placesOf(onDrive("p-wrong-group", "blood.h5ad"))).toEqual([]);
+            expect(emitted).toEqual([]);
+        });
+
+        it("scenario: A table has no groups of cells", async () => {
+            const table: AskDataReader = (session, question) =>
+                question.read.kind === "facts"
+                    ? okAsync({
+                          viewer: "table",
+                          tables: [
+                              {
+                                  name: "",
+                                  rows: 9,
+                                  columns: [{ name: "cell_type", kind: "text" }],
+                              },
+                          ],
+                      })
+                    : reader(session, question);
+            const { result } = await drawOn("p-table-group", blood, groupsOf("cell_type", "B cells"), table);
+            expect(result.status === "not_in_the_table" ? result.message : result.status).toContain("the file has no cells");
+            expect(await placesOf(onDrive("p-table-group", "blood.h5ad"))).toEqual([]);
+        });
+
+        it.each(["out_of_scope", "too_large", "not_found"] as const)("scenario: A read that fails: %s", async (type) => {
+            const failing: AskDataReader = (_session, { read: asked }) => (asked.kind === "facts" ? okAsync(facts) : errAsync({ type }));
+            const { ctx, emitted } = contextOf("p-failed");
+            const tool = createDrawFileRegionTool({ workspaceFs, pool, canMakeRegion: yes, askDataReader: failing });
+            const refused = await tool.execute({ path: blood, name: "Mine", place: groupsOf("cell_type", "NK cells") }, ctx);
+            expect(refused._unsafeUnwrapErr().error).toStartWith("the region was not drawn: ");
+            expect(await placesOf(onDrive("p-failed", "blood.h5ad"))).toEqual([]);
+            expect(emitted).toEqual([]);
+        });
+
+        it("scenario: A person who loses the right while the tool reads", async () => {
+            let permitted = true;
+            const slow: AskDataReader = (_session, { read: asked }) => {
+                permitted = false;
+                return okAsync(asked.kind === "facts" ? facts : counted);
+            };
+            const { ctx } = contextOf("p-late");
+            const tool = createDrawFileRegionTool({ workspaceFs, pool, canMakeRegion: () => okAsync(permitted), askDataReader: slow });
+            const result = (await tool.execute({ path: blood, name: "Mine", place: groupsOf("cell_type", "NK cells") }, ctx))._unsafeUnwrap();
+            expect(result.status).toBe("not_permitted");
+            expect(await placesOf(onDrive("p-late", "blood.h5ad"))).toEqual([]);
+        });
+
+        it("scenario: A store that the data reader does not open", async () => {
+            const place = groupsOf("cell_type", "NK");
+            const unchecked = { status: "ok", today: { status: "not_read" } };
+            expect((await drawOn("p-store", "/project/src1/cells.zarr", place, reader)).result).toMatchObject(unchecked);
+            expect((await drawOn("p-no-reader", blood, place, undefined)).result).toMatchObject(unchecked);
+            const closed: AskDataReader = () => errAsync({ type: "unsupported" });
+            expect((await drawOn("p-closed", blood, place, closed)).result).toMatchObject(unchecked);
+            for (const [projectId, file] of [
+                ["p-store", "cells.zarr/.zgroup"],
+                ["p-no-reader", "blood.h5ad"],
+                ["p-closed", "blood.h5ad"],
+            ] as const)
+                expect(await placesOf(onDrive(projectId, file))).toEqual([place]);
+        });
     });
 
     it("scenario: Genes that the person asks for", async () => {
@@ -270,14 +424,34 @@ describe("draw_file_region", () => {
     it("scenario: A cancel during the read of the table", async () => {
         const canceled = new AbortController();
         const { ctx, emitted } = contextOf("p-canceled");
-        const tool = drawWith(() => {
-            canceled.abort(new DOMException("stop", "AbortError"));
-            return okAsync(true);
-        });
+        const canceling: typeof workspaceFs = {
+            ...workspaceFs,
+            readFile: (...args) => {
+                canceled.abort(new DOMException("stop", "AbortError"));
+                return workspaceFs.readFile(...args);
+            },
+        };
+        const tool = createDrawFileRegionTool({ workspaceFs: canceling, pool, canMakeRegion: yes, askDataReader: undefined });
         const drawing = tool.execute({ path: table, name: "Mine", place: genes("G1") }, { ...ctx, signal: canceled.signal });
         await expect(drawing).rejects.toMatchObject({ name: "AbortError", message: "stop" });
         expect((await listFileRegions(pool, onDrive("p-canceled", "de.csv")))._unsafeUnwrap()).toEqual([]);
         expect(emitted).toEqual([]);
+    });
+
+    it("a cancel during the question for the key writes nothing", async () => {
+        const canceled = new AbortController();
+        const { ctx } = contextOf("p-canceled-key");
+        const files: HostFiles = {
+            ...host,
+            fileKeysOf: (...args) => {
+                canceled.abort(new DOMException("stop", "AbortError"));
+                return host.fileKeysOf(...args);
+            },
+        };
+        const tool = createDrawFileRegionTool({ workspaceFs: workspaceOver(files), pool, canMakeRegion: yes, askDataReader: undefined });
+        const drawing = tool.execute({ path, name: "Mine", place: image }, { ...ctx, signal: canceled.signal });
+        await expect(drawing).rejects.toMatchObject({ name: "AbortError" });
+        expect((await listFileRegions(pool, onDrive("p-canceled-key", "a.tif")))._unsafeUnwrap()).toEqual([]);
     });
 
     it("scenario: A person who can only read", async () => {
@@ -313,7 +487,7 @@ describe("draw_file_region", () => {
 
     it("scenario: An output of a step that runs", async () => {
         const { ctx, emitted } = contextOf("p-running");
-        const tool = createDrawFileRegionTool({ workspaceFs: workspaceOver(keyedHost({})), pool, canMakeRegion: yes });
+        const tool = createDrawFileRegionTool({ workspaceFs: workspaceOver(keyedHost({})), pool, canMakeRegion: yes, askDataReader: undefined });
 
         const result = (await tool.execute({ path, name: "x", place: image }, ctx))._unsafeUnwrap();
 
@@ -331,7 +505,8 @@ describe("draw_file_region", () => {
                 return okAsync({ kind: "ok", files: [{ status: "key", fileKey: "made" }] });
             },
         };
-        const drawAs = (permitted: boolean) => createDrawFileRegionTool({ workspaceFs: workspaceOver(files), pool, canMakeRegion: () => okAsync(permitted) });
+        const drawAs = (permitted: boolean) =>
+            createDrawFileRegionTool({ workspaceFs: workspaceOver(files), pool, canMakeRegion: () => okAsync(permitted), askDataReader: undefined });
         const { ctx } = contextOf("p-made");
 
         expect((await drawAs(false).execute({ path, name: "x", place: image }, ctx))._unsafeUnwrap().status).toBe("not_permitted");
@@ -368,7 +543,7 @@ describe("draw_file_region", () => {
         const wide = workspaceOver(
             memoryHost({ "de.csv": ["gene", ...(long.rule.kind === "values" ? long.rule.values : [])].join("\n") }, {}, { "de.csv": keyOf("de.csv") }).host,
         );
-        const tool = createDrawFileRegionTool({ workspaceFs: wide, pool, canMakeRegion: yes });
+        const tool = createDrawFileRegionTool({ workspaceFs: wide, pool, canMakeRegion: yes, askDataReader: undefined });
         const { ctx } = contextOf("p-names");
         expect((await tool.execute({ path: table, name: "x", place: long }, ctx))._unsafeUnwrap()).toMatchObject({ status: "region_size_limit_reached" });
         expect((await tool.execute({ path: table, name: "few", place: up }, ctx))._unsafeUnwrap()).toMatchObject({ status: "not_in_the_table" });

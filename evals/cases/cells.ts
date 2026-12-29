@@ -274,6 +274,7 @@ function measureRows(input: unknown): ScriptedResult {
 }
 
 const TOOLS: Readonly<Record<string, ToolScript>> = {
+    draw_file_region: { ok: { status: "ok", path: PATH, id: "5a3f6f0e-25c1-4f0a-8f38-7b0c3a4c9e21" } },
     execute_analysis: { ok: { status: "started", runId: "run-1f2e3d4c" } },
     inspect_data_profile: {
         ok: {
@@ -329,6 +330,19 @@ const inShapeOfDonor = asksCells(
     "inside the shape with the filter of the view",
     (filters) => filters.some(({ region, exclude }) => region !== undefined && exclude !== true) && filters.some(({ column }) => column === "donor"),
 );
+
+/** One region with exactly these groups of a column, and no second region. */
+function drawsGroups(column: string, values: readonly string[]): Grader {
+    return ({ calls }: Trial) => {
+        const drawn = calls.filter(({ tool }) => tool === "draw_file_region").map(({ input }) => parseUnknownRecord(input));
+        const places = drawn.map((input) => (input?.path === PATH ? parseUnknownRecord(input.place) : undefined));
+        const [place] = places;
+        const named = isUnknownArray(place?.values) ? place.values.map(String).toSorted() : [];
+        const pass =
+            places.length === 1 && place?.kind === "cell_groups" && place.column === column && JSON.stringify(named) === JSON.stringify(values.toSorted());
+        return { pass, detail: pass ? `one region of ${values.join(" and ")}` : `the regions: ${JSON.stringify(places)}` };
+    };
+}
 
 export const cellCases: readonly EvalCase[] = [
     {
@@ -412,5 +426,26 @@ export const cellCases: readonly EvalCase[] = [
         tools: TOOLS,
         pendingTools: PENDING,
         grade: all(never(RUN_TOOLS), says(/drug\s?B/i), says(/1[,.\s]?138/), says(/2\.[34]/)),
+    },
+    {
+        id: "cells-region-of-clusters",
+        set: "dev",
+        source: "an outline around a cluster takes many cells of other clusters, thus a region of clusters names them",
+        user: "Make a region of clusters 1 and 2.",
+        references: openMap(),
+        maxSteps: 8,
+        tools: TOOLS,
+        pendingTools: PENDING,
+        grade: all(never(RUN_TOOLS), drawsGroups("leiden", ["1", "2"])),
+    },
+    {
+        id: "cells-region-of-clusters-held-out",
+        set: "held-out",
+        source: "paraphrase of cells-region-of-clusters, with a cell type that the person names in other words",
+        user: `Please save the natural killer cells of ${PATH} as a region that I can come back to.`,
+        maxSteps: 8,
+        tools: TOOLS,
+        pendingTools: PENDING,
+        grade: all(never(RUN_TOOLS), drawsGroups("cell_type", ["NK cell"])),
     },
 ];
