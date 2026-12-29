@@ -1,9 +1,10 @@
 import { randomUUIDv7 } from "bun";
 import type { Database } from "bun:sqlite";
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 
 import { env } from "../lib/env.ts";
 import { closeDb, db } from "../db/primary.ts";
+import { ensureDir } from "../db/util.ts";
 import { addItems, insertAnalysis } from "../db/primary_mutation.ts";
 import { findProjectByRef, getAnalysis, listItems } from "../db/primary_query.ts";
 import type { Analysis } from "../types/analysis.ts";
@@ -26,15 +27,28 @@ export function resetDb(): void {
     }
 }
 
+/** The bytes of an empty database after the migrations, from the first {@link freshDb} of the process. */
+let migrated: Uint8Array | undefined;
+
 /**
  * Returns a freshly-migrated shared database for an integration test: resets any prior state, then
- * reopens + migrates. The returned connection is the same singleton the db/ query and mutation
- * functions use internally (they call {@link db}), so a test can drive them and then read rows back.
- * A failed migration throws — a broken harness must fail loudly, not hand back a half-open DB.
+ * reopens it. Only the first call of a process runs the migrations, and each later call opens a copy of
+ * their result. The times that the migrations write (`run_seen_baseline.since` and `_migrations.applied_at`) are
+ * thus the time of the first call, and a test that needs another baseline sets it.
+ *
+ * The returned connection is the same singleton the db/ query and mutation functions use internally
+ * (they call {@link db}), so a test can drive them and then read rows back. A failed migration throws —
+ * a broken harness must fail loudly, not hand back a half-open DB.
  */
 export function freshDb(): Database {
     resetDb();
-    return db()._unsafeUnwrap();
+    if (migrated !== undefined) {
+        ensureDir(env.dbPath);
+        writeFileSync(env.dbPath, migrated);
+    }
+    const conn = db()._unsafeUnwrap();
+    migrated ??= conn.serialize();
+    return conn;
 }
 
 /**
@@ -45,7 +59,10 @@ export function freshDb(): Database {
 export function insertTestAnalysis(analysis: Analysis): Analysis {
     const { projectId, ...rest } = analysis;
     const named = findProjectByRef(projectId)._unsafeUnwrap()?.id === projectId;
-    const outcome = insertAnalysis(rest, named ? { type: "named", projectId, becomesHome: false } : { type: "folder", newProjectId: projectId })._unsafeUnwrap();
+    const outcome = insertAnalysis(
+        rest,
+        named ? { type: "named", projectId, becomesHome: false } : { type: "folder", newProjectId: projectId },
+    )._unsafeUnwrap();
     if (outcome?.type !== "inserted") throw new Error(`the test analysis ${analysis.id} was not inserted: ${JSON.stringify(outcome)}`);
     return outcome.analysis;
 }

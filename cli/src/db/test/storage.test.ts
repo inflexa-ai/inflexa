@@ -36,7 +36,7 @@ import type { Anchor } from "../../types/anchor.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import { present } from "../../lib/present.ts";
 
-// freshDb() resets + re-migrates the singleton DB before each test; the mutation/query functions
+// freshDb() gives an empty migrated singleton DB before each test; the mutation/query functions
 // drive that same connection (they call db() internally), so writes are read back through the real
 // query layer. FK enforcement is ON (db() sets PRAGMA foreign_keys), which the chain + FK test rely on.
 // Each test gets the project `prj`, because an analysis always has a project.
