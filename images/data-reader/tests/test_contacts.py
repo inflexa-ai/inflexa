@@ -79,6 +79,36 @@ def test_the_contacts_of_a_part(chart: Map, is_symmetric: bool) -> None:
         np.testing.assert_array_equal(chart.values(x, y), whole[slice(*y), slice(*x)])
 
 
+def distinct(whole: Array, x: tuple[int, int], y: tuple[int, int], is_symmetric: bool) -> list[tuple[int, int]]:
+    """The contacts of a part, each one time: a contact of a symmetric map and the one of its other half are the same."""
+    places = ((row, column) for row in range(*y) for column in range(*x))
+    return sorted({(min(place), max(place)) if is_symmetric else place for place in places if whole[place]})
+
+
+@pytest.mark.parametrize("is_symmetric", [True, False])
+def test_the_numbers_of_pairs(chart: Map, is_symmetric: bool) -> None:
+    whole = contacts(is_symmetric)
+    write(chart.path, whole, is_symmetric)
+    weights = np.random.default_rng(5).uniform(0.5, 2, BINS)
+    weights[[4, 21]] = np.nan
+    parts = [{"x": x, "y": y} for x, y in PARTS]
+    grant = chart.host.grant(chart.path.name)
+    assert [one["balanced"] for one in chart.reader.read(grant, "pairs", resolution=0, parts=parts).json["parts"]] == [None] * len(PARTS)
+    with h5py.File(chart.path, "r+") as file:
+        file["bins/weight"] = weights
+    told = chart.reader.read(chart.host.grant(chart.path.name), "pairs", resolution=0, parts=parts).json["parts"]
+    for (x, y), one in zip(PARTS, told, strict=True):
+        held = distinct(whole, (x[0], x[1]), (y[0], y[1]), is_symmetric)
+        assert (one["filled"], one["sum"]) == (len(held), sum(whole[place] for place in held))
+        top = one["highest"]
+        assert top["value"] == whole[slice(*y), slice(*x)].max() == whole[top["row"], top["column"]]
+        balanced = [whole[place] * weights[place[0]] * weights[place[1]] for place in held]
+        np.testing.assert_allclose((one["balanced"]["mean"] or 0) * one["balanced"]["values"], np.nansum(balanced), rtol=1e-6)
+    assert chart.reader.read(grant, "pairs", resolution=1, parts=parts).refusal[0] in (404, 409)
+    beyond = [{"x": [0, BINS + 1], "y": [0, 1]}]
+    assert chart.reader.read(chart.host.grant(chart.path.name), "pairs", resolution=0, parts=beyond).refusal == (404, "not_found")
+
+
 def test_the_weights(chart: Map) -> None:
     whole = contacts()
     write(chart.path, whole)

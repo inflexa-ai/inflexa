@@ -1,7 +1,7 @@
 """The viewer of contacts: a part of the map of a genome, from the files of `cooler` (COOL and MCOOL)."""
 
 import json
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import h5py
 import numpy as np
@@ -11,7 +11,7 @@ from data_reader.errors import ReadError
 from data_reader.hdf5 import Array, Hdf5, vector, within
 from data_reader.limits import CONTACTS
 from data_reader.report import Report
-from data_reader.request import Read
+from data_reader.request import Pairs, Read
 from data_reader.wire import binary
 
 _HALF = "symmetric-upper"
@@ -66,6 +66,9 @@ class Contacts:
                 return self._facts()
             case "contacts" if read.level < len(self._grids):
                 return self._part(self._grids[read.level], read)
+            case "pairs" if isinstance(read.about, Pairs) and read.about.resolution < len(self._grids):
+                grid = self._grids[read.about.resolution]
+                return json.dumps({"parts": [self._pair(grid, *part) for part in read.about.parts]}).encode()
             case _:
                 raise ReadError("not_found", "name")
 
@@ -90,8 +93,46 @@ class Contacts:
         return _Grid(group, size, int(starts[-1]), starts, names, lengths)
 
     def _part(self, grid: _Grid, read: Read) -> bytes:
-        columns, rows = read.x, read.y
-        if max(columns[1], rows[1]) > grid.bins or (read.balanced and not grid.is_balanced):
+        if read.balanced and not grid.is_balanced:
+            raise ReadError("not_found", "name")
+        values = self._values(grid, read.x, read.y)
+        if read.balanced:
+            values *= self._weights(grid, read.x, read.y)
+        height, width = values.shape
+        return binary({"columns": width, "rows": height}, {"values": values.astype("<f4").ravel()})
+
+    def _pair(self, grid: _Grid, columns: tuple[int, int], rows: tuple[int, int]) -> dict[str, Any]:
+        """The contacts between two places. The two halves of a map are the same contacts, thus each one counts one time."""
+        values = self._values(grid, columns, rows)
+        row, column = np.arange(*rows)[:, None], np.arange(*columns)
+        kept = np.ones(values.shape, "?")
+        if grid.is_half:
+            # A contact below the diagonal is here two times when its other half is in this part too.
+            kept = (row <= column) | (row < columns[0]) | (row >= columns[1]) | (column < rows[0]) | (column >= rows[1])
+        told: dict[str, Any] = {
+            "values": int(np.count_nonzero(kept)),
+            "filled": int(np.count_nonzero(values[kept])),
+            "sum": float(values[kept].sum()),
+        }
+        told["highest"] = _highest(np.where(kept, values, -np.inf), rows, columns)
+        told["balanced"] = None
+        if grid.is_balanced:
+            values *= self._weights(grid, columns, rows)
+            good = kept & np.isfinite(values)
+            told["balanced"] = {
+                "values": int(np.count_nonzero(good)),
+                "mean": float(values[good].mean()) if good.any() else None,
+                "highest": _highest(np.where(good, values, -np.inf), rows, columns),
+            }
+        return told
+
+    def _weights(self, grid: _Grid, columns: tuple[int, int], rows: tuple[int, int]) -> Array:
+        weights = vector(grid.group["bins/weight"], grid.bins, "f")
+        product: Array = self._hdf5.load(weights, rows)[:, None] * self._hdf5.load(weights, columns)
+        return product
+
+    def _values(self, grid: _Grid, columns: tuple[int, int], rows: tuple[int, int]) -> Array:
+        if max(columns[1], rows[1]) > grid.bins:
             raise ReadError("not_found", "name")
         width, height = columns[1] - columns[0], rows[1] - rows[0]
         if width * height > CONTACTS:
@@ -110,10 +151,7 @@ class Contacts:
         if grid.is_half:
             # The file has only the contacts whose column is not before their row.
             self._add(grid, columns, rows, values.T)
-        if read.balanced:
-            weights = vector(grid.group["bins/weight"], grid.bins, "f")
-            values *= self._hdf5.load(weights, rows)[:, None] * self._hdf5.load(weights, columns)
-        return binary({"columns": width, "rows": height}, {"values": values.astype("<f4").ravel()})
+        return values
 
     def _add(self, grid: _Grid, rows: tuple[int, int], columns: tuple[int, int], out: Array) -> None:
         """Put the stored contacts of these rows and columns into their places."""
@@ -144,3 +182,10 @@ class Contacts:
         # One contact that comes two times.
         if np.count_nonzero(is_taken) != taken:
             raise ReadError("unsupported", "layout")
+
+
+def _highest(values: Array, rows: tuple[int, int], columns: tuple[int, int]) -> dict[str, Any] | None:
+    """The largest value above 0, with its bins."""
+    row, column = np.unravel_index(int(np.argmax(values)), values.shape)
+    value = float(values[row, column])
+    return {"column": columns[0] + int(column), "row": rows[0] + int(row), "value": value} if value > 0 else None
