@@ -15,6 +15,7 @@ import { projectFileHash } from "../../provenance/types.js";
 import type { AskDataReader, DataReaderFault, DataReaderFile, DataReaderRead } from "../../workspace/data-reader.js";
 import type { ReadableFile, ReadAccess } from "../../workspace/read-access.js";
 import { withToolCallRecord, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
+import { isSlidePhoto, SLIDE_PHOTO } from "../lib/slide-photo.js";
 import type { ScriptFileEffect } from "./file-tools.js";
 
 /** The reads of all agents of one process at the same time. A person who opens a file waits for the same reader, thus the agents leave it room. */
@@ -230,6 +231,13 @@ export async function findOneFile({ readAccess }: DataReaderToolDeps, session: A
             throw new Error(`unhandled outcome: ${JSON.stringify(unhandled)}`);
         }
     }
+}
+
+/** Find the one image that is at `path`, and refuse the photo of the label of a slide. */
+export async function findImage(deps: DataReaderToolDeps, session: AgentSession, path: string): Promise<Result<AskedFiles, Failure>> {
+    const found = await findOneFile(deps, session, path);
+    if (found.isErr()) return err(found.error);
+    return (await isSlidePhoto(deps.readAccess, session, found.value[0].target.canonical)) ? err(refusal(SLIDE_PHOTO)) : ok(found.value);
 }
 
 /** The path of a file as an agent names it. */

@@ -19,6 +19,7 @@ import {
     answerList,
     DEFAULT_DATA_READER_TOOL_OPTS,
     ERROR_NAMES,
+    findImage,
     namesText,
     quoted,
     refusal,
@@ -503,6 +504,12 @@ export function createMeasureImageTool(
             if (objects !== null) return objects.estimatedCount === null ? "nothing found" : `about ${objects.estimatedCount.toLocaleString("en-US")} objects`;
             return `${String((pixels?.channels ?? channels).length)} channels`;
         },
-        execute: ({ path, ...question }, ctx) => answerAboutFiles(deps, opts, ctx, { path, refused: REFUSED, answerOf: (ask) => answerOf(ask, question) }),
+        execute: ({ path, ...question }, ctx) =>
+            answerAboutFiles(deps, opts, ctx, {
+                path,
+                refused: REFUSED,
+                findFiles: () => findImage(deps, ctx.session, path),
+                answerOf: (ask) => answerOf(ask, question),
+            }),
     });
 }

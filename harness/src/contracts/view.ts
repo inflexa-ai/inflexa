@@ -661,7 +661,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         plane: z.enum(VOLUME_PLANES).default("axial"),
         place: orNull(z.tuple([z.number(), z.number(), z.number()])).describe("The point of the three planes, in mm."),
         slice: orNull(z.int().min(0)).describe(
-            "From 0, as the slider counts: along the shown plane from the right, the back, or the feet of the patient, or in the order of the series for tilted and uneven slices. `place` wins over it. Null of both is the middle.",
+            "From 0, as the slider counts: along the shown plane from the left, the back, or the feet of the patient, or in the order of the series for tilted and uneven slices. `place` wins over it. Null of both is the middle.",
         ),
         camera: orNull(z.strictObject({ center: pair, zoom: z.number().positive() })).describe(
             "The middle in mm of the shown plane, and the pixels of the screen for each mm. Null shows the whole slice.",

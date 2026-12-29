@@ -303,8 +303,8 @@ describe("describeCall — conversation roster", () => {
     });
 
     it("look and show name the file, the count of the files, or the plan", () => {
-        const deps = { workspaceFs: makeFakeWorkspaceFs(), resolveAsset: resolveReportAssetFromInstallation };
-        const show = createShowTool({ ...deps, pool: notDrivenQuerier });
+        const deps = { pool: notDrivenQuerier, workspaceFs: makeFakeWorkspaceFs(), resolveAsset: resolveReportAssetFromInstallation };
+        const show = createShowTool(deps);
         const viewOf = (path: string) => ({ view: { kind: "file" as const, path } });
 
         expect(describeCall(createLookTool(deps), viewOf("figures/volcano.png"))).toBe("figures/volcano.png");

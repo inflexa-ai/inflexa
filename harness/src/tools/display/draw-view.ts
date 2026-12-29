@@ -17,7 +17,7 @@ import { parseJsonAs } from "../../lib/parse-json.js";
 import { TOOL_OUTPUT_KEEP_MAX } from "../../loop/tool-output.js";
 import { isPng, type DrawView } from "../../report-render/picture.js";
 import type { ViewFiles } from "../../report-render/view-card.js";
-import { chartParts } from "../../report-render/view-rows.js";
+import { chartParts, type ChartView } from "../../report-render/view-rows.js";
 import { count, shortText, ViewFactsSchema, type ViewFacts } from "../../report-render/view-facts.js";
 import type { HostTaskAnswer, ViewCardTask, ViewFile } from "../../workspace/decode-tasks.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
@@ -144,9 +144,21 @@ export async function drawView(
         return file.map((shared) => ({ table: table.value, trees: files, tests: tests && shared, track: track && shared }));
     };
 
+    return drawRows(view, title, readFiles, deps, besideChars);
+}
+
+/** Draw the chart of a view from the bytes that `readFiles` gives. */
+export async function drawRows(
+    view: ChartView,
+    title: string | undefined,
+    readFiles: () => Promise<Result<ViewFiles<ViewFile>, string>>,
+    { draw, signal }: { readonly draw: DrawView; readonly signal: AbortSignal | undefined },
+    besideChars = 0,
+): Promise<Result<DrawnView, DrawRefusal>> {
+    const { tests } = chartParts(view.chart);
     const limits = { markupBytes: MARKUP_MAX_BYTES, cardChars: TOOL_OUTPUT_KEEP_MAX - besideChars };
     const budget = { bytes: TABLE_READ_CAP_BYTES, cells: TABLE_CELL_BUDGET };
-    const drawn = await deps.draw({ title, view, limits, budget }, readFiles, deps.signal);
+    const drawn = await draw({ title, view, limits, budget }, readFiles, signal);
     return drawn
         .andThen(readAnswer)
         .mapErr(noPicture)

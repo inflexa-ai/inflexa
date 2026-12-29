@@ -65,6 +65,15 @@ const refusalOf = async (answer: Answer, input: Record<string, unknown>): Promis
 };
 
 describe("measure_image", () => {
+    test("opens no photo of a slide label (scenario: The photo of a slide label beside its slide)", async () => {
+        const { ask, asked } = reader(answerWith([]));
+        const deps = depsOver(ask, { "slides/S01.czi": "v1", "slides/S01_label.czi": "v1" });
+        const tool = createMeasureImageTool(deps, QUICK);
+        const given = await tool.execute(tool.inputSchema.parse({ path: "slides/S01_label.czi" }), ctx());
+        expect(given._unsafeUnwrapErr().error).toContain("this looks like the photo of a slide label");
+        expect(asked).toEqual([]);
+    });
+
     test("with only a path, gives the image and its channels (scenario: The facts of an image)", async () => {
         const { asked, answer } = await measure(answerWith([]));
         expect(answer._unsafeUnwrap()).toMatchObject({

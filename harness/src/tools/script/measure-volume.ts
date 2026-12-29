@@ -177,8 +177,13 @@ async function slicesIn(
     return ok([first, ...others]);
 }
 
-/** The scan, and then its mask. */
-async function filesOf(deps: DataReaderToolDeps, session: AgentSession, path: string, mask: string | undefined): Promise<Result<AskedFiles, Failure>> {
+/** The scan at `path`, a file or the folder of a series, and then its mask. */
+export async function filesOfScan(
+    deps: DataReaderToolDeps,
+    session: AgentSession,
+    path: string,
+    mask: string | undefined,
+): Promise<Result<AskedFiles, Failure>> {
     const marks: ReadableFile[] = [];
     if (mask !== undefined) {
         const marked = await findOneFile(deps, session, mask);
@@ -286,7 +291,7 @@ export function createMeasureVolumeTool(
             return answerAboutFiles(deps, opts, ctx, {
                 path,
                 refused: REFUSED,
-                findFiles: () => filesOf(deps, ctx.session, path, question.mask),
+                findFiles: () => filesOfScan(deps, ctx.session, path, question.mask),
                 answerOf: async (ask, files) => {
                     const answer = await answerOf(ask, files, question);
                     if (answer.isErr() || answer.value.size[2] > 1) return answer;
