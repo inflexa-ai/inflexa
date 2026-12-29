@@ -735,6 +735,8 @@ An `oncoprint` chart MUST draw the alteration matrix of cBioPortal, ComplexHeatm
 - Each gene name and each percent text prints on the page and in the double-column export. The default body holds a gene row of 16 px for a few genes alone. A figure of more genes states a taller chart body, and the grids keep their parts of it. The band under the matrix holds the legend lines of the single column.
 - On a single journal column, a gene name that covers its neighbor hides, and the percent text of its row hides with it.
 
+A matrix has one cell for each gene and each sample. When the cells pass the slot bound of the design source, the figure MUST keep the genes with the most altered samples that fit, in their order. The title of the sample axis MUST then say how many genes show, for example `sample (n = 193), the 518 most altered of 1611 genes`. The bars over the matrix keep the count of each gene of the table.
+
 The figure computes these summaries from the rows of the bound table:
 
 - The alteration count of a sample: the count of its rows with a class, for each class.
@@ -746,7 +748,7 @@ The figure MUST refuse each of these faults, and the problem names the cause:
 - a transform on a channel, or an order on the `value` channel
 - two rows with a class for one gene and one sample. One cell draws one class, and the MAF standard states `Multi_Hit` for such a cell.
 - a track column that holds two values for one sample
-- a matrix of more cells than the slot bound of the design source. The count of cells is the count of genes times the count of samples, and the problem names the three counts.
+- more samples than the slot bound of the design source, and the problem names the count
 
 #### Scenario: Each cell draws a glyph for its class
 - **WHEN** the caller derives an `oncoprint` over three genes and four samples
@@ -782,9 +784,13 @@ The figure MUST refuse each of these faults, and the problem names the cause:
 - **WHEN** the caller derives an `oncoprint` of 20 genes
 - **THEN** the render states a chart body taller than 400 px, and each gene row takes 16 px of it at least
 
+#### Scenario: A whole MAF
+- **WHEN** the table names 1,611 genes and 193 samples
+- **THEN** the matrix draws the 518 genes with the most altered samples, and the title of the sample axis says so
+
 #### Scenario: A matrix past the slot bound refuses
-- **WHEN** the table names 101 genes and 1,000 samples
-- **THEN** the render returns a `RenderProblem` that states 101 genes, 1000 samples, and 101000 cells
+- **WHEN** the table names one gene and 100,001 samples
+- **THEN** the render returns a `RenderProblem` that states 100001 samples
 
 #### Scenario: Two classes in one cell refuse
 - **WHEN** two rows name the gene `FLT3` and one sample with two classes

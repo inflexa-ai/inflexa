@@ -180,18 +180,18 @@ The plan card builder MUST set `parentPlanId` when the stored plan has a parent.
 #### Scenario: The card of a revision
 
 - **GIVEN** plan `pln-0000000b`, whose parent is `pln-0000000a`
-- **WHEN** `show_plan` shows `pln-0000000b`
+- **WHEN** `show` shows `pln-0000000b`
 - **THEN** the `data-plan` part has `parentPlanId` `pln-0000000a`
 - **AND** the stored card of the turn has the same `parentPlanId`
 
 #### Scenario: The card of a first plan
 
-- **WHEN** `show_plan` shows a plan with no parent
+- **WHEN** `show` shows a plan with no parent
 - **THEN** the `data-plan` part has no `parentPlanId` key
 
 ### Requirement: A stored plan record gives its data-plan part
 
-The harness MUST give a pure function that takes a stored plan record and gives its `data-plan` part. The part MUST hold the card that the plan card builder gives for the same plan, with its `type`. The title is the title of the plan, with no title override of `show_plan`. The part schema MUST accept it, and the part MUST hold only the fields that the schema keeps. The function MUST give `null` when the plan document does not parse, or when the part schema refuses the part.
+The harness MUST give a pure function that takes a stored plan record and gives its `data-plan` part. The part MUST hold the card that the plan card builder gives for the same plan, with its `type`. The title is the title of the plan. The part schema MUST accept it, and the part MUST hold only the fields that the schema keeps. The function MUST give `null` when the plan document does not parse, or when the part schema refuses the part.
 
 #### Scenario: The part of a stored revision
 
@@ -262,7 +262,7 @@ Each step of the `data-plan` part MUST have the optional field `kind`, `template
 
 ### Requirement: read_plan gives the text of a stored plan to the model
 
-The conversation agent MUST hold a `read_plan` tool that reads a stored plan of the analysis of the session by its plan id. The input MUST be `{ planId, stepId? }`. The tool MUST show nothing to the user, because `show_plan` shows the card of a stored plan.
+The conversation agent MUST hold a `read_plan` tool that reads a stored plan of the analysis of the session by its plan id. The input MUST be `{ planId, stepId? }`. The tool MUST show nothing to the user, because `show` shows the card of a stored plan.
 
 With no step id, the result MUST hold the outline of the plan: the title, the narrative, and for each step the id, the name, the kind, the agent, the question, and the dependencies. The outline of a grounded step MUST also give the grounding status, the template, the claim ids, and the departures. The outline MUST NOT hold the context, the criteria, the packages, or the settings of a step.
 
@@ -432,7 +432,7 @@ Each other read for a person MUST give the answer of an unknown plan. Each read 
 
 ### Requirement: Each act on a plan by its id reads it for a person
 
-`read_plan`, `show_plan`, `execute_analysis`, the launch, the approval, and the retry MUST read the plan for the person of their session.
+`read_plan`, `show`, `execute_analysis`, the launch, the approval, and the retry MUST read the plan for the person of their session.
 
 #### Scenario: A second person does not see a draft
 

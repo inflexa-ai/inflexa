@@ -71,8 +71,8 @@ Only HTTP 400 and HTTP 404 mean absence. Each other failure MUST throw out of
 `found: false` tells the agent not to retry.
 
 The tool description MUST name the display path. To show the predicted
-structure to the user, the agent calls `show_user(kind: "structure", url)`
-with `pdbUrl` or `cifUrl`, without a change, and the chat renders it. The
+structure to the user, the agent gives `pdbUrl` or `cifUrl` to `show`,
+without a change, as the path of a view of the kind `structure`, and the chat renders it. The
 description MUST keep the rule that the tool never returns file contents. It
 MUST also keep the rule that the agent never reads a file into the
 conversation to show a structure.
@@ -127,7 +127,7 @@ confidence document.
 #### Scenario: The description names the structure card
 
 - **WHEN** the tool definition is read
-- **THEN** its description names `show_user(kind: "structure", url)` with `pdbUrl` or `cifUrl` to show the structure, and it directs no sandbox download for display
+- **THEN** its description names `show` with `pdbUrl` or `cifUrl` as the path of a structure, and it directs no sandbox download for display
 
 ### Requirement: describeCall names the queried accession
 

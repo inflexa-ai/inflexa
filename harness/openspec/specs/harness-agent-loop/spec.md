@@ -212,13 +212,13 @@ When the caller aborts a run, the run MUST end with the reason `aborted`. When t
 
 ### Requirement: The model sees a tool picture only where the wire carries it
 
-A tool result can carry an ordered list of pictures beside its data. When the provider carries a picture in a tool result, each picture MUST reach the model in the tool result. The pictures keep their order, after the text of the data. Otherwise, the loop MUST drop the pictures, keep the text, and log one warn with the count.
+A tool result can carry an ordered list of pictures beside its data. When the provider carries a picture in a tool result, each picture MUST reach the model in the tool result. The pictures keep their order, after the text of the data. Otherwise, the loop MUST drop the pictures, keep the data, tell the model that it did not see the picture, and log one warn with the count.
 
 #### Scenario: A provider without pictures in tool results
 
 - **GIVEN** an OpenAI-compatible provider that carries no picture in a tool result
 - **WHEN** a tool returns two pictures
-- **THEN** the model gets the text only, and one warn gives the count 2
+- **THEN** the model gets the data with a sentence that says that it saw no picture, and one warn gives the count 2
 
 ### Requirement: A long tool result is cut to an excerpt
 
