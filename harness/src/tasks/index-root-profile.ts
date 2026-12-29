@@ -51,17 +51,20 @@ export function indexRootProfileWorkflowId(indexRootId: string, nonce: string): 
     return `indexrootprofile:${indexRootId}:${nonce}`;
 }
 
-/** The queue of the profiles, apart from the runs, because the profiles load the model and the machines of all replicas. */
-const PROFILE_QUEUE = "data-profile";
+/**
+ * The queue of the profiles, apart from the runs. It is not `data-profile`, the queue of the harness before 0.70: DBOS starts
+ * no workflow with no partition key from a queue with partitions, thus a profile that waits there must find that queue as it was.
+ */
+const PROFILE_QUEUE = "data-profile-by-organization";
 
-/** How many profiles run at one time in all replicas, when the host gives no limit. */
+/** How many profiles run at one time on one server, when the host gives no limit. */
 export const DEFAULT_PROFILE_CONCURRENCY = 4;
 
 /** The queue of the profiles with the limit of the host. */
 export function profileQueueOf(concurrency: number = DEFAULT_PROFILE_CONCURRENCY): LaunchQueue {
     if (!Number.isSafeInteger(concurrency) || concurrency < 1)
         throw new Error(`profileConcurrency must be a whole number of at least 1, not ${String(concurrency)}`);
-    return { name: PROFILE_QUEUE, globalConcurrency: concurrency };
+    return { name: PROFILE_QUEUE, workerConcurrency: concurrency };
 }
 
 /**
@@ -77,7 +80,7 @@ export type IndexRootProfileWorkflowInput = {
     readonly indexRootId: string;
     /** The run session of the index root scope, from the run authorizer at the trigger. The body never mints. */
     readonly runSession: RunSession;
-    /** The place in the queue of this attempt and of each attempt that follows it. The lowest number starts first. */
+    /** The place of this attempt and of each attempt that follows it between the profiles of the organization. The lowest number starts first. */
     readonly priority?: number;
 };
 
@@ -124,13 +127,13 @@ async function settleProfile(
     deps: IndexRootProfileBodyDeps,
     logger: Logger,
 ): Promise<void> {
-    const { indexRootId, runSession, priority } = input;
+    const { indexRootId, runSession } = input;
     const nextWorkflowId = nextIndexRootProfileWorkflowId(indexRootId, workflowId);
     const continued = await DBOS.runStep(
         async () => {
             const written: { end: IndexRootProfileEnd } = { end: { kind: "lost" } };
             unwrapOrThrow(
-                await deps.runLauncher.launchWith(deps.workflow, launchOptionsOf(deps.queue, nextWorkflowId, priority), (client) =>
+                await deps.runLauncher.launchWith(deps.workflow, launchOptionsOf(deps.queue, nextWorkflowId, input), (client) =>
                     endIndexRootProfile(client, indexRootId, workflowId, end, nextWorkflowId).map((ended) => {
                         written.end = ended;
                         return ended.kind === "next" ? input : null;
@@ -155,8 +158,9 @@ async function settleProfile(
     await profileRevoke(deps, runSession, logger)(end.status === "failed" ? "data-profile-failed" : "data-profile-completed");
 }
 
-function launchOptionsOf(queue: LaunchQueue, workflowId: string, priority: number | undefined): LaunchOptions {
-    return { workflowId, queue, priority };
+/** The partition is the organization, thus one organization holds at most one place of a server. */
+function launchOptionsOf(queue: LaunchQueue, workflowId: string, { runSession, priority }: IndexRootProfileWorkflowInput): LaunchOptions {
+    return { workflowId, place: { queue, partitionKey: runSession.identity.org }, priority };
 }
 
 /**
@@ -219,7 +223,7 @@ export type IndexRootProfileTriggerParams = {
     /** The auth of the background work of the embedder for the index root. The run authorizer makes the run session from it. */
     readonly auth: AuthContext;
     readonly indexRootId: string;
-    /** The place in the queue, 0 to 2,147,483,647. The lowest number starts first, and an absent priority is 0. */
+    /** The place between the profiles of the organization, 0 to 2,147,483,647. The lowest number starts first, and an absent priority is 0. */
     readonly priority?: number;
 };
 
@@ -298,11 +302,12 @@ async function startOrRequest(
     isProtected: boolean,
     logger: Logger,
 ): Promise<Result<IndexRootProfileTrigger, IndexRootProfileTriggerRefusal>> {
-    const { indexRootId, runSession, priority } = input;
+    const { indexRootId, runSession } = input;
     const workflowId = indexRootProfileWorkflowId(indexRootId, randomUUID());
     const dead: RunSession[] = [];
-    const launched = await deps.runLauncher.launchWith(deps.workflow, launchOptionsOf(deps.queue, workflowId, priority), (client) =>
-        setIndexRootProtected(client, indexRootId, isProtected)
+    const launched = await deps.runLauncher.launchWith(deps.workflow, launchOptionsOf(deps.queue, workflowId, input), (client) =>
+        ensureIndexRootRow(client, indexRootId)
+            .andThen(() => setIndexRootProtected(client, indexRootId, isProtected))
             .andThen(() => claimIndexRootProfile(client, indexRootId, workflowId))
             .andThen((claim) => {
                 if (claim.kind === "requested") return okAsync(null);

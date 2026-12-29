@@ -30,7 +30,7 @@ function isDelimitedFile(path: string): boolean {
     return isDelimitedFormat(fileFormatOf(path) ?? undefined);
 }
 
-function isParquetFile(path: string): boolean {
+export function isParquetFile(path: string): boolean {
     return fileFormatOf(path) === "parquet";
 }
 

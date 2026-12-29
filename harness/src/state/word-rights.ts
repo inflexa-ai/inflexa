@@ -74,7 +74,8 @@ export function shutFilesSql(roots: string, isShut: (key: string) => string): st
 export type ViewRoot = { readonly indexRootId: string; readonly protected: boolean };
 
 export type AskedItem =
-    | { readonly id: string; readonly kind: "group" }
+    /** `headerPath`, below the index root: the file whose header a group with no words gives. `null` for each other group. */
+    | { readonly id: string; readonly kind: "group"; readonly headerPath: string | null }
     /** A file or a dataset. `path` is below the index root. */
     | { readonly id: string; readonly kind: "file"; readonly path: string; readonly fileKey: string | null };
 
@@ -120,7 +121,7 @@ function shutPartsSql(hasProtected: boolean): string {
         CROSS JOIN LATERAL (SELECT ARRAY(SELECT o.index_root_id FROM cortex_listed_files o WHERE o.file_key = f.key) AS listed_in OFFSET 0) AS k
         WHERE NOT ${rightsSql(ofItem)}`;
     const items = `items AS MATERIALIZED (
-        SELECT * FROM json_to_recordset($1::json) AS r(index_root_id text, id text, kind text, path text, file_key text))`;
+        SELECT * FROM json_to_recordset($1::json) AS r(index_root_id text, id text, kind text, path text, file_key text, header_path text))`;
     if (!hasProtected) return `WITH ${items} ${files}`;
     // `hit` holds the files of the asked index roots, listed or left, whose key a protected one lists. A group and an
     // overview speak for these files.
@@ -137,7 +138,10 @@ function shutPartsSql(hasProtected: boolean): string {
         UNION ALL
         SELECT i.index_root_id, i.id, 'protected_files' FROM items i
         WHERE i.kind = 'group'
-          AND ((SELECT keys FROM all_shut) ? i.index_root_id OR (SELECT keys FROM grouped) ? (i.index_root_id || chr(10) || i.id))
+          AND ((SELECT keys FROM all_shut) ? i.index_root_id OR (SELECT keys FROM grouped) ? (i.index_root_id || chr(10) || i.id)
+               OR (i.header_path IS NOT NULL AND (
+                   SELECT true FROM cortex_listed_files p
+                   WHERE p.index_root_id = i.index_root_id AND p.path = i.header_path AND (${isShut("p.file_key")}) IS NOT TRUE) IS NULL))
         UNION ALL
         ${files}`;
 }
@@ -151,7 +155,9 @@ function shutPartsSql(hasProtected: boolean): string {
  *   with no key is open when its own index root lists its path or a file below it, but not a folder with a listed file
  *   below it that a protected index root lists too;
  * - a group, whose id is its group key, is shut when one of its files, listed or left, has a key that a protected index
- *   root lists, and each group of an index root with such a file that {@link anyGroupSql} names;
+ *   root lists, and each group of an index root with such a file that {@link anyGroupSql} names. With a protected index
+ *   root in the view, a group with a `headerPath` is shut too unless its index root lists that path and no protected one
+ *   lists its key;
  * - the overview is shut when any file of the index root, listed or left, has one.
  *
  * It sends one statement, and none when the view has no asked index root open.
@@ -173,7 +179,7 @@ export function queryShutParts(
         if (isOpen) askedOpen.add(indexRootId);
         for (const item of items) {
             if (!isOpen) parts.items.set(item.id, "protected_files");
-            else if (item.kind === "group") rows.push({ index_root_id: indexRootId, id: item.id, kind: item.kind });
+            else if (item.kind === "group") rows.push({ index_root_id: indexRootId, id: item.id, kind: item.kind, header_path: item.headerPath });
             else rows.push({ index_root_id: indexRootId, id: item.id, kind: item.kind, path: item.path, file_key: item.fileKey });
         }
     }

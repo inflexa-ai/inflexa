@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { fromSafePromise } from "neverthrow";
+import { errAsync, fromSafePromise } from "neverthrow";
 import type { Pool } from "pg";
 
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
@@ -18,9 +18,10 @@ import type { DataProfileItem, DataProfileResult } from "../../contracts/data-pr
 import { detectSets } from "../../input-scan/detect-sets.js";
 import { buildSetMenu } from "../../input-scan/menu.js";
 import type { HeaderReadout, ScannedFile } from "../../input-scan/types.js";
-import { presentFind } from "../../lib/present.js";
+import { presentAt, presentFind } from "../../lib/present.js";
 import type { NotedTarget } from "../../notes/note-targets.js";
 import {
+    deleteIndexRootProfiles,
     ensureIndexRootRow,
     queryUnreadIndexRoots,
     readIndexRootProfiles,
@@ -37,7 +38,8 @@ import { createReadAccess } from "../../workspace/read-access.js";
 import { absorb, replayProfile } from "../data-profile-absorb.js";
 import { resolveProfile } from "../data-profile-resolve.js";
 import { buildDataProfileResult } from "../data-profile.js";
-import { factsProfile, indexRootNeedsProfile, refreshIndexRootFacts, type IndexRootFacts } from "../index-root-facts.js";
+import { indexRootNeedsProfile, refreshIndexRootFacts, type IndexRootFacts } from "../index-root-facts.js";
+import { factsProfile } from "../profile-facts.js";
 import type { HostFiles } from "../../workspace/host-files.js";
 import { diskReads, endlessHost, memoryHost } from "../../workspace/__fixtures__/read-access.js";
 
@@ -60,12 +62,12 @@ function scanOf(files: readonly ScannedFile[], headers: readonly HeaderReadout[]
 
 function facts(files: readonly ScannedFile[], prior: DataProfileResult | null, headers: readonly HeaderReadout[] = []): DataProfileResult {
     return factsProfile({
-        prior: { result: prior, words: [], waiting: null },
+        prior: { result: prior, words: [], groups: [], waiting: null },
         scanned: scanOf(files, headers),
         root: ROOT,
         inputSignature: { count: files.length, digest: "d" },
         profiledAt: "2026-01-01T00:00:00.000Z",
-    });
+    }).result;
 }
 
 /** The profile that a model gave: it described the reads and the notes, and it left out `rest`. */
@@ -100,7 +102,7 @@ describe("The facts of an index root need no model and no sandbox", () => {
 
     it("needs a profile, and its replay gives every file to the model", () => {
         expect(indexRootNeedsProfile({ status: "completed", result, wordsWait: false })).toBe(true);
-        expect(absorb(replayProfile({ result, words: [], waiting: null }, scanOf([...reads(4), META]))).kind).toBe("none");
+        expect(absorb(replayProfile({ result, words: [], groups: [], waiting: null }, scanOf([...reads(4), META]))).kind).toBe("none");
     });
 
     it("bounds the paths of an item with no note, and counts each file", () => {
@@ -127,13 +129,43 @@ describe("the facts of a folder that a model described", () => {
         expect(indexRootNeedsProfile({ status: "completed", result, wordsWait: false })).toBe(false);
     });
 
+    it("keeps what varies while its file is away, with no cell of the file", () => {
+        const seenIn = [{ kind: "column" as const, path: META.path, column: "dose", values: { distinct: 3, sample: ["1", "2", "3"], wholeFile: true } }];
+        const overview = { summary: "Reads of a study.", organism: null, varies: [{ name: "dose", seenIn }] };
+
+        const away = facts([...reads(4), NOTES], { ...prior, overview });
+
+        expect(away.overview).toEqual({ ...overview, varies: [{ name: "dose", seenIn: [{ ...presentAt(seenIn, 0), values: null }] }] });
+    });
+
+    it("keeps the values of the names of files that are away, because a path shows them", () => {
+        const values = { distinct: 2, sample: ["S001", "S002"] };
+        const seenIn = [{ kind: "name" as const, template: `${ROOT}/old/{}.bam`, slotIndex: 0, items: [], values }];
+        const overview = { summary: "Reads of a study.", organism: null, varies: [{ name: "sample", seenIn }] };
+
+        expect(facts([...reads(4), NOTES], { ...prior, overview }).overview).toEqual(overview);
+    });
+
+    it("gives no model a drive whose agent left out each file, thus a later attempt can embed what varies", () => {
+        const files = [...reads(4), NOTES];
+        const overview = { summary: "Files that no agent can describe.", organism: null, varies: [] };
+        const scan = scanOf(files);
+        const result = buildDataProfileResult(
+            resolveProfile({ entries: [], overview }, { ...scan, final: true, leftOut: new Set() }),
+            { count: files.length, digest: "d0" },
+            "2025-01-01T00:00:00.000Z",
+        );
+
+        expect(absorb(replayProfile({ result, words: [], groups: [], waiting: null }, scan)).kind).toBe("full");
+    });
+
     it("gives a new file with no note, and only that file is new to the next profile", () => {
         const files = [...reads(4), NOTES, META];
         const result = facts(files, prior);
 
         expect(shape(result).filter((item) => !item.described)).toEqual([{ name: "meta.csv", files: 1, described: false }]);
         expect(indexRootNeedsProfile({ status: "completed", result, wordsWait: false })).toBe(true);
-        const absorbed = absorb(replayProfile({ result, words: [], waiting: null }, scanOf(files)));
+        const absorbed = absorb(replayProfile({ result, words: [], groups: [], waiting: null }, scanOf(files)));
         expect(absorbed.kind === "partial" ? absorbed.delta : absorbed.kind).toEqual([META.path]);
     });
 
@@ -147,7 +179,7 @@ describe("the facts of a folder that a model described", () => {
 
         expect(indexRootNeedsProfile({ status: "completed", result, wordsWait: false })).toBe(false);
         expect(result.partition.unclassifiedFiles).toBe(1);
-        expect(absorb(replayProfile({ result, words: [], waiting: null }, scanOf(files))).kind).toBe("full");
+        expect(absorb(replayProfile({ result, words: [], groups: [], waiting: null }, scanOf(files))).kind).toBe("full");
     });
 
     it("gives a leftover past the bound of the facts to the next profile as new", () => {
@@ -156,7 +188,7 @@ describe("the facts of a folder that a model described", () => {
         );
         const files = [...reads(4), NOTES, ...odd];
         const result = facts(files, prior);
-        const absorbed = absorb(replayProfile({ result, words: [], waiting: null }, scanOf(files)));
+        const absorbed = absorb(replayProfile({ result, words: [], groups: [], waiting: null }, scanOf(files)));
 
         expect(absorbed.kind === "partial" ? absorbed.delta : absorbed.kind).toHaveLength(odd.length);
     });
@@ -203,6 +235,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
             resolveProjectView,
             runAuthorizer: createLocalRunAuthorizer(),
         };
+        (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
         return (await refreshIndexRootFacts(deps, { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId }))._unsafeUnwrap();
     }
 
@@ -252,6 +285,10 @@ describe("refreshIndexRootFacts over a staged folder", () => {
         };
         const params = { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId: "managed" };
 
+        expect((await refreshIndexRootFacts(deps, params))._unsafeUnwrap()).toEqual({ kind: "absent" });
+        expect((await readIndexRootProfiles(pool, ["managed"]))._unsafeUnwrap()).toEqual([]);
+        (await ensureIndexRootRow(pool, "managed"))._unsafeUnwrap();
+
         expect((await refreshIndexRootFacts(deps, params))._unsafeUnwrap()).toEqual({ kind: "updated", undescribed: 1 });
         expect(presentResult(await rowOf("managed")).items.map((item) => item.id)).toEqual(["/project/managed/counts.csv"]);
     });
@@ -294,6 +331,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
         await stage("src2", { "counts.csv": "gene,s1\nTP53,1\n" });
         await refresh("src2");
         const before = presentResult(await rowOf("src2"));
+        await stage("src2", { "counts.csv": "gene,s1,s2\nTP53,1,2\n" });
         const newer = { ...before, overview: { summary: "The newer profile.", organism: null, varies: [] }, profiledAt: "2099-01-01T00:00:00.000Z" };
         const deps = diskReads({ resolveProjectView, resolveWorkspaceRoot: noAnalysis });
         const files: HostFiles = {
@@ -315,6 +353,80 @@ describe("refreshIndexRootFacts over a staged folder", () => {
         expect(outcome).toEqual({ kind: "running" });
         expect(presentResult(await rowOf("src2"))).toEqual(newer);
     });
+
+    it("gives no header and no value of a file that another one replaced after the listing", async () => {
+        const indexRootId = "replaced";
+        const seenIn = [{ kind: "column" as const, path: `/project/${indexRootId}/notes.csv`, column: "dose", values: null }];
+        const view: ResolveProjectView = () =>
+            Promise.resolve({
+                project: { indexRoots: [{ indexRootId, name: indexRootId, root: { hostPath: "/unused" }, protected: false }] },
+                output: null,
+                outputsProtected: false,
+                siblings: [],
+            });
+        const refreshOver = async (files: HostFiles): Promise<string> => {
+            const deps = {
+                pool,
+                workspaceFs: createWorkspaceFilesystem({ files, resolveProjectView: view }),
+                resolveProjectView: view,
+                runAuthorizer: createLocalRunAuthorizer(),
+            };
+            const params = { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId };
+            expect((await refreshIndexRootFacts(deps, params))._unsafeUnwrap().kind).toBe("updated");
+            const { rows } = await pool.query(
+                `SELECT header_columns AS columns FROM cortex_group_notes WHERE owner_id = $1
+                 UNION ALL SELECT columns FROM cortex_listed_files WHERE index_root_id = $1`,
+                [indexRootId],
+            );
+            return JSON.stringify([rows, presentResult(await rowOf(indexRootId))]);
+        };
+        const tables = (column: string, version: string): HostFiles => {
+            const files = { "t/a1.csv": `gene,${column}\nTP53,1\n`, "t/a2.csv": `gene,${column}\nTP53,1\n`, "notes.csv": `dose\n${column}\n` };
+            return memoryHost(files, Object.fromEntries(Object.keys(files).map((path) => [path, version]))).host;
+        };
+        (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
+        const first = await refreshOver(tables("open_1", "1"));
+        expect(first.split("open_1").length).toBeGreaterThan(2);
+        const overview = { summary: "Tables.", organism: null, varies: [{ name: "dose", seenIn }] };
+        await completeProfileOfSource(pool, indexRootId, { ...presentResult(await rowOf(indexRootId)), overview }, "wf-replaced");
+        const listed = tables("open_2", "2");
+
+        // The drive is listed as one tree, and a read finds the version of its file in its folder.
+        const later = tables("shut_3", "3");
+        const replaced = await refreshOver({ ...later, list: (session, query) => (query.recursive ? listed : later).list(session, query) });
+
+        expect(replaced).not.toContain("shut_3");
+        expect(replaced).toContain('"name":"dose"');
+    });
+
+    it.each(["read", "list", "refused list"] as const)(
+        "gives absent, and makes no row, when a removal deletes the row at the %s of the refresh",
+        async (moment) => {
+            await stage("src2", { "counts.csv": "gene,s9\nTP53,1\n" });
+            const deps = diskReads({ resolveProjectView, resolveWorkspaceRoot: noAnalysis });
+            const removed = () => fromSafePromise(deleteIndexRootProfiles(pool, ["src2"]).unwrapOr(0));
+            const files: HostFiles =
+                moment === "read"
+                    ? { ...deps.files, read: (...args) => removed().andThen(() => deps.files.read(...args)) }
+                    : {
+                          ...deps.files,
+                          list: (...args) =>
+                              removed().andThen(() =>
+                                  moment === "list"
+                                      ? deps.files.list(...args)
+                                      : errAsync({ type: "read_failed" as const, op: "hostFiles.list", cause: new Error("the drive is gone") }),
+                              ),
+                      };
+            const workspaceFs = createWorkspaceFilesystem({ ...deps, files });
+            (await ensureIndexRootRow(pool, "src2"))._unsafeUnwrap();
+            const params = { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId: "src2" };
+
+            const outcome = await refreshIndexRootFacts({ pool, workspaceFs, resolveProjectView, runAuthorizer: createLocalRunAuthorizer() }, params);
+
+            expect(outcome._unsafeUnwrap()).toEqual({ kind: "absent" });
+            expect((await readIndexRootProfiles(pool, ["src2"]))._unsafeUnwrap()).toEqual([]);
+        },
+    );
 
     it.each<[string, HostFiles, [string, UnreadIndexRootReason][]]>([
         ["complete", memoryHost({ "f0.csv": "x" }).host, []],
@@ -340,6 +452,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
         };
 
         const params = { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId };
+        (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
         expect((await refreshIndexRootFacts(deps, params))._unsafeUnwrap().kind).toBe("updated");
 
         expect([...(await queryUnreadIndexRoots(pool, [indexRootId]))._unsafeUnwrap()]).toEqual(found);

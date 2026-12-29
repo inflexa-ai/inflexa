@@ -200,7 +200,7 @@ describe("lifecycle variants — every one is data, not an error", () => {
 
         const out = await run();
         if (out.state !== "stale") throw new Error("expected a stale result");
-        expect(out.staleReason).toContain("re-profile is in progress");
+        expect(out.staleReason).toContain("a profile is in progress");
         expect(out).toMatchObject({ overview: { summary: SUMMARY } });
     });
 

@@ -45,6 +45,14 @@ import {
 
 const RESULT = profileResult([fileItem("counts.csv", null)]);
 
+const NO_SEARCH_ROWS = { columns: [], groups: [], members: [], versions: new Map<string, string>() } as const;
+
+/** A facts write of a refresh over the row that it saw. */
+async function saveSeen(indexRootId: string, seen: IndexRootProfile | undefined, result: DataProfileResult, completeListing = true): Promise<boolean> {
+    if (seen === undefined) throw new Error(`no row to see: ${indexRootId}`);
+    return (await updateIndexRootFacts(pool, indexRootId, { seen, completeListing, describesAll: false }, result, NO_SEARCH_ROWS))._unsafeUnwrap();
+}
+
 let pool: Pool;
 /** The workflow rows of the test, which go after it, because `dbos.workflow_status` is shared. */
 const workflows = new Set<string>();
@@ -120,6 +128,15 @@ async function behind<T>(held: (client: PoolClient) => Promise<unknown>, other: 
 /** The note of a group, as a profile writes it. */
 function groupNote(key: string): NoteWrite<ProfileNote> {
     return { note: { target: "group", key, name: key, pattern: key, files: 1, note: null, header: null }, embedding: [1, 0, 0], textDigest: null };
+}
+
+/** The note of a group with words, which a write of facts keeps. */
+function describedGroupNote(key: string): NoteWrite<ProfileNote> {
+    return {
+        note: { target: "group", key, name: key, pattern: key, files: 1, note: { description: "words", kind: "result-table" }, header: null },
+        embedding: [1, 0, 0],
+        textDigest: null,
+    };
 }
 
 describe("the ledger of the index root profiles", () => {
@@ -310,7 +327,7 @@ describe("the ledger of the index root profiles", () => {
         });
 
         const state = async ({ digest = "a", outputFolders = [] }: { readonly digest?: string; readonly outputFolders?: readonly string[] } = {}) =>
-            (await readAttemptState(pool, "s1", { digest, outputFolders }))._unsafeUnwrap();
+            (await readAttemptState(pool, "s1", { digest, outputFolders, workflowId: "wf-asking" }))._unsafeUnwrap();
 
         const last = async (): Promise<LastProfileAttempt | null> => (await state()).last;
 
@@ -431,12 +448,23 @@ describe("the ledger of the index root profiles", () => {
             expect((await state({ digest: "b" })).last).toMatchObject({ digest: "a", failures: 0, hasNewerItem: false });
         });
 
-        it("asks for no newer item after a failure over the digest of the listing", async () => {
+        it("has a newer item also after a failed attempt over the digest of the listing", async () => {
             (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
-            await attempt(failed("a"));
+            await items(["a.csv"]);
+            await attempt(failed("a", "boom", (await state()).now));
+            expect((await state({ digest: "a" })).last).toMatchObject({ digest: "a", failures: 1, hasNewerItem: false });
+
             await items(["new.csv"]);
 
-            expect((await state({ digest: "a" })).last).toMatchObject({ digest: "a", failures: 1, hasNewerItem: false });
+            expect((await state({ digest: "a" })).last).toMatchObject({ digest: "a", failures: 1, hasNewerItem: true });
+        });
+
+        it("tells a failed attempt apart from a completion that did not succeed", async () => {
+            await attempt(failed("a"));
+            expect(await last()).toMatchObject({ failures: 1, failed: true });
+
+            await attempt(completed(false, "a"));
+            expect(await last()).toMatchObject({ failures: 2, failed: false });
         });
 
         it("counts the failures in a row over one digest, and a success gives 0", async () => {
@@ -479,13 +507,6 @@ describe("the ledger of the index root profiles", () => {
             expect(await read("s1")).toMatchObject({ status: "failed", error: "outage" });
             expect(await last()).toMatchObject({ digest: "a", failures: 1 });
         });
-
-        it("gives the hours since its listing", async () => {
-            const { rows } = await pool.query<{ at: string }>("SELECT (clock_timestamp() - interval '30 hours')::text AS at");
-            await attempt(failed("a", "boom", rows[0]?.at ?? ""));
-
-            expect((await last())?.hoursAgo).toBeCloseTo(30, 1);
-        });
     });
 
     describe("a dead workflow", () => {
@@ -526,10 +547,11 @@ describe("the ledger of the index root profiles", () => {
             const before = await stored("s1");
             expect(before).toMatchObject({ status: "running", requested: true, started_at: null, completed_at: null });
 
-            expect((await updateIndexRootFacts(pool, "s1", await read("s1"), RESULT, true))._unsafeUnwrap()).toBe(true);
+            expect(await saveSeen("s1", await read("s1"), RESULT)).toBe(true);
 
             const after = await stored("s1");
-            expect(after).toEqual({ ...before, result: RESULT, started_at: after?.["started_at"], completed_at: after?.["completed_at"] });
+            const ofWrite = { started_at: after?.["started_at"], completed_at: after?.["completed_at"], notes_generation: after?.["notes_generation"] };
+            expect(after).toEqual({ ...before, result: RESULT, ...ofWrite });
             expect(after?.["started_at"]).toBeInstanceOf(Date);
             expect(after?.["completed_at"]).toBeInstanceOf(Date);
             const row = await read("s1");
@@ -552,13 +574,13 @@ describe("the ledger of the index root profiles", () => {
     });
 
     describe("a write beside an open claim", () => {
-        it.each([["no row"], ["a pending row"]])("changes nothing after the commit of the claim, for a facts write that saw %s", async (saw) => {
-            if (saw === "a pending row") (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
+        it("changes nothing after the commit of the claim, for a facts write that saw a pending row", async () => {
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
             const seen = await read("s1");
 
             const written = await behind(
                 async (client) => (await claimIn(client, "s1", "wf-1"))._unsafeUnwrap(),
-                async () => (await updateIndexRootFacts(pool, "s1", seen, RESULT, true))._unsafeUnwrap(),
+                () => saveSeen("s1", seen, RESULT),
             );
 
             expect(written).toBe(false);
@@ -566,6 +588,8 @@ describe("the ledger of the index root profiles", () => {
         });
 
         it("changes nothing after the commit of the claim, for a write of an empty index root", async () => {
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
+
             const written = await behind(
                 async (client) => (await claimIn(client, "s1", "wf-1"))._unsafeUnwrap(),
                 async () => (await completeEmpty(pool, "s1"))._unsafeUnwrap(),
@@ -577,7 +601,13 @@ describe("the ledger of the index root profiles", () => {
     });
 
     describe("the empty profile", () => {
-        it("completes an index root with no row, and a settled row, with no workflow and no result", async () => {
+        it("gives absent for an index root with no row, and makes none", async () => {
+            expect((await completeEmpty(pool, "s1"))._unsafeUnwrap()).toEqual({ kind: "absent" });
+            expect(await stored("s1")).toBeUndefined();
+        });
+
+        it("completes a pending row, and a settled row, with no workflow and no result", async () => {
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
             expect((await completeEmpty(pool, "s1"))._unsafeUnwrap()).toEqual({ kind: "completed", deadWorkflowId: null });
             const row = await read("s1");
             expect(row).toMatchObject({ status: "completed", workflowId: null, result: null, requested: false });
@@ -696,7 +726,7 @@ describe("the ledger of the index root profiles", () => {
 
             (await completeEmpty(pool, "s1"))._unsafeUnwrap();
 
-            expect((await readAttemptState(pool, "s1", { digest: "a", outputFolders: [] }))._unsafeUnwrap().last).toBeNull();
+            expect((await readAttemptState(pool, "s1", { digest: "a", outputFolders: [], workflowId: "wf-asking" }))._unsafeUnwrap().last).toBeNull();
             expect(await stored("s1")).toMatchObject({ attempt_digest: null, attempt_failures: null, attempt_at: null, attempt_error: null });
         });
 
@@ -713,8 +743,13 @@ describe("the ledger of the index root profiles", () => {
         const NEWER: DataProfileResult = profileResult([fileItem("newer.csv", null)]);
 
         /** Write `FACTS` over the row that the caller saw, and give whether the write changed the row. */
-        async function writeFacts(indexRootId: string, seen: IndexRootProfile | undefined, result: DataProfileResult = FACTS): Promise<boolean> {
-            return (await updateIndexRootFacts(pool, indexRootId, seen, result, true))._unsafeUnwrap();
+        const writeFacts = (indexRootId: string, seen: IndexRootProfile | undefined, result: DataProfileResult = FACTS): Promise<boolean> =>
+            saveSeen(indexRootId, seen, result);
+
+        /** A `pending` row of `s1`, as a caller reads it before it reads the files. */
+        async function pending(): Promise<IndexRootProfile | undefined> {
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
+            return read("s1");
         }
 
         /** A completed profile of `s1`, as a caller reads it before it reads the files. */
@@ -724,11 +759,8 @@ describe("the ledger of the index root profiles", () => {
             return read("s1");
         }
 
-        /** The revision has milliseconds, thus a profile that ends after the read must end in a later millisecond. */
-        const nextMillisecond = (): Promise<unknown> => pool.query("SELECT pg_sleep(0.002)");
-
-        it("makes a completed row with the result for an index root with no row", async () => {
-            expect(await writeFacts("s1", undefined)).toBe(true);
+        it("writes over the pending row that the caller saw", async () => {
+            expect(await writeFacts("s1", await pending())).toBe(true);
 
             const row = await read("s1");
             expect(row).toMatchObject({ status: "completed", error: null, result: FACTS, workflowId: null, requested: false });
@@ -736,31 +768,9 @@ describe("the ledger of the index root profiles", () => {
             expect(row?.completedAt).not.toBeNull();
         });
 
-        it("writes over a pending row that appeared after a read with no row", async () => {
-            await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('s1', 'pending')");
-
-            expect(await writeFacts("s1", undefined)).toBe(true);
-            expect(await read("s1")).toMatchObject({ status: "completed", result: FACTS });
-        });
-
-        it("writes nothing over a row that was completed after a read with no row", async () => {
-            const after = await completed();
-
-            expect(await writeFacts("s1", undefined)).toBe(false);
-            expect(await read("s1")).toEqual(after);
-        });
-
-        it("writes over the pending row that the caller saw", async () => {
-            await pool.query("INSERT INTO cortex_index_root_profiles (index_root_id, status) VALUES ('s1', 'pending')");
-
-            expect(await writeFacts("s1", await read("s1"))).toBe(true);
-            expect(await read("s1")).toMatchObject({ status: "completed", result: FACTS });
-        });
-
         it("writes over the revision that the caller saw, also one with microseconds, and keeps its attempt, its start, and its notes", async () => {
             await claim("s1", "wf-1");
-            const row = groupNote("group/g");
-            (await replaceProfileNotes(pool, "s1", [[row]]))._unsafeUnwrap();
+            (await replaceProfileNotes(pool, "s1", [[describedGroupNote("group/g")]]))._unsafeUnwrap();
             await complete("s1", "wf-1", RESULT);
             await pool.query("UPDATE cortex_index_root_profiles SET completed_at = '2026-01-02 03:04:05.678999+00' WHERE index_root_id = 's1'");
             const seen = await read("s1");
@@ -776,7 +786,6 @@ describe("the ledger of the index root profiles", () => {
 
         it("writes nothing over a newer completion", async () => {
             const seen = await completed();
-            await nextMillisecond();
             await claim("s1", "wf-2");
             await complete("s1", "wf-2", NEWER);
             const after = await read("s1");
@@ -787,7 +796,6 @@ describe("the ledger of the index root profiles", () => {
 
         it("writes nothing over a newer empty completion", async () => {
             const seen = await completed();
-            await nextMillisecond();
             (await completeEmpty(pool, "s1"))._unsafeUnwrap();
             const after = await read("s1");
 
@@ -798,7 +806,6 @@ describe("the ledger of the index root profiles", () => {
 
         it("writes nothing over a newer failed attempt that kept its result", async () => {
             const seen = await completed();
-            await nextMillisecond();
             await claim("s1", "wf-2");
             await fail("s1", "wf-2", "boom");
             const after = await read("s1");
@@ -808,14 +815,13 @@ describe("the ledger of the index root profiles", () => {
             expect(await read("s1")).toEqual(after);
         });
 
-        it("leaves a running row as it is, also for a caller that saw no row", async () => {
+        it("leaves a running row as it is, also for a caller that saw it run", async () => {
             const seen = await completed();
             await claim("s1", "wf-2");
             const before = await read("s1");
 
             expect(await writeFacts("s1", seen)).toBe(false);
             expect(await writeFacts("s1", before)).toBe(false);
-            expect(await writeFacts("s1", undefined)).toBe(false);
             expect(await read("s1")).toEqual(before);
         });
 
@@ -831,7 +837,6 @@ describe("the ledger of the index root profiles", () => {
             await claim("s1", "wf-1");
             await fail("s1", "wf-1", "boom");
             const seen = await read("s1");
-            await nextMillisecond();
 
             expect(await writeFacts("s1", seen)).toBe(true);
             const after = await read("s1");
@@ -879,18 +884,18 @@ describe("the ledger of the index root profiles", () => {
         });
 
         it("lets a claim follow, and the attempt reads the facts as its earlier result", async () => {
-            await writeFacts("s1", undefined);
+            await writeFacts("s1", await pending());
 
             expect((await claim("s1", "wf-1")).kind).toBe("claimed");
             expect(await read("s1")).toMatchObject({ status: "running", workflowId: "wf-1", result: FACTS });
         });
 
-        it("lets one of two writes at the same time win, for no row and for one revision", async () => {
-            const first = await Promise.all([writeFacts("s1", undefined), writeFacts("s1", undefined, NEWER)]);
+        it("lets one of two writes at the same time win, for a pending row and for one revision", async () => {
+            const bare = await pending();
+            const first = await Promise.all([writeFacts("s1", bare), writeFacts("s1", bare, NEWER)]);
             expect(first.filter(Boolean)).toHaveLength(1);
 
             const seen = await read("s1");
-            await nextMillisecond();
             const second = await Promise.all([writeFacts("s1", seen), writeFacts("s1", seen, NEWER)]);
             expect(second.filter(Boolean)).toHaveLength(1);
         });
@@ -910,7 +915,8 @@ describe("the ledger of the index root profiles", () => {
         });
 
         it("is stored by the facts write without NUL and with no lone surrogate", async () => {
-            expect((await updateIndexRootFacts(pool, "s1", undefined, unstorable, true))._unsafeUnwrap()).toBe(true);
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
+            expect(await saveSeen("s1", await read("s1"), unstorable)).toBe(true);
             expect((await read("s1"))?.result).toEqual(kept);
         });
     });
@@ -975,6 +981,7 @@ describe("the ledger of the index root profiles", () => {
                 await readAttemptState(pool, "src", {
                     digest: "a",
                     outputFolders: [],
+                    workflowId: "wf-asking",
                 })
             )._unsafeUnwrap().last?.wordsWait;
 
@@ -1031,12 +1038,9 @@ describe("the ledger of the index root profiles", () => {
             await protect("clinic");
         });
 
-        it("makes the row of an index root that has none, and then changes only its protection", async () => {
-            await protect("new", false);
-            expect(await stored("new")).toMatchObject({
-                status: "pending",
-                protected: false,
-            });
+        it("makes no row for an index root that has none, and changes only the protection of a row", async () => {
+            await protect("new", true);
+            expect(await stored("new")).toBeUndefined();
 
             const before = await stored("src");
             await protect("src");
@@ -1137,6 +1141,72 @@ describe("the ledger of the index root profiles", () => {
             await end("src", "wf-1", ending);
 
             expect([await leftKeys(), await notes(), await wordsWait()]).toEqual([["r1"], NOTES, true]);
+        });
+
+        const failedEnd = (workflowId: string, counted: boolean): Promise<IndexRootProfileEnd> =>
+            end("src", workflowId, {
+                status: "failed",
+                reason: "boom",
+                failedListing: counted ? { digest: "a", listedAt: "2026-12-02 10:00:00+00" } : null,
+            });
+
+        it.each([
+            ["counts", true, false],
+            ["does not count", false, true],
+        ])("says after a failure that %s whether the claimed words wait", async (_name, counted, waits) => {
+            await move(["r1"]);
+            expect(await waitsAtRest()).toBe(true);
+            await claim("src", "wf-1");
+            await claimWords("wf-1");
+            expect(await waitsAtRest()).toBe(false);
+
+            await failedEnd("wf-1", counted);
+
+            expect(await waitsAtRest()).toBe(waits);
+            expect(await leftKeys()).toEqual(["r1"]);
+        });
+
+        it("says that words wait after a counted failure, for a file that left after the claim", async () => {
+            await claim("src", "wf-1");
+            await failedEnd("wf-1", true);
+            expect(await waitsAtRest()).toBe(false);
+
+            await move(["r1"]);
+
+            expect(await waitsAtRest()).toBe(true);
+        });
+
+        it("gives back the claims of a dead workflow at the next claim of the row", async () => {
+            await move(["r1"]);
+            await claim("src", "wf-1");
+            await claimWords("wf-1");
+            await workflow(pool, "wf-1", "ERROR");
+
+            expect(await claim("src", "wf-2")).toEqual({ kind: "claimed", deadWorkflowId: "wf-1" });
+
+            expect(await waitsAtRest()).toBe(true);
+        });
+
+        it("keeps the claims of a workflow that runs at a claim that only sets the request flag", async () => {
+            await move(["r1"]);
+            await claim("src", "wf-1");
+            await claimWords("wf-1");
+
+            expect(await claim("src", "wf-2")).toEqual({ kind: "requested" });
+
+            expect(await waitsAtRest()).toBe(false);
+        });
+
+        it("gives back the claims of a dead workflow at an empty completion that keeps the notes", async () => {
+            await move(["r1"]);
+            await claim("src", "wf-1");
+            await claimWords("wf-1");
+            await workflow(pool, "wf-1", "ERROR");
+
+            (await completeEmpty(pool, "src", true))._unsafeUnwrap();
+
+            const { rows } = await pool.query("SELECT file_key, rewrite_id FROM cortex_left_files");
+            expect(rows).toEqual([{ file_key: "r1", rewrite_id: null }]);
         });
 
         it("keeps the left files at the end of another workflow", async () => {
@@ -1268,6 +1338,7 @@ describe("the ledger of the index root profiles", () => {
 
         it("reads the rows of a set of index roots in one statement, and skips an index root with no row", async () => {
             await claim("s2", "wf-2");
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
             (await completeEmpty(pool, "s1"))._unsafeUnwrap();
 
             const rows = (await readIndexRootProfiles(pool, ["s2", "missing", "s1"]))._unsafeUnwrap();
@@ -1325,6 +1396,7 @@ describe("the ledger of the index root profiles", () => {
         });
 
         it("never gives a completed index root, with or with no time of a listing", async () => {
+            (await ensureIndexRootRow(pool, "s1"))._unsafeUnwrap();
             (await completeEmpty(pool, "s1"))._unsafeUnwrap();
             await claim("s2", "wf-2");
             await complete("s2", "wf-2");
@@ -1422,7 +1494,7 @@ describe("the ledger of the index root profiles", () => {
 
             // A truncated listing records no time, thus this one is then of an earlier listing.
             await listed("s1");
-            expect((await updateIndexRootFacts(pool, "s1", seen, RESULT, completeListing))._unsafeUnwrap()).toBe(true);
+            expect(await saveSeen("s1", seen, RESULT, completeListing)).toBe(true);
 
             expect((await read("s1"))?.status).toBe("failed");
             expect(await unread("s1")).toEqual(found);
@@ -1433,6 +1505,7 @@ describe("the ledger of the index root profiles", () => {
         it("gives the ids after a cursor in the order of the key, in one statement for each page, for a row of each status", async () => {
             (await ensureIndexRootRow(pool, "s3"))._unsafeUnwrap();
             await claim("s1", "wf-1");
+            (await ensureIndexRootRow(pool, "s2"))._unsafeUnwrap();
             (await completeEmpty(pool, "s2"))._unsafeUnwrap();
             (await ensureIndexRootRow(pool, "S4"))._unsafeUnwrap();
             const all = (await readIndexRootProfiles(pool, ["s1", "s2", "s3", "S4"]))._unsafeUnwrap().map((row) => row.indexRootId);
