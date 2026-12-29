@@ -408,9 +408,28 @@ describe("catalogDownloadBytes", () => {
             { mediaType: TRACK_MEDIA_TYPE, digest: "sha256:b", size: 600_000_000, bytes: new Uint8Array() },
         ]);
 
-        expect(await catalogDownloadBytes(registry.fetch, "arm64")).toBe(5_600_000_000);
-        expect(await catalogDownloadBytes(() => Promise.reject(new Error("offline")), "arm64")).toBeNull();
-        expect(await catalogDownloadBytes(registry.fetch, "mips")).toBeNull();
+        expect(await catalogDownloadBytes(1000, registry.fetch, "arm64")).toBe(5_600_000_000);
+        expect(await catalogDownloadBytes(1000, () => Promise.reject(new Error("offline")), "arm64")).toBeNull();
+        expect(await catalogDownloadBytes(1000, registry.fetch, "mips")).toBeNull();
+    });
+
+    test("gives null after the limit when the registry stays silent", async () => {
+        const silent: FetchLike = (_input, init) =>
+            new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+        expect(await catalogDownloadBytes(20, silent, "arm64")).toBeNull();
+    });
+
+    test("gives null for an answer that does not end", async () => {
+        let pulled = 0;
+        const endless: FetchLike = () =>
+            Promise.resolve(new Response(new ReadableStream({ pull: (stream) => (pulled++, stream.enqueue(new Uint8Array(1024 * 1024))) })));
+        expect(await catalogDownloadBytes(5000, endless, "arm64")).toBeNull();
+        expect(pulled).toBeLessThan(10);
+    });
+
+    test.each([-10, Infinity, 0.5])("gives null for a layer size of %p", async (size) => {
+        const registry = makeRegistry([{ mediaType: TRACK_MEDIA_TYPE, digest: "sha256:a", size, bytes: new Uint8Array() }]);
+        expect(await catalogDownloadBytes(1000, registry.fetch, "arm64")).toBeNull();
     });
 });
 

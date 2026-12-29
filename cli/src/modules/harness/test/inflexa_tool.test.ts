@@ -153,6 +153,28 @@ describe("run_inflexa — execute", () => {
         expect(result.status).toBe("ran");
     });
 
+    test("the approval of a store download names its size", async () => {
+        const detailFor = async (argv: string[], bytes: number | null): Promise<string | undefined> => {
+            const ask = recordingAsk();
+            const tool = createRunInflexaTool({
+                runSubprocess: recordingSubprocess().fn,
+                isDevelopment: true,
+                storeDownloadBytes: () => Promise.resolve(bytes),
+            });
+            await awaitOk(runCall(tool, { argv }, ask.fn));
+            expect(ask.calls[0]?.command).toBe(`inflexa ${argv.join(" ")}`);
+            expect(ask.calls[0]?.grantKey).toBe(`inflexa ${argv.slice(0, 2).join(" ")}`);
+            return ask.calls[0]?.detail;
+        };
+        const size = 5.7 * 1024 ** 3;
+
+        const sized = await detailFor(["store", "download"], size);
+        expect(sized).toStartWith("The full download is about 5.7 GiB. Approving");
+        // A registry that gives no size still lets the person decide.
+        expect(await detailFor(["store", "download"], null)).toStartWith("Approving");
+        expect(await detailFor(["project", "new", "GSE12345"], size)).toStartWith("Approving");
+    });
+
     test("a command runs under both bounds of the tool", async () => {
         const sub = recordingSubprocess();
         const ask = recordingAsk();

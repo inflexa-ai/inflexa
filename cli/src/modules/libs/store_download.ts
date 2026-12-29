@@ -67,7 +67,7 @@ import { IMAGE_PACKAGES_FILE } from "@inflexa-ai/harness";
 
 import { CATALOG_FARM, ensureStoreMountpoints } from "./composition.ts";
 import { readTransferReport, spawnDetachedSelf, stopTransferChild, transferLockKey, type TransferReport } from "./transfers.ts";
-import { formatIecBytes } from "../../lib/bytes.ts";
+import { formatIecBytes, readBytePrefix } from "../../lib/bytes.ts";
 import { errnoCode } from "../../lib/fs.ts";
 
 /** The registry host the store publishes to. */
@@ -340,6 +340,17 @@ function blobFileName(digest: string): string {
     return `${digest.replace(":", "-")}.tar.zst`;
 }
 
+/** The manifest size that the OCI distribution specification asks each registry to accept. The answer with the token is far below it. */
+const MAX_REGISTRY_ANSWER_BYTES = 4 * 1024 * 1024;
+
+/** The bytes of a registry answer. It rejects an answer past {@link MAX_REGISTRY_ANSWER_BYTES} and a read that stops. */
+async function registryAnswerBytes(response: Response): Promise<Uint8Array<ArrayBuffer>> {
+    const read = await readBytePrefix(response.body, MAX_REGISTRY_ANSWER_BYTES);
+    if (read.end === "fault") throw new Error("The read of the answer stopped.", { cause: read.cause });
+    if (read.end === "bound") throw new Error(`The answer is larger than ${formatIecBytes(MAX_REGISTRY_ANSWER_BYTES)}.`);
+    return read.bytes;
+}
+
 /** GET an anonymous pull token for the store repository. */
 async function fetchAnonymousToken(doFetch: FetchLike): Promise<Result<string, StoreDownloadError>> {
     const url = `https://${STORE_REGISTRY}/token?service=${STORE_REGISTRY}&scope=repository:${STORE_REPOSITORY}:pull`;
@@ -354,7 +365,7 @@ async function fetchAnonymousToken(doFetch: FetchLike): Promise<Result<string, S
     }
     let body: unknown;
     try {
-        body = await response.json();
+        body = await new Response(await registryAnswerBytes(response)).json();
     } catch (cause) {
         return err({ type: "token_failed", message: `The ${STORE_REGISTRY} token response was not valid JSON.`, cause });
     }
@@ -412,7 +423,7 @@ async function resolveManifest(doFetch: FetchLike, reference: string, token: str
     }
     let bytes: Uint8Array;
     try {
-        bytes = new Uint8Array(await response.arrayBuffer());
+        bytes = await registryAnswerBytes(response);
     } catch (cause) {
         return err({ type: "manifest_failed", message: `Could not read the manifest body for ${reference}.`, cause });
     }
@@ -1141,13 +1152,17 @@ async function prepareDownloadDirs(storeRoot: string, paths: StoreDownloadPaths)
 
 /**
  * The download size of the package store for this machine: the layer sum of the manifest that a download of
- * `latest-<arch>` reads first. `null` when the architecture has no store, or when the registry does not answer.
+ * `latest-<arch>` reads first. `null` when the architecture has no store, or when the registry gives no valid size
+ * within `timeoutMs`.
  */
-export async function catalogDownloadBytes(doFetch: FetchLike, hostArch: string = process.arch): Promise<number | null> {
+export async function catalogDownloadBytes(timeoutMs: number, doFetch: FetchLike = fetch, hostArch: string = process.arch): Promise<number | null> {
     const arch = resolveStoreArch(hostArch);
     if (arch.isErr()) return null;
-    const latest = await resolveLatestManifest(doFetch, arch.value);
-    return latest.isOk() ? latest.value.manifest.totalBytes : null;
+    const signal = AbortSignal.timeout(timeoutMs);
+    const latest = await resolveLatestManifest((input, init) => doFetch(input, { ...init, signal, redirect: "error" }), arch.value);
+    if (latest.isErr()) return null;
+    const { layers, totalBytes } = latest.value.manifest;
+    return Number.isSafeInteger(totalBytes) && layers.every((layer) => Number.isSafeInteger(layer.size) && layer.size >= 0) ? totalBytes : null;
 }
 
 /**
