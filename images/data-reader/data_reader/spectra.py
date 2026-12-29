@@ -11,10 +11,10 @@ import openreadout
 
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Array
-from data_reader.limits import KIB, MIB, SPECTRUM_POINTS
+from data_reader.limits import KIB, MIB, SCAN_PEAKS, SPECTRUM_POINTS
 from data_reader.remote import Remote
 from data_reader.report import Report
-from data_reader.request import Read
+from data_reader.request import Read, Trace
 from data_reader.wire import binary
 
 # A signature, and then "Finnigan", the first maker of these instruments.
@@ -120,6 +120,8 @@ class Spectra:
                 return self._spectrum(read)
             case "ion":
                 return self._ion(read)
+            case "trace" if isinstance(read.about, Trace):
+                return json.dumps(self._trace(read.about)).encode()
             case _:
                 raise ReadError("not_found", "name")
 
@@ -162,6 +164,105 @@ class Spectra:
             "intensity": np.array(sums, "<f4"),
         }
         return binary({}, arrays)
+
+    def _trace(self, asked: Trace) -> dict[str, Any]:
+        """The numbers of each range over the scans, and the ones of all peaks together, as `total`."""
+        of_level = self._run.scans(0, SPECTRUM_POINTS + 1, asked.level)
+        if len(of_level) > SPECTRUM_POINTS:
+            raise ReadError("too-large", "answer_size")
+        scans = [one for one in of_level if _is_within(one.time, asked.time) and _is_within(one.precursor, asked.precursor)]
+        # The first column is the sum of all peaks.
+        sums, is_profile = np.zeros((len(scans), 1 + len(asked.ranges))), False
+        for at, scan in enumerate(scans):
+            points = self._run.points(scan.at, as_peaks=True)
+            _check_points(scan, points)
+            is_profile |= points.is_profile
+            sums[at] = [points.intensity.sum(dtype="f8"), *(_inside(points, edges)[1].sum(dtype="f8") for edges in asked.ranges)]
+        times = np.array([scan.time for scan in scans], "f8")
+        span = _span(times)
+        # The last window has its end too.
+        window = np.zeros(len(scans), "i8")
+        if span and span[1] > span[0]:
+            window = np.minimum((times - span[0]) / (span[1] - span[0]) * asked.windows, asked.windows - 1).astype("i8")
+        edges = np.linspace(*span, asked.windows + 1) if span else None
+        counts = np.bincount(window, minlength=asked.windows)
+        traces = [_told(sums[:, at], times, window, counts, scans) for at in range(sums.shape[1])]
+        loudest = scans[int(np.argmax(sums[:, 0]))] if scans else None
+        for trace, (low, high) in zip(traces[1:], asked.ranges, strict=True):
+            trace["beside"] = None if trace["scans"] or loudest is None else self._beside(loudest, low, high)
+        every = _span(np.array([scan.time for scan in of_level], "f8"))
+        return {
+            "scans": len(scans),
+            "levelScans": len(of_level),
+            "levelTime": every,
+            "isProfile": is_profile,
+            "windows": [
+                {"from": None if edges is None else edges[at], "to": None if edges is None else edges[at + 1], "scans": int(count)}
+                for at, count in enumerate(counts)
+            ],
+            "total": traces[0],
+            "ranges": traces[1:],
+            "loudest": None if loudest is None else {**_named(loudest), "peaks": self._peaks(loudest)},
+        }
+
+    def _beside(self, scan: Scan, low: float, high: float) -> list[float] | None:
+        """The highest peak near a range that has none: at most ten times its width away."""
+        reach = 10 * max(high - low, 1e-6 * high)
+        mz, intensity = _inside(self._run.points(scan.at, as_peaks=True), (low - reach, high + reach))
+        return [float(mz[at]), float(intensity[at])] if len(mz) and intensity[at := int(np.argmax(intensity))] > 0 else None
+
+    def _peaks(self, scan: Scan) -> list[list[float]]:
+        """The highest peaks of a scan, in the order of their m/z."""
+        mz, intensity, is_profile = self._run.points(scan.at, as_peaks=True)
+        if is_profile and len(mz):
+            # Only the tops of a line are peaks.
+            beside = np.concatenate([[-np.inf], intensity, [-np.inf]])
+            tops = (intensity > beside[:-2]) & (intensity >= beside[2:])
+            mz, intensity = mz[tops], intensity[tops]
+        highest = np.sort(np.argsort(-intensity, kind="stable")[:SCAN_PEAKS])
+        return [[float(mz[at]), float(intensity[at])] for at in highest if intensity[at] > 0]
+
+
+def _is_within(value: float | None, edges: tuple[float, float] | None) -> bool:
+    return edges is None or (value is not None and edges[0] <= value <= edges[1])
+
+
+def _span(times: Array) -> tuple[float, float] | None:
+    return (float(times.min()), float(times.max())) if len(times) and np.isfinite(times).all() else None
+
+
+def _named(scan: Scan) -> dict[str, Any]:
+    return {"scan": scan.number, "time": scan.time}
+
+
+def _told(sums: Array, times: Array, window: Array, counts: Array, scans: list[Scan]) -> dict[str, Any]:
+    """The numbers of one trace. `area` and `half` need a time for each scan."""
+    if not np.isfinite(sums).all():
+        raise ReadError("unsupported", "layout")
+    if not len(sums) or not sums.any():
+        return {
+            "scans": 0,
+            "sum": 0.0,
+            "highest": None,
+            "area": None,
+            "half": None,
+            "windows": [0.0 if count else None for count in counts],
+        }
+    top = int(np.argmax(sums))
+    is_timed = bool(np.isfinite(times).all() and (np.diff(times) >= 0).all())
+    # The scans beside the highest one that still have half of its intensity.
+    low = np.flatnonzero(sums < sums[top] / 2)
+    first = low[low < top].max(initial=-1) + 1
+    last = low[low > top].min(initial=len(sums)) - 1
+    totals = np.bincount(window, sums, minlength=len(counts))
+    return {
+        "scans": int(np.count_nonzero(sums)),
+        "sum": float(sums.sum()),
+        "highest": {**_named(scans[top]), "intensity": float(sums[top])},
+        "area": float(np.trapezoid(sums, times)) if is_timed else None,
+        "half": [float(times[first]), float(times[last])] if is_timed else None,
+        "windows": [float(total / count) if count else None for total, count in zip(totals, counts, strict=True)],
+    }
 
 
 class InstrumentRun:

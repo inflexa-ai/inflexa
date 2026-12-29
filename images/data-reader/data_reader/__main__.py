@@ -33,7 +33,16 @@ def main() -> None:
         sys.exit("No decoder started, or its lock does not hold. The data reader does not start.")
     if not locked:
         print("The platform refuses the lock (seccomp). The decoders run without the lock, with their limits.", file=sys.stderr, flush=True)
-    web.run_app(application(keys_url, origins, locked), host=host, port=port, access_log=None, handler_cancellation=True, print=None)
+    web.run_app(
+        application(keys_url, origins, locked),
+        host=host,
+        port=port,
+        access_log=None,
+        handler_cancellation=True,
+        print=None,
+        # Nobody checked the sender of a body while it comes, thus the server unpacks none.
+        auto_decompress=False,
+    )
 
 
 def _is_plain_address(text: str) -> bool:

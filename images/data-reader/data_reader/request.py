@@ -6,17 +6,57 @@ from dataclasses import dataclass
 from typing import Any, Literal, NoReturn, get_args
 
 from data_reader.errors import ReadError
-from data_reader.limits import CELLS, CORNERS, FEATURE_TEXT, FILTERS, LEVELS, MEASURES, PARTS, ROWS_CELLS, SCANS, SET_VALUES, TILES
+from data_reader.limits import (
+    CELLS,
+    CONTACT_PAIRS,
+    CORNERS,
+    FEATURE_TEXT,
+    FILTERS,
+    GENOME_BASES,
+    GENOME_PLACES,
+    GENOTYPES,
+    LEVELS,
+    MEASURES,
+    PARTS,
+    ROWS_CELLS,
+    SCANS,
+    SET_VALUES,
+    TILES,
+    TRACES,
+    VARIANTS,
+    VOLUME_LABELS,
+    WINDOWS,
+)
 
 # The largest integer that each program that reads JSON has.
 _LARGEST = (1 << 53) - 1
 
-Kind = Literal["facts", "map", "column", "feature", "features", "rows", "tiles", "scans", "spectrum", "ion", "contacts", "aggregate"]
+Kind = Literal[
+    "facts",
+    "map",
+    "column",
+    "feature",
+    "features",
+    "rows",
+    "tiles",
+    "scans",
+    "spectrum",
+    "ion",
+    "contacts",
+    "aggregate",
+    "trace",
+    "pairs",
+    "coverage",
+    "variants",
+    "volume",
+]
 NumberTest = Literal[
     "equals", "notEqual", "lessThan", "lessThanOrEqual", "greaterThan", "greaterThanOrEqual", "absGreaterThan", "absLessThan"
 ]
 TextTest = Literal["contains", "notContains", "equals", "notEqual", "startsWith", "endsWith"]
 Corner = tuple[float, float]
+Point = tuple[float, float, float]
+Plane = Literal["axial", "coronal", "sagittal"]
 
 
 @dataclass(frozen=True)
@@ -101,6 +141,67 @@ class Filter:
 
 
 @dataclass(frozen=True)
+class Trace:
+    """How some ranges of m/z change over a run: the scans to take, and into how many equal windows of time they go."""
+
+    ranges: tuple[tuple[float, float], ...]
+    level: int
+    # In seconds. None: the whole run.
+    time: tuple[float, float] | None
+    # The m/z that the instrument selected for a scan of fragments. None: each one.
+    precursor: tuple[float, float] | None
+    windows: int
+
+
+@dataclass(frozen=True)
+class Pairs:
+    """Parts of a map of contacts: the bins of the columns and of the rows of each one."""
+
+    resolution: int
+    parts: tuple[tuple[tuple[int, int], tuple[int, int]], ...]
+
+
+@dataclass(frozen=True)
+class Place:
+    """Some bases of a sequence of a genome. They count from 1, and both ends are in it."""
+
+    sequence: str
+    first: int
+    last: int
+
+
+@dataclass(frozen=True)
+class Coverage:
+    places: tuple[Place, ...]
+    # The least mapping quality of a read, and the reads that are enough for a base.
+    quality: int
+    depth: int
+
+
+@dataclass(frozen=True)
+class Variants:
+    places: tuple[Place, ...]
+    # The samples with a genotype for each variant. None of them: the first ones of the file.
+    samples: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class InVolume:
+    """The voxels to measure: the ones in a shape on some slices, or the ones of a mask, which is the last file of the grant. With neither,
+    the answer has only what the volume is."""
+
+    has_mask: bool
+
+    # The corners, and a point on the last slice, in mm of the patient: to the right, to the front, and to the head.
+    corners: tuple[Point, ...] | None
+    through: Point | None
+    plane: Plane
+    by: Literal["label", "piece"]
+    # The labels of the mask. None of them: each one.
+    labels: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class Read:
     kind: Kind
     limit: int
@@ -132,6 +233,8 @@ class Read:
     x: tuple[int, int] = (0, 0)
     y: tuple[int, int] = (0, 0)
     balanced: bool = False
+    # What a read of numbers alone is about.
+    about: Trace | Pairs | Coverage | Variants | InVolume | None = None
 
 
 def parse(body: bytes) -> tuple[str, Read]:
@@ -211,6 +314,42 @@ def parse(body: bytes) -> tuple[str, Read]:
                 _refuse()
             place = _integer(asked["resolution"], 0, _LARGEST)
             read = Read("contacts", limit, region, level=place, x=_bins(asked["x"]), y=_bins(asked["y"]), balanced=asked["balanced"])
+        case "trace":
+            asked = _fields(fields["read"], {"kind", "ranges", "level", "time", "precursor", "windows"})
+            time, precursor = (None if asked[name] is None else _rising(*_list(asked[name], 2, 2)) for name in ("time", "precursor"))
+            ranges = tuple(_rising(*_list(one, 2, 2)) for one in _list(asked["ranges"], 0, TRACES))
+            windows = _integer(asked["windows"], 1, WINDOWS)
+            read = Read("trace", limit, region, about=Trace(ranges, _integer(asked["level"], 0, LEVELS), time, precursor, windows))
+        case "pairs":
+            asked = _fields(fields["read"], {"kind", "resolution", "parts"})
+            told = [_fields(one, {"x", "y"}) for one in _list(asked["parts"], 1, CONTACT_PAIRS)]
+            both = tuple((_bins(one["x"]), _bins(one["y"])) for one in told)
+            read = Read("pairs", limit, region, about=Pairs(_integer(asked["resolution"], 0, _LARGEST), both))
+        case "coverage":
+            asked = _fields(fields["read"], {"kind", "places", "quality", "depth"})
+            quality, depth = _integer(asked["quality"], 0, 255), _integer(asked["depth"], 1, 1_000_000)
+            places = _places(asked["places"])
+            if (bases := sum(one.last - one.first + 1 for one in places)) > GENOME_BASES:
+                raise ReadError("too-large", "address_space", needed=4 * bases)
+            read = Read("coverage", limit, region, about=Coverage(places, quality, depth))
+        case "variants":
+            asked = _fields(fields["read"], {"kind", "places", "samples"})
+            samples = tuple(_text(name) for name in _list(asked["samples"], 0, GENOTYPES))
+            read = Read("variants", min(limit, VARIANTS), region, about=Variants(_places(asked["places"]), samples))
+        case "volume":
+            asked = _fields(fields["read"], {"kind", "mask", "shape", "by", "labels"})
+            shape = None if asked["shape"] is None else _fields(asked["shape"], {"plane", "corners", "through"})
+            has_mask, corners, through = _flag(asked["mask"]), None, None
+            if has_mask and shape:
+                _refuse()
+            plane: Plane = "axial"
+            if shape:
+                corners = tuple(_point(corner) for corner in _list(shape["corners"], 3, CORNERS))
+                through = None if shape["through"] is None else _point(shape["through"])
+                plane = _one_of(Plane, shape["plane"])
+            by = _one_of(Literal["label", "piece"], asked["by"])
+            labels = tuple(_integer(one, 1, 65_535) for one in _list(asked["labels"], 0, VOLUME_LABELS))
+            read = Read("volume", limit, region, about=InVolume(has_mask, corners, through, plane, by, labels))
         case _:
             _refuse()
     if "grant" not in fields:
@@ -342,6 +481,20 @@ def _different(values: list[Any]) -> tuple[int, ...]:
 def _rising(low: Any, high: Any) -> tuple[float, float]:
     edges = _edges([low, high])
     return edges if edges[0] <= edges[1] else _refuse()
+
+
+def _places(value: Any) -> tuple[Place, ...]:
+    places = []
+    for one in _list(value, 1, GENOME_PLACES):
+        told = _fields(one, {"sequence", "from", "to"})
+        first = _integer(told["from"], 1, 1 << 40)
+        places.append(Place(_text(told["sequence"]), first, _integer(told["to"], first, 1 << 40)))
+    return tuple(places)
+
+
+def _point(value: Any) -> Point:
+    x, y, z = (_number(one) for one in _list(value, 3, 3))
+    return x, y, z
 
 
 def _bins(value: Any) -> tuple[int, int]:

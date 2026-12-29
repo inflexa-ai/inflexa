@@ -4,12 +4,12 @@ The read is between an app and the reader. The grant is between a host and the r
 
 ## The read: app to reader
 
-`POST /read`, `Content-Type: application/json`, with a body of at most 1 MB
+`POST /read`, `Content-Type: application/json`, with a body of at most 4 MB and no `Content-Encoding`
 
 ```ts
 type ReadRequest = {
   grant: string
-  /** The most cells, or the most points of a spectrum, 1 to 500,000. The other reads do not use it. */
+  /** The most cells, the most points of a spectrum, or the most listed variants, 1 to 500,000. An answer lists at most 500 variants. The other reads do not use it. */
   limit: number
   /** Only the cells inside of the rectangle, with its edges. */
   region?: { map: string; x: [number, number]; y: [number, number] }
@@ -42,7 +42,35 @@ type ReadRequest = {
       }
     // The place in `resolutions`, and the bins of the columns and of the rows, from 0 and without the last number.
     | { kind: 'contacts'; resolution: number; x: [number, number]; y: [number, number]; balanced: boolean }
+    | {
+        kind: 'trace'
+        ranges: [number, number][] // 0 to 50 ranges of m/z
+        level: number // 0 to 127
+        time: [number, number] | null // in seconds, or null for the whole run
+        precursor: [number, number] | null // only the scans whose precursor is in this range of m/z
+        windows: number // 1 to 200
+      }
+    // 1 to 50 parts, with the bins of a read of `contacts`
+    | { kind: 'pairs'; resolution: number; parts: { x: [number, number]; y: [number, number] }[] }
+    // quality: the least mapping quality of a read, 0 to 255. depth: the reads that are enough for a base, 1 to 1,000,000
+    | { kind: 'coverage'; places: Place[]; quality: number; depth: number }
+    | { kind: 'variants'; places: Place[]; samples: string[] } // 0 to 50 samples. None: the first 50 of the file
+    | {
+        kind: 'volume'
+        mask: boolean // the last file of the grant is a mask
+        shape: VolumeShape | null // null with a mask. With neither, the answer has only the facts
+        by: 'label' | 'piece'
+        labels: number[] // 0 to 500 labels of the mask, 1 to 65,535. None: each label
+      }
 }
+
+type Place = { sequence: string; from: number; to: number } // bases from 1, and both ends are in it. A read has 1 to 100 places
+type VolumeShape = {
+  plane: 'axial' | 'coronal' | 'sagittal'
+  corners: Point[] // 3 to 64, all on one slice of this plane
+  through: Point | null // a point on the last slice, or null for one slice
+}
+type Point = [right: number, front: number, head: number] // mm of the patient (RAS)
 
 type CellFilter =
   | { kind: 'region'; map: string; region: Shape; exclude: boolean }
@@ -65,10 +93,10 @@ type TextTest = 'contains' | 'notContains' | 'equals' | 'notEqual' | 'startsWith
 
 ### The answers
 
-`facts`, `features`, `rows`, and `aggregate` are `application/json`. The facts name the viewer, and each viewer has its own facts and reads:
+`facts`, `features`, `rows`, `aggregate`, `trace`, `pairs`, `coverage`, `variants`, and `volume` are `application/json`. The facts name the viewer, and each viewer has its own facts and reads:
 
 ```ts
-type Facts = Cells | Tables | Tiles | Spectra | Contacts | Summary
+type Facts = Cells | Tables | Tiles | Spectra | Contacts | Alignments | Variants | Volume | Summary
 type Cells = {
   viewer: 'cells'
   cells: number    // in the file
@@ -133,6 +161,15 @@ type Contacts = {
   viewer: 'contacts'
   resolutions: { size: number; bins: number; balanced: boolean }[] // size: the bases of a bin. The smallest size first
   sequences: { name: string; length: number }[]
+}
+
+type Alignments = { viewer: 'alignments'; sequences: { name: string; length: number }[]; samples: string[]; indexed: boolean }
+type Variants = { viewer: 'variants'; sequences: { name: string; length: number | null }[]; samples: string[]; indexed: boolean }
+type Volume = {
+  viewer: 'volume'
+  size: [number, number, number] // voxels to the next column, to the next row, and to the next slice
+  voxel: [number, number, number] // mm, in the same order
+  unit: string | null // of the values, for example HU
 }
 
 type Summary = {
@@ -277,6 +314,30 @@ The files with spectra are mzML, mzXML, Thermo `.raw`, and MGF. The reader finds
 - `level` is 1 for a full scan, and 2 or more for fragments. It is 0 when the file does not tell it. `time` is in seconds. `total` and `highest` are the total intensity and the one of the highest peak, as the file has them. `precursor` is an m/z. A value that the file does not have is `NaN`.
 - A `from` after the last scan gives 0 scans. A `scan` after the last one gives `not_found`. A `level` that the run does not have gives an ion with no entry.
 - A range of m/z has both its edges.
+- **A `trace` follows ranges of m/z over a run.** It takes the scans of one `level` whose time and precursor are in the asked ranges:
+
+```ts
+type TraceAnswer = {
+  scans: number // the ones that it took
+  levelScans: number // all scans of the level
+  levelTime: [number, number] | null // from the first to the last scan of the level. null: a scan has no time
+  isProfile: boolean // a scan has no peaks, only a line. A sum then grows with the count of its points
+  windows: { from: number | null; to: number | null; scans: number }[] // equal parts of the time of the scans that it took
+  total: Trace // all peaks together
+  ranges: (Trace & { beside: [mz: number, intensity: number] | null })[] // in the order of the read
+  loudest: { scan: number; time: number | null; peaks: [mz: number, intensity: number][] } | null // the 20 highest peaks of the scan with the highest total
+}
+type Trace = {
+  scans: number // the ones with a signal in the range
+  sum: number
+  highest: { scan: number; time: number | null; intensity: number } | null
+  area: number | null // intensity × seconds. null: no signal, or scans with no time or not in the order of their time
+  half: [number, number] | null // the time around the highest scan with at least half of its intensity
+  windows: (number | null)[] // the mean of the scans of each window. null: the window has no scan
+}
+```
+
+- `scan` of a trace is the number of the instrument. `beside` is the highest peak near a range with no signal, at most ten times the width of the range away.
 - `isProfile` is `true` when the points are a line, and `false` when each one is a peak. A Thermo scan can have both, and the spectrum then has the profile.
 - A spectrum with more points than `limit`, or than 400,000, comes in this many parts with an equal count of points, and each part gives its highest point. `shown` is then smaller than `points`. Ask for a smaller range to see each point.
 - An `ion` is the sum of the intensity in the range. For a scan with a profile and peaks, it is the sum of the peaks. For a scan with only a profile, it is the sum of its points, which grows with their count.
@@ -305,7 +366,94 @@ The files with contacts are COOL and MCOOL. HIC is not here, because a browser r
 - A value is the count of the contacts of two bins, or 0. With `balanced`, it is the count with the weights of both bins, and `NaN` for a bin that the file leaves out. `balanced` of the resolution says if the file has such weights. Without them, the read gives `not_found`.
 - A map is symmetric, and each half gives the values of the other one. A file can also say that its map is not, and it then has the values of the file.
 - An answer has at most 1,000,000 values, and a larger one gives `too-large`. Ask for a smaller part, or for a larger `size`.
+- **`pairs` measures parts of a map**, each one for all its bins. A contact counts one time, also when both halves of the map have it in the part. A part has at most 1,000,000 values.
+
+```ts
+type PairsAnswer = {
+  parts: {
+    values: number // pairs of bins
+    filled: number // the ones with a contact
+    sum: number // the contacts
+    highest: Highest | null
+    // With the weights of the file, over the pairs of two bins that have a weight. null: the file has no weights
+    balanced: { values: number; mean: number | null; highest: Highest | null } | null
+  }[]
+}
+type Highest = { column: number; row: number; value: number } // the bins in the whole genome
+```
+
 - Bins with different sizes, and a file with the maps of single cells (SCOOL), give `unsupported`.
+
+### The genomes
+
+The files of a genome are BAM, and VCF as plain text or in BGZF. A page reads them itself, thus the reader answers only questions about places. The grant has the file, and then its index: BAI or CSI for BAM, and TBI or CSI for VCF. Without an index, a read goes through the whole file, and a large one gives `too-large`.
+
+```ts
+type CoverageAnswer = {
+  places: {
+    bases: number
+    reads: number // the ones that count and touch the place
+    leftOut: number // not mapped, a second place of a read, a copy of a molecule, or refused by the instrument
+    lowQuality: number // below `quality`
+    mean: number; min: number; median: number; max: number // the reads over a base
+    covered: number // the bases with a read
+    enough: number // the bases with `depth` reads or more
+    gapCount: number
+    gaps: [from: number, to: number][] // the first 20 ranges of bases below `depth`
+  }[]
+}
+type VariantsAnswer = {
+  // `passing` and `refused` are the variants with a filter. referenceRecords: the lines that name no other allele, as in a gVCF
+  places: { variants: number; passing: number; refused: number; snvs: number; indels: number; others: number; referenceRecords: number }[]
+  variants: { // at most `limit` and at most 500, in the order of the file
+    places: number[] // the asked places that it touches
+    sequence: string; position: number; id: string | null; ref: string
+    alts: string[]; altCount: number // the first 10, and the count of all
+    kind: 'snv' | 'indel' | 'other'
+    quality: number | null; filter: string | null
+    genotypes: { reference: number; one: number; all: number; missing: number } // samples, by how many of their alleles are not the one of the reference
+    samples: Record<string, { genotype: string | null; depth: number | null; quality: number | null; alleleDepths: number[] | null }>
+  }[]
+}
+```
+
+- `coverage` counts as `samtools depth` does: a read covers its own bases, and not the ones of a deletion or of an intron. The two reads of one pair that overlap count two times. All places together have at most 10,000,000 bases.
+- A text of an allele, an ID, or a filter with more than 100 characters ends with `…`.
+- A place gets each line whose bases touch it, from `POS` to the end of `REF` or to `END`.
+- A sequence that a BAM file does not have, and a sample that a VCF file does not have, give `not_found`. A VCF file does not name each of its sequences, thus a place there with no line has zeros. When its head names none, the facts have the ones of its index or of its lines, with a `length` of `null`. A place after the end of a sequence of a BAM file gives 400.
+- A file with no end block (one that is cut), a block with a wrong checksum, an index that does not end at the last record of the file, a quality that is no number, a CRAM file, and a read with its steps in a tag give `unsupported`.
+- Nothing in the reader calls a variant.
+
+### The volumes
+
+The files with a volume are NIfTI (`.nii` and `.nii.gz`, version 1 and 2) and DICOM: a series with one file for each slice, or one file with all of them. A page reads them itself, thus the reader answers only `facts` and `volume`. The grant has the volume or each slice, in any order, and a mask as the last file: a NIfTI with labels, or a DICOM segmentation (SEG).
+
+```ts
+type VolumeAnswer = Volume & {
+  maskVoxel: [number, number, number]
+  isSameGrid: boolean // the voxels of the mask lie on the ones of the volume
+  found: number // the labels, or the pieces
+  parts: { // the largest first. `piece` gives at most 50
+    label: number // 1 for a shape
+    name: string | null // from a segmentation
+    voxels: number // of the mask
+    volume: number // mm³
+    box: [right: number, front: number, head: number] // the sides of the smallest box around the part, in mm
+    middle: Point // the middle of this box
+    pieces: number | null // the separate pieces of the label. null: the part is too large for this count
+    measured: number // the voxels of the volume in the part with a number
+    noNumber: number
+    mean: number | null; deviation: number | null; min: number | null; median: number | null; max: number | null
+  }[]
+}
+```
+
+- The numbers are the ones of the file with its slope and its intercept.
+- A mask can have other voxels than the volume. A voxel of the volume then belongs to the voxel of the mask that has its middle, and the size of a part comes from the mask.
+- `measured` of 0 means that the mask lies beside the volume.
+- Two voxels that share a side, an edge, or a corner are in one piece. The search for pieces goes through the box around each label, the small boxes first: at most 60,000,000 voxels for one label, and 400,000,000 for all. A label after that has `pieces` of `null`, and `piece` gives `too-large`. The medians use at most 120 MB of the values of all parts together, for example 60,000,000 voxels with 2 bytes each. Above that, the largest parts have a `median` of `null`.
+- The box around the asked labels has at most 256 MiB, with one byte for each voxel when no label is above 255, and else two. A larger one gives `too-large`: ask for fewer labels.
+- A mask with numbers that are no labels, a NIfTI with more than one volume or with no place in the patient, slices of more than one series or with uneven gaps, a segmentation with another frame of reference than the series or with frames that do not fit the step between its slices, colors, and DICOM pixels in a packed form other than RLE give `unsupported`.
 
 ### Which cells
 
@@ -321,14 +469,14 @@ JSON `{ "error": string }`. Only the marked ones are worth a new try.
 
 | Status | `error` | Meaning |
 | --- | --- | --- |
-| 400, 413 | `bad_request` | the request does not have this form or this `Content-Type`, or it is larger than 1 MB |
+| 400, 413 | `bad_request` | the request does not have this form or this `Content-Type`, or it is larger than 4 MB |
 | 401 | `grant_expired` | **again**, with a new grant. A grant can also end during a read. See "The end of a grant" |
 | 401 | `grant_invalid` | the grant is missing or not valid |
-| 404 | `not_found` | no such map, column, feature, table, image, level, plane, time, channel, tile, scan, resolution, or bin, or a read of another viewer |
+| 404 | `not_found` | no such map, column, feature, table, image, level, plane, time, channel, tile, scan, resolution, bin, sequence, or sample, or a read of another viewer |
 | 409 | `file_changed` | open the file again |
 | 422 | `too-large`, `unsupported` | the reader cannot show this file, and a new try gives the same answer |
 | 502 | `storage_failed` | **again** |
-| 503 | `busy` | **again**, after `Retry-After`. Also for a grant whose key the reader does not know yet |
+| 503 | `busy` | **again**, after `Retry-After`. Also for a grant whose key the reader does not know yet, and for a request above 1 MB while 8 others come |
 
 ### The end of a grant
 
@@ -357,7 +505,7 @@ A host signs the grant after it checked the right of the person. It is a JWT, si
 ```
 
 - `exp` is at most 300 seconds after `iat`. The reader refuses a longer grant. The signed download ends at `exp` or later.
-- `files` has 1 to 200 entries: one for a file, and all members for a dataset. `path` is relative to the artifact, with no `..`, no backslash, and no control character. The first entry is the file that the person opened, or the entry point of the dataset. The reader uses only this file, except for two kinds. For a matrix folder of 10x, it is the `.mtx` file, and the other entries are the two tables beside it. For an MRXS slide, it is the `.mrxs` file, and the other entries are the files of its folder, for example `scan/slide.mrxs` and then `scan/slide/Slidedat.ini`. The letters of a name can be small or large, but two files with one name give `unsupported`.
+- `files` has 1 to 1,000 entries: one for a file, and all members for a dataset. `path` is relative to the artifact, with no `..`, no backslash, and no control character. The first entry is the file that the person opened, or the entry point of the dataset. The reader uses only this file, except for these kinds. For a file of a genome, the second entry is its index. For a DICOM series, each entry is a slice. For a volume with a mask, the last entry is the mask. For a matrix folder of 10x, it is the `.mtx` file, and the other entries are the two tables beside it. For an MRXS slide, it is the `.mrxs` file, and the other entries are the files of its folder, for example `scan/slide.mrxs` and then `scan/slide/Slidedat.ini`. The letters of a name can be small or large, but two files with one name give `unsupported`.
 - `url` and `headers` are a signed download of one exact version. The host is responsible for the address. An `http` address must be in a private network of IPv4 (10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16). It can also be on the machine of the reader (loopback or 0.0.0.0/8), but only at the origin of `GRANT_KEYS_URL`: `http`, the same port, and the host in exactly the same text. `localhost` and `127.0.0.1` are two hosts. `https` never goes to this machine. Each other storage needs `https`, with a certificate that proves its name. The reader connects to no link-local address. The reader sends exactly these headers and `Range`.
 - The grant names no format. The reader finds it from the content. Only some kinds of files need their name. For a file of R, `path` ends with `.rds`, `.rda`, or `.RData`, in small or large letters. When the name is of R and the content is not, or the other way around, the answer is `unsupported`. For a text file, `path` ends with `.csv`, `.tsv`, `.tab`, or `.txt`, also with `.gz` after it. A large Parquet file needs the memory that a `path` with `.parquet` gets. For an MRXS slide, `path` ends with `.mrxs`, because this file itself is only a small JPEG picture. For a matrix folder of 10x, `path` ends with `matrix.mtx` or `matrix.mtx.gz`.
 - The reader knows the key set from the setting `GRANT_KEYS_URL`. For a `kid` that it does not know, it fetches the set again, at most one time in 10 seconds. A new key can thus sign at once. It also fetches a set again that is older than 300 seconds. A key that the host removed thus opens nothing after this time.

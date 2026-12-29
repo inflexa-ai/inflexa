@@ -1,7 +1,6 @@
 """The matrix of 10x: the map that the reader makes for it, and its form as a folder with three text files."""
 
 import warnings
-import zlib
 from collections.abc import Callable, Iterator, Sequence
 from functools import cache
 
@@ -10,15 +9,14 @@ import numpy as np
 from data_reader import table
 from data_reader.cells import Column, Index, Part, Study
 from data_reader.errors import ReadError
+from data_reader.gzipped import unpacked
 from data_reader.hdf5 import Array, within
-from data_reader.limits import KIB, MIB, UNPACKED_BYTES
+from data_reader.limits import KIB, MIB
 from data_reader.matrix import Places, Totals, no_totals
 from data_reader.remote import Range, Remote
 
 FORMAT = "10x-folder"
 _GENES = "Gene Expression"
-_GZIP = b"\x1f\x8b"
-_PIECE_BYTES = 4 * MIB
 _TABLE_BYTES = 192 * MIB
 # No line with three numbers is longer.
 _LINE_BYTES = 1 * KIB
@@ -101,7 +99,7 @@ class TextMatrix:
 
     def _head(self) -> tuple[int, int, int, int]:
         """The bytes of the head, and the counts of the features, the cells, and the stored numbers."""
-        head = next(_unpacked(self._remote, self._place), b"")
+        head = next(unpacked(self._remote, self._place), b"")
         at = 0
         for line in head.splitlines(keepends=True):
             at += len(line)
@@ -121,7 +119,7 @@ class TextMatrix:
         """The numbers in pieces. The count of all of them must be the one of the head, thus no cell loses a number."""
         start, *_ = self._head()
         rest, count, places = b"", 0, Places(self.feature_count)
-        for piece in _unpacked(self._remote, self._place):
+        for piece in unpacked(self._remote, self._place):
             text, start = rest + piece[start:], 0
             end = text.rfind(b"\n") + 1
             rest = text[end:]
@@ -167,7 +165,7 @@ def _file(files: Sequence[tuple[str, Range]], *names: str) -> Range:
 
 def _lines(remote: Remote, place: Range) -> list[str]:
     text = bytearray()
-    for piece in _unpacked(remote, place):
+    for piece in unpacked(remote, place):
         text += piece
         if len(text) > _TABLE_BYTES:
             raise ReadError("too-large", "address_space", needed=len(text))
@@ -178,32 +176,6 @@ def _lines(remote: Remote, place: Range) -> list[str]:
 def _count(remote: Remote, place: Range) -> int:
     """The count of `_lines`, with no text in memory. A matrix with all droplets has millions of barcodes."""
     count, last = 0, b"\n"
-    for piece in _unpacked(remote, place):
+    for piece in unpacked(remote, place):
         count, last = count + piece.count(b"\n"), piece[-1:]
     return count + (last != b"\n")
-
-
-def _unpacked(remote: Remote, place: Range) -> Iterator[bytes]:
-    """A file in pieces, out of gzip when it is in gzip. A file can have more than one block of gzip."""
-    start, end = place
-    remote.seek(start)
-    is_packed = remote.read(min(2, end - start)) == _GZIP
-    done, unpacker = 0, zlib.decompressobj(wbits=31)
-    while start < end:
-        remote.seek(start)
-        piece = remote.read(min(_PIECE_BYTES, end - start))
-        start += len(piece)
-        if not is_packed:
-            yield piece
-            continue
-        while piece:
-            if unpacker.eof:
-                unpacker = zlib.decompressobj(wbits=31)
-            out = unpacker.decompress(piece, _PIECE_BYTES)
-            piece = unpacker.unconsumed_tail or unpacker.unused_data
-            if (done := done + len(out)) > UNPACKED_BYTES:
-                raise ReadError("too-large", "address_space", needed=done)
-            if out:
-                yield out
-    if is_packed and not unpacker.eof:
-        raise ReadError("unsupported", "layout")

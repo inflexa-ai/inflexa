@@ -2,15 +2,15 @@
 
 from collections.abc import Sequence
 
-from data_reader import cells_hdf5, cells_r, contacts, datafile, fcs, mgf, tables, tenx
+from data_reader import alignments, cells_hdf5, cells_r, contacts, datafile, dicom, fcs, mgf, nifti, tables, tenx, variants, volume
 from data_reader.cells import Cells
-from data_reader.decoder import delimiter_of, is_named_r, is_named_slide
+from data_reader.decoder import delimiter_of, has_index, is_named_matrix, is_named_r, is_named_slide
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Hdf5
 from data_reader.r import RFile, is_r
 from data_reader.remote import Range, Remote
 from data_reader.report import Report
-from data_reader.request import Read
+from data_reader.request import InVolume, Read
 from data_reader.scan import Scan, is_parquet
 from data_reader.spectra import InstrumentRun, Spectra, is_run
 from data_reader.tiles import Images, is_image
@@ -19,12 +19,18 @@ from data_reader.workbook import Workbook, is_workbook
 
 def answer_of(remote: Remote, path: str, read: Read, report: Report, folder: Sequence[tuple[str, Range]] = ()) -> bytes:
     """`folder` has the files of a format that is a folder: a slide, or a matrix of 10x."""
-    if folder and is_named_slide(folder[0][0]):
-        return Images(remote, report, folder).answer(read)
-    if folder:
-        return Cells(tenx.opened(remote, folder), report).answer(read)
-    first = remote.read(16)
     named_r, delimiter = is_named_r(path), delimiter_of(path)
+    files = folder or [(path, (0, remote.size))]
+    if not named_r and delimiter is None and (body := _numbers(remote, files, read, report)) is not None:
+        return body
+    if folder and is_named_slide(path):
+        return Images(remote, report, folder).answer(read)
+    if folder and is_named_matrix(path):
+        return Cells(tenx.opened(remote, folder), report).answer(read)
+    # Each other format is one file, and its library must not see the ones after it.
+    remote.size = files[0][1][1]
+    remote.seek(0)
+    first = remote.read(16)
     if delimiter is None and is_r(first) != named_r:
         raise ReadError("unsupported", "layout")
     remote.seek(0)
@@ -58,3 +64,35 @@ def answer_of(remote: Remote, path: str, read: Read, report: Report, folder: Seq
     if read.kind != "facts":
         raise ReadError("not_found", "name")
     return tables.summary(file)
+
+
+def _numbers(remote: Remote, folder: Sequence[tuple[str, Range]], read: Read, report: Report) -> bytes | None:
+    """The answer about a genome or a volume, or None for another file. A page draws them itself."""
+    files = [place for _, place in folder]
+    file = files[0]
+    remote.seek(file[0])
+    first = remote.read(16)
+    index = files[1] if has_index([path for path, _ in folder]) else None
+    if alignments.is_alignments(remote, file, first):
+        return alignments.Alignments(remote, file, index, report).answer(read)
+    if variants.is_variants(remote, file, first):
+        return variants.VariantFile(remote, file, index, report).answer(read)
+    asked = read.about.labels if isinstance(read.about, InVolume) else ()
+    has_mask = isinstance(read.about, InVolume) and read.about.has_mask
+    slices = files[:-1] if has_mask else files
+    if not slices or not (found := _volume(remote, slices)):
+        return None
+    if not has_mask:
+        return volume.answer(found, None, read, report)
+    if dicom.is_dicom(remote, files[-1]):
+        return volume.answer(found, dicom.mask_of(remote, files[-1], asked, found.frame), read, report)
+    mask = _volume(remote, files[-1:])
+    if mask is None:
+        raise ReadError("unsupported", "layout")
+    return volume.answer(found, volume.mask_of(mask, asked), read, report)
+
+
+def _volume(remote: Remote, files: Sequence[Range]) -> volume.Volume | None:
+    if nifti.is_nifti(remote, files[0]):
+        return nifti.Nifti(remote, files[0])
+    return dicom.Series(remote, files) if dicom.is_dicom(remote, files[0]) else None

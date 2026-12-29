@@ -16,13 +16,14 @@ from data_reader.limits import ANSWER_BYTES, DECODER_MEMORY, SHARED_CODE
 from data_reader.lock import bound, keep_only, lock, refused
 from data_reader.remote import Remote, write_all
 from data_reader.report import Report
-from data_reader.request import Read
+from data_reader.request import Kind, Read
 
 # The names that R gives to its files.
 _R_NAMES = (".rds", ".rdata", ".rda")
 # A format that is a folder has one of these names for its first file: a slide of 3DHISTECH, and a matrix of 10x.
 _SLIDE_NAME = ".mrxs"
 _MATRIX_NAME = re.compile(r"(.*)matrix\.mtx(?:\.gz)?", re.IGNORECASE | re.DOTALL)
+_INDEX_ENDINGS = (".bai", ".csi", ".tbi")
 _TABLE_NAMES = re.compile(r"(?:barcodes|features|genes)\.tsv(?:\.gz)?", re.IGNORECASE)
 
 
@@ -44,15 +45,24 @@ def is_named_slide(path: str) -> bool:
     return path.casefold().endswith(_SLIDE_NAME)
 
 
-def members(paths: Sequence[str]) -> list[int]:
-    """The places of the files that a read needs beside the first one: all of a slide, and the two tables of a matrix of 10x."""
+def is_named_matrix(path: str) -> bool:
+    return _MATRIX_NAME.fullmatch(path) is not None
+
+
+def has_index(paths: Sequence[str]) -> bool:
+    return len(paths) == 2 and paths[1].casefold().endswith(_INDEX_ENDINGS)
+
+
+def members(paths: Sequence[str], kind: Kind) -> list[int]:
+    """The places of the files that a read can need beside the first one: all of a slide and of a volume with its mask, the index of a
+    genome file, and the two tables of a matrix of 10x. Only the content tells a series of slices, thus the facts can need each file."""
     others = range(1, len(paths))
-    if is_named_slide(paths[0]):
+    if matrix := _MATRIX_NAME.fullmatch(paths[0]):
+        # The names of one sample have the same text in front.
+        return [at for at in others if paths[at].startswith(matrix[1]) and _TABLE_NAMES.fullmatch(paths[at], len(matrix[1]))]
+    if kind in ("volume", "facts") or is_named_slide(paths[0]):
         return list(others)
-    if not (matrix := _MATRIX_NAME.fullmatch(paths[0])):
-        return []
-    # The names of one sample have the same text in front.
-    return [at for at in others if paths[at].startswith(matrix[1]) and _TABLE_NAMES.fullmatch(paths[at], len(matrix[1]))]
+    return [1] if kind in ("coverage", "variants") and has_index(paths) else []
 
 
 def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Read, memory: int, locked: bool) -> None:

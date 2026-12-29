@@ -12,6 +12,13 @@ such a file directly sends many small requests over a slow link.
 | Spectra | mzML, mzXML, Thermo `.raw`, and MGF |
 | Contacts | COOL and MCOOL |
 
+A page reads these files itself, and the reader only answers questions about their numbers:
+
+| Numbers of | Formats |
+| --- | --- |
+| Places of a genome | BAM, and VCF as plain text or in BGZF |
+| Volumes | NIfTI and DICOM series, inside of a shape or of a mask |
+
 It gives a summary of each other object of R. An image can have no tiles and no small copy. The
 reader finds the format from the content of the file, but a file of R, an MRXS slide, and a
 folder of 10x also need their name. [`CONTRACT.md`](./CONTRACT.md) gives the requests, the
@@ -131,7 +138,9 @@ Do a check of these points first:
 - The storage is near. The limit of one read is 20 seconds.
 - A browser opens few connections to one address with HTTP/1.1, and a feature can have
   16 parts. Measure the parts through the real address.
-- A proxy before the reader permits a request of 1 MB and an answer of 5 MB.
+- A proxy before the reader permits a request of 4 MB and an answer of 5 MB. The grant of a DICOM series
+  has an address for each slice, thus its request is the largest one. The reader takes 8 requests
+  above 1 MB at the same time, and each one must come in 20 seconds.
 
 ### A function of AWS Lambda
 

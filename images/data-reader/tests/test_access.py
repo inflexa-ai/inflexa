@@ -1,6 +1,8 @@
 """The request, the grant, the keys, and the browser."""
 
 import asyncio
+import gzip
+import http.client
 import json
 import socket
 import subprocess
@@ -15,7 +17,8 @@ import pytest
 
 from data_reader.errors import ReadError
 from data_reader.grant import Keys, check
-from tests.client import ORIGIN, Reader
+from data_reader.limits import BODY_BYTES, GRANT_FILES, LARGE_BODIES, USUAL_BODY_BYTES
+from tests.client import ORIGIN, Reader, until
 from tests.host import Host, network_address, new_key, public, send
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -91,7 +94,7 @@ def test_a_grant_that_is_not_valid(reader: Reader, host: Host) -> None:
         "too long": host.sign({**good, "exp": now + 301}),
         "issued later": host.sign({**good, "iat": now + 100, "exp": now + 200}),
         "no file": host.sign({**good, "files": []}),
-        "too many files": host.sign({**good, "files": [file] * 201}),
+        "too many files": host.sign({**good, "files": [file] * (GRANT_FILES + 1)}),
         "a path outside": host.sign({**good, "files": [{**file, "path": "../by_cell.h5ad"}]}),
         "an absolute path": host.sign({**good, "files": [{**file, "path": "/by_cell.h5ad"}]}),
         "a local address": host.sign({**good, "files": [{**file, "url": "file:///etc/passwd"}]}),
@@ -151,7 +154,7 @@ def test_a_request_with_no_grant(reader: Reader) -> None:
 
 
 def test_a_grant_of_200_files(reader: Reader, host: Host) -> None:
-    assert reader.read(host.grant(*["by_cell.h5ad"] * 200), "facts").status == 200
+    assert reader.read(host.grant(*["by_cell.h5ad"] * GRANT_FILES), "facts").status == 200
 
 
 def test_the_reader_fetches_a_new_key_but_not_too_often(host: Host) -> None:
@@ -382,14 +385,45 @@ def test_a_request_that_a_browser_can_send_without_a_question(reader: Reader, ho
     request = json.dumps({"grant": host.grant("by_cell.h5ad"), "limit": 1, "read": {"kind": "facts"}}).encode()
     for other in ("text/plain", "", "application/x-www-form-urlencoded", "multipart/form-data"):
         assert reader.post(request, {"Content-Type": other}).refusal == (400, "bad_request")
-        assert reader.post(bytes(1_000_001), {"Content-Type": other}).refusal == (400, "bad_request")
+        assert reader.post(bytes(BODY_BYTES + 1), {"Content-Type": other}).refusal == (400, "bad_request")
     assert reader.post(request, {"Content-Type": "application/json; charset=utf-8"}).status == 200
+
+
+def test_a_packed_request(reader: Reader) -> None:
+    assert reader.post(gzip.compress(json.dumps(GOOD).encode()), {"Content-Encoding": "gzip"}).refusal == (400, "bad_request")
 
 
 def test_the_largest_request(reader: Reader) -> None:
     request = json.dumps(GOOD).encode()
-    assert reader.post(request.ljust(1_000_000)).refusal == (401, "grant_invalid")
-    assert reader.post(request.ljust(1_000_001)).refusal == (413, "bad_request")
+    assert reader.post(request.ljust(BODY_BYTES)).refusal == (401, "grant_invalid")
+    assert reader.post(request.ljust(BODY_BYTES + 1)).refusal == (413, "bad_request")
+
+
+def test_large_requests_that_do_not_end(reader: Reader, host: Host) -> None:
+    """Nobody checked their sender, thus only a few are in memory, and the usual requests go on."""
+
+    def started() -> http.client.HTTPConnection:
+        connection = http.client.HTTPConnection("127.0.0.1", reader.port, timeout=30)
+        connection.putrequest("POST", "/read")
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(USUAL_BODY_BYTES + 1))
+        connection.endheaders(b"{")
+        held.append(connection)
+        return connection
+
+    held: list[http.client.HTTPConnection] = []
+    before = reader.next_line()
+    try:
+        for _ in range(LARGE_BODIES + 1):
+            started()
+        # The order of the connections is not known, and only one gets an answer.
+        assert (reader.line(before)["result"], reader.line(before)["reason"]) == ("busy", "places")
+        assert reader.read(host.grant("by_cell.h5ad"), "facts").status == 200
+    finally:
+        for one in held:
+            one.close()
+    large = json.dumps(GOOD).encode().ljust(USUAL_BODY_BYTES + 1)
+    until(lambda: reader.post(large).refusal == (401, "grant_invalid"))
 
 
 def test_the_browser_of_a_known_origin_can_call(reader: Reader) -> None:
