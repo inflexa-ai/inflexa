@@ -23,7 +23,7 @@ function cell(value: string): string {
 }
 
 /**
- * Render a text-shaped `show_user` presentation body to the markdown source the `<markdown>` renderable
+ * Render a text-shaped presentation body to the markdown source the `<markdown>` renderable
  * consumes: `markdown` verbatim, `code` as a fenced block (language-tagged), `table` as a GitHub-flavored
  * markdown table (with its caption as a trailing italic line). Keeping this a view concern — rather than
  * pre-rendering at receipt — lets the REPL printer render the same structured body its own way (aligned

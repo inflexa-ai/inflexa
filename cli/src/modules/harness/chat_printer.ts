@@ -219,9 +219,9 @@ function cloneSpec(spec: Record<string, unknown>): Record<string, unknown> {
 export type PresentationReadout = { shape: "inline"; title?: string; body: PresentationBody } | { shape: "card"; title?: string; entry: OpenableEntry };
 
 /**
- * Read a `show_user` presentation part. Text-shaped kinds map to an inline body; `echart`/`svg` map to
- * an openable entry carrying the embedded spec/markup + the deterministic `pres-` id. A `structure`
- * card has no renderer here, thus it degrades to an inline note that names its kind.
+ * Read a presentation part. Text-shaped kinds map to an inline body; `echart`/`svg` map to
+ * an openable entry carrying the embedded spec/markup + the deterministic `pres-` id. The terminal
+ * draws no molecule, thus a `structure` card maps to the link of its model.
  */
 export function readPresentation(part: PresentationPart): PresentationReadout {
     const title = part.title;
@@ -260,7 +260,7 @@ export function readPresentation(part: PresentationPart): PresentationReadout {
                 entry: { name: title ?? "Diagram", target: { kind: "svg", presId: part.id, markup: content.markup } },
             };
         case "structure":
-            return { shape: "inline", title, body: { kind: "markdown", body: `_(unsupported presentation: ${content.kind})_` } };
+            return { shape: "inline", title, body: { kind: "markdown", body: `AlphaFold DB model of ${content.accession}: ${content.url}` } };
         default: {
             const _exhaustive: never = content;
             return _exhaustive;
@@ -272,7 +272,7 @@ export function readPresentation(part: PresentationPart): PresentationReadout {
 export type FileReferenceReadout = { title?: string; entries: OpenableEntry[]; folderPath?: string };
 
 /**
- * Read a `show_file` part. Each file becomes an openable `workspace-file` entry; a multi-file gallery
+ * Read a file card. Each file becomes an openable `workspace-file` entry; a multi-file gallery
  * also carries `folderPath` (the first file's directory) for the reveal-containing-folder affordance.
  */
 export function readFileReference(part: FileReferencePart): FileReferenceReadout {
