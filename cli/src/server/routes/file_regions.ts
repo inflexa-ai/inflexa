@@ -1,10 +1,11 @@
 import { deleteFileRegion, listFileRegions, makeFileRegion, updateFileRegion } from "@inflexa-ai/harness";
-import { MAX_FILE_REGIONS, NewFileRegionSchema, UpdateFileRegionSchema, type FileRegion } from "@inflexa-ai/harness/contracts/file-regions.js";
+import { MAX_FILE_REGIONS, NewFileRegionSchema, reloadMessageOf, UpdateFileRegionSchema, type FileRegion } from "@inflexa-ai/harness/contracts/file-regions.js";
 import type { Connectable } from "@inflexa-ai/harness/lib/db-result.js";
 import { isPrivate } from "@inflexa-ai/harness/workspace/paths.js";
 import { Hono, type Context } from "hono";
 import { err, ok, type Result } from "neverthrow";
 
+import { API_ERROR_STATUS, type ApiError } from "../../api/common.ts";
 import type { DbError } from "../../db/errors.ts";
 import { findAnalysesByRef, listLiveItemPaths } from "../../db/primary_query.ts";
 import { env } from "../../lib/env.ts";
@@ -37,6 +38,13 @@ export const DEFAULT_FILE_REGION_ROUTE_OPTS: FileRegionRouteOpts = {
 
 /** The body of `GET /api/v1/projects/:projectId/files/regions?path=`: the oldest first. */
 export type FileRegionList = { regions: FileRegion[] };
+
+/** The 409 body of a change over a region that somebody changed. */
+export type StaleRegionError = ApiError & {
+    error: "stale_revision";
+    /** The region as it is now. */
+    region: FileRegion;
+};
 
 /**
  * The routes under `/api/v1/projects/:projectId/files/regions`. The bodies are the ones of the harness, thus the managed
@@ -96,12 +104,20 @@ export function fileRegionRoutes<R extends PoolRuntime & { readonly pool: Connec
     routes.patch("/:regionId", async (c) => {
         const project = projectIdOf(c);
         if (project.isErr()) return project.error;
-        const body = await readBody(c, UpdateFileRegionSchema);
+        const body = await readBody(c, UpdateFileRegionSchema, { messageOf: reloadMessageOf });
         if (body.isErr()) return body.error;
         const regionId = c.req.param("regionId");
         return (await opts.update(c.get("runtime").pool, { ...body.value, projectId: project.value, regionId })).match(
             (region) => (region === null ? apiError(c, "not_found", "Region not found.") : c.json(withNoPerson(region))),
             (e) => {
+                if (e.type === "stale_revision") {
+                    const stale: StaleRegionError = {
+                        error: "stale_revision",
+                        message: "Somebody changed this region. Load it again.",
+                        region: withNoPerson(e.region),
+                    };
+                    return c.json(stale, API_ERROR_STATUS.stale_revision);
+                }
                 if (e.type === "region_kind_fixed") {
                     return apiError(c, "validation_error", "The kind of `place` cannot change.", { fieldErrors: { place: ["The kind cannot change."] } });
                 }

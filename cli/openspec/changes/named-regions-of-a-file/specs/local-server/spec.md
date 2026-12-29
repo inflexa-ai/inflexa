@@ -28,7 +28,18 @@
 
 ### Requirement: A person changes or deletes a named region
 
-`PATCH /api/v1/projects/:projectId/files/regions/:regionId` MUST take `name`, `place` with `versionTag`, or both, and answer 200 with the region, and 404 `not_found` for a region that is gone. A body with neither, a `place` without `versionTag`, a `versionTag` without `place`, a `place` that the contract refuses, and a `place` of another kind MUST get 400 `validation_error`. A size over the limit MUST get 409 `region_size_limit_reached`. A rename MUST keep the version tag, and each change MUST keep the author. `DELETE` MUST answer 204, also for a region that is gone. To each route, a region of another project is gone.
+`PATCH /api/v1/projects/:projectId/files/regions/:regionId` MUST take `updatedAt`, and `name`, `place` with `versionTag`, or both, and answer 200 with the region, and 404 `not_found` for a region that is gone. `updatedAt` is the text of the region that the client read. When the region has another one now, the server MUST write nothing and answer 409 `stale_revision` with the current region in `region`. A body with no correct `updatedAt` MUST get 400 `validation_error` with the message `Reload the page`. A body with neither, a `place` without `versionTag`, a `versionTag` without `place`, a `place` that the contract refuses, and a `place` of another kind MUST get 400 `validation_error`. A size over the limit MUST get 409 `region_size_limit_reached`. A rename MUST keep the version tag, and each change MUST keep the author. `DELETE` MUST answer 204, also for a region that is gone. To each route, a region of another project is gone.
+
+#### Scenario: Two windows with one region
+
+- **GIVEN** a region that two windows opened, and a new name that the first one saved
+- **WHEN** the second window saves its own name
+- **THEN** the server answers 409 `stale_revision` with the region of the first one, and the region stays
+
+#### Scenario: A page from before the update of the server
+
+- **WHEN** a client changes a region and sends no `updatedAt`
+- **THEN** the server answers 400 `validation_error` with the message `Reload the page`, and the region stays
 
 #### Scenario: A new place on a new version of the file
 
