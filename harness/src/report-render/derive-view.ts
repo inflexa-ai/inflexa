@@ -11,6 +11,7 @@ import type { ChartBlock } from "../contracts/report-blocks.js";
 import type { ArtifactTableReference } from "../contracts/report-reference.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
+import type { Alterations } from "./alterations.js";
 import { onePathLayers } from "./chart-export.js";
 import { deriveChart, LARGE_SCATTER_THRESHOLD, type Cell, type ChartRow, type DerivedChart, type EchartOption, type MarkSettings } from "./chart.js";
 import { SCATTER_CROWD_ROWS } from "./design.js";
@@ -19,7 +20,7 @@ import { groupTests } from "./p-brackets.js";
 import type { RenderTrack } from "./types.js";
 import { MAX_FACT_GROUPS, MAX_FACT_NAMES, shortText, type ViewFacts } from "./view-facts.js";
 import { drawSettings, groupHider, type ChartSize, type LookedChart } from "./view-look.js";
-import { cellOf, chartColumns, chartParts, chartRows, shownRows, type ChartView, type ViewTable } from "./view-rows.js";
+import { cellOf, chartColumns, chartParts, chartRows, shownRows, viewTable, type ChartView, type ViewTable } from "./view-rows.js";
 
 /**
  * The tables of a view: its own, the ones of the trees of a heatmap, and the one of the tests of a bar chart or a box
@@ -33,6 +34,11 @@ export type ViewTables = {
     readonly track?: ViewTable;
 };
 
+/** The counts of the data reader, in place of the rows of a table that is too large. */
+export type CountedTable = { readonly alterations: Alterations };
+
+const NO_ROWS: ViewTables = { table: viewTable([], [], true), trees: {} };
+
 /** `shown` is the place in the file of each row of the chart. */
 export type DerivedView = DerivedChart & Pick<LookedChart, "seriesGroups"> & { readonly shown: readonly number[]; readonly facts: ViewFacts };
 
@@ -43,10 +49,13 @@ const MAX_VIEW_BINS = 200;
 const MAX_HISTOGRAM_GROUPS = 500;
 
 /** Derive the chart of a view from its tables. `size` is the size of the chart in an app, and the page has its own. The error is a sentence for the reader of a refusal. */
-export function deriveView(view: ChartView, { table, trees, tests: testTable, track }: ViewTables, size?: ChartSize): Result<DerivedView, string> {
-    const shown = shownRows(view, table);
+export function deriveView(view: ChartView, tables: ViewTables | CountedTable, size?: ChartSize): Result<DerivedView, string> {
+    const alterations = "alterations" in tables ? tables.alterations : undefined;
+    const { table, trees, tests: testTable, track } = "alterations" in tables ? NO_ROWS : tables;
+    const shown = alterations === undefined ? shownRows(view, table) : ok([]);
     if (shown.isErr()) return err(shown.error);
-    if (shown.value.length === 0) return err(`no row passes the filters of the view, and the file has ${String(table.rowCount)} rows; nothing was drawn`);
+    const counted = { file: alterations?.rows ?? table.rowCount, shown: alterations?.matching ?? shown.value.length };
+    if (counted.shown === 0) return err(`no row passes the filters of the view, and the file has ${String(counted.file)} rows; nothing was drawn`);
 
     const fault = markFault(view, table, shown.value);
     if (fault !== undefined) return err(fault);
@@ -65,6 +74,7 @@ export function deriveView(view: ChartView, { table, trees, tests: testTable, tr
         marks,
         trees: { x: renderTable(trees.x), y: renderTable(trees.y) },
         track: renderTable(track),
+        alterations,
         file: { places: shown.value, groups: (column: string) => fileGroups(table, column) },
     };
     const rows = chartRows(table, shown.value);
@@ -75,7 +85,7 @@ export function deriveView(view: ChartView, { table, trees, tests: testTable, tr
     const { option, seriesRows, seriesGroups, names, leftOut } = looked.value;
     const { groups, cut } = derived.value;
     const facts: ViewFacts = {
-        rows: { file: table.rowCount, shown: shown.value.length },
+        rows: counted,
         groups: [...(groups ?? groupsOf(view, table, shown.value))]
             .sort((a, b) => b.rows - a.rows)
             .slice(0, MAX_FACT_GROUPS)

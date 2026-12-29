@@ -37,7 +37,7 @@ import {
 } from "../script/data-reader-tool.js";
 import { TABLE_CELL_BUDGET, TABLE_READ_CAP_BYTES } from "../script/file-tools.js";
 import { filesOfScan } from "../script/measure-volume.js";
-import { drawRows } from "./draw-view.js";
+import { drawFrom } from "./draw-view.js";
 
 /** The largest picture of the reader (`images/data-reader/data_reader/limits.py`). It is the screen of a camera, because an app tells no size of its own. */
 const PICTURE = { width: 1_024, height: 768 } as const;
@@ -482,7 +482,7 @@ async function drawCells(
     const bytes = rowsOf(table, header.shown);
     if (bytes === undefined) return err(LONG_NAMES);
     const file = { path, bytes, format: "json" as const };
-    const drawn = await drawRows({ ...called, chart: called.chart }, undefined, () => Promise.resolve(ok({ table: file, trees: {} })), { draw, signal });
+    const drawn = await drawFrom({ ...called, chart: called.chart }, undefined, () => Promise.resolve(ok({ table: file, trees: {} })), { draw, signal });
     return drawn
         .map(({ png, facts: found }) => ({
             png,

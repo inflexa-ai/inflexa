@@ -183,7 +183,7 @@ function workerFailure(path: string, failure: HostTaskFailure): string {
  * The table format of a script read. A `.txt` or `.tab` file reads as TSV, because public data portals such as GEO
  * publish their count tables under those names.
  */
-function scriptTableFormat(name: string): TabularFormat | undefined {
+export function scriptTableFormat(name: string): TabularFormat | undefined {
     const format = detectFormat(name);
     if (format !== undefined) return format;
     const lower = name.toLowerCase();

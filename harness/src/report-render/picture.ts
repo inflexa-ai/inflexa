@@ -6,12 +6,11 @@ import { z } from "zod";
 import type { ModelBounds } from "../lib/svg-png.js";
 import { ownBuffer, withDrawingSlot, type HostTaskFailure } from "../lib/host-workers.js";
 import { errorMessageOf } from "../lib/thrown.js";
-import type { DrawTask, HostTaskAnswer, SvgPngTask, ViewCardTask, ViewFile } from "../workspace/decode-tasks.js";
+import type { DrawTask, HostTaskAnswer, SvgPngTask, ViewCardTask } from "../workspace/decode-tasks.js";
 import { resolveReportAssetFromInstallation } from "./asset-lookup.js";
 import { PICTURE_FONT_ASSETS, PICTURE_WASM_ASSET, type ResolveReportAsset } from "./assets.js";
 import { imageBox } from "./figure-image.js";
 import { FEWER_MARKS } from "./mark-limits.js";
-import type { ViewFiles } from "./view-card.js";
 import { shortText } from "./view-facts.js";
 
 /** Draws one SVG to a PNG of a width in pixels. The error is a sentence for the reader of a refusal. */
@@ -23,7 +22,7 @@ export type DrawSvg = (svg: Uint8Array, widthPx: number, signal?: AbortSignal) =
  */
 export type DrawView = (
     view: Omit<ViewCardTask, "kind" | "files" | "wasm" | "fonts">,
-    readFiles: () => Promise<Result<ViewFiles<ViewFile>, string>>,
+    readFiles: () => Promise<Result<ViewCardTask["files"], string>>,
     signal?: AbortSignal,
 ) => Promise<Result<HostTaskAnswer<ViewCardTask>, string>>;
 

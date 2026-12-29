@@ -20,8 +20,10 @@ import type { ResolveReportAsset } from "../../report-render/assets.js";
 import { createDrawView } from "../../report-render/picture.js";
 import type { ViewFacts } from "../../report-render/view-facts.js";
 import type { PlanRowQuerier } from "../../state/plans.js";
+import type { AskDataReader } from "../../workspace/data-reader.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { defineTool, withToolResultImages, type Tool, type ToolError, type ToolResultImage } from "../define-tool.js";
+import { askAlterations } from "./ask-alterations.js";
 import { calledView, KINDS, lostRight, readCalledView, type CalledView, type ViewDeps } from "./called-view.js";
 import { drawView, type DrawnView } from "./draw-view.js";
 
@@ -87,7 +89,13 @@ const CARD_FRAME_CHARS = 1_000;
 const TOO_LARGE_FOR_A_CARD =
     "the view is too large for a card, with the filters that the person has open; use fewer names or outlines in `filters`, or a saved region";
 
-type ShowDeps = { readonly pool: PlanRowQuerier; readonly workspaceFs: WorkspaceFilesystem; readonly resolveAsset: ResolveReportAsset };
+type ShowDeps = {
+    readonly pool: PlanRowQuerier;
+    readonly workspaceFs: WorkspaceFilesystem;
+    readonly resolveAsset: ResolveReportAsset;
+    /** Absent: the host has no data reader. */
+    readonly askDataReader?: AskDataReader;
+};
 
 type Asked = NonNullable<z.infer<typeof ShowInputSchema>["views"]>[number];
 /** One view of a call that is ready to show. A structure of AlphaFold DB has a URL and no path. */
@@ -97,12 +105,12 @@ type Ready = { readonly path: string; readonly title: string | undefined } & (
     | { readonly kind: "file"; readonly called: CalledView; readonly noPicture?: string }
 );
 
-export function createShowTool({ pool, workspaceFs, resolveAsset }: ShowDeps): Tool<z.infer<typeof ShowInputSchema>, ShowOutput> {
+export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader }: ShowDeps): Tool<z.infer<typeof ShowInputSchema>, ShowOutput> {
     const draw = createDrawView(resolveAsset);
     const refused = (reason: string): Result<ShowOutput, ToolError> => ok({ shown: false, reason });
 
     /** The view of the call with its picture. The error is a sentence for the agent. `read` takes each view whose files the draw reads. */
-    async function readyView({ view: named, title }: Asked, deps: ViewDeps, read: FileView[], signal: AbortSignal | undefined): Promise<Result<Ready, string>> {
+    async function readyView({ view: named, title }: Asked, deps: ViewDeps, read: FileView[], signal: AbortSignal): Promise<Result<Ready, string>> {
         const { path } = named;
         const parsed = readCalledView(named);
         if (parsed.isErr()) return err(parsed.error);
@@ -116,10 +124,12 @@ export function createShowTool({ pool, workspaceFs, resolveAsset }: ShowDeps): T
         const besideChars = JSON.stringify(liveViewOf(view, update)).length + CARD_FRAME_CHARS;
         if (besideChars > TOOL_OUTPUT_KEEP_MAX) return err(TOO_LARGE_FOR_A_CARD);
         if (view.kind !== "table" || view.chart === null || view.form === "table") return ok({ kind: "file", path, title, called: called.value });
-        const drawn = await drawView(view, title, { workspaceFs, session: deps.session, draw, signal }, besideChars);
+        const { session } = deps;
+        const ask = askDataReader && askAlterations({ readAccess: workspaceFs.readAccess, askDataReader }, { session, signal });
+        const drawn = await drawView(view, title, { workspaceFs, session, draw, signal, ask }, besideChars);
         if (drawn.isOk()) return ok({ kind: "chart", path, title, called: called.value, drawn: drawn.value });
         // The app draws the open file itself, also one that is too large for this picture.
-        if (isOpen && drawn.error.kind === "no_picture") return ok({ kind: "file", path, title, called: called.value, noPicture: drawn.error.reason });
+        if (isOpen && drawn.error.kind !== "wrong_view") return ok({ kind: "file", path, title, called: called.value, noPicture: drawn.error.reason });
         return err(drawn.error.reason);
     }
 
@@ -159,7 +169,8 @@ export function createShowTool({ pool, workspaceFs, resolveAsset }: ShowDeps): T
                 ready.push(one.value);
             }
             // A refusal of a draw can hold a text of the file too, for example the names of its columns.
-            const lost = await lostRight(read, deps);
+            const counted = ready.flatMap((one) => (one.kind === "chart" ? (one.drawn.counted ?? []) : []));
+            const lost = await lostRight(read, deps, counted);
             if (lost !== undefined) return refused(lost);
             // A part of the answer can mislead, thus one view that fails shows none.
             if (failure !== undefined) return refused(views.length === 1 ? failure : `${failure}; nothing was shown`);

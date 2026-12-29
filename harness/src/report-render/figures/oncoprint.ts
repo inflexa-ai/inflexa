@@ -25,6 +25,7 @@ import { err, ok, type Result } from "neverthrow";
 import { channelColumn, channelOrder, channelTransform, type ChartBlock, type ChartChannel } from "../../contracts/report-blocks.js";
 import { declaredForColumn } from "../../contracts/report-reference.js";
 import { MAX_NAMED_GENES } from "../../contracts/row-rules.js";
+import type { Alterations } from "../alterations.js";
 import { CELL_GLYPH_RENDERER } from "../chart-renderers.js";
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
 import {
@@ -42,6 +43,7 @@ import { shortText } from "../view-facts.js";
 import {
     categoryAxis,
     categoryName,
+    categoryTexts,
     chartProblem,
     columnPresent,
     FIGURE_CUT_MEMBER,
@@ -128,7 +130,38 @@ type CategoryChannel = {
     readonly channel: ChartChannel;
 };
 
-function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context: FigureContext): Result<EchartOption, RenderProblem> {
+/** What the figure draws: counted from the rows of a table here, or by the data reader for a table that is too large. */
+type Cohort = {
+    readonly samples: readonly (Cell | undefined)[];
+    /** The rows of the matrix. */
+    readonly genes: readonly (Cell | undefined)[];
+    readonly cut: string | undefined;
+    /** The count of the altered samples of a gene, by its name. */
+    readonly altered: ReadonlyMap<string, number>;
+    /** Each class of the table, in the order of the legend. */
+    readonly stated: readonly string[];
+    readonly cells: ReadonlyMap<string, ReadonlySet<string>>;
+    /** For each class, the altered rows of a sample over all genes, by the name of the sample. */
+    readonly counts: ReadonlyMap<string, ReadonlyMap<string, number>>;
+    readonly tracks: readonly SampleTrack[];
+};
+
+/** The most genes for the count of the samples. The matrix draws one cell for each gene and each sample, whether or not a row names the pair. */
+function geneLimit({ blockId, genes }: FigureContext, samples: number): Result<number, RenderProblem> {
+    if (samples > CHART_SLOT_LIMIT) {
+        return err(
+            chartProblem(
+                blockId,
+                `The oncoprint holds ${samples} samples. A chart holds ${CHART_SLOT_LIMIT} at most, thus a table of fewer samples serves the reader.`,
+            ),
+        );
+    }
+    const limit = Math.floor(CHART_SLOT_LIMIT / samples);
+    if (typeof genes === "string" || genes.length <= limit) return ok(limit);
+    return err(chartProblem(blockId, `The oncoprint of ${samples} samples holds ${limit} genes at most, and the chart names ${genes.length}.`));
+}
+
+function cohortOfRows(block: ChartBlock, table: readonly ChartRow[], context: FigureContext): Result<Cohort, RenderProblem> {
     const sample = categoryChannel(block, table, context, "x");
     if (sample.isErr()) return err(sample.error);
     const gene = categoryChannel(block, table, context, "y");
@@ -141,44 +174,70 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
     if (samples.isErr()) return err(samples.error);
     const allGenes = orderQuickCategories(context.blockId, rows, gene.value.column, channelOrder(gene.value.channel), noGroup.get(gene.value.column));
     if (allGenes.isErr()) return err(allGenes.error);
-    if (samples.value.length > CHART_SLOT_LIMIT) {
-        return err(
-            chartProblem(
-                context.blockId,
-                `The oncoprint holds ${samples.value.length} samples. A chart holds ${CHART_SLOT_LIMIT} at most, thus a table of fewer samples serves the reader.`,
-            ),
-        );
-    }
+    const limit = geneLimit(context, samples.value.length);
+    if (limit.isErr()) return err(limit.error);
     const altered = alteredSamples(rows, sample.value.column, gene.value.column, klass.value.column);
-    // The matrix draws one cell for each gene and each sample, whether or not a row names the pair.
-    const limit = Math.floor(CHART_SLOT_LIMIT / samples.value.length);
-    if (typeof context.genes !== "string" && context.genes.length > limit) {
-        return err(
-            chartProblem(
-                context.blockId,
-                `The oncoprint of ${samples.value.length} samples holds ${limit} genes at most, and the chart names ${context.genes.length}.`,
-            ),
-        );
-    }
-    const { genes, cut } = drawnGenes(context.genes, allGenes.value, altered, limit);
+    const isRanked = context.genes === "most altered" && (allGenes.value.length > MAX_NAMED_GENES || channelOrder(gene.value.channel) === undefined);
+    const drawn = drawnGenes(context.genes, allGenes.value, altered, limit.value, isRanked ? { last: noGroup.get(gene.value.column) } : undefined);
 
     const stated = legendClasses(rows, klass.value.column);
-    for (const [column, names] of [
-        [klass.value.column, stated] as const,
-        ...(block.encoding?.tracks ?? []).map((track) => [track, legendClasses(rows, track)] as const),
-    ]) {
+    const trackColumns = block.encoding?.tracks ?? [];
+    for (const [column, names] of [[klass.value.column, stated] as const, ...trackColumns.map((track) => [track, legendClasses(rows, track)] as const)]) {
         const tooMany = classFault(context.blockId, column, names);
         if (tooMany !== undefined) return err(tooMany);
     }
-    const cells = classCells(rows, new Set(genes), sample.value.column, gene.value.column, klass.value.column);
-    const tracks = sampleTracks(context, rows, sample.value.column, block.encoding?.tracks ?? []);
-    if (tracks.isErr()) return err(tracks.error);
-    const drawn = [...cells.values()].some(isMultiHit) ? [...stated, MULTI_HIT] : stated;
-    const classes = legendClasses(
-        drawn.map((name) => ({ name })),
-        "name",
+    return sampleTracks(context, rows, sample.value.column, trackColumns).map((tracks) => ({
+        ...drawn,
+        samples: samples.value,
+        altered,
+        stated,
+        cells: classCells(rows, new Set(drawn.genes), sample.value.column, gene.value.column, klass.value.column),
+        counts: classCounts(rows, sample.value.column, klass.value.column),
+        tracks,
+    }));
+}
+
+function cohortOfAnswer(block: ChartBlock, answer: Alterations, context: FigureContext): Result<Cohort, RenderProblem> {
+    const { classes } = answer;
+    const samples = categoryTexts(answer.samples.map((name) => name ?? undefined));
+    const limit = geneLimit(context, samples.length);
+    if (limit.isErr()) return err(limit.error);
+    const names = categoryTexts(answer.genes.map(({ name }) => name ?? undefined));
+    const altered = new Map(answer.genes.map((gene, place) => [names[place] ?? "", gene.samples]));
+    const drawn = drawnOf(context.genes, names, answer.geneCount, altered, limit.value);
+
+    const nameOf = (list: readonly string[], place: number): string => list[place] ?? "";
+    const tracks = answer.tracks.map((values, place): SampleTrack => ({
+        column: block.encoding?.tracks?.[place] ?? "",
+        values: new Map(values.flatMap((value, at) => (value === null ? [] : [[nameOf(samples, at), value]]))),
+    }));
+    const stated = legendOf(classes);
+    for (const [column, held] of [
+        [channelColumn(block.encoding?.value ?? ""), stated] as const,
+        ...tracks.map((track) => [track.column, legendOf([...track.values.values()])] as const),
+    ]) {
+        const tooMany = classFault(context.blockId, column, held);
+        if (tooMany !== undefined) return err(tooMany);
+    }
+    const counts = new Map(classes.map((name) => [name, new Map<string, number>()]));
+    for (const [sample, held, rows] of answer.counts) counts.get(nameOf(classes, held))?.set(nameOf(samples, sample), rows);
+    const cells = new Map(
+        answer.cells
+            .filter(([gene]) => gene < drawn.genes.length)
+            .map(([gene, sample, ...held]) => [cellKey(nameOf(samples, sample), nameOf(names, gene)), new Set(held.map((one) => nameOf(classes, one)))]),
     );
-    const trackValues = firstAppearance(tracks.value.flatMap((track) => samples.value.flatMap((name) => track.values.get(String(name)) ?? [])));
+    return ok({ ...drawn, samples, altered, stated, cells, counts, tracks });
+}
+
+function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context: FigureContext): Result<EchartOption, RenderProblem> {
+    const counted = context.alterations === undefined ? cohortOfRows(block, table, context) : cohortOfAnswer(block, context.alterations, context);
+    return counted.map((cohort) => drawCohort(cohort, channelColumn(block.encoding?.x ?? ""), context));
+}
+
+function drawCohort({ samples, genes, cut, altered, stated, cells, counts, tracks }: Cohort, sampleColumn: string, context: FigureContext): EchartOption {
+    const drawn = [...cells.values()].some(isMultiHit) ? [...stated, MULTI_HIT] : stated;
+    const classes = legendOf(drawn);
+    const trackValues = firstAppearance(tracks.flatMap((track) => samples.flatMap((name) => track.values.get(String(name)) ?? [])));
     const legendColors = classColors([...classes, ...trackValues]);
     const colors = legendColors.slice(0, classes.length);
     const places = new Map(classes.map((name, place) => [name, place]));
@@ -191,12 +250,12 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
         const text = classTexts.flatMap(([name, short]) => (names.has(name) && (names.size === 1 || name !== MULTI_HIT) ? [short] : [])).join(", ");
         return shortText(names.size > 1 && isMultiHit(names) ? `${categoryName(MULTI_HIT)} (${text})` : text);
     };
-    const sampleTexts = samples.value.map((name) => shortText(String(name)));
+    const sampleTexts = samples.map((name) => shortText(String(name)));
     const hasPair = [...cells.values()].some((names) => names.size > 1 && !isMultiHit(names));
     const data: Array<number[] | { name: string; value: number[] }> = [];
     for (const [geneIndex, geneName] of genes.entries()) {
         const geneText = shortText(String(geneName));
-        for (const [sampleIndex, sampleName] of samples.value.entries()) {
+        for (const [sampleIndex, sampleName] of samples.entries()) {
             const names = cells.get(cellKey(sampleName, geneName));
             if (names === undefined) {
                 data.push([sampleIndex, geneIndex, -1]);
@@ -206,9 +265,9 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
         }
     }
 
-    const sampleTitle = `${categoryAxisName(context.labels, sample.value.column)} (n = ${samples.value.length})${cut === undefined ? "" : `, ${cut}`}`;
+    const sampleTitle = `${categoryAxisName(context.labels, sampleColumn)} (n = ${samples.length})${cut === undefined ? "" : `, ${cut}`}`;
     const sampleAxis: EchartOption = { nameGap: SAMPLE_TITLE_GAP, axisLabel: { show: false }, axisTick: { show: false }, axisLine: { show: false } };
-    const stripBand = tracks.value.length * STRIP_BAND_PCT;
+    const stripBand = tracks.length * STRIP_BAND_PCT;
     const stripShare = stripBand === 0 ? 0 : stripBand + STRIP_GAP_PCT;
     const legendNames = [...classes, ...trackValues].map((name) => categoryName(name));
     const band = legendBandPx(legendNames);
@@ -216,13 +275,13 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
     const tall = body > CHART_BODY_PX;
     const bottom = tall ? (band / Math.min(body, CHART_BODY_MAX_PX)) * 100 : MATRIX_BOTTOM_PCT;
     const layout = { ...MATRIX_GRID, bottom: percentOf(bottom + stripShare) };
-    const strips = stripMembers(tracks.value, samples.value, trackValues, legendColors.slice(classes.length), stripBand, bottom, sampleTitle, context.labels);
+    const strips = stripMembers(tracks, samples, trackValues, legendColors.slice(classes.length), stripBand, bottom, sampleTitle, context.labels);
     const option: EchartOption = {
         tooltip: { trigger: "item" },
         grid: [layout, { ...COUNT_GRID }, { ...SHARE_GRID, bottom: layout.bottom }, ...strips.grid],
         xAxis: [
-            { ...categoryAxis("x", samples.value, { title: strips.grid.length === 0 ? sampleTitle : undefined }), gridIndex: 0, ...sampleAxis },
-            { type: "category", gridIndex: 1, data: [...samples.value], axisLabel: { show: false }, axisTick: { show: false } },
+            { ...categoryAxis("x", samples, { title: strips.grid.length === 0 ? sampleTitle : undefined }), gridIndex: 0, ...sampleAxis },
+            { type: "category", gridIndex: 1, data: [...samples], axisLabel: { show: false }, axisTick: { show: false } },
             { type: "value", gridIndex: 2, min: 0, max: 1, show: false },
             ...strips.xAxis.map((axis) => ({ ...axis, ...sampleAxis })),
         ],
@@ -254,8 +313,8 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
                 tooltip: { formatter: "{b}" },
                 data,
             },
-            ...countSeries(rows, samples.value, sample.value.column, klass.value.column, classes, colors),
-            shareSeries(altered, samples.value.length, genes),
+            ...countSeries(counts, samples, classes, colors),
+            shareSeries(altered, samples.length, genes),
             ...strips.series,
         ],
         legend: {
@@ -272,7 +331,7 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
         },
     };
     const withCut = { ...option, [FIGURE_CUT_MEMBER]: cut };
-    return ok(tall ? withFigureBody(withCut, body) : withCut);
+    return tall ? withFigureBody(withCut, body) : withCut;
 }
 
 /**
@@ -375,6 +434,12 @@ export function legendClasses(rows: readonly ChartRow[], column: string): string
     return [...Object.keys(ALTERATION_CLASS_COLORS).filter((name) => present.has(name)), ...unknown];
 }
 
+const legendOf = (names: readonly string[]): string[] =>
+    legendClasses(
+        names.map((name) => ({ name })),
+        "name",
+    );
+
 /** The color of each class in legend order. An unknown class takes the next color of its own list, and past that list the muted color. */
 export function classColors(classes: readonly string[]): string[] {
     let next = 0;
@@ -392,25 +457,23 @@ function categoryAxisName(labels: ColumnLabels, column: string): string {
     return declaredForColumn(labels, column) ?? categoryName(column);
 }
 
-/** The count bars over the matrix: one series for each class, stacked, with the count of the class in each sample. */
-function countSeries(
-    rows: readonly ChartRow[],
-    samples: readonly (Cell | undefined)[],
-    sample: string,
-    klass: string,
-    classes: readonly string[],
-    colors: readonly string[],
-): EchartOption[] {
-    const places = new Map(samples.map((name, place) => [String(name), place]));
-    const counts = classes.map(() => samples.map((): number | null => null));
-    const classPlaces = new Map(classes.map((name, place) => [name, place]));
+/** For each class, the altered rows of each sample. */
+function classCounts(rows: readonly ChartRow[], sample: string, klass: string): ReadonlyMap<string, ReadonlyMap<string, number>> {
+    const counts = new Map<string, Map<string, number>>();
     for (const row of rows) {
         const name = classOf(row, klass);
-        const place = places.get(String(row[sample]));
-        if (name === undefined || place === undefined) continue;
-        const series = counts[classPlaces.get(name) ?? -1];
-        if (series !== undefined) series[place] = (series[place] ?? 0) + 1;
+        if (name === undefined) continue;
+        const held = counts.get(name) ?? new Map<string, number>();
+        const key = String(row[sample]);
+        held.set(key, (held.get(key) ?? 0) + 1);
+        counts.set(name, held);
     }
+    return counts;
+}
+
+/** The count bars over the matrix: one series for each class, stacked, with the count of the class in each sample. */
+function countSeries(counted: Cohort["counts"], samples: Cohort["samples"], classes: readonly string[], colors: readonly string[]): EchartOption[] {
+    const counts = classes.map((name) => samples.map((sample): number | null => counted.get(name)?.get(String(sample)) ?? null));
     return classes.map((name, index) => ({
         type: "bar",
         name: categoryName(name),
@@ -425,8 +488,8 @@ function countSeries(
     }));
 }
 
-/** The altered samples of each gene, by its name. */
-function alteredSamples(rows: readonly ChartRow[], sample: string, gene: string, klass: string): ReadonlyMap<string, ReadonlySet<string>> {
+/** The count of the altered samples of each gene, by its name. */
+function alteredSamples(rows: readonly ChartRow[], sample: string, gene: string, klass: string): ReadonlyMap<string, number> {
     const altered = new Map<string, Set<string>>();
     for (const row of rows) {
         if (classOf(row, klass) === undefined) continue;
@@ -435,35 +498,50 @@ function alteredSamples(rows: readonly ChartRow[], sample: string, gene: string,
         set.add(String(row[sample]));
         altered.set(key, set);
     }
-    return altered;
+    return new Map([...altered].map(([name, samples]) => [name, samples.size]));
 }
 
 /** The rows of a view of a table with more genes than a chart can name. */
 const MOST_ALTERED_GENES = 30;
 
-type DrawnGenes = { readonly genes: readonly (Cell | undefined)[]; readonly cut: string | undefined };
+type DrawnGenes = Pick<Cohort, "genes" | "cut">;
 
-/** The genes of the rows of the matrix, at most `limit`, and what the axis says when the table has more. */
+/**
+ * The genes of the rows of the matrix, at most `limit`, from each gene of the table. With `ranking`, the most altered ones are first, and
+ * a tie goes by the name, as in the answer of the data reader. `last` is the text of the gene that has no name. Without it, the genes
+ * keep the order of the table.
+ */
 function drawnGenes(
     asked: FigureContext["genes"],
-    all: readonly (Cell | undefined)[],
-    altered: ReadonlyMap<string, ReadonlySet<string>>,
+    all: Cohort["genes"],
+    altered: Cohort["altered"],
     limit: number,
+    ranking: { readonly last: string | undefined } | undefined,
 ): DrawnGenes {
     if (typeof asked !== "string") {
         const cells = new Map(all.map((gene) => [String(gene), gene]));
         const genes = asked.map((name) => cells.get(name) ?? name);
-        const absent = asked.filter((name) => !cells.has(name)).length;
-        const found = `${genes.length - absent} of ${all.length} genes`;
-        return { genes, cut: absent === 0 ? found : `${found}, and ${absent} that the table does not have` };
+        return drawnOf(asked, genes, all.length, altered, limit);
     }
-    const isLong = asked === "most altered" && all.length > MAX_NAMED_GENES;
-    const count = isLong ? Math.min(limit, MOST_ALTERED_GENES) : limit;
-    if (all.length <= count) return { genes: all, cut: undefined };
-    const countOf = (gene: Cell | undefined): number => altered.get(String(gene))?.size ?? 0;
-    const most = [...all].sort((a, b) => countOf(b) - countOf(a) || (isLong ? byName(a, b) : 0)).slice(0, count);
-    const kept = new Set(most);
-    return { genes: isLong ? most : all.filter((gene) => kept.has(gene)), cut: `the ${count} most altered of ${all.length} genes` };
+    const countOf = (gene: Cell | undefined): number => altered.get(String(gene)) ?? 0;
+    const isLast = (gene: Cell | undefined): number => Number(gene === ranking?.last);
+    const ranked = [...all].sort((a, b) => countOf(b) - countOf(a) || (ranking === undefined ? 0 : isLast(a) - isLast(b) || byName(a, b)));
+    const drawn = drawnOf(asked, ranked, all.length, altered, limit);
+    if (ranking !== undefined) return drawn;
+    const kept = new Set(drawn.genes);
+    return { ...drawn, genes: all.filter((gene) => kept.has(gene)) };
+}
+
+/** The drawn genes of a list with the most altered genes first, or with the asked ones, and what the axis says when the table has more. */
+function drawnOf(asked: FigureContext["genes"], genes: Cohort["genes"], geneCount: number, altered: Cohort["altered"], limit: number): DrawnGenes {
+    if (typeof asked !== "string") {
+        const plain = genes.filter((gene) => (altered.get(String(gene)) ?? 0) === 0).length;
+        const found = `${genes.length - plain} of ${geneCount} genes`;
+        return { genes, cut: plain === 0 ? found : `${found}, and ${plain} with no alteration in the table` };
+    }
+    const count = asked === "most altered" && geneCount > MAX_NAMED_GENES ? Math.min(limit, MOST_ALTERED_GENES) : limit;
+    if (geneCount <= count) return { genes, cut: undefined };
+    return { genes: genes.slice(0, count), cut: `the ${count} most altered of ${geneCount} genes` };
 }
 
 /** The order by code units, as the data reader breaks a tie. */
@@ -473,7 +551,7 @@ const byName = (a: Cell | undefined, b: Cell | undefined): number => Number(Stri
  * The share bar at the right of the matrix: for each gene, the count of its altered samples over the count of
  * every sample of the table, with its percent text at the end of the bar.
  */
-function shareSeries(altered: ReadonlyMap<string, ReadonlySet<string>>, total: number, genes: readonly (Cell | undefined)[]): EchartOption {
+function shareSeries(altered: Cohort["altered"], total: number, genes: readonly (Cell | undefined)[]): EchartOption {
     return {
         type: "bar",
         xAxisIndex: 2,
@@ -484,7 +562,7 @@ function shareSeries(altered: ReadonlyMap<string, ReadonlySet<string>>, total: n
         label: { show: true, position: "right" },
         labelLayout: { hideOverlap: true },
         data: genes.map((name) => {
-            const share = total === 0 ? 0 : (altered.get(String(name))?.size ?? 0) / total;
+            const share = total === 0 ? 0 : (altered.get(String(name)) ?? 0) / total;
             return { value: share, label: { formatter: percentText(share) } };
         }),
     };

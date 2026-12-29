@@ -48,6 +48,18 @@ export type DataReaderRead =
           readonly part: number;
       }
     | {
+          readonly kind: "alterations";
+          readonly table: "";
+          readonly sample: string;
+          readonly gene: string;
+          readonly value: string;
+          readonly tracks: readonly string[];
+          /** Null: the `most` genes with the most altered samples. */
+          readonly genes: readonly string[] | null;
+          readonly most: number;
+          readonly filters: readonly DataReaderFilter[];
+      }
+    | {
           readonly kind: "trace";
           readonly ranges: readonly RegionPair[];
           readonly level: number;

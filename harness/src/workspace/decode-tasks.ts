@@ -18,6 +18,7 @@ import { readPdfText, type PdfText } from "../lib/pdf-text.js";
 import { svgPng, type ModelBounds, type SvgPng } from "../lib/svg-png.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { parquetColumns, type ParquetColumns } from "../report-model/parquet-footer.js";
+import type { CountedTable } from "../report-render/derive-view.js";
 import { viewCard, type ViewCardAnswer, type ViewCardInput, type ViewFileRows, type ViewFiles } from "../report-render/view-card.js";
 import { chartParts, regionCount, ruleColumns, viewColumns, viewTable, type RegionCount } from "../report-render/view-rows.js";
 import { decodeTable, type TableDecode, type TableDecodeOptions, type TabularFormat } from "../report-model/production-resolver.js";
@@ -73,8 +74,8 @@ export type ViewFile = Pick<TableTask, "path" | "bytes" | "archive" | "format">;
 /** The most decompressed bytes and the most cells of the used columns, over all files of a view. */
 export type ViewBudget = { readonly bytes: number; readonly cells: number };
 
-/** The card of a view from its file, the files of its trees, and the file of its tests. The rows stay in the worker. */
-export type ViewCardTask = { readonly kind: "view-card"; readonly files: ViewFiles<ViewFile>; readonly budget: ViewBudget } & ViewCardInput;
+/** The card of a view from its file, the files of its trees, and the file of its tests, or from the counts of a large table. The rows stay in the worker. */
+export type ViewCardTask = { readonly kind: "view-card"; readonly files: ViewFiles<ViewFile> | CountedTable; readonly budget: ViewBudget } & ViewCardInput;
 
 /** The count of the rows of each region of a table. The rows stay in the worker, and at most `cellBudget` cells load. */
 export type RegionCountTask = {
@@ -166,7 +167,8 @@ function gzipStart(start: Uint8Array, cap: number): Uint8Array | undefined {
 }
 
 /** The rows of the files of a view. Each file takes its part of the one budget. */
-async function viewFileRows({ files, view, budget }: ViewCardTask): Promise<ViewFiles<ViewFileRows> | FileRefusal | OverBudget> {
+async function viewFileRows({ files, view, budget }: ViewCardTask): Promise<ViewFiles<ViewFileRows> | CountedTable | FileRefusal | OverBudget> {
+    if ("alterations" in files) return files;
     let bytes = 0;
     let cells = 0;
     const rowsOf = async (file: ViewFile, columns: readonly string[] | undefined, grouped?: string): Promise<ViewFileRows | FileRefusal | OverBudget> => {
