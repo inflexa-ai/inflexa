@@ -522,7 +522,7 @@ When a nested call meets an outage of the host or a refused credential (`HostOut
 
 ### Requirement: A script measures the rows of a file through measure_rows
 
-When the host gives `askDataReader`, the conversation agent MUST have the script tool `measure_rows`. Without it, the agent MUST have no such tool. The tool MUST take a path, a table of the file, a column that splits the answer into groups, genes and columns of values, and the conditions of a view. The file is one of cells, where each cell is one row, or one with a table: Parquet, CSV, TSV, a workbook, or a data frame of R. For each group it MUST give the count of the rows that pass, and for each gene and column the count of the rows with a number, the mean, and the share above 0. An answer in one part MUST also give the smallest number, the median, and the largest one. The answer MUST name the file, its version, and that it is exact.
+When the host gives `askDataReader`, the conversation agent MUST have the script tool `measure_rows`. Without it, the agent MUST have no such tool. The tool MUST take a path, a table of the file, a column that splits the answer into groups, genes and columns of values, and the conditions of a view. The file is one of cells, where each cell is one row, or one with a table: Parquet, CSV, TSV, a workbook, or a data frame of R. The folder of a 10x matrix is one file of cells: the data reader gets its matrix, its barcodes, and its features, in this order, and the version of the answer changes with each of them. For each group it MUST give the count of the rows that pass, and for each gene and column the count of the rows with a number, the mean, and the share above 0. An answer in one part MUST also give the smallest number, the median, and the largest one. The answer MUST name the file, its version, and that it is exact.
 
 #### Scenario: A gene by cell type
 - **GIVEN** a file whose answer has two parts
@@ -533,6 +533,14 @@ When the host gives `askDataReader`, the conversation agent MUST have the script
 #### Scenario: Only a path
 - **WHEN** a script gives a path and no question
 - **THEN** the answer has the columns with their kinds, the maps, and the count of the cells
+
+#### Scenario: The matrix folder of 10x
+- **WHEN** a script gives the folder of a 10x matrix
+- **THEN** the answer names the folder, and the call record names each of the three files
+
+#### Scenario: Another folder
+- **WHEN** a script gives a Zarr store, or a folder with a part of a 10x matrix
+- **THEN** the call fails before a read, and the error says that the path is a folder
 
 #### Scenario: The circled cells
 - **GIVEN** a view with a selected shape that is a saved region

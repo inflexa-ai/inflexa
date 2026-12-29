@@ -75,6 +75,33 @@ describe("measure_rows", () => {
         expect(readToolCallRecord(value)).toEqual({ reads: [{ path: PATH, hash: "version:v1", size: 10 }] });
     });
 
+    test("the folder of a 10x matrix is one file of cells (scenario: The matrix folder of 10x)", async () => {
+        const folder = "runs/r1/s1/output/filtered";
+        const names = ["matrix.mtx.gz", "barcodes.tsv.gz", "features.tsv.gz"].map((name) => `${folder}/${name}`);
+        const measured = async (matrix: string, barcodes: string) => {
+            const versions = { [names[2] ?? ""]: "1", [names[1] ?? ""]: barcodes, [names[0] ?? ""]: matrix, [`${folder}/notes.txt`]: "1" };
+            const { ask, asked } = reader(usual);
+            return { asked, value: (await run(toolOver(ask, versions), { path: folder, by: "cell_type", measures: ["GNLY"] }))._unsafeUnwrap() };
+        };
+
+        const { asked, value } = await measured("1", "1");
+
+        // The contract of the reader has the matrix first.
+        expect(asked.map(({ files }) => files.map(({ path }) => path))).toEqual(asked.map(() => names));
+        expect(value).toMatchObject({ path: folder, exact: true, rows: 10, matching: 7 });
+        expect(readToolCallRecord(value)).toMatchObject({ reads: names.map((path) => ({ path, hash: "version:1" })) });
+        expect((await measured("1", "1")).value.version).toBe(value.version);
+        expect((await measured("1", "2")).value.version).not.toBe(value.version);
+    });
+
+    test("another folder gets no answer (scenario: Another folder)", async () => {
+        const { ask, asked } = reader(usual);
+        const files = { "store.zarr/.zgroup": "1", "half/matrix.mtx.gz": "1", "half/barcodes.tsv.gz": "1" };
+        for (const path of ["store.zarr", "half"])
+            expect((await run(toolOver(ask, files), { path }))._unsafeUnwrapErr().error).toContain(`${path}: this is a folder`);
+        expect(asked).toEqual([]);
+    });
+
     test("sends the selected shape of the view with no mark of a saved region (scenario: The circled cells)", async () => {
         const { ask, asked } = reader(usual);
         const corners = [

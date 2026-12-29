@@ -3,17 +3,20 @@
  * the version of the file.
  */
 
+import { createHash } from "node:crypto";
+
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import type { AgentSession } from "../../auth/types.js";
+import { tenxFilesOf } from "../../input-scan/datasets.js";
 import { allWithConcurrency, sleep } from "../../lib/async-utils.js";
 import { createSlotQueue } from "../../lib/host-workers.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { projectFileHash } from "../../provenance/types.js";
 import type { AskDataReader, DataReaderFault, DataReaderFile, DataReaderRead } from "../../workspace/data-reader.js";
-import type { ReadableFile, ReadAccess } from "../../workspace/read-access.js";
+import type { FindOutcome, ReadableFile, ReadAccess } from "../../workspace/read-access.js";
 import { withToolCallRecord, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { isSlidePhoto, SLIDE_PHOTO } from "../lib/slide-photo.js";
 import type { ScriptFileEffect } from "./file-tools.js";
@@ -214,9 +217,29 @@ function toolError(path: string, failure: Failure, reads: RefusedReads): ToolErr
     }
 }
 
-/** Find the one file that is at `path`. */
-export async function findOneFile({ readAccess }: DataReaderToolDeps, session: AgentSession, path: string): Promise<Result<AskedFiles, Failure>> {
-    const found = unwrapOrThrow(await readAccess.find(session, path));
+type NamedFile = { readonly path: string; readonly file: ReadableFile };
+
+/** The entries of a folder that one call lists. */
+const MAX_FOLDER_ENTRIES = 5_000;
+
+/** Each file of a folder. */
+export async function filesIn(readAccess: Pick<ReadAccess, "list">, session: AgentSession, folder: string): Promise<Result<NamedFile[], Failure>> {
+    const files: NamedFile[] = [];
+    let seen = 0;
+    let cursor: string | null = null;
+    do {
+        const listed: Awaited<ReturnType<ReadAccess["list"]>> = await readAccess.list(session, folder, { cursor });
+        const page = unwrapOrThrow(listed);
+        if (page.kind !== "ok") return err(page.kind === "not_found" ? refusal(NO_FILE) : { type: page.kind });
+        for (const entry of page.entries) if (entry.type === "file") files.push({ path: entry.name, file: entry.file });
+        seen += page.entries.length;
+        cursor = page.nextCursor;
+        if (cursor !== null && seen >= MAX_FOLDER_ENTRIES) return err(refusal("the folder has too many files for one dataset; an analysis run reads it"));
+    } while (cursor !== null);
+    return ok(files);
+}
+
+function oneFile(found: FindOutcome): Result<AskedFiles, Failure> {
     switch (found.kind) {
         case "file":
             return ok([found.file]);
@@ -233,6 +256,23 @@ export async function findOneFile({ readAccess }: DataReaderToolDeps, session: A
     }
 }
 
+/** Find the one file that is at `path`. */
+export async function findOneFile({ readAccess }: DataReaderToolDeps, session: AgentSession, path: string): Promise<Result<AskedFiles, Failure>> {
+    return oneFile(unwrapOrThrow(await readAccess.find(session, path)));
+}
+
+/** Find the file of rows that is at `path`, or the three files of the 10x matrix in the folder there. */
+export async function findRows({ readAccess }: DataReaderToolDeps, session: AgentSession, path: string): Promise<Result<AskedFiles, Failure>> {
+    const found = unwrapOrThrow(await readAccess.find(session, path));
+    if (found.kind !== "directory" || found.target === undefined) return oneFile(found);
+    return (await filesIn(readAccess, session, found.target.canonical)).andThen((files): Result<AskedFiles, Failure> => {
+        const matrix = tenxFilesOf(files);
+        if (matrix === undefined) return oneFile(found);
+        const [numbers, cells, features] = matrix;
+        return ok([numbers.file, cells.file, features.file]);
+    });
+}
+
 /** Find the one image that is at `path`, and refuse the photo of the label of a slide. */
 export async function findImage(deps: DataReaderToolDeps, session: AgentSession, path: string): Promise<Result<AskedFiles, Failure>> {
     const found = await findOneFile(deps, session, path);
@@ -243,6 +283,14 @@ export async function findImage(deps: DataReaderToolDeps, session: AgentSession,
 /** The path of a file as an agent names it. */
 export function pathOf({ target: { root, relative, canonical } }: ReadableFile): string {
     return root.kind === "own" ? relative : canonical;
+}
+
+/** The path and the version of one file, or of the dataset of some files: its folder, and a version that changes with each file. */
+export function datasetOf(files: AskedFiles): { readonly path: string; readonly version: string } {
+    const [first, ...others] = files;
+    if (others.length === 0) return { path: pathOf(first), version: first.version };
+    const versions = files.map((file) => `${file.target.canonical}\n${file.version}\n`).join("");
+    return { path: pathOf(first).slice(0, pathOf(first).lastIndexOf("/")), version: `sha256:${createHash("sha256").update(versions).digest("hex")}` };
 }
 
 /**
