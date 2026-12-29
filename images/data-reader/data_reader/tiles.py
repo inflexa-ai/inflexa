@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
+from functools import partial
 from typing import IO, Any, NamedTuple, cast
 
 import numpy as np
@@ -17,9 +18,10 @@ from data_reader.hdf5 import Array
 from data_reader.limits import ANSWER_BYTES, BAND_BYTES, GIB, PLANE_BYTES, STORAGE_WAITS, STRIP_BYTES, TILE, WHOLE_PLANE_BYTES
 from data_reader.measure import measure
 from data_reader.microscopes import CZI, GEL, LIF, ND2, OneSegment, frames_of, vendor_of
+from data_reader.picture import picture
 from data_reader.remote import Range, Remote
 from data_reader.report import Report
-from data_reader.request import InImage, Read
+from data_reader.request import InImage, InPicture, Read
 from data_reader.shape import Box
 from data_reader.slide import MRXS, Slide
 from data_reader.tiff import (
@@ -184,6 +186,8 @@ class Images:
                 return self._tiles(read)
             case "measure" if isinstance(read.about, InImage):
                 return self._measure(read, read.about)
+            case "picture" if isinstance(read.about, InPicture):
+                return self._picture(read, read.about)
             case _:
                 raise ReadError("not_found", "name")
 
@@ -252,13 +256,15 @@ class Images:
         is, and no answer tells that one is there."""
         sizes = [(level["size_x"], level["size_y"]) for level in self._file.levels(at)]
         whole = self._look(sizes[0])
+        if self._can_show_the_label(at, whole):
+            return []
         if self._tiff:
             # A level can be a copy of the full image, and its page is not in the chain.
             copy = _look([self._tiff.tags(page) for page in self._level_pages[at][1:]], sizes[0])
             whole = _Look(whole.pages, *(one or other for one, other in zip(whole[1:], copy[1:], strict=True)))
+            if self._can_show_the_label(at, whole):
+                return []
         self._wholes[at] = whole
-        if self._can_show_the_label(at, whole):
-            return []
         return [0, *(place for place in range(1, len(sizes)) if self._is_level(at, place, sizes, whole))]
 
     def _look(self, size: tuple[int, int]) -> _Look:
@@ -381,11 +387,21 @@ class Images:
         if any(channel >= len(image.channels) for channel in channels):
             raise ReadError("not_found", "name")
 
-        def pixels(level: int, channel: int, box: Box) -> Array:
-            self._report.layout = "made" if level >= len(image.stored) else image.layout
-            return self._pixels(image, replace(read, level=level), channel // image.samples, box)[..., channel % image.samples]
+        return measure(image.levels, image.pixel_bytes, read, about, partial(self._channel, image, read))
 
-        return measure(image.levels, image.pixel_bytes, read, about, pixels)
+    def _channel(self, image: Image, read: Read, level: int, channel: int, box: Box) -> Array:
+        return self._at(image, read, level, channel // image.samples, box)[..., channel % image.samples]
+
+    def _at(self, image: Image, read: Read, level: int, channel: int, box: Box) -> Array:
+        self._report.layout = "made" if level >= len(image.stored) else image.layout
+        return self._pixels(image, replace(read, level=level), channel, box)
+
+    def _picture(self, read: Read, about: InPicture) -> bytes:
+        image = self._asked(read)
+        if bool(about.lights) != (image.channels is not None) or any(light.channel >= len(image.channels or ()) for light in about.lights):
+            raise ReadError("not_found", "name")
+        pixels = partial(self._at if image.channels is None else self._channel, image, read)
+        return picture(image.levels, image.pixel_bytes, about, image.is_rgb, pixels)
 
     def _tiles(self, read: Read) -> bytes:
         image = self._asked(read)

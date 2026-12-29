@@ -7,10 +7,11 @@ from data_reader.cells import Cells
 from data_reader.decoder import delimiter_of, has_index, is_named_matrix, is_named_r, is_named_slide
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Hdf5
+from data_reader.picture import slice_of
 from data_reader.r import RFile, is_r
 from data_reader.remote import Range, Remote
 from data_reader.report import Report
-from data_reader.request import InVolume, Read
+from data_reader.request import InSlice, InVolume, Read
 from data_reader.scan import Scan, is_parquet
 from data_reader.spectra import InstrumentRun, Spectra, is_run
 from data_reader.tiles import Images, is_image
@@ -82,6 +83,8 @@ def _numbers(remote: Remote, folder: Sequence[tuple[str, Range]], read: Read, re
     slices = files[:-1] if has_mask else files
     if not slices or not (found := _volume(remote, slices)):
         return None
+    if isinstance(read.about, InSlice):
+        return slice_of(found, read.about, report)
     if not has_mask:
         return volume.answer(found, None, read, report)
     if dicom.is_dicom(remote, files[-1]):

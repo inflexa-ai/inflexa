@@ -144,7 +144,7 @@ class Pages:
         doubtful tag in another way, thus such a page is refused."""
         if place not in self._entries and place not in self._small:
             self._small[place] = self._page(place)[0]
-        entries = self._entries.get(place) or self._small[place]
+        entries = self._entries[place] if place in self._entries else self._small[place]
         found: dict[int, int] = {}
         for tag, form, length, value in self._entry.iter_unpack(entries):
             if tag in (RESTARTS, STRIPS):

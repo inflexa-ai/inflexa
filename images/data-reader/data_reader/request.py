@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 from dataclasses import dataclass
 from typing import Any, Literal, NoReturn, get_args
 
@@ -16,6 +17,7 @@ from data_reader.limits import (
     GENOME_PLACES,
     GENOTYPES,
     LEVELS,
+    LIGHTS,
     MEASURES,
     PARTS,
     ROWS_CELLS,
@@ -28,6 +30,7 @@ from data_reader.limits import (
     WINDOWS,
 )
 
+_COLOR = re.compile(r"#[0-9a-f]{6}")
 # The largest integer that each program that reads JSON has.
 _LARGEST = (1 << 53) - 1
 
@@ -50,6 +53,8 @@ Kind = Literal[
     "variants",
     "volume",
     "measure",
+    "picture",
+    "slice",
 ]
 NumberTest = Literal[
     "equals", "notEqual", "lessThan", "lessThanOrEqual", "greaterThan", "greaterThanOrEqual", "absGreaterThan", "absLessThan"
@@ -227,6 +232,34 @@ class InImage:
 
 
 @dataclass(frozen=True)
+class Light:
+    """A channel as a picture draws it."""
+
+    channel: int
+    color: tuple[int, int, int]
+    # The values that draw as black and in the full color. None: from the smallest level.
+    range: tuple[float, float] | None
+    # Whether it gives way to the light of the other ones, as a stain of the nuclei.
+    is_ground: bool
+
+
+@dataclass(frozen=True)
+class InPicture:
+    """The part of an image in one picture, in pixels of the full image, or None for the whole image. An image of colors has no lights."""
+
+    box: tuple[tuple[float, float], tuple[float, float]] | None
+    lights: tuple[Light, ...]
+
+
+@dataclass(frozen=True)
+class InSlice:
+    plane: Plane
+    # The number of the slice from the left, the back, or the feet of the patient, or a point on it. None: the middle one.
+    at: int | Point | None
+    window: tuple[float, float] | None
+
+
+@dataclass(frozen=True)
 class Read:
     kind: Kind
     limit: int
@@ -259,7 +292,7 @@ class Read:
     y: tuple[int, int] = (0, 0)
     balanced: bool = False
     # What a read of numbers alone is about.
-    about: Trace | Pairs | Coverage | Variants | InVolume | InImage | None = None
+    about: Trace | Pairs | Coverage | Variants | InVolume | InImage | InPicture | InSlice | None = None
 
 
 def parse(body: bytes) -> tuple[str, Read]:
@@ -390,6 +423,24 @@ def parse(body: bytes) -> tuple[str, Read]:
                     _shape(asked["shape"]), _flag(asked["exclude"]), None if asked["objects"] is None else _objects(asked["objects"])
                 ),
             )
+        case "picture":
+            asked = _fields(fields["read"], {"kind", "image", "plane", "time", "box", "channels"})
+            box = None if asked["box"] is None else _fields(asked["box"], {"x", "y"})
+            read = Read(
+                "picture",
+                limit,
+                region,
+                _text(asked["image"]),
+                plane=_integer(asked["plane"], 0, _LARGEST),
+                time=_integer(asked["time"], 0, _LARGEST),
+                about=InPicture(None if box is None else (_wide(box["x"]), _wide(box["y"])), _lights(asked["channels"])),
+            )
+        case "slice":
+            asked = _fields(fields["read"], {"kind", "plane", "at", "window"})
+            at = asked["at"]
+            spot = None if at is None else _point(at) if isinstance(at, list) else _integer(at, 0, _LARGEST)
+            window = None if asked["window"] is None else _wide(asked["window"])
+            read = Read("slice", limit, region, about=InSlice(_one_of(Plane, asked["plane"]), spot, window))
         case _:
             _refuse()
     if "grant" not in fields:
@@ -466,6 +517,19 @@ def _objects(value: Any) -> ObjectsOf:
     return ObjectsOf(_integer(told["channel"], 0, _LARGEST), width, _flag(told["dark"]))
 
 
+def _lights(value: Any) -> tuple[Light, ...]:
+    lights = []
+    for one in _list(value, 0, LIGHTS):
+        told = _fields(one, {"channel", "color", "range", "ground"})
+        if not _COLOR.fullmatch(_text(told["color"])):
+            _refuse()
+        red, green, blue = bytes.fromhex(told["color"][1:])
+        between = None if told["range"] is None else _wide(told["range"])
+        lights.append(Light(_integer(told["channel"], 0, _LARGEST), (red, green, blue), between, _flag(told["ground"])))
+    _different([light.channel for light in lights])
+    return tuple(lights)
+
+
 def _axis(value: Any) -> Axis:
     told = _fields(value, {"column", "log", "zero"})
     zero = None if told["zero"] is None else _number(told["zero"])
@@ -529,6 +593,12 @@ def _different(values: list[Any]) -> tuple[int, ...]:
 def _rising(low: Any, high: Any) -> tuple[float, float]:
     edges = _edges([low, high])
     return edges if edges[0] <= edges[1] else _refuse()
+
+
+def _wide(value: Any) -> tuple[float, float]:
+    """Two edges with something between them."""
+    low, high = _edges(value)
+    return (low, high) if low < high and math.isfinite(high - low) else _refuse()
 
 
 def _places(value: Any) -> tuple[Place, ...]:

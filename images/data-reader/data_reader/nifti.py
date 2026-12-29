@@ -82,6 +82,9 @@ class Nifti:
         self._slope: float
         self._more: float
         self._slope, self._more = (slope, more if np.isfinite(more) else 0) if np.isfinite(slope) and slope else (1, 0)
+        bright, dark = told("2d", 192) if is_second else told("2f", 124)
+        self.has_text = False
+        self.window = (dark, bright) if np.isfinite([dark, bright]).all() and dark < bright else None
         self.affine = _affine(by_turn, by_rows, turn, rows, steps)
         self.affine[:3] *= _MILLIMETERS[units & 7]
 

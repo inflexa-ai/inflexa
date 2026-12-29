@@ -237,6 +237,8 @@ class Series:
         self._frames, self.affine = _stack(frames, float(first.get("SliceThickness") or 0))
         [(rows, columns)] = {(one.rows, one.columns) for one in self._pixels.values()}
         self.size = (columns, rows, len(frames))
+        self.window = _window(first)
+        self.has_text = any(head.get("BurnedInAnnotation") == "YES" for head, _ in heads)
         units = {
             str(head.get("RescaleType") or "HU") if head.get("Modality") == "CT" else str(head.get("Units") or "") for head, _ in heads
         }
@@ -246,8 +248,8 @@ class Series:
         for start, stop in in_pieces(first, end):
             frames = self._frames[start:stop]
             self._remote.plan([self._pixels[one.file].range(one.number) for one in frames])
-            values = [self._pixels[one.file].scaled(one) for one in frames]
-            yield start, np.stack(values)
+            # A name for the list would keep these frames while the next ones come.
+            yield start, np.stack([self._pixels[one.file].scaled(one) for one in frames])
 
 
 def _is_photo(head: FileDataset) -> bool:
@@ -261,6 +263,17 @@ def _frame_of(head: FileDataset) -> str:
     in the same way."""
     name = UID(str(head.get("FrameOfReferenceUID") or ""))
     return str(name) if name.is_valid else ""
+
+
+def _window(head: FileDataset) -> tuple[float, float] | None:
+    """The first window that a file names, by its middle and its width."""
+    shared, own = _group("SharedFunctionalGroupsSequence", head), _group("PerFrameFunctionalGroupsSequence", head)
+    told = head if "WindowCenter" in head else _group("FrameVOILUTSequence", own, shared)
+    # A middle of 0 is a window too.
+    if told is None or any(told.get(name) in (None, "") for name in ("WindowCenter", "WindowWidth")):
+        return None
+    middle, width = (float(np.ravel(told[name].value)[0]) for name in ("WindowCenter", "WindowWidth"))
+    return (middle - width / 2, middle + width / 2) if np.isfinite([middle, width]).all() and width > 0 else None
 
 
 def _steps(frames: Sequence[_Frame]) -> tuple[Array, Array]:

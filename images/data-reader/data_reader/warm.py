@@ -25,6 +25,7 @@ from pydicom.uid import UID, ExplicitVRLittleEndian, RLELossless
 
 from data_reader import (
     decoder,  # noqa: F401
+    picture,
 )
 from data_reader.image_objects import objects
 from data_reader.r import CHAR, HAS_ATTRIBUTES, HAS_TAG, INTEGER, LATIN_1, LIST, NOTHING, PAIRS, REAL, SYMBOL, TEXT
@@ -263,6 +264,7 @@ for _data, _asked, _told in (
 # One format is enough, because the library is one file.
 answer_of(Held(_image()), "", Read("facts", 1), Report())
 jpeg(np.zeros((1, 1, 3), "u1"))
+picture.warm()
 _pixels = np.zeros((40, 40))
 _pixels[14:24, 14:24] = 1
 if objects(_pixels, 6, 20).size != 1:
