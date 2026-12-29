@@ -436,8 +436,8 @@ const volumeRegion = z.strictObject({
     saved,
 });
 
-/** One condition of the shown cells. A filter with no kind is a region. */
-const cellFilter = z.discriminatedUnion("kind", [
+/** The conditions of cells that name no single cell. A condition with no kind is a region. */
+const cellConditions = [
     z.strictObject({
         kind: z.literal("region").optional().default("region"),
         region: cellRegion,
@@ -445,8 +445,15 @@ const cellFilter = z.discriminatedUnion("kind", [
         exclude,
     }),
     ...columnFilters,
-    rowsFilter,
-]);
+] as const;
+/** A shape on two columns of any file with rows, for example a gate of a cytometer. A table draws the same shapes. */
+const planeCondition = z.strictObject({ kind: z.literal("region"), region: ViewRegionSchema, exclude });
+/** The conditions that name no single row. A region with a `map` is of a file of cells. */
+export const RowConditionSchema = z.union([z.discriminatedUnion("kind", cellConditions), planeCondition]);
+export type RowCondition = z.infer<typeof RowConditionSchema>;
+
+/** One condition of the shown cells. */
+const cellFilter = z.discriminatedUnion("kind", [...cellConditions, rowsFilter]);
 
 export const STRUCTURE_COLORINGS = ["secondary", "confidence", "chain"] as const;
 export const ResiduesSchema = z.strictObject({ chain: z.string(), start: z.int(), end: z.int() });
