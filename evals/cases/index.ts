@@ -16,6 +16,7 @@ import { plannerCases } from "./planner.js";
 import { projectFileCases } from "./project-files.js";
 import { reportCases } from "./report.js";
 import { ladderCases, latitudeCases, replyCases } from "./runner.js";
+import { resultNameCases } from "./result-names.js";
 import { sandboxCases } from "./sandbox.js";
 import { synthesisCases } from "./synthesis.js";
 
@@ -40,6 +41,7 @@ export const allCases: readonly EvalCase[] = [
     ...domainCases,
     ...drugCases,
     ...mdvCases,
+    ...resultNameCases,
     ...fileNoteCases,
     ...formatCases,
 ];

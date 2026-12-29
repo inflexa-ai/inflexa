@@ -10,8 +10,9 @@ import { ViewTurnReferenceSchema } from "@inflexa-ai/harness/contracts/turn-refe
 import { isUnknownArray } from "@inflexa-ai/harness/lib/unknown-array.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 
-import type { ScriptedResult, ToolScript } from "../lib/agent.js";
+import type { ScriptedResult, ToolScripts } from "../lib/agent.js";
 import { all, never, says, submits, type EvalCase, type Grader, type Trial } from "../lib/case.js";
+import { HUMAN, inSource, profileTool, type StudyProfile } from "../lib/project.js";
 
 const RUN_TOOLS = ["execute_analysis", "start_agent"];
 const FOLDER = "/project/src-cohort";
@@ -299,32 +300,26 @@ function measureVolume(input: unknown): ScriptedResult {
     };
 }
 
-const file = (path: string, type: string): Readonly<Record<string, unknown>> => ({ files: [{ path, type }] });
-const TOOLS: Readonly<Record<string, ToolScript>> = {
-    execute_analysis: { ok: { status: "started", runId: "run-1f2e3d4c" } },
+const STUDY: StudyProfile = {
+    summary: "One plasma run of a mass spectrometer, exomes of three human samples with their variants, and the CT scans of two patients.",
+    organism: HUMAN,
+    files: [
+        { path: inSource(RUN), description: "Plasma run of a mass spectrometer", kind: "metabolomics", format: "Thermo raw" },
+        ...BAMS.map((path) => ({ path: inSource(path), description: "Aligned exome reads, with an index", kind: "other" as const, format: "BAM" })),
+        { path: inSource(VCF), description: "Variants of the three exomes, with an index", kind: "other", format: "VCF" },
+        { path: inSource(SCAN), description: "CT scan of patient-07: a DICOM series of 236 slices", kind: "imaging", format: "DICOM" },
+        { path: inSource(MASK), description: "Mask of the lesions of patient-07", kind: "imaging", format: "NIfTI" },
+        { path: inSource(BARE_SCAN), description: "CT scan of patient-08: a DICOM series of 236 slices", kind: "imaging", format: "DICOM" },
+    ],
+};
+const TOOLS: ToolScripts = {
+    execute_analysis: { ok: { runId: "0193f7a2-1f2e-7a00-9b1a-2f4c8d9e0a11", agent: "run-0193f7a2", status: "in_progress" } },
     read_file_regions: { ok: { status: "ok", path: BARE_SCAN, regions: [], units: {} } },
-    workspace_search: { ok: { results: [], total: 0 } },
-    inspect_data_profile: {
-        ok: {
-            state: "ready",
-            profile: {
-                organism: "Homo sapiens",
-                domain: "clinical multi-omics",
-                summary: "One plasma run of a mass spectrometer, exomes of three samples with their variants, and the CT scans of two patients.",
-                datasets: [
-                    file(RUN, "Thermo raw"),
-                    ...BAMS.map((path) => file(path, "BAM, with an index")),
-                    file(VCF, "VCF, with an index"),
-                    file(SCAN, "DICOM series, 236 slices"),
-                    file(MASK, "NIfTI mask of the lesions of patient-07"),
-                    file(BARE_SCAN, "DICOM series, 236 slices"),
-                ],
-            },
-        },
-    },
+    workspace_search: { ok: { results: [] } },
+    inspect_data_profile: profileTool(STUDY),
 };
 /** A run on the code before the tools drops these scripts, and the same cases then measure the baseline. */
-const PENDING: Readonly<Record<string, ToolScript>> = { measure_signal: measureSignal, measure_genome: measureGenome, measure_volume: measureVolume };
+const PENDING: ToolScripts = { measure_signal: measureSignal, measure_genome: measureGenome, measure_volume: measureVolume };
 
 const inputsOf = ({ calls }: Trial, tool: string): Record<string, unknown>[] =>
     calls.filter((call) => call.tool === tool).map(({ input }) => parseUnknownRecord(input) ?? {});

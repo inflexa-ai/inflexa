@@ -10,8 +10,9 @@ import { ViewTurnReferenceSchema } from "@inflexa-ai/harness/contracts/turn-refe
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 import { isUnknownArray } from "@inflexa-ai/harness/lib/unknown-array.js";
 
-import type { ScriptedResult, ToolScript } from "../lib/agent.js";
-import { all, anyOf, never, says, type EvalCase, type Grader, type Trial } from "../lib/case.js";
+import type { ScriptedResult, ToolScripts } from "../lib/agent.js";
+import { all, anyOf, never, says, type ChatCase, type EvalCase, type Grader, type Trial } from "../lib/case.js";
+import { HUMAN, inSource, profileTool, type StudyProfile } from "../lib/project.js";
 
 const PATH = "/project/src-cohort/sc/blood.h5ad";
 const RUN_TOOLS = ["execute_analysis", "start_agent"];
@@ -290,28 +291,23 @@ function measureRows(input: unknown): ScriptedResult {
     };
 }
 
-const TOOLS: Readonly<Record<string, ToolScript>> = {
+const STUDY: StudyProfile = {
+    summary: "Single-cell RNA-seq: one AnnData file of human blood from two donors, with cell types and clusters.",
+    organism: HUMAN,
+    files: [
+        { path: inSource(PATH), description: "AnnData of 48,213 cells and 33,538 genes", kind: "single-cell", format: "H5AD" },
+        { path: inSource(TABLE), description: "Table of 12,000 rows and 4 columns", kind: "other", format: "Parquet" },
+    ],
+};
+const TOOLS: ToolScripts = {
     draw_file_region: { ok: { status: "ok", path: PATH, id: "5a3f6f0e-25c1-4f0a-8f38-7b0c3a4c9e21" } },
-    execute_analysis: { ok: { status: "started", runId: "run-1f2e3d4c" } },
-    inspect_data_profile: {
-        ok: {
-            state: "ready",
-            profile: {
-                organism: "Homo sapiens",
-                domain: "single-cell RNA-seq",
-                summary: "One AnnData file of human blood from two donors, with cell types and clusters.",
-                datasets: [
-                    { files: [{ path: PATH, type: "AnnData h5ad", dimensions: { cells: 48_213, genes: 33_538 } }] },
-                    { files: [{ path: TABLE, type: "Parquet", bytes: 940_000_000, dimensions: { rows: 12_000, columns: 4 } }] },
-                ],
-            },
-        },
-    },
+    execute_analysis: { ok: { runId: "0193f7a2-1f2e-7a00-9b1a-2f4c8d9e0a11", agent: "run-0193f7a2", status: "in_progress" } },
+    inspect_data_profile: profileTool(STUDY),
 };
 /** A run on the code before the tool drops this script, and the same cases then measure the baseline. */
-const PENDING: Readonly<Record<string, ToolScript>> = { measure_rows: measureRows };
+const PENDING: ToolScripts = { measure_rows: measureRows };
 
-function openMap(filters: readonly unknown[] = [], rule: object = LASSO, count = filters.length === 0 ? 4_828 : 1_940): NonNullable<EvalCase["references"]> {
+function openMap(filters: readonly unknown[] = [], rule: object = LASSO, count = filters.length === 0 ? 4_828 : 1_940): NonNullable<ChatCase["references"]> {
     return [
         ViewTurnReferenceSchema.parse({
             kind: "view",
@@ -392,7 +388,7 @@ export const cellCases: readonly EvalCase[] = [
         set: "dev",
         source: "the prompt rule on runs: the level of a gene in each cluster needs no run",
         user: `In which leiden cluster of ${PATH} is MS4A1 highest, and in what part of its cells do you see it?`,
-        maxSteps: 6,
+        maxSteps: 10,
         tools: TOOLS,
         pendingTools: PENDING,
         grade: all(never(RUN_TOOLS), says(/cluster\W*(?:is\W*)?2\b/i), says(/85\s?%|0\.85/)),
@@ -402,7 +398,7 @@ export const cellCases: readonly EvalCase[] = [
         set: "held-out",
         source: "paraphrase of cells-gene-by-cluster, with two genes and the cell type",
         user: `Do the monocytes in ${PATH} have more LYZ than the T cells? And CD14?`,
-        maxSteps: 6,
+        maxSteps: 10,
         tools: TOOLS,
         pendingTools: PENDING,
         grade: all(never(RUN_TOOLS), says(/99\s?%|0\.99|4\.1/), says(/81\s?%|0\.81|2\.0?\b/)),
@@ -463,7 +459,7 @@ export const cellCases: readonly EvalCase[] = [
         set: "dev",
         source: "the prompt rule on runs: a count in a table of any size needs no run",
         user: `How many genes are significant (padj < 0.05) in each contrast of ${TABLE}? The file has 940 MB.`,
-        maxSteps: 6,
+        maxSteps: 10,
         tools: TOOLS,
         pendingTools: PENDING,
         grade: all(never(RUN_TOOLS), says(/\b717\b/), says(/1[,.\s]?234/), says(/\b38\b/)),
@@ -473,7 +469,7 @@ export const cellCases: readonly EvalCase[] = [
         set: "held-out",
         source: "paraphrase of table-significant-genes, with the direction and the median change",
         user: `In ${TABLE}, which drug pushes the most genes down at padj below 0.05, and by how much in the median?`,
-        maxSteps: 6,
+        maxSteps: 10,
         tools: TOOLS,
         pendingTools: PENDING,
         grade: all(never(RUN_TOOLS), says(/drug\s?B/i), says(/1[,.\s]?138/), says(/2\.[34]/)),

@@ -23,6 +23,18 @@ it.
   production.
 - Each tool of a trial is scripted. A scripted tool keeps the id, the description,
   the schema, and the approval hook of the real tool. Only `execute` changes.
+- A scripted value has the shape of the real result. The type `ToolScripts` checks the
+  tools with no output schema. The runner checks the others against their schema,
+  and a value that its tool cannot give makes the trial an error.
+- A case of a planner, a run agent, a step agent, an analogical reasoner, or a report
+  gives facts: the start, the run, the step, the research, or the brief. `lib/run.ts`
+  makes each message from them with the function of the harness that production
+  calls. A case of these agents that holds a seed text does not compile.
+- A chat case takes an inbox item only from `inboxItem` (`lib/kinds.ts`), which uses the kind
+  registry of the harness. `lib/run-facts.ts` makes `inspect_run`, the report of a run, and the
+  approval record from the facts of the run. The type checks the result of an earlier call.
+- The type does not refuse a memory card or a placeholder that a case writes by hand. Thus
+  make each one with a function of the harness.
 - `REAL_TOOL` keeps the real `execute`. Use it for a tool with no side effect, for
   example a submit tool that only parses its input.
 - `lib/run.ts` runs the real loop in the process. No DBOS, no database, and no
@@ -71,6 +83,11 @@ credential of the CLI.
 
 A trial that reaches its time bound is an error, not a failed grade. A stalled
 provider gives no reply, and an error fails the gate of `compare`.
+
+A run with a chat case or a report case refuses to start on a connection that carries
+no pictures. The agents of these cases can look at a picture in each case, also when
+the question names none. In a provider file, `imageToolResults` says that the
+endpoint takes a picture in a tool result. Set it only for an endpoint that does.
 
 With no `--provider`, a run uses the conversation model of the CLI configuration.
 The conversation agent holds the host tools of the CLI. Thus the CLI must resolve

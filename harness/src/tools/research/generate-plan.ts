@@ -1417,6 +1417,11 @@ export function composePlannerSeed(parts: {
     ].join("\n");
 }
 
+/** What a step can import: the block of the seed. `census` is the listing of `list_available_packages`. */
+export function renderAvailablePackages(census: string): string {
+    return `## Available Packages\n\n${census}`;
+}
+
 /** What a step can download: the block of the seed. A planner has no download tool, thus the seed names each curated dataset. */
 export function renderDownloads(canDownload: boolean): string {
     if (!canDownload) return "## Downloads\nNo agent of this environment can download a file. A step uses the files of the project.";
@@ -1629,7 +1634,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                         return `Inventory lookup failed: ${error}`;
                     },
                 );
-                const packagesBlock = `## Available Packages\n\n${packages}`;
+                const packagesBlock = renderAvailablePackages(packages);
                 const downloadsBlock = renderDownloads(deps.canDownload ?? false);
                 const groundingBlock = [packagesBlock, downloadsBlock].join("\n\n");
 

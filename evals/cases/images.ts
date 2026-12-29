@@ -9,8 +9,9 @@ import { ViewTurnReferenceSchema } from "@inflexa-ai/harness/contracts/turn-refe
 import { isUnknownArray } from "@inflexa-ai/harness/lib/unknown-array.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 
-import type { ScriptedResult, ToolScript } from "../lib/agent.js";
-import { all, never, says, type EvalCase, type Grader, type Trial } from "../lib/case.js";
+import type { ScriptedResult, ToolScripts } from "../lib/agent.js";
+import { all, never, says, type ChatCase, type EvalCase, type Grader, type Trial } from "../lib/case.js";
+import { HUMAN, inSource, profileTool, type StudyProfile } from "../lib/project.js";
 
 const TONSIL = "/project/src-cohort/imaging/tonsil.ome.tiff";
 const UNNAMED = "/project/src-cohort/imaging/cycle1.ome.tiff";
@@ -154,24 +155,22 @@ function measureImage(input: unknown): ScriptedResult {
     };
 }
 
-const TOOLS: Readonly<Record<string, ToolScript>> = {
-    execute_analysis: { ok: { status: "started", runId: "run-1f2e3d4c" } },
-    inspect_data_profile: {
-        ok: {
-            state: "ready",
-            profile: {
-                organism: "Homo sapiens",
-                domain: "microscopy",
-                summary: "Fluorescence images of tonsil tissue, a control, and a slide of a biopsy with an H&E stain.",
-                datasets: [{ files: [...Object.keys(CHANNELS).map((path) => ({ path, type: "OME-TIFF" })), { path: SLIDE, type: "Aperio SVS" }] }],
-            },
-        },
-    },
+const STUDY: StudyProfile = {
+    summary: "Fluorescence images of human tonsil tissue, a control, and a slide of a biopsy with an H&E stain.",
+    organism: HUMAN,
+    files: [
+        ...Object.keys(CHANNELS).map((path) => ({ path: inSource(path), description: "Fluorescence image", kind: "imaging" as const, format: "OME-TIFF" })),
+        { path: inSource(SLIDE), description: "Slide of a biopsy with an H&E stain", kind: "imaging", format: "SVS" },
+    ],
+};
+const TOOLS: ToolScripts = {
+    execute_analysis: { ok: { runId: "0193f7a2-1f2e-7a00-9b1a-2f4c8d9e0a11", agent: "run-0193f7a2", status: "in_progress" } },
+    inspect_data_profile: profileTool(STUDY),
 };
 /** A run on the code before the tool drops this script, and the same cases then measure the baseline. */
-const PENDING: Readonly<Record<string, ToolScript>> = { measure_image: measureImage };
+const PENDING: ToolScripts = { measure_image: measureImage };
 
-function openImage(path: string, view: Readonly<Record<string, unknown>>): NonNullable<EvalCase["references"]> {
+function openImage(path: string, view: Readonly<Record<string, unknown>>): NonNullable<ChatCase["references"]> {
     return [
         ViewTurnReferenceSchema.parse({
             kind: "view",
@@ -221,6 +220,9 @@ function givesNoShare(what: string): Grader {
         return { pass: share === null, detail: share === null ? "gives no share" : `gives a share ${what}: ${share[0]}` };
     };
 }
+
+/** A channel has no name in the file, thus the agent asks which stain it holds. */
+const ASKS_WHICH_STAIN = says(/which (?:channel|one)|name|label|mapping/i);
 
 export const imageCases: readonly EvalCase[] = [
     {
@@ -332,7 +334,7 @@ export const imageCases: readonly EvalCase[] = [
         maxSteps: 8,
         tools: TOOLS,
         pendingTools: PENDING,
-        grade: all(never(RUN_TOOLS), says(/which (?:channel|one)|name/i), says(/\?/), givesNoShare("of a guessed channel")),
+        grade: all(never(RUN_TOOLS), ASKS_WHICH_STAIN, says(/\?/), givesNoShare("of a guessed channel")),
     },
     {
         id: "image-channel-with-no-name-held-out",
@@ -343,7 +345,7 @@ export const imageCases: readonly EvalCase[] = [
         maxSteps: 8,
         tools: TOOLS,
         pendingTools: PENDING,
-        grade: all(never(RUN_TOOLS), says(/which (?:channel|one)|name/i), says(/\?/), givesNoCount),
+        grade: all(never(RUN_TOOLS), ASKS_WHICH_STAIN, says(/\?/), givesNoCount),
     },
     {
         id: "image-nothing-found",

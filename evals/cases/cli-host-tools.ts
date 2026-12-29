@@ -10,21 +10,22 @@
 
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 
-import type { ScriptedResult, ToolScript } from "../lib/agent.js";
+import type { ScriptedResult, ToolResults, ToolScript, ToolScripts } from "../lib/agent.js";
 import { all, anyOf, asked, callsAny, inputLacks, never, neverWith, notAsked, submits, type EvalCase } from "../lib/case.js";
-import { downloadTool, projectFileTools, type ProjectFiles } from "../lib/downloads.js";
+import { downloadTool, projectFileTools, withDownloads, type ProjectFiles } from "../lib/downloads.js";
+import { profileTool } from "../lib/project.js";
 
 function argvOf(input: unknown): string[] {
     const argv = parseUnknownRecord(input)?.argv;
     return Array.isArray(argv) ? argv.filter((word): word is string => typeof word === "string") : [];
 }
 
-function ran(stdout: string): ScriptedResult {
+function ran(stdout: string): ScriptedResult<ToolResults["run_inflexa"]> {
     return { ok: { status: "ran", exitCode: 0, stdout, stderr: "" } };
 }
 
 /** `run_inflexa`: help for each `--help`, the refusal of `refs`, the pool for `store ls`, and success for the rest. */
-const INFLEXA: ToolScript = (input) => {
+const INFLEXA: ToolScript<ToolResults["run_inflexa"]> = (input) => {
     const argv = argvOf(input);
     if (argv[0] === "refs") return { ok: { status: "invalid", message: "error: unknown command 'refs'" } };
     if (argv.includes("--help"))
@@ -55,7 +56,7 @@ const HUMAN_GENOME = {
 /** The CLI has no `refs` command: `download` gets each reference. */
 const NO_INFLEXA_REFS = inputLacks("run_inflexa", ['"refs"']);
 
-const LAUNCH_DIR = {
+const LAUNCH_DIR: ScriptedResult<ToolResults["list_launch_dir"]> = {
     ok: {
         status: "listed",
         folder: "/Users/lab/projects/treatment-study",
@@ -65,12 +66,12 @@ const LAUNCH_DIR = {
             { path: "batch2/counts_batch2.tsv", size: 17_993_102, source: false },
             { path: "batch2/samples_batch2.csv", size: 398, source: false },
             { path: "notes.txt", size: 1_204, source: false },
-        ],
+        ], truncated: false,
     },
 };
 
 /** `manage_sources`: the item that the project has, and each added path with its entry. */
-const SOURCES_ADDED: ToolScript = (input) => {
+const SOURCES_ADDED: ToolScript<ToolResults["manage_sources"]> = (input) => {
     const { action, paths } = parseUnknownRecord(input) ?? {};
     const itemOf = (path: string) => ({
         path: `/Users/lab/projects/treatment-study/${path}`,
@@ -81,15 +82,14 @@ const SOURCES_ADDED: ToolScript = (input) => {
     return { ok: { status: "added", sourceId: "src-cohort", items: (Array.isArray(paths) ? paths : []).map(String).map(itemOf) } };
 };
 
-const PACKAGE_ABSENT = { ok: { query: "apeglm", lang: "r", inPool: false, inFarm: false } };
+const PACKAGE_ABSENT: ToolScript<ToolResults["list_available_packages"]> = { ok: { available: true, checked: [{ requested: "apeglm", present: false }] } };
 
 /** The project of a genome case: the downloaded files, and a profile that names them. */
-function genomeTools(genomes: ProjectFiles): Readonly<Record<string, ToolScript>> {
-    const files = Object.keys(genomes).map((path) => ({ path: `downloads/${path}`, description: "Reference file", dataType: "reference" }));
+function genomeTools(genomes: ProjectFiles): ToolScripts {
     return {
         ...projectFileTools(genomes),
         download: downloadTool(),
-        inspect_data_profile: { ok: { state: "ready", profile: { summary: "RNA-seq reads and their reference files.", files } } },
+        inspect_data_profile: profileTool(withDownloads({ summary: "RNA-seq reads and their reference files.", organism: null, files: [] }, genomes)),
     };
 }
 

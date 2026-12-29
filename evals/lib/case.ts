@@ -10,7 +10,9 @@ import { parseJsonAs } from "@inflexa-ai/harness/lib/parse-json.js";
 import type { PoolInventorySection } from "@inflexa-ai/harness/config/environment-stores.js";
 import type { KnowledgeClient } from "@inflexa-ai/harness/tools/knowledge/client.js";
 import type { TemplateCatalog } from "@inflexa-ai/harness/catalog/templates.js";
-import type { EvalRun } from "./runner.js";
+import type { ReportBrief } from "@inflexa-ai/harness/contracts/report-brief.js";
+import type { buildResearchPrompt } from "@inflexa-ai/harness/tools/research/generate-analogy-report.js";
+import type { EvalRun, RunnerTurn } from "./runner.js";
 import { inferArtifactType } from "@inflexa-ai/harness/schemas/artifact-manifest.js";
 import { RUN_TEMPLATE_TOOL_ID } from "@inflexa-ai/harness/tools/knowledge/run-template.js";
 import { isDeepStrictEqual } from "node:util";
@@ -21,10 +23,15 @@ import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.j
 import type { LoopStep } from "@inflexa-ai/harness/loop/run-loop.js";
 import { modelViewOf } from "@inflexa-ai/harness/loop/tool-adapter.js";
 import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
+import type { FindingsView } from "@inflexa-ai/harness/memory/port.js";
 import type { TurnReference } from "@inflexa-ai/harness/contracts/turn-references.js";
 import { syntheticRecordMessage } from "@inflexa-ai/harness/memory/ai-sdk-message-storage.js";
-import type { AgentKind, ToolScript } from "./agent.js";
+import type { ToolResults, ToolScripts } from "./agent.js";
+import type { ProjectFiles } from "./downloads.js";
+import type { RenderedItem } from "./kinds.js";
+import type { StudyProfile } from "./project.js";
 import type { SandboxSetup } from "./sandbox.js";
+import type { StepSpec } from "./step.js";
 
 /** One call that the model made in a trial. */
 export type TrialCall = {
@@ -103,17 +110,38 @@ export type TurnState = {
     readonly memoryCard?: string;
     /** What the person asked for in earlier chats. A report thread gets them as its card. */
     readonly preferences?: readonly string[];
-    /** The lines of the pinned findings of the project, as the harness renders them. Absent: the host has no pins. */
-    readonly pinnedFindings?: readonly string[];
+    /** The pinned findings of the other analyses of the project. Absent: the host has no pins. */
+    readonly pinnedFindings?: readonly PinnedEntry[];
 };
 
-export type EvalCase = {
+/** A pinned finding, with the name of its analysis. */
+export type PinnedEntry = { readonly analysisName: string; readonly finding: FindingsView["findings"][number] };
+
+/** What each case holds. */
+type CaseBase = {
     readonly id: string;
     readonly set: CaseSet;
-    /** The agent of the turn. Absent: the conversation agent. The message of a planner case is the seed of the planner. */
-    readonly agent?: AgentKind;
     /** The complaint, the issue, or the brief that the case comes from. */
     readonly source: string;
+    /** The result of each tool that the trial can call. */
+    readonly tools?: ToolScripts;
+    /**
+     * The result of each tool that a change adds before the harness has it. A trial drops the script of a tool that the
+     * agent does not hold, thus the same case measures the baseline and the change.
+     */
+    readonly pendingTools?: ToolScripts;
+    /** The model requests of a trial. A trial also ends when a reply calls no tool. */
+    readonly maxSteps: number;
+    /** The bound of one trial, in milliseconds. The run bound wins when it is larger, for a slow provider. */
+    readonly timeoutMs?: number;
+    /** The answer of the user to each approval that a call asks for. Absent: the user approves. */
+    readonly approve?: "approve" | "deny";
+    readonly grade: Grader;
+};
+
+/** A turn of the conversation agent. */
+export type ChatCase = CaseBase & {
+    readonly agent?: "conversation";
     /** The conversation before the turn, oldest first. */
     readonly history?: readonly LoopMessage[];
     /** The message of the user that opens the turn. Absent: a wake turn, which `items` opens. */
@@ -121,23 +149,52 @@ export type EvalCase = {
     /** Optional typed `@` references attached to the opening user message. */
     readonly references?: readonly TurnReference[];
     /** A wake turn: the rendered items of the inbox that open the turn, with no user message. */
-    readonly items?: readonly LoopMessage[];
+    readonly items?: readonly RenderedItem[];
     /** The items that the inbox gives at the boundary before the request of a step, by step. A string is a message of the user. */
-    readonly inbox?: Readonly<Record<number, readonly (string | LoopMessage)[]>>;
-    readonly state?: TurnState;
-    /** The result of each tool that the trial can call. */
-    readonly tools?: Readonly<Record<string, ToolScript>>;
-    /**
-     * The result of each tool that a change adds before the harness has it. A trial drops the script of a tool that the
-     * agent does not hold, thus the same case measures the baseline and the change.
-     */
-    readonly pendingTools?: Readonly<Record<string, ToolScript>>;
+    readonly inbox?: Readonly<Record<number, readonly (string | RenderedItem)[]>>;
     /** The items that the inbox gives at the next boundary after the first call of a tool, by tool, for example the items that a wait gets. */
-    readonly arrivals?: Readonly<Record<string, readonly LoopMessage[]>>;
-    /** The model requests of a trial. A trial also ends when a reply calls no tool. */
-    readonly maxSteps: number;
-    /** A planner case: the package pool that the `submit` of the planner resolves the packages against. It matches the census of the seed. */
-    readonly pool?: readonly PoolInventorySection[];
+    readonly arrivals?: Readonly<Record<string, readonly RenderedItem[]>>;
+    readonly state?: TurnState;
+    /**
+     * The turn does not run. A pass of the observation log runs over `history` on the model of the run, as a chat turn
+     * runs it before its input joins. The reply of the trial is the new log.
+     */
+    readonly observe?: boolean;
+};
+
+// The cases below give facts, and the trial composes each message with the function of production (`lib/run.ts`). Thus
+// they hold no free message text: a case that writes a message by hand does not compile.
+
+/** A turn of a report session. The thread opens with the record of `brief`. */
+export type ReportCase = CaseBase & {
+    readonly agent: "report";
+    readonly brief: ReportBrief;
+    /** The session between the record of the brief and the turn, oldest first. */
+    readonly history?: readonly LoopMessage[];
+    /** The message of the person that opens the turn. */
+    readonly user: string;
+    readonly state?: Pick<TurnState, "preferences">;
+};
+
+export type PlannerCase = CaseBase & {
+    readonly agent: "planner" | "planner-knowledge";
+    readonly user?: never;
+    readonly start: {
+        /**
+         * The study and the downloaded references of its project. They give the data context of the seed, and the answers of the
+         * profile tool and of the file tools. `null`: the profile is not ready, and the case scripts its file tools.
+         */
+        readonly study: StudyProfile | null;
+        readonly references: ProjectFiles;
+        /** The text of each output of an earlier run, by its absolute path. */
+        readonly outputs?: Readonly<Record<string, string>>;
+        /** The package pool of the census of the seed, of the listing, and of the `submit` of the planner. */
+        readonly pool: readonly PoolInventorySection[];
+        readonly request: string;
+        readonly brief?: string;
+    };
+    /** A later turn: the calls of the first turn, and the message of the chat that opens the next one. */
+    readonly next?: { readonly calls: readonly LoopMessage[]; readonly message: string };
     /**
      * A `planner-knowledge` case: the operations of the knowledge service that replace the ones of the eval client. A
      * factory, thus each trial gets its own state, for example a check that refuses the first draft only.
@@ -145,31 +202,47 @@ export type EvalCase = {
     readonly knowledge?: () => Partial<KnowledgeClient>;
     /** Custom templates exposed to the planner for this case (inline index or `find_template`). */
     readonly templates?: () => TemplateCatalog;
-    /** The tree, the farm, and the exec rules of a sandbox case. */
-    readonly sandbox?: SandboxSetup;
-    /** A run agent case: the run of the seed, and the step summaries that `read_file` gives at their paths. */
-    readonly run?: EvalRun;
-    /** The bound of one trial, in milliseconds. The run bound wins when it is larger, for a slow provider. */
-    readonly timeoutMs?: number;
+};
+
+export type AnalogyCase = CaseBase & {
+    readonly agent: "analogy";
+    readonly user?: never;
+    readonly research: Parameters<typeof buildResearchPrompt>[0];
+};
+
+/** A turn of the run agent. */
+export type RunnerCase = CaseBase & {
+    readonly agent: "runner";
+    readonly user?: never;
+    /** The run of the seed, and the step summaries that `read_file` gives at their paths. */
+    readonly run: EvalRun;
+    /** What opens the turn after the submits of the steps. */
+    readonly turn: RunnerTurn;
+};
+
+/** A step agent, or the data profiler. */
+export type SandboxCase = CaseBase & {
+    readonly agent: "sandbox";
+    readonly user?: never;
+    /** The step of the briefing, or `profile` for the data profiler, whose seed is the scan of its tree. */
+    readonly step: StepSpec | "profile";
+    /** The tree, the farm, and the exec rules. */
+    readonly sandbox: SandboxSetup;
+    /** The transcript of the task, for `describe` and for a `summary` of `only`. */
+    readonly history?: readonly LoopMessage[];
     /**
-     * A sandbox case: after the task, the step agent writes its step summary, as the step workflow asks for it. With
-     * `only`, the task does not run: `history` is the transcript of the task, and only the summary request runs.
+     * After the task, the step agent writes its step summary, as the step workflow asks for it. With `only`, the task
+     * does not run: `history` is the transcript of the task, and only the summary request runs.
      */
     readonly summary?: boolean | "only";
     /**
-     * A sandbox case: the task does not run. `history` is the transcript of the task, the files of the setup are its
-     * outputs, and only the request that describes the output files runs, as the step workflow runs it.
+     * The task does not run. `history` is the transcript of the task, the files of the setup are its outputs, and only
+     * the request that describes the output files runs, as the step workflow runs it.
      */
     readonly describe?: true;
-    /**
-     * A conversation case: the turn does not run. A pass of the observation log runs over `history` on the model of
-     * the run, as a chat turn runs it before its input joins. The reply of the trial is the new log.
-     */
-    readonly observe?: boolean;
-    /** The answer of the user to each approval that a call asks for. Absent: the user approves. */
-    readonly approve?: "approve" | "deny";
-    readonly grade: Grader;
 };
+
+export type EvalCase = ChatCase | ReportCase | PlannerCase | AnalogyCase | RunnerCase | SandboxCase;
 
 export function userMessage(text: string): LoopMessage {
     return { role: "user", content: text };
@@ -179,7 +252,7 @@ export function assistantText(text: string): LoopMessage {
     return { role: "assistant", content: [{ type: "text", text }] };
 }
 
-/** A record that the harness appended to the thread, for example the approval of a plan. */
+/** A record that the harness appended to a chat, for example the approval of a plan. */
 export function threadRecord(text: string): LoopMessage {
     return syntheticRecordMessage(text);
 }
@@ -188,11 +261,11 @@ const JsonSchema = z.json();
 
 let priorCallCount = 0;
 
-/** An earlier call and its ok result, in the shape that the loop records them. */
-export function priorCall(
-    toolName: string,
+/** An earlier call and its ok result, in the shape that the loop records them. The type checks the value of each tool of {@link ToolResults}. */
+export function priorCall<Name extends string>(
+    toolName: Name,
     input: unknown,
-    value: unknown,
+    value: Name extends keyof ToolResults ? ToolResults[Name] : unknown,
     text?: string,
 ): LoopMessage[] {
     priorCallCount += 1;
@@ -211,7 +284,7 @@ export function priorCall(
                 type: "tool-result",
                 toolCallId,
                 toolName,
-                output: modelViewOf({ outcome: "ok", value: JsonSchema.parse(value) }),
+                output: modelViewOf({ outcome: "ok", value: JsonSchema.parse(JSON.parse(JSON.stringify(value))) }),
             },
         ],
     };
@@ -515,6 +588,7 @@ export type PlanStepView = {
     readonly packages: readonly string[];
     readonly status: string;
     readonly description: string;
+    readonly context?: string;
     readonly constraints: readonly string[];
 };
 
@@ -544,6 +618,7 @@ const PlanViewSchema = z.object({
                     packages: z.array(z.string()).catch([]),
                     status: z.string().catch(""),
                     description: z.string().catch(""),
+                    context: z.string().catch(""),
                     constraints: z.array(z.string()).catch([]),
                 })
                 .transform((step): PlanStepView => ({
@@ -557,6 +632,7 @@ const PlanViewSchema = z.object({
                     packages: step.packages,
                     status: step.status,
                     description: step.description,
+                    context: step.context,
                     constraints: step.constraints,
                 })),
         ),

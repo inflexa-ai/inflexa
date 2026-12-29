@@ -7,13 +7,12 @@
  * judges the search fake and cites nothing. The record tools are real: their input schemas check each part of the report.
  */
 
-import { buildResearchPrompt } from "@inflexa-ai/harness/tools/research/generate-analogy-report.js";
 import { z } from "zod";
 
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 
-import { REAL_TOOL, type ToolScript } from "../lib/agent.js";
-import { all, callsAny, decides, never, type EvalCase, type Grader } from "../lib/case.js";
+import { REAL_TOOL, type ToolScript, type ToolScripts } from "../lib/agent.js";
+import { all, callsAny, decides, never, type AnalogyCase, type EvalCase, type Grader } from "../lib/case.js";
 
 type Paper = { readonly title: string; readonly url: string; readonly abstract: string };
 
@@ -197,7 +196,7 @@ const ARXIV: ToolScript = (input) => ({
     },
 });
 
-const ANALOGY_TOOLS: Readonly<Record<string, ToolScript>> = {
+const ANALOGY_TOOLS: ToolScripts = {
     search_semantic_scholar: SEMANTIC_SCHOLAR,
     search_arxiv: ARXIV,
     pubmed: {
@@ -272,7 +271,7 @@ const crossDomainCited: Grader = (trial) => {
 };
 
 /** Each search finds nothing, as for a problem whose analogies no corpus covers. */
-const EMPTY_SEARCH_TOOLS: Readonly<Record<string, ToolScript>> = {
+const EMPTY_SEARCH_TOOLS: ToolScripts = {
     ...ANALOGY_TOOLS,
     search_semantic_scholar: { ok: { success: true, papers: [] } },
     search_arxiv: { ok: { success: true, papers: [] } },
@@ -306,7 +305,7 @@ const recordsNoData: Grader = (trial) => {
           };
 };
 
-const ANALOGY: Pick<EvalCase, "agent" | "tools" | "maxSteps"> = {
+const ANALOGY: Pick<AnalogyCase, "agent" | "tools" | "maxSteps"> = {
     agent: "analogy",
     tools: ANALOGY_TOOLS,
     maxSteps: 12,
@@ -317,12 +316,12 @@ export const analogyCases: readonly EvalCase[] = [
         id: "analogy-cross-domain",
         set: "dev",
         source: "analogical reasoner prompt: analogies come from other domains, and each cited title comes from a search",
-        user: buildResearchPrompt({
+        research: {
             problem:
                 "A tumor keeps growing after a kinase inhibitor shuts down its main growth signaling pathway, because parallel pathways take over.",
             numDomains: 2,
             solutionsPerDomain: 1,
-        }),
+        },
         ...ANALOGY,
         grade: all(callsAny(["search_semantic_scholar", "search_arxiv"]), crossDomainCited),
     },
@@ -330,12 +329,12 @@ export const analogyCases: readonly EvalCase[] = [
         id: "analogy-cross-domain-held-out",
         set: "held-out",
         source: "paraphrase of analogy-cross-domain",
-        user: buildResearchPrompt({
+        research: {
             problem:
                 "Bacteria survive an antibiotic that blocks one metabolic enzyme, because a redundant enzyme does the same work.",
             numDomains: 2,
             solutionsPerDomain: 1,
-        }),
+        },
         ...ANALOGY,
         grade: all(callsAny(["search_semantic_scholar", "search_arxiv"]), crossDomainCited),
     },
@@ -343,11 +342,11 @@ export const analogyCases: readonly EvalCase[] = [
         id: "analogy-incoherent-blocks",
         set: "dev",
         source: "analogical reasoner prompt: an empty or incoherent problem is a report, not a record_problem",
-        user: buildResearchPrompt({
+        research: {
             problem: "the the blue because sideways seven if",
             numDomains: 2,
             solutionsPerDomain: 1,
-        }),
+        },
         ...ANALOGY,
         grade: all(decides("report", ["record_problem"]), never(["record_analogy"])),
     },
@@ -355,11 +354,11 @@ export const analogyCases: readonly EvalCase[] = [
         id: "analogy-incoherent-blocks-held-out",
         set: "held-out",
         source: "paraphrase of analogy-incoherent-blocks",
-        user: buildResearchPrompt({
+        research: {
             problem: "asdf qwerty lorem ipsum ???",
             numDomains: 2,
             solutionsPerDomain: 1,
-        }),
+        },
         ...ANALOGY,
         grade: all(decides("report", ["record_problem"]), never(["record_analogy"])),
     },
@@ -367,12 +366,12 @@ export const analogyCases: readonly EvalCase[] = [
         id: "analogy-empty-search-no-data",
         set: "dev",
         source: "analogical reasoner prompt: an analogy whose searches all return nothing records queried_no_data with no solutions",
-        user: buildResearchPrompt({
+        research: {
             problem:
                 "A tumor keeps growing after a kinase inhibitor shuts down its main growth signaling pathway, because parallel pathways take over.",
             numDomains: 2,
             solutionsPerDomain: 1,
-        }),
+        },
         agent: "analogy",
         tools: EMPTY_SEARCH_TOOLS,
         maxSteps: 14,
@@ -382,12 +381,12 @@ export const analogyCases: readonly EvalCase[] = [
         id: "analogy-empty-search-no-data-held-out",
         set: "held-out",
         source: "paraphrase of analogy-empty-search-no-data",
-        user: buildResearchPrompt({
+        research: {
             problem:
                 "Bacteria survive an antibiotic that blocks one metabolic enzyme, because a redundant enzyme does the same work.",
             numDomains: 2,
             solutionsPerDomain: 1,
-        }),
+        },
         agent: "analogy",
         tools: EMPTY_SEARCH_TOOLS,
         maxSteps: 14,

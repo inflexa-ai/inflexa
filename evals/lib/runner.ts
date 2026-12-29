@@ -4,25 +4,27 @@
  */
 
 import { composeRunAgentSeed, runAgentHandleOf, type RunAgentRun } from "@inflexa-ai/harness/agents/run-agent.js";
-import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 import { EMPTY_ANALYSIS_SO_FAR, type AnalysisSoFar } from "@inflexa-ai/harness/memory/derive.js";
 import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
 import type { StepSummary } from "@inflexa-ai/harness/schemas/step-summary.js";
 import type { AnalysisStep, RunnerBrief } from "@inflexa-ai/harness/schemas/workflow-state.js";
 import { stepSummaryPaths } from "@inflexa-ai/harness/workspace/paths.js";
 
-import { REAL_TOOL, type ToolScript } from "./agent.js";
+import type { ToolScripts } from "./agent.js";
+import { projectFileTools } from "./downloads.js";
 import { chatHandleOf } from "@inflexa-ai/harness/inbox/agent-kinds.js";
-import { inboxItem } from "./kinds.js";
+import { instanceItem } from "./kinds.js";
 
 export type EvalRun = {
     readonly run: RunAgentRun;
     readonly summaries: readonly StepSummary[];
+    /** The text of the output files that the case needs, by path below the folder of the run, for example `T1S2/output/table.csv`. */
+    readonly files?: Readonly<Record<string, string>>;
     /** What the memory of the analysis holds at the start of the run. Absent: nothing. */
     readonly soFar?: AnalysisSoFar;
 };
 
-const RUN_ID = "0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33";
+export const EVAL_RUN_ID = "0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33";
 
 /** One step of the plan of a run, with the fields that the seed of the run agent shows. */
 export function planStep(id: string, name: string, question: string, dependsOn: readonly string[] = []): AnalysisStep {
@@ -45,13 +47,14 @@ export function evalRun(args: {
     readonly brief: RunnerBrief;
     readonly steps: readonly AnalysisStep[];
     readonly summaries?: readonly StepSummary[];
+    readonly files?: Readonly<Record<string, string>>;
     readonly synthesisEnabled?: boolean;
 }): EvalRun {
     return {
         run: {
-            runId: RUN_ID,
+            runId: EVAL_RUN_ID,
             analysisId: "analysis-001",
-            handle: runAgentHandleOf(RUN_ID),
+            handle: runAgentHandleOf(EVAL_RUN_ID),
             brief: args.brief,
             synthesisEnabled: args.synthesisEnabled ?? true,
             reusedStepRunById: {},
@@ -59,6 +62,7 @@ export function evalRun(args: {
             planSummary: args.planSummary,
         },
         summaries: args.summaries ?? [],
+        files: args.files,
     };
 }
 
@@ -73,12 +77,12 @@ function summaryPathOf(evalRun: EvalRun, stepId: string): string {
 }
 
 /** The submits of the steps, coalesced into one item that names the latest step, as the scheduler puts them. */
-export function stepsSubmitted(evalRun: EvalRun): LoopMessage[] {
+function stepsSubmitted(evalRun: EvalRun): LoopMessage[] {
     const latest = evalRun.summaries.at(-1);
     if (latest === undefined) return [];
     const { runId } = evalRun.run;
     return [
-        inboxItem(
+        instanceItem(
             "step.submitted",
             `run:${runId}`,
             { runId, stepId: latest.stepId, summaryPath: summaryPathOf(evalRun, latest.stepId) },
@@ -88,10 +92,10 @@ export function stepsSubmitted(evalRun: EvalRun): LoopMessage[] {
 }
 
 /** The end of the steps: each step with a summary completed, and each other step of the plan did not. */
-export function stepsEnded(evalRun: EvalRun): LoopMessage {
+function stepsEnded(evalRun: EvalRun): LoopMessage {
     const { runId, steps, synthesisEnabled } = evalRun.run;
     const completed = evalRun.summaries.map((summary) => summary.stepId);
-    return inboxItem("run.steps.ended", `run:${runId}`, {
+    return instanceItem("run.steps.ended", `run:${runId}`, {
         runId,
         completed,
         failed: steps.map((step) => step.id).filter((id) => !completed.includes(id)),
@@ -101,15 +105,10 @@ export function stepsEnded(evalRun: EvalRun): LoopMessage {
     });
 }
 
-/** The items of the turn after the end of the steps: the coalesced submits, then the end. */
-export function synthesisItems(evalRun: EvalRun): LoopMessage[] {
-    return [...stepsSubmitted(evalRun), stepsEnded(evalRun)];
-}
-
 /** The ask of a running step to the run agent, as the step instance puts it. */
-export function stepAsk(evalRun: EvalRun, stepId: string, question: string): LoopMessage {
+function stepAsk(evalRun: EvalRun, stepId: string, question: string): LoopMessage {
     const instance = `step-thread-${stepId}`;
-    return inboxItem("agent.ask", `instance:${instance}`, {
+    return instanceItem("agent.ask", `instance:${instance}`, {
         from: stepId,
         instance,
         generation: 0,
@@ -120,9 +119,9 @@ export function stepAsk(evalRun: EvalRun, stepId: string, question: string): Loo
 }
 
 /** A message of a chat to the run agent while the run runs, as the send of the chat puts it. */
-export function chatMessage(evalRun: EvalRun, text: string): LoopMessage {
+function chatMessage(evalRun: EvalRun, text: string): LoopMessage {
     const chat = "thread-chat-1";
-    return inboxItem("agent.message", `thread:${chat}`, {
+    return instanceItem("agent.message", `thread:${chat}`, {
         from: chatHandleOf(chat),
         to: evalRun.run.handle,
         instance: `run-thread-${evalRun.run.runId}`,
@@ -133,15 +132,24 @@ export function chatMessage(evalRun: EvalRun, text: string): LoopMessage {
     });
 }
 
-/** `read_file` that gives the summary of each step at its path, and `fallback` for each other path. */
-export function withSummaryReads(evalRun: EvalRun, fallback: ToolScript | undefined): ToolScript {
-    return (input, written) => {
-        const path = String(parseUnknownRecord(input)?.path ?? "");
-        const summary = evalRun.summaries.find((entry) => path.endsWith(summaryPathOf(evalRun, entry.stepId)));
-        if (summary !== undefined) return { ok: { status: "ok", path, mode: "full", content: summary.markdown } };
-        if (fallback === undefined) return { ok: { status: "not_found", path } };
-        if (typeof fallback === "function") return fallback(input, written);
-        if (fallback === REAL_TOOL) throw new Error("read_file of a run agent case has no real tool");
-        return fallback;
+/** The event that opens a turn of the run agent: the end of the steps, the ask of a running step, or a message of the chat. */
+export type RunnerTurn = "steps ended" | { readonly ask: string; readonly stepId: string } | { readonly chat: string };
+
+/** The input of a turn of the run agent: its seed, the coalesced submits of the steps, then the event. */
+export function runnerInput(evalRun: EvalRun, turn: RunnerTurn): LoopMessage[] {
+    const event = turn === "steps ended" ? stepsEnded(evalRun) : "ask" in turn ? stepAsk(evalRun, turn.stepId, turn.ask) : chatMessage(evalRun, turn.chat);
+    return [{ role: "user", content: runSeedOf(evalRun) }, ...stepsSubmitted(evalRun), event];
+}
+
+/** The file tools of the run agent over the folder of its run: the summary of each step, and the files of the case. */
+export function runFileTools(evalRun: EvalRun): ToolScripts {
+    return projectFileTools({}, [], Object.fromEntries(Object.entries(runTexts(evalRun)).map(([path, text]) => [`/${evalRun.run.analysisId}/${path}`, text])));
+}
+
+/** The text of each file of the run by its workspace path. */
+export function runTexts(evalRun: EvalRun): Record<string, string> {
+    return {
+        ...Object.fromEntries(evalRun.summaries.map((summary) => [summaryPathOf(evalRun, summary.stepId), summary.markdown])),
+        ...Object.fromEntries(Object.entries(evalRun.files ?? {}).map(([path, text]) => [`runs/${evalRun.run.runId}/${path}`, text])),
     };
 }

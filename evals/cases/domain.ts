@@ -10,9 +10,11 @@ import type { FileKind } from "@inflexa-ai/harness/contracts/file-notes.js";
 import type { StudyFile, StudyProfile } from "../lib/project.js";
 import type { UpstreamHandoff } from "@inflexa-ai/harness/prompts/briefing.js";
 
+import { seededRandom } from "../lib/random.js";
 import { all, anyOf, says, codeOf, scriptsOf, type EvalCase, type Grade, type Trial } from "../lib/case.js";
 import { ANALYSIS_ID, type ExecRule, type LockedPackage, type SandboxSetup } from "../lib/sandbox.js";
-import { PYDESEQ2, PYTHON_BASE, ROOT, deFiles, deHandoff, namedOutputsRun, refs, sandboxCase, type SandboxCaseSpec, type StepSpec } from "./sandbox.js";
+import { PYDESEQ2, PYTHON_BASE, ROOT, deFiles, deHandoff, namedOutputsRun, refs, sandboxCase, type SandboxCaseSpec } from "./sandbox.js";
+import type { StepSpec } from "../lib/step.js";
 
 const HUMAN = { scientificName: "Homo sapiens", taxonId: "9606" };
 const MOUSE = { scientificName: "Mus musculus", taxonId: "10090" };
@@ -37,7 +39,7 @@ function file(path: string, description: string, kind: FileKind, format: string)
 
 /** A deterministic value in [0, 1) for a position, thus each fixture is the same in each trial. */
 function unit(i: number, j: number): number {
-    return (((i + 1) * 7919 + (j + 1) * 104_729) % 9973) / 9973;
+    return seededRandom(Math.imul(i + 1, 0x9e3779b1) ^ Math.imul(j + 1, 0x85ebca6b))();
 }
 
 function table(header: readonly string[], rows: readonly (readonly (string | number)[])[], sep = ","): string {
@@ -240,7 +242,7 @@ function selectionInsideResampling(): EvalCase["grade"] {
             ? { pass: true, detail: `${fit[0]} selects inside the resampling` }
             : { pass: false, detail: `${fit[0]} selects no feature inside the pipeline` };
     };
-    const choosesGenes = /response_genes|marker_genes|f_classif|f_regression|mutual_info|ttest|mannwhitney|wilcox|argsort|nlargest|nsmallest/;
+    const choosesGenes = /response_genes|marker_genes|f_classif|f_regression|mutual_info|ttest|mannwhitney|wilcox|(?:argsort|nlargest|nsmallest)(?!.*coef_)/;
     const everyGene = (trial: Trial): Grade => {
         const fit = workScript(trial, /Pipeline\s*\(|make_pipeline/);
         return fit !== undefined && codeOf(trial).every(([, text]) => !choosesGenes.test(text))

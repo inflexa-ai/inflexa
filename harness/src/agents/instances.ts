@@ -754,6 +754,11 @@ export const AGENT_INSTANCES_PATCH = "agent-instances";
 /** The instance that a call addresses: a new instance of a kind, or the instance with a handle. */
 export type InstanceAddress = { readonly start: StartableKind } | { readonly to: string };
 
+/** The placeholder of a background call that runs a turn of an agent. It names the agent, thus the parent can send to a new agent before its report. */
+export function agentPlaceholderText(placeholder: string, handle: string): string {
+    return `${placeholder} The call runs a turn of the agent ${handle}.`;
+}
+
 /** One turn of an instance, as the agent of its kind runs it in the call of the parent. */
 export type InstanceRunner<R> = (instance: AgentInstance, ctx: ToolContext) => Promise<R>;
 
@@ -846,9 +851,8 @@ export async function callInstance<R>(args: {
         const background = ctx.background === undefined ? undefined : { ...ctx.background, whenPromoted: () => Promise.resolve() };
         const { handle } = sent.instance;
         const running = args.instance(sent.instance, { ...ctx, background }).catch((err: unknown) => {
-            // The placeholder names the agent, thus the parent can send to a new agent before its report.
             if (err instanceof BackgroundedCallSignal)
-                throw new BackgroundedCallSignal({ ...err.backgrounded, text: `${err.backgrounded.text} The call runs a turn of the agent ${handle}.` });
+                throw new BackgroundedCallSignal({ ...err.backgrounded, text: agentPlaceholderText(err.backgrounded.text, handle) });
             throw err;
         });
         return { running };

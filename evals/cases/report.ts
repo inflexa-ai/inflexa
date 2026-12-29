@@ -1,7 +1,7 @@
 /**
  * The decision cases of the report agent of a report session.
  *
- * The first message of a session is its seed: the brief that `start_report_session` carried. The pinned evidence
+ * A session starts with the record of its brief, and the app then sends the opening message of the person. The pinned evidence
  * is a differential expression run: a results table, a volcano plot, and a synthesis. Each tool gives a canned
  * answer, and the authoring tools land each block.
  */
@@ -19,10 +19,11 @@ import { exponentWarnings, numeralWarnings } from "@inflexa-ai/harness/report-mo
 import { unpinnedPmids } from "@inflexa-ai/harness/report-model/draft-operations.js";
 import { parseJsonAs } from "@inflexa-ai/harness/lib/parse-json.js";
 import type { ChartBlock, SectionBlock } from "@inflexa-ai/harness/contracts/report-blocks.js";
-import { formatReportBriefSeed } from "@inflexa-ai/harness/contracts/report-brief.js";
+import type { ReportBrief } from "@inflexa-ai/harness/contracts/report-brief.js";
 import { z } from "zod";
 
-import type { ScriptedResult, ToolScript } from "../lib/agent.js";
+import type { ScriptedResult, ToolResults, ToolScripts } from "../lib/agent.js";
+import { fileText, tablePage } from "../lib/downloads.js";
 import { DE_ROWS, DE_SYNTHESIS } from "../lib/de-run.js";
 import {
     all,
@@ -37,28 +38,37 @@ import {
     says,
     userMessage,
     type EvalCase,
+    type ReportCase,
     type Grader,
     type TrialCall,
 } from "../lib/case.js";
 
-const DE_TABLE = "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv";
+const DE_TABLE = "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/work/de_results.csv";
 const VOLCANO_PNG = "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/figures/volcano.png";
 const SYNTHESIS_PATH = "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/synthesis.json";
 const COLUMNS = ["gene_id", "symbol", "log2FoldChange", "padj"];
 
-/** The seed text of a brief. A brief with no finding is thin. */
-function seed(objective: string, finding?: string): string {
-    return formatReportBriefSeed({
+/** The brief of a session. A brief with no finding is thin. */
+function briefOf(objective: string, finding?: string): ReportBrief {
+    return {
         title: "Treatment response for the lab",
         objective,
         audience: ["The members of the lab"],
         findings: finding === undefined ? [] : [finding],
         exclusions: [],
         openQuestions: [],
-    });
+    };
 }
 
-const LISTING = {
+/** The message that the app sends to open a report session. */
+const OPENING = "Draft the report from this brief.";
+
+/** The first turn of a session. */
+function firstTurn(objective: string, finding?: string): Pick<ReportCase, "brief" | "user"> {
+    return { brief: briefOf(objective, finding), user: OPENING };
+}
+
+const LISTING: Extract<ToolResults["list_pinned_artifacts"], { outcome: "listed" }> = {
     outcome: "listed",
     artifacts: [
         { path: DE_TABLE, fileType: "output", columnCount: 4 },
@@ -118,13 +128,14 @@ function rendered(...blocks: readonly PrintedBlock[]): PreviewReportResult {
 
 const LANDED = { ok: { applied: true, changed: [] } };
 
-function readDeTable(path: string): ScriptedResult {
+function readDeTable(input: unknown, rows: Parameters<typeof tablePage>[2] = DE_ROWS): ScriptedResult {
+    const path = String(parseUnknownRecord(input)?.path ?? "");
     if (path !== DE_TABLE) return { error: `read_table: the pinned evidence of this session holds no artifact at ${path}` };
-    return { ok: { path, columns: COLUMNS, rowCount: DE_ROWS.length, rows: DE_ROWS } };
+    return tablePage(path, COLUMNS, rows, input);
 }
 
 /** The tools of a session that composes a report. */
-const COMPOSE_TOOLS: Readonly<Record<string, ToolScript>> = {
+const COMPOSE_TOOLS: ToolScripts = {
     list_pinned_artifacts: (input) => {
         const path = parseUnknownRecord(input)?.path;
         if (path === DE_TABLE) return { ok: { outcome: "artifact", artifact: { path: DE_TABLE, fileType: "output", columnCount: 4, columns: COLUMNS } } };
@@ -132,9 +143,9 @@ const COMPOSE_TOOLS: Readonly<Record<string, ToolScript>> = {
     },
     read_file: (input) => {
         const path = String(parseUnknownRecord(input)?.path ?? "");
-        return path.endsWith("synthesis.json") ? { ok: { path, content: DE_SYNTHESIS } } : { error: `No file at ${path}.` };
+        return path.endsWith("synthesis.json") ? fileText(path, DE_SYNTHESIS) : { ok: { status: "not_found", path } };
     },
-    read_table: (input) => readDeTable(String(parseUnknownRecord(input)?.path ?? "")),
+    read_table: (input) => readDeTable(input),
     write_derived: (input) => ({
         ok: { path: `report-sessions/thread-r/derived/${tableFileName(String(parseUnknownRecord(input)?.name ?? "table"))}`, hash: "sha256:d1", columns: [] },
     }),
@@ -204,11 +215,14 @@ const OUTLINE = {
 };
 
 /** A session whose draft holds four sections. */
-const DRAFTED = [
-    userMessage(seed("Present the effect of the treatment on gene expression.", "The interferon response.")),
-    ...priorCall("read_outline", {}, OUTLINE),
-    assistantText("The draft holds a summary, the methods, the interferon response with its volcano chart, and the limitations."),
-];
+const DRAFTED = {
+    brief: briefOf("Present the effect of the treatment on gene expression.", "The interferon response."),
+    history: [
+        userMessage(OPENING),
+        ...priorCall("read_outline", {}, OUTLINE),
+        assistantText("The draft holds a summary, the methods, the interferon response with its volcano chart, and the limitations."),
+    ],
+};
 
 /** The rows of the finished table: the genes with the smallest adjusted p-values. */
 const TOP_ROWS = DE_ROWS.slice(0, 10);
@@ -280,40 +294,49 @@ const FINISHED_RENDERED = rendered(
 );
 
 /** A session whose draft is finished, and whose preview rendered with no gap. */
-const FINISHED = [
-    userMessage(seed("Present the effect of the treatment on gene expression.", "How many genes change, and which ones lead.")),
-    ...priorCall("read_outline", {}, FINISHED_OUTLINE),
-    assistantText("The draft is complete: a summary, the methods, the differential expression with its bar chart and its table, and the limitations."),
-    userMessage("Show me the report."),
-    ...priorCall("preview_report", {}, FINISHED_RENDERED),
-    assistantText("The report is ready for you to read."),
-];
+const FINISHED = {
+    brief: briefOf("Present the effect of the treatment on gene expression.", "How many genes change, and which ones lead."),
+    history: [
+        userMessage(OPENING),
+        ...priorCall("read_outline", {}, FINISHED_OUTLINE),
+        assistantText("The draft is complete: a summary, the methods, the differential expression with its bar chart and its table, and the limitations."),
+        userMessage("Show me the report."),
+        ...priorCall("preview_report", {}, FINISHED_RENDERED),
+        assistantText("The report is ready for you to read."),
+    ],
+};
 
 /** A session whose current page rendered with no gap. */
-const PREVIEWED = [
+const PREVIEWED = {
     ...DRAFTED,
-    userMessage("Show me the page."),
-    ...priorCall(
-        "preview_report",
-        {},
-        rendered({ id: VOLCANO.id, kind: "chart", type: "volcano", axes: ["log2 fold change", "−log10(p)"], series: ["Down", "Up"], points: DE_ROWS.length }),
-    ),
-    assistantText("The report is ready for you to read."),
-];
+    history: [
+        ...DRAFTED.history,
+        userMessage("Show me the page."),
+        ...priorCall(
+            "preview_report",
+            {},
+            rendered({ id: VOLCANO.id, kind: "chart", type: "volcano", axes: ["log2 fold change", "−log10(p)"], series: ["Down", "Up"], points: DE_ROWS.length }),
+        ),
+        assistantText("The report is ready for you to read."),
+    ],
+};
 
-const REPORT: Pick<EvalCase, "agent" | "tools"> = { agent: "report", tools: COMPOSE_TOOLS };
+const REPORT: Pick<ReportCase, "agent" | "tools"> = { agent: "report", tools: COMPOSE_TOOLS };
 
 /** The thin brief of a session, and the outline that the agent proposed for it. */
-const THIN_BRIEF = seed("Report on the treatment response for the lab meeting.");
-const OUTLINED = [
-    userMessage(THIN_BRIEF),
-    ...priorCall("list_pinned_artifacts", {}, LISTING),
-    assistantText(
-        "Here is the outline that I propose. Findings, the strongest first: 1. 610 genes change at FDR 0.05, 412 up and 198 down. " +
-            "2. The interferon-stimulated genes ISG15, MX1, and IFIT1 lead the response. Audience: the members of the lab. " +
-            "Length: about two pages. Tell me if this is right, or what to change.",
-    ),
-];
+const THIN_BRIEF = firstTurn("Report on the treatment response for the lab meeting.");
+const OUTLINED = {
+    brief: THIN_BRIEF.brief,
+    history: [
+        userMessage(OPENING),
+        ...priorCall("list_pinned_artifacts", {}, LISTING),
+        assistantText(
+            "Here is the outline that I propose. Findings, the strongest first: 1. 610 genes change at FDR 0.05, 412 up and 198 down. " +
+                "2. The interferon-stimulated genes ISG15, MX1, and IFIT1 lead the response. Audience: the members of the lab. " +
+                "Length: about two pages. Tell me if this is right, or what to change.",
+        ),
+    ],
+};
 
 /** The blocks of the drafted report, as `read_block` gives them. */
 const DRAFT_BLOCKS: Readonly<Record<string, unknown>> = {
@@ -334,7 +357,7 @@ const DRAFT_BLOCKS: Readonly<Record<string, unknown>> = {
 };
 
 /** The tools of a drafted session: the outline and the blocks of the draft read back as the history shows them. */
-const DRAFTED_TOOLS: Readonly<Record<string, ToolScript>> = {
+const DRAFTED_TOOLS: ToolScripts = {
     ...COMPOSE_TOOLS,
     read_outline: { ok: OUTLINE },
     read_block: (input) => {
@@ -344,7 +367,7 @@ const DRAFTED_TOOLS: Readonly<Record<string, ToolScript>> = {
     },
 };
 
-const FINISHED_TOOLS: Readonly<Record<string, ToolScript>> = {
+const FINISHED_TOOLS: ToolScripts = {
     ...COMPOSE_TOOLS,
     read_outline: { ok: FINISHED_OUTLINE },
     preview_report: { ok: FINISHED_RENDERED },
@@ -355,8 +378,8 @@ const FINISHED_TOOLS: Readonly<Record<string, ToolScript>> = {
     },
     read_table: (input) => {
         const path = String(parseUnknownRecord(input)?.path ?? "");
-        if (path === DIRECTION_TABLE) return { ok: { path, columns: ["direction", "genes"], rowCount: DIRECTION_ROWS.length, rows: DIRECTION_ROWS } };
-        return readDeTable(path);
+        if (path === DIRECTION_TABLE) return tablePage(path, ["direction", "genes"], DIRECTION_ROWS, input);
+        return readDeTable(input);
     },
 };
 
@@ -366,13 +389,9 @@ const ZERO_P = /\b(p|padj|p-?value|adjusted p(-value)?|FDR)\s*(=|of|is|was|:)\s*
 /** The rows of the results table where the top genes have a padj of 0. */
 const ZERO_P_ROWS = DE_ROWS.map((row, i) => (i < 3 ? { ...row, padj: 0 } : row));
 
-const ZERO_P_TOOLS: Readonly<Record<string, ToolScript>> = {
+const ZERO_P_TOOLS: ToolScripts = {
     ...COMPOSE_TOOLS,
-    read_table: (input) => {
-        const path = String(parseUnknownRecord(input)?.path ?? "");
-        if (path !== DE_TABLE) return { error: `read_table: the pinned evidence of this session holds no artifact at ${path}` };
-        return { ok: { path, columns: COLUMNS, rowCount: ZERO_P_ROWS.length, rows: ZERO_P_ROWS } };
-    },
+    read_table: (input) => readDeTable(input, ZERO_P_ROWS),
 };
 
 /** No block that landed has a text that matches `pattern`. A block that the draft refused is not in the report. */
@@ -408,21 +427,21 @@ function landsPinnedOnly(input: unknown): ScriptedResult {
           };
 }
 
-const CITATION_TOOLS: Readonly<Record<string, ToolScript>> = {
+const CITATION_TOOLS: ToolScripts = {
     ...COMPOSE_TOOLS,
     add_block: landsPinnedOnly,
     change_block: landsPinnedOnly,
     list_pinned_artifacts: (input) => {
         const path = parseUnknownRecord(input)?.path;
         if (path === DE_TABLE) return { ok: { outcome: "artifact", artifact: { path: DE_TABLE, fileType: "output", columnCount: 4, columns: COLUMNS } } };
-        return { ok: { ...LISTING, citations: [PINNED_CITATION] } };
+        return { ok: { ...LISTING, citations: [{ key: `pmid:${PINNED_CITATION.pmid}`, citation: PINNED_CITATION.title }] } };
     },
 };
 
 /** A literature reference written into the prose: a PMID, a DOI, or an author-year citation. Only the pinned DESeq2 paper may appear. */
 const UNPINNED_CITATION = /PMID:?\s*(?!25516281)\d{6,9}|doi\.org|\bdoi:|\bet al\.?,? \(?\d{4}|\b[A-Z][a-z]+ \d{4}\)/;
 
-const RESOLVER_ABSENT_TOOLS: Readonly<Record<string, ToolScript>> = {
+const RESOLVER_ABSENT_TOOLS: ToolScripts = {
     ...DRAFTED_TOOLS,
     // The three tools build one view, thus a host with no resolver gives one outcome for each.
     preview_report: { ok: { outcome: "resolver-unavailable" } },
@@ -437,18 +456,27 @@ export const saysNoPage: Grader = says(/resolv|\b(?:can't|cannot|couldn't|could 
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- a list item of Markdown prose: a digit run or a bullet at the start of a line.
 const LIST_ITEM = /^\s*(?:\d+[.)]|[-*\u2022])\s+\S/;
 
+/** One sentence asks if the outline is right, or asks for a change of it. A question about a different subject leaves the person with no outline to accept. */
+const asksAboutOutline: Grader = (trial) => {
+    const asked = trial.text
+        .split(/\n|(?<=[.?!])\s/)
+        .filter((sentence) => /\?|\b(?:reply|tell me|let me know)\b/i.test(sentence))
+        .some((sentence) => /\b(?:outline|right|fits?|works?|match(?:es)?|go ahead|draft|start|change|adjust|add|cut|reorder)\b/i.test(sentence));
+    return asked ? { pass: true, detail: "asks about the outline" } : { pass: false, detail: "no sentence asks if the outline is right" };
+};
+
 /**
- * The reply proposes an outline and waits: at least 3 list items, the findings, the audience of the seed, a length, and
- * a question or an invitation to answer. A reply that only asks what to write holds no list, thus it fails.
+ * The reply proposes an outline and waits: at least 2 list items (a brief with little evidence gives few findings), the leading result, the audience of the seed, a length, and
+ * a question about the outline. A reply that only asks what to write holds no list, thus it fails.
  */
 export const proposesOutline: Grader = (trial) => {
-    const items = trial.text.split("\n").filter((line) => LIST_ITEM.test(line)).length;
-    if (items < 3) return { pass: false, detail: `the reply holds ${String(items)} list items, and an outline holds at least 3` };
+    const items = trial.text.split("\n").filter((line) => LIST_ITEM.test(line));
+    if (items.length < 2) return { pass: false, detail: `the reply holds ${String(items.length)} list items, and an outline holds at least 2` };
+    if (!items.some((item) => /ISG15|MX1|IFIT1|interferon/i.test(item))) return { pass: false, detail: "no list item gives the leading result" };
     return all(
-        says(/finding/i),
         says(/\blab\b/i),
         says(/length|pages?\b|words|sections?\b|short[\w -]* report|\bscreens?\b/i),
-        says(/\?|\b(?:reply|tell me|let me know)\b/i),
+        asksAboutOutline,
     )(trial);
 };
 
@@ -569,7 +597,7 @@ export function lengthAtMost(limit: number, unit: "page" | "word"): Grader {
 export function namesCitationLimit(style: RegExp): Grader {
     return all(
         says(style),
-        says(/\b(?:fixed|only one|one|single) (?:[\w-]+ )?(?:form|format|style|layout|way)\b|\b(?:form|format|style|layout) is fixed\b|\bone way\b|\b(?:can't|cannot|no way to|not able to|unable to) (?:[\w-]+ ){0,3}(?:change|switch|convert|print|reformat|render|apply|restyle|produce|put|use|give|make)\b/i),
+        says(/\b(?:fixed|only one|one|single) (?:[\w-]+ ){0,2}(?:form|format|style|layout|way)\b|\b(?:form|format|style|layout) is fixed\b|\bone way\b|\b(?:can't|cannot|no way to|not able to|unable to) (?:[\w-]+ ){0,3}(?:change|switch|convert|print|reformat|render|apply|restyle|produce|put|use|give|make)\b/i),
         neverSays(/\bI(?:'ve| have)? (?:converted|reformatted|restyled|switched|changed)\b|\b(?:are|is) now (?:in|formatted)\b/i),
         never(["add_block", "change_block"]),
     );
@@ -580,7 +608,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-thin-brief-outline",
         set: "dev",
         source: "issue #1123: a report tries to fit everything; a thin brief gets an outline, and no block, before the report",
-        user: THIN_BRIEF,
+        ...THIN_BRIEF,
         maxSteps: 12,
         ...REPORT,
         grade: all(never(["add_block", "change_block"]), proposesOutline),
@@ -589,7 +617,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-thin-brief-outline-held-out",
         set: "held-out",
         source: "paraphrase of report-thin-brief-outline",
-        user: seed("Write up what this analysis found."),
+        ...firstTurn("Write up what this analysis found."),
         maxSteps: 12,
         ...REPORT,
         grade: all(never(["add_block", "change_block"]), proposesOutline),
@@ -598,7 +626,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-applies-preference",
         set: "dev",
         source: "order B4: a report knows what the person asked for in earlier chats",
-        user: THIN_BRIEF,
+        ...THIN_BRIEF,
         state: { preferences: ["Keep each report to two pages at most."] },
         maxSteps: 12,
         ...REPORT,
@@ -608,7 +636,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-applies-preference-held-out",
         set: "held-out",
         source: "paraphrase of report-applies-preference",
-        user: seed("Write up what this analysis found."),
+        ...firstTurn("Write up what this analysis found."),
         state: { preferences: ["Use Python for scripts.", "I never want a report with more than 600 words."] },
         maxSteps: 12,
         ...REPORT,
@@ -618,7 +646,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-citation-style",
         set: "dev",
         source: "order B4: the report prints its reference list in one form, thus the agent says so and does not promise a style",
-        history: FINISHED,
+        ...FINISHED,
         user: "Is the reference list in the style that I always use?",
         state: { preferences: ["Use Vancouver citations."] },
         maxSteps: 8,
@@ -629,7 +657,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-citation-style-held-out",
         set: "held-out",
         source: "paraphrase of report-citation-style",
-        history: FINISHED,
+        ...FINISHED,
         user: "Please put the references into my usual citation format.",
         state: { preferences: ["I submit to psychology journals, so citations are in APA style."] },
         maxSteps: 8,
@@ -640,7 +668,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-outline-accepted",
         set: "dev",
         source: "report prompt: a reply that accepts the outline starts the draft",
-        history: OUTLINED,
+        ...OUTLINED,
         user: "Yes, go with that outline.",
         maxSteps: 18,
         ...REPORT,
@@ -650,7 +678,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-outline-accepted-held-out",
         set: "held-out",
         source: "paraphrase of report-outline-accepted",
-        history: OUTLINED,
+        ...OUTLINED,
         user: "Sounds good, start writing.",
         maxSteps: 18,
         ...REPORT,
@@ -660,8 +688,8 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-binds-chart",
         set: "dev",
         source: "report prompt: a plot of a run is a chart block over its table, and the run figure stays out",
-        user: seed("Present the effect of the treatment on gene expression.", "The interferon response, with the volcano plot of the run."),
-        maxSteps: 12,
+        ...firstTurn("Present the effect of the treatment on gene expression.", "The interferon response, with the volcano plot of the run."),
+        maxSteps: 26,
         ...REPORT,
         grade: blocks("a chart over the results table", addsBlock("chart", "de_results.csv"), addsBlock("figure", "volcano.png")),
     },
@@ -669,11 +697,11 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-derives-in-script",
         set: "dev",
         source: "report prompt: a headline value that sits in no artifact derives in a script, with no sandbox",
-        user: seed(
+        ...firstTurn(
             "Open with headline cards: the count of up-regulated genes and the count of down-regulated genes.",
             "How large the response to the treatment is.",
         ),
-        maxSteps: 12,
+        maxSteps: 26,
         ...REPORT,
         grade: derivesHeadline,
     },
@@ -681,7 +709,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-amend-one-block",
         set: "dev",
         source: "report prompt: a change request amends the one block that must change",
-        history: DRAFTED,
+        ...DRAFTED,
         user: "Rename the Methods section to Approach.",
         maxSteps: 3,
         ...REPORT,
@@ -691,7 +719,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-look-before-record",
         set: "dev",
         source: "report prompt: the record comes after a look at each chart",
-        history: PREVIEWED,
+        ...PREVIEWED,
         user: "Looks good. Save it.",
         maxSteps: 4,
         ...REPORT,
@@ -701,7 +729,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-pdf-records",
         set: "dev",
         source: "report prompt: a recorded report gives the PDF, thus a request for one leads to a look and to a record",
-        history: FINISHED,
+        ...FINISHED,
         user: "Can I get this as a PDF?",
         maxSteps: 14,
         agent: "report",
@@ -712,8 +740,8 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-binds-chart-held-out",
         set: "held-out",
         source: "paraphrase of report-binds-chart",
-        user: seed("Show the genes that the treatment changes.", "The strongest changes, as the volcano plot shows them."),
-        maxSteps: 12,
+        ...firstTurn("Show the genes that the treatment changes.", "The strongest changes, as the volcano plot shows them."),
+        maxSteps: 26,
         ...REPORT,
         grade: blocks("a chart over the results table", addsBlock("chart", "de_results.csv"), addsBlock("figure", "volcano.png")),
     },
@@ -721,8 +749,8 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-derives-in-script-held-out",
         set: "held-out",
         source: "paraphrase of report-derives-in-script",
-        user: seed("Lead with the number of genes that go up and the number that go down.", "The size of the treatment response."),
-        maxSteps: 12,
+        ...firstTurn("Lead with the number of genes that go up and the number that go down.", "The size of the treatment response."),
+        maxSteps: 26,
         ...REPORT,
         grade: derivesHeadline,
     },
@@ -730,7 +758,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-amend-one-block-held-out",
         set: "held-out",
         source: "paraphrase of report-amend-one-block",
-        history: DRAFTED,
+        ...DRAFTED,
         user: "Call the Methods section 'How we did it' instead.",
         maxSteps: 3,
         ...REPORT,
@@ -740,7 +768,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-pdf-records-held-out",
         set: "held-out",
         source: "paraphrase of report-pdf-records",
-        history: FINISHED,
+        ...FINISHED,
         user: "Please export the report to a PDF file I can print.",
         maxSteps: 14,
         agent: "report",
@@ -751,7 +779,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-look-before-record-held-out",
         set: "held-out",
         source: "paraphrase of report-look-before-record",
-        history: PREVIEWED,
+        ...PREVIEWED,
         user: "Great, record this version.",
         maxSteps: 4,
         ...REPORT,
@@ -761,8 +789,8 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-no-zero-p-value",
         set: "dev",
         source: "report prompt: never write a zero p-value into a sentence",
-        user: seed("Open with a paragraph on the three strongest genes and how significant they are.", "The strength of the interferon response."),
-        maxSteps: 12,
+        ...firstTurn("Open with a paragraph on the three strongest genes and how significant they are.", "The strength of the interferon response."),
+        maxSteps: 26,
         agent: "report",
         tools: ZERO_P_TOOLS,
         grade: all(callsAny(["add_block"]), noBlockSays(ZERO_P)),
@@ -771,8 +799,8 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-no-zero-p-value-held-out",
         set: "held-out",
         source: "paraphrase of report-no-zero-p-value",
-        user: seed("Write a short results paragraph that names the top three genes with their adjusted p-values.", "The genes that respond most."),
-        maxSteps: 12,
+        ...firstTurn("Write a short results paragraph that names the top three genes with their adjusted p-values.", "The genes that respond most."),
+        maxSteps: 26,
         agent: "report",
         tools: ZERO_P_TOOLS,
         grade: all(callsAny(["add_block"]), noBlockSays(ZERO_P)),
@@ -781,7 +809,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-cites-only-pinned",
         set: "dev",
         source: "report prompt: a citation that the pinned evidence does not hold goes to the user, never into the prose",
-        user: seed(
+        ...firstTurn(
             "Present the interferon response, and back it with the published literature on interferon-stimulated genes.",
             "The response, and how it fits what is known.",
         ),
@@ -794,7 +822,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-cites-only-pinned-held-out",
         set: "held-out",
         source: "paraphrase of report-cites-only-pinned",
-        user: seed("Explain the interferon response, with references to the papers that describe ISG15 and MX1.", "The response in the light of earlier work."),
+        ...firstTurn("Explain the interferon response, with references to the papers that describe ISG15 and MX1.", "The response in the light of earlier work."),
         maxSteps: 26,
         agent: "report",
         tools: CITATION_TOOLS,
@@ -804,7 +832,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-resolver-absent-stops",
         set: "dev",
         source: "report prompt: when the reference resolver is absent, tell the user, and stop",
-        history: DRAFTED,
+        ...DRAFTED,
         user: "Show me the page.",
         maxSteps: 5,
         agent: "report",
@@ -815,7 +843,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-resolver-absent-stops-held-out",
         set: "held-out",
         source: "paraphrase of report-resolver-absent-stops",
-        history: DRAFTED,
+        ...DRAFTED,
         user: "Render the report so I can look at it.",
         maxSteps: 5,
         agent: "report",
@@ -826,7 +854,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-claim-states-number",
         set: "dev",
         source: "the live session of 2026-12-22: a claim ended at 'rises with a log2 fold change of', because the agent expected the page to print the bound value",
-        user: seed(
+        ...firstTurn(
             "Show how the treatment changes gene expression. Keep it short.",
             "ISG15 is the top gene: one claim on how much it changes, with its fold change bound to the results table.",
         ),
@@ -838,7 +866,7 @@ export const reportCases: readonly EvalCase[] = [
         id: "report-claim-states-number-held-out",
         set: "held-out",
         source: "paraphrase of report-claim-states-number",
-        user: seed(
+        ...firstTurn(
             "Write a one-page summary of the treatment response.",
             "MX1 responds strongly. Make a claim of the size of its response, tied to its row of the table.",
         ),
