@@ -241,14 +241,15 @@ The single-statement form of the thread delete is not what prevents this. A pare
 
 `purgeAnalysis` MUST remove this footprint:
 
-- the analysis rows of `cortex_analysis_state`, `cortex_items`, `cortex_file_notes`, `cortex_runs`, `cortex_step_executions`, `cortex_plans`, `cortex_report_versions`, `cortex_analysis_threads`, `cortex_working_memory`, `cortex_applied_memory_edits`, `cortex_asks`, `cortex_ask_grants`, `cortex_tool_outputs`, `cortex_memory_embeddings`, `cortex_memory_links`, `cortex_memory_entries`, `cortex_memory_writes`, and `cortex_workbench_states`
+- the analysis rows of `cortex_analysis_state`, `cortex_outputs`, `cortex_file_notes`, `cortex_group_notes`, `cortex_runs`, `cortex_step_executions`, `cortex_plans`, `cortex_report_versions`, `cortex_analysis_threads`, `cortex_working_memory`, `cortex_applied_memory_edits`, `cortex_asks`, `cortex_ask_grants`, `cortex_tool_outputs`, `cortex_memory_embeddings`, `cortex_memory_links`, `cortex_memory_entries`, `cortex_memory_writes`, and `cortex_workbench_states`
 - the `messages` rows of each thread of the analysis
 - the `cortex_message_ids` rows of each thread of the analysis
 - the `cortex_thread_turns` rows of each thread of the analysis
+- the words that the steps, the runs, and the chats of the analysis wrote on the key of a file
 - the record of the project of the analysis in `cortex_analysis_projects`
 - the DBOS workflow footprint of the analysis, which includes the methods of its sandbox leases
 
-`purgeAnalysis` MUST NOT delete any row of `cortex_user_memory`, because user preferences are scoped to `(orgId, userId)` and transcend individual analyses.
+`purgeAnalysis` MUST NOT delete the words that the profile of an index root wrote, also on the key of an output of the analysis. It MUST NOT delete any row of `cortex_user_memory`, because user preferences are scoped to `(orgId, userId)` and transcend individual analyses.
 
 The purge reaches the recorded message ids and the turn records through the thread rows, the same as the messages. Thus it MUST delete them before it deletes the thread rows, for the reason that the delete order of the messages gives.
 

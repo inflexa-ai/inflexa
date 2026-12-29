@@ -260,3 +260,13 @@ For the scope of a project, the port MUST give each index root that it gives for
 - **GIVEN** a project with a Local files source and 51 analyses, and an analysis of another project
 - **WHEN** the harness resolves the view of the project, and asks for the analysis with the oldest activity and for the one of the other project
 - **THEN** the view has the source, the 50 analyses with the newest activity, and the oldest one, and it does not name the analysis of the other project
+
+### Requirement: The CLI gives the pinned findings to the harness
+
+The CLI MUST bind the gate `listPinnedFindings`. For a session of an analysis, it MUST give the pins of the kind `finding` of each analysis of the project, the newest first. It MUST give no pin of a file. A failed read of SQLite MUST be a failure of the gate.
+
+#### Scenario: Pins of two analyses
+
+- **GIVEN** a pinned finding in each of two analyses of a project, and a pinned file
+- **WHEN** a turn of the first analysis asks for the pins
+- **THEN** the gate gives the two findings, and not the file

@@ -260,21 +260,6 @@ The scan SHALL give observations: the sets, the slots with values, the formats, 
 - **WHEN** the agent submits a group for each value
 - **THEN** the profile holds two items, and the harness computed the members of each
 
-### Requirement: The shape of the stored profile is a strict contract
-
-The type of the stored result SHALL be declared in the contracts of the package, beside the run literal of the profile, and a consumer SHALL import it without the ledger module. A field that each writer sets SHALL be required in the type, and an absent value SHALL be `null` or an empty list. The type SHALL declare no field of an earlier shape. A change of the shape SHALL clear the stored results in the same release, thus each stored result has the shape of its release.
-
-#### Scenario: A consumer interprets a stored profile without the ledger
-
-- **WHEN** a consumer imports the type of the stored profile
-- **THEN** it gets it from the contracts, and it needs no module that reads the ledger row
-
-#### Scenario: A profile of the earlier shape
-
-- **GIVEN** a stored profile of the earlier shape
-- **WHEN** the harness of this release migrates the state
-- **THEN** the row holds no result, and the next trigger of the embedder profiles the files again
-
 ### Requirement: Each kept file is covered one time
 
 The resolution SHALL cover each kept file one time: with a group, with a dataset, or with a note on the file itself. Two groups that hold one file SHALL be an error that goes back to the agent. A file that no note covers SHALL be an error too, except a file that the earlier profile left out when the agent describes only the new files. Such a file SHALL stay in the rest, also when the pattern of a kept group matches it, until a note on the file itself names it, and it SHALL NOT count as a file in two groups. The cost of a submission SHALL stay in proportion to the count of the files: a target that selects the same files again and again SHALL be an error. When the run ends with no accepted submission, the last submission with a valid form SHALL count, without its faults: a target that resolves to no file SHALL give no item, a variation with no place that resolves SHALL go, a file that is still in two groups SHALL leave both, and each file with no cover SHALL go into a visible rest with no note. A submission with an invalid form is no submission.
@@ -383,3 +368,23 @@ Each lifecycle state SHALL be a result and not an error: `ready`, `stale`, `pend
 - **GIVEN** a view with the completed profiles of `src1` and `src2`
 - **WHEN** an agent calls the tool with `scope: "items"` and `indexRootId: "src2"`
 - **THEN** it receives the items of `src2` only
+
+### Requirement: The stored profile has one strict shape
+
+The type of the stored result SHALL be declared in the contracts of the package, beside the run literal of the profile, and a consumer SHALL import it without the ledger module. A field that each writer sets SHALL be required in the type, and an absent value SHALL be `null` or an empty list. The target of a file and of a dataset SHALL hold `fileKey`, the key of the file or null. The type SHALL declare no field of an earlier shape. The migration of a changed shape SHALL give each stored result the new shape or clear it, thus each stored result has the shape of its release. No agent SHALL get a key.
+
+#### Scenario: A consumer interprets a stored profile without the ledger
+
+- **WHEN** a consumer imports the type of the stored profile
+- **THEN** it gets it from the contracts, and it needs no module that reads the ledger row
+
+#### Scenario: A stored profile from before the keys
+
+- **GIVEN** a stored profile whose targets hold no `fileKey`
+- **WHEN** the harness of this release migrates the state
+- **THEN** each target of a file and of a dataset holds `fileKey: null`, and the next profile replays it by its paths with no model call
+
+#### Scenario: An agent reads the profile
+
+- **WHEN** an agent calls `inspect_data_profile`
+- **THEN** no part of the answer holds a key

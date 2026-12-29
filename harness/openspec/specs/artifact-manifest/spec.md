@@ -2,9 +2,9 @@
 
 ## Purpose
 
-Define the items of the files of a step (`cortex_items`) and the per-step manifest
+Define the outputs of a step (`cortex_outputs`) and the per-step manifest
 pipeline: how a step's produced files are discovered, content-attested, written
-to the items, and registered through the injected `ArtifactRegistry` seam.
+to the outputs, and registered through the injected `ArtifactRegistry` seam.
 
 A step's manifest is the answer of the registry (`resultsOf`), and not a projection
 of provenance records. The harness asks after the machine of the step is gone. It
@@ -257,7 +257,7 @@ because one implementation chose not to log it.
 
 - **GIVEN** a registry whose `register` gives `errAsync({ reason: "r", suspend: false })`
 - **WHEN** the harness calls `registerStepArtifacts` with 3 reconciled artifacts
-- **THEN** `cortex_items` holds 3 items with `artifact_id = NULL`
+- **THEN** `cortex_outputs` holds 3 outputs with `artifact_id = NULL`
 - **AND** `registerStepArtifacts` returns an `err` of the variant `refused` that carries the reason `r`, and it does not throw
 
 #### Scenario: A failed ledger write fails the registration
@@ -404,30 +404,6 @@ only signal that degradation occurred.
 
 - **WHEN** ensuring the search index exists fails before any item is indexed
 - **THEN** the stage logs the failure and indexes nothing, and the step still completes
-
-### Requirement: Optional external sync tracking
-
-The items of a step SHALL track external sync state via `artifact_id` (set after
-external registration, applied in batch by `setArtifactIds`) and `file_id` (the key of the file, from
-`recordStoredFiles` or from the listed file of the stored copy). A
-registry realization with no external system (the OSS noop) MAY leave both null
-because the bytes already live in the local workspace tree. `queryUnsyncedStepArtifacts(pool, resourceId, runId,
-stepId)` SHALL return the `step_output` and `step_summary` rows of the step where
-`artifact_id IS NOT NULL AND file_id IS NULL`, ordered by `created_at`.
-
-#### Scenario: Query step artifacts awaiting byte sync
-
-- **WHEN** `queryUnsyncedStepArtifacts(pool, resourceId, runId, stepId)` is called
-- **THEN** it returns rows with `artifact_id IS NOT NULL AND file_id IS NULL AND role IN ('step_output', 'step_summary')`, ordered by `created_at`
-
-#### Scenario: External sync lifecycle
-
-- **WHEN** an artifact is first upserted
-- **THEN** `artifact_id` and `file_id` are both NULL
-- **WHEN** external registration succeeds
-- **THEN** `artifact_id` is set via `setArtifactIds`
-- **WHEN** a host names the key of the stored copy, or a look lists that copy with a key
-- **THEN** `file_id` is that key
 
 ### Requirement: Manifest is scoped per analysis with cross-run visibility
 
@@ -988,3 +964,14 @@ A file that a finding of the same analysis names with a `file` link MUST be a re
 - **GIVEN** the dataset `runs/r1/s1/output/cells.zarr`
 - **WHEN** a host reads the files of the analysis
 - **THEN** the dataset is a result
+
+### Requirement: An output holds its external id and its key
+
+An output of a step SHALL hold `artifact_id`, which `setArtifactIds` writes in a batch after the external registration, and `file_key`, the key of its stored copy, which `recordStoredFiles` writes. A registry with no external system and a host that stores no output MAY leave both null, because the bytes are in the local workspace tree.
+
+#### Scenario: The ids of an output
+
+- **WHEN** a step registers an output
+- **THEN** `artifact_id` and `file_key` are null
+- **WHEN** the external registration succeeds, and the host records the stored copy with a key
+- **THEN** `artifact_id` is the external id, and `file_key` is that key

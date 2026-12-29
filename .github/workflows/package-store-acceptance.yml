@@ -1,6 +1,6 @@
 name: Package Store Acceptance
 
-# Acceptance — the after-build, "as a user" validation (see design.md). It obtains
+# Acceptance — the after-build, "as a user" validation. It obtains
 # the store the way a user does: it PULLS the published store artifact from GHCR
 # (ghcr.io/<owner>/package-store, published by package-store-build.yml), extracts it,
 # and mounts it read-only into the published sandbox-base image. It then runs the

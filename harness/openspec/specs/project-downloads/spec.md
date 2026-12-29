@@ -251,27 +251,6 @@ The tool MUST NOT write an entry of an archive or of a repository whose path has
 - **WHEN** an agent extracts an archive with `data.csv` and `.git/config`
 - **THEN** `data.csv` lands, `.git` does not, and the result counts one hidden entry
 
-### Requirement: The ledger holds the source of each file
-
-For each completed file that an agent can read, the harness MUST write one row with the index root, the path, the version that the host gives for the file, the source, the analysis, and the time from the clock of the database. A stored or shown URL MUST hold no value of a credential parameter of its query, for example `X-Amz-Signature` or `token`: the ledger, the lineage, the ask, the result, and the detail of the call. Two URLs that differ only in such a value MUST be two sources, because the value can also name the file. The source MUST be the URL, the accession with the URL, the repository with the commit and the path in it, or the dataset with its version and the URL. A row MUST go when a listing of the index root that started after the write of the row does not name its file, and it MUST stay when its file becomes a member of a dataset. The row MUST stay when the analysis is deleted.
-
-#### Scenario: A person deletes a downloaded file
-
-- **GIVEN** a downloaded file with its row
-- **WHEN** a person deletes the file, and a trigger of the profile runs
-- **THEN** the row is gone
-
-#### Scenario: A download during a listing
-
-- **GIVEN** a sync whose listing of the index root started
-- **WHEN** a download places a file and writes its row before the sync ends
-- **THEN** the row stays, also when the listing does not name the file
-
-#### Scenario: A signed URL
-
-- **WHEN** an agent downloads `https://zenodo.org/a.csv?file=a&token=s3cr3t`
-- **THEN** the ask, the result, the row, and the lineage show `file=a`, and none of them holds `s3cr3t`
-
 ### Requirement: A file that the host does not publish can be published later
 
 When the host gives a reason in place of a path, the result MUST name the file with the reason, the file MUST stay in the download folder, and the ledger MUST hold no row for it. A later call for the same source MUST transfer the source again, MUST take the equal file at the target as complete, and MUST give the file to the host again.
@@ -445,3 +424,24 @@ A call of `download` MUST give a `reason` of at most 300 characters, counted bef
 - **GIVEN** a downloaded file whose bytes a person changed
 - **WHEN** an agent calls `file_stat` on it
 - **THEN** the result gives no source and no reason
+
+### Requirement: The row of a download hangs on the key of its file
+
+For each completed file that an agent can read, the harness MUST ask the host to make the key, and it MUST write one row for the key with the version that the host gives, the source, the analysis, the reason, the time from the clock of the database, and the index root and the path of the placement. A file with no key MUST get no row, and its request then counts as not complete. A stored or shown URL MUST hold no value of a credential parameter of its query, for example `X-Amz-Signature` or `token`: the ledger, the lineage, the ask, the result, and the detail of the call. Two URLs that differ only in such a value MUST be two sources, because the value can also name the file. The source MUST be the URL, the accession with the URL, the repository with the commit and the path in it, or the dataset with its version and the URL. No listing MUST delete a row. The row MUST stay when its file becomes a member of a dataset, and when the analysis is deleted.
+
+#### Scenario: A person deletes a downloaded file
+
+- **GIVEN** a downloaded file with its row
+- **WHEN** a person deletes the file, and an agent downloads the URL again
+- **THEN** the call transfers the file again, and the new file has its source
+
+#### Scenario: A person moves a downloaded file
+
+- **GIVEN** a downloaded file
+- **WHEN** a person moves it to another drive of the project, a look runs, and an agent of the project downloads the URL again
+- **THEN** the call gives the new path with no request, and the listing of the new folder gives the source
+
+#### Scenario: A signed URL
+
+- **WHEN** an agent downloads `https://zenodo.org/a.csv?file=a&token=s3cr3t`
+- **THEN** the ask, the result, the row, and the lineage show `file=a`, and none of them holds `s3cr3t`
