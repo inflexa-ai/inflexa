@@ -23,9 +23,7 @@ import { createNoopLogger } from "@inflexa-ai/harness/lib/console-logger.js";
 import { analogyAgentOf } from "@inflexa-ai/harness/tools/research/generate-analogy-report.js";
 import { createStepReportTool } from "@inflexa-ai/harness/tools/sandbox/report-blocker.js";
 import { createSubmitStepSummaryTool } from "@inflexa-ai/harness/tools/sandbox/submit-step-summary.js";
-import { runAgentOf, type RunAgentRun, type RunAgentToolDeps } from "@inflexa-ai/harness/agents/run-agent.js";
-import { stepSummaryPaths } from "@inflexa-ai/harness/workspace/paths.js";
-import type { StepSummary } from "@inflexa-ai/harness/schemas/step-summary.js";
+import { runAgentOf, type RunAgentToolDeps } from "@inflexa-ai/harness/agents/run-agent.js";
 import {
     buildPlannerSearchTools,
     plannerAgentOf,
@@ -79,24 +77,53 @@ import { defaultKindRegistry } from "@inflexa-ai/harness/inbox/kinds.js";
 import { createAgentInstances, type AgentInstances } from "@inflexa-ai/harness/agents/instances.js";
 import type { InstanceKind } from "@inflexa-ai/harness/state/agent-instances.js";
 import type { WebSearchEngine } from "@inflexa-ai/harness/tools/research/web-search.js";
+import type { createReadFileTool } from "@inflexa-ai/harness/tools/workspace/read-file.js";
+import type { createWriteFileTool } from "@inflexa-ai/harness/tools/workspace/write-file.js";
+import type { createEditFileTool } from "@inflexa-ai/harness/tools/workspace/edit-file.js";
+import type { createListFilesTool } from "@inflexa-ai/harness/tools/workspace/list-files.js";
+import type { createFileStatTool } from "@inflexa-ai/harness/tools/workspace/file-stat.js";
+import type { createGrepTool } from "@inflexa-ai/harness/tools/workspace/grep.js";
+import type { createWorkspaceSearchTool } from "@inflexa-ai/harness/tools/workspace/workspace-search.js";
+import type { createReadPlanTool } from "@inflexa-ai/harness/tools/workspace/read-plan.js";
+import type { createDownloadTool } from "@inflexa-ai/harness/tools/downloads/download.js";
+import type { createRememberTool } from "@inflexa-ai/harness/tools/memory/remember.js";
+import type { ReportAuthoringTools } from "@inflexa-ai/harness/tools/report-authoring/authoring-tools.js";
+import type { chemblTool } from "@inflexa-ai/harness/tools/bio/chembl.js";
+import type { openTargetsTool } from "@inflexa-ai/harness/tools/bio/opentargets.js";
+import type { searchFaersTool } from "@inflexa-ai/harness/tools/bio/search-faers.js";
+import type { targetSafetyTool } from "@inflexa-ai/harness/tools/bio/target-safety.js";
+import type { createListPinnedArtifactsTool } from "@inflexa-ai/harness/tools/report-session/list-artifacts.js";
+import type { createLookAtBlockTool } from "@inflexa-ai/harness/tools/report-session/look-at-block.js";
+import type { createListAvailablePackagesTool } from "@inflexa-ai/harness/tools/sandbox/list-available-packages.js";
+import type { createPreviewReportTool } from "@inflexa-ai/harness/tools/report-session/preview-report.js";
+import type { createRecordVersionTool } from "@inflexa-ai/harness/tools/report-session/record-version.js";
+import type { createInspectDataProfileTool } from "@inflexa-ai/harness/tools/research/inspect-data-profile.js";
+import type { createInspectRunTool } from "@inflexa-ai/harness/tools/research/inspect-run.js";
+import type { createExecuteAnalysisTool } from "@inflexa-ai/harness/tools/execute-analysis.js";
+import type { createStartReportSessionTool } from "@inflexa-ai/harness/tools/start-report-session.js";
+import type { createRecallMemoryTool } from "@inflexa-ai/harness/tools/memory/recall-memory.js";
+import type { createWaitTool } from "@inflexa-ai/harness/tools/wait.js";
+import type { createDrugGeneInteractionsTool } from "@inflexa-ai/harness/tools/bio/drug-gene-interactions.js";
+import type { toolCallRecordKey } from "@inflexa-ai/harness/tools/define-tool.js";
 import type { KnowledgeClient } from "@inflexa-ai/harness/tools/knowledge/client.js";
 import type { PoolInventorySection } from "@inflexa-ai/harness/config/environment-stores.js";
 
 import { evalDownloads } from "./downloads.js";
 import { VIEW_TOOLS } from "./case.js";
 import { ANALYSIS_ID, analysisScope, evalProjectView } from "./project.js";
+import { runTexts, type EvalRun } from "./runner.js";
 import { createRunInflexaTool } from "../../cli/src/modules/harness/inflexa_tool.ts";
 import { createManageSourcesTool } from "../../cli/src/modules/harness/sources_tool.ts";
 import { createLaunchDirTool } from "../../cli/src/modules/harness/launch_dir_tool.ts";
 
 /** What a scripted tool gives: an ok value, or an error that the model reads. */
-export type ScriptedResult = { readonly ok: unknown } | { readonly error: string };
+export type ScriptedResult<Value = unknown> = { readonly ok: Value } | { readonly error: string };
 
 /** A script that keeps the real tool, for a tool whose `execute` is pure, such as the check of the `submit` of a planner. */
 export const REAL_TOOL = "real";
 
 /** The scripted result of a call, from its input and the files that the trial wrote before it. A tool with no script gives {@link UNSCRIPTED_ERROR}. */
-export type ToolScript = ScriptedResult | ((input: unknown, written: WrittenFiles) => ScriptedResult) | typeof REAL_TOOL;
+export type ToolScript<Value = unknown> = ScriptedResult<Value> | ((input: unknown, written: WrittenFiles) => ScriptedResult<Value>) | typeof REAL_TOOL;
 
 /** The text of each file that the write tools of one trial made, by its canonical path. */
 export type WrittenFiles = ReadonlyMap<string, string>;
@@ -104,6 +131,48 @@ export type WrittenFiles = ReadonlyMap<string, string>;
 const WRITE_TOOLS: readonly string[] = ["write_file", "write_derived", "render_chart"];
 
 export const canonicalPath = (path: string): string => (path.startsWith("/") ? path : `/${ANALYSIS_ID}/${path}`);
+
+/** What the model reads of the ok value of a tool: the value with no call record. */
+type ResultOf<Factory extends (...args: never[]) => unknown> = ValueOf<ReturnType<Factory>>;
+type ValueOf<T> = T extends Tool<infer _Input, infer Output> ? ModelValue<Output> : never;
+type ModelValue<Output> = Output extends unknown ? Omit<Output, typeof toolCallRecordKey> : never;
+
+/** What the tools with no `outputSchema` give. The type of a script checks its value against this. */
+export type ToolResults = {
+    readonly read_file: ResultOf<typeof createReadFileTool>;
+    readonly write_file: ResultOf<typeof createWriteFileTool>;
+    readonly edit_file: ResultOf<typeof createEditFileTool>;
+    readonly list_files: ResultOf<typeof createListFilesTool>;
+    readonly file_stat: ResultOf<typeof createFileStatTool>;
+    readonly grep: ResultOf<typeof createGrepTool>;
+    readonly workspace_search: ResultOf<typeof createWorkspaceSearchTool>;
+    readonly read_plan: ResultOf<typeof createReadPlanTool>;
+    readonly download: ResultOf<typeof createDownloadTool>;
+    readonly remember: ResultOf<typeof createRememberTool>;
+    readonly list_pinned_artifacts: ResultOf<typeof createListPinnedArtifactsTool>;
+    readonly look_at_block: ResultOf<typeof createLookAtBlockTool>;
+    readonly inspect_data_profile: ResultOf<typeof createInspectDataProfileTool>;
+    readonly inspect_run: ResultOf<typeof createInspectRunTool>;
+    readonly execute_analysis: ResultOf<typeof createExecuteAnalysisTool>;
+    readonly start_report_session: ResultOf<typeof createStartReportSessionTool>;
+    readonly recall_memory: ResultOf<typeof createRecallMemoryTool>;
+    readonly list_launch_dir: ResultOf<typeof createLaunchDirTool>;
+    readonly run_inflexa: ResultOf<typeof createRunInflexaTool>;
+    readonly manage_sources: ResultOf<typeof createManageSourcesTool>;
+    readonly list_available_packages: ResultOf<typeof createListAvailablePackagesTool>;
+    readonly preview_report: ResultOf<typeof createPreviewReportTool>;
+    readonly record_report_version: ResultOf<typeof createRecordVersionTool>;
+    readonly wait: ResultOf<typeof createWaitTool>;
+    readonly drug_gene_interactions: ResultOf<typeof createDrugGeneInteractionsTool>;
+    readonly finish_draft: ValueOf<ReportAuthoringTools["finish_draft"]>;
+    readonly chembl: ValueOf<typeof chemblTool>;
+    readonly opentargets: ValueOf<typeof openTargetsTool>;
+    readonly search_faers: ValueOf<typeof searchFaersTool>;
+    readonly target_safety: ValueOf<typeof targetSafetyTool>;
+};
+
+/** The scripts of a case. A tool with an `outputSchema` is checked when its script runs: `misfits` gets each value that the tool cannot give. */
+export type ToolScripts = Readonly<Record<string, ToolScript>> & { readonly [Id in keyof ToolResults]?: ToolScript<ToolResults[Id]> };
 
 /** The agents that a case can run. A sandbox agent is built for each trial, over the tree of the trial. */
 export type AgentKind =
@@ -488,7 +557,8 @@ function stepsEndedPool(): ReturnType<typeof createPool> {
 }
 
 /** The run agent of a run, after the steps ended. Its `submit` checks a synthesis against these step summaries. */
-export async function runnerAgent(run: RunAgentRun, summaries: readonly StepSummary[]): Promise<AgentDefinition> {
+export async function runnerAgent(evalRun: EvalRun): Promise<AgentDefinition> {
+    const { run, summaries } = evalRun;
     const deps: RunAgentToolDeps = {
         pool: stepsEndedPool(),
         kinds: defaultKindRegistry(),
@@ -508,10 +578,10 @@ export async function runnerAgent(run: RunAgentRun, summaries: readonly StepSumm
         runId: run.runId,
         state: "working" as const,
     };
-    const summaryFiles = new Set(summaries.flatMap(({ stepId }) => stepSummaryPaths(run.runId, stepId)));
+    const knownFiles = new Set(Object.keys(runTexts(evalRun)));
     return runAgentOf(
         { model: "eval", setup: await builtinSetup("run"), workspace: evalWorkspace(), toolOutputStore: unusedToolOutputStore },
-        { deps, turn: { instance, run, turnId: "eval-turn" }, inputs: () => Promise.resolve({ summaries, methods: [], knownFiles: summaryFiles }) },
+        { deps, turn: { instance, run, turnId: "eval-turn" }, inputs: () => Promise.resolve({ summaries, methods: [], knownFiles }) },
     );
 }
 
@@ -622,7 +692,7 @@ async function calledViews(toolId: string, input: unknown, drawn: (view: unknown
     return withToolCallRecord(pictures.length === 0 ? output : withToolResultImages(output, pictures), { views: full } satisfies CalledViews);
 }
 
-function scriptedTool(tool: Tool, script: ToolScript | undefined, written = new Map<string, string>()): Tool {
+function scriptedTool(tool: Tool, script: ToolScript | undefined, misfits: string[], written = new Map<string, string>()): Tool {
     if (script === REAL_TOOL) return tool;
     const scriptedApproval = SCRIPTED_APPROVALS[tool.id];
     const approval =
@@ -630,10 +700,7 @@ function scriptedTool(tool: Tool, script: ToolScript | undefined, written = new 
             ? tool.approval
             : (input: unknown) => scriptedApproval(input);
     return {
-        id: tool.id,
-        description: tool.description,
-        inputSchema: tool.inputSchema,
-        jsonSchema: tool.jsonSchema,
+        ...tool,
         ...(approval === undefined ? {} : { approval }),
         execute: async (input, ctx) => {
             // The two view tools are always there: a case scripts them only for the facts or the picture that they give.
@@ -644,6 +711,8 @@ function scriptedTool(tool: Tool, script: ToolScript | undefined, written = new 
             };
             if (isView) return ok(await calledViews(tool.id, input, scripted, written, ctx));
             const result = scripted(input);
+            const misfit = "ok" in result ? tool.outputSchema?.safeParse(result.ok).error : undefined;
+            if (misfit !== undefined) misfits.push(`the script of ${tool.id} gives a value that the tool cannot give: ${misfit.message}`);
             const path = "ok" in result && WRITE_TOOLS.includes(tool.id) ? parseUnknownRecord(result.ok)?.path : undefined;
             if (typeof path === "string") written.set(canonicalPath(path), writtenText(input));
             return "ok" in result ? ok(result.ok) : err({ error: result.error, retryable: false });
@@ -685,8 +754,9 @@ const SANDBOX_REAL_TOOLS = new Set([
 /** A sandbox agent with each tool that the case scripts, and each tool outside {@link SANDBOX_REAL_TOOLS}, scripted. */
 export function withSandboxScripts(
     agent: AgentDefinition,
-    scripts: Readonly<Record<string, ToolScript>>,
+    scripts: ToolScripts,
     record: ScriptToolCall[] = [],
+    misfits: string[] = [],
 ): AgentDefinition {
     const scriptTools = agent.scriptTools ?? [];
     const ids = new Set([...agent.tools, ...scriptTools].map((tool) => tool.id));
@@ -696,7 +766,7 @@ export function withSandboxScripts(
     const sandboxed = (tool: Tool): Tool =>
         scripts[tool.id] === undefined && SANDBOX_REAL_TOOLS.has(tool.id)
             ? tool
-            : scriptedTool(tool, scripts[tool.id]);
+            : scriptedTool(tool, scripts[tool.id], misfits);
     return {
         ...agent,
         tools: agent.tools.map(sandboxed),
@@ -758,8 +828,9 @@ function recorded(tool: Tool, record: ScriptToolCall[]): Tool {
 
 export function withScriptedTools(
     agent: AgentDefinition,
-    scripts: Readonly<Record<string, ToolScript>>,
+    scripts: ToolScripts,
     record: ScriptToolCall[] = [],
+    misfits: string[] = [],
 ): AgentDefinition {
     const scriptTools = agent.scriptTools ?? [];
     const ids = new Set([...agent.tools, ...scriptTools].map((tool) => tool.id));
@@ -769,9 +840,9 @@ export function withScriptedTools(
     const written = new Map<string, string>();
     return {
         ...agent,
-        tools: agent.tools.map((tool) => scriptedTool(tool, scripts[tool.id], written)),
+        tools: agent.tools.map((tool) => scriptedTool(tool, scripts[tool.id], misfits, written)),
         scriptTools: scriptTools.map((tool) =>
-            recorded(scriptedTool(tool, scripts[tool.id], written), record),
+            recorded(scriptedTool(tool, scripts[tool.id], misfits, written), record),
         ),
     };
 }

@@ -12,7 +12,7 @@ import {
     contextRecordsFor,
     sanitizedUserMessage,
 } from "@inflexa-ai/harness/app/message-assembly.js";
-import { PINNED_FINDINGS_HEADER } from "@inflexa-ai/harness/workspace/pinned-findings.js";
+import { analysisLabel, renderPinnedFindings, type PinnedFindingsList } from "@inflexa-ai/harness/workspace/pinned-findings.js";
 import { runAgentHandleOf } from "@inflexa-ai/harness/agents/run-agent.js";
 import { renderRoster } from "@inflexa-ai/harness/agents/instances.js";
 import { allWithConcurrency } from "@inflexa-ai/harness/lib/async-utils.js";
@@ -24,8 +24,11 @@ import { recordedInputOf } from "@inflexa-ai/harness/loop/tool-adapter.js";
 import { maskExcept } from "@inflexa-ai/harness/loop/call-policy.js";
 import {
     runLoop,
+    runWithSalvage,
     withRunScript,
     type LoopInbox,
+    type LoopOptions,
+    type LoopResult,
     type LoopStep,
 } from "@inflexa-ai/harness/loop/run-loop.js";
 import type { Tool } from "@inflexa-ai/harness/tools/define-tool.js";
@@ -37,6 +40,7 @@ import { blockerOf } from "@inflexa-ai/harness/tools/sandbox/report-blocker.js";
 import { SUBMIT_FILE_METADATA_TOOL_ID } from "@inflexa-ai/harness/tools/sandbox/submit-file-metadata.js";
 import type { AgentDefinition, LoopMessage } from "@inflexa-ai/harness/loop/types.js";
 import type { MemoryPort } from "@inflexa-ai/harness/memory/port.js";
+import { renderMemoryCard } from "@inflexa-ai/harness/memory/render.js";
 import type { ChatProvider } from "@inflexa-ai/harness/providers/types.js";
 import { errorMessageOf } from "@inflexa-ai/harness/lib/thrown.js";
 import { defaultErrorFields, type Logger } from "@inflexa-ai/harness/lib/logger.js";
@@ -50,10 +54,18 @@ import {
     type ScriptToolCall,
     type StaticAgentKind,
     type ToolExposure,
-    type ToolScript,
+    type ToolScripts,
 } from "./agent.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
-import { runSeedOf, withSummaryReads, type EvalRun } from "./runner.js";
+import type { AgentSession } from "@inflexa-ai/harness/auth/types.js";
+import { REPORT_TOOL_ID } from "@inflexa-ai/harness/tools/sandbox/report-blocker.js";
+import { endsWithAcceptedPlan, plannerSalvage } from "@inflexa-ai/harness/tools/research/generate-plan.js";
+import { buildResearchPrompt } from "@inflexa-ai/harness/tools/research/generate-analogy-report.js";
+import { formatReportBriefSeed } from "@inflexa-ai/harness/contracts/report-brief.js";
+import { studyTools } from "./downloads.js";
+import { messageToPlanner, plannerSeedOf } from "./planner.js";
+import { runFileTools, runnerInput } from "./runner.js";
+import { stepBriefingOf } from "./step.js";
 import { generateStepSummary } from "@inflexa-ai/harness/execution/step-summary.js";
 import { generateFileMetadata, type OutputFile } from "@inflexa-ai/harness/execution/artifact-metadata.js";
 import { findDatasets } from "@inflexa-ai/harness/input-scan/datasets.js";
@@ -61,16 +73,20 @@ import { noteText } from "@inflexa-ai/harness/notes/embed-notes.js";
 import { openSandboxTrial, type ExecMode, type SandboxTrial } from "./sandbox.js";
 import {
     assistantText,
+    threadRecord,
     trialOf,
+    type ChatCase,
     type DescribedFiles,
     type EvalCase,
     type Grade,
+    type PinnedEntry,
+    type ReportCase,
     type RunningRun,
     type TrialAsk,
     type TrialCall,
+    type TurnState,
 } from "./case.js";
 import { ANALYSIS_ID, analysisScope, evalProjectMap } from "./project.js";
-
 
 export type TrialResult =
     | ({
@@ -136,11 +152,6 @@ export function promptDigest(
             hash.update(JSON.stringify([tool.id, tool.description, tool.jsonSchema]));
     }
     return hash.digest("hex").slice(0, 16);
-}
-
-function runOf(evalCase: EvalCase): EvalRun {
-    if (evalCase.run === undefined) throw new Error(`the run agent case ${evalCase.id} has no run`);
-    return evalCase.run;
 }
 
 /**
@@ -252,7 +263,7 @@ function memoryPortOf(cardText: string, preferences: readonly string[]): MemoryP
                 records: [
                     {
                         kind: "memory-card",
-                        text: cardText.trim().length > 0 ? cardText : "[Analysis memory]\nNo adopted goal yet.",
+                        text: cardText.trim().length > 0 ? cardText : renderMemoryCard({ entries: [], preferences: [] }).text,
                         cursor: 1,
                         seenEntryIds: [],
                     },
@@ -262,57 +273,94 @@ function memoryPortOf(cardText: string, preferences: readonly string[]): MemoryP
     };
 }
 
-function userOf(evalCase: EvalCase): string {
+function isChat(evalCase: EvalCase): evalCase is ChatCase {
+    return evalCase.agent === undefined || evalCase.agent === "conversation";
+}
+
+/** The messages before the turn, oldest first. */
+export function historyOf(evalCase: EvalCase): readonly LoopMessage[] {
+    switch (evalCase.agent) {
+        case "report":
+            return [threadRecord(formatReportBriefSeed(evalCase.brief)), ...(evalCase.history ?? [])];
+        case "planner":
+        case "planner-knowledge":
+            return evalCase.next === undefined ? [] : [plannerSeedOf(evalCase.start), ...evalCase.next.calls];
+        case "analogy":
+        case "runner":
+            return [];
+        case "sandbox":
+        case "conversation":
+        case undefined:
+            return evalCase.history ?? [];
+    }
+}
+
+/**
+ * The input of a turn, each message made by the function of production from the facts of the case. A chat turn gives the
+ * sanitized user message, or the items of a wake turn, then the context records that the harness adds
+ * (`app/chat-turn.ts`). A report thread gets the preferences of the person, and no entry of the analysis memory. An
+ * agent instance gets its seed, or the message that opens a later turn.
+ */
+export async function turnInputOf(evalCase: EvalCase, history: readonly LoopMessage[]): Promise<LoopMessage[]> {
+    switch (evalCase.agent) {
+        case "planner":
+        case "planner-knowledge":
+            return [evalCase.next === undefined ? plannerSeedOf(evalCase.start) : messageToPlanner(evalCase.next.message)];
+        case "analogy":
+            return [{ role: "user", content: buildResearchPrompt(evalCase.research) }];
+        case "runner":
+            return runnerInput(evalCase.run, evalCase.turn);
+        case "sandbox":
+            if (evalCase.step === "profile") throw new Error("the trial makes the seed of the data profiler from its tree");
+            return [{ role: "user", content: stepBriefingOf(evalCase.step) }];
+        case "report":
+            return [sanitizedUserMessage(evalCase.user), ...(await contextRecordsOf(evalCase, history))];
+        case "conversation":
+        case undefined:
+            return [...(evalCase.items ?? [sanitizedUserMessage(userOf(evalCase))]), ...(await contextRecordsOf(evalCase, history))];
+    }
+}
+
+function userOf(evalCase: ChatCase): string {
     if (evalCase.user === undefined) throw new Error(`the case ${evalCase.id} has no user message`);
     return evalCase.user;
 }
 
-/**
- * The input of a turn. A chat turn gives the sanitized user message, or the items of a wake turn, then the context records that the harness adds
- * (`app/chat-turn.ts`); a report thread gets the preferences of the person, and no entry of the analysis memory. A planner and an analogical reasoner get their seed
- * alone, as `start_agent` gives it.
- */
-export async function turnInputOf(
-    evalCase: EvalCase,
-    history: readonly LoopMessage[],
-): Promise<LoopMessage[]> {
-    const kind = evalCase.agent ?? "conversation";
-    if (
-        kind === "planner" ||
-        kind === "planner-knowledge" ||
-        kind === "analogy" ||
-        kind === "sandbox"
-    )
-        return [{ role: "user", content: userOf(evalCase) }];
-    if (kind === "runner") return [{ role: "user", content: runSeedOf(runOf(evalCase)) }, ...(evalCase.items ?? [])];
-    const state = evalCase.state ?? {};
-    const records = await contextRecordsFor(
+function pinnedContextOf(pins: readonly PinnedEntry[]): PinnedFindingsList {
+    const names = new Map(pins.map(({ analysisName, finding }) => [finding.analysisId, analysisLabel(finding.analysisId, analysisName)]));
+    const { text } = renderPinnedFindings(pins.map(({ finding }) => finding), names, 0);
+    return { text, analysisIds: [] };
+}
+
+function contextRecordsOf(evalCase: ChatCase | ReportCase, history: readonly LoopMessage[]): ReturnType<typeof contextRecordsFor> {
+    const state: TurnState = evalCase.state ?? {};
+    return contextRecordsFor(
         {
             threadId: "eval-thread",
-            threadType: kind,
+            threadType: evalCase.agent ?? "conversation",
             analysisId: ANALYSIS_ID,
             userId: EVAL_USER,
             orgId: EVAL_ORG,
             userInput: evalCase.user ?? "",
-            references: evalCase.references,
+            references: evalCase.agent === "report" ? undefined : evalCase.references,
             projectMapContext: state.projectMap ?? evalProjectMap(),
             pinnedFindingsContext:
                 state.pinnedFindings === undefined
                     ? undefined
-                    : { text: [PINNED_FINDINGS_HEADER, ...state.pinnedFindings].join("\n"), analysisIds: [] },
+                    : pinnedContextOf(state.pinnedFindings),
             rosterContext: rosterOf(state.runningRuns ?? []),
             memory: memoryPortOf(state.memoryCard ?? "", state.preferences ?? []),
         },
         history,
     );
-    return [...(evalCase.items ?? [sanitizedUserMessage(userOf(evalCase))]), ...records];
 }
 
 /**
  * The inbox of a case, with each message of the user sanitized as a chat turn takes it. The items that a call
- * released with {@link EvalCase.arrivals} join the next take.
+ * released with {@link ChatCase.arrivals} join the next take.
  */
 function inboxOf(evalCase: EvalCase, released: LoopMessage[]): LoopInbox | undefined {
+    if (!isChat(evalCase)) return undefined;
     if (evalCase.inbox === undefined && evalCase.arrivals === undefined) return undefined;
     const byStep = Object.entries(evalCase.inbox ?? {}).map(([step, items]) => [
         step,
@@ -327,7 +375,7 @@ function inboxOf(evalCase: EvalCase, released: LoopMessage[]): LoopInbox | undef
 /** The agent where the first call of each tool of `arrivals` releases its items into `released`. */
 function withArrivals(
     agent: AgentDefinition,
-    arrivals: EvalCase["arrivals"],
+    arrivals: ChatCase["arrivals"],
     released: LoopMessage[],
 ): AgentDefinition {
     if (arrivals === undefined) return agent;
@@ -347,15 +395,31 @@ function withArrivals(
     return { ...agent, tools: agent.tools.map(releasing) };
 }
 
+/** The loop of a planner, as `start_agent` runs it: it ends at an accepted plan, and an end with no outcome gets one more request. */
+function runPlanner(agent: AgentDefinition, history: readonly LoopMessage[], session: AgentSession, opts: LoopOptions): Promise<LoopResult> {
+    const { turnInput = [], stopWhen, ...loop } = opts;
+    const terminal = agent.tools.filter((tool) => tool.id === "submit" || tool.id === REPORT_TOOL_ID);
+    return runWithSalvage(
+        agent,
+        [...history, ...turnInput],
+        session,
+        { ...loop, stopWhen: (steps) => endsWithAcceptedPlan(steps) || stopWhen?.(steps) === true },
+        plannerSalvage(terminal, true),
+    );
+}
+
 /** The scripts of the case, with each script of {@link EvalCase.pendingTools} whose tool the agent holds. */
 function scriptsOf(
     evalCase: EvalCase,
     agent: AgentDefinition,
-): Readonly<Record<string, ToolScript>> {
+): ToolScripts {
     const held = new Set([...agent.tools, ...(agent.scriptTools ?? [])].map((tool) => tool.id));
     const pending = Object.entries(evalCase.pendingTools ?? {}).filter(([id]) => held.has(id));
     const scripts = { ...evalCase.tools, ...Object.fromEntries(pending) };
-    return evalCase.run === undefined ? scripts : { ...scripts, read_file: withSummaryReads(evalCase.run, scripts.read_file) };
+    if (evalCase.agent === "runner") return { ...runFileTools(evalCase.run), ...scripts };
+    if (evalCase.agent !== "planner" && evalCase.agent !== "planner-knowledge") return scripts;
+    const { study, references, outputs } = evalCase.start;
+    return study === null ? scripts : { ...studyTools(study, references, outputs), ...scripts };
 }
 
 /** A logger that keeps each warning and each error, thus a trial can say why a follow-up gave nothing. */
@@ -395,26 +459,18 @@ async function trialAgentOf(
     exec: ExecMode,
     store: ToolOutputStore,
     record: ScriptToolCall[],
+    misfits: string[],
 ): Promise<{ readonly agent: AgentDefinition; readonly sandbox?: SandboxTrial }> {
-    const kind = evalCase.agent ?? "conversation";
     const scripted = (agent: AgentDefinition): AgentDefinition => {
         const shown = exposed(agent, exposure);
-        return withScriptedTools(shown, scriptsOf(evalCase, shown), record);
+        return withScriptedTools(shown, scriptsOf(evalCase, shown), record, misfits);
     };
-    if (kind === "runner") {
-        const { run, summaries } = runOf(evalCase);
-        return { agent: scripted(await runnerAgent(run, summaries)) };
+    if (evalCase.agent === "runner") return { agent: scripted(await runnerAgent(evalCase.run)) };
+    if (evalCase.agent === "planner" || evalCase.agent === "planner-knowledge") {
+        const knowledge = evalCase.agent === "planner-knowledge" ? { ...evalKnowledgeClient, ...evalCase.knowledge?.() } : undefined;
+        return { agent: scripted(await plannerTrialAgent(evalCase.start.pool, knowledge, evalCase.templates?.())) };
     }
-    if (kind === "planner" || kind === "planner-knowledge") {
-        const knowledge =
-            kind === "planner-knowledge"
-                ? { ...evalKnowledgeClient, ...evalCase.knowledge?.() }
-                : undefined;
-        return { agent: scripted(await plannerTrialAgent(evalCase.pool ?? [], knowledge, evalCase.templates?.())) };
-    }
-    if (kind !== "sandbox") return { agent: scripted(agents[kind]) };
-    if (evalCase.sandbox === undefined)
-        throw new Error(`the sandbox case ${evalCase.id} has no sandbox setup`);
+    if (evalCase.agent !== "sandbox") return { agent: scripted(agents[evalCase.agent ?? "conversation"]) };
     const sandbox = await openSandboxTrial(evalCase.sandbox, {
         toolOutputStore: store,
         label: evalCase.id,
@@ -422,7 +478,7 @@ async function trialAgentOf(
     });
     return {
         agent: sandbox.landDownloads(
-            withSandboxScripts(exposed(sandbox.agent, exposure), scriptsOf(evalCase, sandbox.agent), record),
+            withSandboxScripts(exposed(sandbox.agent, exposure), scriptsOf(evalCase, sandbox.agent), record, misfits),
         ),
         sandbox,
     };
@@ -524,11 +580,13 @@ export async function runTrial(
     >,
 ): Promise<TrialResult> {
     const startedAt = Date.now();
-    const history = evalCase.history ?? [];
+    const history = historyOf(evalCase);
+    const step = evalCase.agent === "sandbox" ? evalCase : undefined;
     const store = memoryToolOutputStore();
     let sandbox: SandboxTrial | undefined;
     try {
         const record: ScriptToolCall[] = [];
+        const misfits: string[] = [];
         const built = await trialAgentOf(
             evalCase,
             options.agents,
@@ -536,9 +594,10 @@ export async function runTrial(
             options.exec ?? "scripted",
             store,
             record,
+            misfits,
         );
         const released: LoopMessage[] = [];
-        const agent = withArrivals(built.agent, evalCase.arrivals, released);
+        const agent = withArrivals(built.agent, isChat(evalCase) ? evalCase.arrivals : undefined, released);
         sandbox = built.sandbox;
         const asks: TrialAsk[] = [];
         const decision = evalCase.approve ?? "approve";
@@ -589,7 +648,7 @@ export async function runTrial(
         // A summary-only case gives the transcript of the task as its history, thus the loop of the task does not run.
         // An observation case runs the pass of the observation log that a chat turn runs before its input joins.
         const observed =
-            evalCase.observe === true
+            isChat(evalCase) && evalCase.observe === true
                 ? await observeHistory(
                       agent,
                       history,
@@ -602,13 +661,13 @@ export async function runTrial(
         const result =
             observed !== undefined
                 ? observed
-                : evalCase.summary === "only" || evalCase.describe === true
+                : step?.summary === "only" || step?.describe === true
                   ? {
                         messages: [...turnInput, ...history],
                         steps: [] as LoopStep[],
                         finish: { reason: "stop", usage: undefined },
                     }
-                  : await runLoop(
+                  : await (evalCase.agent === "planner" || evalCase.agent === "planner-knowledge" ? runPlanner : runLoop)(
                         agent,
                         history,
                         makeSession({ scope: analysisScope }),
@@ -642,11 +701,13 @@ export async function runTrial(
                 kind: "error",
                 error: `the trial reached its time bound after ${result.steps.length} steps`,
             };
+        // The agent read a value that production cannot give, thus its trial measured a fault of the case.
+        if (misfits[0] !== undefined) return { kind: "error", error: misfits[0] };
         const text = replyText(result.messages.slice(history.length));
         const summaryRecords: string[] = [];
         const summaryLogger = recordingLogger(summaryRecords);
         const summaryWanted =
-            sandbox !== undefined && evalCase.summary !== undefined && evalCase.summary !== false;
+            sandbox !== undefined && step?.summary !== undefined && step.summary !== false;
         // The step workflow registers each file of the working directory.
         const artifacts = sandbox === undefined ? [] : Object.entries(await sandbox.files());
         const summarySession = makeSession({
@@ -674,7 +735,7 @@ export async function runTrial(
                 : undefined;
         const followUpUsage: AgentRunUsage = {};
         const description =
-            evalCase.describe === true && sandbox !== undefined
+            step?.describe === true && sandbox !== undefined
                 ? await describeOutputs(evalCase, sandbox, agent, result.messages, {
                       provider: options.sandboxProvider ?? options.provider,
                       session: summarySession,
@@ -692,7 +753,7 @@ export async function runTrial(
                   agent,
                   conversation: [...result.messages, ...(metadata?.messages ?? [])],
                   artifactPaths: artifacts.map(([path]) => path),
-                  stepId: evalCase.sandbox?.stepId ?? "step",
+                  stepId: step?.sandbox.stepId ?? "step",
                   agentId: agent.id,
                   runId: "run-001",
                   toolOutputStore: store,
@@ -733,6 +794,8 @@ export async function runTrial(
             orientation: await orientationOf(sandbox, result.steps),
             described: description?.described,
         });
+        // The follow-up requests of a step call its tools too.
+        if (misfits[0] !== undefined) return { kind: "error", error: misfits[0] };
         const grade = evalCase.grade(trial);
         return {
             kind: "graded",
@@ -753,7 +816,7 @@ export async function runTrial(
             summaryError: trial.summaryError,
             orientation: trial.orientation,
             described: trial.described,
-            usage: evalCase.describe === true ? followUpUsage : result.finish.usage,
+            usage: step?.describe === true ? followUpUsage : result.finish.usage,
             servedModels,
             durationMs: Date.now() - startedAt,
             answerChars: description?.answerChars ?? profileAnswerChars(result.steps),

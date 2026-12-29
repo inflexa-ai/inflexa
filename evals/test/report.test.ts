@@ -112,8 +112,16 @@ describe("familyTable", () => {
         const openai = { ...report("a", [caseReport("both", 1, 1), failing("one"), failing("none")]), model: "gpt-x" };
         const lines = familyTable(claude, openai).split("\n");
         expect(lines[0]).toBe("claude-x · gpt-x");
-        expect(lines.slice(3).map((line) => line.split(/\s{2,}/))).toEqual([["one", "3/3", "1/3", "-/9", "no reply."], ["graded in one report only: alone"]]);
+        expect(lines.slice(3).map((line) => line.split(/\s{2,}/))).toEqual([["one", "3/3", "1/3", "-/9", "no reply."], ["in one report only: alone"]]);
     });
+});
+
+test("familyTable lists a case whose trials ended with errors in one report", () => {
+    const claude = { ...report("a", [caseReport("some", 2, 2), caseReport("each", 3, 3)]), model: "claude-x" };
+    const openai = { ...report("a", [{ ...caseReport("some", 1, 1), errors: 2 }, { ...caseReport("each", 0, 0), errors: 3 }]), model: "gpt-x" };
+    const text = familyTable(claude, openai);
+    expect(text).toMatch(/some\s+2\/2\s+1\/1 \+ 2 errors/);
+    expect(text).toMatch(/each\s+3\/3\s+0\/0 \+ 3 errors/);
 });
 
 describe("the cost of a comparison", () => {
@@ -142,6 +150,13 @@ describe("the report file", () => {
         expect(parseJsonAs(text, ReportSchema)).toMatchObject(META);
     });
 
+    test("gives no text of a provider error, because a kept report is public", () => {
+        const results = new Map([["c", [{ kind: "error" as const, error: "HTTP 401 for key sk-123" }]]]);
+        const text = reportText(buildReport(META, [CASE], results));
+        expect(text).not.toContain("sk-123");
+        expect(text).toContain('"errors":1,"reason":"the trial ended with an error"');
+    });
+
     test("cuts a long reason", () => {
         const [line] = buildReport(META, [CASE], new Map([["c", [graded(false, "e".repeat(5_000))]]])).cases;
         expect(line?.reason).toHaveLength(201);
@@ -161,6 +176,7 @@ describe("the report file", () => {
             expect(`../results/${keptResult(report.model)}`).toBe(path);
         }
         expect(keptResult("a-model-of-no-family")).toBeUndefined();
+        expect(keptResult("claude-x, gpt-y (sandbox)")).toBeUndefined();
     });
 });
 

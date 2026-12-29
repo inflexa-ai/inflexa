@@ -195,7 +195,7 @@ const NO_INDEX_ROOT_PROFILE =
 
 type InspectInput = z.infer<typeof InspectDataProfileInputSchema>;
 
-const InspectDataProfileInputSchema = z.object({
+export const InspectDataProfileInputSchema = z.object({
     scope: z
         .enum(["overview", "items"])
         .optional()
@@ -309,7 +309,7 @@ function overviewEntry(indexRoot: ProfiledIndexRoot): IndexRootEntry {
 }
 
 /** Serve the rows of the index roots of the view: one entry for each index root on the overview, and one index root for the items. */
-function serveIndexRoots(indexRoots: readonly ProfiledIndexRoot[], input: InspectInput): InspectDataProfileOutput {
+export function serveIndexRoots(indexRoots: readonly ProfiledIndexRoot[], input: InspectInput): InspectDataProfileOutput {
     if (input.indexRootId !== undefined) {
         const [indexRoot] = indexRoots;
         return indexRoot === undefined ? { state: "absent", message: NO_INDEX_ROOT_PROFILE } : serveIndexRoot(indexRoot, input);

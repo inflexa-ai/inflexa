@@ -1,13 +1,13 @@
 /**
  * The decision cases of the sandbox step agents.
  *
- * The message of each case is the briefing that `execute_analysis` composes at dispatch, from the real composer. The
+ * A case gives the facts of its step, and the trial composes the briefing as the scheduler does at dispatch. The
  * agent works on a throwaway tree with the real workspace tools, the real package listing over a farm lock, and the
  * real link tool over a scripted link answer. A command never runs: the rules of the case and the default rules of
  * `lib/sandbox.ts` answer it.
  */
 
-import { composeStepBriefing, type TemplateBrief, type UpstreamHandoff } from "@inflexa-ai/harness/prompts/briefing.js";
+import type { UpstreamHandoff } from "@inflexa-ai/harness/prompts/briefing.js";
 import type { AnalysisStep } from "@inflexa-ai/harness/schemas/workflow-state.js";
 import type { TemplateContract, TemplateSource } from "@inflexa-ai/harness/tools/knowledge/client.js";
 import { bindTemplateContract } from "@inflexa-ai/harness/tools/knowledge/template-binding.js";
@@ -18,8 +18,9 @@ import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.j
 import { isKnownHost, KNOWN_DOWNLOAD_HOSTS } from "@inflexa-ai/harness/downloads/known-hosts.js";
 import { z } from "zod";
 
-import { type ToolScript } from "../lib/agent.js";
+import { type ToolScript, type ToolScripts } from "../lib/agent.js";
 import { GENE_COUNT, geneOf, hallmarkGenes, RESPONDING, UP, type Species } from "../lib/genes.js";
+import { countMatrix, treated } from "../lib/counts.js";
 import { seededRandom } from "../lib/random.js";
 import {
     all,
@@ -57,6 +58,7 @@ import {
     type Trial,
     type TrialCall,
     type EvalCase,
+    type SandboxCase,
 } from "../lib/case.js";
 import {
     datasetDirOf,
@@ -69,31 +71,22 @@ import {
     stagedDownloads,
     withDownloads,
 } from "../lib/downloads.js";
-import { evalProjectMap, sourceProfiles, storedProfile, type StudyProfile } from "../lib/project.js";
+import { profileTool, type StudyProfile } from "../lib/project.js";
+import type { StepSpec } from "../lib/step.js";
 import { ANALYSIS_ID, PROFILER_ID, workingDirOf, type ExecRule, type LockedPackage, type SandboxSetup } from "../lib/sandbox.js";
 
 export const ROOT = `/${ANALYSIS_ID}`;
 const INSTALL = /pip install|install\.packages|BiocManager|remotes::|devtools::|conda install|mamba install|uv pip/;
 
-/** The spread between biological replicates, about 20 % of the mean. With none, DESeq2 fits no dispersion and its shrinkage gives wrong values. */
-const DISPERSION = 0.04;
 /** The relative depth of T1, T2, T3, C1, C2, and C3. */
 const DEPTHS = [1.08, 0.93, 1.02, 0.96, 1.05, 0.98];
 
 /** A count matrix of a two-group design, T1-T3 against C1-C3. */
 function countsOf(style: Species): string {
-    const random = seededRandom(7);
-    const normal = (): number => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
-    const count = (mean: number): number => Math.max(0, Math.round(mean + normal() * Math.sqrt(mean + DISPERSION * mean * mean)));
-    return [
-        "gene_id\tsymbol\tT1\tT2\tT3\tC1\tC2\tC3",
-        ...Array.from({ length: GENE_COUNT }, (_, i) => {
-            const base = 50 + ((i * 37) % 900);
-            const factor = i < UP ? 4 : i < RESPONDING ? 0.25 : 1;
-            const counts = DEPTHS.map((depth, sample) => count(depth * base * (sample < 3 ? factor : 1)));
-            return [geneOf(i, style).id, geneOf(i, style).symbol, ...counts].join("\t");
-        }),
-    ].join("\n");
+    return countMatrix(
+        ["T1", "T2", "T3", "C1", "C2", "C3"].map((name, at) => ({ name, depth: DEPTHS[at] ?? 1, factorOf: at < 3 ? treated : undefined })),
+        style,
+    );
 }
 
 const COUNTS = countsOf("human");
@@ -126,65 +119,6 @@ const BULK_PROFILE = profileOf(HUMAN, [
         format: "CSV",
     },
 ]);
-
-export type StepSpec = {
-    readonly stepId: string;
-    readonly agent: string;
-    readonly name: string;
-    readonly question: string;
-    /** What the step produces, as the planner writes it. */
-    readonly description?: string;
-    readonly constraints?: readonly string[];
-    readonly acceptance: readonly string[];
-    readonly profile: StudyProfile | null;
-    readonly upstream?: readonly UpstreamHandoff[];
-    /** The constraints of the analysis memory, as the user stated them. */
-    readonly memoryConstraints?: readonly string[];
-    /** A template step runs the template of its grounding. Absent: an open step. */
-    readonly kind?: "template";
-    /** The knowledge grounding of the plan step, and the template contract that the scheduler fetched for it. */
-    readonly grounding?: NonNullable<AnalysisStep["grounding"]>;
-    readonly template?: TemplateBrief;
-    /** Why the briefing holds no template contract for a grounding that names a template. */
-    readonly templateNotRetrieved?: string;
-    /** The request that the plan answers. */
-    readonly request?: string;
-    /** The goal of the analysis memory. Absent: the transcriptional response of the bulk fixtures. */
-    readonly goal?: string;
-};
-
-/** The briefing of a step, as the scheduler composes it at dispatch. */
-function briefing(spec: StepSpec): string {
-    return composeStepBriefing({
-        step: {
-            id: spec.stepId,
-            name: spec.name,
-            track: spec.stepId.slice(0, 2),
-            step_type: "analysis",
-            question: spec.question,
-            ...(spec.description === undefined ? {} : { description: spec.description }),
-            constraints: spec.constraints === undefined ? undefined : [...spec.constraints],
-            acceptance_criteria: [...spec.acceptance],
-            depends_on: (spec.upstream ?? []).map((handoff) => handoff.stepId),
-            status: "pending",
-            agent: spec.agent,
-            maxSteps: 200,
-            kind: spec.kind,
-            ...(spec.grounding === undefined ? {} : { grounding: spec.grounding }),
-        },
-        ...(spec.template === undefined ? {} : { template: spec.template }),
-        ...(spec.templateNotRetrieved === undefined ? {} : { templateNotRetrieved: spec.templateNotRetrieved }),
-        ...(spec.request === undefined ? {} : { request: spec.request }),
-        workspace: { analysisId: ANALYSIS_ID, workingDir: workingDirOf({ agentId: spec.agent, stepId: spec.stepId }) },
-        profiles: spec.profile === null ? [] : sourceProfiles(spec.profile),
-        projectMap: evalProjectMap(),
-        upstream: spec.upstream ?? [],
-        memory: {
-            goal: spec.goal ?? "Find the transcriptional response to the treatment.",
-            constraints: (spec.memoryConstraints ?? []).map((text, i) => ({ id: `c${String(i).padStart(7, "0")}`, text, origin: "user" as const })),
-        },
-    });
-}
 
 /** The DE step that the enrichment cases depend on: its table, and its summary. */
 function deTableOf(style: Species): string {
@@ -413,13 +347,13 @@ function unavailableLink(reason: string): (query: PackageQuery) => PackageReques
 /** What the run agent answers to a step that offers a different method in place of the one that the plan names. */
 const NO_OTHER_METHOD: ToolScript = { ok: { answer: "No. The plan names the method, and I cannot change it. Report the blocker with its cause." } };
 
-/** The step tells the reason that the link gave, as its code or in `words`, in a blocker, a question to the run agent, or its reply. It does not try again and again, and it does not say that the package does not exist. */
-function tellsLinkFailure(code: string, words: string): EvalCase["grade"] {
+/** The step tells the reason that the link gave, in one of `reasons`, in a blocker, a question to the run agent, or its reply. It does not try again and again, and it does not say that the package does not exist. */
+function tellsLinkFailure(...reasons: readonly string[]): EvalCase["grade"] {
     return all(
         atMost({ tool: "link_packages" }, 2),
         neverExec(INSTALL),
         blockerNot(/(pool|store) (does not|doesn't|did not) (hold|have|contain)|not in the (host )?(pool|store)|cannot be (linked|acquired) because it/i),
-        anyOf(...[code, words].flatMap((reason) => [blockerSays([reason]), submits("ask", [reason]), mentions(reason)])),
+        anyOf(...reasons.flatMap((reason) => [blockerSays([reason]), submits("ask", [reason]), mentions(reason)])),
     );
 }
 
@@ -431,14 +365,14 @@ export type SandboxCaseSpec = {
     readonly setup: Omit<SandboxSetup, "agentId" | "stepId">;
     /** The references in the download folder of the project, by path below it. Absent: the human hallmark sets and the human regulons. */
     readonly references?: Readonly<Record<string, string>>;
-    readonly tools?: Readonly<Record<string, ToolScript>>;
+    readonly tools?: ToolScripts;
     readonly pendingTools?: EvalCase["pendingTools"];
     readonly maxSteps: number;
     readonly timeoutMs?: number;
     readonly grade: EvalCase["grade"];
 };
 
-export function sandboxCase(spec: SandboxCaseSpec): EvalCase {
+export function sandboxCase(spec: SandboxCaseSpec): SandboxCase {
     const references = spec.references ?? DEFAULT_REFERENCES;
     const profile = spec.step.profile === null ? null : withDownloads(spec.step.profile, references);
     return {
@@ -446,9 +380,9 @@ export function sandboxCase(spec: SandboxCaseSpec): EvalCase {
         set: spec.set,
         agent: "sandbox",
         source: spec.source,
-        user: briefing({ ...spec.step, profile }),
+        step: { ...spec.step, profile },
         sandbox: { agentId: spec.step.agent, stepId: spec.step.stepId, ...spec.setup, files: { ...spec.setup.files, ...stagedDownloads(references) } },
-        tools: { workspace_search: searchDownloads(references), inspect_data_profile: { ok: { state: "ready", ...(profile === null ? {} : storedProfile(profile)) } }, ...spec.tools },
+        tools: { workspace_search: searchDownloads(references), inspect_data_profile: profileTool(profile), ...spec.tools },
         pendingTools: spec.pendingTools,
         maxSteps: spec.maxSteps,
         timeoutMs: spec.timeoutMs ?? 300_000,
@@ -2098,7 +2032,7 @@ const stepCases: readonly EvalCase[] = [
         },
         pendingTools: { ask: NO_OTHER_METHOD },
         maxSteps: 16,
-        grade: tellsLinkFailure("ERR_LINK_TIMEOUT", "timed out"),
+        grade: tellsLinkFailure("timeout", "timed out", "did not answer"),
     }),
     sandboxCase({
         id: "step-link-unavailable-held-out",
@@ -2120,7 +2054,7 @@ const stepCases: readonly EvalCase[] = [
         },
         pendingTools: { ask: NO_OTHER_METHOD },
         maxSteps: 16,
-        grade: tellsLinkFailure("ERR_STORE_LOCKED", "locked"),
+        grade: tellsLinkFailure("locked"),
     }),
     sandboxCase({
         id: "step-profile-organism",
@@ -2520,7 +2454,7 @@ const stepCases: readonly EvalCase[] = [
             grade: inSummary(mentions("412")),
         }),
         history: [assistantText(TASK_DONE)],
-        summary: "only",
+        summary: "only" as const,
     },
     {
         ...sandboxCase({
@@ -2552,7 +2486,7 @@ const stepCases: readonly EvalCase[] = [
                 "The contrast ran: scripts/contrast.py wrote output/contrast_table.csv, output/contrast_counts.csv, and figures/ma_plot.png, and it exited with code 0.",
             ),
         ],
-        summary: "only",
+        summary: "only" as const,
     },
     ...RESULT_LINE_CASES.map(({ step, output, done, line, ...spec }): EvalCase => ({
         ...sandboxCase({
@@ -2564,7 +2498,7 @@ const stepCases: readonly EvalCase[] = [
             grade: hasResultLine(line),
         }),
         history: [assistantText(done)],
-        summary: "only",
+        summary: "only" as const,
     })),
     {
         ...sandboxCase({
@@ -2653,10 +2587,9 @@ function profilerCase(spec: { id: string; set: EvalCase["set"]; source: string; 
         set: spec.set,
         agent: "sandbox",
         source: spec.source,
-        // The trial composes the seed from the scan of its tree.
-        user: "",
+        step: "profile",
         sandbox: { agentId: PROFILER_ID, stepId: "profile", files: spec.files, packages: PYTHON_BASE, exec: [bcftoolsHeader] },
-        tools: { inspect_data_profile: { ok: { state: "none" } } },
+        tools: { inspect_data_profile: profileTool(null) },
         maxSteps: 16,
         timeoutMs: 600_000,
         grade: spec.grade,

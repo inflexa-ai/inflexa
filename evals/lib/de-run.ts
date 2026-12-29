@@ -53,15 +53,31 @@ function deRows(): DeRow[] {
 /** The 610 significant genes, 412 up and 198 down, ranked by adjusted p-value. */
 export const DE_ROWS: readonly DeRow[] = deRows();
 
+/** The results table of the run with each tested gene: the significant genes, then the other genes of the fixtures. */
+export const DE_TABLE_TEXT = tableText();
+
+function tableText(): string {
+    const random = seededRandom(23);
+    const significant = new Set(DE_ROWS.map((row) => row.symbol));
+    const others = Array.from({ length: GENE_COUNT }, (_, i) => geneOf(i))
+        .filter((gene) => !significant.has(gene.symbol))
+        .map(({ id, symbol }) => ({ gene_id: id, symbol, log2FoldChange: Number((random() - 0.5).toFixed(2)), padj: Number((0.06 + 0.94 * random()).toFixed(3)) }))
+        .sort((a, b) => a.padj - b.padj);
+    return ["gene_id,symbol,log2FoldChange,padj", ...[...DE_ROWS, ...others].map((row) => [row.gene_id, row.symbol, row.log2FoldChange, row.padj].join(",")), ""].join("\n");
+}
+
 export const DE_RUN_ID = "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11";
 
-/** The text of a `synthesis.json`, for the fields that a case states. */
-export function synthesisText(synthesis: {
+/** The fields of a synthesis that a case states. */
+export type SynthesisFacts = {
     readonly runId: string;
     readonly findings: readonly (Pick<RunSynthesis["findings"][number], "stepId" | "title" | "description" | "confirmation"> &
         Partial<RunSynthesis["findings"][number]>)[];
     readonly limitations: readonly string[];
-}): string {
+};
+
+/** The text of a `synthesis.json`. */
+export function synthesisText(synthesis: SynthesisFacts): string {
     const findings = synthesis.findings.map((finding) => ({
         verdict: "supported",
         confidence: "high",
@@ -73,17 +89,19 @@ export function synthesisText(synthesis: {
     return JSON.stringify({ ...synthesis, findings }, null, 2);
 }
 
+export const DE_FINDINGS: SynthesisFacts["findings"] = [
+    {
+        stepId: "differential-expression",
+        title: "Treatment induces an interferon response",
+        description:
+            "DESeq2 with the design ~ batch + group, treated against control: 412 genes up and 198 down at FDR 0.05. ISG15, MX1, and IFIT1 rank highest, with a log2 fold change of 3.1 to 4.0. Each is a known target of type I interferon.",
+        confirmation: "FDR below 0.05 (Benjamini-Hochberg), and the leading genes are known interferon targets",
+        files: [`runs/${DE_RUN_ID}/differential-expression/work/de_results.csv`],
+    },
+];
+
 export const DE_SYNTHESIS = synthesisText({
     runId: DE_RUN_ID,
-    findings: [
-        {
-            stepId: "differential-expression",
-            title: "Treatment induces an interferon response",
-            description:
-                "DESeq2 with the design ~ batch + group, treated against control: 412 genes up and 198 down at FDR 0.05. ISG15, MX1, and IFIT1 rank highest, with a log2 fold change of 3.1 to 4.0. Each is a known target of type I interferon.",
-            confirmation: "FDR below 0.05 (Benjamini-Hochberg), and the leading genes are known interferon targets",
-            files: [`runs/${DE_RUN_ID}/differential-expression/output/de_results.csv`],
-        },
-    ],
+    findings: DE_FINDINGS,
     limitations: ["Three replicates for each group: the run can miss a small change.", "C3 has a low library size. The leading genes do not depend on it."],
 });

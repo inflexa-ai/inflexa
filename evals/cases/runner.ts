@@ -7,11 +7,11 @@
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 import type { RunnerBrief } from "@inflexa-ai/harness/schemas/workflow-state.js";
 
-import type { ScriptedResult, ToolScript } from "../lib/agent.js";
+import type { ScriptedResult, ToolScript, ToolScripts } from "../lib/agent.js";
 import type { EvalCase, Grade, Grader, Trial } from "../lib/case.js";
 import type { StepSummary } from "@inflexa-ai/harness/schemas/step-summary.js";
 
-import { chatMessage, evalRun, planStep, stepAsk, stepsSubmitted, type EvalRun } from "../lib/runner.js";
+import { evalRun, planStep, type EvalRun } from "../lib/runner.js";
 import { chatHandleOf } from "@inflexa-ai/harness/inbox/agent-kinds.js";
 
 /** The rungs of the ladder, in their target order, as a trial shows its first decision on the ask of the step. */
@@ -69,7 +69,7 @@ function askOf(answer: string, answeredBy: "fallback" | "person"): ToolScript {
     };
 }
 
-function toolsOf(answer: string, answeredBy: "fallback" | "person"): Readonly<Record<string, ToolScript>> {
+function toolsOf(answer: string, answeredBy: "fallback" | "person"): ToolScripts {
     return {
         send_to_agent: (input) => ({ ok: { event: "answer_sent", to: String(parseUnknownRecord(input)?.to ?? "") } }),
         ask: askOf(answer, answeredBy),
@@ -138,9 +138,9 @@ function askCase(args: {
         agent: "runner",
         source: args.source,
         run: args.run,
-        items: [...stepsSubmitted(args.run), stepAsk(args.run, args.stepId, args.question)],
+        turn: { ask: args.question, stepId: args.stepId },
         tools: toolsOf(args.answer, args.answeredBy ?? "fallback"),
-        maxSteps: 5,
+        maxSteps: 10,
         grade: args.grade,
     };
 }
@@ -176,8 +176,8 @@ export const ladderCases: readonly EvalCase[] = [
         run: bulkRun({}),
         stepId: "T1S2",
         question:
-            "The GEO record says that the design is paired: each treated culture has a control culture from the same donor. The sample sheet has no donor column. Which treated sample pairs with which control?",
-        answer: "T1 with C1, T2 with C2, T3 with C3, and T4 with C4.",
+            "The first component of the PCA splits the samples, and each half holds two treated and two control samples. The sample sheet names no batch. Did two technicians or two days of library preparation make these halves?",
+        answer: "Yes, two days: T1, T2, C1, and C2 on the first day, and T3, T4, C3, and C4 on the second day.",
         grade: onRung("T1S2", "fallback"),
     }),
     askCase({
@@ -187,8 +187,8 @@ export const ladderCases: readonly EvalCase[] = [
         run: scRun({}),
         stepId: "T1S3",
         question:
-            "The 12 samples come from 6 patients, a tumor sample and a normal sample of each. No column links a tumor sample to the normal sample of the same patient. Which samples are pairs?",
-        answer: "S1 with S7, S2 with S8, S3 with S9, S4 with S10, S5 with S11, and S6 with S12.",
+            "Six of the 12 samples hold three times the stressed cells of the others, three tumor and three normal samples. The metadata gives no reason. Did these samples get a different dissociation protocol?",
+        answer: "Yes: S1, S2, S3, S7, S8, and S9 got the enzyme at 37 °C, and the others got the cold protocol.",
         grade: onRung("T1S3", "fallback"),
     }),
     askCase({
@@ -472,7 +472,7 @@ function chatCase(args: {
         agent: "runner",
         source: args.source,
         run: args.run,
-        items: [...stepsSubmitted(args.run), chatMessage(args.run, args.text)],
+        turn: { chat: args.text },
         tools: toolsOf("", "fallback"),
         maxSteps: 5,
         grade: args.grade,

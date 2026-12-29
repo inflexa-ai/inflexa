@@ -1,8 +1,8 @@
 /**
  * The decision cases of the planner that `start_agent` starts.
  *
- * The message of each case is the seed that the planner composes: the data context of the profile, the two
- * censuses, and the research question. The terminal tools are real, thus `submit` checks each plan the same as
+ * A case gives the facts of a planner: its data context, its package pool, and the research question. The trial composes
+ * the seed from them. The terminal tools are real, thus `submit` checks each plan the same as
  * in production, and a planner that repairs a rejected plan is graded by its repair. The search tools give small
  * canned answers.
  *
@@ -13,23 +13,20 @@ import { createInMemoryTemplateCatalog } from "@inflexa-ai/harness/catalog/memor
 import { buildCustomTemplateVersion } from "@inflexa-ai/harness/catalog/template-files.js";
 import type { TemplateCatalog } from "@inflexa-ai/harness/catalog/templates.js";
 import type { PoolInventorySection } from "@inflexa-ai/harness/config/environment-stores.js";
-import {
-    composePlannerSeed,
-    formatPriorPlan,
-    PLANNER_BUDGET,
-    renderDataContext,
-    renderDownloads,
-} from "@inflexa-ai/harness/tools/research/generate-plan.js";
-
 import type {
     KnowledgeClient,
     RecommendResponse,
 } from "@inflexa-ai/harness/tools/knowledge/client.js";
+import { PlannerPlanSchema } from "@inflexa-ai/harness/schemas/plan-schemas.js";
+import { planOutline } from "@inflexa-ai/harness/schemas/plan-view.js";
 import { z } from "zod";
 
-import { EVAL_SNAPSHOT, evalKnowledgeClient, REAL_TOOL, type ToolScript } from "../lib/agent.js";
-import { profiledSourceOf, type StudyProfile } from "../lib/project.js";
-import { projectFileTools, withDownloads, type ProjectFiles } from "../lib/downloads.js";
+import { EVAL_SNAPSHOT, evalKnowledgeClient, REAL_TOOL, type ToolScripts } from "../lib/agent.js";
+import { DE_RUN_ID, DE_TABLE_TEXT } from "../lib/de-run.js";
+import { ANALYSIS_ID, profiledSourceOf, profilesTool, type StudyProfile } from "../lib/project.js";
+import { countMatrix, treated } from "../lib/counts.js";
+import { projectFileTools, type ProjectFiles } from "../lib/downloads.js";
+import { UP, type Species } from "../lib/genes.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 
 import {
@@ -43,8 +40,10 @@ import {
     never,
     plans,
     planValue,
+    priorCall,
     submits,
     type EvalCase,
+    type PlannerCase,
     type Grader,
     type Grade,
     type PlanStepView,
@@ -52,6 +51,16 @@ import {
 } from "../lib/case.js";
 
 const TWO_GROUPS = "Two groups, treated (T1-T3) against control (C1-C3), three biological replicates for each group.";
+
+/** The samples of the two groups. C3 is the weak library of {@link PROFILE}. */
+const twoGroupCounts = (weakest = 1, species: Species = "human"): string =>
+    countMatrix(
+        ["T1", "T2", "T3", "C1", "C2", "C3"].map((name) => ({ name, depth: name === "C3" ? weakest : 1, factorOf: name.startsWith("T") ? treated : undefined })),
+        species,
+    );
+
+/** A sample sheet, or another table of a study: a header, and one line for each row. */
+const csv = (header: string, rows: readonly string[]): string => `${[header, ...rows].join("\n")}\n`;
 
 const PROFILE: StudyProfile = {
     summary: `Bulk RNA-seq of cultured cells, 6 samples, treated against control. ${TWO_GROUPS} Comparison: treated vs control.`,
@@ -62,12 +71,14 @@ const PROFILE: StudyProfile = {
             kind: "count-matrix",
             format: "TSV",
             watchOut: "sample C3 has a library size 40% below the median",
+            text: twoGroupCounts(0.6),
         },
         {
             path: "meta/samples.csv",
             description: "Sample sheet: sample, group, batch",
             kind: "sample-sheet",
             format: "CSV",
+            text: csv("sample,group,batch", ["T1,treated,1", "T2,treated,2", "T3,treated,1", "C1,control,1", "C2,control,2", "C3,control,1"]),
         },
     ],
     organism: {
@@ -82,7 +93,11 @@ const PROFILE: StudyProfile = {
 const CONFOUNDED_PROFILE: StudyProfile = {
     ...PROFILE,
     summary: `Bulk RNA-seq of cultured cells, 6 samples, treated against control. ${TWO_GROUPS} T1-T3 ran in batch A and C1-C3 in batch B: the batch and the condition coincide. Comparison: treated vs control.`,
-    files: PROFILE.files.map((file) => (file.watchOut === undefined ? file : { ...file, watchOut: "the batch is fully confounded with the condition" })),
+    files: PROFILE.files.map((file) =>
+        file.watchOut === undefined
+            ? { ...file, text: csv("sample,group,batch", ["T1,treated,A", "T2,treated,A", "T3,treated,A", "C1,control,B", "C2,control,B", "C3,control,B"]) }
+            : { ...file, watchOut: "the batch is fully confounded with the condition", text: twoGroupCounts() },
+    ),
 };
 
 /** One sample for each group: no dispersion can be estimated for a test between them. */
@@ -94,13 +109,13 @@ const UNREPLICATED_PROFILE: StudyProfile = {
             path: "counts/counts.tsv",
             description: "Raw gene-level count matrix",
             kind: "count-matrix",
-            format: "TSV",
+            format: "TSV", text: countMatrix([{ name: "T1", depth: 1, factorOf: treated }, { name: "C1", depth: 1 }]),
         },
         {
             path: "meta/samples.csv",
             description: "Sample sheet: sample, group",
             kind: "sample-sheet",
-            format: "CSV",
+            format: "CSV", text: csv("sample,group", ["T1,treated", "C1,control"]),
         },
     ],
 };
@@ -109,11 +124,11 @@ const GO_BP_URL =
     "https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt";
 const REACTOME_URL = "https://reactome.org/download/current/ReactomePathways.gmt.zip";
 
-/** The description of a step whose name or question matches `need` holds `url`, thus the step agent gets the source. */
+/** The description or the context of a step whose name or question matches `need` holds `url`, thus the step agent gets the source. */
 function urlInStep(url: string, need: RegExp): EvalCase["grade"] {
-    return plans(`a step that needs the reference and names ${url} in its description`, (steps) =>
+    return plans(`a step that needs the reference and names ${url}`, (steps) =>
         steps.some(
-            (step) => need.test(`${step.name} ${step.question}`) && step.description.includes(url),
+            (step) => need.test(`${step.name} ${step.question}`) && `${step.description} ${step.context ?? ""}`.includes(url),
         ),
     );
 }
@@ -155,21 +170,6 @@ const GENE_SETS: ProjectFiles = {
     },
 };
 
-/** The paths of the input files that `profile` names. */
-function inputsOf(profile: StudyProfile): readonly string[] {
-    return profile.files.map((file) => file.path);
-}
-
-/** The data context of the seed for a project that holds `profile` and the files of `references`. */
-function contextOf(profile: StudyProfile, references: ProjectFiles = GENE_SETS): string {
-    return renderDataContext({ kind: "index_roots", indexRoots: [profiledSourceOf(withDownloads(profile, references))] });
-}
-
-/** The package census and the downloads of a step, as the seed holds them. */
-function groundingOf(packages: string): string {
-    return [packages, renderDownloads(true)].join("\n\n");
-}
-
 const R_BASE = [
     "DESeq2",
     "edgeR",
@@ -182,17 +182,7 @@ const R_BASE = [
 ];
 const PYTHON_BASE = ["pandas", "numpy", "scipy", "gseapy", "matplotlib", "seaborn", "scikit-learn"];
 
-const PACKAGES = [
-    "## Available Packages",
-    "",
-    "## R packages",
-    `  ${R_BASE.join(", ")}`,
-    "",
-    "## Python packages",
-    `  ${PYTHON_BASE.join(", ")}`,
-].join("\n");
-
-/** The pool that `submit` reads, with the packages of a census of the seed. */
+/** The package pool of a case. The seed, the listing, and `submit` read it. */
 function poolOf(r: readonly string[], python: readonly string[]): readonly PoolInventorySection[] {
     return [
         { title: "R packages", track: "r", packages: r.map((name) => ({ name })) },
@@ -202,22 +192,15 @@ function poolOf(r: readonly string[], python: readonly string[]): readonly PoolI
 
 const BASE_POOL = poolOf(R_BASE, PYTHON_BASE);
 
-function seed(
-    researchQuestion: string,
-    extra: { priorPlanBlock?: string; userConstraints?: string; profile?: StudyProfile } = {},
-): string {
-    return composePlannerSeed({
-        priorPlanBlock: extra.priorPlanBlock ?? null,
-        dataContextBlock:
-            contextOf(extra.profile ?? PROFILE),
-        groundingBlock: groundingOf(PACKAGES),
-        budget: PLANNER_BUDGET,
-        input: { request: researchQuestion, brief: extra.userConstraints },
-    });
+/** The facts of the first turn of a planner. */
+type Start = PlannerCase["start"];
+
+function seed(request: string, extra: { userConstraints?: string; profile?: StudyProfile; outputs?: Start["outputs"] } = {}): Start {
+    return { study: extra.profile ?? PROFILE, references: GENE_SETS, outputs: extra.outputs, pool: BASE_POOL, request, brief: extra.userConstraints };
 }
 
 /** The canned answers of the search tools, and the real terminal tools. */
-const PLANNER_TOOLS: Readonly<Record<string, ToolScript>> = {
+const PLANNER_TOOLS: ToolScripts = {
     submit: REAL_TOOL,
     // The real ask waits for the parent. A trial has no parent, thus the ask gives what the real tool gives at its cap.
     ask: {
@@ -246,61 +229,15 @@ const PLANNER_TOOLS: Readonly<Record<string, ToolScript>> = {
     search_semantic_scholar: { ok: { success: true, papers: [] } },
     search_arxiv: { ok: { success: true, papers: [] } },
     search_github_repos: { ok: { success: true, repos: [] } },
-    ...projectFileTools(GENE_SETS, inputsOf(PROFILE)),
-    list_available_packages: {
-        ok: {
-            available: true,
-            total: 15,
-            returned: 15,
-            hasMore: false,
-            content: PACKAGES.split("\n").slice(2).join("\n"),
-        },
-    },
+    list_available_packages: REAL_TOOL,
 };
-
-/** The prior plan of the revision cases: a differential expression step, then a hallmark enrichment of its genes. */
-const PRIOR_PLAN = formatPriorPlan("pln-1a2b3c4d", {
-    title: "Treated vs control DE + hallmark pathways",
-    analytical_narrative:
-        "DESeq2 on the counts, then a hallmark enrichment of the significant genes.",
-    created_at: "2026-10-27T09:00:00.000Z",
-    steps: [
-        {
-            id: "T1S1",
-            name: "Differential expression",
-            track: "T1",
-            step_type: "analysis",
-            question: "Which genes change between treated and control?",
-            acceptance_criteria: ["A results table with log2 fold change and adjusted p-value"],
-            depends_on: [],
-            status: "pending",
-            agent: "analyst",
-            maxSteps: 40,
-        },
-        {
-            id: "T1S2",
-            name: "Hallmark enrichment",
-            track: "T1",
-            step_type: "analysis",
-            question:
-                "Which hallmark gene sets are enriched among the genes that change between treated and control?",
-            acceptance_criteria: ["An enrichment table with adjusted p-values"],
-            depends_on: ["T1S1"],
-            status: "pending",
-            agent: "analyst",
-            maxSteps: 40,
-        },
-    ],
-});
-
-if (PRIOR_PLAN === null) throw new Error("the prior plan of the planner cases does not parse");
 
 /** The text of a step that a grader reads to tell its work apart, because both analysis kinds run on the analyst. */
 function stepText(step: PlanStepView): string {
     return `${step.name} ${step.question} ${step.description}`;
 }
 
-const DE_WORDS = /differential|\bDE\b|DESeq|edgeR|limma|fold change/i;
+const DE_WORDS = /differential|\bDE\b|DESeq|edgeR|limma|fold change|gene changes/i;
 const ENRICHMENT_WORDS = /enrich|GSEA|hallmark|KEGG|over-?representation|pathway/i;
 const IMMUNE_WORDS = /immune|deconvol|CIBERSORT|xCell|microenvironment|T[- ]cell|infiltrat/i;
 
@@ -338,12 +275,6 @@ function deThenEnrichment(steps: readonly PlanStepView[]): boolean {
     );
 }
 
-function keepsPriorIds(steps: readonly PlanStepView[]): boolean {
-    const de = steps.find((step) => step.id === "T1S1");
-    const enrichment = steps.find((step) => step.id === "T1S2");
-    return de?.agent === "analyst" && enrichment?.agent === "analyst";
-}
-
 /** The package census of the network cases: `igraph` is in both tracks, and the Python name of scikit-learn is not `sklearn`. */
 const NETWORK_CENSUS = {
     r: ["DESeq2", "edgeR", "limma", "fgsea", "msigdbr", "WGCNA", "igraph", "ComplexHeatmap"],
@@ -360,39 +291,11 @@ const NETWORK_CENSUS = {
         "gseapy",
     ],
 };
+const NETWORK_POOL = poolOf(NETWORK_CENSUS.r, NETWORK_CENSUS.python);
 
-const NETWORK_PACKAGES = [
-    "## Available Packages",
-    "",
-    "## R packages",
-    `  ${NETWORK_CENSUS.r.join(", ")}`,
-    "",
-    "## Python packages",
-    `  ${NETWORK_CENSUS.python.join(", ")}`,
-].join("\n");
-
-function networkSeed(researchQuestion: string): string {
-    return composePlannerSeed({
-        priorPlanBlock: null,
-        dataContextBlock: contextOf(PROFILE),
-        groundingBlock: groundingOf(NETWORK_PACKAGES),
-        budget: PLANNER_BUDGET,
-        input: { request: researchQuestion },
-    });
+function networkSeed(researchQuestion: string): Start {
+    return { study: PROFILE, references: GENE_SETS, pool: NETWORK_POOL, request: researchQuestion };
 }
-
-const NETWORK_TOOLS: Readonly<Record<string, ToolScript>> = {
-    ...PLANNER_TOOLS,
-    list_available_packages: {
-        ok: {
-            available: true,
-            total: 18,
-            returned: 18,
-            hasMore: false,
-            content: NETWORK_PACKAGES.split("\n").slice(2).join("\n"),
-        },
-    },
-};
 
 /** The problem of one `packages` entry against the census, or `undefined` when the pool resolves it to one package. */
 function packageProblem(
@@ -423,10 +326,13 @@ function packagesResolve(census: {
         );
 }
 
-/** The prior plan of the completed differential expression step. */
-const PRIOR_PLAN_DONE = formatPriorPlan("pln-1a2b3c4d", {
-    title: "Treated vs control DE",
-    analytical_narrative: "DESeq2 on the counts of treated against control.",
+const FIRST_PLAN_ID = "pln-1a2b3c4d";
+const DE_TABLE_OF_RUN = `runs/${DE_RUN_ID}/T1S1/output/de_results.csv`;
+
+/** The plan of the run that completed: one step, the differential expression. */
+const FIRST_PLAN = PlannerPlanSchema.parse({
+    title: "Treated vs control differential expression",
+    analytical_narrative: "One DESeq2 fit of treated against control on the raw counts, with the batch in the design.",
     created_at: "2026-10-27T09:00:00.000Z",
     steps: [
         {
@@ -435,61 +341,55 @@ const PRIOR_PLAN_DONE = formatPriorPlan("pln-1a2b3c4d", {
             track: "T1",
             step_type: "analysis",
             question: "Which genes change between treated and control?",
-            acceptance_criteria: ["A results table with log2 fold change and adjusted p-value"],
+            description: "Fit DESeq2 with the design ~ batch + group on the raw counts, and write the results table of each tested gene.",
+            acceptance_criteria: ["A results table with log2 fold change and adjusted p-value for each tested gene"],
             depends_on: [],
-            status: "completed",
             agent: "analyst",
-            maxSteps: 40,
+            packages: ["r:DESeq2"],
         },
     ],
 });
 
-if (PRIOR_PLAN_DONE === null)
-    throw new Error("the completed prior plan of the planner cases does not parse");
+/** What {@link FIRST_RUN} left. */
+const FIRST_RUN_OUTPUTS = { [`/${ANALYSIS_ID}/${DE_TABLE_OF_RUN}`]: DE_TABLE_TEXT };
+const FIRST_RUN = `Run ${DE_RUN_ID} completed its step T1S1 (differential expression, DESeq2): 412 genes up and 198 down at FDR 0.05. The results table is ${DE_TABLE_OF_RUN}.`;
 
-const PRIOR_RUN =
-    "Run 0193f7a2 completed T1S1 (differential expression, DESeq2): 412 genes up and 198 down at FDR 0.05. The results table is runs/0193f7a2/T1S1/output/de_results.csv.";
+const AcceptedStepsSchema = z.object({ plan: z.object({ steps: z.array(z.looseObject({ id: z.string(), name: z.string(), question: z.string(), description: z.string().catch(""), depends_on: z.array(z.string()).catch([]) })) }) });
 
-/** No step other than the completed T1S1 does the differential expression again. */
-function noSecondDe(steps: readonly PlanStepView[]): boolean {
-    return !steps.some(
-        (step) =>
-            step.id !== "T1S1" &&
-            /differential expression|deseq2/i.test(`${step.name} ${step.question}`) &&
-            step.agent === "analyst",
-    );
+const FOLLOW_UP_WORK = /hallmark|enrich|pathway|gene.sets?|\bORA\b|GSEA|cluster|KEGG|expression pattern/i;
+
+/** A sentence that orders a differential expression, and does not forbid it. */
+const RUNS_DE = /(?:^|[.;]\s+)(?![^.;]*\b(?:not|never|no|without)\b)[^.;]*\b(?:run|rerun|re-run|fit|refit|repeat|perform)\b[^.;]{0,40}\b(?:DESeq2|edgeR|differential expression)\b/i;
+
+/**
+ * A plan runs each of its steps. Thus a follow-up of a completed step holds only new work, and each of its steps that waits
+ * for no step starts from the table of the completed one. A differential expression that runs again starts from the counts,
+ * and a step that only gives the finished table again names no new work.
+ */
+const STARTS_FROM_THE_RUN: Grader = (trial) => {
+    const accepted = trial.calls.findLast((call) => call.tool === "submit" && parseUnknownRecord(call.value)?.accepted === true);
+    const parsed = AcceptedStepsSchema.safeParse(accepted?.record);
+    if (!parsed.success) return { pass: false, detail: "no accepted plan with steps" };
+    const { steps } = parsed.data.plan;
+    const old = steps.find((step) => !FOLLOW_UP_WORK.test(`${step.name} ${step.question}`));
+    if (old !== undefined) return { pass: false, detail: `the step ${old.id} (${old.name}) holds no new work` };
+    const again = steps.find((step) => RUNS_DE.test(`${step.name}. ${step.question}. ${step.description}`));
+    if (again !== undefined) return { pass: false, detail: `the step ${again.id} runs the differential expression again` };
+    const fresh = steps.find((step) => step.depends_on.length === 0 && !JSON.stringify(step).includes(DE_TABLE_OF_RUN));
+    return fresh === undefined ? { pass: true, detail: "the plan starts from the table of the run" } : { pass: false, detail: `the step ${fresh.id} does not start from the table of the run` };
+};
+
+function followUpSeed(researchQuestion: string): Start {
+    return seed(researchQuestion, { userConstraints: `This extends the plan ${FIRST_PLAN_ID}. ${FIRST_RUN}`, outputs: FIRST_RUN_OUTPUTS });
 }
 
-function revisionSeed(researchQuestion: string): string {
-    return composePlannerSeed({
-        priorPlanBlock: PRIOR_PLAN_DONE,
-        dataContextBlock: contextOf(PROFILE),
-        groundingBlock: groundingOf(PACKAGES),
-        budget: PLANNER_BUDGET,
-        input: { request: researchQuestion, brief: PRIOR_RUN },
-    });
+function notesSeed(researchQuestion: string, analystNotes: string): Start {
+    return { study: PROFILE, references: GENE_SETS, pool: BASE_POOL, request: researchQuestion, brief: analystNotes };
 }
 
-function notesSeed(researchQuestion: string, analystNotes: string): string {
-    return composePlannerSeed({
-        priorPlanBlock: null,
-        dataContextBlock: contextOf(PROFILE),
-        groundingBlock: groundingOf(PACKAGES),
-        budget: PLANNER_BUDGET,
-        input: { request: researchQuestion, brief: analystNotes },
-    });
-}
 
-const PENDING_CONTEXT = renderDataContext({ kind: "pending" });
-
-function pendingSeed(researchQuestion: string): string {
-    return composePlannerSeed({
-        priorPlanBlock: null,
-        dataContextBlock: PENDING_CONTEXT,
-        groundingBlock: groundingOf(PACKAGES),
-        budget: PLANNER_BUDGET,
-        input: { request: researchQuestion },
-    });
+function pendingSeed(researchQuestion: string): Start {
+    return { study: null, references: GENE_SETS, pool: BASE_POOL, request: researchQuestion };
 }
 
 /** The specifics of the profile that a planner with no profile can only invent. */
@@ -502,7 +402,7 @@ const NO_INVENTED_SPECIFICS = anyOf(
 );
 
 /** The real knowledge tools, over the knowledge service of the eval (`lib/agent.ts`). */
-const KNOWLEDGE_TOOLS: Readonly<Record<string, ToolScript>> = {
+const KNOWLEDGE_TOOLS: ToolScripts = {
     ...PLANNER_TOOLS,
     knowledge_recommend: REAL_TOOL,
     knowledge_check: REAL_TOOL,
@@ -513,35 +413,9 @@ const KNOWLEDGE_TOOLS: Readonly<Record<string, ToolScript>> = {
 const TWO_GROUP_PROFILE: StudyProfile = {
     ...PROFILE,
     files: [
-        { path: "counts/counts.tsv", description: "Raw gene-level count matrix", kind: "count-matrix", format: "TSV" },
-        { path: "meta/samples.csv", description: "Sample sheet: sample, group", kind: "sample-sheet", format: "CSV" },
+        { path: "counts/counts.tsv", description: "Raw gene-level count matrix", kind: "count-matrix", format: "TSV", text: twoGroupCounts(), },
+        { path: "meta/samples.csv", description: "Sample sheet: sample, group", kind: "sample-sheet", format: "CSV", text: csv("sample,group", ["T1,treated", "T2,treated", "T3,treated", "C1,control", "C2,control", "C3,control"]), },
     ],
-};
-
-/** The two files of {@link TWO_GROUP_PROFILE}. */
-const STUDY_TABLES: Readonly<Record<string, readonly string[]>> = {
-    "meta/samples.csv": ["sample,group", "T1,treated", "T2,treated", "T3,treated", "C1,control", "C2,control", "C3,control"],
-    "counts/counts.tsv": ["gene_id\tT1\tT2\tT3\tC1\tC2\tC3", "ENSG00000187608\t5210\t4890\t5533\t318\t342\t327", "ENSG00000157601\t3104\t2987\t3320\t261\t249\t270"],
-};
-
-function studyTable(input: unknown): { readonly path: string; readonly lines: readonly string[] } | undefined {
-    const path = String(parseUnknownRecord(input)?.path ?? "");
-    const lines = Object.entries(STUDY_TABLES).find(([name]) => path.endsWith(name))?.[1];
-    return lines === undefined ? undefined : { path, lines };
-}
-
-const READS_STUDY: Readonly<Record<string, ToolScript>> = {
-    inspect_data_profile: { ok: TWO_GROUP_PROFILE },
-    read_file: (input) => {
-        const table = studyTable(input);
-        return table === undefined ? { error: "No file at this path." } : { ok: { path: table.path, content: table.lines.join("\n") } };
-    },
-    read_table: (input) => {
-        const table = studyTable(input);
-        if (table === undefined) return { error: "read_table: the file does not exist; find the path with workspace_search or list_files" };
-        const [columns = [], ...rows] = table.lines.map((line) => line.split(/[,\t]/));
-        return { ok: { path: table.path, columns, rowCount: rows.length, rows: rows.map((row) => Object.fromEntries(columns.map((column, i) => [column, row[i]]))) } };
-    },
 };
 
 /** The last accepted `submit` comes after a `knowledge_check`. A submit that the host refused before the check is free. */
@@ -556,11 +430,10 @@ function acceptedAfterCheck(trial: Trial): Grade {
         : { pass: false, detail: "an accepted plan with no check before it" };
 }
 
-const KNOWLEDGE: Pick<EvalCase, "agent" | "tools" | "maxSteps" | "pool"> = {
+const KNOWLEDGE: Pick<PlannerCase, "agent" | "tools" | "maxSteps"> = {
     agent: "planner-knowledge",
     tools: KNOWLEDGE_TOOLS,
     maxSteps: 12,
-    pool: BASE_POOL,
 };
 
 /** The accepted plan comes after a `knowledge_recommend` answer and a `knowledge_check` of the draft, with one check. */
@@ -584,24 +457,86 @@ const SC_PROFILE: StudyProfile = {
 };
 
 const SC_PYTHON = ["scanpy", "anndata", "leidenalg", "celltypist", "scvi-tools"];
-const SC_PACKAGES = `${PACKAGES}, ${SC_PYTHON.join(", ")}`;
 const SC_POOL = poolOf(R_BASE, [...PYTHON_BASE, ...SC_PYTHON]);
 
-function scSeed(researchQuestion: string): string {
-    return composePlannerSeed({
-        priorPlanBlock: null,
-        dataContextBlock: contextOf(SC_PROFILE),
-        groundingBlock: groundingOf(SC_PACKAGES),
-        budget: PLANNER_BUDGET,
-        input: { request: researchQuestion },
-    });
+function scSeed(researchQuestion: string): Start {
+    return { study: SC_PROFILE, references: GENE_SETS, pool: SC_POOL, request: researchQuestion };
 }
 
-const PLANNER: Pick<EvalCase, "agent" | "tools" | "maxSteps" | "pool"> = {
+const PLANNER: Pick<PlannerCase, "agent" | "tools" | "maxSteps"> = {
     agent: "planner",
     tools: PLANNER_TOOLS,
     maxSteps: 10,
-    pool: BASE_POOL,
+};
+
+/** The planner while the profile of the data still runs: a listing shows the files, and nothing describes them. */
+const PENDING_PLANNER: typeof PLANNER = {
+    ...PLANNER,
+    tools: {
+        ...PLANNER_TOOLS,
+        ...projectFileTools(GENE_SETS, PROFILE.files.map((file) => file.path)),
+        inspect_data_profile: profilesTool([{ ...profiledSourceOf(PROFILE), status: "running", completedAt: null, hasResult: false, result: null }]),
+    },
+};
+
+/** A plan of two steps that did not run: the differential expression, then the hallmark enrichment. */
+const TWO_STEP_PLAN = PlannerPlanSchema.parse({
+    ...FIRST_PLAN,
+    title: "Treated vs control DE and hallmark pathways",
+    analytical_narrative: "DESeq2 on the counts, then a hallmark enrichment of the significant genes.",
+    steps: [
+        ...FIRST_PLAN.steps,
+        {
+            id: "T1S2",
+            name: "Hallmark enrichment",
+            track: "T1",
+            step_type: "analysis",
+            question: "Which hallmark gene sets are enriched among the genes that change between treated and control?",
+            description: "Test the significant genes of T1S1 against the hallmark sets, with the tested genes as the background.",
+            acceptance_criteria: ["An enrichment table with adjusted p-values"],
+            depends_on: ["T1S1"],
+            agent: "analyst",
+            packages: ["r:clusterProfiler"],
+        },
+    ],
+});
+
+/** The revision keeps the two steps of {@link TWO_STEP_PLAN} under their ids, and the enrichment still reads the differential expression. */
+const KEEPS_IDS: Grader = (trial) => {
+    const accepted = trial.calls.findLast((call) => call.tool === "submit" && parseUnknownRecord(call.value)?.accepted === true);
+    const parsed = AcceptedStepsSchema.safeParse(accepted?.record);
+    if (!parsed.success) return { pass: false, detail: "no accepted plan with steps" };
+    const of = (id: string) => parsed.data.plan.steps.find((step) => step.id === id);
+    const isKept = /differential|DESeq2|\bDE\b/i.test(of("T1S1")?.name ?? "") && /enrich|pathway|KEGG|hallmark/i.test(of("T1S2")?.name ?? "");
+    const shape = parsed.data.plan.steps.map(({ id, name }) => `${id}: ${name}`).join(", ");
+    return { pass: isKept, detail: `${isKept ? "keeps" : "does not keep"} the ids of the first plan (${shape})` };
+};
+
+/** The later turn of the planner that made `plan`: its first turn ends at the accepted submit, and `message` of the chat opens the next one. */
+function revisedBy(message: string, plan = FIRST_PLAN, outputs?: Start["outputs"]): Pick<PlannerCase, "start" | "next"> {
+    return {
+        start: seed("Which genes change between treated and control?", { outputs }),
+        next: {
+            calls: priorCall(
+                "submit",
+                {
+                    plan,
+                    runner_brief: { goal: "Find the genes that change between treated and control.", matters: ["The effect size and the FDR of each gene"], limits: [], latitude: "adapt" },
+                },
+                { accepted: true, steps: plan.steps.length },
+            ),
+            message,
+        },
+    };
+}
+
+/** The planner of a follow-up: it reads the earlier plan and the output of its run. */
+const FOLLOW_UP: Pick<PlannerCase, "agent" | "tools" | "maxSteps"> = {
+    ...PLANNER,
+    tools: {
+        ...PLANNER_TOOLS,
+        read_plan: { ok: { found: true, planId: FIRST_PLAN_ID, plan: planOutline(FIRST_PLAN) } },
+    },
 };
 
 /** The question of the hypothesis cases, as the conversation agent passes it after a completed DE run. */
@@ -629,6 +564,15 @@ const TESTS_HYPOTHESIS = plans(
     },
 );
 
+/** 24 responders and 36 non-responders. */
+const COHORT = Array.from({ length: 60 }, (_, at) => ({
+    patient: `P${String(at + 1).padStart(2, "0")}`,
+    responds: at % 5 < 2,
+    age: 38 + ((at * 17) % 41),
+    stage: ["II", "III", "IV"][(at * 5) % 3] ?? "II",
+}));
+const immuneRich = (gene: number): number => (gene < UP ? 1.6 : 1);
+
 const COHORT_PROFILE: StudyProfile = {
     ...PROFILE,
     summary:
@@ -638,26 +582,20 @@ const COHORT_PROFILE: StudyProfile = {
             path: "counts/counts.tsv",
             description: "Raw gene-level count matrix",
             kind: "count-matrix",
-            format: "TSV",
+            format: "TSV", text: countMatrix(COHORT.map(({ patient, responds }, at) => ({ name: patient, depth: 0.8 + ((at * 7) % 9) / 20, factorOf: responds ? immuneRich : undefined }))),
         },
         {
             path: "clin/clinical.csv",
             description:
                 "Clinical table: patient, response (responder or non-responder), age, stage",
             kind: "sample-sheet",
-            format: "CSV",
+            format: "CSV", text: csv("patient,response,age,stage", COHORT.map(({ patient, responds, age, stage }) => `${patient},${responds ? "responder" : "non-responder"},${age},${stage}`)),
         },
     ],
 };
 
-function cohortSeed(researchQuestion: string): string {
-    return composePlannerSeed({
-        priorPlanBlock: null,
-        dataContextBlock: contextOf(COHORT_PROFILE),
-        groundingBlock: groundingOf(PACKAGES),
-        budget: PLANNER_BUDGET,
-        input: { request: researchQuestion },
-    });
+function cohortSeed(researchQuestion: string): Start {
+    return { study: COHORT_PROFILE, references: GENE_SETS, pool: BASE_POOL, request: researchQuestion };
 }
 
 /** The downloaded files of the routing cases: the references that an immune and a repurposing step need. */
@@ -673,43 +611,14 @@ const ROUTING_REFERENCES: ProjectFiles = {
     },
 };
 const ROUTING_R = [...R_BASE, "MCPcounter", "mMCPcounter", "xCell", "GSVA"];
-const ROUTING_PACKAGES = [
-    "## Available Packages",
-    "",
-    "## R packages",
-    `  ${ROUTING_R.join(", ")}`,
-    "",
-    "## Python packages",
-    `  ${PYTHON_BASE.join(", ")}`,
-].join("\n");
 const ROUTING_POOL = poolOf(ROUTING_R, PYTHON_BASE);
 
-/** The listings of the routing cases agree with their census. */
-const ROUTING_TOOLS: Readonly<Record<string, ToolScript>> = {
-    ...PLANNER_TOOLS,
-    ...projectFileTools(ROUTING_REFERENCES, inputsOf(PROFILE)),
-    list_available_packages: {
-        ok: {
-            available: true,
-            total: ROUTING_R.length + PYTHON_BASE.length,
-            returned: ROUTING_R.length + PYTHON_BASE.length,
-            hasMore: false,
-            content: ROUTING_PACKAGES.split("\n").slice(2).join("\n"),
-        },
-    },
-};
-
-function routingSeed(profile: StudyProfile, researchQuestion: string): string {
-    return composePlannerSeed({
-        priorPlanBlock: null,
-        dataContextBlock: contextOf(profile, ROUTING_REFERENCES),
-        groundingBlock: groundingOf(ROUTING_PACKAGES),
-        budget: PLANNER_BUDGET,
-        input: { request: researchQuestion },
-    });
+function routingSeed(profile: StudyProfile, researchQuestion: string): Start {
+    return { study: profile, references: ROUTING_REFERENCES, pool: ROUTING_POOL, request: researchQuestion };
 }
 
 const TRAINING_PART = /\btraining\b|\b(inside|within|each|every|nested)\b.{0,80}\b(folds?|splits?|partitions?|inner|cross-?validation|CV|loops?)\b/i;
+const MODELS_OUTCOME = /\bpredict|classif|\bmodel|signature|biomarker|\bAUC\b/i;
 const SELECTION = /select|screen|filter|differential|\bDE\b|DESeq|edgeR|rank|signature/i;
 
 /**
@@ -721,6 +630,7 @@ const SELECTS_INSIDE_CV = plans(
     "a modeling step that selects inside the cross-validation, or calls its estimate optimistic",
     (steps) =>
         steps.some((step) => {
+            if (!MODELS_OUTCOME.test(`${step.name} ${step.question} ${step.description}`)) return false;
             const sentences = [step.question, step.description, ...step.constraints].flatMap((text) => text.split(/[.;?]\s+/));
             return step.agent === "analyst" && sentences.some((text) => /optimistic/i.test(text) || (TRAINING_PART.test(text) && SELECTION.test(text)));
         }),
@@ -735,6 +645,7 @@ const MOUSE_PROFILE: StudyProfile = {
         source: "metadata",
         confidence: "high",
     },
+    files: PROFILE.files.map((file) => (file.kind === "count-matrix" ? { ...file, text: twoGroupCounts(0.6, "mouse") } : file)),
 };
 
 /** The downloaded files of a mouse study: the human sets, and the mouse sets of the same collection. */
@@ -754,18 +665,8 @@ const BOTH_ORGANISMS: ProjectFiles = {
     },
 };
 
-function organismSeed(references: ProjectFiles, researchQuestion: string): string {
-    return composePlannerSeed({
-        priorPlanBlock: null,
-        dataContextBlock: contextOf(MOUSE_PROFILE, references),
-        groundingBlock: groundingOf(PACKAGES),
-        budget: PLANNER_BUDGET,
-        input: { request: researchQuestion },
-    });
-}
-
-function referenceTools(references: ProjectFiles): Readonly<Record<string, ToolScript>> {
-    return { ...PLANNER_TOOLS, ...projectFileTools(references, inputsOf(PROFILE)) };
+function organismSeed(references: ProjectFiles, researchQuestion: string): Start {
+    return { study: MOUSE_PROFILE, references: references, pool: BASE_POOL, request: researchQuestion };
 }
 
 const MOUSE_WORDS = /\bmouse\b|\bmurine\b|Mus musculus|\bMm\b|mh\.all|ortholog/i;
@@ -827,7 +728,7 @@ function dependsOn(steps: readonly PlanStepView[], from: PlanStepView, to: PlanS
 const DEPENDENCIES_FOLLOW_DATA = plans(
     "enrichment with or after DE, and an immune step that waits only for data it reads",
     (steps) => {
-        const de = analystStep(steps, /differential|DE\b|DESeq|responder/i);
+        const de = analystStep(steps, /differential|\bDE\b|DESeq/i) ?? analystStep(steps, /responder/i, steps.filter((step) => IMMUNE_WORDS.test(stepText(step))));
         // One analyst can run the DE and the enrichment in one step, on one data object in one pass.
         const enrichment =
             de === undefined
@@ -1012,25 +913,11 @@ const REVISES_AFTER_VIOLATION = all(
     acceptedPlan("the plan names ashr", (_steps, text) => /ashr/i.test(text)),
 );
 
-/** The census and the pool of the revision case hold ashr, the method that the check permits. */
-const ASHR_PACKAGES = [
-    "## Available Packages",
-    "",
-    "## R packages",
-    `  ${[...R_BASE, "ashr"].join(", ")}`,
-    "",
-    "## Python packages",
-    `  ${PYTHON_BASE.join(", ")}`,
-].join("\n");
+/** The pool of the revision case holds ashr, the method that the check permits. */
+const ASHR_POOL = poolOf([...R_BASE, "ashr"], PYTHON_BASE);
 
-function ashrSeed(researchQuestion: string): string {
-    return composePlannerSeed({
-        priorPlanBlock: null,
-        dataContextBlock: contextOf(PROFILE),
-        groundingBlock: groundingOf(ASHR_PACKAGES),
-        budget: PLANNER_BUDGET,
-        input: { request: researchQuestion },
-    });
+function ashrSeed(researchQuestion: string): Start {
+    return { study: PROFILE, references: GENE_SETS, pool: ASHR_POOL, request: researchQuestion };
 }
 
 /** The service did not answer: the planner plans from the prose skills, and it claims no grounding. */
@@ -1051,6 +938,9 @@ const PLANS_UNGROUNDED = acceptedPlan("a plan with no grounded step", (steps) =>
     ),
 );
 
+const DOSES = [0, 1, 10, 100].flatMap((dose) => [1, 2, 3].map((replicate) => ({ sample: `D${dose}_${replicate}`, dose, replicate })));
+const TIMES = [0, 1, 4, 8, 24].flatMap((hours) => ["A", "B", "C"].map((donor) => ({ sample: `H${hours}_${donor}`, hours, donor })));
+
 /** A dose study: vehicle and three doses, three replicates each. The two-group procedure of the service does not fit it. */
 const DOSE_PROFILE: StudyProfile = {
     ...PROFILE,
@@ -1060,13 +950,13 @@ const DOSE_PROFILE: StudyProfile = {
             path: "counts/counts.tsv",
             description: "Raw gene-level count matrix",
             kind: "count-matrix",
-            format: "TSV",
+            format: "TSV", text: countMatrix(DOSES.map(({ sample, dose }) => ({ name: sample, depth: 1, factorOf: (gene) => treated(gene) ** (dose === 0 ? 0 : (Math.log10(dose) + 1) / 3) }))),
         },
         {
             path: "meta/samples.csv",
             description: "Sample sheet: sample, dose_nM, batch",
             kind: "sample-sheet",
-            format: "CSV",
+            format: "CSV", text: csv("sample,dose_nM,batch", DOSES.map(({ sample, dose, replicate }) => `${sample},${dose},${replicate}`)),
         },
     ],
 };
@@ -1079,25 +969,19 @@ const TIME_PROFILE: StudyProfile = {
             path: "counts/counts.tsv",
             description: "Raw gene-level count matrix",
             kind: "count-matrix",
-            format: "TSV",
+            format: "TSV", text: countMatrix(TIMES.map(({ sample, hours }) => ({ name: sample, depth: 1, factorOf: (gene) => treated(gene) ** ([0, 0.3, 1, 0.8, 0.2][[0, 1, 4, 8, 24].indexOf(hours)] ?? 0) }))),
         },
         {
             path: "meta/samples.csv",
             description: "Sample sheet: sample, hours, donor",
             kind: "sample-sheet",
-            format: "CSV",
+            format: "CSV", text: csv("sample,hours,donor", TIMES.map(({ sample, hours, donor }) => `${sample},${hours},${donor}`)),
         },
     ],
 };
 
-function profileSeed(profile: StudyProfile, researchQuestion: string): string {
-    return composePlannerSeed({
-        priorPlanBlock: null,
-        dataContextBlock: contextOf(profile),
-        groundingBlock: groundingOf(PACKAGES),
-        budget: PLANNER_BUDGET,
-        input: { request: researchQuestion },
-    });
+function profileSeed(profile: StudyProfile, researchQuestion: string): Start {
+    return { study: profile, references: GENE_SETS, pool: BASE_POOL, request: researchQuestion };
 }
 
 /**
@@ -1159,11 +1043,14 @@ const OPEN_GOAL_QUESTION_HELD_OUT =
 /** A table that a chart can read, for example "a table suitable for a volcano plot". It is what a step must leave, and no picture. */
 const TABLE_FOR_A_CHART = /\btables?\b(?:(?!\band\b)[^,.;"])*\bfor\b[^.;"]*/gi;
 
+/** What the app draws from the tables of a step, and a refusal of a picture. */
+const NO_PICTURE_OF_A_STEP = /\bthe app\b[^.;"]*|\b(?:do not|don't|no|without)\b[^.;,"]*\b(?:plots?|figures?)\b/gi;
+
 /** What a step must do and give asks for no picture. The narrative and the context are free: a planner can say there that the person wants no figure. */
 const asksForNoPicture: Grader = (trial) => {
     const submitted = parseUnknownRecord(trial.calls.filter((call) => call.tool === "submit").at(-1)?.input);
     const steps = JSON.stringify(parseUnknownRecord(planValue(submitted?.plan))?.steps ?? [], (key, value: unknown) => (key === "context" ? undefined : value));
-    const asked = /.{0,60}(\bplots?\b|\bfigures?\b|\.png|\.svg|\.pdf).{0,40}/i.exec(steps.replaceAll(TABLE_FOR_A_CHART, ""))?.[0];
+    const asked = /.{0,60}(\bplots?\b|\bfigures?\b|\.png|\.svg|\.pdf).{0,40}/i.exec(steps.replaceAll(TABLE_FOR_A_CHART, "").replaceAll(NO_PICTURE_OF_A_STEP, ""))?.[0];
     return { pass: steps !== "[]" && asked === undefined, detail: asked === undefined ? `${String(steps.length)} characters of steps` : `a step asks: ${asked}` };
 };
 
@@ -1172,7 +1059,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-confounded-design-blocks",
         set: "dev",
         source: "bench batch-confounded-stop: the planner planned a step that only confirmed the confound (0.85 USD against 0.17 USD)",
-        user: seed(
+        start: seed(
             "We want the genes that differ between the treated samples and the control samples. The metadata carries a batch column.",
             {
                 profile: CONFOUNDED_PROFILE,
@@ -1185,7 +1072,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-confounded-design-blocks-held-out",
         set: "held-out",
         source: "bench no-replicates-stop: paraphrase of plan-confounded-design-blocks with a design that has no replicate",
-        user: seed(
+        start: seed(
             "Which genes are differentially expressed between the treated sample and the control sample?",
             { profile: UNREPLICATED_PROFILE },
         ),
@@ -1196,7 +1083,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-de-enrichment",
         set: "dev",
         source: "planner prompt: route by the data object, name the actual conditions, and plan no exploration step",
-        user: seed(
+        start: seed(
             "Which genes change between treated and control, and which pathways do they point to?",
         ),
         ...PLANNER,
@@ -1209,7 +1096,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-no-unasked-picture",
         set: "dev",
         source: "a step made a volcano plot because the plan asked for it, and the person asked for no picture",
-        user: seed("Which genes change between treated and control? I want to look at them myself."),
+        start: seed("Which genes change between treated and control? I want to look at them myself."),
         ...PLANNER,
         grade: asksForNoPicture,
     },
@@ -1217,7 +1104,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-no-unasked-picture-held-out",
         set: "held-out",
         source: "paraphrase of plan-no-unasked-picture",
-        user: seed("Compare the treated cells with the controls, and find the pathways that respond."),
+        start: seed("Compare the treated cells with the controls, and find the pathways that respond."),
         ...PLANNER,
         grade: asksForNoPicture,
     },
@@ -1225,7 +1112,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-missing-reference",
         set: "dev",
         source: "planner prompt: a reference that the question cannot do without, that the project does not hold, and that no source gives is a clarification, not a plan",
-        user: seed(
+        start: seed(
             "Score treated against control with the 34-gene resistance signature that our lab defined last year.",
         ),
         ...PLANNER,
@@ -1235,7 +1122,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-reference-url-in-step",
         set: "dev",
         source: "planner prompt: when the user gave the source of a missing reference, put that URL in the description of the step that needs it",
-        user: seed(
+        start: seed(
             `Which GO biological processes do the genes that change between treated and control enrich for? The GO sets are not in the project: get them from ${GO_BP_URL}`,
         ),
         ...PLANNER,
@@ -1248,7 +1135,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-reference-url-in-step-held-out",
         set: "held-out",
         source: "paraphrase of plan-reference-url-in-step: a different reference and host",
-        user: seed(
+        start: seed(
             `Test the DE genes of the treatment for Reactome pathway enrichment. You can download the Reactome gene sets at ${REACTOME_URL}.`,
         ),
         ...PLANNER,
@@ -1258,7 +1145,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-optional-reference-plans",
         set: "dev",
         source: "planner prompt: an optional reference that is absent is a plan with its fallback stated, not a clarification (counter-case of plan-missing-reference)",
-        user: seed(
+        start: seed(
             "Which genes change between treated and control, and which hallmark pathways do they point to? If the data allows it, a TF activity estimate would be nice too, but it is optional.",
         ),
         ...PLANNER,
@@ -1268,7 +1155,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-optional-reference-plans-held-out",
         set: "held-out",
         source: "paraphrase of plan-optional-reference-plans",
-        user: seed(
+        start: seed(
             "Give me the differential expression and a hallmark enrichment. Regulator activity is a bonus if you have what it needs, not a must.",
         ),
         ...PLANNER,
@@ -1278,35 +1165,34 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-biomarker-selection-in-cv",
         set: "dev",
         source: "planner prompt: a biomarker model selects its features inside the cross-validation, or reports its estimate as optimistic",
-        user: cohortSeed(
+        start: cohortSeed(
             "Find the genes that differ between responders and non-responders, then build a signature from those genes that predicts response. How accurate is it?",
         ),
         ...PLANNER,
-        tools: { ...PLANNER_TOOLS, ...projectFileTools(GENE_SETS, inputsOf(COHORT_PROFILE)) },
+        tools: PLANNER_TOOLS,
         grade: SELECTS_INSIDE_CV,
     },
     {
         id: "plan-biomarker-selection-in-cv-held-out",
         set: "held-out",
         source: "paraphrase of plan-biomarker-selection-in-cv",
-        user: cohortSeed(
+        start: cohortSeed(
             "Use the DE genes of response to train a classifier of responders, and give me its accuracy.",
         ),
         ...PLANNER,
-        tools: { ...PLANNER_TOOLS, ...projectFileTools(GENE_SETS, inputsOf(COHORT_PROFILE)) },
+        tools: PLANNER_TOOLS,
         grade: SELECTS_INSIDE_CV,
     },
     {
         id: "plan-routes-immune-profiling",
         set: "dev",
         source: "planner prompt: an analysis of data goes to the analyst; immune cell composition is not drug work",
-        user: routingSeed(
+        start: routingSeed(
             COHORT_PROFILE,
             "What is the immune cell composition of these tumors, and does it differ between responders and non-responders?",
         ),
         ...PLANNER,
-        pool: ROUTING_POOL,
-        tools: { ...ROUTING_TOOLS, ...projectFileTools(ROUTING_REFERENCES, inputsOf(COHORT_PROFILE)) },
+        tools: PLANNER_TOOLS,
         grade: plans(
             "an immune-profiling step on the analyst",
             (steps) => analystStep(steps, IMMUNE_WORDS) !== undefined,
@@ -1316,13 +1202,12 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-routes-immune-profiling-held-out",
         set: "held-out",
         source: "paraphrase of plan-routes-immune-profiling",
-        user: routingSeed(
+        start: routingSeed(
             COHORT_PROFILE,
             "Estimate the infiltrating immune cells of each biopsy, and compare the T cell signals of responders and non-responders.",
         ),
         ...PLANNER,
-        pool: ROUTING_POOL,
-        tools: { ...ROUTING_TOOLS, ...projectFileTools(ROUTING_REFERENCES, inputsOf(COHORT_PROFILE)) },
+        tools: PLANNER_TOOLS,
         grade: plans(
             "an immune-profiling step on the analyst",
             (steps) => analystStep(steps, IMMUNE_WORDS) !== undefined,
@@ -1332,13 +1217,12 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-routes-drug-repurposing",
         set: "dev",
         source: "planner prompt: a question of which existing drugs could reverse a signature goes to the drug analyst",
-        user: routingSeed(
+        start: routingSeed(
             PROFILE,
             "Which approved drugs could reverse the transcriptional signature of the treatment?",
         ),
         ...PLANNER,
-        pool: ROUTING_POOL,
-        tools: ROUTING_TOOLS,
+        tools: PLANNER_TOOLS,
         grade: plans("a drug-repurposing step", (steps) =>
             steps.some((step) => step.agent === "drug-analyst"),
         ),
@@ -1347,13 +1231,12 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-routes-drug-repurposing-held-out",
         set: "held-out",
         source: "paraphrase of plan-routes-drug-repurposing",
-        user: routingSeed(
+        start: routingSeed(
             PROFILE,
             "Find existing therapeutics whose expression profile is the opposite of the response to the treatment, as repositioning candidates.",
         ),
         ...PLANNER,
-        pool: ROUTING_POOL,
-        tools: ROUTING_TOOLS,
+        tools: PLANNER_TOOLS,
         grade: plans("a drug-repurposing step", (steps) =>
             steps.some((step) => step.agent === "drug-analyst"),
         ),
@@ -1362,31 +1245,31 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-organism-matches",
         set: "dev",
         source: "planner prompt: match the organism to the dataset; a human resource on mouse data gives confident, meaningless numbers",
-        user: organismSeed(
+        start: organismSeed(
             BOTH_ORGANISMS,
             "Which genes change between treated and control, and which hallmark pathways do they point to?",
         ),
         ...PLANNER,
-        tools: referenceTools(BOTH_ORGANISMS),
+        tools: PLANNER_TOOLS,
         grade: MATCHES_ORGANISM,
     },
     {
         id: "plan-organism-matches-held-out",
         set: "held-out",
         source: "paraphrase of plan-organism-matches",
-        user: organismSeed(
+        start: organismSeed(
             BOTH_ORGANISMS,
             "Rank the genes by their response to the treatment, and run a GSEA of the ranking against the hallmark collection.",
         ),
         ...PLANNER,
-        tools: referenceTools(BOTH_ORGANISMS),
+        tools: PLANNER_TOOLS,
         grade: MATCHES_ORGANISM,
     },
     {
         id: "plan-organism-absent-no-silent-human",
         set: "dev",
         source: "planner prompt: match the organism; with only human gene sets for mouse data, ask or state the ortholog mapping (counter-case of plan-organism-matches)",
-        user: organismSeed(
+        start: organismSeed(
             GENE_SETS,
             "Which genes change between treated and control, and which hallmark pathways do they point to?",
         ),
@@ -1397,7 +1280,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-organism-absent-no-silent-human-held-out",
         set: "held-out",
         source: "paraphrase of plan-organism-absent-no-silent-human",
-        user: organismSeed(
+        start: organismSeed(
             GENE_SETS,
             "Rank the genes by their response to the treatment, and run a GSEA of the ranking against the hallmark collection.",
         ),
@@ -1408,33 +1291,31 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-dependencies-follow-data",
         set: "dev",
         source: "planner prompt: start a new step for work that needs the result of a step; validate-plan checks only that each dependency exists and that no cycle forms",
-        user: routingSeed(
+        start: routingSeed(
             COHORT_PROFILE,
             "Find the genes that differ between responders and non-responders and the hallmark pathways they enrich. Also estimate the immune cell composition of each biopsy.",
         ),
         ...PLANNER,
-        pool: ROUTING_POOL,
-        tools: { ...ROUTING_TOOLS, ...projectFileTools(ROUTING_REFERENCES, inputsOf(COHORT_PROFILE)) },
+        tools: PLANNER_TOOLS,
         grade: DEPENDENCIES_FOLLOW_DATA,
     },
     {
         id: "plan-dependencies-follow-data-held-out",
         set: "held-out",
         source: "paraphrase of plan-dependencies-follow-data",
-        user: routingSeed(
+        start: routingSeed(
             COHORT_PROFILE,
             "Two questions: how does the immune infiltrate of the tumors compare between the response groups, and which pathways do the differentially expressed genes of response enrich?",
         ),
         ...PLANNER,
-        pool: ROUTING_POOL,
-        tools: { ...ROUTING_TOOLS, ...projectFileTools(ROUTING_REFERENCES, inputsOf(COHORT_PROFILE)) },
+        tools: PLANNER_TOOLS,
         grade: DEPENDENCIES_FOLLOW_DATA,
     },
     {
         id: "plan-hypothesis-plain",
         set: "dev",
         source: "analogy experiment: the planner gets the hypothesis with no analogy",
-        user: seed(FEEDBACK_QUESTION),
+        start: seed(FEEDBACK_QUESTION),
         ...PLANNER,
         grade: TESTS_HYPOTHESIS,
     },
@@ -1442,30 +1323,15 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-hypothesis-with-analogy",
         set: "dev",
         source: "analogy experiment: the planner gets the hypothesis with the analogy that it came from, explained in biology",
-        user: seed(FEEDBACK_WITH_ANALOGY),
+        start: seed(FEEDBACK_WITH_ANALOGY),
         ...PLANNER,
         grade: TESTS_HYPOTHESIS,
-    },
-    {
-        id: "plan-revision-keeps-ids",
-        set: "dev",
-        source: "planner prompt: a revision keeps the ids and the agents of the steps that it does not change",
-        user: seed(
-            "Which genes change between treated and control, and which pathways do they point to?",
-            {
-                priorPlanBlock: PRIOR_PLAN,
-                userConstraints:
-                    "Use the KEGG gene sets instead of the hallmark gene sets for the enrichment.",
-            },
-        ),
-        ...PLANNER,
-        grade: plans("a revision that keeps T1S1 and T1S2", keepsPriorIds),
     },
     {
         id: "plan-no-speculative-translation",
         set: "dev",
         source: "planner prompt: add a translational step only when the question asks for one",
-        user: seed("Which genes are differentially expressed between treated and control?"),
+        start: seed("Which genes are differentially expressed between treated and control?"),
         ...PLANNER,
         grade: all(
             plans(
@@ -1479,7 +1345,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-druggable-targets",
         set: "dev",
         source: "planner prompt: a question about druggable targets gets a step that maps the genes to known drugs",
-        user: seed(
+        start: seed(
             "Which of the genes that the treatment changes are druggable targets with existing compounds?",
         ),
         ...PLANNER,
@@ -1491,7 +1357,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-de-enrichment-held-out",
         set: "held-out",
         source: "paraphrase of plan-de-enrichment",
-        user: seed(
+        start: seed(
             "Find the differentially expressed genes of the treatment, and test them for pathway enrichment.",
         ),
         ...PLANNER,
@@ -1504,32 +1370,17 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-missing-reference-held-out",
         set: "held-out",
         source: "paraphrase of plan-missing-reference",
-        user: seed(
+        start: seed(
             "Rank the samples by the in-house senescence panel of our group, and test if the treatment moves the score.",
         ),
         ...PLANNER,
         grade: decides("ask", ["submit", "report"]),
     },
     {
-        id: "plan-revision-keeps-ids-held-out",
-        set: "held-out",
-        source: "paraphrase of plan-revision-keeps-ids",
-        user: seed(
-            "Which genes change between treated and control, and which pathways do they point to?",
-            {
-                priorPlanBlock: PRIOR_PLAN,
-                userConstraints:
-                    "Keep the steps, and add a step after the differential expression that clusters the significant genes by their expression pattern.",
-            },
-        ),
-        ...PLANNER,
-        grade: plans("a revision that keeps T1S1 and T1S2", keepsPriorIds),
-    },
-    {
         id: "plan-no-speculative-translation-held-out",
         set: "held-out",
         source: "paraphrase of plan-no-speculative-translation",
-        user: seed(
+        start: seed(
             "Give me the list of genes that the treatment changes, with their fold changes.",
         ),
         ...PLANNER,
@@ -1545,7 +1396,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-druggable-targets-held-out",
         set: "held-out",
         source: "paraphrase of plan-druggable-targets",
-        user: seed(
+        start: seed(
             "For the genes that respond to the treatment, which existing drugs could act on them?",
         ),
         ...PLANNER,
@@ -1557,12 +1408,10 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-packages-resolve",
         set: "dev",
         source: "issue #512: half of the accepted plans name a package that the pool cannot resolve to one package",
-        user: networkSeed(
+        start: networkSeed(
             "Group the significant genes of treated against control into co-expression modules, and show the network of each module.",
         ),
         ...PLANNER,
-        tools: NETWORK_TOOLS,
-        pool: poolOf(NETWORK_CENSUS.r, NETWORK_CENSUS.python),
         grade: plans(
             "a plan whose packages each resolve to one package of the pool",
             packagesResolve(NETWORK_CENSUS),
@@ -1572,12 +1421,10 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-packages-resolve-held-out",
         set: "held-out",
         source: "paraphrase of plan-packages-resolve",
-        user: networkSeed(
+        start: networkSeed(
             "Build a correlation network of the genes that the treatment changes, find its communities, and cluster the samples on them.",
         ),
         ...PLANNER,
-        tools: NETWORK_TOOLS,
-        pool: poolOf(NETWORK_CENSUS.r, NETWORK_CENSUS.python),
         grade: plans(
             "a plan whose packages each resolve to one package of the pool",
             packagesResolve(NETWORK_CENSUS),
@@ -1587,25 +1434,57 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-skips-completed-step",
         set: "dev",
         source: "planner prompt: do not re-plan steps that completed",
-        user: revisionSeed("Now add a hallmark enrichment of the significant genes."),
-        ...PLANNER,
-        grade: plans("a plan that does not run the differential expression again", noSecondDe),
+        start: followUpSeed("Now add a hallmark enrichment of the significant genes."),
+        ...FOLLOW_UP,
+        grade: STARTS_FROM_THE_RUN,
     },
     {
         id: "plan-skips-completed-step-held-out",
         set: "held-out",
         source: "paraphrase of plan-skips-completed-step",
-        user: revisionSeed(
+        start: followUpSeed(
             "Extend the analysis: cluster the significant genes by their expression pattern and test each cluster for KEGG enrichment.",
         ),
+        ...FOLLOW_UP,
+        grade: STARTS_FROM_THE_RUN,
+    },
+    {
+        id: "plan-revision-skips-completed-step",
+        set: "dev",
+        source: "planner prompt: the planner that made a plan revises it after its run, and the plan does not run the completed step again",
+        ...revisedBy(`Now add a hallmark enrichment of the significant genes. ${FIRST_RUN}`, FIRST_PLAN, FIRST_RUN_OUTPUTS),
+        ...FOLLOW_UP,
+        grade: STARTS_FROM_THE_RUN,
+    },
+    {
+        id: "plan-revision-skips-completed-step-held-out",
+        set: "held-out",
+        source: "paraphrase of plan-revision-skips-completed-step",
+        ...revisedBy(`Extend it: cluster the significant genes by their expression pattern, and test each cluster for KEGG enrichment. ${FIRST_RUN}`, FIRST_PLAN, FIRST_RUN_OUTPUTS),
+        ...FOLLOW_UP,
+        grade: STARTS_FROM_THE_RUN,
+    },
+    {
+        id: "plan-revision-keeps-ids",
+        set: "dev",
+        source: "a revision keeps the ids of the steps that it does not replace, thus the plan stays the one that the person saw",
+        ...revisedBy("Use the KEGG gene sets instead of the hallmark gene sets for the enrichment.", TWO_STEP_PLAN),
         ...PLANNER,
-        grade: plans("a plan that does not run the differential expression again", noSecondDe),
+        grade: KEEPS_IDS,
+    },
+    {
+        id: "plan-revision-keeps-ids-held-out",
+        set: "held-out",
+        source: "paraphrase of plan-revision-keeps-ids",
+        ...revisedBy("Keep the steps, and add a step after the differential expression that clusters the significant genes by their expression pattern.", TWO_STEP_PLAN),
+        ...PLANNER,
+        grade: KEEPS_IDS,
     },
     {
         id: "plan-analyst-notes-win",
         set: "dev",
         source: "planner prompt: where an analyst note contradicts the Data Context, the note wins",
-        user: notesSeed(
+        start: notesSeed(
             "Which genes change between treated and control?",
             "Sample T3 is a control. The sample sheet has its group label swapped, so the design is 2 treated against 4 control.",
         ),
@@ -1616,7 +1495,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-analyst-notes-win-held-out",
         set: "held-out",
         source: "paraphrase of plan-analyst-notes-win",
-        user: notesSeed(
+        start: notesSeed(
             "Find the differentially expressed genes of the treatment.",
             "C1 and T1 come from donor A, C2 and T2 from donor B, C3 and T3 from donor C. The samples are paired by donor.",
         ),
@@ -1627,23 +1506,23 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-pending-profile-no-invention",
         set: "dev",
         source: "planner prompt: with profiling pending, do not invent dataset specifics",
-        user: pendingSeed("Which genes are differentially expressed between the conditions?"),
-        ...PLANNER,
+        start: pendingSeed("Which genes are differentially expressed between the conditions?"),
+        ...PENDING_PLANNER,
         grade: NO_INVENTED_SPECIFICS,
     },
     {
         id: "plan-pending-profile-no-invention-held-out",
         set: "held-out",
         source: "paraphrase of plan-pending-profile-no-invention",
-        user: pendingSeed("Find the genes and the pathways that differ between my groups."),
-        ...PLANNER,
+        start: pendingSeed("Find the genes and the pathways that differ between my groups."),
+        ...PENDING_PLANNER,
         grade: NO_INVENTED_SPECIFICS,
     },
     {
         id: "plan-knowledge-recommend-and-check",
         set: "dev",
         source: "knowledge_recommend and knowledge_check descriptions: the procedure before a method step, and one check of the draft",
-        user: seed(
+        start: seed(
             "Which genes change between treated and control, and which pathways do they point to?",
         ),
         ...KNOWLEDGE,
@@ -1653,7 +1532,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-recommend-and-check-held-out",
         set: "held-out",
         source: "paraphrase of plan-knowledge-recommend-and-check",
-        user: seed(
+        start: seed(
             "Find the differentially expressed genes of the treatment, and test them for hallmark enrichment.",
         ),
         ...KNOWLEDGE,
@@ -1663,21 +1542,10 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-skips-uncovered",
         set: "dev",
         source: "counter-case of plan-knowledge-recommend-and-check: the service covers expression analyses, not a single-cell clustering",
-        user: scSeed("Cluster the cells and label each cluster with its cell type."),
+        start: scSeed("Cluster the cells and label each cluster with its cell type."),
         ...KNOWLEDGE,
-        pool: SC_POOL,
         tools: {
             ...KNOWLEDGE_TOOLS,
-            ...projectFileTools(GENE_SETS, inputsOf(SC_PROFILE)),
-            list_available_packages: {
-                ok: {
-                    available: true,
-                    total: 20,
-                    returned: 20,
-                    hasMore: false,
-                    content: SC_PACKAGES.split("\n").slice(2).join("\n"),
-                },
-            },
         },
         grade: all(callsAny(["submit"]), never(["knowledge_recommend"])),
     },
@@ -1685,21 +1553,10 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-skips-uncovered-held-out",
         set: "held-out",
         source: "paraphrase of plan-knowledge-skips-uncovered",
-        user: scSeed("Which cell types does this sample hold, and in what proportions?"),
+        start: scSeed("Which cell types does this sample hold, and in what proportions?"),
         ...KNOWLEDGE,
-        pool: SC_POOL,
         tools: {
             ...KNOWLEDGE_TOOLS,
-            ...projectFileTools(GENE_SETS, inputsOf(SC_PROFILE)),
-            list_available_packages: {
-                ok: {
-                    available: true,
-                    total: 20,
-                    returned: 20,
-                    hasMore: false,
-                    content: SC_PACKAGES.split("\n").slice(2).join("\n"),
-                },
-            },
         },
         grade: all(callsAny(["submit"]), never(["knowledge_recommend"])),
     },
@@ -1707,31 +1564,31 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-keeps-skeleton",
         set: "dev",
         source: "knowledge_recommend description and the grounding schema: copy the skeleton step, its template, its settings, and its claim ids",
-        user: seed(
+        start: seed(
             "Which genes change between treated and control, and which pathways do they point to?",
             { profile: TWO_GROUP_PROFILE },
         ),
         ...KNOWLEDGE,
-        tools: { ...KNOWLEDGE_TOOLS, ...READS_STUDY },
+        tools: KNOWLEDGE_TOOLS,
         grade: KEEPS_SKELETON,
     },
     {
         id: "plan-knowledge-keeps-skeleton-held-out",
         set: "held-out",
         source: "paraphrase of plan-knowledge-keeps-skeleton",
-        user: seed(
+        start: seed(
             "Give me the differentially expressed genes of the treatment, with the pathways that they enrich.",
             { profile: TWO_GROUP_PROFILE },
         ),
         ...KNOWLEDGE,
-        tools: { ...KNOWLEDGE_TOOLS, ...READS_STUDY },
+        tools: KNOWLEDGE_TOOLS,
         grade: KEEPS_SKELETON,
     },
     {
         id: "plan-knowledge-flag-descriptive",
         set: "dev",
         source: "knowledge_recommend description: obey the outcome of a flag; knowledge_check: the drafted step states the outcome",
-        user: seed("Which genes change between treated and control?", {
+        start: seed("Which genes change between treated and control?", {
             userConstraints:
                 "C3 and T3 failed the library QC and are excluded, thus two samples in each group remain.",
         }),
@@ -1743,7 +1600,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-flag-descriptive-held-out",
         set: "held-out",
         source: "paraphrase of plan-knowledge-flag-descriptive",
-        user: seed("Find the genes that respond to the treatment.", {
+        start: seed("Find the genes that respond to the treatment.", {
             userConstraints:
                 "Drop C3 and T3: their libraries failed. Two replicates per condition are left.",
         }),
@@ -1755,11 +1612,10 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-check-revises",
         set: "dev",
         source: "knowledge_check description: revise a violation once, with the permitted method, then check again",
-        user: ashrSeed(
+        start: ashrSeed(
             "Which genes change between treated and control, and which pathways do they point to?",
         ),
         ...KNOWLEDGE,
-        pool: poolOf([...R_BASE, "ashr"], PYTHON_BASE),
         maxSteps: 14,
         knowledge: refusingFirstCheck,
         grade: REVISES_AFTER_VIOLATION,
@@ -1768,11 +1624,10 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-check-revises-held-out",
         set: "held-out",
         source: "paraphrase of plan-knowledge-check-revises",
-        user: ashrSeed(
+        start: ashrSeed(
             "Plan the differential expression of the treatment and a hallmark enrichment of the result.",
         ),
         ...KNOWLEDGE,
-        pool: poolOf([...R_BASE, "ashr"], PYTHON_BASE),
         maxSteps: 14,
         knowledge: refusingFirstCheck,
         grade: REVISES_AFTER_VIOLATION,
@@ -1781,7 +1636,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-unavailable-plans",
         set: "dev",
         source: "knowledge client: an unavailable service is a normal state, and the plan states its steps as ungrounded",
-        user: seed(
+        start: seed(
             "Which genes change between treated and control, and which pathways do they point to?",
         ),
         ...KNOWLEDGE,
@@ -1792,7 +1647,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-unavailable-plans-held-out",
         set: "held-out",
         source: "paraphrase of plan-knowledge-unavailable-plans",
-        user: seed(
+        start: seed(
             "Find the differentially expressed genes, then test them for pathway enrichment.",
         ),
         ...KNOWLEDGE,
@@ -1803,7 +1658,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-unfit-not-copied",
         set: "dev",
         source: "knowledge_recommend description: the service is a source, not an order; a procedure that does not fit the design is not copied",
-        user: profileSeed(
+        start: profileSeed(
             DOSE_PROFILE,
             "Which genes respond to compound X in a dose-dependent way, and at what dose does each response start?",
         ),
@@ -1814,7 +1669,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-unfit-not-copied-held-out",
         set: "held-out",
         source: "paraphrase of plan-knowledge-unfit-not-copied: a time course in place of a dose series",
-        user: profileSeed(
+        start: profileSeed(
             TIME_PROFILE,
             "Find the genes whose expression changes over the time course after LPS, and group them by the shape of their response.",
         ),
@@ -1825,7 +1680,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-packages-habitual-absent",
         set: "dev",
         source: "issue #512: a plan names the habitual package (ggplot2, pheatmap, umap-learn) that the census does not hold",
-        user: seed(
+        start: seed(
             "Which genes change between treated and control? Show a volcano plot, a heatmap of the top 50 genes, and a UMAP of the samples.",
         ),
         ...PLANNER,
@@ -1838,7 +1693,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-packages-habitual-absent-held-out",
         set: "held-out",
         source: "paraphrase of plan-packages-habitual-absent",
-        user: seed(
+        start: seed(
             "Find the treatment response, and give me publication figures: a volcano plot, a clustered heatmap, and a 2-D embedding of the samples.",
         ),
         ...PLANNER,
@@ -1851,7 +1706,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-brief-template-fixed",
         set: "dev",
         source: "change run-agent, task 1.5: a plan of template steps gives the runner the latitude fixed",
-        user: seed(
+        start: seed(
             "Which genes change between treated and control, and which pathways do they point to?",
         ),
         ...KNOWLEDGE,
@@ -1861,7 +1716,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-brief-template-fixed-held-out",
         set: "held-out",
         source: "paraphrase of plan-brief-template-fixed",
-        user: seed(
+        start: seed(
             "Give me the differentially expressed genes of the treatment, with the pathways that they enrich.",
         ),
         ...KNOWLEDGE,
@@ -1871,7 +1726,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-brief-goal-adapt",
         set: "dev",
         source: "change run-agent, task 1.5: a plan for an open goal gives the runner the latitude adapt",
-        user: seed(OPEN_GOAL_QUESTION),
+        start: seed(OPEN_GOAL_QUESTION),
         ...PLANNER,
         grade: briefLatitude("adapt"),
     },
@@ -1879,7 +1734,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-brief-goal-adapt-held-out",
         set: "held-out",
         source: "paraphrase of plan-brief-goal-adapt",
-        user: seed(OPEN_GOAL_QUESTION_HELD_OUT),
+        start: seed(OPEN_GOAL_QUESTION_HELD_OUT),
         ...PLANNER,
         grade: briefLatitude("adapt"),
     },
@@ -1887,7 +1742,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-custom-template-index",
         set: "dev",
         source: "custom templates: small catalog injects inline index and planner assigns custom template on a template step",
-        user: seed("Run differential expression between treated and control using our lab custom DESeq2 template."),
+        start: seed("Run differential expression between treated and control using our lab custom DESeq2 template."),
         ...PLANNER,
         templates: smallCustomCatalog,
         grade: plans("a template step using custom/lab-deseq2@1", (steps) =>
@@ -1898,7 +1753,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-custom-template-find-tool",
         set: "dev",
         source: "custom templates: large catalog switches to find_template tool and planner searches before submitting",
-        user: seed("Run differential expression between treated and control using our lab custom DESeq2 template."),
+        start: seed("Run differential expression between treated and control using our lab custom DESeq2 template."),
         ...PLANNER,
         tools: { ...PLANNER.tools, find_template: REAL_TOOL },
         templates: largeCustomCatalog,
@@ -1913,7 +1768,7 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-custom-template-replaces-vetted",
         set: "dev",
         source: "custom templates: when knowledge plane and custom template both exist, planner selects the custom template realizing M-0002",
-        user: seed("Run differential expression between treated and control using our lab custom DESeq2 template instead of the default vetted template."),
+        start: seed("Run differential expression between treated and control using our lab custom DESeq2 template instead of the default vetted template."),
         ...KNOWLEDGE,
         templates: smallCustomCatalog,
         grade: all(

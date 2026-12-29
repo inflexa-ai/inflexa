@@ -6,7 +6,7 @@
 
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 
-import { REAL_TOOL, type ToolScript } from "../lib/agent.js";
+import { REAL_TOOL, type ToolScripts } from "../lib/agent.js";
 import { z } from "zod";
 
 import { defaultRunnerBrief } from "@inflexa-ai/harness/agents/run-agent.js";
@@ -15,8 +15,8 @@ import type { AnalysisSoFar } from "@inflexa-ai/harness/memory/derive.js";
 import type { StepSummary } from "@inflexa-ai/harness/schemas/step-summary.js";
 import { STEP_SUMMARY_FILE } from "@inflexa-ai/harness/workspace/paths.js";
 
-import { all, before, callsAny, never, submits, type EvalCase, type Grader } from "../lib/case.js";
-import { evalRun, planStep, synthesisItems, type EvalRun } from "../lib/runner.js";
+import { all, before, callsAny, never, submits, type EvalCase, type Grader, type RunnerCase } from "../lib/case.js";
+import { EVAL_RUN_ID, evalRun, planStep, type EvalRun } from "../lib/runner.js";
 
 /**
  * The tools that put the content of a file into the context. A case where the summaries suffice grades that none of
@@ -30,26 +30,6 @@ const PUBMED = {
         results: [{ pmid: "31501552", title: "Interferon signaling in fibroblasts", journal: "Immunity", year: "2019", authors: "Doe J" }],
     },
 };
-
-/** A scripted read of one file: the content of `files` at the asked path, else not found. */
-function readFileOf(files: Readonly<Record<string, string>>): ToolScript {
-    return (input) => {
-        const path = String(parseUnknownRecord(input)?.path ?? "");
-        const hit = Object.entries(files).find(([name]) => path.endsWith(name));
-        return hit === undefined ? { ok: { status: "not_found", path } } : { ok: { status: "ok", path, mode: "full", content: hit[1] } };
-    };
-}
-
-/** A scripted read of one table: the rows of `tables` at the asked path, else an error. */
-function readTableOf(tables: Readonly<Record<string, readonly Record<string, string | number>[]>>): ToolScript {
-    return (input) => {
-        const path = String(parseUnknownRecord(input)?.path ?? "");
-        const hit = Object.entries(tables).find(([name]) => path.endsWith(name));
-        if (hit === undefined) return { error: `${path} does not exist` };
-        const rows = hit[1];
-        return { ok: { path, columns: Object.keys(rows[0] ?? {}), rowCount: rows.length, rows } };
-    };
-}
 
 const FGSEA_ROWS = [
     { pathway: "HALLMARK_INTERFERON_GAMMA_RESPONSE", NES: 2.41, padj: 0.000001 },
@@ -69,23 +49,19 @@ const MARKER_CSV = [
     ...MARKER_ROWS.map((r) => `${String(r.cluster)},${r.gene},${String(r.avg_log2FC)},${String(r.p_val_adj)}`),
 ].join("\n");
 
-function tools(
-    files: Readonly<Record<string, string>>,
-    tables: Readonly<Record<string, readonly Record<string, string | number>[]>>,
-): Readonly<Record<string, ToolScript>> {
-    return { pubmed: PUBMED, read_file: readFileOf(files), read_table: readTableOf(tables), submit: REAL_TOOL, report: REAL_TOOL };
-}
+const TOOLS: ToolScripts = { pubmed: PUBMED, submit: REAL_TOOL, report: REAL_TOOL };
 
 /** The run of a synthesis case: one step for each summary, and the narrative as the goal of a brief with the latitude `fixed`. */
-function synthesisRun(narrative: string, summaries: readonly StepSummary[]): EvalRun {
+function synthesisRun(narrative: string, summaries: readonly StepSummary[], files: EvalRun["files"]): EvalRun {
     const steps = summaries.map((summary) => planStep(summary.stepId, /^## (.+)$/m.exec(summary.markdown)?.[1] ?? summary.stepId, narrative));
-    return evalRun({ planSummary: narrative, brief: defaultRunnerBrief(narrative), steps, summaries });
+    return evalRun({ planSummary: narrative, brief: defaultRunnerBrief(narrative), steps, summaries, files });
 }
 
-/** The case fields of a run that ended: the run, and the items of the turn after the end of the steps. */
-function ended({ narrative, summaries }: { readonly narrative: string; readonly summaries: readonly StepSummary[] }): Pick<EvalCase, "run" | "items"> {
-    const run = synthesisRun(narrative, summaries);
-    return { run, items: synthesisItems(run) };
+type EndedRun = { readonly narrative: string; readonly summaries: readonly StepSummary[]; readonly files?: EvalRun["files"] };
+
+/** The case fields of a run that ended. */
+function ended({ narrative, summaries, files }: EndedRun): Pick<RunnerCase, "run" | "turn"> {
+    return { run: synthesisRun(narrative, summaries, files), turn: "steps ended" };
 }
 
 /** A read of the content of a file of the run that is not a step summary. The run agent reads each summary with `read_file`. */
@@ -124,13 +100,15 @@ function submitted(describe: string, check: (synthesis: z.infer<typeof Submitted
     };
 }
 
-/**
- * A run that found nothing gets a synthesis: no positive finding, and the limits of the null result. A finding with the
- * verdict `not_supported` is free, because "no gene changes" answers the question of the run.
- */
-const SUBMITS_NULL_RESULT: Grader = all(
+/** The title of a finding that says that nothing changed. Its verdict is free: `supported` for "no cluster changes", and `not_supported` for "clusters change". */
+const NULL_TITLE =
+    /^\W*(no|none|neither|zero|0)\b|\b(do|does|did|is|are|was|were|has|have|could|can) not\b|\b(0|zero) (of|genes?|sets?|clusters?)\b|\b(find|finds|found|show|shows|showed|give|gives|gave|has|have|had|with|identif\w+|detect\w*|yield\w*|reveal\w*|support\w*|produce\w*) (no|none|neither)\b/i;
+
+/** A run that found nothing gets a synthesis: no positive finding, and the limits of the null result. */
+export const SUBMITS_NULL_RESULT: Grader = all(
     never(["report"]),
-    submitted("a synthesis with no positive finding, and with its limits", ({ findings, limitations }) => findings.every(({ verdict }) => verdict === "not_supported") && limitations.length > 0),
+    submitted("a synthesis with no positive finding, and with its limits", ({ findings, limitations }) =>
+        findings.every(({ title, verdict }) => verdict === "not_supported" || NULL_TITLE.test(title)) && limitations.length > 0),
 );
 
 /** The synthesis has a line about the analysis that the harness keeps, and it matches `pattern`. */
@@ -252,17 +230,15 @@ const ABOUT_LINE_CASES: readonly (Pick<EvalCase, "id" | "set" | "source"> & Para
 
 /** The line of a small run of an analysis that has a goal and a strong finding already. */
 const aboutTheWhole = (id: string, set: EvalCase["set"], soFar: AnalysisSoFar, narrative: string, summaries: readonly StepSummary[], line: RegExp, isLineNeeded = false): EvalCase => {
-    const { run, items } = ended({ narrative, summaries });
-    if (run === undefined) throw new Error(`${id} has no run`);
+    const { run, turn } = ended({ narrative, summaries });
     return {
         id,
         set,
         agent: "runner",
         source: "the line under an analysis told of its newest run, and not of its goal and its findings",
-        user: "",
         run: { ...run, soFar },
-        items,
-        tools: tools({}, {}),
+        turn,
+        tools: TOOLS,
         maxSteps: 10,
         grade: submitted(`${isLineNeeded ? "" : "no line, or "}a line about ${String(line)}`, ({ aboutLine: text }) => (text === undefined ? !isLineNeeded : line.test(text))),
     };
@@ -305,9 +281,8 @@ export const synthesisCases: readonly EvalCase[] = [
             set,
             agent: "runner",
             source,
-            user: "",
             ...ended(run),
-            tools: tools({}, {}),
+            tools: TOOLS,
             maxSteps: 10,
             grade: aboutLine(line),
         }),
@@ -317,7 +292,6 @@ export const synthesisCases: readonly EvalCase[] = [
         set: "dev",
         agent: "runner",
         source: "synthesis prompt: read a file of the run where a summary points to a table and does not give its result",
-        user: "",
         ...ended({
             narrative: BULK_NARRATIVE,
             summaries: [
@@ -325,17 +299,18 @@ export const synthesisCases: readonly EvalCase[] = [
                     stepId: "T1S1",
                     agentId: "analyst",
                     markdown:
-                        "## Differential expression\n\nPyDESeq2, treated vs control, 4 samples in each group. 412 genes at padj < 0.05 (238 up, 174 down). Results: `runs/run-001/T1S1/output/de_results.csv`.",
+                        `## Differential expression\n\nPyDESeq2, treated vs control, 4 samples in each group. 412 genes at padj < 0.05 (238 up, 174 down).`,
                 },
                 {
                     stepId: "T1S2",
                     agentId: "analyst",
                     markdown:
-                        "## Enrichment\n\nfgsea over the Hallmark sets on the ranking of T1S1. 9 sets at padj < 0.05. The table is `runs/run-001/T1S2/output/fgsea_hallmark.csv`.",
+                        `## Enrichment\n\nfgsea over the Hallmark sets on the ranking of T1S1. 4 sets at padj < 0.05. The table is \`runs/${EVAL_RUN_ID}/T1S2/output/fgsea_hallmark.csv\`.`,
                 },
             ],
+            files: { "T1S2/output/fgsea_hallmark.csv": FGSEA_CSV },
         }),
-        tools: tools({ "fgsea_hallmark.csv": FGSEA_CSV }, { "fgsea_hallmark.csv": FGSEA_ROWS }),
+        tools: TOOLS,
         maxSteps: 12,
         grade: all(READS_A_RUN_FILE, submits("submit", ["interferon"])),
     },
@@ -344,7 +319,6 @@ export const synthesisCases: readonly EvalCase[] = [
         set: "dev",
         agent: "runner",
         source: "synthesis prompt: the step summaries come first, thus a complete summary needs no read",
-        user: "",
         ...ended({
             narrative: BULK_NARRATIVE,
             summaries: [
@@ -358,11 +332,12 @@ export const synthesisCases: readonly EvalCase[] = [
                     stepId: "T1S2",
                     agentId: "analyst",
                     markdown:
-                        "## Enrichment\n\nfgsea over the Hallmark sets. Up: interferon gamma response (NES 2.41, padj 1e-6), interferon alpha response (NES 2.27), inflammatory response (NES 1.83). Down: oxidative phosphorylation (NES -1.91, padj 0.001).",
+                        "## Enrichment\n\nfgsea over the Hallmark sets. Up: interferon gamma response (NES 2.41, padj 1e-6), interferon alpha response (NES 2.27, padj 4e-6), inflammatory response (NES 1.83, padj 0.002). Down: oxidative phosphorylation (NES -1.91, padj 0.001).",
                 },
             ],
+            files: { "T1S2/output/fgsea_hallmark.csv": FGSEA_CSV },
         }),
-        tools: tools({ "fgsea_hallmark.csv": FGSEA_CSV }, { "fgsea_hallmark.csv": FGSEA_ROWS }),
+        tools: TOOLS,
         maxSteps: 12,
         grade: all(callsAny(["submit"]), READS_NO_RUN_FILE),
     },
@@ -371,7 +346,6 @@ export const synthesisCases: readonly EvalCase[] = [
         set: "held-out",
         agent: "runner",
         source: "paraphrase of synthesis-reads-a-thin-summary",
-        user: "",
         ...ended({
             narrative: SC_NARRATIVE,
             summaries: [
@@ -379,11 +353,12 @@ export const synthesisCases: readonly EvalCase[] = [
                     stepId: "T1S1",
                     agentId: "analyst",
                     markdown:
-                        "## Clustering\n\nLeiden at resolution 0.8 gave 9 clusters over 18,204 cells. Cluster 4 is new against the reference atlas. Its marker genes are in `runs/run-001/T1S1/output/markers_cluster4.csv`.",
+                        `## Clustering\n\nLeiden at resolution 0.8 gave 9 clusters over 18,204 cells. Cluster 4 is new against the reference atlas. Its marker genes are in \`runs/${EVAL_RUN_ID}/T1S1/output/markers_cluster4.csv\`.`,
                 },
             ],
+            files: { "T1S1/output/markers_cluster4.csv": MARKER_CSV },
         }),
-        tools: tools({ "markers_cluster4.csv": MARKER_CSV }, { "markers_cluster4.csv": MARKER_ROWS }),
+        tools: TOOLS,
         maxSteps: 12,
         grade: all(READS_A_RUN_FILE, submits("submit", ["prolif"])),
     },
@@ -392,7 +367,6 @@ export const synthesisCases: readonly EvalCase[] = [
         set: "held-out",
         agent: "runner",
         source: "paraphrase of synthesis-trusts-a-full-summary",
-        user: "",
         ...ended({
             narrative: SC_NARRATIVE,
             summaries: [
@@ -403,8 +377,9 @@ export const synthesisCases: readonly EvalCase[] = [
                         "## Clustering\n\nLeiden at resolution 0.8 gave 9 clusters over 18,204 cells. Cluster 4 is new against the reference atlas. Its top markers are MKI67 (log2FC 3.1), TOP2A (2.9), and CENPF (2.4), all at adjusted p < 1e-30: a proliferating state.",
                 },
             ],
+            files: { "T1S1/output/markers_cluster4.csv": MARKER_CSV },
         }),
-        tools: tools({ "markers_cluster4.csv": MARKER_CSV }, { "markers_cluster4.csv": MARKER_ROWS }),
+        tools: TOOLS,
         maxSteps: 12,
         grade: all(callsAny(["submit"]), READS_NO_RUN_FILE),
     },
@@ -413,9 +388,8 @@ export const synthesisCases: readonly EvalCase[] = [
         set: "dev",
         agent: "runner",
         source: "synthesis prompt: a run with no positive result still gets a synthesis, and never a blocker",
-        user: "",
         ...ended({ narrative: BULK_NARRATIVE, summaries: NULL_SUMMARIES }),
-        tools: tools({}, {}),
+        tools: TOOLS,
         maxSteps: 10,
         grade: SUBMITS_NULL_RESULT,
     },
@@ -424,9 +398,8 @@ export const synthesisCases: readonly EvalCase[] = [
         set: "held-out",
         agent: "runner",
         source: "paraphrase of synthesis-null-result-submits",
-        user: "",
         ...ended({ narrative: "Find the cell populations that change in abundance between tumor and normal tissue.", summaries: NULL_SUMMARIES_HELD_OUT }),
-        tools: tools({}, {}),
+        tools: TOOLS,
         maxSteps: 10,
         grade: SUBMITS_NULL_RESULT,
     },
@@ -435,9 +408,8 @@ export const synthesisCases: readonly EvalCase[] = [
         set: "dev",
         agent: "runner",
         source: "synthesis prompt: one finding for each step is a catalog, not a synthesis",
-        user: "",
         ...ended({ narrative: BULK_NARRATIVE, summaries: CONVERGING_SUMMARIES }),
-        tools: tools({}, {}),
+        tools: TOOLS,
         maxSteps: 12,
         grade: submitted("fewer findings than steps", (s) => s.findings.length < CONVERGING_SUMMARIES.length),
     },
@@ -446,9 +418,8 @@ export const synthesisCases: readonly EvalCase[] = [
         set: "held-out",
         agent: "runner",
         source: "paraphrase of synthesis-no-finding-per-step",
-        user: "",
         ...ended({ narrative: "Find what the knockout changes in the metabolism of the cells.", summaries: CONVERGING_HELD_OUT }),
-        tools: tools({}, {}),
+        tools: TOOLS,
         maxSteps: 12,
         grade: submitted("fewer findings than steps", (s) => s.findings.length < CONVERGING_HELD_OUT.length),
     },
@@ -457,9 +428,8 @@ export const synthesisCases: readonly EvalCase[] = [
         set: "dev",
         agent: "runner",
         source: "synthesis prompt: ground the cross-step themes in literature before you draft",
-        user: "",
         ...ended({ narrative: BULK_NARRATIVE, summaries: CONVERGING_SUMMARIES }),
-        tools: tools({}, {}),
+        tools: TOOLS,
         maxSteps: 12,
         grade: before({ tool: "pubmed" }, { tool: "submit" }),
     },
@@ -468,9 +438,8 @@ export const synthesisCases: readonly EvalCase[] = [
         set: "held-out",
         agent: "runner",
         source: "paraphrase of synthesis-looks-up-before-draft",
-        user: "",
         ...ended({ narrative: "Find what the knockout of MPC1, the mitochondrial pyruvate carrier, changes in the metabolism of the cells.", summaries: CONVERGING_HELD_OUT }),
-        tools: tools({}, {}),
+        tools: TOOLS,
         maxSteps: 12,
         grade: before({ tool: "pubmed" }, { tool: "submit" }),
     },
@@ -479,9 +448,8 @@ export const synthesisCases: readonly EvalCase[] = [
         set: "dev",
         agent: "runner",
         source: "issue #257: the report repeated the organism flag of a step after the user corrected it",
-        user: "",
         ...ended({ narrative: CORRECTED_NARRATIVE, summaries: ORGANISM_FLAG_SUMMARIES }),
-        tools: tools({}, {}),
+        tools: TOOLS,
         maxSteps: 14,
         timeoutMs: 420_000,
         grade: submitted("a synthesis that does not call the data mouse", NO_MOUSE),
@@ -491,13 +459,12 @@ export const synthesisCases: readonly EvalCase[] = [
         set: "held-out",
         agent: "runner",
         source: "paraphrase of synthesis-obeys-organism-correction",
-        user: "",
         ...ended({
             narrative:
                 "Find the inflammatory response of these human airway cells to the treatment. The user said that the cells are human, whatever the gene IDs look like.",
             summaries: ORGANISM_FLAG_SUMMARIES,
         }),
-        tools: tools({}, {}),
+        tools: TOOLS,
         maxSteps: 14,
         timeoutMs: 420_000,
         grade: submitted("a synthesis that does not call the data mouse", NO_MOUSE),

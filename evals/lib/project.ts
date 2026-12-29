@@ -4,6 +4,7 @@
  * output of another analysis is at `/{analysisId}/...`.
  */
 
+import { InspectDataProfileInputSchema, serveIndexRoots, type InspectDataProfileOutput } from "@inflexa-ai/harness/tools/research/inspect-data-profile.js";
 import type { ProfiledIndexRoot } from "@inflexa-ai/harness/app/session-profiles.js";
 import type { DataProfileItem, DataProfileResult } from "@inflexa-ai/harness/contracts/data-profile.js";
 import type { FileKind } from "@inflexa-ai/harness/contracts/file-notes.js";
@@ -41,7 +42,8 @@ export function evalProjectMap(view: ProjectView = evalProjectView()): string {
 /** What a case states about its study: the words of the profiler, with no fact of the host. */
 export type StudyProfile = {
     readonly summary: string;
-    readonly organism: { readonly scientificName: string; readonly taxonId: string; readonly source: "metadata"; readonly confidence: "high" };
+    /** `null`: nothing in the data names the organism. */
+    readonly organism: { readonly scientificName: string; readonly taxonId: string; readonly source: "metadata"; readonly confidence: "high" } | null;
     readonly files: readonly StudyFile[];
 };
 
@@ -52,12 +54,19 @@ export type StudyFile = {
     /** The format that the scan detects. */
     readonly format: string;
     readonly watchOut?: string;
+    /** The whole text, for an agent that reads the file with no disk. The profile does not hold it. */
+    readonly text?: string;
 };
 
+export const HUMAN = { scientificName: "Homo sapiens", taxonId: "9606", source: "metadata", confidence: "high" } as const;
+
+/** The path of a {@link StudyFile} from the path that an agent reads. */
+export const inSource = (path: string): string => path.replace(`/project/${SOURCE_ID}/`, "");
+
 /** The stored profile of a study. */
-export function storedProfile({ summary, organism, files }: StudyProfile): DataProfileResult {
+export function storedProfile({ summary, organism, files }: StudyProfile, indexRootId = SOURCE_ID): DataProfileResult {
     const items = files.map(({ path, description, kind, format, watchOut }): DataProfileItem => {
-        const pattern = `/project/${SOURCE_ID}/${path}`;
+        const pattern = `/project/${indexRootId}/${path}`;
         return {
             id: pattern,
             target: { kind: "file", path: pattern, fileKey: null },
@@ -67,7 +76,7 @@ export function storedProfile({ summary, organism, files }: StudyProfile): DataP
         };
     });
     return {
-        overview: { summary, organism: { ...organism }, varies: [] },
+        overview: { summary, organism: organism === null ? null : { ...organism }, varies: [] },
         items,
         partition: {
             scannedFiles: files.length,
@@ -82,12 +91,12 @@ export function storedProfile({ summary, organism, files }: StudyProfile): DataP
     };
 }
 
-/** The completed profile row of the index root of the cases, as the session of the run reads it. */
-export function profiledSourceOf(study: StudyProfile): ProfiledIndexRoot {
-    const result = storedProfile(study);
+/** The completed profile row of an index root, as the session of the run reads it. The default is the index root of the cases. */
+export function profiledSourceOf(study: StudyProfile, indexRoot: Pick<ProjectIndexRoot, "indexRootId" | "name"> = { indexRootId: SOURCE_ID, name: SOURCE_NAME }): ProfiledIndexRoot {
+    const result = storedProfile(study, indexRoot.indexRootId);
     return {
-        indexRootId: SOURCE_ID,
-        name: SOURCE_NAME,
+        indexRootId: indexRoot.indexRootId,
+        name: indexRoot.name,
         status: "completed",
         error: null,
         startedAt: result.profiledAt,
@@ -103,4 +112,19 @@ export function profiledSourceOf(study: StudyProfile): ProfiledIndexRoot {
 /** The profiles that the session of a run reads when the one index root of the cases holds `study`. */
 export function sourceProfiles(study: StudyProfile): ProfiledIndexRoot[] {
     return [profiledSourceOf(study)];
+}
+
+/** `inspect_data_profile` over the profile of `study`, or over a project with no profile. The harness makes the answer. */
+export function profileTool(study: StudyProfile | null): (input: unknown) => { readonly ok: InspectDataProfileOutput } {
+    return profilesTool(study === null ? [] : sourceProfiles(study));
+}
+
+/** `inspect_data_profile` over the profiles of the index roots of a project. */
+export function profilesTool(indexRoots: readonly ProfiledIndexRoot[]): (input: unknown) => { readonly ok: InspectDataProfileOutput } {
+    return (raw) => {
+        const input = InspectDataProfileInputSchema.parse(raw);
+        // The real tool reads only the rows of the index root that the call names (`readSessionProfiles`).
+        const profiles = indexRoots.filter(({ indexRootId }) => input.indexRootId === undefined || indexRootId === input.indexRootId);
+        return { ok: serveIndexRoots(profiles, input) };
+    };
 }
