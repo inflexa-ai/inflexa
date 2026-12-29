@@ -88,7 +88,7 @@ function* hashLines(text: string): Generator<{ readonly line: string; readonly s
         while (end < text.length && text[end] !== "\n" && text[end] !== "\r") end++;
         const line = text.slice(start, end);
         if (line.startsWith("#")) yield { line, start };
-        else if (line.trim() !== "") break;
+        else if (line !== "") break;
         start = end + 1;
     }
     return start;
@@ -97,18 +97,19 @@ function* hashLines(text: string): Generator<{ readonly line: string; readonly s
 /**
  * The places of the header line and of the first line with no hash, for a reader of the whole table. The lines with a hash
  * right above that line belong to the table when they have as many cells: `numpy.savetxt` writes its header as `# a,b`,
- * and a name of a first row can start with a hash too.
+ * and a name of a first row can start with a hash too. A line whose quote is broken counts its delimiters, thus a broken row
+ * stays in the table, where the reader refuses it.
  */
 export function tableStart(text: string, delimiter: string): { readonly header: number; readonly body: number } {
     const widthOf = (part: string): number | undefined => {
         const [first] = delimitedRecords(part, delimiter);
         return first?.length;
     };
-    let run: { readonly start: number; readonly width: number | undefined } | undefined;
+    let run: { readonly start: number; readonly width: number } | undefined;
     const lines = hashLines(text);
     let next = lines.next();
     while (next.done !== true) {
-        const width = widthOf(next.value.line);
+        const width = widthOf(next.value.line) ?? next.value.line.split(delimiter).length;
         if (run === undefined || run.width !== width) run = { start: next.value.start, width };
         next = lines.next();
     }

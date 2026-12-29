@@ -865,6 +865,15 @@ describe("the lines with a hash above a table", () => {
         expect(parseDelimited("#id\tx\n#1\t5\n", "\t")).toEqual([{ "#id": "#1", x: "5" }]);
     });
 
+    test("a broken quote below a header with a hash refuses the table, and drops no row", () => {
+        expect(parseDelimited('#id\tsize\n#1\t5" pipe\n2\t6\n', "\t")).toBeUndefined();
+        expect(parseDelimited('# a 5" pipe\nid\tsize\n2\t6\n', "\t")).toEqual([{ id: "2", size: "6" }]);
+    });
+
+    test("a first line of spaces is the header, as each other text", () => {
+        expect(parseDelimited(" \n15\n16\n", "\t")).toEqual([{ " ": "15" }, { " ": "16" }]);
+    });
+
     test("a file with one comment holds no row", () => {
         expect(parseDelimited("#version 2.4\n", "\t")).toEqual([]);
     });
