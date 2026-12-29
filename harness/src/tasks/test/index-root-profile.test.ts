@@ -18,6 +18,7 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import type { Pool, QueryConfig, QueryResultRow } from "pg";
 
+import { executionLeft } from "../../__tests__/setup/dbos-crash.js";
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { until } from "../../__tests__/setup/host-process.js";
 import { COMMIT_UNANSWERED } from "../../__tests__/setup/run-launcher.js";
@@ -1338,6 +1339,7 @@ describe("the profile of a source", () => {
         held.open();
 
         await expect(DBOS.retrieveWorkflow(workflowId).getResult()).rejects.toThrow("cancelled");
+        await executionLeft(workflowId, 15_000);
         expect((await DBOS.getWorkflowStatus(workflowId))?.status).toBe("CANCELLED");
         expect(await rowOf(indexRootId)).toBeUndefined();
     }, 30_000);
@@ -1364,6 +1366,7 @@ describe("the profile of a source", () => {
         waiting.open();
 
         await expect(DBOS.retrieveWorkflow(runningWorkflow).getResult()).rejects.toThrow("cancelled");
+        await executionLeft(runningWorkflow, 15_000);
         expect((await DBOS.getWorkflowStatus(completedWorkflow))?.status).toBe("SUCCESS");
         expect((await readIndexRootProfiles(pool, [runningId, completedId, emptyId]))._unsafeUnwrap()).toEqual([]);
         expect([...(await notesOf(runningId)), ...(await notesOf(completedId))]).toEqual([]);
