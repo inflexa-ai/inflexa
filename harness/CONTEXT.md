@@ -384,7 +384,7 @@ fact after the operation. Its `err` goes to the log, and the operation continues
   decides the path and its version first. The host then signs the grant and sends
   the read. `dataReaderBody` and `dataReaderAnswer` are the wire of
   `images/data-reader/CONTRACT.md`. If the port is absent, the chat agent has no
-  `measure_rows`. No local realization exists, because only a host runs a reader.
+  `measure_` tool. No local realization exists, because only a host runs a reader.
 
 Each hook is optional, except `canMakeRegion`. `syncSessionFile` is a notice, and each other one is a gate:
 
