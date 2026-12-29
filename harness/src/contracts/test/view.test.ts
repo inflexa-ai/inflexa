@@ -276,6 +276,13 @@ describe("a view", () => {
         expect(ViewSchema.parse({ kind: "volume", source })).toMatchObject({ region: null });
     });
 
+    it("scenario: The regions of a table, for an app of an earlier version", () => {
+        const written = (view: object): string => JSON.stringify(ViewSchema.parse({ kind: "table", source, ...view }));
+
+        expect(written({ hideRegions: true })).toContain('"hideRegions":true');
+        expect(written({})).not.toContain("hideRegions");
+    });
+
     it("scenario: An unsaved shape", () => {
         const box = { kind: "box", x: [0, 1], y: [0, 1] };
         const cells = (rule: object): object => ({ kind: "cells", source, selection: { rule } });

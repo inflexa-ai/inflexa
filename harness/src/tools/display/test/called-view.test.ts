@@ -189,7 +189,7 @@ describe("a change of the open view", () => {
     });
 
     it.each([
-        ["table", "sheet", { sheet: "a", form: "both", chart: VOLCANO, filters: [{ kind: "blank", column: "arm" }] }, {}],
+        ["table", "sheet", { sheet: "a", form: "both", chart: VOLCANO, filters: [{ kind: "blank", column: "arm" }], hideRegions: true }, { hideRegions: true }],
         ["image", "image", { image: "a", plane: 2, channels: [0], hideRegions: true }, { hideRegions: true }],
     ])("scenario: Another part of a %s starts fresh", async (kind, member, held, stays) => {
         const { view, update } = await changed({ kind, ...held }, { [member]: "b" });
@@ -200,6 +200,13 @@ describe("a change of the open view", () => {
         // The app sends no name for the first part, thus each name is another part there.
         const { [member]: _name, ...unnamed }: Record<string, unknown> = held;
         expect((await changed({ kind, ...unnamed }, { [member]: "a" })).view).toEqual(complete({ kind, ...stays, [member]: "a" }));
+    });
+
+    it("another sheet has the hidden regions only when the open one hides them, and the agent can show them", async () => {
+        const sheetOf = async (held: object, asked: object) => (await changed(table({ sheet: "a", ...held }), { sheet: "b", ...asked })).view;
+
+        expect(JSON.stringify(await sheetOf({}, {}))).not.toContain("hideRegions");
+        expect(await sheetOf({ hideRegions: true }, { hideRegions: false })).toMatchObject({ sheet: "b", hideRegions: false });
     });
 
     const pixels = { center: [1, 2], zoom: 3 };
@@ -213,6 +220,7 @@ describe("a change of the open view", () => {
                 form: "table",
                 chart: { ...VOLCANO, group: "arm" },
                 axes: { x: { min: 1 } },
+                hideRegions: true,
                 camera: { x: [4, 5], y: [2, 3] },
                 filters: [{ kind: "blank", column: "p" }],
                 table: { search: "ISG" },
@@ -274,6 +282,7 @@ describe("a change of the open view", () => {
         const { view, update } = await changed({ kind, ...open }, { [member]: value });
 
         expect(update).toMatchObject({ [member]: value, ...ended });
+        expect(view).toMatchObject({ [member]: value, ...ended });
         expect(Object.keys(update).sort()).toEqual([member, ...Object.keys(ended)].sort());
         const live = LiveViewSchema.parse({ version: 1, view: { source: { path: TABLE }, kind, ...open }, update });
         expect(live.update).toEqual(update);

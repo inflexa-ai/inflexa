@@ -75,12 +75,10 @@ function placedChart(chart: ViewChart, at: (path: string) => string): ViewChart 
     }
 }
 
-/** Another sheet has other rows and columns, and another image has other channels, thus each starts with no state of the open one. */
+/** Another sheet has other rows and columns, and another image has other channels, thus each starts with no state of the open one but its hidden regions. */
 function startOf(open: FileView, asked: Members): FileView | undefined {
-    const { kind, source } = open;
-    if (kind === "table" && isNew(asked, "sheet", open.sheet)) return FileViewSchema.parse({ kind, source });
-    if (kind === "image" && isNew(asked, "image", open.image)) return FileViewSchema.parse({ kind, source, hideRegions: open.hideRegions });
-    return undefined;
+    const isOther = (open.kind === "table" && isNew(asked, "sheet", open.sheet)) || (open.kind === "image" && isNew(asked, "image", open.image));
+    return isOther ? FileViewSchema.parse({ kind: open.kind, source: open.source, hideRegions: open.hideRegions }) : undefined;
 }
 
 const pathsOfChart = (chart: ViewChart | null): string[] => {
