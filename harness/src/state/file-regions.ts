@@ -177,8 +177,14 @@ export function makeFileRegion(pool: Connectable, file: RegionFile, write: NewRe
     );
 }
 
-/** The kind of a place cannot change. */
-export type UpdateRegionError = DbError | { readonly type: "region_kind_fixed" } | { readonly type: "region_size_limit_reached" };
+/** Why the statement of a change writes nothing, the first one that is true. */
+type Refusal = "stale_revision" | "region_kind_fixed" | "region_size_limit_reached";
+
+/** A stale change names an older time than the region has, and `region` is the region as it is. The kind of a place cannot change. */
+export type UpdateRegionError =
+    | DbError
+    | { readonly type: "stale_revision"; readonly region: FileRegion }
+    | { readonly type: Exclude<Refusal, "stale_revision"> };
 
 /** Take the lock of the key of a region. Give false when the lookup sees no region of the project. */
 function lockKeyOfRegion(client: TransactionQuerier, projectId: string, regionId: string): ResultAsync<boolean, DbError> {
@@ -192,41 +198,47 @@ function lockKeyOfRegion(client: TransactionQuerier, projectId: string, regionId
 }
 
 /**
- * No row in the answer is a region that is gone, and a row with no id is a refused change. Only a place of a table that
- * gets larger reads the other regions, thus a file over the limit still takes a smaller one.
+ * No row in the answer is a region that is gone. A refused change gives its reason with the row that `held` locked, which
+ * can be newer than the snapshot of the statement. Only a place of a table that gets larger reads the other regions, thus
+ * a file over the limit still takes a smaller one.
+ *
+ * A read cuts `updated_at` to milliseconds, thus `$7` names each time of its millisecond. The range does not depend on the
+ * time zone of the session. A change adds at least 1 ms, thus two versions never read the same, also when the clock goes back.
  */
 const UPDATE_REGION = `WITH held AS (
-        SELECT id, project_id, file_key, place FROM cortex_file_regions WHERE id = $1 AND project_id = $2 FOR UPDATE
+        SELECT ${COLUMNS}, project_id, file_key FROM cortex_file_regions WHERE id = $1 AND project_id = $2 FOR UPDATE
     ), judged AS (
-        SELECT h.id,
-            COALESCE(h.place ->> 'kind' <> $4::jsonb ->> 'kind', false) AS other_kind,
-            CASE WHEN $4::jsonb ->> 'kind' = 'table' AND octet_length($4::jsonb::text) > octet_length(h.place::text)
-                THEN octet_length($4::jsonb::text) + (
-                    SELECT COALESCE(sum(octet_length(o.place::text)), 0) FROM cortex_file_regions o
-                    WHERE o.file_key = h.file_key AND o.project_id = h.project_id AND o.id <> h.id AND o.place ->> 'kind' = 'table'
-                ) > $5::int
-                ELSE false
-            END AS too_large
+        SELECT ${COLUMNS},
+            CASE
+                WHEN h.updated_at < $7::timestamptz OR h.updated_at >= $7::timestamptz + interval '1 millisecond' THEN 'stale_revision'
+                WHEN h.place ->> 'kind' <> $4::jsonb ->> 'kind' THEN 'region_kind_fixed'
+                WHEN $4::jsonb ->> 'kind' = 'table' AND octet_length($4::jsonb::text) > octet_length(h.place::text)
+                    AND octet_length($4::jsonb::text) + (
+                        SELECT COALESCE(sum(octet_length(o.place::text)), 0) FROM cortex_file_regions o
+                        WHERE o.file_key = h.file_key AND o.project_id = h.project_id AND o.id <> h.id AND o.place ->> 'kind' = 'table'
+                    ) > $5::int THEN 'region_size_limit_reached'
+            END AS refusal
         FROM held h
     ), changed AS (
         UPDATE cortex_file_regions r SET name = COALESCE($3, r.name), place = COALESCE($4::jsonb, r.place),
-            version_tag = CASE WHEN $4::jsonb IS NULL THEN r.version_tag ELSE $6::text END, updated_at = clock_timestamp()
+            version_tag = CASE WHEN $4::jsonb IS NULL THEN r.version_tag ELSE $6::text END,
+            updated_at = GREATEST(clock_timestamp(), r.updated_at + interval '1 millisecond')
         FROM judged j
-        WHERE r.id = j.id AND NOT j.other_kind AND NOT j.too_large
+        WHERE r.id = j.id AND j.refusal IS NULL
         RETURNING r.*
     )
-    SELECT j.other_kind, ${COLUMNS.split(", ")
-        .map((column) => `c.${column}`)
-        .join(", ")} FROM judged j LEFT JOIN changed c ON true`;
+    SELECT refusal, ${COLUMNS} FROM judged WHERE refusal IS NOT NULL
+    UNION ALL
+    SELECT NULL, ${COLUMNS} FROM changed`;
 
-type ChangedRow = { other_kind: boolean } & (RegionRow | { id: null });
+type ChangedRow = RegionRow & { refusal: Refusal | null };
 
 /** Give the region with its new name, its new place, or both, or `null` when the project has no region of the id. */
 export function updateFileRegion(
     pool: Connectable,
-    { projectId, regionId, name, place, versionTag }: { readonly projectId: string; readonly regionId: string } & Readonly<UpdateFileRegion>,
+    { projectId, regionId, updatedAt, name, place, versionTag }: { readonly projectId: string; readonly regionId: string } & Readonly<UpdateFileRegion>,
 ): ResultAsync<FileRegion | null, UpdateRegionError> {
-    const change = admit(UpdateFileRegionSchema, { name, place, versionTag }, "fileRegions.update", "UpdateFileRegionSchema");
+    const change = admit(UpdateFileRegionSchema, { updatedAt, name, place, versionTag }, "fileRegions.update", "UpdateFileRegionSchema");
     if (change.isErr()) return errAsync(change.error);
     if (!isRegionId(regionId)) return okAsync(null);
     const next = change.value;
@@ -245,15 +257,19 @@ export function updateFileRegion(
                             next.place === undefined ? null : JSON.stringify(next.place),
                             MAX_TABLE_REGION_BYTES,
                             next.versionTag ?? null,
+                            next.updatedAt,
                         ],
                     });
                     const row = rows[0];
-                    if (row === undefined) return null;
-                    if (row.id !== null) return toRegion(row);
-                    return row.other_kind ? ("region_kind_fixed" as const) : ("region_size_limit_reached" as const);
+                    return row === undefined ? null : { refusal: row.refusal, region: toRegion(row) };
                 });
             })
-            .andThen((region): Result<FileRegion | null, UpdateRegionError> => (typeof region === "string" ? err({ type: region }) : ok(region))),
+            .andThen((answer): Result<FileRegion | null, UpdateRegionError> => {
+                if (answer === null) return ok(null);
+                const { refusal, region } = answer;
+                if (refusal === null) return ok(region);
+                return err(refusal === "stale_revision" ? { type: refusal, region } : { type: refusal });
+            }),
     );
 }
 
