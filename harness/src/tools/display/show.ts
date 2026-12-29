@@ -32,7 +32,7 @@ const IN_THEIR_TAB = "it changed in the tab that they had open: say that it chan
 /** The app opens a new view behind the tab that the person looks at, and marks it with a dot. */
 export const IN_A_TAB = "it is ready in a tab beside the chat, and another tab can be in front of it: say that it is ready, not that it is open";
 export const A_CARD = "a card: nothing is open until they open it";
-const A_PLAIN_CARD = "a card of the plain file: it shows nothing of what you set, thus do not say that it does";
+const A_PLAIN_CARD = "a card of the plain file: nothing is open until they open it, and it shows nothing of what you set, thus do not say that it does";
 
 /**
  * What one view of a call gives. A client with no views, for example a terminal, opens the file of a card with another
