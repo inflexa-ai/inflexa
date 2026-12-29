@@ -28,6 +28,10 @@ A read `volume` SHALL measure the voxels in a mask or in a shape on the slices o
 - **WHEN** a segmentation has another frame of reference than the series, or the series has none
 - **THEN** the answer is 422 `unsupported`
 
+#### Scenario: A segmentation with a wrong step
+- **WHEN** the frames of a segmentation do not lie on a count of its declared steps
+- **THEN** the answer is 422 `unsupported`
+
 #### Scenario: A segmentation with no step
 - **WHEN** a segmentation does not tell the step of its grid, and its frames do not touch each other
 - **THEN** the answer is 422 `unsupported`
