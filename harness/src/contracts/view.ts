@@ -706,18 +706,18 @@ type AgentMember<Kind extends FileView["kind"]> = {
 }[MemberOf<Kind>];
 
 /** A group of members, for example `look`, is an object that is always there. Each other object can be null, and it is one value. */
-type UpdateOf<Members> = {
-    [Member in keyof Members]?: null extends Members[Member]
-        ? Members[Member]
-        : Members[Member] extends readonly unknown[]
-          ? Members[Member]
-          : Members[Member] extends object
-            ? UpdateOf<Members[Member]>
-            : Members[Member];
-};
+type UpdateOf<Value> = null extends Value
+    ? Value
+    : Value extends readonly unknown[]
+      ? Value
+      : Value extends object
+        ? { [Member in keyof Value]?: UpdateOf<Value[Member]> }
+        : Value;
 
 /** The members of a view that the agent named. A group merges member by member, and each other member is a whole value. */
-export type ViewUpdate<Kind extends FileView["kind"]> = UpdateOf<Pick<ViewOf<Kind>, AgentMember<Kind>>>;
+export type ViewUpdate<Kind extends FileView["kind"]> = [AgentMember<Kind>] extends [never]
+    ? Record<string, never>
+    : { [Member in AgentMember<Kind>]?: UpdateOf<ViewOf<Kind>[Member]> };
 
 /** The members of a group. The prefault of a schema marks one, and a value with a default of its own is no group. */
 function groupOf(schema: unknown): z.core.$ZodShape | undefined {
@@ -765,16 +765,22 @@ export const ViewUpdateSchemas: Readonly<Record<FileView["kind"], z.ZodObject>> 
     structure: agentSchemaOf("structure"),
 };
 
+const MembersSchema = z.looseObject({});
+
 function merged(shape: z.core.$ZodShape, value: object, update: object): object {
     const changes: [string, unknown][] = Object.entries(update);
     const members = new Map<string, unknown>(Object.entries(value));
     for (const [name, change] of changes) {
         const group = groupOf(shape[name]);
-        const before = members.get(name);
-        const isGroup = group !== undefined && typeof before === "object" && before !== null && typeof change === "object" && change !== null;
-        members.set(name, isGroup ? merged(group, before, change) : change);
+        const [before, next] = [members.get(name), change].map((one) => (group === undefined ? undefined : MembersSchema.safeParse(one).data));
+        members.set(name, group !== undefined && before !== undefined && next !== undefined ? merged(group, before, next) : change);
     }
     return Object.fromEntries(members);
+}
+
+/** One update of a view of the kind, with another one over it. */
+export function updateWith(kind: FileView["kind"], update: object, over: object): object {
+    return merged(shapeOf(kind), update, over);
 }
 
 /** The view with an update over it, as `ViewUpdateSchemas` reads one. The error names what does not go together. */
@@ -793,10 +799,12 @@ export type LiveView = {
 }[FileView["kind"]];
 
 export const LiveViewSchema: z.ZodType<LiveView> = z
+    // oxlint-disable-next-line @inflexa-ai/no-empty-schema -- the kind of the view picks the schema of its update, and a bad update reads as absent.
     .object({ version: z.literal(VIEW_VERSION), view: FileViewSchema, update: z.unknown().optional() })
     .transform(({ version, view, update }): LiveView => {
         const read = ViewUpdateSchemas[view.kind].safeParse(update);
         const isWhole = read.success && viewWith(view, read.data).isOk();
-        // The schema of the update is the one of the kind of the view, thus the two belong together.
+        // SAFETY: `ViewUpdateSchemas` gives the schema of the kind of this view, thus the update belongs to it.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the reason is in the comment above
         return (isWhole ? { version, view, update: read.data } : { version, view }) as LiveView;
     });

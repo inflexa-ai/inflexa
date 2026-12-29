@@ -32,7 +32,7 @@ import { createReadAccess } from "../../workspace/read-access.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../workspace/project-view.js";
 import type { AgentDefinition } from "../../loop/types.js";
 import { runInProcessTurn } from "../in-process-turn.js";
-import { contextRecordGuard, readOpenView, withoutUnreadableViews } from "../open-view.js";
+import { contextRecordGuard, readOpenViews, withoutUnreadableViews } from "../open-view.js";
 import { createTurnInbox } from "../turn-inbox.js";
 import { formatOpenView, OPEN_VIEW_HEADER, TURN_REFERENCES_HEADER, WITHHELD_VIEW } from "../turn-references.js";
 import type { ChatTurnSession, RunChatTurnDeps } from "../chat-turn.js";
@@ -523,12 +523,25 @@ describe("the view of the app in a chat turn", () => {
         const guarded = await contextRecordGuard(reader).transformParams?.({ type: "stream", params: { prompt }, model: new MockLanguageModelV4() });
 
         expect(guarded?.prompt.map(userPromptText)).toEqual([WITHHELD_VIEW]);
-        expect(await readOpenView(reader.readAccess, { session: reader.session, messages: [record] })).toBeUndefined();
+        expect(await readOpenViews(reader.readAccess, { session: reader.session, messages: [record] })).toEqual({ views: [], isCut: false });
     });
 
-    it("in a stored record with a view that this build cannot read is withheld", async () => {
+    it.each([
+        ["with no list of its files", { openView: { kind: "table", source: { path: "/project/s-clinic/de.csv" } } }],
+        ["whose list leaves out the second side", { viewPaths: [], besideView: { kind: "table", source: { path: "/project/s-clinic/de.csv" } } }],
+    ])("gives no view to a tool from a stored record %s", async (_name, meta) => {
+        const record = contextRecordMessage("open-view", "the genes of a file");
+        const providerOptions = { cortex: { ...record.providerOptions?.cortex, ...meta } };
+
+        expect(await readOpenViews(refusingReadAccess, { session: sessionFor(), messages: [{ role: "user", content: "", providerOptions }] })).toEqual({
+            views: [],
+            isCut: false,
+        });
+    });
+
+    it.each(["openView", "besideView"])("in a stored record with an unreadable %s is withheld", async (member) => {
         const record = contextRecordMessage("open-view", "the genes of a file", { viewPaths: [] });
-        const providerOptions = { cortex: { ...record.providerOptions?.cortex, openView: { kind: "later" } } };
+        const providerOptions = { cortex: { ...record.providerOptions?.cortex, [member]: { kind: "later" } } };
         const prompt = [{ role: "user" as const, content: [{ type: "text" as const, text: "the genes of a file" }], providerOptions }];
         const guard = contextRecordGuard({ readAccess: refusingReadAccess, session: sessionFor() });
 
@@ -563,7 +576,7 @@ describe("the live view of a card", () => {
         content: { kind: "svg", markup: "<svg><text>ISG15</text></svg>" },
         liveView: {
             version: 1,
-            tab: "new",
+            update: { chart },
             view: ViewSchema.parse({ kind: "table", source: { path }, chart, filters: [{ kind: "set", column: "patient", values: ["Patient 17"] }] }),
         },
     });

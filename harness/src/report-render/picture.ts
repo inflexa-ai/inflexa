@@ -1,20 +1,20 @@
 /** The picture of a chart, of a figure SVG, and of a view of the chat. The draw runs in a decode worker. */
 
 import { err, ok, type Result } from "neverthrow";
+import { z } from "zod";
 
+import type { ModelBounds } from "../lib/svg-png.js";
 import { ownBuffer, withDrawingSlot, type HostTaskFailure } from "../lib/host-workers.js";
 import { errorMessageOf } from "../lib/thrown.js";
-import type { CardPngTask, HostTaskAnswer, SvgPngTask, ViewCardTask, ViewFile } from "../workspace/decode-tasks.js";
+import type { DrawTask, HostTaskAnswer, SvgPngTask, ViewCardTask, ViewFile } from "../workspace/decode-tasks.js";
 import { resolveReportAssetFromInstallation } from "./asset-lookup.js";
 import { PICTURE_FONT_ASSETS, PICTURE_WASM_ASSET, type ResolveReportAsset } from "./assets.js";
-import type { ChartExportSize } from "./design.js";
+import { imageBox } from "./figure-image.js";
 import type { ViewFiles } from "./view-card.js";
+import { shortText } from "./view-facts.js";
 
 /** Draws one SVG to a PNG of a width in pixels. The error is a sentence for the reader of a refusal. */
 export type DrawSvg = (svg: Uint8Array, widthPx: number, signal?: AbortSignal) => Promise<Result<Uint8Array, string>>;
-
-/** Draws the option of a chart card to a PNG of the size. The error is a sentence for the reader of a refusal. */
-export type DrawCard = (option: Record<string, unknown>, size: ChartExportSize, signal?: AbortSignal) => Promise<Result<Uint8Array, string>>;
 
 /**
  * Draws the card of a view from its files. `readFiles` runs after a worker is free, thus a draw that waits holds no bytes.
@@ -33,32 +33,83 @@ const CARD_DEADLINE_MS = 20_000;
 const FILES_DEADLINE_MS = 30_000;
 
 export function createDrawSvg(resolveAsset: ResolveReportAsset = resolveReportAssetFromInstallation): DrawSvg {
-    return async (svg, widthPx, signal) =>
-        pngOf(await runDraw(resolveAsset, (library) => ({ kind: "svg-png", bytes: ownBuffer(svg), widthPx, ...library }), { signal }));
-}
-
-export function createDrawCard(resolveAsset: ResolveReportAsset): DrawCard {
-    return async (option, size, signal) =>
-        pngOf(await runDraw(resolveAsset, (library) => ({ kind: "card-png", option, size, ...library }), { signal, deadlineMs: CARD_DEADLINE_MS }));
-}
-
-export function createDrawView(
-    resolveAsset: ResolveReportAsset,
-    { filesMs = FILES_DEADLINE_MS, drawMs = CARD_DEADLINE_MS }: { readonly filesMs?: number; readonly drawMs?: number } = {},
-): DrawView {
-    return async (view, readFiles, signal) => {
+    return async (svg, widthPx, signal) => {
         const library = pictureLibrary(resolveAsset);
         if (library.isErr()) return err(library.error);
-        const held = await withDrawingSlot(signal, async (run, outlast) => {
-            const read = readFiles();
-            outlast(read);
-            const files = await inTime(read, filesMs, signal);
-            if (files.isErr()) return err(files.error);
-            const drawn = await run({ kind: "view-card", ...view, files: files.value, ...library.value }, { deadlineMs: drawMs });
-            return drawn.mapErr((failure) => drawFailure(failure, true));
-        });
-        return held.mapErr((failure) => drawFailure(failure, true)).andThen((drawn) => drawn);
+        const task: SvgPngTask = { kind: "svg-png", bytes: ownBuffer(svg), widthPx, ...library.value };
+        const held = await withDrawingSlot(signal, async (run) => run(task, {}));
+        return held
+            .andThen((drawn) => drawn)
+            .mapErr((failure) => drawFailure(failure, false))
+            .andThen((answer) => (answer.kind === "png" ? ok(answer.png) : err(answer.detail)));
     };
+}
+
+type Deadlines = { readonly filesMs?: number; readonly drawMs?: number };
+
+export function createDrawView(resolveAsset: ResolveReportAsset, deadlines: Deadlines = {}): DrawView {
+    return async (view, readFiles, signal) =>
+        drawFromFiles(readFiles, (files, library): ViewCardTask => ({ kind: "view-card", ...view, files, ...library }), true, resolveAsset, deadlines, signal);
+}
+
+/** An SVG that a model gets: its bytes, and the width that it draws at when the bounds of the model let it. */
+export type SvgForModel = { readonly svg: Uint8Array; readonly widthPx: number };
+
+/** Draws the SVG that `readSvg` gives, in the bounds of a model. `readSvg` runs after a worker is free, thus a draw that waits holds no bytes. */
+export type DrawForModel = (readSvg: () => Promise<Result<SvgForModel, string>>, signal?: AbortSignal) => Promise<Result<Uint8Array, string>>;
+
+export function createDrawForModel(resolveAsset: ResolveReportAsset, forModel: ModelBounds, deadlines: Deadlines = {}): DrawForModel {
+    return async (readSvg, signal) => {
+        const taskOf = ({ svg, widthPx }: SvgForModel, library: PictureLibrary): SvgPngTask => ({
+            kind: "svg-png",
+            bytes: ownBuffer(svg),
+            widthPx,
+            forModel,
+            ...library,
+        });
+        const drawn = await drawFromFiles(readSvg, taskOf, false, resolveAsset, deadlines, signal);
+        return drawn.andThen((answer) => {
+            const read = svgAnswerSchema.safeParse(answer).data;
+            if (read?.kind === "unreadable") return err(read.detail);
+            return read !== undefined && fits(read.png, forModel) ? ok(read.png) : err("the picture did not draw");
+        });
+    };
+}
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+export const isPng = (bytes: Uint8Array): boolean => PNG_SIGNATURE.equals(bytes.subarray(0, PNG_SIGNATURE.length));
+
+/** The worker parses the bytes of a file, thus its answer is data from outside. */
+const svgAnswerSchema = z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("png"), png: z.instanceof(Uint8Array).refine(isPng) }),
+    z.object({ kind: z.literal("unreadable"), detail: z.string().transform((text) => shortText(text, 1_000)) }),
+]);
+
+function fits(png: Uint8Array, { sidePx, bytes }: ModelBounds): boolean {
+    const box = imageBox({ mediaType: "image/png", bytes: png });
+    return box !== undefined && Math.max(box.widthPx, box.heightPx) <= sidePx && png.byteLength <= bytes;
+}
+
+/** Read the files and draw them, both while the drawing slot is held. */
+async function drawFromFiles<Files, Task extends DrawTask>(
+    readFiles: () => Promise<Result<Files, string>>,
+    taskOf: (files: Files, library: PictureLibrary) => Task,
+    costsLessWithFewerPoints: boolean,
+    resolveAsset: ResolveReportAsset,
+    { filesMs = FILES_DEADLINE_MS, drawMs = CARD_DEADLINE_MS }: Deadlines,
+    signal: AbortSignal | undefined,
+): Promise<Result<HostTaskAnswer<Task>, string>> {
+    const library = pictureLibrary(resolveAsset);
+    if (library.isErr()) return err(library.error);
+    const held = await withDrawingSlot(signal, async (run, outlast) => {
+        const read = readFiles();
+        outlast(read);
+        const files = await inTime(read, filesMs, signal);
+        if (files.isErr()) return err(files.error);
+        const drawn = await run(taskOf(files.value, library.value), { deadlineMs: drawMs });
+        return drawn.mapErr((failure) => drawFailure(failure, costsLessWithFewerPoints));
+    });
+    return held.mapErr((failure) => drawFailure(failure, costsLessWithFewerPoints)).andThen((drawn) => drawn);
 }
 
 /**
@@ -87,24 +138,7 @@ async function inTime<F>(read: Promise<Result<F, string>>, filesMs: number, sign
     }
 }
 
-function pngOf(drawn: Result<HostTaskAnswer<SvgPngTask>, string>): Result<Uint8Array, string> {
-    return drawn.andThen((answer) => (answer.kind === "png" ? ok(answer.png) : err(answer.detail)));
-}
-
 type PictureLibrary = Pick<SvgPngTask, "wasm" | "fonts">;
-
-/** Run one draw. A `deadlineMs` belongs to a draw that costs less with fewer points. */
-async function runDraw<T extends SvgPngTask | CardPngTask>(
-    resolveAsset: ResolveReportAsset,
-    taskOf: (library: PictureLibrary) => T,
-    { signal, deadlineMs }: { readonly signal: AbortSignal | undefined; readonly deadlineMs?: number },
-): Promise<Result<HostTaskAnswer<T>, string>> {
-    const library = pictureLibrary(resolveAsset);
-    if (library.isErr()) return err(library.error);
-    const { value } = library;
-    const held = await withDrawingSlot(signal, async (run) => run(taskOf(value), { deadlineMs }));
-    return held.andThen((drawn) => drawn).mapErr((failure) => drawFailure(failure, deadlineMs !== undefined));
-}
 
 function pictureLibrary(resolveAsset: ResolveReportAsset): Result<PictureLibrary, string> {
     try {

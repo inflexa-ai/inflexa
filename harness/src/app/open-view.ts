@@ -10,11 +10,12 @@
 import type { LanguageModelMiddleware, ModelMessage } from "ai";
 import { z } from "zod";
 
-import { attachedOf, type TurnReference } from "../contracts/turn-references.js";
-import { LiveViewSchema, type FileView, type LiveView, type View } from "../contracts/view.js";
+import { attachedOf, UNSAFE_NOTE, type TurnReference } from "../contracts/turn-references.js";
+import { LiveViewSchema, type FileView, type LiveView } from "../contracts/view.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import {
+    BESIDE_VIEW_KEY,
     contextRecordMessage,
     contextRecordOf,
     HARNESS_PROVIDER_NAMESPACE,
@@ -35,7 +36,15 @@ export function referenceRecords(references: readonly TurnReference[], inboxItem
         ...(attached.length === 0 ? [] : [contextRecordMessage("turn-references", formatTurnReferences(attached), item)]),
         ...(view === undefined
             ? []
-            : [contextRecordMessage("open-view", formatOpenView(view), { ...item, viewPaths: pathsOfReference(view), openView: view.active?.view })]),
+            : [
+                  contextRecordMessage("open-view", formatOpenView(view), {
+                      ...item,
+                      viewPaths: pathsOfReference(view),
+                      openView: view.active?.view,
+                      besideView: view.active?.compare?.view,
+                      openViewIsCut: view.cut.includes(UNSAFE_NOTE),
+                  }),
+              ]),
     ];
 }
 
@@ -57,8 +66,8 @@ export function contextRecordGuard(reader: Reader): LanguageModelMiddleware {
                 const record = records[index];
                 const withheld = record && WITHHELD_TEXTS[record.kind];
                 if (withheld === undefined || pathsOfRecord(record)?.every((path) => readable.has(path)) === true) return message;
-                // The metadata of a view holds the view too.
-                const { [OPEN_VIEW_KEY]: _view, ...metadata } = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE] ?? {};
+                // The metadata of a view holds its sides too.
+                const { [OPEN_VIEW_KEY]: _view, [BESIDE_VIEW_KEY]: _beside, ...metadata } = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE] ?? {};
                 const providerOptions = { ...message.providerOptions, [HARNESS_PROVIDER_NAMESPACE]: metadata };
                 return { role: "user" as const, content: [{ type: "text" as const, text: withheld }], providerOptions };
             });
@@ -67,48 +76,27 @@ export function contextRecordGuard(reader: Reader): LanguageModelMiddleware {
     };
 }
 
+/** What the app showed when the person sent a message. `isCut` says that a part of the views had to go. */
+export type OpenViews = { readonly views: readonly FileView[]; readonly isCut: boolean };
+
 /**
- * The view of the tab that was open when the person sent the newest message, for a tool that changes it. An older message
- * does not count. The session must read each file of the record, as the model does (`contextRecordGuard`).
+ * The files that the person had open when they sent the newest message. An older message does not count. `undefined` says
+ * that the client has no views, for example a terminal: an app with views sends its state with each message, also when no
+ * tab is open. The session must read each file of the record, as the model does (`contextRecordGuard`).
  */
-export async function readOpenView(
+export async function readOpenViews(
     readAccess: Pick<ReadAccess, "allows">,
     { session, messages = [] }: { readonly session: DecisionSession; readonly messages?: readonly ModelMessage[] },
-): Promise<View | undefined> {
+): Promise<OpenViews | undefined> {
     const record = newestOpenView(messages);
+    if (record === undefined) return undefined;
     const paths = pathsOfRecord(record);
-    if (paths === undefined) return undefined;
-    return (await canReadEach({ readAccess, session }, paths)) ? record?.openView : undefined;
+    const isReadable = paths !== undefined && (await canReadEach({ readAccess, session }, paths));
+    const views = [record.openView, record.besideView].flatMap((view) => (isReadable && view !== undefined && "source" in view ? [view] : []));
+    return { views, isCut: record.openViewIsCut === true };
 }
 
-/** What the person got from a shown card. The reply of the agent says this and no more. */
-export type PersonGot = "a view that opened beside the chat" | "the open view, with your change" | "a card in the chat: nothing is open until they open it";
-
-/** The answer to a change of a tab that does not show the file. */
-export const NOT_IN_THE_OPEN_TAB = {
-    reason: "not_in_the_open_tab",
-    detail: 'The open tab does not show this file as this kind, thus nothing changed. Use `tab: "new"`.',
-} as const;
-
-const GOT_FROM_TAB = { new: "a view that opened beside the chat", open: "the open view, with your change" } as const;
-
-type Tab = "new" | "open" | null;
-
-export const personGotFrom = (tab: Tab): PersonGot => (tab === null ? "a card in the chat: nothing is open until they open it" : GOT_FROM_TAB[tab]);
-
-/**
- * The tab that a card can have. An app with views sends one with each message, also when no tab is open. A client that
- * sends none has no place for a tab, thus its card goes out with none.
- */
-export function shownTab(tab: Tab | undefined, messages: readonly ModelMessage[] = []): Tab {
-    return tab === undefined || newestOpenView(messages) === undefined ? null : tab;
-}
-
-/** Whether the session can read each file of a view. A failed decision is a no. */
-export function canReadView(reader: Reader, view: FileView): Promise<boolean> {
-    return canReadEach(reader, pathsOfView(view));
-}
-
+/** Whether the session can read each path. A failed decision is a no. */
 async function canReadEach(reader: Reader, paths: readonly string[]): Promise<boolean> {
     const readable = await readablePaths(reader, paths);
     return paths.every((path) => readable.has(path));
@@ -117,7 +105,7 @@ async function canReadEach(reader: Reader, paths: readonly string[]): Promise<bo
 /** The paths of a record, with the second side of an open tab, or `undefined` for a record that names no list. */
 function pathsOfRecord(record: ReturnType<typeof contextRecordOf>): readonly string[] | undefined {
     if (record?.viewPaths === undefined) return undefined;
-    return record.openView === undefined ? record.viewPaths : [...record.viewPaths, ...pathsOfView(record.openView)];
+    return [...record.viewPaths, ...[record.openView, record.besideView].flatMap((view) => (view === undefined ? [] : pathsOfView(view)))];
 }
 
 function newestOpenView(messages: readonly ModelMessage[]): ReturnType<typeof contextRecordOf> {

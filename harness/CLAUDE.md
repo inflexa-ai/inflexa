@@ -378,7 +378,8 @@ is an embedder concern.
   `inspect_data_profile`, `remember`, `recall_memory`, `start_agent` and
   `send_to_agent` (the planner, the analogy, and the run-agent instances),
   `execute_analysis` (plan mode and ad hoc mode), `start_report_session`, and the
-  display tools `show_user`, `show_file`, and `show_plan`. It reads the regions of a
+  tools `look` (the agent sees a view of a file) and `show` (the person gets views,
+  or a stored plan). It reads the regions of a
   file with `read_file_regions`, and it draws one with `draw_file_region` when the
   person asks.
   Its bio-lookup tools and its table tools (`read_table`, `write_derived`,

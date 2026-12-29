@@ -15,11 +15,9 @@ import { readTypedCell } from "../contracts/table-cell.js";
 import { readContainer, type HostContainerFormat } from "../input-scan/container-readout.js";
 import type { PrefixReadout } from "../input-scan/readout.js";
 import { readPdfText, type PdfText } from "../lib/pdf-text.js";
-import { svgPng, type SvgPng } from "../lib/svg-png.js";
+import { svgPng, type ModelBounds, type SvgPng } from "../lib/svg-png.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { parquetColumns, type ParquetColumns } from "../report-model/parquet-footer.js";
-import { loadChartRuntime, renderCardSvg } from "../report-render/chart-export.js";
-import type { ChartExportSize } from "../report-render/design.js";
 import { viewCard, type ViewCardAnswer, type ViewCardInput, type ViewFileRows, type ViewFiles } from "../report-render/view-card.js";
 import { chartParts, regionCount, ruleColumns, viewColumns, viewTable, type RegionCount } from "../report-render/view-rows.js";
 import { decodeTable, type TableDecode, type TableDecodeOptions, type TabularFormat } from "../report-model/production-resolver.js";
@@ -64,15 +62,7 @@ export type SvgPngTask = {
     readonly kind: "svg-png";
     readonly bytes: ArrayBuffer;
     readonly widthPx: number;
-    readonly wasm: string;
-    readonly fonts: readonly string[];
-};
-
-/** The PNG of the option of a chart card, which a model wrote. The draw blocks its process for as long as the option asks. */
-export type CardPngTask = {
-    readonly kind: "card-png";
-    readonly option: Record<string, unknown>;
-    readonly size: ChartExportSize;
+    readonly forModel?: ModelBounds;
     readonly wasm: string;
     readonly fonts: readonly string[];
 };
@@ -98,7 +88,7 @@ export type RegionCountTask = {
 export type ParquetColumnsTask = { readonly kind: "parquet-columns"; readonly bytes: ArrayBuffer };
 
 export type DecodeTask = TableTask | ParquetColumnsTask | ArchiveListTask | PdfTextTask | GzipStartsTask | ContainerReadoutTask | RegionCountTask;
-export type DrawTask = SvgPngTask | CardPngTask | ViewCardTask;
+export type DrawTask = SvgPngTask | ViewCardTask;
 export type HostTask = DecodeTask | DrawTask;
 
 /** A named entry that did not open. */
@@ -130,7 +120,7 @@ export type HostTaskAnswer<T extends HostTask> = T extends TableTask
             ? GzipStartsAnswer
             : T extends ContainerReadoutTask
               ? ContainerReadoutAnswer
-              : T extends SvgPngTask | CardPngTask
+              : T extends SvgPngTask
                 ? SvgPng
                 : T extends ViewCardTask
                   ? ViewCardAnswer | FileRefusal | OverBudget
@@ -273,12 +263,7 @@ export async function runDecodeTask(task: HostTask): Promise<HostTaskAnswer<Host
         case "container-readout":
             return { kind: "readout", readout: readContainer(task.format, task.path, task.bytes) };
         case "svg-png":
-            return svgPng({ svg: new Uint8Array(task.bytes), widthPx: task.widthPx, wasm: task.wasm, fonts: task.fonts });
-        case "card-png": {
-            const svg = renderCardSvg(await loadChartRuntime(), task.option, task.size);
-            if (svg.isErr()) return { kind: "unreadable", detail: `the chart runtime refused the option: ${svg.error}` };
-            return svgPng({ svg: new TextEncoder().encode(svg.value), widthPx: task.size.widthPx, wasm: task.wasm, fonts: task.fonts });
-        }
+            return svgPng({ svg: new Uint8Array(task.bytes), widthPx: task.widthPx, forModel: task.forModel, wasm: task.wasm, fonts: task.fonts });
         case "view-card": {
             const files = await viewFileRows(task);
             return "kind" in files ? files : viewCard(task, files);

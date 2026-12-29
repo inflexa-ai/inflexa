@@ -885,7 +885,7 @@ describe("runLoop — tool results", () => {
         expect(promptToolResults(calls[1])).toEqual([{ type: "json", value: { shown: "yes" } }]);
     });
 
-    it("drops the pictures for a wire with no picture in a tool result, and warns with the count", async () => {
+    it("drops the pictures for a wire with no picture in a tool result, tells the model that it saw none, and warns with the count", async () => {
         const logger = createCapturingLogger();
         const eyes = defineTool({
             id: "eyes",
@@ -910,7 +910,15 @@ describe("runLoop — tool results", () => {
 
         await runLoop(agentWith([eyes]), [user("go")], makeSession(), options(provider, emit, { logger }));
 
-        expect(promptToolResults(calls[1])).toEqual([{ type: "json", value: { page: 1 } }]);
+        expect(promptToolResults(calls[1])).toEqual([
+            {
+                type: "json",
+                value: {
+                    page: 1,
+                    notSeen: "you did not get the picture of this result, because this connection to the model carries none; do not say how it looks",
+                },
+            },
+        ]);
         const warns = logger.records.filter((r) => r.level === "warn" && r.msg.includes("picture"));
         expect(warns).toHaveLength(1);
         expect(warns[0]?.fields).toMatchObject({ imageCount: 2 });

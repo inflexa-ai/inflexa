@@ -1,9 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { isLowerHexOfLength } from "../../lib/test/text-shapes.js";
 
-import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import type { PlanRecord } from "../../state/index.js";
-import { buildPresentationCardData, planCardOf, planPartOf } from "../card-builders.js";
+import { planCardOf, planPartOf } from "../card-builders.js";
 
 function planDocument(title?: string) {
     return {
@@ -48,7 +46,6 @@ describe("planCardOf", () => {
     });
 
     it("lets a title override the plan title", () => {
-        expect(planCardOf(recordOf(), "Shown")?.title).toBe("Shown");
         expect(planCardOf(recordOf())?.title).toBe("Differential expression");
     });
 
@@ -144,85 +141,5 @@ describe("planPartOf", () => {
 
     it("gives null when the part schema refuses the part", () => {
         expect(planPartOf(recordOf({ planId: "not-a-plan-id" }))).toBeNull();
-    });
-});
-
-describe("buildPresentationCardData", () => {
-    it("normalizes an echart spec: strips the duplicate title, places the legend, injects grid + toolbox", () => {
-        const card = buildPresentationCardData({
-            kind: "echart",
-            title: "DE Genes",
-            spec: {
-                title: { text: "DE Genes", subtext: "padj < 0.05" },
-                xAxis: { type: "category", data: ["a", "b"] },
-                yAxis: { type: "value" },
-                series: [{ type: "bar" }],
-            },
-        });
-        if (card === null) throw new Error("the card is absent");
-
-        const spec = parseUnknownRecord(card.content.spec);
-        if (spec === undefined) throw new Error("expected the card content record");
-        expect("title" in spec).toBe(false);
-        expect(spec.legend).toEqual({ show: false });
-        expect(spec.grid).toEqual({ top: "8%", bottom: "20%", left: "10%", right: "5%" });
-        expect(spec.toolbox).toEqual({ right: 0, top: 0, feature: { saveAsImage: { type: "png", name: "de-genes" } } });
-    });
-
-    it("keys the id off the raw input, so normalization never moves a card's identity", () => {
-        const input = { kind: "echart", title: "T", spec: { title: { text: "dup" }, series: [{ type: "line" }] } };
-        const a = buildPresentationCardData(input);
-        const b = buildPresentationCardData(structuredClone(input));
-        if (b === null) throw new Error("the card is absent");
-
-        expect(a?.id).toBe(b.id);
-        const cardId = a?.id;
-        expect(cardId !== undefined && cardId.startsWith("pres-") && isLowerHexOfLength(cardId.slice(5), 16)).toBe(true);
-    });
-
-    it("carries a non-echart kind through untouched", () => {
-        const card = buildPresentationCardData({ kind: "markdown", title: "Findings", body: "## Hello" });
-        expect(card?.content).toEqual({ kind: "markdown", body: "## Hello" });
-    });
-
-    it("gives two charts with one title and different options two ids", () => {
-        const idOf = (type: string) => buildPresentationCardData({ kind: "echart", title: "T", spec: { series: [{ type }] } })?.id;
-        expect(idOf("bar")).toBe(idOf("bar"));
-        expect(idOf("bar")).not.toBe(idOf("line"));
-    });
-
-    it("gives one id for each order of the top-level members", () => {
-        const id = buildPresentationCardData({ kind: "markdown", title: "T", body: "b" })?.id;
-        expect(buildPresentationCardData({ body: "b", title: "T", kind: "markdown" })?.id).toBe(id);
-        expect(buildPresentationCardData({ body: "b", title: "T", kind: "markdown", caption: undefined })?.id).toBe(id);
-    });
-});
-
-describe("buildPresentationCardData — structure", () => {
-    const url = "https://alphafold.ebi.ac.uk/files/AF-P38398-F1-model_v6.cif";
-
-    it("normalizes an admitted AlphaFold URL into the derived source fields", () => {
-        const card = buildPresentationCardData({ kind: "structure", title: "BRCA1", url });
-        expect(card?.title).toBe("BRCA1");
-        expect(card?.content).toEqual({ kind: "structure", format: "mmcif", url, provider: "alphafold", accession: "P38398", version: 6 });
-    });
-
-    it("refuses a URL that the grammar does not admit", () => {
-        expect(buildPresentationCardData({ kind: "structure", url: "https://example.org/model.pdb" })).toBeNull();
-        expect(buildPresentationCardData({ kind: "structure" })).toBeNull();
-    });
-
-    it("does not let a stray field of the flat tool input ride along", () => {
-        const card = buildPresentationCardData({ kind: "structure", url, body: "## stray", spec: { series: [] } });
-        expect(Object.keys(card?.content ?? {}).sort()).toEqual(["accession", "format", "kind", "provider", "url", "version"]);
-    });
-
-    it("gives equal cards for equal input", () => {
-        const input = { kind: "structure", title: "BRCA1", url };
-        const a = buildPresentationCardData(input);
-        const b = buildPresentationCardData(structuredClone(input));
-        expect(a).toEqual(b);
-        const cardId = a?.id;
-        expect(cardId !== undefined && cardId.startsWith("pres-") && isLowerHexOfLength(cardId.slice(5), 16)).toBe(true);
     });
 });

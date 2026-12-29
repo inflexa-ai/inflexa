@@ -421,14 +421,13 @@ describe("the live view of a card", () => {
     const view = { kind: "table", source: { path: "/a1/de.csv" } };
 
     test("a short view is complete after the check", () => {
-        const parsed = FileReferencePartSchema.parse({ ...card, liveView: { version: 1, view, tab: "open" } });
-        expect(parsed.liveView).toMatchObject({ tab: "open", view: { chart: null, filters: [] } });
+        const parsed = FileReferencePartSchema.parse({ ...card, liveView: { version: 1, view, update: { form: "table" } } });
+        expect(parsed.liveView).toMatchObject({ update: { form: "table" }, view: { chart: null, filters: [] } });
     });
 
     test.each([
-        ["scenario: A live view that the reader does not know", { version: 2, view, tab: "new" }],
-        ["a view of no file", { version: 1, view: { kind: "run", runId: "r1" }, tab: "new" }],
-        ["an unknown tab", { version: 1, view, tab: "second" }],
+        ["scenario: A live view that the reader does not know", { version: 2, view, update: {} }],
+        ["a view of no file", { version: 1, view: { kind: "run", runId: "r1" }, update: {} }],
     ])("%s goes, and the card stays", (_name, liveView) => {
         expect(FileReferencePartSchema.parse({ ...card, liveView })).toEqual(card);
     });

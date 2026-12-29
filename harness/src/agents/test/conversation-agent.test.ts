@@ -20,6 +20,7 @@ import type { RunLauncher } from "../../execution/run-launcher.js";
 import { unusedCitationResolver } from "../../citations/__fixtures__/resolver.js";
 import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.js";
 import { makeFakeWorkspaceFs } from "../sandbox/__fixtures__/deps.js";
+import { memoryWorkspace } from "../../workspace/__fixtures__/read-access.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
 import type { ExecuteAnalysisResult } from "../../workflows/execute-analysis.js";
 import type { EnsureSessionStateResult } from "../../app/report-session-runtime.js";
@@ -92,18 +93,22 @@ function buildAgent(hostTools?: readonly Tool[], webSearch?: WebSearchEngine, ca
 const disabled = (id: "analogy" | "drug-analyst"): AgentEntry => ({ kind: "builtin", id, enabled: false, add: {}, remove: {} });
 
 describe("createConversationAgent", () => {
-    test("draw_chart asks the lookup of the host for the picture library, because a compiled binary has no installation", async () => {
+    test("look and show ask the lookup of the host for the picture library, because a compiled binary has no installation", async () => {
         const resolveReportAsset = (specifier: string): string => {
             throw new Error(`the host has no ${specifier}`);
         };
-        const agent = await createConversationAgent({ ...makeAgentDeps(), resolveReportAsset }).forTurn(testTurnScope());
-        const drawChart = agent.tools.find(({ id }) => id === "draw_chart");
-        const result = await drawChart?.execute({ spec: { series: [{ type: "bar", data: [1] }], xAxis: { data: ["a"] }, yAxis: {} } }, makeToolContext().ctx);
+        const agent = await createConversationAgent({
+            ...makeAgentDeps(),
+            workspaceFs: memoryWorkspace({ "de.csv": "x,y\n1,2\n" }).fs,
+            resolveReportAsset,
+        }).forTurn(testTurnScope());
+        const view = { kind: "table", path: "de.csv", chart: { type: "scatter", x: "x", y: "y" } };
+        const answerOf = async (id: string, input: object) =>
+            (await presentFind(agent.tools, (tool) => tool.id === id).execute(input, makeToolContext().ctx))._unsafeUnwrap();
+        const reason = "the picture library did not load: the host has no @resvg/resvg-wasm/index_bg.wasm";
 
-        expect(result?._unsafeUnwrap()).toEqual({
-            outcome: "refused",
-            reason: "the picture library did not load: the host has no @resvg/resvg-wasm/index_bg.wasm",
-        });
+        expect(await answerOf("look", { view })).toEqual({ outcome: "refused", reason });
+        expect(await answerOf("show", { views: [{ view }] })).toEqual({ shown: false, reason });
     });
 
     test("assembles the conversation AgentDefinition", async () => {
@@ -188,7 +193,7 @@ describe("createConversationAgent", () => {
     test("the prompt carries the quiet rules", async () => {
         const prompt = collapseWhitespace((await buildAgent()).systemPrompt);
 
-        expect(prompt).toContain("In your reply, do not write an id of the platform, or a path that holds one");
+        expect(prompt).toContain("In your reply, write no id of the platform. Give a path only when the person needs the file");
         expect(prompt).toContain("Do not speak of the analysis memory, of a compacted conversation, or of the data profiling, unless the user asks");
         expect(prompt).toContain("a title of 3 to 8 words that names the task");
     });
@@ -226,12 +231,10 @@ describe("createConversationAgent", () => {
             "inspect_data_profile",
             "execute_analysis",
             "start_report_session",
-            "draw_chart",
-            "show_user",
+            "look",
+            "show",
             "read_tool_output",
-            "show_plan",
             "read_plan",
-            "show_file",
         ]) {
             expect(ids.has(expected)).toBe(true);
         }
@@ -267,11 +270,14 @@ describe("createConversationAgent", () => {
         expect(description).not.toContain("give the report in your reply");
     });
 
-    test("the display tools name the structure card, and an artifact structure stays on show_file", async () => {
-        const agent = await buildAgent();
-        const descriptionOf = (id: string): string => agent.tools.find((tool) => tool.id === id)?.description ?? "";
-        expect(descriptionOf("show_user")).toContain("kind=structure");
-        expect(descriptionOf("show_file")).toContain("a `.pdb` or `.cif` structure that a step wrote");
+    test("show and look hold at most 42,000 characters together, because each request carries them", async () => {
+        const { tools } = await buildAgent();
+        const sizeOf = (id: string): number => {
+            const { description, jsonSchema } = presentFind(tools, (tool) => tool.id === id);
+            return description.length + JSON.stringify(jsonSchema).length;
+        };
+
+        expect(sizeOf("look") + sizeOf("show")).toBeLessThanOrEqual(42_000);
     });
 
     test("the lookups are script tools, and only write_file is also declared directly", async () => {
@@ -368,9 +374,9 @@ describe("createConversationAgent", () => {
         expect(ids).not.toContain("pubmed");
     });
 
-    test("draw_chart and show_user show no block for their call", async () => {
+    test("look and show show no block for their call", async () => {
         const { tools } = await buildAgent();
-        for (const id of ["draw_chart", "show_user"]) expect("view" in presentFind(tools, (tool) => tool.id === id)).toBe(false);
+        for (const id of ["look", "show"]) expect("view" in presentFind(tools, (tool) => tool.id === id)).toBe(false);
     });
 
     test("start_agent takes the analogy role only when the analogy agent is enabled", async () => {

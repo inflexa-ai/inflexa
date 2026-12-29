@@ -74,6 +74,9 @@ export type ToolResultImage = {
     readonly label?: string | undefined;
 };
 
+/** The largest image that a model provider takes, in raw bytes: 5 MB of base64 text. */
+export const MODEL_IMAGE_BYTE_LIMIT = 3_750_000;
+
 /**
  * The reserved key that carries the pictures on a tool ok value. It is a symbol,
  * thus it never collides with a data field. `JSON.stringify` also omits a symbol

@@ -1,13 +1,4 @@
-/**
- * Shared path-shape validation for display-card references.
- *
- * `show_file` and `show_user`'s echart `dataPath` both name analysis-rooted
- * artifact paths the host resolves to viewable content at render time. The
- * shape rules are identical and live here as the single source: non-empty,
- * length-capped, no NUL, no leading slash (must be analysis-rooted, not
- * absolute), no `..` traversal segment. Neither tool checks that the file
- * exists — a reference that fails to resolve degrades at render time.
- */
+/** The shape of an analysis-rooted path: not empty, with a length limit, no NUL, no leading slash, and no `..` segment. */
 
 /** Max length of an analysis-rooted reference path. */
 export const MAX_PATH_LEN = 1024;

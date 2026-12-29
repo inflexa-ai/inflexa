@@ -1844,7 +1844,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
         kind: "planner",
         purpose:
             "the planner makes an analysis plan, a graph of steps, and saves it. It reads the data profile and the packages itself. " +
-            "Give it `request` and a brief. Its report gives the planId and the outline of the plan. Show the plan to the user with show_plan. " +
+            "Give it `request` and a brief. Its report gives the planId and the outline of the plan. Show the plan to the user with `show`. " +
             "A plan runs only through execute_analysis, after the approval of the user. Send a change of a plan to the planner that made it.",
         refuseStart: (start) => (start.request === undefined ? "A planner needs request: the request of the user in the words of the user." : undefined),
         firstMessage: (start) => composePlannerRequest(start),

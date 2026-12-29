@@ -635,7 +635,7 @@ function createWriteDerivedTool(deps: ScriptFileToolsDeps): Tool<z.infer<typeof 
     return defineTool({
         id: "write_derived",
         description:
-            "Save a file that the script derived, in the derived directory of this conversation, and show it to the user. " +
+            "Save a file that the script derived, in the derived directory of this conversation. The user gets a card of it: nothing is open until they open it, thus the values that they asked for go into your reply too. A chart of the file takes the place of that card, thus `show` the file too when they asked for the file. " +
             "The file lands in that directory only, never at a path that the user names: for such a path, return the content and write it with `write_file`. " +
             "A name holds one file: a second write of the name with other content is refused.",
         inputSchema: writeDerivedInput,
@@ -658,9 +658,7 @@ function createWriteDerivedTool(deps: ScriptFileToolsDeps): Tool<z.infer<typeof 
 
 const renderChartInput = z.object({
     name: z.string().min(1).describe("File name of the SVG, for example 'volcano.svg'."),
-    spec: z
-        .record(z.string(), z.unknown())
-        .describe("ECharts option, the same as `draw_chart` takes, with the rows inline in `dataset.source` or `series[].data`."),
+    spec: z.record(z.string(), z.unknown()).describe("ECharts option with the rows inline in `dataset.source` or `series[].data`."),
     width: z.enum(["single", "double"]).optional().describe("Journal column: single (89 mm) or double (183 mm). Default double."),
 });
 
@@ -681,7 +679,7 @@ export function createRenderChartTool(deps: ScriptFileToolsDeps): Tool<z.infer<t
         id: "render_chart",
         description:
             "Render an ECharts option to an SVG file at a journal column width, in the derived directory of this conversation, for a document. " +
-            "To show a chart in the chat, use `draw_chart`.",
+            "To show a chart of a table in the chat, use `show`.",
         inputSchema: renderChartInput,
         outputSchema: WrittenOutputSchema,
         view: "none",

@@ -2,7 +2,7 @@
  * Shared builders for the display-card data parts (`data-plan`,
  * `data-presentation`, `data-run-card`, `data-file-reference`).
  *
- * Display tools (`show_plan`, `show_user`, `show_file`) emit these cards live
+ * The tools emit these cards live
  * over the chat SSE stream, and the turn persists what it emitted, so a reload
  * replays the built card rather than rebuilding it. These builders therefore run
  * once per card, on the live path only. The `id` stays deterministic all the
@@ -20,15 +20,14 @@ import type { Querier } from "../state/db.js";
 
 import type { DbError } from "../lib/db-result.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import type { FileReferenceEntry, FileReferencePart, PlanClaimView, PlanPart } from "../contracts/chat-parts.js";
+import type { FileReferenceEntry, FileReferencePart, PlanClaimView, PlanPart, PresentationContent, PresentationFigure } from "../contracts/chat-parts.js";
 import { fileReferencePath } from "../contracts/repeated-cards.js";
 import { PlanPartSchema } from "../contracts/schemas/chat-parts.js";
 import { templateSourceOf } from "../catalog/templates.js";
 import { AnalysisPlanSchema, isTemplateStep, stepTemplateOf, type ClaimView } from "../schemas/workflow-state.js";
 import { loadPlan, loadPlanRecord, type PlanRecord, type PlanRowQuerier, type PlanViewer } from "../state/index.js";
 import { LiveViewSchema, VIEW_MEMBERS, VIEW_VERSION, type FileView, type LiveView } from "../contracts/view.js";
-import { parseStructureUrl } from "../contracts/structure-source.js";
-import { normalizeEchartSpec } from "../tools/display/normalize-echart-spec.js";
+import type { StructureSource } from "../contracts/structure-source.js";
 import { validatePath } from "../tools/lib/path-validation.js";
 
 export type PlanCardData = {
@@ -47,7 +46,7 @@ export type PlanCardData = {
 export type PresentationCardData = {
     id: string;
     title?: string;
-    content: Record<string, unknown>;
+    content: PresentationContent;
     liveView?: LiveView;
 };
 
@@ -59,32 +58,19 @@ export type RunCardData = {
     stepCount: number;
 };
 
-/**
- * The id of a presentation. The order of the top-level members does not count. The order of the nested members does,
- * because the members of a row object of a chart give its columns in their order.
- */
-function presentationId(input: Record<string, unknown>): string {
-    const hash = createHash("sha256")
-        .update(JSON.stringify(Object.fromEntries(Object.entries(input).sort(([a], [b]) => (a < b ? -1 : 1)))))
-        .digest("hex")
-        .slice(0, 16);
-    return `pres-${hash}`;
-}
+const presentationId = (material: unknown): string => `pres-${createHash("sha256").update(JSON.stringify(material)).digest("hex").slice(0, 16)}`;
 
 /** Build the `data-plan` payload of a stored plan record. `null` when the
- *  document no longer parses. An explicit `title` overrides the plan title. */
-export function planCardOf(record: Pick<PlanRecord, "planId" | "plan" | "parentPlanId">, title?: string): PlanCardData | null {
+ *  document no longer parses. */
+export function planCardOf(record: Pick<PlanRecord, "planId" | "plan" | "parentPlanId">): PlanCardData | null {
     const parsed = AnalysisPlanSchema.safeParse(record.plan);
     if (!parsed.success) return null;
 
     const id = `pres-${createHash("sha256").update(record.planId).digest("hex").slice(0, 16)}`;
-    // Explicit `show_plan({ title })` overrides; otherwise default to the
-    // planner-set plan title so both cards share one source.
-    const heading = title ?? parsed.data.title;
     const card: PlanCardData = {
         id,
         planId: record.planId,
-        title: heading,
+        title: parsed.data.title,
         steps: parsed.data.steps.map((step) => {
             const template = stepTemplateOf(step);
             return {
@@ -140,9 +126,8 @@ export function buildPlanCardData(
     pool: PlanRowQuerier,
     planId: string,
     scope: { analysisId: string; viewer: PlanViewer },
-    title?: string,
 ): ResultAsync<PlanCardData | null, DbError> {
-    return loadPlanRecord(pool, planId, scope).map((record) => (record ? planCardOf(record, title) : null));
+    return loadPlanRecord(pool, planId, scope).map((record) => (record ? planCardOf(record) : null));
 }
 
 /** Build the `data-run-card` payload of a started run, with the title and the step count of its plan. `null` when the
@@ -165,34 +150,17 @@ export function buildRunCardData(
     });
 }
 
-/** Build the `data-presentation` payload of one presentation: the input of `show_user`, or a chart that `draw_chart` drew.
- *
- *  The `id` covers the content as the agent wrote it, thus a change of a layout rule moves no id.
- *
- *  The content of a `structure` comes from the parse of its URL alone, never from a spread of the flat tool input, so a
- *  stray field cannot ride along. A URL that the grammar refuses gives `null`. */
-export function buildPresentationCardData(input: Record<string, unknown>, live?: LiveViewOfCall): PresentationCardData | null {
-    const { kind, title, ...rest } = input;
-    if (typeof kind !== "string") return null;
-    const cardTitle = typeof title === "string" ? title : undefined;
-    let content: Record<string, unknown>;
-    if (kind === "structure") {
-        const source = typeof rest.url === "string" ? parseStructureUrl(rest.url) : null;
-        if (source === null) return null;
-        content = { kind, format: source.format, url: source.url, provider: source.provider, accession: source.accession, version: source.version };
-    } else if (kind === "echart") {
-        const spec = parseUnknownRecord(rest.spec);
-        if (spec === undefined) return null;
-        content = { kind, ...rest, spec: normalizeEchartSpec(spec, { title: cardTitle }) };
-    } else {
-        content = { kind, ...rest };
-    }
-    return {
-        id: presentationId(live === undefined ? input : { ...input, callId: live.callId }),
-        title: cardTitle,
-        content,
-        liveView: live?.liveView,
-    };
+/** The `data-presentation` payload of a drawn chart, with its live view. */
+export function figureCard(
+    { title, ...figure }: { title?: string; markup: string; figure?: PresentationFigure },
+    { liveView, callId }: LiveViewOfCall,
+): PresentationCardData {
+    return { id: presentationId({ title, figure, callId }), title, content: { kind: "svg", ...figure }, liveView };
+}
+
+/** The `data-presentation` payload of a structure of AlphaFold DB, from the parse of its URL alone. */
+export function structureCard(source: StructureSource, title: string | undefined): PresentationCardData {
+    return { id: presentationId({ title, url: source.url }), title, content: { kind: "structure", ...source } };
 }
 
 /** A live view and the call that shows it. The id of the card comes from the call, because each reader gets the id, and not each reader gets the view. */
@@ -208,7 +176,7 @@ export function liveViewOf(view: FileView, update?: object): LiveView {
     return LiveViewSchema.parse({ version: VIEW_VERSION, view: { ...view, ...cleared, source: { path: view.source.path, version: null } }, update });
 }
 
-/** Max files a `show_file` group may reference; multiple render as a gallery. */
+/** The most files of one card. Two or more render as a gallery. */
 export const MAX_FILES = 10;
 
 /** The `data-file-reference` payload: a group of files. */
