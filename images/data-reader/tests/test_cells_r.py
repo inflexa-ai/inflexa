@@ -174,7 +174,7 @@ def test_a_region_and_a_sample(reader: Reader, host: Host) -> None:
 
 
 def answer(data: bytes, read: Read) -> bytes:
-    return answer_of(Held(data), True, read, Report())
+    return answer_of(Held(data), "a.rds", read, Report())
 
 
 def refused(data: bytes, read: Read) -> bool:

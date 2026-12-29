@@ -16,14 +16,14 @@ import pytest
 
 from data_reader import room, service
 from data_reader.errors import ReadError
-from data_reader.limits import DECODER_MEMORY, GIB, MIB, R_DECODER_MEMORY, READ_BYTES, READS_AT_ONCE
+from data_reader.limits import DECODER_MEMORY, GIB, LARGE_DECODER_MEMORY, MIB, READ_BYTES, READS_AT_ONCE
 from data_reader.r import CHAR, HAS_ATTRIBUTES, HAS_TAG, INTEGER, NOTHING, PAIRS, REAL, SYMBOL
 from data_reader.room import Room, machine_memory
 from tests.client import Reader, until
 from tests.host import Host
 from tests.test_isolation import attempt, decoders
 
-SMALL, LARGE = DECODER_MEMORY, R_DECODER_MEMORY
+SMALL, LARGE = DECODER_MEMORY, LARGE_DECODER_MEMORY
 R_FILES = Path(__file__).parent / "r"
 
 
@@ -155,8 +155,8 @@ def test_how_many_reads_a_machine_runs(memory: int, small: int, large: int) -> N
         (1665 * MIB, 1025 * MIB),
         (3008 * MIB, 2368 * MIB),
         (3711 * MIB, 3071 * MIB),
-        (3712 * MIB, R_DECODER_MEMORY),
-        (64 * GIB, R_DECODER_MEMORY),
+        (3712 * MIB, LARGE_DECODER_MEMORY),
+        (64 * GIB, LARGE_DECODER_MEMORY),
     ],
 )
 def test_a_decoder_of_r_takes_what_the_machine_has(machine: int, decoder: int) -> None:
@@ -229,7 +229,10 @@ print(machine_memory())
         ("a.tif", "tiff"),
         ("a.xlsx", "xlsx"),
         ("rds", None),
-        ("rds/a.txt", None),
+        ("rds/a.bam", None),
+        ("a.parquet", "parquet"),
+        ("a.csv", "csv"),
+        ("gwas.TXT.gz", "csv"),
     ],
 )
 def test_the_format_of_a_name(name: str, expected: str | None) -> None:

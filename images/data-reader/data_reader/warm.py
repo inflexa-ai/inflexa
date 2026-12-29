@@ -12,14 +12,17 @@ import struct
 from collections.abc import Sequence
 from zipfile import ZipFile
 
+import duckdb
 import h5py
 import numpy as np
+from fsspec.implementations.memory import MemoryFileSystem
 
 from data_reader import decoder  # noqa: F401
 from data_reader.r import CHAR, HAS_ATTRIBUTES, HAS_TAG, INTEGER, LATIN_1, LIST, NOTHING, PAIRS, REAL, SYMBOL, TEXT
 from data_reader.remote import Range, Remote
 from data_reader.report import Report
-from data_reader.request import Kind, Read, Region
+from data_reader.request import Filter, InSet, Kind, OfColumn, Read, Region, TextIs
+from data_reader.scan import CONFIG
 from data_reader.table import MISSING_IN_R
 from data_reader.tiles import jpeg
 from data_reader.viewers import answer_of
@@ -126,19 +129,37 @@ def _workbook() -> bytes:
     return out.getvalue()
 
 
+def _parquet() -> bytes:
+    """One row with a text and a number."""
+    folder = MemoryFileSystem()
+    with duckdb.connect(config=CONFIG) as engine:
+        engine.register_filesystem(folder)
+        engine.execute("COPY (SELECT 'x' AS a, 1 AS b) TO 'memory://a.parquet' (FORMAT parquet, COMPRESSION zstd)")
+    made: bytes = folder.cat_file("/a.parquet")
+    return made
+
+
 for _pack in (bytes, gzip.compress, bz2.compress, lzma.compress):
     for _read in (Read("facts", 1), Read("rows", 1, columns=(0, 1), count=1)):
-        answer_of(Held(_pack(_r_file())), True, _read, Report())
+        answer_of(Held(_pack(_r_file())), "a.rds", _read, Report())
 
-if b"1900-01-02" not in answer_of(Held(_workbook()), False, Read("rows", 1, None, "a", columns=(0,), count=1), Report()):
+if b"1900-01-02" not in answer_of(Held(_workbook()), "", Read("rows", 1, None, "a", columns=(0,), count=1), Report()):
     raise RuntimeError("the date of the workbook did not load")
 
 for _study in (_records(), *(_file(layout) for layout in ("dense", "csr_matrix", "csc_matrix"))):
     for _kind, _name in _READS:
         for _region in (None, Region("X_umap", (0, 1), (0, 0))):
-            answer_of(Held(_study), False, Read(_kind, 1, _region, _name), Report())
+            answer_of(Held(_study), "", Read(_kind, 1, _region, _name), Report())
+    _filters = (Filter(OfColumn("text", TextIs("contains", "é")), False), Filter(OfColumn("b", InSet(("0", "1"))), False))
+    answer_of(Held(_study), "", Read("aggregate", 1, by="group", measures=("a", "masked"), filters=_filters), Report())
+
+_question = Read("aggregate", 1, table="", by="a", measures=("b",), filters=(Filter(OfColumn("b", InSet(("1",))), False),))
+for _name, _table in (("a.parquet", _parquet()), ("a.csv", b"a,b\nx,1\n"), ("a.tsv.gz", gzip.compress(b"a\tb\nx\t1\n"))):
+    answer_of(Held(_table), _name, Read("facts", 1), Report())
+    if b'"name": "x", "count": 1' not in answer_of(Held(_table), _name, _question, Report()):
+        raise RuntimeError("the question about a table did not load")
 
 # The library of the images starts its threads at the first pixels, and a fork has no threads. Thus this process reads the facts only.
 # One format is enough, because the library is one file.
-answer_of(Held(_image()), False, Read("facts", 1), Report())
+answer_of(Held(_image()), "", Read("facts", 1), Report())
 jpeg(np.zeros((1, 1, 3), "u1"))
