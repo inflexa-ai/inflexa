@@ -1,13 +1,17 @@
 """The tags of the pages of a TIFF file. The library that decodes the pixels does not tell the kind of the colors or the size of a strip."""
 
 import struct
+from bisect import bisect_left
 
 from data_reader.errors import ReadError
 from data_reader.limits import MIB
-from data_reader.remote import Remote
+from data_reader.remote import Range, Remote
 
 WIDTH, HEIGHT, COMPRESSION, COLORS, SAMPLES, STRIP_ROWS, PLANAR, TILE_WIDTH, TILE_HEIGHT = 256, 257, 259, 262, 277, 278, 284, 322, 323
 PURPOSE = 254
+_SMALLER = 330
+# A page names at most this many smaller ones. Each one halves the sides, thus 32 are more than any image has.
+_MOST_SMALLER = 32
 _NEEDED = {PURPOSE, WIDTH, HEIGHT, COMPRESSION, COLORS, SAMPLES, STRIP_ROWS, PLANAR, TILE_WIDTH, TILE_HEIGHT}
 # The places of the restart marks in the one JPEG picture of a page of Hamamatsu. The library unpacks only the parts that a read needs.
 RESTARTS = 65426
@@ -40,6 +44,9 @@ class Pages:
         self._forms = {3: struct.Struct(order + "H"), 4: struct.Struct(order + "I"), **({16: struct.Struct(order + "Q")} if big else {})}
         self._entries: dict[int, bytes] = {}
         self._of_size: dict[tuple[int, int], list[int]] = {}
+        # The smaller pages that each page names, and the parts of the file that the library read.
+        self._smaller: dict[int, list[int]] = {}
+        self._read: list[Range] = []
         self._kept = 0
         self._next: int = self._place.unpack_from(first, 8 if big else 4)[0]
         remote.seek(0)
@@ -54,9 +61,13 @@ class Pages:
         start = self._remote.tell()
         data = self._remote.read(count)
         end = self._remote.tell()
+        self._read.append((start, end))
         # The last page has 0 for the place of the next one.
         while self._next and start <= self._next < end and self._next not in self._entries:
-            self._entries[self._next], self._next = self._page(self._next)
+            place = self._next
+            self._entries[place], self._next = self._page(place)
+            # The library reads this list now too, thus it costs no other request.
+            self._smaller[place] = self._smaller_of(self._entries[place])
         self._remote.seek(end)
         return data
 
@@ -76,6 +87,26 @@ class Pages:
             self._remote.error = ReadError("too-large", "address_space", needed=self._kept)
             raise self._remote.error
         return data[:size], self._place.unpack_from(data, size)[0]
+
+    def _smaller_of(self, entries: bytes) -> list[int]:
+        for tag, form, length, value in self._entry.iter_unpack(entries):
+            if tag == _SMALLER:
+                number = self._place if form in (16, 18) else struct.Struct(f"{self._place.format[0]}I")
+                size = length * number.size
+                if form not in (4, 13, 16, 18) or length > _MOST_SMALLER:
+                    self._remote.error = ReadError("unsupported", "layout")
+                    raise self._remote.error
+                if size > len(value):
+                    self._remote.seek(self._place.unpack(value)[0])
+                    value = self._remote.read(size)
+                # No page is at 0, and a program that stopped early leaves a 0 here.
+                return [place for (place,) in number.iter_unpack(value[:size]) if place]
+        return []
+
+    def opened(self) -> list[int]:
+        """The smaller pages that the library can have opened, from the parts of the file that it read. It does not tell which ones."""
+        places = sorted({place for smaller in self._smaller.values() for place in smaller})
+        return sorted({place for start, end in self._read for place in places[bisect_left(places, start) : bisect_left(places, end)]})
 
     def of_size(self, size: tuple[int, int]) -> list[int]:
         """The pages of the file with this width and height, without the ones that only another page names."""

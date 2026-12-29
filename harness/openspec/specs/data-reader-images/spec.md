@@ -54,6 +54,10 @@ The label of a slide can have the name of a patient. No answer of the reader SHA
 - **WHEN** an image has two planes, and the page of the second plane in a level has the mark of a photo
 - **THEN** the image does not have that level
 
+#### Scenario: A photo on the level of another channel
+- **WHEN** each channel of an OME-TIFF names its own page for a level, and the page of the second channel has the mark of a photo
+- **THEN** a tile of that level for the second channel gives 422 `unsupported`
+
 #### Scenario: A label alone
 - **WHEN** a file has only the photo of a label
 - **THEN** the answer is 422 `unsupported`

@@ -26,7 +26,7 @@ _RLE = "1.2.840.10008.1.2.5"
 # Only the name, because the library also unpacks a file whose element has another kind or a padding.
 _DEFLATED = b"1.2.840.10008.1.2.1.99"
 _SEGMENTS, _LABELS = "1.2.840.10008.5.1.4.1.1.66.4", "1.2.840.10008.5.1.4.1.1.66.7"
-_PHOTOS = {"LABEL", "OVERVIEW"}
+_PHOTOS = ("LABEL", "OVERVIEW")
 _FRAMES = 20_000
 _NO_LENGTH = 0xFFFF_FFFF
 # The mm by which two gaps between slices can differ, as in the viewer.
@@ -230,7 +230,7 @@ class Series:
         if first.get("SOPClassUID") in (_SEGMENTS, _LABELS):
             raise ReadError("unsupported", "layout")
         # The label of a slide can have the name of a patient, thus no answer has a photo of it.
-        if any(_PHOTOS & set(head.get("ImageType") or ()) for head, _ in heads):
+        if any(_is_photo(head) for head, _ in heads):
             raise ReadError("unsupported", "layout")
         self._pixels = {file: _Pixels(remote, head, place) for (head, place), file in zip(heads, files, strict=True)}
         frames = [frame for (head, _), file in zip(heads, files, strict=True) for frame in _frames(head, file)]
@@ -248,6 +248,12 @@ class Series:
             self._remote.plan([self._pixels[one.file].range(one.number) for one in frames])
             values = [self._pixels[one.file].scaled(one) for one in frames]
             yield start, np.stack(values)
+
+
+def _is_photo(head: FileDataset) -> bool:
+    """Whether a file says that it is a photo of a slide, or that the label is in it."""
+    kinds = np.atleast_1d(np.array(head.get("ImageType") or "", "U"))
+    return bool(np.isin(kinds, _PHOTOS).any()) or head.get("SpecimenLabelInImage") == "YES"
 
 
 def _frame_of(head: FileDataset) -> str:
