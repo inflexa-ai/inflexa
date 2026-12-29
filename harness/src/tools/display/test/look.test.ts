@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { crc32, deflateSync } from "node:zlib";
+import { crc32, deflateSync, gzipSync } from "node:zlib";
 
 import type { ModelMessage } from "ai";
 import { err, type Result } from "neverthrow";
@@ -45,12 +45,15 @@ function noisePng(side: number): Buffer {
     return Buffer.concat([signature, chunk("IHDR", header), chunk("IDAT", deflateSync(pixels, { level: 1 })), chunk("IEND", Buffer.alloc(0))]);
 }
 
+const MAF = new URL("../../../report-render/__fixtures__/tcga-laml.maf", import.meta.url);
+
 beforeAll(async () => {
     root = await realpath(await mkdtemp(join(tmpdir(), "look-")));
     const pngOf = async (widthPx: number) => (await createDrawSvg()(new TextEncoder().encode(SVG), widthPx))._unsafeUnwrap();
     await writeFiles(root, {
         "own/de.csv": "gene,x,y\nISG15,1,2\nMYC,2,3\nTP53,3,4\n",
-        "own/data_mutations.txt": await readFile(new URL("../../../report-render/__fixtures__/tcga-laml.maf", import.meta.url)),
+        "own/data_mutations.txt": await readFile(MAF),
+        "own/cohort.maf.gz": gzipSync(Buffer.concat([Buffer.from("#version 2.4\n"), await readFile(MAF)])),
         "own/doc.pdf": "%PDF",
         "own/small.png": await pngOf(200),
         "own/large.png": await pngOf(4_000),
@@ -92,10 +95,10 @@ describe("look", () => {
         expect(box?.widthPx).toBeGreaterThan(0);
     });
 
-    it("scenario: A real MAF with more than one mutation of a gene in a sample", async () => {
+    it.each(["data_mutations.txt", "cohort.maf.gz"])("scenario: A real MAF with more than one mutation of a gene in a sample, %s", async (path) => {
         const chart = { type: "oncoprint", x: "Tumor_Sample_Barcode", y: "Hugo_Symbol", value: "Variant_Classification" };
 
-        const { result, box } = await look({ kind: "table", path: "data_mutations.txt", chart });
+        const { result, box } = await look({ kind: "table", path, chart });
 
         expect(result).toMatchObject({ outcome: "looked", facts: { rows: { file: 234, shown: 234 } } });
         expect(box?.widthPx).toBeGreaterThan(0);

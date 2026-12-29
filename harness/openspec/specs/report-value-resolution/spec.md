@@ -30,7 +30,7 @@ The realization MUST compare membership and the content hash before any read of 
 - **THEN** resolution fails with `hash-mismatch`, and no parser runs
 
 ### Requirement: The host fast path under the cap
-The realization MUST parse CSV, TSV, JSON, and parquet on the host for a file at or under the cap, in a bounded decode worker. The parquet read MUST use a pure-JavaScript reader, thus no native library enters the package. It MUST read pages that are uncompressed or use snappy, gzip, brotli, or zstd. The cap MUST be a composition-root value with a 16 MiB default. The host arm MUST parse a strict dialect only. A table whose cells pass 1,000,000 MUST NOT decode on the host.
+The realization MUST parse CSV, TSV, MAF, JSON, and parquet on the host for a file at or under the cap, in a bounded decode worker. The parquet read MUST use a pure-JavaScript reader, thus no native library enters the package. It MUST read pages that are uncompressed or use snappy, gzip, brotli, or zstd. The cap MUST be a composition-root value with a 16 MiB default. The host arm MUST parse a strict dialect only. A table whose cells pass 1,000,000 MUST NOT decode on the host.
 
 #### Scenario: A small CSV resolves in process
 - **WHEN** a reference addresses a cell in a 2 MiB CSV
