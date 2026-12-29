@@ -497,6 +497,13 @@ describe("the view of the app", () => {
         expect(record.split("\n")).toEqual([OPEN_VIEW_HEADER, "The app added this: the person had no file open when they sent the message above."]);
     });
 
+    it("scenario: Hidden regions of a table", () => {
+        const recordOf = (view: object) => formatOpenView(checked(viewOf(table(view))));
+
+        expect(recordOf({ hideRegions: true })).toContain('"hideRegions":true');
+        expect(recordOf({})).not.toContain("hideRegions");
+    });
+
     describe("a text with characters that a person does not see", () => {
         const search = (text: string) => checked(viewOf(table({ table: { search: text } })));
         /** The lines of the record after its lead: one line of JSON for the view. */

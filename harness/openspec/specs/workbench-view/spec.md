@@ -469,12 +469,18 @@ The view of a table and the view of cells MUST hold a camera or null: the two en
 
 ### Requirement: A view says whether the saved regions show
 
-The view of an image, of a volume, and of cells MUST hold whether the saved regions are hidden on the content, false by default.
+The view of an image, of a volume, and of cells MUST hold whether the saved regions are hidden on the content, false by default. The view of a table MUST hold it for its chart. The member joined the view of a table later, thus it MUST be absent when nobody set it.
 
 #### Scenario: Hidden regions
 
-- **WHEN** a person hides the saved regions of an image
+- **WHEN** a person hides the saved regions of an image or of the chart of a table
 - **THEN** the view holds it, and a view with no such member shows the regions
+
+#### Scenario: The regions of a table, for an app of an earlier version
+
+- **GIVEN** a view of a table whose regions nobody hid
+- **WHEN** a reader of an earlier version reads it as this version writes it
+- **THEN** the view holds no `hideRegions`, and the reader accepts it
 
 ### Requirement: A comparison names its matched columns
 
