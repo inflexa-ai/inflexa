@@ -21,7 +21,7 @@ import { readyEngine, type ContainerRuntime, type EngineApp, type EngineStartErr
 import { env, visibleBootError } from "../lib/env.ts";
 import { getLogger } from "../lib/log.ts";
 import { resolveHarnessConfig, resolveModelConnection } from "../modules/harness/config.ts";
-import type { AskOpenFile } from "../modules/harness/reader_questions.ts";
+import type { AskOpenFiles } from "../modules/harness/reader_questions.ts";
 import { bootHarnessRuntime, describeBootError, type HarnessBootError, type HarnessRuntime } from "../modules/harness/runtime.ts";
 import { ensureProxyReady } from "../modules/infra/setup.ts";
 import { collectStoreDebris } from "../modules/libs/store.ts";
@@ -215,7 +215,7 @@ export function createServerBoot<R extends BootedRuntime>(startedAt: Date, opts:
  * the farm inventory of each analysis from the session of each call.
  */
 export async function bootServerRuntime(
-    askReader: AskOpenFile | undefined,
+    askReader: AskOpenFiles | undefined,
     progress: BootProgressOpts,
     startEngine: boolean,
 ): Promise<Result<HarnessRuntime, ServerBootError>> {
