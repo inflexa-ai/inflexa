@@ -31,13 +31,14 @@ import type { ResolveProjectView } from "../workspace/project-view.js";
 import { followKeys, replayReadoutTargets, type EarlierProfile, type ReplayScan } from "./data-profile-absorb.js";
 import { DATA_PROFILE_AGENT_ID } from "./data-profile.js";
 import { fileKeysOf, keyedFilesOf, syncIndexRootItems, type IndexRootSyncFailure, type KeyedFile } from "./index-root-items.js";
+import type { LookPorts } from "./gone-files.js";
 import { canonicalRootOf } from "./listed-items.js";
 import { heldIndexRoot, revokeSessions, runSessionsOf } from "./index-root-profile.js";
 import { namedColumns, readColumns } from "./profile-columns.js";
 import { factsProfile, headersOfListing, scanFiles } from "./profile-facts.js";
 import { readWordsOnFiles, saveProfileFacts } from "./profile-notes.js";
 
-export type IndexRootFactsDeps = {
+export type IndexRootFactsDeps = LookPorts & {
     readonly logger?: Logger;
     readonly pool: Querier & Connectable;
     readonly workspaceFs: WorkspaceFilesystem;
@@ -106,7 +107,7 @@ async function refresh(deps: IndexRootFactsDeps, params: IndexRootFactsParams): 
     const row = rows.value[0];
     if (row === undefined) return ok({ kind: "absent" });
     if (row.status === "running") return ok({ kind: "running" });
-    const synced = await syncIndexRootItems({ pool: deps.pool, workspaceFs: deps.workspaceFs, logger }, session, indexRootId);
+    const synced = await syncIndexRootItems({ ...deps, logger }, session, indexRootId);
     if (synced.isErr()) {
         // A removed index root has no row that its items can reference, and its host can refuse the listing.
         const now = await missed(deps, indexRootId);

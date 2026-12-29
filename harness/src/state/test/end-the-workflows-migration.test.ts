@@ -22,6 +22,7 @@ import { upsertAnalysis } from "../analyses.js";
 import { HARNESS_WORKFLOW_NAMES, RELEASE_END_REASON } from "../migrations/20261216120000_end_the_workflows_of_the_earlier_release.js";
 import { queryPauses } from "../paused-work.js";
 import { forgetMigrationsFrom, migrateTo } from "./migration-replay.js";
+import { QUIET_LOOK } from "../../tasks/__fixtures__/look-ports.js";
 
 const MIGRATION = "20261216120000_end_the_workflows_of_the_earlier_release";
 /** The last release whose `cortex_analysis_state` holds the profile of an analysis, which these tests read. */
@@ -624,6 +625,7 @@ describe("the names of the workflows of the harness", () => {
         const registrations = takeRegistrations();
         try {
             assembleCoreRuntime({
+                ...QUIET_LOOK,
                 mcp: { stdio: "allow" },
                 resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
                 conversation: conversationDeps(),

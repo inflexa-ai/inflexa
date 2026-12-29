@@ -75,6 +75,7 @@ import { profileWordsOf } from "../__fixtures__/profile-words.js";
 import rowsOf069 from "../__fixtures__/rows-of-0.69.0.json" with { type: "json" };
 import { indexRootNeedsProfile, refreshIndexRootFacts, type IndexRootFactsDeps } from "../index-root-facts.js";
 import { diskReads, endlessHost, memoryHost, PATH_KEYS, pathKeyOf } from "../../workspace/__fixtures__/read-access.js";
+import { QUIET_LOOK } from "../__fixtures__/look-ports.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -278,6 +279,7 @@ beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), "harness-source-profile-"));
     const resolveWorkspaceRoot = (id: string): Promise<string> => Promise.resolve(join(root, "analyses", id));
     shared = {
+        ...QUIET_LOOK,
         logger: silentLogger,
         pool,
         workspaceFs: createWorkspaceFilesystem(diskReads({ ...PATH_KEYS, resolveProjectView, resolveWorkspaceRoot })),
@@ -671,7 +673,9 @@ describe("the profile of a source", () => {
         const notes = await notesOf(indexRootId);
         expect(notes).toHaveLength(3);
 
+        const { length: sandboxes } = run.leases.bindings;
         expect(await twoQuietDays(indexRootId, run.calls)).toEqual({ modelCalls: 0, embedded: [] });
+        expect(run.leases.bindings).toHaveLength(sandboxes);
 
         const [row] = (await readIndexRootProfiles(pool, [indexRootId]))._unsafeUnwrap();
         expect(row).toMatchObject({ status: "completed", error: null, result: first.result });
@@ -695,7 +699,9 @@ describe("the profile of a source", () => {
         expect(first.status).toBe("completed");
         expect(first.result?.items.map((item) => item.note)).toEqual([null]);
 
+        const { length: sandboxes } = run.leases.bindings;
         expect(await twoQuietDays(indexRootId, run.calls)).toEqual({ modelCalls: 0, embedded: [] });
+        expect(run.leases.bindings).toHaveLength(sandboxes);
 
         expect((await readIndexRootProfiles(pool, [indexRootId]))._unsafeUnwrap()[0]).toMatchObject({ status: "completed", result: first.result });
     }, 30_000);
@@ -706,11 +712,13 @@ describe("the profile of a source", () => {
         const failed = { status: "failed", error: "The profiler reported a problem: The files hold no data." };
         const first = await day(indexRootId, run.calls);
         expect(first).toMatchObject({ row: failed, modelCalls: 1 });
+        const { length: sandboxes } = run.leases.bindings;
 
         for (let days = 1; days <= 10; days++) {
             await endedHoursAgo(indexRootId, 24 * days);
             expect(await day(indexRootId, run.calls)).toMatchObject({ row: failed, modelCalls: 0 });
         }
+        expect(run.leases.bindings).toHaveLength(sandboxes);
         expect((await rowOf(indexRootId))?.result?.items.map(({ note }) => note)).toEqual([null, null]);
     }, 60_000);
 
@@ -809,7 +817,7 @@ describe("the profile of a source", () => {
         const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")]), reported]);
         await dayOver(indexRootId, over(READS), run.calls);
         const params = { identity: { user: BACKGROUND_USER, org: "org-1" }, auth: makeLocalAuth(), indexRootId };
-        const refreshed = await refreshIndexRootFacts({ pool, workspaceFs: over(WITHOUT_SHEET), resolveProjectView, runAuthorizer }, params);
+        const refreshed = await refreshIndexRootFacts({ ...QUIET_LOOK, pool, workspaceFs: over(WITHOUT_SHEET), resolveProjectView, runAuthorizer }, params);
         expect(refreshed._unsafeUnwrap()).toMatchObject({ kind: "updated" });
 
         expect((await dayOver(indexRootId, over(READS), run.calls)).modelCalls).toBe(1);
@@ -909,7 +917,7 @@ describe("the profile of a source", () => {
         const slow: HostFiles = { ...host, list: (...args) => ResultAsync.fromSafePromise(listed.wait()).andThen(() => host.list(...args)) };
         const params = { identity: { user: BACKGROUND_USER, org: "org-1" }, auth: makeLocalAuth(), indexRootId };
         const refreshed = refreshIndexRootFacts(
-            { pool, workspaceFs: createWorkspaceFilesystem({ files: slow, resolveProjectView }), resolveProjectView, runAuthorizer },
+            { ...QUIET_LOOK, pool, workspaceFs: createWorkspaceFilesystem({ files: slow, resolveProjectView }), resolveProjectView, runAuthorizer },
             params,
         );
         await listed.entered;
@@ -1755,7 +1763,7 @@ describe("a listing that is not complete deletes no note", () => {
 
     const refresh = (indexRootId: string, workspaceFs: WorkspaceFilesystem): ReturnType<typeof refreshIndexRootFacts> => {
         const params = { identity: { user: BACKGROUND_USER, org: "org-1" }, auth: makeLocalAuth(), indexRootId };
-        return refreshIndexRootFacts({ pool, workspaceFs, resolveProjectView, runAuthorizer }, params);
+        return refreshIndexRootFacts({ ...QUIET_LOOK, pool, workspaceFs, resolveProjectView, runAuthorizer }, params);
     };
 
     async function profileOver(indexRootId: string, workspaceFs: WorkspaceFilesystem): Promise<IndexRootProfile> {
@@ -2141,7 +2149,7 @@ describe("the words of a drive after a file left into a protected drive", () => 
     async function refresh(indexRootId: string): Promise<void> {
         const workspaceFs = presentCase(indexRootId).workspaceFs;
         if (shared === undefined || workspaceFs === undefined) throw new Error("no drive to refresh");
-        const deps = { logger: silentLogger, pool, workspaceFs, resolveProjectView, runAuthorizer };
+        const deps = { ...QUIET_LOOK, logger: silentLogger, pool, workspaceFs, resolveProjectView, runAuthorizer };
         (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
         const done = await refreshIndexRootFacts(deps, { identity: { user: BACKGROUND_USER, org: "org-1" }, auth: makeLocalAuth(), indexRootId });
         expect(done._unsafeUnwrap().kind).toBe("updated");
@@ -2354,7 +2362,7 @@ describe("the facts of an index root whose workflow is dead", () => {
         if (shared === undefined) throw new Error("no shared deps");
         const { workspaceFs } = shared;
         const params = { identity: { user: BACKGROUND_USER, org: "org-1" }, auth: makeLocalAuth(), indexRootId };
-        return refreshIndexRootFacts({ pool: over, workspaceFs, resolveProjectView, runAuthorizer }, params);
+        return refreshIndexRootFacts({ ...QUIET_LOOK, pool: over, workspaceFs, resolveProjectView, runAuthorizer }, params);
     };
     const deadProfile = async (): Promise<Awaited<ReturnType<typeof heldProfile>>> => {
         const dead = await heldProfile();

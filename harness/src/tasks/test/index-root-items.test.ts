@@ -18,6 +18,7 @@ import { MAX_LIST_PAGE, type HostFiles } from "../../workspace/host-files.js";
 import type { ResolveProjectView } from "../../workspace/project-view.js";
 import { endlessHost, memoryHost } from "../../workspace/__fixtures__/read-access.js";
 import { syncIndexRootItems, type SyncedIndexRoot } from "../index-root-items.js";
+import { QUIET_LOOK } from "../__fixtures__/look-ports.js";
 
 type Tree = Readonly<Record<string, string>>;
 
@@ -47,7 +48,7 @@ function syncOver(indexRootId: string, files: HostFiles) {
         auth: makeLocalAuth(),
     };
     const logger = createCapturingLogger();
-    const deps = { pool, workspaceFs: createWorkspaceFilesystem({ files, resolveProjectView }), logger };
+    const deps = { pool, workspaceFs: createWorkspaceFilesystem({ files, resolveProjectView }), logger, ...QUIET_LOOK };
     return { result: syncIndexRootItems(deps, session, indexRootId), records: logger.records };
 }
 

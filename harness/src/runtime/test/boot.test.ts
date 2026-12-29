@@ -18,6 +18,7 @@ import { initCortexState } from "../../state/init.js";
 import { upsertAnalysis, upsertPlan } from "../../state/index.js";
 import { insertProvEvents } from "../../state/prov-events.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { QUIET_LOOK } from "../../tasks/__fixtures__/look-ports.js";
 
 /** A pool that fails loudly if boot reaches it. The driver object carries `options`; nothing dials the server. */
 function explodingPool(onUse: () => void): BootHarnessDeps["pool"] {
@@ -31,6 +32,7 @@ function explodingPool(onUse: () => void): BootHarnessDeps["pool"] {
 function bootDeps(overrides: Partial<BootHarnessDeps>): BootHarnessDeps {
     return {
         core: {
+            ...QUIET_LOOK,
             mcp: { stdio: "allow" },
             resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
             conversation: conversationDeps(),

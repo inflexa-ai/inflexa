@@ -10,10 +10,10 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { searchedText } from "../../__tests__/setup/search-query.js";
 import { presentFirst } from "../../lib/present.js";
 import { searchFiles } from "../file-search.js";
-import { readUnlistedKeys, recordGoneAnswer } from "../gone-files.js";
 import { deleteIndexRootProfiles } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
 import { deleteListedFiles, upsertListedFiles, writeListedKeys, type ListedFile } from "../listed-files.js";
+import { eraseGoneKeys, readKeysToAsk } from "../unlisted-keys.js";
 import { queryShutParts, type AskedItem, type ViewRoot } from "../word-rights.js";
 
 let pool: Pool;
@@ -307,12 +307,9 @@ describe("the record of a file that left", () => {
     it("goes with the words of a gone file", async () => {
         await unlist("src", ["a.csv", "b.csv"]);
         await list("clinic", ["b.csv"]);
-        const answer = { asked: ["a.csv"], gone: ["a.csv"] };
 
-        expect((await readUnlistedKeys(pool, null))._unsafeUnwrap()).toEqual(["a.csv"]);
-        (await recordGoneAnswer(pool, "org", answer))._unsafeUnwrap();
-        await pool.query("UPDATE cortex_gone_files SET gone_since = gone_since - make_interval(days => 31)");
-        expect((await recordGoneAnswer(pool, "org", answer))._unsafeUnwrap()).toEqual({ marked: 0, deleted: 1 });
+        expect((await readKeysToAsk(pool, "src", null))._unsafeUnwrap()).toEqual(["a.csv"]);
+        expect((await eraseGoneKeys(pool, "src", ["a.csv"]))._unsafeUnwrap()).toBe(1);
 
         expect(await leftRows()).toEqual([left("b.csv", "g")]);
     });

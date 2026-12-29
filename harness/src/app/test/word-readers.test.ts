@@ -287,10 +287,10 @@ describe("no reader of words is outside the list", () => {
         expect(filesWith(...WORDS_TABLES)).toEqual([
             "state/file-notes.ts",
             "state/file-search.ts",
-            "state/gone-files.ts",
             "state/index-root-profiles.ts",
             "state/outputs.ts",
             "state/purge-analysis.ts",
+            "state/unlisted-keys.ts",
             "state/word-rights.ts",
         ]);
         expect(filesWith("rightsSql(", "queryShutParts(")).toEqual([
@@ -319,6 +319,7 @@ describe("no reader of words is outside the list", () => {
             "readBoundedIndexRootProfiles",
             "readFactsCover",
             "readIndexRootProfiles",
+            "readWaitingIndexRoots",
         ]);
     });
 

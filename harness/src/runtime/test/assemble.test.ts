@@ -29,6 +29,7 @@ import * as leasesModule from "../../sandbox/leases.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
+import { QUIET_LOOK } from "../../tasks/__fixtures__/look-ports.js";
 
 // A fixed turn agent over a bare `AgentDefinition` stands in for the assembled conversation agent: the
 // resolver only ever hands back the object the registry holds, so its internals
@@ -143,6 +144,7 @@ describe("the tool output store of the composition", () => {
     /** Each dep that the assembly reads at construction. No agent and no workflow runs in this case. */
     function coreDeps(): CoreRuntimeDeps {
         return {
+            ...QUIET_LOOK,
             mcp: { stdio: "allow" },
             resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
             conversation: conversationDeps(),
@@ -202,6 +204,7 @@ describe("the catalogs of the composition", () => {
         const registrations = takeRegistrations();
         try {
             const runtime = assembleCoreRuntime({
+                ...QUIET_LOOK,
                 mcp: { stdio: "allow" },
                 resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
                 conversation: conversationDeps(),
@@ -223,6 +226,7 @@ describe("the catalogs of the composition", () => {
 describe("the chat turns of the composition", () => {
     function chatDeps(): CoreRuntimeDeps {
         return {
+            ...QUIET_LOOK,
             mcp: { stdio: "allow" },
             resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
             conversation: conversationDeps(),
@@ -334,6 +338,7 @@ describe("the approval of the composition", () => {
             renew: () => okAsync(undefined),
         };
         const deps: CoreRuntimeDeps = {
+            ...QUIET_LOOK,
             mcp: { stdio: "allow" },
             resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
             conversation: {
@@ -395,6 +400,7 @@ describe("the items of the session files of the composition", () => {
                 ).outcome,
             ).toBe("ready");
             const runtime = assembleCoreRuntime({
+                ...QUIET_LOOK,
                 mcp: { stdio: "allow" },
                 resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
                 conversation: { ...conversationDeps(), pool, resolveWorkspaceRoot: () => Promise.resolve(root) },
@@ -430,6 +436,7 @@ describe("the items of the session files of the composition", () => {
         try {
             const synced: string[] = [];
             const runtime = assembleCoreRuntime({
+                ...QUIET_LOOK,
                 mcp: { stdio: "allow" },
                 resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
                 conversation: { ...conversationDeps(), pool, resolveWorkspaceRoot: () => Promise.resolve(root) },

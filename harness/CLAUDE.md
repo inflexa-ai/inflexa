@@ -678,8 +678,9 @@ conversation data, the same as the rows of `messages`.
 `cortex_file_regions` holds the named shapes that persons draw on a file. A region
 belongs to a project and to the key of its file. The host gives the key
 (`HostFiles.fileKeysOf`), and it stays when the file gets another path.
-`cleanGoneFiles` asks the host which keys have no file any more, and it deletes what
-the harness knows about such a file after 30 days.
+`cortex_unlisted_keys` holds the keys of the files that left a drive. After its listing,
+each look at the drive asks the host which of them are gone (`findGoneKeys`), and it
+deletes what the harness knows about a gone file.
 `cortex_left_files` holds the files that left a drive after a profile wrote its words.
 When a protected drive lists such a file, these words are shut until a new profile
 wrote them again.

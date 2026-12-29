@@ -6,10 +6,11 @@
  * A row speaks for its file only while the file has the version of the row. A read gives the version of the row, and
  * the caller compares it with the version now, from a listing, a stat, or an item.
  *
- * Order of the row locks. A write takes the advisory lock of each index root of its rows, then the profile row of each
- * one, then in one statement each row that it deletes or replaces, by `file_key COLLATE "C"`, before its first change.
- * Its inserts follow the same order.
- * A removal of a drive locks the profile row first, and the cleanup locks the download rows in the order of the keys.
+ * A write keeps the key of each row (`cortex_unlisted_keys`), because a file can go before a look sees it.
+ *
+ * Order of the row locks (`unlisted-keys.ts` gives the order of each writer). A write takes the advisory lock of each index
+ * root of its rows, then the profile row of each one, then in one statement each row that it deletes or replaces, by
+ * `file_key COLLATE "C"`, before its first change. Its inserts follow the same order, and the kept keys come last.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -18,6 +19,7 @@ import { DownloadSourceSchema, type DownloadSource } from "../downloads/source.j
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 import { eachPage, isFileKey, isItemPath, ITEM_PAGE_ROWS } from "./file-rows.js";
+import { KEEP_DOWNLOADED } from "./unlisted-keys.js";
 
 /** The first key of the advisory lock of an index root, which each write of the ledger holds. */
 const LEDGER_LOCK_SPACE = 5_220_931;
@@ -93,7 +95,8 @@ function holdRoots(client: TransactionQuerier, indexRootIds: readonly string[]):
  * Write the rows of a set of downloaded files, and make the profile row of an index root that has none. A key that has a
  * row gets the new values. The batch replaces each request that it names (an index root, a key, and a path), thus it
  * must hold each file of that request: a row of the request that the batch does not name goes. A key that the batch
- * names twice keeps its last entry. A file with no key, or whose path breaks the rule of the table, gets no row.
+ * names twice keeps its last entry. A file with no key, or whose path breaks the rule of the table, gets no row. The key
+ * of each row is kept, thus a look asks about a file that went before it saw it.
  *
  * The batch goes in as a whole or not at all: a failure or a stop leaves the rows that were there. The writes of one
  * index root go one at a time, thus two writes of one request leave the rows of the later one. The lock is not on the
@@ -174,10 +177,18 @@ export function writeDownloads(pool: Connectable, rows: readonly DownloadRow[]):
                     ],
                 });
             });
+        // After the last insert, because the kept keys come after the download rows in the order of the locks.
+        const keep = (): ResultAsync<unknown, DbError> =>
+            eachPage(latest, (page) =>
+                tryMutation("downloads.keep", async () => {
+                    await client.query({ text: KEEP_DOWNLOADED, values: [page.map((row) => row.indexRootId), page.map((row) => row.fileKey)] });
+                }),
+            );
         return holdRoots(client, indexRootIds)
             .andThen(hold)
             .andThen(replace)
             .andThen(() => eachPage(latest, insert))
+            .andThen(keep)
             .map(() => undefined);
     });
 }

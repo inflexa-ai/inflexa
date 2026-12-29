@@ -32,6 +32,7 @@ import {
     queryUnreadIndexRoots,
     readBoundedIndexRootProfiles,
     readIndexRootProfiles,
+    readWaitingIndexRoots,
     recordIndexRootListing,
     readAttemptState,
     setIndexRootProtected,
@@ -1566,5 +1567,94 @@ describe("the ledger of the index root profiles", () => {
         it("gives an empty page for a table with no row", async () => {
             expect((await listIndexRootProfileIds(pool, null, 10))._unsafeUnwrap()).toEqual([]);
         });
+    });
+
+    describe("the index roots whose words wait for a protected one", () => {
+        async function protect(...indexRootIds: string[]): Promise<void> {
+            for (const indexRootId of indexRootIds) (await setIndexRootProtected(pool, indexRootId, true))._unsafeUnwrap();
+        }
+
+        /** A listed file for each key, at the path of the key. */
+        async function hold(indexRootId: string, keys: readonly string[]): Promise<void> {
+            await pool.query(
+                `INSERT INTO cortex_listed_files (index_root_id, path, file_key, version, size_bytes, shape, modified_at)
+                 SELECT $1, k, k, 'v', 1, 'file', now() FROM unnest($2::text[]) AS k`,
+                [indexRootId, keys],
+            );
+        }
+
+        async function left(indexRootId: string, fileKey: string, rewriteId: string | null = null): Promise<void> {
+            await pool.query("INSERT INTO cortex_left_files (index_root_id, file_key, any_group, rewrite_id) VALUES ($1, $2, false, $3)", [
+                indexRootId,
+                fileKey,
+                rewriteId,
+            ]);
+        }
+
+        const waiting = async (indexRootId: string): Promise<string[]> => (await readWaitingIndexRoots(pool, indexRootId))._unsafeUnwrap();
+
+        beforeEach(async () => {
+            for (const id of ["src1", "src2", "clinic", "vault"]) (await ensureIndexRootRow(pool, id))._unsafeUnwrap();
+        });
+
+        it("names each open index root that a key of the protected one left, one time, in the order of the ids", async () => {
+            await protect("clinic");
+            await hold("clinic", ["a", "b", "c"]);
+            await left("src2", "a");
+            await left("src1", "b");
+            await left("src1", "c");
+
+            expect(await waiting("clinic")).toEqual(["src1", "src2"]);
+        });
+
+        it("gives nothing for an index root that is not protected, or that has no row", async () => {
+            await protect("vault");
+            await hold("clinic", ["a"]);
+            await hold("vault", ["a"]);
+            await left("src1", "a");
+
+            expect(await waiting("clinic")).toEqual([]);
+            expect(await waiting("absent")).toEqual([]);
+        });
+
+        it("leaves out an index root whose words an attempt claimed, and one that is protected", async () => {
+            await protect("clinic", "vault");
+            await hold("clinic", ["a", "b"]);
+            await left("src1", "a", "wf-1");
+            await left("vault", "b");
+
+            expect(await waiting("clinic")).toEqual([]);
+
+            await left("src1", "b");
+            expect(await waiting("clinic")).toEqual(["src1"]);
+        });
+
+        it("reads each page of the listed files, at the same rows for each file at two sizes", async () => {
+            await protect("clinic");
+            for (const table of ["cortex_listed_files", "cortex_left_files", "cortex_index_root_profiles"])
+                await pool.query(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
+            const sizes = [30_000, 60_000] as const;
+            const perFile: number[] = [];
+            let filled = 0;
+            for (const size of sizes) {
+                const keys = Array.from({ length: size - filled }, (_, i) => `k${String(filled + i).padStart(6, "0")}`);
+                await hold("clinic", keys);
+                // Left files of other keys, which the read must not walk.
+                await pool.query(
+                    "INSERT INTO cortex_left_files (index_root_id, file_key, any_group) SELECT 'src2', 'gone-' || k, false FROM unnest($1::text[]) AS k",
+                    [keys],
+                );
+                await left("src1", keys.at(-1) ?? "");
+                filled = size;
+
+                const { querier, statements } = planRecording(pool);
+                expect((await readWaitingIndexRoots(querier, "clinic"))._unsafeUnwrap()).toEqual(["src1"]);
+                expect(statements).toHaveLength(Math.floor(size / 1000) + 1);
+                perFile.push(workOf(statements).rows / size);
+            }
+
+            expect(perFile[1]).toBeLessThanOrEqual(1.5 * (perFile[0] ?? 0));
+            expect(Math.max(...perFile)).toBeLessThanOrEqual(4);
+        }, 120_000);
     });
 });

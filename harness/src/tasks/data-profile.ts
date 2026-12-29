@@ -65,6 +65,7 @@ import type { DetectedSets } from "../input-scan/set-types.js";
 import { MAX_SCANNED_FILES, type TreeListing } from "../input-scan/scan.js";
 import type { HeaderReadout } from "../input-scan/types.js";
 import { fileKeysOf, keyedFilesOf, listIndexRoot, syncIndexRootItems, type IndexRootSyncFailure, type ListingSummary } from "./index-root-items.js";
+import type { LookPorts } from "./gone-files.js";
 import { canonicalRootOf, provesGone } from "./listed-items.js";
 import { factsProfile, headersOfListing, scanFiles } from "./profile-facts.js";
 import {
@@ -218,45 +219,46 @@ function selectedSubmission(
 }
 
 /** The body's construction-time deps — closed over at registration. */
-export type DataProfileDeps = EnvironmentStorePaths & {
-    /** Operational logging seam; omitted falls back to no-op. */
-    readonly logger?: Logger;
-    readonly provider: ChatProvider;
-    readonly pool: Querier & Connectable;
-    /** The sandbox module. The profile acquires its lease from it, and its agent runs commands on that lease. */
-    readonly leases: SandboxLeases;
-    readonly workspaceFs: WorkspaceFilesystem;
-    /** Workspace-root resolution seam (see workspace/paths.ts). */
-    readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
-    /** The view of the index root scope gives the root of the index root. */
-    readonly resolveProjectView: ResolveProjectView;
-    /** Model id — provenance / metric label; the provider owns the wire model. */
-    readonly model: string;
-    readonly runAuthorizer: RunAuthorizer;
-    /** The agent catalog: the profiler takes its attachments from it. */
-    readonly services: CatalogServices;
-    /**
-     * The embedder of the notes. An instance, not endpoint
-     * config: the host composes its own realization (cloud endpoint, local
-     * in-process model, …) — matching every other write-side workflow dep.
-     */
-    readonly embedding: EmbeddingProvider;
-    /** LLM usage-accounting seam for the profiler agent loop; omitted falls back to the no-op recorder. */
-    readonly usageRecorder?: UsageRecorder;
-    /** The store of the profiler loop and of its read tool. */
-    readonly toolOutputStore?: ToolOutputStore;
-    /**
-     * The farm-extension seam of the embedder. Bound, it rides into the
-     * profiler agent deps, and the substrate attaches `link_packages`. Thus
-     * the profiler links a reader by need before the first plan exists.
-     * Unbound keeps the current shape: no link tool, and no error.
-     */
-    readonly extendAnalysisFarm?: ExtendAnalysisFarm;
-    /** The delays of the timer of an outage. Absent: the default of the pause. */
-    readonly pauseRetryDelaysMs?: readonly number[];
-    /** Where the VM of `run_script` comes from, for the lookups of the profiler. */
-    readonly scriptRuntime?: ScriptRuntime;
-};
+export type DataProfileDeps = EnvironmentStorePaths &
+    LookPorts & {
+        /** Operational logging seam; omitted falls back to no-op. */
+        readonly logger?: Logger;
+        readonly provider: ChatProvider;
+        readonly pool: Querier & Connectable;
+        /** The sandbox module. The profile acquires its lease from it, and its agent runs commands on that lease. */
+        readonly leases: SandboxLeases;
+        readonly workspaceFs: WorkspaceFilesystem;
+        /** Workspace-root resolution seam (see workspace/paths.ts). */
+        readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+        /** The view of the index root scope gives the root of the index root. */
+        readonly resolveProjectView: ResolveProjectView;
+        /** Model id — provenance / metric label; the provider owns the wire model. */
+        readonly model: string;
+        readonly runAuthorizer: RunAuthorizer;
+        /** The agent catalog: the profiler takes its attachments from it. */
+        readonly services: CatalogServices;
+        /**
+         * The embedder of the notes. An instance, not endpoint
+         * config: the host composes its own realization (cloud endpoint, local
+         * in-process model, …) — matching every other write-side workflow dep.
+         */
+        readonly embedding: EmbeddingProvider;
+        /** LLM usage-accounting seam for the profiler agent loop; omitted falls back to the no-op recorder. */
+        readonly usageRecorder?: UsageRecorder;
+        /** The store of the profiler loop and of its read tool. */
+        readonly toolOutputStore?: ToolOutputStore;
+        /**
+         * The farm-extension seam of the embedder. Bound, it rides into the
+         * profiler agent deps, and the substrate attaches `link_packages`. Thus
+         * the profiler links a reader by need before the first plan exists.
+         * Unbound keeps the current shape: no link tool, and no error.
+         */
+        readonly extendAnalysisFarm?: ExtendAnalysisFarm;
+        /** The delays of the timer of an outage. Absent: the default of the pause. */
+        readonly pauseRetryDelaysMs?: readonly number[];
+        /** Where the VM of `run_script` comes from, for the lookups of the profiler. */
+        readonly scriptRuntime?: ScriptRuntime;
+    };
 
 /** The stored result of a resolution. */
 export function buildDataProfileResult(resolution: ProfileResolution, inputSignature: DataProfileInputSignature, profiledAt: string): DataProfileResult {
@@ -433,7 +435,7 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
                 }
             > => {
                 unwrapOrThrow(await beginIndexRootProfile(deps.pool, indexRootId, workflowId));
-                const synced = await syncIndexRootItems({ pool: deps.pool, workspaceFs: deps.workspaceFs, logger }, runSession, indexRootId);
+                const synced = await syncIndexRootItems({ ...deps, logger }, runSession, indexRootId);
                 if (synced.isErr()) throw syncError(synced.error);
                 ({ described } = synced.value);
                 const { summary, outputFolders } = synced.value;

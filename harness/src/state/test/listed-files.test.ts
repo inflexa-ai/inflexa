@@ -401,11 +401,8 @@ describe("the key of a file", () => {
 });
 
 describe("writeListedKeys", () => {
-    it("sets a key only on a listed file that has none and has the read version, and deletes the marks of the written keys only", async () => {
+    it("sets a key only on a listed file that has none and has the read version", async () => {
         await look("src1", listed("a.csv"), listed("b.csv", "v1", { fileKey: "kb" }), listed("c.csv", "v2"));
-        await pool.query(
-            "INSERT INTO cortex_gone_files (organization_id, file_key) SELECT o, k FROM unnest('{o1,o2}'::text[]) AS o, unnest('{ka,kc,kn,other}'::text[]) AS k",
-        );
         const before = await keyRows("src1");
 
         const keys = [
@@ -421,11 +418,6 @@ describe("writeListedKeys", () => {
             { ...presentAt(before, 0, "a.csv"), file_key: "ka" },
             presentAt(before, 1, "b.csv"),
             presentAt(before, 2, "c.csv"),
-        ]);
-        expect((await pool.query("SELECT DISTINCT file_key FROM cortex_gone_files ORDER BY file_key")).rows).toEqual([
-            { file_key: "kc" },
-            { file_key: "kn" },
-            { file_key: "other" },
         ]);
     });
 

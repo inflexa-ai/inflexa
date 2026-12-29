@@ -22,6 +22,7 @@ import { memoryHost } from "../../workspace/__fixtures__/read-access.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { ResolveProjectView } from "../../workspace/project-view.js";
 import { profileQueueOf, registerIndexRootProfileWorkflow, triggerIndexRootProfile } from "../index-root-profile.js";
+import { QUIET_LOOK } from "./look-ports.js";
 
 const { DB_PG_HOST = "", DB_PG_PORT = "", DB_PG_USER = "", DB_PG_PASSWORD = "", DB_PG_NAME = "", PROFILE_INDEX_ROOT_ID: indexRootId = "" } = process.env;
 const pool = new Pool({ host: DB_PG_HOST, port: Number(DB_PG_PORT), user: DB_PG_USER, password: DB_PG_PASSWORD, database: DB_PG_NAME });
@@ -46,6 +47,7 @@ const shared = {
 
 const workflow = registerIndexRootProfileWorkflow({
     ...shared,
+    ...QUIET_LOOK,
     provider: scriptedModel([]).provider,
     model: "test-model",
     leases: fakeLeases(leaseOverClient(makeFakeSandboxClient(), machine, { held: false })),

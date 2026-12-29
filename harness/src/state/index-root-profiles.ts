@@ -16,10 +16,11 @@
  * at its start, and its pages and its result need the row to hold that one, thus of two saves only the one that began
  * last goes on.
  *
- * Order of the row locks: the profile rows, by id; then what hangs on them. A removal and an empty completion take the
- * words by `file_key COLLATE "C"`, then the download rows in the same order. A removal then takes the left files by
- * `file_key COLLATE "C"`, then by index root, before the cascade, which would take them root by root. A claim of the
- * words that wait, an end, and a claim that gives back claims take the left files by `file_key COLLATE "C"`.
+ * Order of the row locks (`unlisted-keys.ts` gives the order of each writer): the profile rows, by id; then what hangs on
+ * them. A removal and an empty completion take the words by `file_key COLLATE "C"`, then the download rows in the same
+ * order. A removal then takes the left files by `file_key COLLATE "C"`, then by index root, before the cascade, which
+ * would take them root by root; the cascade then takes the listed files and the kept keys. A claim of the words that wait,
+ * an end, and a claim that gives back claims take the left files by `file_key COLLATE "C"`.
  *
  * The times are `TIMESTAMPTZ` from the database clock, and each accessor gives them as ISO 8601 text.
  */
@@ -33,7 +34,7 @@ import { storedJson } from "../lib/stored-json.js";
 import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "./db.js";
 import { deleteOlderProfileNotes, writeFactsGroups, type FactsGroup, type GroupHeader, type PageGuard } from "./file-notes.js";
-import { outsideFoldersSql } from "./file-rows.js";
+import { ITEM_PAGE_ROWS, outsideFoldersSql } from "./file-rows.js";
 import { writeListedColumns, type ListedColumns } from "./listed-files.js";
 import { queryShutParts, type AskedItem, type ShutParts, type ViewRoot } from "./word-rights.js";
 
@@ -887,7 +888,7 @@ export function listIndexRootProfileIds(q: Querier, after: string | null, limit:
  * The delete of the profile rows of the index roots `$1`. Their listed files and group notes go by cascade. The words
  * that a profile wrote and the download rows have no foreign key, thus the statement deletes them: those of the files
  * that the index roots list and those written for them, unless another index root lists the file. The words of a step
- * stay. It locks and deletes the left files in the order of the cleanup. Each CTE reads the listing from before the
+ * stay. It locks and deletes the left files by key, then by index root. Each CTE reads the listing from before the
  * cascade.
  */
 const DELETE_PROFILES = `WITH held_roots AS (
@@ -927,5 +928,41 @@ export function deleteIndexRootProfiles(q: Querier | TransactionQuerier, indexRo
     return tryMutation("indexRootProfiles.delete", async () => {
         const { rowCount } = await q.query(DELETE_PROFILES, [[...indexRootIds]]);
         return rowCount ?? 0;
+    });
+}
+
+/**
+ * One page of {@link readWaitingIndexRoots}: the listed files of the index root `$1` after the path `$2`, only when its
+ * host protects it, and the open index roots that one of their keys left, with words that no attempt claimed. The
+ * `OFFSET 0` keeps the probe of the left files on the index of their key.
+ */
+const WAITING_PAGE = `WITH page AS MATERIALIZED (
+        SELECT path, file_key
+        FROM (SELECT index_root_id, path, file_key FROM cortex_listed_files WHERE (index_root_id, path) > ($1, $2)
+              ORDER BY index_root_id, path LIMIT ${ITEM_PAGE_ROWS}) AS l
+        WHERE index_root_id = $1 AND (SELECT protected FROM cortex_index_root_profiles WHERE index_root_id = $1)),
+    waiting AS (
+        SELECT DISTINCT f.index_root_id
+        FROM page p CROSS JOIN LATERAL (SELECT index_root_id, rewrite_id FROM cortex_left_files WHERE file_key = p.file_key OFFSET 0) AS f
+        WHERE f.rewrite_id IS NULL AND (SELECT r.protected FROM cortex_index_root_profiles r WHERE r.index_root_id = f.index_root_id) IS FALSE)
+    SELECT count(*)::int AS files, max(path) AS last, ARRAY(SELECT index_root_id FROM waiting) AS roots FROM page`;
+
+/**
+ * The open index roots with a left file, claimed by no attempt, whose key the index root `indexRootId` lists, when its host
+ * protects that one: their words started to wait for it. `[]` for an index root that is not protected. One statement for
+ * each page of the listed files of the index root.
+ */
+export function readWaitingIndexRoots(q: Querier, indexRootId: string): ResultAsync<string[], DbError> {
+    return tryQuery("indexRootProfiles.readWaiting", async () => {
+        const waiting = new Set<string>();
+        // The check of the table refuses an empty path, and `''` sorts before each other text.
+        let after = "";
+        for (;;) {
+            const { rows } = await q.query<{ files: number; last: string | null; roots: string[] }>({ text: WAITING_PAGE, values: [indexRootId, after] });
+            const { files, last, roots } = presentFirst(rows, "the row of an aggregate");
+            for (const root of roots) waiting.add(root);
+            if (files < ITEM_PAGE_ROWS || last === null) return [...waiting].sort();
+            after = last;
+        }
     });
 }
