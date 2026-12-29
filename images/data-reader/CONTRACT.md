@@ -4,7 +4,7 @@ The read is between an app and the reader. The grant is between a host and the r
 
 ## The read: app to reader
 
-`POST /read`, `Content-Type: application/json`, with a body of at most 4 MB and no `Content-Encoding`
+`POST /read`, `Content-Type: application/json`, with a body of at most 6 MB and no `Content-Encoding`
 
 ```ts
 type ReadRequest = {
@@ -512,7 +512,7 @@ JSON `{ "error": string }`. Only the marked ones are worth a new try.
 
 | Status | `error` | Meaning |
 | --- | --- | --- |
-| 400, 413 | `bad_request` | the request does not have this form or this `Content-Type`, or it is larger than 4 MB |
+| 400, 413 | `bad_request` | the request does not have this form or this `Content-Type`, or it is larger than 6 MB |
 | 401 | `grant_expired` | **again**, with a new grant. A grant can also end during a read. See "The end of a grant" |
 | 401 | `grant_invalid` | the grant is missing or not valid |
 | 404 | `not_found` | no such map, column, feature, table, image, level, plane, time, channel, tile, scan, resolution, bin, sequence, or sample, or a read of another viewer |
@@ -549,6 +549,7 @@ A host signs the grant after it checked the right of the person. It is a JWT, si
 
 - `exp` is at most 300 seconds after `iat`. The reader refuses a longer grant. The signed download ends at `exp` or later.
 - `files` has 1 to 1,000 entries: one for a file, and all members for a dataset. `path` is relative to the artifact, with no `..`, no backslash, and no control character. The first entry is the file that the person opened, or the entry point of the dataset. The reader uses only this file, except for these kinds. For a file of a genome, the second entry is its index. For a DICOM series, each entry is a slice. For a volume with a mask, the last entry is the mask. For a matrix folder of 10x, it is the `.mtx` file, and the other entries are the two tables beside it. For an MRXS slide, it is the `.mrxs` file, and the other entries are the files of its folder, for example `scan/slide.mrxs` and then `scan/slide/Slidedat.ini`. The letters of a name can be small or large, but two files with one name give `unsupported`.
+- **The count of the files does not bound the size of the grant.** Each address of a cloud holds the session token of the host, which has no fixed length. For 1,000 files with a path of 100 characters, a request has 3.8 MB with a token of 2,000 characters, and 6.7 MB with one of 4,096. A host must thus refuse a grant that gives a request above 6 MB. The client then asks for fewer files.
 - `url` and `headers` are a signed download of one exact version. The host is responsible for the address. An `http` address must be in a private network of IPv4 (10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16). It can also be on the machine of the reader (loopback or 0.0.0.0/8), but only at the origin of `GRANT_KEYS_URL`: `http`, the same port, and the host in exactly the same text. `localhost` and `127.0.0.1` are two hosts. `https` never goes to this machine. Each other storage needs `https`, with a certificate that proves its name. The reader connects to no link-local address. The reader sends exactly these headers and `Range`.
 - The grant names no format. The reader finds it from the content. Only some kinds of files need their name. For a file of R, `path` ends with `.rds`, `.rda`, or `.RData`, in small or large letters. When the name is of R and the content is not, or the other way around, the answer is `unsupported`. For a text file, `path` ends with `.csv`, `.tsv`, `.tab`, or `.txt`, also with `.gz` after it. A large Parquet file needs the memory that a `path` with `.parquet` gets. For an MRXS slide, `path` ends with `.mrxs`, because this file itself is only a small JPEG picture. For a matrix folder of 10x, `path` ends with `matrix.mtx` or `matrix.mtx.gz`.
 - The reader knows the key set from the setting `GRANT_KEYS_URL`. For a `kid` that it does not know, it fetches the set again, at most one time in 10 seconds. A new key can thus sign at once. It also fetches a set again that is older than 300 seconds. A key that the host removed thus opens nothing after this time.
