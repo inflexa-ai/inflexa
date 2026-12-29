@@ -896,8 +896,8 @@ export type {
 } from "./workspace/host-files.js";
 
 // The port of the data reader, which answers beside the data. The two functions are the wire of a host that sends the read itself.
-export { dataReaderAnswer, dataReaderBody } from "./workspace/data-reader.js";
-export type { AskDataReader, DataReaderFault, DataReaderFilter, DataReaderQuestion, DataReaderRead } from "./workspace/data-reader.js";
+export { dataReaderAnswer, dataReaderBody, MAX_DATA_READER_FILES } from "./workspace/data-reader.js";
+export type { AskDataReader, DataReaderFault, DataReaderFile, DataReaderFilter, DataReaderQuestion, DataReaderRead } from "./workspace/data-reader.js";
 
 // Run engine — the analysis + sandbox-step durable workflows an embedder
 // registers itself (in child-before-parent assemble-order: the parent's deps
