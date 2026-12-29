@@ -61,7 +61,7 @@ import { ownerOf } from "../../catalog/owner.js";
 import type { TemplateCatalog } from "../../catalog/templates.js";
 import { createSkillTools } from "../sandbox/skills.js";
 import { composeSystemPrompt } from "../../agents/system-prompt.js";
-import { DEFAULT_SALVAGE_REQUESTS, runWithSalvage, type LoopStep, type SalvagedResult } from "../../loop/run-loop.js";
+import { DEFAULT_SALVAGE_REQUESTS, runWithSalvage, type LoopStep, type SalvagedResult, type TerminalSalvage } from "../../loop/run-loop.js";
 import type { SubAgentRegistrar } from "../../loop/sub-agent.js";
 import type { ToolOutputStore } from "../../loop/tool-output.js";
 import type { AgentDefinition, LoopMessage } from "../../loop/types.js";
@@ -369,7 +369,7 @@ function acceptedPlanOf(output: Extract<NonNullable<LoopStep["calls"][number]["o
 }
 
 /** True when the last request of a run ended with an accepted plan. The plan is the outcome, thus the run has no more work. */
-function endsWithAcceptedPlan(steps: readonly LoopStep[]): boolean {
+export function endsWithAcceptedPlan(steps: readonly LoopStep[]): boolean {
     const last = steps.at(-1);
     if (last === undefined) return false;
     return last.calls.some((call) => SUBMIT_TOOL_IDS.has(call.toolName) && call.output?.outcome === "ok" && acceptedPlanOf(call.output) !== undefined);
@@ -394,6 +394,16 @@ export function selectedOutcomeOf(steps: readonly LoopStep[]): { kind: "plan"; p
     if (question !== undefined) return { kind: "blocker", reason: `The planner needs an answer before it can plan: ${question}` };
     const blocker = blockerOf(steps);
     return blocker === null ? null : { kind: "blocker", reason: blocker.reason };
+}
+
+/** The one more request of a planner that ended with no accepted plan and no blocker, for example on prose. */
+export function plannerSalvage(terminal: readonly Pick<Tool, "id">[], stopsAtPlan: boolean): TerminalSalvage {
+    return {
+        tools: terminal.map((tool) => tool.id),
+        nudge: "You ended without a terminal outcome. Call submit with your final plan now, or report if you cannot. Do not reply with prose.",
+        hasOutcome: (steps) => selectedOutcomeOf(steps) !== null,
+        stopWhen: stopsAtPlan ? endsWithAcceptedPlan : undefined,
+    };
 }
 
 // ── Prior plan serialization (iteration context) ───────────────────
@@ -1769,15 +1779,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                             // The messages that arrive while the round runs enter it at each step boundary.
                             inbox: turn?.inboxFor(round),
                         },
-                        {
-                            tools: terminal.map((tool) => tool.id),
-                            nudge:
-                                "You ended without a terminal outcome. Call submit with " +
-                                "your final plan now, or report " +
-                                "if you cannot. Do not reply with prose.",
-                            hasOutcome: (steps) => selectedOutcomeOf(steps) !== null,
-                            stopWhen: stopsAtPlan ? endsWithAcceptedPlan : undefined,
-                        },
+                        plannerSalvage(terminal, stopsAtPlan),
                     );
                 } catch (err) {
                     runError = err;

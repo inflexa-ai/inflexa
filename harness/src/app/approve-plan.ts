@@ -105,16 +105,18 @@ async function approve(deps: ApprovePlanDeps, input: ApprovePlanInput): Promise<
         },
     );
     const approval: PlanApprovalPart = { type: "data-plan-approval", planId, runId, approvedAt: new Date(approvedAtMs).toISOString(), approvedBy };
-    const turn = conversationRecordTurn(`The person approved plan ${planId}. Run ${runId} started.`, [
-        approval,
-        ...(card === null ? [] : [{ type: "data-run-card" as const, ...card }]),
-    ]);
+    const turn = conversationRecordTurn(approvalRecordText(planId, runId), [approval, ...(card === null ? [] : [{ type: "data-run-card" as const, ...card }])]);
     const appended = await createThreadHistory(deps.pool, logger).appendTurn(threadId, turn);
     if (appended.isErr()) {
         logger.error("the approval record could not be appended", { analysisId, threadId, planId, runId, ...logger.errorFields(appended.error) });
         return ok({ planId, runId, started: true, message: null });
     }
     return ok({ planId, runId, started: true, message: conversationUIToChatMessages(turn.displayMessages)[0] ?? null });
+}
+
+/** The record that the chat agent reads of an approval on the plan card. */
+export function approvalRecordText(planId: string, runId: string): string {
+    return `The person approved plan ${planId}. Run ${runId} started.`;
 }
 
 /** Approve the plan `planId` on the thread `threadId` of the analysis, and start its run. */

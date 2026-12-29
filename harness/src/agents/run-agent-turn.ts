@@ -472,6 +472,12 @@ export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest):
     }
 }
 
+/** The text of the report of a run agent that submitted `synthesis`, which the host keeps at `path`. */
+export function synthesisReadyText({ findings }: { readonly findings: readonly Pick<RunSynthesis["findings"][number], "title">[] }, path: string): string {
+    const summary = findings.length === 0 ? "No findings recorded." : `${findings.length} finding(s): ${findings.map((finding) => finding.title).join("; ")}.`;
+    return `The synthesis is ready. ${summary} The full synthesis is at ${path}.`;
+}
+
 /** Deliver the outcome of a synthesis turn: keep the synthesis, and send the outcome to the run workflow. */
 async function deliver(
     deps: RunAgentDeps,
@@ -501,16 +507,12 @@ async function deliver(
             const synthesis: RunSynthesis = { runId: run.runId, ...found.synthesis, aboutLine: shortLineOf(found.synthesis.aboutLine) };
             const path = await keepSynthesis(deps, run, synthesis, session);
             const findings = synthesis.findings.map((finding) => ({ title: finding.title, confidence: finding.confidence }));
-            const summary =
-                synthesis.findings.length === 0
-                    ? "No findings recorded."
-                    : `${synthesis.findings.length} finding(s): ${synthesis.findings.map((finding) => finding.title).join("; ")}.`;
             await sendOutcome(deps, instance.threadId, run.runId, {
                 status: "produced",
                 findings,
                 synthesisPath: path,
                 aboutLine: synthesis.aboutLine,
-                text: `The synthesis is ready. ${summary} The full synthesis is at ${path}.`,
+                text: synthesisReadyText(synthesis, path),
             });
         },
         { name: "run-agent.deliver" },

@@ -1129,20 +1129,22 @@ async function recordedRunAgentFailed(pool: ExecuteAnalysisDeps["pool"], runThre
     return rows[0]?.run_agent_failed ?? undefined;
 }
 
-/** Put the report of the run agent into the inbox of each subscribed thread, in a step, and wake the threads whose item wakes. */
-async function putRunReport(
-    deps: ExecuteAnalysisDeps,
-    itemsOn: boolean,
-    report: { readonly runId: string; readonly handle: string; readonly runThreadId: string; readonly outcome: RunAgentOutcome; readonly status: string },
-): Promise<void> {
-    const items = deps.runItems;
-    if (!itemsOn || items === undefined) return;
+type RunReport = {
+    readonly runId: string;
+    readonly handle: string;
+    readonly runThreadId: string;
+    readonly outcome: Pick<RunAgentOutcome, "status" | "text" | "synthesisPath">;
+    readonly status: ExecuteAnalysisFinalStatus;
+};
+
+/** The `agent.report` that the thread of the launch gets at the end of a run. */
+export function runReportPayload(report: RunReport): RunAgentReportPayload {
     const { outcome } = report;
     const text =
         outcome.status === "produced"
             ? `The run ${report.runId} is ${report.status}. ${outcome.text}`
             : `The run ${report.runId} is ${report.status}, with no synthesis. ${outcome.text}`;
-    const payload: RunAgentReportPayload = {
+    return {
         from: report.handle,
         instance: report.runThreadId,
         generation: 1,
@@ -1151,6 +1153,13 @@ async function putRunReport(
         text: stripNulCharacters(text),
         synthesisPath: outcome.synthesisPath ?? null,
     };
+}
+
+/** Put the report of the run agent into the inbox of each subscribed thread, in a step, and wake the threads whose item wakes. */
+async function putRunReport(deps: ExecuteAnalysisDeps, itemsOn: boolean, report: RunReport): Promise<void> {
+    const items = deps.runItems;
+    if (!itemsOn || items === undefined) return;
+    const payload = runReportPayload(report);
     const woken = await DBOS.runStep(
         async () =>
             unwrapOrThrow(
