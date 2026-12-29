@@ -399,66 +399,6 @@ export function askDrainRefocusTarget<P, C>(busy: boolean, pane: P | null, compo
 }
 
 /**
- * Parse a submitted composer buffer into an ask reply, or `null` when it is not an answer token.
- *
- * The tokens mirror the docked prompt's rendered key hints one-for-one — `y` → approve-once,
- * `a` → approve-always, `n` → bare reject — with NO synonyms: `yes`, `no`, and `always` all fall through
- * to `null` and reach the model as ordinary text. The composer is a convenience alias for the same three
- * keys, not a second command vocabulary. Matching is case-insensitive after a trim because a shifted `Y`
- * costs the user nothing, and the hints stay lowercase per the keymap label rule.
- *
- * The reject reply is deliberately bare (no `feedback`): composer-carried reject feedback is out of scope
- * — a mistyped real message must not silently become a rejection-with-feedback — and is tracked as a
- * follow-up. The prompt's feedback mode stays the only feedback surface.
- */
-export function parseAskAnswer(text: string): AskReply | null {
-    switch (text.trim().toLowerCase()) {
-        case "y":
-            return { kind: "once" };
-        case "a":
-            return { kind: "always" };
-        case "n":
-            return { kind: "reject" };
-        default:
-            return null;
-    }
-}
-
-/**
- * The four outcomes of a composer submit while the ask queue is consulted — the result of
- * {@link askSubmitAction}, executed by `handleSubmit` after the `/quit` alias and before the busy gate.
- */
-export type AskSubmitAction =
-    /** No ask is docked: hand the submit to the normal turn path unchanged. */
-    | { readonly kind: "passthrough" }
-    /** An answer is already in flight: drop this repeat with no notice (the prompt renders its busy state). */
-    | { readonly kind: "swallow" }
-    /** The buffer is an answer token: answer the head ask with `reply` through the gateway funnel. */
-    | { readonly kind: "answer"; readonly reply: AskReply }
-    /** The buffer is not a token: keep the draft and surface the y/a/n notice. */
-    | { readonly kind: "refuse" };
-
-/**
- * The composer-submit decision precedence, keyed on the ask queue — NOT on `chatStatus`: the queue is the
- * source of truth that an answer is expected (busy is merely correlated). Docked first, then in-flight,
- * then token shape:
- *   - no ask docked → `passthrough` (the normal turn path handles it),
- *   - docked + an answer already in flight → `swallow` (the first answer is resolving; no notice),
- *   - docked + the buffer is an answer token → `answer` (carry the parsed reply),
- *   - docked + any other text → `refuse` (keep the draft, name the answer path).
- *
- * Pure over its three inputs so the whole precedence is unit-testable without mounting the App. The
- * `answer` case carries only the reply; the caller supplies the head ask's id at the call site (`answer`
- * is reachable only when an ask is docked, so a non-null head is guaranteed there).
- */
-export function askSubmitAction(text: string, askDocked: boolean, answerBusy: boolean): AskSubmitAction {
-    if (!askDocked) return { kind: "passthrough" };
-    if (answerBusy) return { kind: "swallow" };
-    const reply = parseAskAnswer(text);
-    return reply ? { kind: "answer", reply } : { kind: "refuse" };
-}
-
-/**
  * The four outcomes of a NORMAL (non-ask) composer submit — the result of {@link turnSubmitAction},
  * executed by `handleSubmit` once the ask-queue precedence has let the submit through.
  *
@@ -484,7 +424,7 @@ export type TurnSubmitAction =
  * unbound-thread refusal, which is otherwise reachable only inside a real race between the `ready` edge
  * and the Postgres round-trip that binds the thread — is unit-testable without mounting the App, a
  * runtime, or a database. `App`'s `handleSubmit` executes the verdict and owns the wording of each
- * refusal, exactly as it does for {@link askSubmitAction}.
+ * refusal.
  *
  * Takes `analysisId`/`sessionId` rather than the workspace object because the ids are all the decision
  * (and all the send) needs — keeping the input primitive is what keeps this callable from a test.
@@ -682,8 +622,6 @@ export function App(props: AppProps): JSX.Element {
     let detailPaneRef: ScrollBoxRenderable | null = null;
     // The reasons to give the focus to the composer. Its focus clears them, thus a person who left it after the send stays where they are.
     let pasteWaits = false;
-    // The draft that a paste made. It is a text, and it answers no approval.
-    let pastedDraft: string | null = null;
     let answerCame = false;
     let askedThread: string | null = null;
     // The docked approval prompt's focusable box, handed back via its onFocusReady. Null while no ask
@@ -1232,7 +1170,6 @@ export function App(props: AppProps): JSX.Element {
         event.preventDefault();
         textareaRef.gotoBufferEnd();
         textareaRef.handlePaste(event);
-        pastedDraft = textareaRef.plainText.trim();
         pasteWaits = true;
         const isCovered = dialogIsOpen() || (detailOpen() && !isWide());
         if (!isCovered && !promptIsDocked() && !runAskPromptRef?.focused) textareaRef.focus();
@@ -1332,12 +1269,7 @@ export function App(props: AppProps): JSX.Element {
     // ask and holding the prompt open would wedge the queue. Any other failure (e.g. the server is gone)
     // leaves the entry in place: the write failed, the ask may still be answerable, so the user can retry
     // rather than lose the decision.
-    //
-    // `onSettled` runs only in the three branches that advance the queue (applied / 404 / 409) — never on
-    // the error branch or the unscoped early return. The composer answer path uses it to defer its buffer
-    // clear to settle time: a failed write keeps the typed token so the user can retry the submit rather
-    // than lose the decision.
-    function answerAsk(askId: string, reply: AskReply, onSettled?: () => void): void {
+    function answerAsk(askId: string, reply: AskReply): void {
         const analysisId = workspace.analysis?.id;
         if (analysisId === undefined) return;
         setAnswerBusy(true);
@@ -1350,7 +1282,6 @@ export function App(props: AppProps): JSX.Element {
                 // noteAskFeedback and reconcileAskCard both spread the same card, so they converge.
                 if (reply.kind === "reject" && reply.feedback) conversation.noteAskFeedback(askId, reply.feedback);
                 settleAsk(askId);
-                onSettled?.();
             },
             (e) => {
                 setAnswerBusy(false);
@@ -1361,7 +1292,6 @@ export function App(props: AppProps): JSX.Element {
                         text: e.body.error === "not_found" ? "That approval is no longer pending." : "That approval was already answered.",
                     });
                     settleAsk(askId);
-                    onSettled?.();
                     return;
                 }
                 // Leave the entry queued — the write failed, so the ask may still be answerable.
@@ -1789,41 +1719,12 @@ export function App(props: AppProps): JSX.Element {
             }
         }
 
-        // While an ask is docked the composer is a SECOND answer path. Intercept here — after the /quit
-        // alias, before the busy gate — keyed on the ask queue (`activeAsk()`), not `chatStatus`: the
-        // queue is the source of truth that an answer is expected, and an ask only ever pends inside a
-        // busy turn anyway. The precedence lives in the pure `askSubmitAction`; execute its verdict here.
-        const head = activeAsk();
-        const action: AskSubmitAction = head !== null && text === pastedDraft ? { kind: "refuse" } : askSubmitAction(text, head !== null, answerBusy());
-        switch (action.kind) {
-            case "swallow":
-                // The first answer is already in flight and the prompt renders its busy state, so a
-                // notice would add nothing; drop this repeat and retain the draft so the user can
-                // re-submit if the in-flight answer ultimately fails.
-                return;
-            case "answer": {
-                // `answer` is reachable only when an ask is docked, so `head` is non-null here.
-                if (head === null) return;
-                // NO focus move here on purpose: the settle/drain choreography (the head-identity effect
-                // above) owns every post-answer transition. Duplicating a focus move at submit time would
-                // race that effect and re-create the double-focus-owner bug the identity gate prevents.
-                // The buffer clear is deferred to settle time (onSettled): a failed gateway write keeps
-                // the typed token so this submit can be retried instead of vanishing.
-                answerAsk(head.askId, action.reply, () => textareaRef?.setText(""));
-                return;
-            }
-            case "refuse":
-                // Refuse without touching the buffer — return before any clear so the draft survives —
-                // and name the y/a/n answer path so the pending approval is discoverable instead of a
-                // silent swallow.
-                notify({ kind: "info", text: "An approval is pending — answer y, a, or n (or use the prompt above)." });
-                return;
-            case "passthrough":
-                break;
-            default: {
-                const _exhaustive: never = action;
-                throw new Error(`unhandled ask-submit action: ${JSON.stringify(_exhaustive)}`);
-            }
+        // Only the prompt answers an ask, never a text. The draft stays, and the focus goes to the prompt.
+        if (activeAsk() !== null) {
+            if (answerBusy()) return;
+            notify({ kind: "info", text: "An approval waits. Answer it above, then send your message." });
+            promptRef?.focus();
+            return;
         }
 
         // The normal-turn gates live in the pure `turnSubmitAction`; this executes its verdict. Every
