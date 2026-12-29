@@ -49,7 +49,8 @@ export type ProvFact =
     | ({ readonly type: "plan_approved"; readonly threadId: string; readonly planId: string; readonly userId: string; readonly atMs: number } & InRun)
     | ({
           readonly type: "run_started";
-          readonly userId: string;
+          /** `null` when the row of an old run names no person. */
+          readonly userId: string | null;
           readonly planSummary?: string;
           /** The ids of the source folders that the run can see. `unknown` when the host did not answer. */
           readonly indexRootIds: readonly string[] | "unknown";
@@ -157,6 +158,7 @@ export type ProvEntry = EntryName &
     (
         | { readonly kind: "entry"; readonly delta: JsonObject }
         | { readonly kind: "gap"; readonly reason: "interrupted" }
+        | { readonly kind: "gap"; readonly reason: "no-person" }
         /** The id of the run is not a UUID. The kernel joins the ids of a run and a step, and only a fixed length keeps two steps apart. */
         | { readonly kind: "gap"; readonly reason: "bad-id" }
         /** `cause` is for the log of the host only, because it can hold a path. */
@@ -170,7 +172,7 @@ export type ProvEntry = EntryName &
 export function entryOf(fact: ProvFact, actors: ProvActors, digest?: ProvDigest): ProvEntry {
     const { eventId, scope, event } = mappedOf(fact, actors);
     const name: EntryName = { analysisId: fact.analysisId, eventId, scope };
-    if (event === "interrupted") return { ...name, kind: "gap", reason: event };
+    if (typeof event === "string") return { ...name, kind: "gap", reason: event };
     if ("runId" in fact && fact.runId !== null && !isUuid(fact.runId)) return { ...name, kind: "gap", reason: "bad-id" };
 
     // The kernel reads the clock for each event, and it writes the time only for the facts that have one.
@@ -187,7 +189,7 @@ export function entryOf(fact: ProvFact, actors: ProvActors, digest?: ProvDigest)
 type Name = Pick<EntryName, "eventId" | "scope">;
 
 /** `event` is a function, thus a fact has its name also when the host cannot name its actor. */
-type Mapped = Name & { readonly event: "interrupted" | (() => ProvEvent) };
+type Mapped = Name & { readonly event: "interrupted" | "no-person" | (() => ProvEvent) };
 
 function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
     const { analysisId } = fact;
@@ -214,14 +216,16 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
             return { eventId: "created", scope: "analysis", event: () => ({ type: "analysis_created", ...byPerson(fact.userId) }) };
         case "plan_approved": {
             const { threadId, planId, runId, atMs } = fact;
+            if (fact.userId === "") return { ...ofRun(fact, "approved"), event: "no-person" };
             const approval = { threadId, planId, runId, approvedAtMs: atMs };
             return { ...ofRun(fact, "approved"), event: () => ({ type: "plan_approved", ...byPerson(fact.userId), approval }) };
         }
         case "run_started": {
-            const { runId, planSummary, indexRootIds, atMs } = fact;
+            const { runId, userId, planSummary, indexRootIds, atMs } = fact;
+            if (userId === null || userId === "") return { ...ofRun(fact, "started"), event: "no-person" };
             const folders = indexRootIds === "unknown" ? indexRootIds : indexRootIds.map((id) => `${PROJECT_ROOT}/${id}` as const);
             const run = { runId, planSummary, startedAtMs: atMs, folders };
-            return { ...ofRun(fact, "started"), event: () => ({ type: "run_started", analysisId, actor: actors.starterOf(fact.userId), run }) };
+            return { ...ofRun(fact, "started"), event: () => ({ type: "run_started", analysisId, actor: actors.starterOf(userId), run }) };
         }
         case "run_completed": {
             const { runId, status, durationMs, atMs } = fact;

@@ -450,7 +450,7 @@ export async function abortFocusedRun(analysisId: string | null, opts: Pick<RunA
     }
     if (outcome === "canceled" && !RUN_STATUS_TERMINAL[finalStatus]) {
         // The canceler stopped the workflow, but its write of the run row failed and the re-read gave the old status.
-        edges.notify({ kind: "error", text: `${target.name} did not settle: the workflow stopped, but the run row still shows ${finalStatus}.` });
+        edges.notify({ kind: "error", text: `Could not abort ${target.name} completely: its work stopped, but it still shows as ${finalStatus}. Abort it again.` });
     } else {
         edges.notify({ kind: "info", text: `${target.name} already finished (${finalStatus}), so nothing was aborted.` });
     }

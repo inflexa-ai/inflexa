@@ -80,6 +80,7 @@ import { configureHostWorkers } from "../lib/host-workers.js";
 import type { ReferenceResolver, ReportResolverScope } from "../report-model/reference-resolver.js";
 import { createReportVersionStore } from "../state/report-versions.js";
 import { createToolOutputStore } from "../state/tool-outputs.js";
+import type { ProvFactKeeper } from "../provenance/recorder.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
 import { createNameSessionFiles, withSessionItems, type SyncSessionFile } from "../workspace/session-files.js";
 import { createAskGateway, type AskGateway } from "../tools/approval/gateway.js";
@@ -119,7 +120,9 @@ export type CoreWorkflowDeps = {
     > & {
         readonly agentDeps: Omit<SandboxStepDeps["agentDeps"], "downloads">;
     };
-    readonly buildExecuteAnalysis: (sandboxStep: SandboxStepCallable) => Omit<ExecuteAnalysisDeps, "memory" | "runItems" | "catalogs" | "readAccess">;
+    readonly buildExecuteAnalysis: (
+        sandboxStep: SandboxStepCallable,
+    ) => Omit<ExecuteAnalysisDeps, "memory" | "runItems" | "catalogs" | "readAccess" | "provRecorder">;
     readonly dataProfile: Omit<DataProfileDeps, "usageRecorder" | "toolOutputStore" | "leases" | "services" | "resolveProjectView">;
 };
 
@@ -492,7 +495,8 @@ export type CoreRuntime = {
     readonly memory: MemoryPort;
 };
 
-export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
+/** `provRecorder` comes from `bootHarness`, and no host makes one. Absent: the runtime keeps no fact for the provenance log. */
+export function assembleCoreRuntime(deps: CoreRuntimeDeps, provRecorder?: ProvFactKeeper): CoreRuntime {
     const { conversation, workflows: wf } = deps;
     const usageRecorder = deps.usageRecorder ?? createNoopUsageRecorder();
     const citationResolver = createCitationResolver({ ...deps.citationResolverConfig });
@@ -610,6 +614,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         runAuthorizer: conversation.runAuthorizer,
         // The end of a canceled run goes where the run engine emits the rest of the run.
         provenance: executeAnalysisDeps.provenance,
+        provRecorder,
         logger: conversation.logger,
         releaseLeasesOf: (workflowIds) => leases.releaseOwnedBy(workflowIds),
         runItems: { kinds: inboxKinds, wake },
@@ -622,6 +627,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         readAccess: conversation.workspaceFs.readAccess,
         memory,
         pauseRetryDelaysMs,
+        provRecorder,
     });
     // The run agent of each run: its wake turns run under the session of the run, and its pause is a pause of the run.
     const runAgentDeps: RunAgentDeps = {
@@ -807,6 +813,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         logger: conversation.logger,
         runModels,
         provenance: executeAnalysisDeps.provenance,
+        provRecorder,
     };
 
     return {

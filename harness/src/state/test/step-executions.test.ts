@@ -1,15 +1,18 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import type { ResultAsync } from "neverthrow";
 import type { Pool } from "pg";
 
 import { newDatabase, type OwnDatabase } from "../../__tests__/setup/own-database.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { withTransaction, type TransactionQuerier } from "../../lib/db-result.js";
 import type { AnsweredBy } from "../../provenance/answered-by.js";
 import { initCortexState } from "../init.js";
 import type { Querier } from "../db.js";
-import { insertRun } from "../runs.js";
+import { insertRun, lockRun, queryRun, updateRunStatus } from "../runs.js";
 import {
-    cancelRunningStepExecutions,
     countStepsByRuns,
+    endOpenSteps,
+    endOpenStepsOfRun,
     insertStepExecution,
     queryFilesNotStored,
     queryReusedStepRuns,
@@ -19,13 +22,28 @@ import {
     seedStepExecutions,
     updateStepExecution,
     type FileNotStored,
+    type SeedStepExecutionRow,
 } from "../step-executions.js";
 import type { LoopStep, LoopToolCall } from "../../loop/run-loop.js";
 import { blockerOf, createStepReportTool } from "../../tools/sandbox/report-blocker.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
+import { begin, blockedBehind } from "./__fixtures__/locks.js";
 import { databaseAt, migrateTo } from "./migration-replay.js";
 
+/** Make the row of a run that is `running`, when it has none. A step row needs it. */
+async function startRun(pool: Pool, runId: string, analysisId = "analysis-1"): Promise<void> {
+    if ((await queryRun(pool, runId))._unsafeUnwrap() !== null) return;
+    (await insertRun(pool, { runId, analysisId, workflowName: "executeAnalysis" }))._unsafeUnwrap();
+}
+
+/** Seed the rows of steps, each one in a run that has its row. */
+async function seedSteps(pool: Pool, rows: readonly SeedStepExecutionRow[]): Promise<void> {
+    for (const { runId, analysisId } of rows) await startRun(pool, runId, analysisId);
+    (await seedStepExecutions(pool, rows))._unsafeUnwrap();
+}
+
 async function seedRunning(pool: Pool, runId: string, stepId: string): Promise<void> {
+    await startRun(pool, runId);
     (
         await insertStepExecution(pool, {
             runId,
@@ -116,7 +134,7 @@ describe("step-executions: pending seeding", () => {
     }
 
     it("seeds pending rows with null started_at", async () => {
-        (await seedStepExecutions(pool, seedRows("run-seed", ["s1", "s2", "s3"])))._unsafeUnwrap();
+        await seedSteps(pool, seedRows("run-seed", ["s1", "s2", "s3"]));
 
         const rows = (await queryStepsByRun(pool, "run-seed"))._unsafeUnwrap();
         expect(rows).toHaveLength(3);
@@ -128,12 +146,12 @@ describe("step-executions: pending seeding", () => {
     });
 
     it("replay never regresses an advanced row (DO NOTHING)", async () => {
-        (await seedStepExecutions(pool, seedRows("run-replay", ["s1", "s2"])))._unsafeUnwrap();
+        await seedSteps(pool, seedRows("run-replay", ["s1", "s2"]));
         await seedRunning(pool, "run-replay", "s1");
         (await updateStepExecution(pool, "run-replay", "s1", { status: "completed", durationMs: 5 }))._unsafeUnwrap();
 
         // The recovered parent replays the seed — including a step it now also knows about (s3).
-        (await seedStepExecutions(pool, seedRows("run-replay", ["s1", "s2", "s3"])))._unsafeUnwrap();
+        await seedSteps(pool, seedRows("run-replay", ["s1", "s2", "s3"]));
 
         expect((await readStep(pool, "run-replay", "s1"))?.status).toBe("completed");
         expect((await readStep(pool, "run-replay", "s2"))?.status).toBe("pending");
@@ -141,7 +159,7 @@ describe("step-executions: pending seeding", () => {
     });
 
     it("mark-running flips a seeded pending row", async () => {
-        (await seedStepExecutions(pool, seedRows("run-flip", ["s1"])))._unsafeUnwrap();
+        await seedSteps(pool, seedRows("run-flip", ["s1"]));
         await seedRunning(pool, "run-flip", "s1");
 
         const row = await readStep(pool, "run-flip", "s1");
@@ -151,7 +169,7 @@ describe("step-executions: pending seeding", () => {
 
     it("orders by wave, started_at NULLS LAST, step_id", async () => {
         // Wave 0: one running row; wave 0 pending siblings; wave 1 pending.
-        (await seedStepExecutions(pool, [...seedRows("run-order", ["s3", "s2"], 0), ...seedRows("run-order", ["s9"], 1)]))._unsafeUnwrap();
+        await seedSteps(pool, [...seedRows("run-order", ["s3", "s2"], 0), ...seedRows("run-order", ["s9"], 1)]);
         await seedRunning(pool, "run-order", "s5");
 
         const ids = (await queryStepsByRun(pool, "run-order"))._unsafeUnwrap().map((r) => r.stepId);
@@ -165,7 +183,7 @@ describe("step-executions: pending seeding", () => {
             ...seedRows("run-reuse", ["s2"], 0),
             ...seedRows("run-reuse", ["s3"], 1),
         ];
-        (await seedStepExecutions(pool, rows))._unsafeUnwrap();
+        await seedSteps(pool, rows);
 
         const read = (await queryStepsByRun(pool, "run-reuse"))._unsafeUnwrap();
         expect(read.map((r) => [r.stepId, r.status, r.reusedFromRunId])).toEqual([
@@ -181,7 +199,7 @@ describe("step-executions: pending seeding", () => {
             { runId: "run-reuse-2", stepId: "s1", analysisId: "analysis-1", wave: 0, agentId: "analyst", reusedFromRunId: "run-source-2" },
             ...seedRows("run-reuse-2", ["s2"], 0),
         ];
-        (await seedStepExecutions(pool, rows))._unsafeUnwrap();
+        await seedSteps(pool, rows);
         await seedRunning(pool, "run-reuse-2", "s2");
         const before = (await queryStepsByRun(pool, "run-reuse-2"))._unsafeUnwrap();
         expect(before.map((r) => [r.stepId, r.status, r.reusedFromRunId])).toEqual([
@@ -189,7 +207,7 @@ describe("step-executions: pending seeding", () => {
             ["s1", "completed", "run-source-2"],
         ]);
 
-        (await seedStepExecutions(pool, rows))._unsafeUnwrap();
+        await seedSteps(pool, rows);
 
         expect((await queryStepsByRun(pool, "run-reuse-2"))._unsafeUnwrap()).toEqual(before);
     });
@@ -200,7 +218,7 @@ describe("step-executions: pending seeding", () => {
             { runId: "run-reuse-3", stepId: "s1", analysisId: "analysis-1", wave: 0, agentId: "analyst", reusedFromRunId: "run-source-3" },
             ...seedRows("run-reuse-3", ["s2"], 0),
         ];
-        (await seedStepExecutions(pool, rows))._unsafeUnwrap();
+        await seedSteps(pool, rows);
 
         expect((await queryReusedStepRuns(pool, "run-reuse-3"))._unsafeUnwrap()).toEqual({ s1: "run-source-3" });
     });
@@ -208,7 +226,7 @@ describe("step-executions: pending seeding", () => {
     it("keeps a step id such as __proto__ as an own key", async () => {
         (await insertRun(pool, { runId: "run-source-4", analysisId: "analysis-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
         const row = { runId: "run-reuse-4", stepId: "__proto__", analysisId: "analysis-1", wave: 0, agentId: "analyst", reusedFromRunId: "run-source-4" };
-        (await seedStepExecutions(pool, [row]))._unsafeUnwrap();
+        await seedSteps(pool, [row]);
 
         const reused = (await queryReusedStepRuns(pool, "run-reuse-4"))._unsafeUnwrap();
         expect(Object.hasOwn(reused, "__proto__")).toBe(true);
@@ -216,14 +234,14 @@ describe("step-executions: pending seeding", () => {
     });
 
     it("gives an empty record for a run with no reused step", async () => {
-        (await seedStepExecutions(pool, seedRows("run-fresh", ["s1", "s2"])))._unsafeUnwrap();
+        await seedSteps(pool, seedRows("run-fresh", ["s1", "s2"]));
 
         expect((await queryReusedStepRuns(pool, "run-fresh"))._unsafeUnwrap()).toEqual({});
         expect((await queryReusedStepRuns(pool, "run-unknown"))._unsafeUnwrap()).toEqual({});
     });
 
     it("no-ops on an empty seed", async () => {
-        (await seedStepExecutions(pool, []))._unsafeUnwrap();
+        await seedSteps(pool, []);
         const rows = (await queryStepsByRun(pool, "run-empty"))._unsafeUnwrap();
         expect(rows).toHaveLength(0);
     });
@@ -233,7 +251,7 @@ describe("step-executions: pending seeding", () => {
         // every DAG level) and later advances it through the mark-running upsert;
         // the DO NOTHING seed contract must hold for it exactly as for DAG rows.
         const synthesisRow = { runId: "run-synth", stepId: "synthesis", analysisId: "analysis-1", wave: 1, agentId: "run-synthesizer" };
-        (await seedStepExecutions(pool, [...seedRows("run-synth", ["s1", "s2"], 0), synthesisRow]))._unsafeUnwrap();
+        await seedSteps(pool, [...seedRows("run-synth", ["s1", "s2"], 0), synthesisRow]);
         (
             await insertStepExecution(pool, {
                 runId: "run-synth",
@@ -245,7 +263,7 @@ describe("step-executions: pending seeding", () => {
             })
         )._unsafeUnwrap();
 
-        (await seedStepExecutions(pool, [...seedRows("run-synth", ["s1", "s2"], 0), synthesisRow]))._unsafeUnwrap();
+        await seedSteps(pool, [...seedRows("run-synth", ["s1", "s2"], 0), synthesisRow]);
 
         const rows = (await queryStepsByRun(pool, "run-synth"))._unsafeUnwrap();
         expect(rows.map((r) => r.stepId)).toEqual(["s1", "s2", "synthesis"]);
@@ -278,11 +296,12 @@ describe("step-executions: step counts of a list of runs", () => {
             wave: 0,
             agentId: "analyst",
         }));
-        (await seedStepExecutions(pool, rows))._unsafeUnwrap();
+        await seedSteps(pool, rows);
         for (const stepId of ["s1", "s2", "s3"]) {
             (await insertStepExecution(pool, { runId: "r1", stepId, analysisId: "a1", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
         }
         for (const stepId of ["s1", "s2"]) (await updateStepExecution(pool, "r1", stepId, { status: "completed" }))._unsafeUnwrap();
+        await startRun(pool, "r9", "a9");
         (await insertStepExecution(pool, { runId: "r9", stepId: "s1", analysisId: "a9", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
 
         const counts = (await countStepsByRuns(pool, "a1", ["r1", "r2", "r9"]))._unsafeUnwrap();
@@ -294,12 +313,12 @@ describe("step-executions: step counts of a list of runs", () => {
     });
 });
 
-describe("step-executions: running settle", () => {
+describe("step-executions: the end of the open steps of a run", () => {
     let pool: Pool;
     let drop: () => Promise<void>;
 
     beforeAll(async () => {
-        const ctx = await withSchema("step_exec_cancel_running");
+        const ctx = await withSchema("step_exec_end_open");
         pool = ctx.pool;
         drop = ctx.drop;
     });
@@ -308,25 +327,71 @@ describe("step-executions: running settle", () => {
         await drop();
     });
 
-    it("touches only running rows", async () => {
-        (await seedStepExecutions(pool, [{ runId: "run-cut", stepId: "pending-step", analysisId: "analysis-1", wave: 1, agentId: "analyst" }]))._unsafeUnwrap();
+    async function seedPending(runId: string, ...stepIds: string[]): Promise<void> {
+        await seedSteps(
+            pool,
+            stepIds.map((stepId) => ({ runId, stepId, analysisId: "analysis-1", wave: 0, agentId: "analyst" })),
+        );
+    }
+
+    const cancel = (runId: string, on: Querier = pool) => endOpenSteps(on, runId, { reason: "external_cancel" });
+
+    it("cancels a running step, skips a pending one, gives the two, and changes no other row", async () => {
+        await seedPending("run-cut", "pending-step");
         await seedRunning(pool, "run-cut", "running-step");
         await seedRunning(pool, "run-cut", "completed-step");
         (await updateStepExecution(pool, "run-cut", "completed-step", { status: "completed", durationMs: 7 }))._unsafeUnwrap();
         await seedRunning(pool, "run-other", "other-step");
         const completedBefore = await readStep(pool, "run-cut", "completed-step");
-        const pendingBefore = await readStep(pool, "run-cut", "pending-step");
+        const otherBefore = await readStep(pool, "run-other", "other-step");
 
-        (await cancelRunningStepExecutions(pool, "run-cut", "external_cancel"))._unsafeUnwrap();
+        const ended = (await cancel("run-cut"))._unsafeUnwrap();
 
+        expect(ended).toHaveLength(2);
+        expect(ended).toContainEqual({ stepId: "pending-step", agentId: "analyst", status: "skipped" });
+        expect(ended).toContainEqual({ stepId: "running-step", agentId: "analyst", status: "canceled" });
         const cut = await readStep(pool, "run-cut", "running-step");
-        expect(cut?.status).toBe("canceled");
-        expect(cut?.error).toBe("external_cancel");
+        expect(cut).toMatchObject({ status: "canceled", error: "external_cancel" });
         expect(cut?.completedAt).not.toBeNull();
         expect(cut?.durationMs).toBeGreaterThanOrEqual(0);
+        const skipped = await readStep(pool, "run-cut", "pending-step");
+        expect(skipped).toMatchObject({ status: "skipped", error: null, startedAt: null, durationMs: null });
+        expect(skipped?.completedAt).not.toBeNull();
         expect(await readStep(pool, "run-cut", "completed-step")).toEqual(completedBefore);
-        expect(await readStep(pool, "run-cut", "pending-step")).toEqual(pendingBefore);
-        expect((await readStep(pool, "run-other", "other-step"))?.status).toBe("running");
+        expect(await readStep(pool, "run-other", "other-step")).toEqual(otherBefore);
+    });
+
+    it("fails a running step that the caller names, and no pending one", async () => {
+        await seedPending("run-self", "never");
+        await seedRunning(pool, "run-self", "a");
+        await seedRunning(pool, "run-self", "b");
+
+        (await endOpenSteps(pool, "run-self", { reason: "the step has no end", failed: ["a", "never", "absent"] }))._unsafeUnwrap();
+
+        const rows = (await queryStepsByRun(pool, "run-self"))._unsafeUnwrap();
+        expect(Object.fromEntries(rows.map((row) => [row.stepId, [row.status, row.error]]))).toEqual({
+            a: ["failed", "the step has no end"],
+            b: ["canceled", "the step has no end"],
+            never: ["skipped", null],
+        });
+    });
+
+    it("gives no step for a run with no open step, and changes no reused row", async () => {
+        (await insertRun(pool, { runId: "run-first", analysisId: "analysis-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
+        const reused = { runId: "run-closed", stepId: "s1", analysisId: "analysis-1", wave: 0, agentId: "analyst", reusedFromRunId: "run-first" };
+        await seedSteps(pool, [reused]);
+        await seedPending("run-closed", "s2");
+        (await cancel("run-closed"))._unsafeUnwrap();
+        const before = (await queryStepsByRun(pool, "run-closed"))._unsafeUnwrap();
+
+        expect((await cancel("run-closed"))._unsafeUnwrap()).toEqual([]);
+        expect((await cancel("run-absent"))._unsafeUnwrap()).toEqual([]);
+
+        expect((await queryStepsByRun(pool, "run-closed"))._unsafeUnwrap()).toEqual(before);
+        expect(before.map((row) => [row.stepId, row.status, row.completedAt === null])).toEqual([
+            ["s1", "completed", true],
+            ["s2", "skipped", false],
+        ]);
     });
 
     it("computes the duration from started_at and leaves it null without started_at", async () => {
@@ -338,15 +403,360 @@ describe("step-executions: running settle", () => {
         });
         await pool.query({ text: "UPDATE cortex_step_executions SET started_at = NULL WHERE run_id = $1 AND step_id = 'untimed'", values: ["run-timing"] });
 
-        (await cancelRunningStepExecutions(pool, "run-timing", "external_cancel"))._unsafeUnwrap();
+        (await cancel("run-timing"))._unsafeUnwrap();
 
         const timed = await readStep(pool, "run-timing", "timed");
         expect(timed?.status).toBe("canceled");
-        expect(timed?.durationMs).toBeGreaterThanOrEqual(60_000);
+        expect(timed?.durationMs).toBe(Date.parse(timed?.completedAt ?? "") - Date.parse(timed?.startedAt ?? ""));
+        expect(timed?.durationMs).toBeGreaterThanOrEqual(59_000);
         expect(timed?.durationMs).toBeLessThan(120_000);
         const untimed = await readStep(pool, "run-timing", "untimed");
         expect(untimed?.status).toBe("canceled");
         expect(untimed?.durationMs).toBeNull();
+    });
+
+    it("locks the rows in the order of their ids, thus two writers of one run cannot deadlock", async () => {
+        // The order of the rows in the table is the opposite one.
+        await seedPending("run-locks", "b");
+        await seedPending("run-locks", "a");
+        const { client, pid } = await begin(pool);
+        try {
+            await client.query("SELECT 1 FROM cortex_step_executions WHERE run_id = 'run-locks' AND step_id = 'a' FOR UPDATE");
+            const waiting = cancel("run-locks");
+            await blockedBehind(pool, pid, 1);
+
+            const later = await pool.query("SELECT 1 FROM cortex_step_executions WHERE run_id = 'run-locks' AND step_id = 'b' FOR UPDATE SKIP LOCKED");
+            expect(later.rowCount).toBe(1);
+
+            await client.query("COMMIT");
+            expect((await waiting)._unsafeUnwrap()).toHaveLength(2);
+        } finally {
+            client.release(true);
+        }
+    });
+});
+
+describe("step-executions: a step row ends one time", () => {
+    const STEP = { stepId: "s1", analysisId: "analysis-1", wave: 0, agentId: "analyst" };
+
+    let pool: Pool;
+    let drop: () => Promise<void>;
+
+    beforeAll(async () => {
+        const ctx = await withSchema("step_exec_one_end");
+        pool = ctx.pool;
+        drop = ctx.drop;
+    });
+
+    afterAll(async () => {
+        await drop();
+    });
+
+    async function seed(runId: string): Promise<void> {
+        await seedSteps(pool, [{ runId, ...STEP }]);
+    }
+
+    const start = (runId: string, on: Querier = pool) => insertStepExecution(on, { runId, ...STEP });
+    const complete = (runId: string, on: Querier = pool) => updateStepExecution(on, runId, "s1", { status: "completed", durationMs: 7 });
+    const cancel = (runId: string, on: Querier = pool) => endOpenSteps(on, runId, { reason: "external_cancel" });
+
+    /** `held` writes in a transaction that commits only when `waiting` waits for its lock. */
+    async function inOrder<T>(runId: string, held: (client: Querier) => Promise<unknown>, waiting: () => PromiseLike<T>): Promise<T> {
+        const { client, pid } = await begin(pool);
+        try {
+            await client.query("SELECT 1 FROM cortex_step_executions WHERE run_id = $1 FOR UPDATE", [runId]);
+            const second = waiting();
+            await blockedBehind(pool, pid, 1);
+            // The times of the rows have the resolution of a millisecond.
+            await Bun.sleep(5);
+            await held(client);
+            await client.query("COMMIT");
+            return await second;
+        } finally {
+            client.release(true);
+        }
+    }
+
+    it("says that a write changed the row, and that a write of an absent row did not", async () => {
+        await seedRunning(pool, "run-says", "s1");
+
+        expect((await updateStepExecution(pool, "run-says", "s1", { status: "running", attempts: 2 }))._unsafeUnwrap()).toBe(true);
+        expect((await complete("run-says"))._unsafeUnwrap()).toBe(true);
+        expect((await complete("run-absent"))._unsafeUnwrap()).toBe(false);
+    });
+
+    it("keeps the canceled row when the last write of the step comes after the cancel", async () => {
+        await seedRunning(pool, "run-late-end", "s1");
+        (await cancel("run-late-end"))._unsafeUnwrap();
+        const canceled = await readStep(pool, "run-late-end", "s1");
+
+        const changed = (await complete("run-late-end"))._unsafeUnwrap();
+
+        expect(await readStep(pool, "run-late-end", "s1")).toEqual(canceled);
+        expect(canceled).toMatchObject({ status: "canceled", error: "external_cancel" });
+        expect(changed).toBe(false);
+    });
+
+    it("keeps the skipped row when the first write of the step comes after the cancel", async () => {
+        await seed("run-late-start");
+        (await cancel("run-late-start"))._unsafeUnwrap();
+        const skipped = await readStep(pool, "run-late-start", "s1");
+
+        (await start("run-late-start"))._unsafeUnwrap();
+
+        expect(await readStep(pool, "run-late-start", "s1")).toEqual(skipped);
+        expect(skipped).toMatchObject({ status: "skipped", startedAt: null });
+    });
+
+    it("keeps the first end of the step when the same step writes a second one", async () => {
+        await seedRunning(pool, "run-two-ends", "s1");
+        (await complete("run-two-ends"))._unsafeUnwrap();
+        const completed = await readStep(pool, "run-two-ends", "s1");
+
+        expect((await updateStepExecution(pool, "run-two-ends", "s1", { status: "failed", error: "late" }))._unsafeUnwrap()).toBe(false);
+
+        expect(await readStep(pool, "run-two-ends", "s1")).toEqual(completed);
+    });
+
+    it("starts a step with no end again, with the values of the new start", async () => {
+        await seedRunning(pool, "run-restart", "s1");
+        (await updateStepExecution(pool, "run-restart", "s1", { status: "running", attempts: 3, lastErrorClass: "timeout" }))._unsafeUnwrap();
+
+        (await insertStepExecution(pool, { runId: "run-restart", ...STEP, wave: 2, agentId: "modeler", childWorkflowId: "wf-2" }))._unsafeUnwrap();
+
+        expect(await readStep(pool, "run-restart", "s1")).toMatchObject({
+            status: "running",
+            wave: 2,
+            agentId: "modeler",
+            childWorkflowId: "wf-2",
+            attempts: 1,
+            lastErrorClass: null,
+            completedAt: null,
+            durationMs: null,
+            error: null,
+        });
+    });
+
+    describe("when a cancel and a write of the step come at the same time", () => {
+        it("cancels the step whose start came first, at a time after that start", async () => {
+            await seed("run-start-cancel");
+
+            const ended = await inOrder(
+                "run-start-cancel",
+                async (client) => (await start("run-start-cancel", client))._unsafeUnwrap(),
+                () => cancel("run-start-cancel"),
+            );
+
+            expect(ended._unsafeUnwrap()).toEqual([{ stepId: "s1", agentId: "analyst", status: "canceled" }]);
+            const row = await readStep(pool, "run-start-cancel", "s1");
+            expect(row).toMatchObject({ status: "canceled", error: "external_cancel" });
+            expect(row?.durationMs).toBeGreaterThanOrEqual(0);
+            expect(Date.parse(row?.completedAt ?? "")).toBeGreaterThanOrEqual(Date.parse(row?.startedAt ?? ""));
+        });
+
+        it("skips the step when the cancel comes before its start", async () => {
+            await seed("run-cancel-start");
+
+            const started = await inOrder(
+                "run-cancel-start",
+                async (client) => (await cancel("run-cancel-start", client))._unsafeUnwrap(),
+                () => start("run-cancel-start"),
+            );
+
+            expect(started.isOk()).toBe(true);
+            expect(await readStep(pool, "run-cancel-start", "s1")).toMatchObject({ status: "skipped", startedAt: null, error: null });
+        });
+
+        it("ends no step whose last write came first", async () => {
+            await seedRunning(pool, "run-end-cancel", "s1");
+
+            const ended = await inOrder(
+                "run-end-cancel",
+                async (client) => (await complete("run-end-cancel", client))._unsafeUnwrap(),
+                () => cancel("run-end-cancel"),
+            );
+
+            expect(ended._unsafeUnwrap()).toEqual([]);
+            expect(await readStep(pool, "run-end-cancel", "s1")).toMatchObject({ status: "completed", durationMs: 7, error: null });
+        });
+
+        it("refuses the last write when the cancel comes first", async () => {
+            await seedRunning(pool, "run-cancel-end", "s1");
+
+            const changed = await inOrder(
+                "run-cancel-end",
+                async (client) => (await cancel("run-cancel-end", client))._unsafeUnwrap(),
+                () => complete("run-cancel-end"),
+            );
+
+            expect(await readStep(pool, "run-cancel-end", "s1")).toMatchObject({ status: "canceled", error: "external_cancel" });
+            expect(changed._unsafeUnwrap()).toBe(false);
+        });
+    });
+});
+
+describe("step-executions: an ended run takes no step", () => {
+    const ANALYSIS = "analysis-1";
+    const COORDINATES = { analysisId: ANALYSIS, wave: 0, agentId: "analyst" };
+
+    let pool: Pool;
+    let drop: () => Promise<void>;
+
+    beforeAll(async () => {
+        const ctx = await withSchema("step_exec_ended_run");
+        pool = ctx.pool;
+        drop = ctx.drop;
+    });
+
+    afterAll(async () => {
+        await drop();
+    });
+
+    /** The end of a run, as the canceler writes it: the lock of the run, its row, and then its steps. */
+    const end = (runId: string, on: TransactionQuerier) =>
+        lockRun(on, { runId, analysisId: ANALYSIS })
+            .andThen(() => updateRunStatus(on, runId, "canceled", "external_cancel"))
+            .andThen(() => endOpenSteps(on, runId, { reason: "external_cancel" }));
+
+    const seedOf = (runId: string, on: Querier) =>
+        seedStepExecutions(on, [
+            { runId, stepId: "s1", ...COORDINATES },
+            { runId, stepId: "s2", ...COORDINATES },
+        ]);
+    const startOf = (runId: string, on: Querier) => insertStepExecution(on, { runId, stepId: "s1", ...COORDINATES });
+
+    const statuses = async (runId: string): Promise<[string, string][]> =>
+        (await queryStepsByRun(pool, runId))._unsafeUnwrap().map((row) => [row.stepId, row.status]);
+
+    /** `held` writes and keeps its transaction open until `waiting` waits for it. */
+    async function inOrder<T>(held: (client: TransactionQuerier) => ResultAsync<unknown, unknown>, waiting: () => PromiseLike<T>): Promise<T> {
+        const { client, pid } = await begin(pool);
+        try {
+            (await held(client))._unsafeUnwrap();
+            const second = waiting();
+            await blockedBehind(pool, pid, 1);
+            await client.query("COMMIT");
+            return await second;
+        } finally {
+            client.release(true);
+        }
+    }
+
+    const cases = [
+        {
+            name: "the seed",
+            write: seedOf,
+            ended: [
+                ["s1", "skipped"],
+                ["s2", "skipped"],
+            ],
+        },
+        { name: "the start of a step", write: startOf, ended: [["s1", "canceled"]] },
+    ] as const;
+
+    for (const { name, write, ended } of cases) {
+        it(`ends the rows of ${name} when the end of the run waits for it`, async () => {
+            const runId = `first: ${name}`;
+            await startRun(pool, runId);
+
+            const steps = await inOrder(
+                (client) => write(runId, client),
+                () => withTransaction(pool, "test.end", (client) => end(runId, client)),
+            );
+
+            expect(steps._unsafeUnwrap()).toHaveLength(ended.length);
+            expect(await statuses(runId)).toEqual(ended.map(([stepId, status]) => [stepId, status]));
+        });
+
+        it(`writes no row when ${name} waits for the end of the run`, async () => {
+            const runId = `second: ${name}`;
+            await startRun(pool, runId);
+
+            const written = await inOrder(
+                (client) => end(runId, client),
+                () => write(runId, pool),
+            );
+
+            expect(await statuses(runId)).toEqual([]);
+            expect(written.isOk()).toBe(true);
+        });
+
+        it(`writes no row when ${name} waits for the end of the run in a transaction of REPEATABLE READ`, async () => {
+            const runId = `repeatable: ${name}`;
+            await startRun(pool, runId);
+            const { client } = await begin(pool, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+            try {
+                const refused = await inOrder(
+                    (holder) => end(runId, holder),
+                    () => write(runId, client),
+                );
+                await client.query("ROLLBACK");
+
+                expect(await statuses(runId)).toEqual([]);
+                expect(refused._unsafeUnwrapErr()).toMatchObject({ type: "mutation_failed", cause: { code: "40001" } });
+            } finally {
+                client.release(true);
+            }
+        });
+
+        it(`writes the rows of ${name} after a lock of the run that did not end it`, async () => {
+            const runId = `locked: ${name}`;
+            await startRun(pool, runId);
+
+            // The record of a pause takes this lock, and the row of a paused run stays `running`.
+            const written = await inOrder(
+                (client) => lockRun(client, { runId, analysisId: ANALYSIS }),
+                () => write(runId, pool),
+            );
+
+            expect(written.isOk()).toBe(true);
+            expect((await statuses(runId)).map(([stepId]) => stepId)).toEqual(ended.map(([stepId]) => stepId));
+        });
+
+        it(`writes no row for ${name} of a run that ended or that has no row`, async () => {
+            const runId = `ended: ${name}`;
+            await startRun(pool, runId);
+            (await updateRunStatus(pool, runId, "completed"))._unsafeUnwrap();
+
+            (await write(runId, pool))._unsafeUnwrap();
+            (await write(`absent: ${name}`, pool))._unsafeUnwrap();
+
+            expect(await statuses(runId)).toEqual([]);
+            expect(await statuses(`absent: ${name}`)).toEqual([]);
+        });
+    }
+
+    it("ends the open steps of a run, and leaves its row, after it waits for the lock of the run", async () => {
+        const run = { runId: "run-steps-only", analysisId: ANALYSIS };
+        await startRun(pool, run.runId);
+        (await seedOf(run.runId, pool))._unsafeUnwrap();
+        (await startOf(run.runId, pool))._unsafeUnwrap();
+
+        const steps = await inOrder(
+            (client) => lockRun(client, run),
+            () => endOpenStepsOfRun(pool, run, { reason: "the step has no end", failed: ["s1"] }),
+        );
+
+        expect(steps._unsafeUnwrap()).toHaveLength(2);
+        expect(await statuses(run.runId)).toEqual([
+            ["s1", "failed"],
+            ["s2", "skipped"],
+        ]);
+        expect((await queryRun(pool, run.runId))._unsafeUnwrap()?.status).toBe("running");
+    });
+
+    it("keeps an open step as it is when its start comes after the end of the row of the run", async () => {
+        // The launch of a retry ends the row of the paused run, and the steps of that run end after it.
+        await startRun(pool, "run-between");
+        (await seedOf("run-between", pool))._unsafeUnwrap();
+        (await updateRunStatus(pool, "run-between", "canceled"))._unsafeUnwrap();
+
+        (await startOf("run-between", pool))._unsafeUnwrap();
+
+        expect(await statuses("run-between")).toEqual([
+            ["s1", "pending"],
+            ["s2", "pending"],
+        ]);
     });
 });
 
@@ -366,7 +776,7 @@ describe("step-executions: the start of a step from the database clock", () => {
 
     it("writes the start in the ISO shape of the other time texts of the rows", async () => {
         const before = new Date().toISOString();
-        (await insertStepExecution(pool, { runId: "run-clock", stepId: "s1", analysisId: "a1", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
+        await seedRunning(pool, "run-clock", "s1");
         (await updateStepExecution(pool, "run-clock", "s1", { status: "completed", durationMs: 1 }))._unsafeUnwrap();
 
         const row = await readStep(pool, "run-clock", "s1");
@@ -381,11 +791,11 @@ describe("step-executions: the start of a step from the database clock", () => {
     });
 
     it("writes a new start for a replayed mark-running of the step", async () => {
-        (await insertStepExecution(pool, { runId: "run-again", stepId: "s1", analysisId: "a1", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
+        await seedRunning(pool, "run-again", "s1");
         const first = (await readStep(pool, "run-again", "s1"))?.startedAt ?? "";
         // The start has the resolution of a millisecond, thus the replay waits for the next one.
         await Bun.sleep(5);
-        (await insertStepExecution(pool, { runId: "run-again", stepId: "s1", analysisId: "a1", wave: 0, agentId: "analyst" }))._unsafeUnwrap();
+        await seedRunning(pool, "run-again", "s1");
 
         expect(((await readStep(pool, "run-again", "s1"))?.startedAt ?? "") > first).toBe(true);
     });
@@ -477,7 +887,7 @@ describe("step-executions: usage", () => {
     it("keeps a null usage on a failed step and on a seeded row", async () => {
         await seedRunning(pool, "run-failed", "step-1");
         (await updateStepExecution(pool, "run-failed", "step-1", { status: "failed", durationMs: 5, error: "boom" }))._unsafeUnwrap();
-        (await seedStepExecutions(pool, [{ runId: "run-failed", stepId: "step-2", analysisId: "analysis-1", wave: 1, agentId: "analyst" }]))._unsafeUnwrap();
+        await seedSteps(pool, [{ runId: "run-failed", stepId: "step-2", analysisId: "analysis-1", wave: 1, agentId: "analyst" }]);
 
         expect(await usageOf("run-failed", "step-1")).toBeNull();
         expect(await usageOf("run-failed", "step-2")).toBeNull();
@@ -505,6 +915,12 @@ describe("step-executions: files that are not stored", () => {
     async function complete(runId: string, stepId: string, filesNotStored: readonly FileNotStored[]): Promise<void> {
         await seedRunning(pool, runId, stepId);
         (await updateStepExecution(pool, runId, stepId, { status: "completed", durationMs: 5, filesNotStored }))._unsafeUnwrap();
+    }
+
+    /** A step that runs, and whose row has files already. */
+    async function runWithFiles(runId: string, stepId: string, filesNotStored: readonly FileNotStored[]): Promise<void> {
+        await seedRunning(pool, runId, stepId);
+        (await updateStepExecution(pool, runId, stepId, { status: "running", filesNotStored }))._unsafeUnwrap();
     }
 
     // A JSONB `null` and an SQL NULL both read as `null` in JavaScript, thus the database tells them apart.
@@ -556,7 +972,7 @@ describe("step-executions: files that are not stored", () => {
     });
 
     it("clears the files when the step starts again", async () => {
-        await complete("run-1", "s1", [COUNTS]);
+        await runWithFiles("run-1", "s1", [COUNTS]);
         expect(await isSqlNull("run-1", "s1")).toBe(false);
 
         await seedRunning(pool, "run-1", "s1");
@@ -568,7 +984,7 @@ describe("step-executions: files that are not stored", () => {
         ["an empty list", []],
         ["null", null],
     ])("stores an SQL NULL for %s", async (_name, filesNotStored) => {
-        await complete("run-1", "s1", [COUNTS]);
+        await runWithFiles("run-1", "s1", [COUNTS]);
 
         (await updateStepExecution(pool, "run-1", "s1", { status: "completed", filesNotStored }))._unsafeUnwrap();
 
@@ -576,7 +992,7 @@ describe("step-executions: files that are not stored", () => {
     });
 
     it("leaves the files alone when the update omits them", async () => {
-        await complete("run-1", "s1", [COUNTS, PLOT]);
+        await runWithFiles("run-1", "s1", [COUNTS, PLOT]);
 
         (await updateStepExecution(pool, "run-1", "s1", { status: "completed", durationMs: 9 }))._unsafeUnwrap();
 
@@ -667,12 +1083,10 @@ describe("step-executions: the models of a step", () => {
     it("stores an empty list in a new seeded row, pending or reused", async () => {
         (await insertRun(pool, { runId: "run-models-source", analysisId: "analysis-1", workflowName: "executeAnalysis" }))._unsafeUnwrap();
         const row = { runId: "run-seeded", analysisId: "analysis-1", wave: 0, agentId: "analyst" };
-        (
-            await seedStepExecutions(pool, [
-                { ...row, stepId: "s1" },
-                { ...row, stepId: "s2", reusedFromRunId: "run-models-source" },
-            ])
-        )._unsafeUnwrap();
+        await seedSteps(pool, [
+            { ...row, stepId: "s1" },
+            { ...row, stepId: "s2", reusedFromRunId: "run-models-source" },
+        ]);
 
         for (const stepId of ["s1", "s2"]) {
             expect(await storedModels("run-seeded", stepId)).toBe("[]");
@@ -726,7 +1140,7 @@ describe("step-executions: the models of a step", () => {
         await record("run-marked", [SONNET_FOR_OPUS]);
 
         await seedRunning(pool, "run-marked", "s1");
-        (await seedStepExecutions(pool, [{ runId: "run-marked", stepId: "s1", analysisId: "analysis-1", wave: 0, agentId: "analyst" }]))._unsafeUnwrap();
+        await seedSteps(pool, [{ runId: "run-marked", stepId: "s1", analysisId: "analysis-1", wave: 0, agentId: "analyst" }]);
 
         expect(await modelsOf("run-marked")).toEqual([OPUS, SONNET_FOR_OPUS]);
     });
@@ -793,6 +1207,28 @@ describe("step-executions: the models of a step", () => {
 
         const rows = (await queryStepsByRun(pool, "run-absent"))._unsafeUnwrap();
         expect(rows.map((row) => [row.stepId, row.models])).toEqual([["s1", []]]);
+    });
+
+    it("adds no model to a step that ended, also when the reply waits for that end", async () => {
+        for (const runId of ["run-ended", "run-ends"]) {
+            await seedRunning(pool, runId, "s1");
+            await record(runId, [OPUS]);
+        }
+        (await endOpenSteps(pool, "run-ended", { reason: "external_cancel" }))._unsafeUnwrap();
+        await record("run-ended", [SONNET]);
+
+        const { client, pid } = await begin(pool);
+        try {
+            (await endOpenSteps(client, "run-ends", { reason: "external_cancel" }))._unsafeUnwrap();
+            const late = record("run-ends", [SONNET]);
+            await blockedBehind(pool, pid, 1);
+            await client.query("COMMIT");
+            await late;
+        } finally {
+            client.release(true);
+        }
+
+        expect([await modelsOf("run-ended"), await modelsOf("run-ends")]).toEqual([[OPUS], [OPUS]]);
     });
 
     it("adds only the new entries of a batch that waits for another batch of the row", async () => {

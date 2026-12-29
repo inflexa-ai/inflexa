@@ -11,6 +11,7 @@ import { presentFirst } from "../../lib/present.js";
 import type { Querier } from "../../state/db.js";
 
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
+import { asKept, keepingRecorder, keptFacts } from "../../__tests__/setup/prov-facts.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { noDeadRun, recordingRunLauncher, START_REFUSED } from "../../__tests__/setup/run-launcher.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
@@ -23,6 +24,7 @@ import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
 import { setAnalysisProject } from "../../state/outputs.js";
 import { insertRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
 import type { ProvenanceSeam } from "../../provenance/seam.js";
+import { launchPlanRun } from "../../tools/execute-analysis.js";
 import { approvePlan, type ApprovePlanDeps } from "../approve-plan.js";
 
 const ANALYSIS_ID = "analysis-approve-1";
@@ -139,6 +141,55 @@ describe("approvePlan", () => {
         expect(await runRows()).toEqual([{ run_id: approval.runId, thread_id: THREAD_ID, status: "running" }]);
         expect(approval.message?.role).toBe("system");
         expect(approval.message?.parts.map((part) => part.type)).toEqual(["data-plan-approval", "data-run-card"]);
+    });
+
+    describe("with a log of the host", () => {
+        const analysisId = "aaaaaaaa-0000-4000-8000-000000000001";
+        const threadId = "thread-with-log";
+        const planId = "pln-0000000c";
+        beforeEach(async () => {
+            (await upsertAnalysis(pool, analysisId))._unsafeUnwrap();
+            (await createThreadStore(pool).createThread({ userId: IDENTITY.user, threadId, analysisId }))._unsafeUnwrap();
+            (await upsertPlan(pool, { planId, analysisId, plan }))._unsafeUnwrap();
+        });
+
+        it("keeps the approval with the person and its time (provenance-recorder, scenario: A person approves a plan)", async () => {
+            const before = Date.now();
+            const { runId } = (
+                await approvePlan(depsOf(doubles(), { provRecorder: keepingRecorder(pool) }), input({ analysisId, threadId, planId }))
+            )._unsafeUnwrap();
+
+            const { rows } = await pool.query<{ approved_at: string }>("SELECT approved_at FROM cortex_runs WHERE run_id = $1", [runId]);
+            const atMs = new Date(rows[0]?.approved_at ?? "").getTime();
+            expect(atMs).toBeGreaterThanOrEqual(before);
+            expect(await keptFacts(pool, analysisId)).toEqual(
+                asKept([{ type: "plan_approved", analysisId, runId, threadId, planId, userId: IDENTITY.user, atMs }]),
+            );
+        });
+
+        it("keeps no approval when the launch rolls back (scenario: A launch that starts nothing)", async () => {
+            const deps = depsOf(doubles({ failsToStart: true }), { provRecorder: keepingRecorder(pool) });
+
+            expect((await approvePlan(deps, input({ analysisId, threadId, planId })))._unsafeUnwrapErr()).toEqual({
+                type: "launch_failed",
+                cause: START_REFUSED,
+            });
+
+            expect(await keptFacts(pool, analysisId)).toEqual([]);
+        });
+
+        it("keeps no approval for a launch of an agent (scenario: A launch with no approval)", async () => {
+            const session = {
+                identity: IDENTITY,
+                scope: { kind: "analysis", analysisId, projectId: "p1", threadId },
+                provenance: { agentId: "conversation-agent", callPath: [] },
+                auth,
+            } as const;
+
+            expect((await launchPlanRun(depsOf(doubles(), { provRecorder: keepingRecorder(pool) }), { session, planId }))._unsafeUnwrap().started).toBe(true);
+
+            expect(await keptFacts(pool, analysisId)).toEqual([]);
+        });
     });
 
     it("moves the analysis to the project of the scope of the approval", async () => {

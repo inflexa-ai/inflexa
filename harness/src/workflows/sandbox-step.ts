@@ -658,7 +658,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         const safe = userFacingStepFailure(errorClass, err);
         await DBOS.runStep(
             async () => {
-                unwrapOrThrow(
+                const ended = unwrapOrThrow(
                     await updateStepExecution(deps.pool, input.runId, input.stepId, {
                         status: "failed",
                         durationMs,
@@ -667,7 +667,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                         lastErrorClass: errorClass,
                     }),
                 );
-                recordStepCompleted({ agentId: input.agentId, status: "failed", durationMs });
+                if (ended) recordStepCompleted({ agentId: input.agentId, status: "failed", durationMs });
             },
             {
                 name: errorClass === "lineage_attestation" ? "mark-failed-attestation" : "mark-failed",
@@ -913,7 +913,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         const durationMs = (await DBOS.now()) - startedAt;
         await DBOS.runStep(
             async () => {
-                unwrapOrThrow(
+                const ended = unwrapOrThrow(
                     await updateStepExecution(deps.pool, input.runId, input.stepId, {
                         status: "blocked",
                         durationMs,
@@ -926,7 +926,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                         usage: stepUsage ?? null,
                     }),
                 );
-                recordStepCompleted({ agentId: input.agentId, status: "failed", durationMs });
+                if (ended) recordStepCompleted({ agentId: input.agentId, status: "failed", durationMs });
             },
             { name: "mark-blocked" },
         );
@@ -1076,11 +1076,11 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
 
     // (10) mark-terminal + emit. The outcome metric is recorded inside the same
     // step as the ledger row: a replayed body reads the cached step and records
-    // nothing again.
+    // nothing again. A cancel that ended the row first counted the step.
     const durationMs = (await DBOS.now()) - startedAt;
     await DBOS.runStep(
         async () => {
-            unwrapOrThrow(
+            const ended = unwrapOrThrow(
                 await updateStepExecution(deps.pool, input.runId, input.stepId, {
                     status: "completed",
                     durationMs,
@@ -1092,7 +1092,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                     filesNotStored: notStored,
                 }),
             );
-            recordStepCompleted({ agentId: input.agentId, status: "completed", durationMs });
+            if (ended) recordStepCompleted({ agentId: input.agentId, status: "completed", durationMs });
         },
         { name: "mark-complete" },
     );

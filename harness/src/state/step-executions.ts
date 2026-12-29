@@ -7,12 +7,13 @@ import type { QueryConfig } from "pg";
 import { z } from "zod";
 
 import type { TokenUsageRollup } from "../contracts/usage.js";
-import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
 import { storedJson } from "../lib/stored-json.js";
 import type { AnsweredBy } from "../provenance/answered-by.js";
 import { ACTIVE_STATUSES } from "../runtime/workflow-status.js";
 import type { Querier } from "./db.js";
 import { pausedRunSql } from "./paused-work.js";
+import { lockRun } from "./runs.js";
 import { RETRYABLE_RUN_STATUSES, StepExecutionRowSchema, type StepExecutionRow } from "./schema.js";
 
 /**
@@ -44,6 +45,9 @@ export type SeedStepExecutionRow = {
  * idempotent and monotone (it can only ever add missing rows). From the first
  * seed, `queryStepsByRun` returns the run's full DAG, so consumers can render
  * honest done/total progress including not-yet-started steps.
+ *
+ * Only a run whose row is `running` takes rows. `FOR SHARE` makes the end of the run and this write run one after the
+ * other: after the end, the read of the run gives no row, and before it, the end sees these rows and ends them.
  */
 export function seedStepExecutions(pool: Querier, rows: readonly SeedStepExecutionRow[]): ResultAsync<void, DbError> {
     return tryMutation("stepExecutions.seedStepExecutions", async () => {
@@ -53,12 +57,16 @@ export function seedStepExecutions(pool: Querier, rows: readonly SeedStepExecuti
             values.push(row.runId, row.stepId, row.analysisId, row.wave, row.agentId, row.reusedFromRunId ?? null);
             const base = values.length - 6;
             const status = row.reusedFromRunId === undefined ? "'pending'" : "'completed'";
-            return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, ${status}, $${base + 6}, '[]'::jsonb)`;
+            return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}::int, $${base + 5}, ${status}, $${base + 6})`;
         });
         await pool.query({
             text: `INSERT INTO cortex_step_executions
           (run_id, step_id, analysis_id, wave, agent_id, status, reused_from_run_id, models)
-          VALUES ${tuples.join(", ")}
+          SELECT seed.*, '[]'::jsonb
+          FROM (VALUES ${tuples.join(", ")}) AS seed (run_id, step_id, analysis_id, wave, agent_id, status, reused_from_run_id)
+          JOIN cortex_runs AS run ON run.run_id = seed.run_id
+          WHERE run.status = 'running'
+          FOR SHARE OF run
           ON CONFLICT (run_id, step_id) DO NOTHING`,
             values,
         });
@@ -85,8 +93,9 @@ export type InsertStepExecutionInput = {
 const DB_CLOCK_ISO = `to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 /**
- * Mark a step `running`. The start comes from the database clock, the clock of the staged time of a source file, thus
- * the reconcile of the step compares the two in SQL.
+ * Mark a step `running`. A row that has an end stays, because a cancel can end the step before it writes its start. A run
+ * whose row is not `running` takes no start, with the lock of {@link seedStepExecutions}. The start comes from the database
+ * clock, the clock of the staged time of a source file, thus the reconcile of the step compares the two in SQL.
  */
 export function insertStepExecution(pool: Querier, input: InsertStepExecutionInput): ResultAsync<void, DbError> {
     return tryMutation("stepExecutions.insertStepExecution", async () => {
@@ -95,15 +104,15 @@ export function insertStepExecution(pool: Querier, input: InsertStepExecutionInp
           (run_id, step_id, analysis_id, wave, agent_id, status, started_at,
            attempts, last_error_class, finish_reason, hit_max_steps,
            child_workflow_id, agent_name, prompt_hash, models)
-          VALUES ($1, $2, $3, $4, $5, 'running', ${DB_CLOCK_ISO}, 1, NULL, NULL, 0, $6, $7, $8, '[]'::jsonb)
+          SELECT run_id, $2, $3, $4::int, $5, 'running', ${DB_CLOCK_ISO}, 1, NULL, NULL, 0, $6, $7, $8, '[]'::jsonb
+          FROM cortex_runs
+          WHERE run_id = $1 AND status = 'running'
+          FOR SHARE
           ON CONFLICT (run_id, step_id) DO UPDATE SET
             wave = EXCLUDED.wave,
             agent_id = EXCLUDED.agent_id,
             status = EXCLUDED.status,
             started_at = EXCLUDED.started_at,
-            completed_at = NULL,
-            duration_ms = NULL,
-            error = NULL,
             files_not_stored = NULL,
             attempts = 1,
             last_error_class = NULL,
@@ -115,7 +124,8 @@ export function insertStepExecution(pool: Querier, input: InsertStepExecutionInp
             models = CASE
               WHEN cortex_step_executions.started_at IS NULL AND cortex_step_executions.models IS NULL THEN '[]'::jsonb
               ELSE cortex_step_executions.models
-            END`,
+            END
+          WHERE cortex_step_executions.completed_at IS NULL`,
             values: [
                 input.runId,
                 input.stepId,
@@ -130,6 +140,7 @@ export function insertStepExecution(pool: Querier, input: InsertStepExecutionInp
     });
 }
 
+/** Add the models of a reply to a step that has no end. The log has the models of an ended step, thus a late reply adds none. */
 export function recordStepModels(
     pool: Querier,
     { runId, stepId, models }: { runId: string; stepId: string; models: readonly AnsweredBy[] },
@@ -154,7 +165,7 @@ export function recordStepModels(
             ), '[]'::jsonb)
             FROM (VALUES (COALESCE(step.models, '[{"model": null}]'::jsonb))) AS stored(models)
           )
-          WHERE step.run_id = $1 AND step.step_id = $2
+          WHERE step.run_id = $1 AND step.step_id = $2 AND step.completed_at IS NULL
             AND (step.models IS NULL OR EXISTS (
               SELECT entry FROM jsonb_array_elements($3::jsonb) AS incoming(entry)
               EXCEPT
@@ -193,14 +204,16 @@ export type UpdateStepExecutionInput = {
 };
 
 /**
- * Update a step execution row. Columns are written conditionally so callers
- * can bump `attempts` / `lastErrorClass` on retry without clobbering timing
+ * Update a step execution row that has no end, and give whether the row changed. The first terminal write of a step wins,
+ * because a cancel can end the row while the step does its last write.
+ *
+ * Columns are written conditionally so callers can bump `attempts` / `lastErrorClass` on retry without clobbering timing
  * telemetry, or set `finishReason` / `hitMaxSteps` on success.
  *
  * `completed_at` is only stamped for terminal statuses (completed/failed/
  * skipped) — running updates leave it NULL for the next transition.
  */
-export function updateStepExecution(pool: Querier, runId: string, stepId: string, update: UpdateStepExecutionInput): ResultAsync<void, DbError> {
+export function updateStepExecution(pool: Querier, runId: string, stepId: string, update: UpdateStepExecutionInput): ResultAsync<boolean, DbError> {
     // Build the SET clause dynamically so retries can bump telemetry columns
     // without clobbering timing, and success paths can set finish_reason /
     // hit_max_steps without touching error. Placeholders are numbered
@@ -253,56 +266,67 @@ export function updateStepExecution(pool: Querier, runId: string, stepId: string
     const stepIdPos = values.length;
 
     return tryMutation("stepExecutions.updateStepExecution", async () => {
-        await pool.query({
+        const { rowCount } = await pool.query({
             text: `UPDATE cortex_step_executions
           SET ${sets.join(", ")}
-          WHERE run_id = $${runIdPos} AND step_id = $${stepIdPos}`,
+          WHERE run_id = $${runIdPos} AND step_id = $${stepIdPos} AND completed_at IS NULL`,
             values,
         });
+        return (rowCount ?? 0) > 0;
     });
 }
 
+/** A step whose row {@link endOpenSteps} ended. */
+export type EndedStep = { readonly stepId: string; readonly agentId: string; readonly status: "skipped" | "failed" | "canceled" };
+
 /**
- * Sweep a run's still-`pending` rows to `skipped` ("never ran, never will") at
- * finalisation, stamping `completed_at`. Only genuinely-terminal paths may call
- * this — the resumable budget-pause branch must NOT, because the resumed
- * workflow still executes those steps (see the workflow-failure-lifecycle
- * spec). `skipped`, not `canceled`: canceled means torn down mid-flight, and
- * these steps never started.
+ * End each step of a run that has no end, and give the steps that this statement ended. A `pending` step becomes `skipped`,
+ * because it never started. A `running` step becomes `failed` when `failed` names it, else `canceled`. The writer that ends a
+ * run calls it in the transaction of its write, thus an ended run has no open step. That transaction starts with
+ * {@link lockRun}, because a purge locks the run and then deletes its steps in no order.
  */
-export function sweepPendingStepExecutions(pool: Querier, runId: string): ResultAsync<void, DbError> {
-    const now = new Date().toISOString();
-    return tryMutation("stepExecutions.sweepPendingStepExecutions", async () => {
-        await pool.query({
-            text: `UPDATE cortex_step_executions
-          SET status = 'skipped', completed_at = $2
-          WHERE run_id = $1 AND status = 'pending'`,
-            values: [runId, now],
+export function endOpenSteps(
+    pool: Querier,
+    runId: string,
+    { reason, failed = [] }: { readonly reason: string; readonly failed?: readonly string[] },
+): ResultAsync<EndedStep[], DbError> {
+    return tryMutation("stepExecutions.endOpenSteps", async () => {
+        // `open` locks the rows in the order of their ids, thus two of these statements for one run cannot deadlock. A step can
+        // start while `open` waits for its row, thus `locked` reads the clock after the locks, else a duration can be negative.
+        const { rows } = await pool.query<{ step_id: string; agent_id: string; status: EndedStep["status"] }>({
+            text: `WITH open AS (
+            SELECT step_id FROM cortex_step_executions
+            WHERE run_id = $1 AND completed_at IS NULL AND status IN ('pending', 'running')
+            ORDER BY step_id
+            FOR NO KEY UPDATE
+          ), locked AS (
+            SELECT array_agg(step_id) AS step_ids, ${DB_CLOCK_ISO} AS ended_at FROM open
+          )
+          UPDATE cortex_step_executions AS step
+          SET status = CASE
+                WHEN step.status = 'pending' THEN 'skipped'
+                WHEN step.step_id = ANY($3::text[]) THEN 'failed'
+                ELSE 'canceled'
+              END,
+              completed_at = locked.ended_at,
+              duration_ms = (EXTRACT(EPOCH FROM (locked.ended_at::timestamptz - step.started_at::timestamptz)) * 1000)::bigint,
+              error = CASE WHEN step.status = 'running' THEN $2 END
+          FROM locked
+          WHERE step.run_id = $1 AND step.step_id = ANY(locked.step_ids)
+          RETURNING step.step_id, step.agent_id, step.status`,
+            values: [runId, reason, [...failed]],
         });
+        return rows.map((row) => ({ stepId: row.step_id, agentId: row.agent_id, status: row.status }));
     });
 }
 
-/**
- * Settle a run's still-`running` rows to `canceled` after an engine cancel.
- * A canceled child re-raises before it writes a terminal row, so this is the
- * only writer for a step that the cancel cut. `canceled`, not `skipped`: these
- * steps started. The `status = 'running'` guard keeps a terminal row that a
- * child wrote first. `started_at` and `completed_at` are ISO 8601 `TEXT`, so
- * the duration casts both; it is NULL when `started_at` is NULL.
- */
-export function cancelRunningStepExecutions(pool: Querier, runId: string, reason: string): ResultAsync<void, DbError> {
-    const now = new Date().toISOString();
-    return tryMutation("stepExecutions.cancelRunningStepExecutions", async () => {
-        await pool.query({
-            text: `UPDATE cortex_step_executions
-          SET status = 'canceled',
-              completed_at = $2::text,
-              duration_ms = (EXTRACT(EPOCH FROM ($2::text::timestamptz - started_at::timestamptz)) * 1000)::bigint,
-              error = $3
-          WHERE run_id = $1 AND status = 'running'`,
-            values: [runId, now, reason],
-        });
-    });
+/** {@link endOpenSteps} in a transaction of its own, for an end that writes no row of the run. */
+export function endOpenStepsOfRun(
+    pool: Connectable,
+    run: { readonly runId: string; readonly analysisId: string },
+    end: { readonly reason: string; readonly failed?: readonly string[] },
+): ResultAsync<EndedStep[], DbError> {
+    return withTransaction(pool, "stepExecutions.endOpenStepsOfRun", (client) => lockRun(client, run).andThen(() => endOpenSteps(client, run.runId, end)));
 }
 
 /** The ended steps and the plan steps of each run, by run id, in one read. The reserved synthesis row is no step. */

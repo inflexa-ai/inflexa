@@ -1,5 +1,5 @@
 /**
- * Shared async utilities — sleep and a bounded-concurrency `Promise.all`.
+ * Shared async utilities — sleep, a time limit, and a bounded-concurrency `Promise.all`.
  */
 
 import { setTimeout as timerSleep } from "node:timers/promises";
@@ -9,6 +9,18 @@ import PQueue from "p-queue";
 /** Promise-based delay. */
 export function sleep(ms: number): Promise<void> {
     return timerSleep(ms);
+}
+
+/** The value of `work`, or `undefined` after `ms` or at the abort of `end`. The work then goes on, and nobody reads its value. */
+export async function within<T>(ms: number, work: PromiseLike<T>, end?: AbortSignal): Promise<T | undefined> {
+    const limit = new AbortController();
+    const signal = end === undefined ? limit.signal : AbortSignal.any([limit.signal, end]);
+    const wait = timerSleep(ms, undefined, { signal }).catch(() => undefined);
+    try {
+        return await Promise.race([work, wait]);
+    } finally {
+        limit.abort();
+    }
 }
 
 /**

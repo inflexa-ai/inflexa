@@ -28,6 +28,7 @@ import { ResultAsync, err, ok, type Result } from "neverthrow";
 import type { Pool, PoolClient, QueryConfig, QueryResultRow } from "pg";
 
 import type { DomainError } from "./result.js";
+import { errorNameOf } from "./thrown.js";
 
 /** A query/mutation/connection accepted by the data-access layer. */
 export type Querier = Pool | PoolClient;
@@ -205,6 +206,31 @@ async function rollbackQuietly(client: TransactionQuerier): Promise<boolean> {
     } catch {
         return false;
     }
+}
+
+/** The code of an error of the server. An error of the network has a `code` too, but no `severity`. */
+const ServerErrorSchema = z.object({ code: z.string(), severity: z.string() }).transform(({ code }) => code);
+/**
+ * Serialization, deadlock, a lock that did not come in time, a server that is a read-only copy for now, and a transaction that was
+ * idle or open for too long.
+ */
+const RETRY_CODES: ReadonlySet<string> = new Set(["40001", "40P01", "55P03", "25006", "25P03", "25P04"]);
+/**
+ * Connection, login, a database that does not exist, resources, operator intervention, a fault of the system under the server. A
+ * pooler can give the error of its own login or session, and then answer the next statement with another session.
+ */
+const RETRY_CLASSES: ReadonlySet<string> = new Set(["08", "28", "3D", "53", "57", "58"]);
+
+/**
+ * Whether the same act is known to pass later. `false` is no proof that it never passes: a pooler refuses a login with codes that
+ * no list holds. An error with no answer of the server is a lost connection, except for a value that the driver cannot send and a
+ * row that the code cannot read.
+ */
+export function canPassLater({ cause }: DbError): boolean {
+    const code = ServerErrorSchema.safeParse(cause).data;
+    if (code !== undefined) return RETRY_CODES.has(code) || RETRY_CLASSES.has(code.slice(0, 2));
+    if (cause instanceof z.ZodError) return false;
+    return !["TypeError", "RangeError"].includes(errorNameOf(cause) ?? "");
 }
 
 const COMMIT_OP = ":commit";

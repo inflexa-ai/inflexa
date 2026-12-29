@@ -20,7 +20,7 @@ import { singleCatalog } from "../../../../catalog/owner.js";
  *     fails no step of the run, and the resume completes the run.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,7 +32,9 @@ import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
-import { createCapturingLogger } from "../../../../__tests__/setup/logger.js";
+import { createCapturingLogger, silentLogger } from "../../../../__tests__/setup/logger.js";
+import { asKept, keepingRecorder, keptFacts } from "../../../../__tests__/setup/prov-facts.js";
+import { reportAtStepsEnd } from "../../../../__tests__/setup/run-agent.js";
 import { noDeadRun, recordingRunLauncher } from "../../../../__tests__/setup/run-launcher.js";
 import { makeFakeWorkspaceFs } from "../../../../agents/sandbox/__fixtures__/deps.js";
 import { createLocalRunAuthorizer } from "../../../../auth/local-run-authorizer.js";
@@ -50,12 +52,14 @@ import { createAgentInstances, type AgentInstances } from "../../../../agents/in
 import { createThreadWatches, readThread, type ThreadEvent } from "../../../../app/thread-stream.js";
 import type { RunAuthorizer } from "../../../../execution/run-authorizer.js";
 import { createRunCanceler, type RunCancelerDeps } from "../../../../execution/run-canceler.js";
+import { runEndFacts } from "../../../../execution/run-facts.js";
 import { createDbosRunLauncher } from "../../../../execution/dbos-run-launcher.js";
 import { createDbosWorkflowPurger } from "../../../../execution/dbos-workflow-purger.js";
 import { cancelStepsOf, RUN_AGENT_OUTCOME_TOPIC } from "../../../../agents/run-agent-turn.js";
 import { defaultKindRegistry, renderItems } from "../../../../inbox/kinds.js";
 import { takeItems } from "../../../../inbox/items.js";
 import { withTransaction, type Connectable } from "../../../../lib/db-result.js";
+import type { ProvFactKeeper } from "../../../../provenance/recorder.js";
 import type { Querier } from "../../../../state/db.js";
 import type { FsError } from "../../../../lib/fs-result.js";
 import type { GateFailure } from "../../../../lib/hooks.js";
@@ -171,6 +175,8 @@ type RunCase = {
     bodyEnded: boolean;
     /** The charge closes and the revokes, in order. */
     readonly ends: string[];
+    /** Keeps the facts of the run for the provenance log. Absent: the host has no log. */
+    readonly provRecorder?: ProvFactKeeper;
 };
 
 /** The credential of a session of {@link SigningHost}: a run has a mandate, and a person has none. */
@@ -338,17 +344,7 @@ const sandboxStep = DBOS.registerWorkflow(
 
 const kinds = defaultKindRegistry();
 
-/** The stub run agent: the wake after the end of the steps sends a report, thus the run ends. */
-async function wakeRunAgent(threadId: string): Promise<void> {
-    const { rows } = await rig.pool.query<{ run_id: string }>(
-        "SELECT t.run_id FROM cortex_analysis_threads t JOIN cortex_inbox_items i ON i.thread_id = t.thread_id WHERE t.thread_id = $1 AND i.kind = 'run.steps.ended'",
-        [threadId],
-    );
-    const runId = rows[0]?.run_id;
-    if (runId === undefined) return;
-    const outcome = { status: "reported", reason: "The steps ended.", findings: [], text: "The steps ended." };
-    await DBOS.send(runId, outcome, RUN_AGENT_OUTCOME_TOPIC, `outcome:${runId}`);
-}
+const wakeRunAgent = (threadId: string): Promise<void> => reportAtStepsEnd(rig.pool, threadId);
 
 /** The reads of a host whose storage gives the error of the outage while it does not answer. */
 function storageReads(current: RunCase): ReadAccess {
@@ -369,6 +365,7 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
         runItems: { kinds, wake: wakeRunAgent },
         pool: rig.pool,
         provenance: { emitRunEvent: (event) => current.events.push(event) },
+        provRecorder: current.provRecorder,
         provider: unusedChatProvider(),
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
         sandboxStepCallable: sandboxStep,
@@ -429,6 +426,7 @@ function cancelerOf(current: RunCase, over: Partial<RunCancelerDeps> = {}): Retu
             revokeByMandateId: (_mandate, reason) => end(reason),
         },
         runItems: { kinds, wake: wakeChat },
+        provRecorder: current.provRecorder,
         ...over,
     });
 }
@@ -460,7 +458,7 @@ function runSessionOf(analysisId: string, runId: string): RunSession {
 
 const parent = DBOS.registerWorkflow(
     async (
-        input: { analysisId: string; planId: string } & Partial<Pick<ExecuteAnalysisInput, "runSession" | "endsRunId" | "reusedStepRunById">>,
+        input: { analysisId: string; planId: string } & Partial<Pick<ExecuteAnalysisInput, "runSession" | "launchedBy" | "endsRunId" | "reusedStepRunById">>,
     ): Promise<ExecuteAnalysisResult> => {
         const runId = DBOS.workflowID;
         if (runId === undefined) throw new Error("the run has no workflow id");
@@ -481,6 +479,7 @@ const parent = DBOS.registerWorkflow(
                     endsRunId: input.endsRunId,
                     reusedStepRunById: input.reusedStepRunById,
                     runSession: input.runSession ?? runSessionOf(input.analysisId, runId),
+                    launchedBy: input.launchedBy,
                 },
                 parentDeps(current),
             );
@@ -496,7 +495,7 @@ registerEndRetriedRun((runId, retryId) => cancelerOf(caseOf(runId)).endRetriedRu
 beforeAll(async () => {
     rig = await setupDbosForTests("run_pause");
     workspaceRoot = await mkdtemp(join(tmpdir(), "cortex-run-pause-"));
-});
+}, 60_000);
 
 afterAll(async () => {
     await rig.drop();
@@ -523,9 +522,9 @@ const acceptingRegistry = createNoopArtifactRegistry({
     resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
 });
 
-/** Make the analysis, the plan, and the run row, and the case of the run. The run id is the id of the parent workflow. */
+/** Make the analysis, the plan with the title `title`, and the run row, and the case of the run. The run id is the id of the parent workflow. */
 async function prepareRun(
-    prefix: string,
+    title: string,
     values: Partial<
         Pick<
             RunCase,
@@ -543,13 +542,14 @@ async function prepareRun(
             | "holds"
             | "beforeEngineCancel"
             | "ends"
+            | "provRecorder"
         >
     > & {
         readonly scripts: Readonly<Record<string, readonly ScriptStep[]>>;
     },
 ): Promise<{ runId: string; planId: string; current: RunCase }> {
-    const runId = rig.nextWorkflowId(`${prefix}-`);
-    const analysisId = `a-${runId}`;
+    const runId = crypto.randomUUID();
+    const analysisId = crypto.randomUUID();
     const planId = `pln-${runId.slice(-8)}`;
     const stepIds = Object.keys(values.scripts);
     (await upsertAnalysis(rig.pool, analysisId))._unsafeUnwrap();
@@ -558,7 +558,7 @@ async function prepareRun(
             planId,
             analysisId,
             plan: {
-                title: "Test plan",
+                title,
                 analytical_narrative: "Run the unfinished steps",
                 steps: stepIds.map((id) => planStep(id, values.dependsOn?.[id])),
                 created_at: "2026-01-01T00:00:00Z",
@@ -592,6 +592,7 @@ async function prepareRun(
         retryDelaysMs: values.retryDelaysMs,
         beforeEnd: values.beforeEnd,
         beforeEngineCancel: values.beforeEngineCancel,
+        provRecorder: values.provRecorder,
         childStarts: [],
         childEnds: [],
         bodyEnded: false,
@@ -1435,11 +1436,13 @@ describe("the retry of a paused run", () => {
             /** Runs before each close of the charge. */
             readonly beforeClose?: () => Promise<void>;
             readonly host?: SigningHost;
+            readonly provRecorder?: ProvFactKeeper;
         } = {},
     ) {
         const ends: string[] = [];
         const { runId, planId, current } = await prepareRun(prefix, {
             ends,
+            provRecorder: more.provRecorder,
             beforeEngineCancel: more.beforeEngineCancel,
             host: more.host,
             runCharge: more.host?.runCharge ?? {
@@ -1461,7 +1464,7 @@ describe("the retry of a paused run", () => {
         await rig.pool.query("UPDATE cortex_runs SET mandate_id = $2, user_id = 'u-1' WHERE run_id = $1", [runId, mandateId]);
         more.host?.mandates.set(mandateId, "usable");
         const runSession = { ...runSessionOf(analysisId, runId), auth: more.host === undefined ? makeLocalAuth() : hostAuth(mandateId) };
-        const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId, planId, runSession });
+        const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId, planId, runSession, launchedBy: "u-1" });
         const pause = await waitForPause(current, runId);
         await waitForStep(runId, "S1", "completed");
         return { runId, planId, current, handle, pause, threadId };
@@ -1482,6 +1485,7 @@ describe("the retry of a paused run", () => {
             readonly duringAuthorization?: () => Promise<void>;
             readonly authorize?: RunAuthorizer["authorize"];
             readonly runLauncher?: RunLauncher;
+            readonly provRecorder?: ProvFactKeeper;
         } = {},
     ) {
         const attemptId = crypto.randomUUID();
@@ -1492,6 +1496,7 @@ describe("the retry of a paused run", () => {
             scripts: new Map(stepIds.map((stepId) => [stepId, scriptedModel(completesStep())])),
             runCharge: source.current.host?.runCharge ?? { open: () => okAsync(undefined), close: () => okAsync(undefined) },
             holds: over.holds,
+            provRecorder: over.provRecorder,
             beforeEngineCancel: undefined,
             childStarts: [],
             childEnds: [],
@@ -1517,6 +1522,7 @@ describe("the retry of a paused run", () => {
             runModels: TEST_RUN_MODELS,
             services: testCatalogServices(createInMemoryCatalog()),
             endDeadRun: noDeadRun,
+            provRecorder: over.provRecorder,
         };
         const run = async () =>
             await retryRun(launchDeps, { attemptId, analysisId, projectId: "p1", runId: source.runId, identity: SECOND, auth: makeLocalAuth() });
@@ -1566,6 +1572,88 @@ describe("the retry of a paused run", () => {
         const items = await rig.pool.query("SELECT kind FROM cortex_inbox_items WHERE thread_id = $1", [source.threadId]);
         expect(items.rows).toEqual([{ kind: "run.failed" }]);
     }, 60_000);
+
+    it("ends the steps of the first run and keeps its end with its launch, and a launch whose facts are refused changes nothing (scenarios: The launch ends the paused run, The facts of the paused run are refused)", async () => {
+        const held = Promise.withResolvers<null>();
+        const recorder = keepingRecorder(rig.pool);
+        let launches = 0;
+        const refusesFirst: ProvFactKeeper = {
+            ...recorder,
+            recordIn: (client, facts) =>
+                launches++ === 0
+                    ? errAsync({ type: "mutation_failed", op: "test.recordIn", cause: new Error("the database refuses") })
+                    : recorder.recordIn(client, facts),
+        };
+        // The end of the first run and the new run wait, thus only the launch changes the rows and the log.
+        const wait = async (): Promise<void> => void (await held.promise);
+        const source = await pausedRun("retry-paused-facts", { provRecorder: recorder, beforeEngineCancel: wait });
+        const { attemptId, next, revoked, run } = retryOf(source, { provRecorder: refusesFirst, holds: { body: held.promise } });
+        const { analysisId } = source.current;
+        const stateOfSource = async () => ({
+            run: await statusOf(source.runId),
+            steps: Object.fromEntries((await queryStepsByRun(rig.pool, source.runId))._unsafeUnwrap().map(({ stepId, status }) => [stepId, status])),
+            facts: (await keptFacts(rig.pool, analysisId)).map(({ eventId }) => eventId.replace(source.runId, "source")),
+        });
+
+        expect((await run())._unsafeUnwrapErr().type).toBe("launch_failed");
+
+        expect(await stateOfSource()).toEqual({ run: "running", steps: { S1: "completed", S2: "running" }, facts: ["run:source/started"] });
+        expect(revoked).toEqual(["run-not-started"]);
+        expect((await queryRun(rig.pool, attemptId))._unsafeUnwrap()).toBeNull();
+        expect(await DBOS.getWorkflowStatus(runEndIdOf(source.runId))).toBeNull();
+
+        expect((await run()).isOk()).toBe(true);
+
+        const ended = await stateOfSource();
+        expect(ended).toMatchObject({ run: "canceled", steps: { S1: "completed", S2: "canceled" } });
+        // The body kept the start before, with more than the row knows.
+        const expected = asKept((await runEndFacts(rig.pool, source.runId, silentLogger))._unsafeUnwrap());
+        const kept = await keptFacts(rig.pool, analysisId);
+        expect(kept.map(({ eventId }) => eventId)).toEqual(expected.map(({ eventId }) => eventId));
+        expect(kept.slice(1)).toEqual(expected.slice(1));
+        held.resolve(null);
+        expect((await DBOS.retrieveWorkflow<ExecuteAnalysisResult>(attemptId).getResult()).status).toBe("completed");
+        await DBOS.retrieveWorkflow(runEndIdOf(source.runId)).getResult();
+        expect(next.childStarts).toEqual(["S2"]);
+        expect((await stateOfSource()).facts.filter((id) => id.includes("source"))).toEqual(ended.facts);
+    }, 60_000);
+
+    it.each(["the end of the first run gives up", "the wait for that end fails"] as const)(
+        "completes when %s (scenario: The end of the paused run gives up)",
+        async (cause) => {
+            const givesUp = cause === "the end of the first run gives up";
+            const source = await pausedRun("retry-paused-no-end", {
+                beforeEngineCancel: () => (givesUp ? Promise.reject(new Error("the engine refuses the cancel")) : Promise.resolve()),
+            });
+            const { attemptId, next, run } = retryOf(source);
+            const endId = runEndIdOf(source.runId);
+            const [retrieve, runStep] = [DBOS.retrieveWorkflow.bind(DBOS), DBOS.runStep.bind(DBOS)];
+            // The waits between the tries of the end are not under test.
+            const quick = spyOn(DBOS, "runStep").mockImplementation((act, config) => runStep(act, { ...config, intervalSeconds: 0.01, backoffRate: 1 }));
+            const failing = spyOn(DBOS, "retrieveWorkflow").mockImplementation((id) => {
+                const handle = retrieve<never>(id);
+                return id === endId && !givesUp
+                    ? { ...handle, getResult: () => Promise.reject(new Error("canceling statement due to statement timeout")) }
+                    : handle;
+            });
+            try {
+                expect((await run()).isOk()).toBe(true);
+                expect((await retrieve<ExecuteAnalysisResult>(attemptId).getResult()).status).toBe("completed");
+                const end = retrieve(endId).getResult();
+                if (givesUp) await expect(end).rejects.toThrow("exceeded its maximum of 5 retries");
+                else await end;
+            } finally {
+                quick.mockRestore();
+                failing.mockRestore();
+            }
+
+            expect(next.childStarts).toEqual(["S2"]);
+            const steps = (await queryStepsByRun(rig.pool, source.runId))._unsafeUnwrap();
+            expect(Object.fromEntries(steps.map((step) => [step.stepId, step.status]))).toEqual({ S1: "completed", S2: "canceled" });
+            await DBOS.cancelWorkflow(source.runId, { cancelChildren: true });
+        },
+        60_000,
+    );
 
     it("closes the charge and ends the mandate of the first run, whose own mandate is suspended", async () => {
         const host = signingHost();
@@ -1744,8 +1832,13 @@ describe("the retry of a paused run", () => {
         const held = Promise.withResolvers<null>();
         const { attemptId, next, run } = retryOf(source, { holds: { body: held.promise } });
         expect((await run()).isOk()).toBe(true);
+        const released = new Set<string>();
+        const releaseLeasesOf = (ids: readonly string[]): Promise<void> => {
+            for (const id of ids) released.add(id);
+            return Promise.resolve();
+        };
 
-        await cancelerOf(next).cancel(attemptId, stopSession(source.current));
+        await cancelerOf(next, { releaseLeasesOf }).cancel(attemptId, stopSession(source.current));
         held.resolve(null);
 
         expect(await statusOf(attemptId)).toBe("canceled");
@@ -1754,6 +1847,10 @@ describe("the retry of a paused run", () => {
         await expect(source.handle.getResult()).rejects.toThrow("has been cancelled");
         expect(source.current.ends).toEqual(["close:canceled", "revoke:external_cancel"]);
         expect(next.childStarts).toEqual([]);
+        // The launch ended the row of the cut step, and its child can still hold a machine.
+        expect(released).toEqual(new Set([attemptId, source.runId, source.pause.workflowId]));
+        const steps = (await queryStepsByRun(rig.pool, source.runId))._unsafeUnwrap();
+        expect(steps.find(({ stepId }) => stepId === "S2")).toMatchObject({ status: "canceled", error: "external_cancel" });
     }, 60_000);
 
     /** The revokes that the canceler of the run did. */

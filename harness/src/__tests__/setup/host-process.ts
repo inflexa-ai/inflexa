@@ -7,6 +7,8 @@ import { poolConnectionEnv } from "./dbos.js";
 export type HostProcess = {
     /** Resolves when the host said the line. */
     readonly said: (line: string) => Promise<void>;
+    /** The lines that the host said until now. */
+    readonly lines: () => readonly string[];
     readonly go: () => void;
     readonly kill: () => Promise<void>;
 };
@@ -35,11 +37,13 @@ export function startHostProcess(script: string, pool: Pool, env: Record<string,
         const decoder = new TextDecoder();
         for await (const chunk of child.stdout) output += decoder.decode(chunk, { stream: true });
     })();
+    const lines = (): readonly string[] => output.split("\n");
     return {
+        lines,
         said: (line) =>
             until(`"${line}" of the host`, () => {
                 if (child.exitCode !== null) throw new Error(`the host exited with ${child.exitCode} before "${line}": ${output}`);
-                return output.split("\n").includes(line);
+                return lines().includes(line);
             }),
         go: () => {
             void child.stdin.write("\n");

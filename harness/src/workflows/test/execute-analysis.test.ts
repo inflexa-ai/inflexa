@@ -39,13 +39,13 @@ import {
     ANALYSIS_STATE_WRITE,
     ON_CONFLICT_DO_NOTHING,
     ON_CONFLICT_DO_UPDATE,
+    OPEN_STEPS_END,
     PAUSE_CLEAR_WRITE,
     PAUSE_RECORD_WRITE,
     RUN_STATUS_WRITE_PARAM,
     RUNS_PARTS_WRITE,
     RUNS_STATUS_WRITE,
     RUNS_STATUS_WRITE_ANY_CASE,
-    SKIPPED_SWEEP_WRITE,
     STEP_SEED_INSERT,
     STEP_STATUS_WRITE_PARAM,
     SYNTHESIS_STATUS_WRITE,
@@ -152,6 +152,8 @@ type FakeDbosState = {
     runAgentPatched: boolean;
     /** Each operation that the body consumed, in order: the step names, the clock reads, the stream writes, the child starts, and the waits. A patch call is not an operation, a replay answers it from the record. */
     ops: string[];
+    /** The config of each step, by the name of the step. */
+    stepConfigs: Map<string, StepConfig>;
 };
 
 let dbosState: FakeDbosState;
@@ -263,6 +265,7 @@ async function mockDbos(): Promise<void> {
         "runStep",
         mock(async (fn: () => Promise<unknown>, config?: StepConfig) => {
             dbosState.ops.push(`step:${config?.name ?? "(unnamed)"}`);
+            if (config?.name !== undefined) dbosState.stepConfigs.set(config.name, config);
             const injectedError = config?.name ? dbosState.throwErrorOnStep.get(config.name) : undefined;
             if (injectedError !== undefined) throw injectedError;
             const injected = config?.name ? dbosState.throwOnStep.get(config.name) : undefined;
@@ -439,6 +442,7 @@ beforeEach(async () => {
         patched: true,
         runAgentPatched: true,
         ops: [],
+        stepConfigs: new Map(),
     };
     // The run agent of the run, and the end of its steps with a summary, which the fake pool does not hold.
     dbosState.resultOnStep.set("run-agent.thread", "run-thread-test");
@@ -457,8 +461,9 @@ type FakePool = {
 
 /** The status write of `persist-final-status`. The fake pool answers an unmatched query with no changed row, so a test of the won path answers this prefix with one row. */
 const RUN_STATUS_WRITE = "UPDATE cortex_runs SET status = $1";
-const STEP_LEDGER_READ = "SELECT run_id, step_id, analysis_id, wave";
 const WON_STATUS_WRITE = { [RUN_STATUS_WRITE]: [{}] };
+/** An answer of the server that no later try of the same write changes. */
+const REFUSED = Object.assign(new Error("permission denied"), { code: "42501", severity: "ERROR" });
 
 /** The answer to one matching query: rows, or an `Error` that makes the query throw. */
 type FakeAnswer = unknown[] | Error;
@@ -860,9 +865,8 @@ describe("executeAnalysis body", () => {
         expect(presentFind(last.steps, (s) => s.id === "D").status).toBe("skipped");
 
         // Stream-only doom-marking: D's ledger row is touched by the pending
-        // seed and the terminal sweep, never mid-run.
-        const sweeps = pool.queries.filter((q) => q.text.includes("SET status = 'skipped'"));
-        expect(sweeps.length).toBe(1);
+        // seed and the end of the open steps, never mid-run.
+        expect(pool.queries.filter((q) => OPEN_STEPS_END.test(q.text))).toHaveLength(1);
 
         // Surviving siblings settle with their own provenance; D emits nothing.
         const stepStatusById = new Map(events.flatMap((e) => (e.type === "step_completed" ? [[e.stepId, e.status] as const] : [])));
@@ -1441,8 +1445,8 @@ describe("executeAnalysis body", () => {
     const synthesisStepUpdates = (pool: FakePool): Array<{ text: string; values?: readonly unknown[] }> =>
         pool.queries.filter((q) => STEP_STATUS_WRITE_PARAM.test(q.text) && (q.values ?? []).includes("synthesis"));
 
-    /** The terminal sweep (`pending` → `skipped`). */
-    const sweepWrites = (pool: FakePool): Array<{ text: string; values?: readonly unknown[] }> => pool.queries.filter((q) => SKIPPED_SWEEP_WRITE.test(q.text));
+    /** The end of the open steps of the run. */
+    const openStepsEnds = (pool: FakePool): Array<{ text: string; values?: readonly unknown[] }> => pool.queries.filter((q) => OPEN_STEPS_END.test(q.text));
 
     /** The run row's status write (`updateRunStatus`). */
     const runStatusWrites = (pool: FakePool): Array<{ text: string; values?: readonly unknown[] }> =>
@@ -1583,7 +1587,7 @@ describe("executeAnalysis body", () => {
         expect(runStatusWrites(pool)).toEqual([]);
     });
 
-    it("gate never passes (no summary) → no mark-running; the terminal sweep runs", async () => {
+    it("gate never passes (no summary) → no mark-running; the open steps end", async () => {
         const pool = makeFakePool();
         const { deps } = makeDeps({
             pool,
@@ -1596,11 +1600,11 @@ describe("executeAnalysis body", () => {
         expect(result.status).toBe("failed");
         expect(synthesisMarkRunning(pool)).toEqual([]);
         expect(synthesisStepUpdates(pool)).toEqual([]);
-        // The seeded synthesis row is finalized by the sweep (`pending` → `skipped`).
-        expect(sweepWrites(pool).length).toBe(1);
+        // The end of the open steps finalizes the seeded synthesis row.
+        expect(openStepsEnds(pool)).toHaveLength(1);
     });
 
-    // ── Pending seed + terminal sweep ──────────────────────────────────
+    // ── Pending seed + end of the open steps ──────────────────────────────────
 
     it("seeds every plan step as pending at run start", async () => {
         const pool = makeFakePool();
@@ -1622,23 +1626,23 @@ describe("executeAnalysis body", () => {
         expect(presentAt(seeds, 0).text).toContain("ON CONFLICT (run_id, step_id) DO NOTHING");
     });
 
-    it("unreachable dependents are swept to skipped; an all-failed run closes charge=error", async () => {
+    it("the open steps of an all-failed run end, and its charge closes with an error", async () => {
         const pool = makeFakePool();
         const { deps, record } = makeDeps({
             pool,
             childResults: new Map<string, SandboxStepResult | Error>([["A", { status: "failed", durationMs: 1, finishReason: null, error: "boom" }]]),
         });
 
-        // B depends on the failed A and is never dispatched — exactly the row
-        // the terminal sweep must reap. Nothing completed, so the run is failed.
+        // B depends on the failed A and is never dispatched, thus only the end of the
+        // open steps ends its row. Nothing completed, so the run is failed.
         const result = await runExecuteAnalysisBody(input([{ id: "A" }, { id: "B", depends_on: ["A"] }]), deps);
         expect(result.status).toBe("failed");
         expect(record.chargeCloseCalls).toEqual([{ outcome: { kind: "error" } }]);
         expect(record.mandateRevokeCalls).toEqual([{ reason: "workflow-failed" }]);
 
-        const sweeps = pool.queries.filter((q) => q.text.includes("SET status = 'skipped'"));
-        expect(sweeps.length).toBe(1);
-        expect(presentAt(sweeps, 0).values?.[0]).toBe("run-test");
+        const ends = openStepsEnds(pool);
+        expect(ends).toHaveLength(1);
+        expect(presentAt(ends, 0).values).toEqual(["run-test", "The step stopped before it recorded its end.", ["A", "synthesis"]]);
     });
 
     // ── 10.14 No conversation-thread write ─────────────────────────────
@@ -1947,8 +1951,8 @@ describe("executeAnalysis run end ownership", () => {
         const write = timeline.findIndex((text) => text.startsWith(RUN_STATUS_WRITE));
         const emit = timeline.indexOf("EMIT run_completed");
         const commit = timeline.indexOf("COMMIT");
-        expect(timeline[write - 1]).toBe("BEGIN");
-        expect(emit).toBe(write + 1);
+        expect(write).toBeGreaterThan(timeline.indexOf("BEGIN"));
+        expect(emit).toBeGreaterThan(write);
         expect(commit).toBeGreaterThan(emit);
         expect(timeline.indexOf("CLOSE charge")).toBeGreaterThan(commit);
         expect(timeline.indexOf("REVOKE authorization")).toBeGreaterThan(commit);
@@ -2016,7 +2020,7 @@ describe("executeAnalysis run end ownership", () => {
     });
 
     it("a cancel after the charge close of a failed write emits no run end", async () => {
-        const pool = makeFakePool({ [RUN_STATUS_WRITE]: new Error("connection reset") });
+        const pool = makeFakePool({ [RUN_STATUS_WRITE]: REFUSED });
         const events: RunProvenanceEvent[] = [];
         const { deps, record } = makeDeps({ pool, emitRunEvent: recordRunEnds(pool, events), childResults: completeA() });
         dbosState.throwErrorOnStep.set("revoke-run-auth", cancelError());
@@ -2031,7 +2035,7 @@ describe("executeAnalysis run end ownership", () => {
 
     it("a failed status write logs the failure, closes the charge, emits one run end, and then revokes", async () => {
         const logger = createCapturingLogger();
-        const { result, events, order, record } = await runWithEndOrder(makeFakePool({ [RUN_STATUS_WRITE]: new Error("connection reset") }), logger);
+        const { result, events, order, record } = await runWithEndOrder(makeFakePool({ [RUN_STATUS_WRITE]: REFUSED }), logger);
 
         expect(result.status).toBe("completed");
         expect(order).toEqual(["emit after 1 close and 0 revoke"]);
@@ -2044,7 +2048,7 @@ describe("executeAnalysis run end ownership", () => {
     });
 
     it("a COMMIT failure after the emit in the transaction logs the write failure, closes the charge and revokes in their own steps, and emits no second run end", async () => {
-        const pool = makeFakePool({ ...WON_STATUS_WRITE, COMMIT: new Error("commit failed") });
+        const pool = makeFakePool({ ...WON_STATUS_WRITE, COMMIT: REFUSED });
         const logger = createCapturingLogger();
         const { result, events, order, record } = await runWithEndOrder(pool, logger);
 
@@ -2063,7 +2067,7 @@ describe("executeAnalysis run end ownership", () => {
     describe("the status write retries and records a run end it owns", () => {
         const statusWrites = (pool: FakePool) => pool.queries.filter((q) => collapseWhitespace(q.text).startsWith(RUN_STATUS_WRITE));
         const failsOnce = { [RUN_STATUS_WRITE]: (call: number) => (call === 0 ? new Error("connection reset") : [{}]) };
-        const alwaysFails = { [RUN_STATUS_WRITE]: new Error("connection reset") };
+        const alwaysFails = { [RUN_STATUS_WRITE]: REFUSED };
         const commitFailsOnce = { ...WON_STATUS_WRITE, COMMIT: (call: number) => (call === 0 ? new Error("commit failed") : []) };
 
         /** The separate steps cannot run: a close or a revoke that happens proves that the status step did it. */
@@ -2132,7 +2136,7 @@ describe("executeAnalysis run end ownership", () => {
             expect(dbosState.events).toEqual([]);
         });
 
-        it("a failed status write still closes the charge, revokes, and emits one run end after the last attempt", async () => {
+        it("a status write that the database refuses for good has five tries, and the body closes the charge, revokes, and emits one run end", async () => {
             const pool = makeFakePool(alwaysFails);
             const events: RunProvenanceEvent[] = [];
             const logger = createCapturingLogger();
@@ -2148,8 +2152,47 @@ describe("executeAnalysis run end ownership", () => {
             const failures = logger.records.filter((r) => r.level === "error" && r.msg.endsWith("ledger write failed"));
             expect(failures).toHaveLength(1);
             expect(presentAt(failures, 0).fields).toMatchObject({ runId: "run-test", status: "completed" });
-            const retried = logger.records.filter((r) => r.level === "warn" && r.fields.status === "completed" && r.fields.runId === "run-test");
-            expect(retried).toHaveLength(4);
+        });
+
+        it("a status write waits for a database that is away for longer than some tries, and then the step owns the run end", async () => {
+            const pool = makeFakePool({ [RUN_STATUS_WRITE]: (call: number) => (call < 20 ? new Error("connection reset") : [{}]) });
+            const events: RunProvenanceEvent[] = [];
+            const logger = createCapturingLogger();
+            const { deps, record } = makeDeps({ pool, emitRunEvent: recordRunEnds(pool, events), childResults: completeA() });
+            blockSeparateRunEndSteps();
+
+            await runExecuteAnalysisBody(input([{ id: "A" }], false), { ...deps, logger });
+
+            expect(statusWrites(pool)).toHaveLength(21);
+            expect(record.chargeCloseCalls).toEqual([{ outcome: { kind: "ok" } }]);
+            expect(record.mandateRevokeCalls).toEqual([{ reason: "workflow-completed" }]);
+            expect(events).toHaveLength(1);
+            expect(dbosState.events).toEqual([]);
+            const tries = logger.records.filter((r) => r.msg.includes("ledger write failed"));
+            expect(tries.map(({ level }) => level)).toEqual(Array.from({ length: 20 }, () => "warn"));
+        });
+
+        it("a status write passes at the fifth try of an error that no rule knows, also after a long wait for the database", async () => {
+            const pool = makeFakePool({ [RUN_STATUS_WRITE]: (call: number) => (call < 20 ? new Error("connection reset") : call < 24 ? REFUSED : [{}]) });
+            const events: RunProvenanceEvent[] = [];
+            const { deps, record } = makeDeps({ pool, emitRunEvent: recordRunEnds(pool, events), childResults: completeA() });
+            blockSeparateRunEndSteps();
+
+            await runExecuteAnalysisBody(input([{ id: "A" }], false), deps);
+
+            expect(statusWrites(pool)).toHaveLength(25);
+            expect(record.chargeCloseCalls).toEqual([{ outcome: { kind: "ok" } }]);
+            expect(events).toHaveLength(1);
+            expect(dbosState.events).toEqual([]);
+        });
+
+        it("the waits between the tries start at one second, and each one is two times longer, up to ten seconds", async () => {
+            const { deps } = makeDeps({ pool: makeFakePool(WON_STATUS_WRITE), childResults: completeA() });
+
+            await runExecuteAnalysisBody(input([{ id: "A" }], false), deps);
+
+            const waits = { maxAttempts: Infinity, intervalSeconds: 1, backoffRate: 2, maxIntervalSeconds: 10 };
+            expect(dbosState.stepConfigs.get("persist-final-status")).toMatchObject(waits);
         });
 
         it("a failed status write records the status, the error, and the results of the close and the revoke after the emit and the revoke", async () => {
@@ -2214,7 +2257,7 @@ describe("executeAnalysis run end ownership", () => {
             expect(dbosState.events).toEqual([]);
         });
 
-        it("a failed record of the run end is logged, and the body still sweeps the pending steps", async () => {
+        it("a failed record of the run end is logged, and the body still ends the open steps", async () => {
             const pool = makeFakePool(alwaysFails);
             const logger = createCapturingLogger();
             const { deps } = makeDeps({ pool, childResults: completeA() });
@@ -2223,7 +2266,7 @@ describe("executeAnalysis run end ownership", () => {
             const result = await runExecuteAnalysisBody(input([{ id: "A" }], false), { ...deps, logger });
 
             expect(result.status).toBe("completed");
-            expect(pool.queries.some((q) => SKIPPED_SWEEP_WRITE.test(q.text))).toBe(true);
+            expect(pool.queries.some((q) => OPEN_STEPS_END.test(q.text))).toBe(true);
             const failure = logger.records.find((r) => r.level === "error" && JSON.stringify(r.fields).includes("event store down"));
             expect(failure).toBeDefined();
         });
@@ -2525,32 +2568,20 @@ describe("executeAnalysis run observation", () => {
 // ── Run and step outcome metrics at the terminal step ────────────────
 
 describe("run and step outcome metrics", () => {
-    /** One `cortex_step_executions` row, cut down to the columns `queryStepsByRun` maps and the residue rule reads. */
-    const ledgerRow = (stepId: string, completedAt: string | null, status = completedAt === null ? "running" : "completed"): Record<string, unknown> => ({
-        run_id: "run-test",
-        step_id: stepId,
-        analysis_id: "a1",
-        wave: 0,
-        agent_id: "agent-x",
-        status,
-        started_at: "2026-09-05T10:00:00.000Z",
-        workflow_name: "executeAnalysis",
-        completed_at: completedAt,
-        child_workflow_id: status === "pending" ? null : `run-test-${stepId}`,
-    });
+    /** The answer of the end of the open steps: the steps that it ended. */
+    const endedRow = (stepId: string, status: string): Record<string, unknown> => ({ step_id: stepId, agent_id: "agent-x", status });
+    const OPEN_STEPS = "WITH open AS";
 
     /** Matches the `updateRunStatus` write only, not the synthesis-outcome write of the same table. */
     const RUN_STATUS_WRITE = "UPDATE cortex_runs SET status = $1";
 
-    // The one branch of `persist-final-status` a replay test cannot reach: which settled steps the
-    // parent counts. A child that wrote its terminal row (completed_at set) already recorded itself.
-    it("persist-final-status counts the run once, and only the settled steps whose child wrote no terminal row", async () => {
+    it("persist-final-status counts the run once, and only the steps whose rows its transaction ended", async () => {
         const capture = captureMetrics();
         try {
-            // A completed and wrote its row. B failed and C was cancelled before either child reached its
-            // terminal step, so their rows carry no completed_at. D never dispatched.
+            // A completed and wrote its row, thus its child counted it. B failed and C was canceled before either
+            // child reached its last write. D never started.
             const pool = makeFakePool({
-                [STEP_LEDGER_READ]: [ledgerRow("A", "2026-09-05T10:05:00.000Z"), ledgerRow("B", null), ledgerRow("C", null), ledgerRow("D", null, "pending")],
+                [OPEN_STEPS]: (call) => (call === 0 ? [endedRow("B", "failed"), endedRow("C", "canceled"), endedRow("D", "skipped")] : []),
                 [RUN_STATUS_WRITE]: [{}],
             });
             const { deps } = makeDeps({
@@ -2571,8 +2602,26 @@ describe("run and step outcome metrics", () => {
                 [{ status: "failed", agent_id: "agent-x" }, 1],
                 [{ status: "canceled", agent_id: "agent-x" }, 1],
             ]);
-            // A residual step settled without a durable duration: counted, not timed.
+            // A step that lost its last write has no duration of its body: counted, not timed.
             expect(await capture.histograms("cortex.step.duration")).toEqual([]);
+        } finally {
+            await capture.dispose();
+        }
+    });
+
+    it("counts the steps that end after a failed status write, one time", async () => {
+        const capture = captureMetrics();
+        try {
+            const pool = makeFakePool({
+                [OPEN_STEPS]: (call) => (call === 0 ? [endedRow("A", "failed")] : []),
+                [RUN_STATUS_WRITE]: REFUSED,
+            });
+            const { deps } = makeDeps({ pool, childResults: new Map<string, SandboxStepResult | Error>([["A", new Error("sandbox create failed")]]) });
+
+            const result = await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
+
+            expect(result.status).toBe("failed");
+            expect(await capture.sums("cortex.step.completed")).toEqual([[{ status: "failed", agent_id: "agent-x" }, 1]]);
         } finally {
             await capture.dispose();
         }
@@ -2581,12 +2630,9 @@ describe("run and step outcome metrics", () => {
     it("persist-final-status records no outcome metric when the status write changes no row", async () => {
         const capture = captureMetrics();
         try {
-            // The canceler already wrote `canceled`, thus the status write matches no `running` row (the
-            // default answer of the fake pool is zero rows). B failed without a terminal row, so a recorded
-            // residue would show in the step metric.
-            const pool = makeFakePool({
-                [STEP_LEDGER_READ]: [ledgerRow("A", "2026-09-05T10:05:00.000Z"), ledgerRow("B", null)],
-            });
+            // The canceler already wrote `canceled`, thus the status write matches no `running` row, and the end of the
+            // open steps finds none (the default answer of the fake pool is zero rows).
+            const pool = makeFakePool();
             const { deps } = makeDeps({
                 pool,
                 childResults: new Map<string, SandboxStepResult | Error>([

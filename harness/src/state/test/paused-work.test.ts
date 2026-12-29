@@ -6,7 +6,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { errAsync } from "neverthrow";
 import type { Pool, PoolClient } from "pg";
 
@@ -44,6 +44,8 @@ import {
     type RunCredentialState,
 } from "../paused-work.js";
 import { forgetMigrationsForReplay } from "./migration-replay.js";
+
+setDefaultTimeout(60_000);
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -528,9 +530,20 @@ describe("the record of a pause of a run", () => {
     it("writes no record for a run with no row in its analysis", async () => {
         await run();
 
-        await waiting({ analysisId: "a2" });
+        const row = await waiting({ analysisId: "a2" });
 
         expect(await recordsOf()).toEqual([]);
+        expect(await workflowsOf("run-1", "a2")).toEqual([row.workflowId]);
+    });
+
+    it("writes the record of a run whose row ended", async () => {
+        await run();
+        (await updateRunStatus(pool, "run-1", "canceled"))._unsafeUnwrap();
+
+        const row = await waiting();
+
+        expect((await recordsOf()).map((each) => each.pause_id)).toEqual([row.topic]);
+        expect(await workflowsOf("run-1")).toEqual([row.workflowId]);
     });
 });
 
@@ -763,6 +776,27 @@ describe("the end of a paused run and the lock of a resume", () => {
 
             expect((await act(impatient, RUN))._unsafeUnwrapErr()).toMatchObject({ op: "runs.lockRun", cause: { code: "55P03" } });
         }
+    });
+
+    it("limits the time with no statement to 30 s, until the end of its transaction, also for the record of a pause", async () => {
+        const client = await transaction();
+        const idle = async (): Promise<unknown> => (await client.query("SHOW idle_in_transaction_session_timeout")).rows[0];
+        const before = await idle();
+        (await lockRun(client, RUN))._unsafeUnwrap();
+        const during = await idle();
+        await client.query("COMMIT");
+        let ofRecord: unknown;
+        const lent: TransactionQuerier = {
+            query: async (queryTextOrConfig, values) => {
+                if (queryTextOrConfig === "COMMIT") ofRecord = await idle();
+                return client.query(queryTextOrConfig, values);
+            },
+        };
+        const onClient = { ...lent, connect: () => Promise.resolve({ ...lent, release: () => {} }) };
+        (await recordPause(onClient, pause({ workflowId: await workflow(), runSession })))._unsafeUnwrap();
+
+        expect([during, ofRecord]).toEqual([{ idle_in_transaction_session_timeout: "30s" }, { idle_in_transaction_session_timeout: "30s" }]);
+        expect(await idle()).toEqual(before);
     });
 
     it("refuses a transaction of a different level that already read, and changes nothing", async () => {

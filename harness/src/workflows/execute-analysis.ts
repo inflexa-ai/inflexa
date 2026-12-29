@@ -100,7 +100,8 @@ import { forStep } from "../auth/types.js";
 import type { RunSession } from "../auth/types.js";
 import { MAX_FILES_NOT_STORED } from "../execution/artifact-registry.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
-import { endRunAgent } from "../execution/run-canceler.js";
+import { countEndedSteps, endRunAgent } from "../execution/run-canceler.js";
+import { finishRunEnd, sourceFoldersOf } from "../execution/run-facts.js";
 import { runEndIdOf } from "../execution/run-launcher.js";
 import { RUN_END_EVENT_KEY, type RecordedRunEnd } from "../execution/run-end-record.js";
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -108,22 +109,22 @@ import { deliverNotice, passGate, type GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { ATTR_INFLEXA_STEP_ID, stableSpan } from "../lib/otel-spans.js";
 import { recordRunCompleted, recordStepCompleted, stepOutcomeOf } from "../lib/metrics.js";
-import { describeDbError, tryMutation, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
+import { canPassLater, describeDbError, tryMutation, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
 import { ResultError, unwrapOrThrow } from "../lib/result.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { RunSynthesisSchema } from "../schemas/run-synthesis.js";
 import {
-    cancelRunningStepExecutions,
     countArtifactsByRuns,
+    endOpenStepsOfRun,
+    type EndedStep,
+    lockRun,
     insertStepExecution,
     queryFilesNotStored,
     queryStepArtifactPaths,
     queryStepModels,
-    queryStepsByRun,
     seedStepExecutions,
     setRunSynthesisOutcome,
     type SynthesisOutcome,
-    sweepPendingStepExecutions,
     updateRunStatus,
     updateStepExecution,
 } from "../state/index.js";
@@ -144,6 +145,7 @@ import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import type { TemplateSource } from "../tools/knowledge/client.js";
 import type { StepTemplate } from "../tools/knowledge/run-template.js";
 import { resolveTemplateContract } from "../tools/knowledge/template-binding.js";
+import type { ProvFactKeeper } from "../provenance/recorder.js";
 import { emitApproval, type ProvenanceSeam, type RunProvenanceEvent } from "../provenance/seam.js";
 import type { RunCharge, RunChargeOutcome } from "../billing/run-charge.js";
 import {
@@ -239,6 +241,8 @@ export type ExecuteAnalysisInput = {
      * resume — no DB read, no in-process cache.
      */
     readonly runSession: RunSession;
+    /** The person of the run row. The session can name the user of a host with no accounts. Absent on a run started before the field existed. */
+    readonly launchedBy?: string;
     /** The approval of the plan by a person. Absent when a tool call or a retry started the run. */
     readonly approval?: { readonly threadId: string; readonly atMs: number; readonly approvedBy: string };
 };
@@ -365,6 +369,9 @@ export type ExecuteAnalysisDeps = {
      * Implementations may ignore the parameter.
      */
     readonly provenance?: ProvenanceSeam;
+
+    /** Keeps the facts of the run for the provenance log. Absent: the host has no log. */
+    readonly provRecorder?: ProvFactKeeper;
 
     /**
      * Optional, fire-and-forget observation of the run's live shape, for a host driving a UI.
@@ -1212,7 +1219,7 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
 
     // collectAndComplete — terminal block. Runs on EVERY path that a cancel does not stop, thus the row, the charge, and
     // the run authorization never outlive the workflow.
-    const result = await collectAndComplete({ ...outcome, input, runId, workflowId: runId, deps, itemsOn: deps.runItems !== undefined });
+    const result = await collectAndComplete({ ...outcome, stepStates, input, runId, workflowId: runId, deps, itemsOn: deps.runItems !== undefined });
 
     // Terminal snapshot, fired here rather than inside `collectAndComplete` because this is the
     // first point where BOTH the derived final status and the scheduler's final step map are in
@@ -1231,12 +1238,20 @@ type RunProgress = { startedAtMs: number | undefined; readonly stepStates: StepR
 
 /** How the body of a run ended. `failure` is the error that the body throws after the terminal block. */
 type RunEnd = Omit<CollectAndCompleteArgs, "input" | "runId" | "workflowId" | "deps" | "itemsOn"> & {
-    readonly stepStates: StepRuntimeMap;
     readonly failure?: unknown;
 };
 
+/** The error of a step that ended with no last write of its own. */
+const STEP_END_LOST = "The step stopped before it recorded its end.";
+
 /** The error that a reader of the run gets when its body fails. The log holds the cause, which can name an internal path. */
 export const RUN_BODY_FAILED = "The run stopped because of an internal error.";
+
+const stepsIn = (stepStates: StepRuntimeMap, ...statuses: readonly StepExecutionStatus[]): Set<string> =>
+    new Set([...stepStates].filter(([, state]) => statuses.includes(state.status)).map(([stepId]) => stepId));
+
+/** The steps whose open row becomes `failed` at the end of the run. Nobody cancels the synthesis alone, thus an open row of it lost its last write. */
+const failedStepsOf = (stepStates: StepRuntimeMap): string[] => [...stepsIn(stepStates, "failed", "blocked"), SYNTHESIS_STEP_ID];
 
 /** The end of a run whose body threw. It stops the steps that run, because no body waits for them now. */
 async function endOfFailedBody(
@@ -1248,11 +1263,9 @@ async function endOfFailedBody(
 ): Promise<RunEnd> {
     const { stepStates } = progress;
     const { runId } = input.runSession.runFrame;
-    const stepsIn = (...statuses: readonly StepExecutionStatus[]): Set<string> =>
-        new Set([...stepStates].filter(([, state]) => statuses.includes(state.status)).map(([stepId]) => stepId));
     // The scheduler fills the map at its start. Before that, the run has no step and no turn of its run agent.
     if (stepStates.size > 0) {
-        const cut = stepsIn("running");
+        const cut = stepsIn(stepStates, "running");
         await DBOS.runStep(() => cancelStepsOf(runId).catch((error: unknown) => logger.error("the steps of the run did not stop", logger.errorFields(error))), {
             name: "cancel-steps",
         });
@@ -1270,19 +1283,19 @@ async function endOfFailedBody(
         await ledgerStep(logger, "clear-pauses", () => clearPausesOfWork(deps.pool, runId));
         await ledgerStep(logger, "abort-asks", () => abortPendingAsksOfRun(deps.pool, runId, new Date().toISOString()));
         await ledgerStep(logger, "settle-running-steps", () =>
-            cancelRunningStepExecutions(deps.pool, runId, RUN_BODY_FAILED).map(() => {
-                // Recorded inside the step that writes the rows, so a replayed body records nothing again.
-                for (const stepId of cut) recordStepCompleted({ agentId: input.agentByStepId[stepId] ?? DEFAULT_EXECUTOR_ID, status: "canceled" });
-            }),
+            // Counted inside the step that writes the rows, so a replayed body counts nothing again.
+            endOpenStepsOfRun(deps.pool, { runId, analysisId: input.analysisId }, { reason: RUN_BODY_FAILED, failed: failedStepsOf(stepStates) }).map(
+                countEndedSteps,
+            ),
         );
         for (const stepId of cut) stepStates.set(stepId, { status: "canceled", error: RUN_BODY_FAILED });
     }
-    const completed = stepsIn("completed");
+    const completed = stepsIn(stepStates, "completed");
     return {
         startedAtMs: progress.startedAtMs ?? (await DBOS.now()),
         completed,
         // Nobody canceled this run: its own failure cut the steps, thus a cut step counts as failed for the status of the run.
-        failed: stepsIn("failed", "blocked", "canceled"),
+        failed: stepsIn(stepStates, "failed", "blocked", "canceled"),
         canceled: new Set(),
         failureReason: RUN_BODY_FAILED,
         // A run with a completed step keeps the status of its steps, thus a retry of a partial run keeps that work.
@@ -1303,6 +1316,18 @@ async function waitForEndOf(endsRunId: string, logger: Logger): Promise<void> {
         if (isWorkflowCancellation(err)) throw err;
         logger.error("the work of the paused run that this run replaced did not end", { endsRunId, ...logger.errorFields(err) });
     }
+}
+
+/**
+ * Keep the start of the run for the provenance log. It waits until the database keeps it. An error says that the harness stops:
+ * the body must throw it, thus the workflow stays open for the next process.
+ */
+async function keepRunStart(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, logger: Logger, atMs: number): Promise<void> {
+    if (deps.provRecorder === undefined) return;
+    const { analysisId, planSummary, runSession, launchedBy } = input;
+    const { runId } = runSession.runFrame;
+    const indexRootIds = await sourceFoldersOf(() => resolveProjectViewOf(deps.resolveProjectView, runSession, undefined, logger), logger);
+    unwrapOrThrow(await deps.provRecorder.record([{ type: "run_started", analysisId, runId, userId: launchedBy ?? null, planSummary, indexRootIds, atMs }]));
 }
 
 /** Run the plan to its end. An error that leaves it is a failure of the body, and no failure of a step. */
@@ -1415,6 +1440,7 @@ async function runPlan(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, p
         },
         input.runSession,
     );
+    await keepRunStart(input, deps, logger, startedAtMs);
     // Opening snapshot: every step pending. The scheduler's own map does not exist yet, and an
     // empty one yields exactly that — so a host has the run's full shape before the first dispatch
     // rather than learning the step list from whichever transition happens to land first.
@@ -1550,7 +1576,7 @@ async function runPlan(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, p
             const written = await updateStepExecution(deps.pool, runId, SYNTHESIS_STEP_ID, rowUpdate);
             // Recorded inside the step that writes the row, so a replayed body records nothing again.
             const stepOutcome = stepOutcomeOf(rowUpdate.status);
-            if (written.isOk() && stepOutcome !== undefined)
+            if (written.unwrapOr(false) && stepOutcome !== undefined)
                 recordStepCompleted({ agentId: RUN_AGENT_ID, status: stepOutcome, durationMs: synthEndedAtMs - synthStartedAtMs });
             return written;
         });
@@ -2004,8 +2030,14 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
  */
 export const SYNTHESIS_FAILED_NOTE = "The run agent failed after the steps. The step results are available.";
 
-/** The waits between the attempts are 1, 2, 4, and 8 seconds. */
-const FINAL_STATUS_WRITE_RETRY = { retriesAllowed: true, maxAttempts: 5, intervalSeconds: 1, backoffRate: 2 } as const;
+/**
+ * The waits between the tries of the status write. A run ends only when the database has its end, thus an error that a later try
+ * can pass has no limit. The engine looks for a cancel before each try.
+ */
+const FINAL_STATUS_RETRY = { retriesAllowed: true, maxAttempts: Infinity, intervalSeconds: 1, backoffRate: 2, maxIntervalSeconds: 10 } as const;
+
+/** The tries of a status write whose error is not known to pass later. It can pass too: a pooler refuses a login with codes of its own. */
+const FINAL_STATUS_OTHER_TRIES = 5;
 
 type CollectAndCompleteArgs = {
     readonly input: ExecuteAnalysisInput;
@@ -2016,6 +2048,8 @@ type CollectAndCompleteArgs = {
     readonly completed: ReadonlySet<string>;
     readonly failed: ReadonlySet<string>;
     readonly canceled: ReadonlySet<string>;
+    /** The last state of each step. `failed` can also hold a step that the end of a failed body cut. */
+    readonly stepStates: StepRuntimeMap;
     readonly failureReason: string | null;
     /**
      * The run's aggregate token usage for the run-completed card. Absent when no
@@ -2041,7 +2075,7 @@ type CollectAndCompleteArgs = {
 };
 
 async function collectAndComplete(args: CollectAndCompleteArgs): Promise<ExecuteAnalysisResult> {
-    const { input, runId, workflowId, startedAtMs, completed, failed, canceled, failureReason, forceFailed, deps } = args;
+    const { input, runId, workflowId, startedAtMs, completed, failed, canceled, stepStates, failureReason, forceFailed, deps } = args;
     const logger = (deps.logger ?? createNoopLogger()).named("executeAnalysis").with({ runId, analysisId: input.analysisId });
 
     const status = forceFailed
@@ -2058,6 +2092,9 @@ async function collectAndComplete(args: CollectAndCompleteArgs): Promise<Execute
     const revokeReason = status === "completed" || status === "partial" ? "workflow-completed" : status === "failed" ? "workflow-failed" : "workflow-canceled";
 
     const finalError = failureReason ?? (status === "canceled" ? "external_cancel" : null);
+
+    const run = { runId, analysisId: input.analysisId };
+    const leftSteps = { reason: STEP_END_LOST, failed: failedStepsOf(stepStates) };
 
     const terminalAtMs = await DBOS.now();
     const emitRunEnd = (): void =>
@@ -2097,65 +2134,60 @@ async function collectAndComplete(args: CollectAndCompleteArgs): Promise<Execute
     // the emit. The cli polls the row and flushes the provenance when it leaves `running`; an emit
     // after the commit can miss that flush. `emitRunEvent` returns `void`, so the emit completes before the commit.
     //
-    // DBOS retries only a thrown error, so an attempt before the last throws on a failed transaction.
-    // The last attempt returns "failed" instead: the body takes the failed path with no `try`, and a
+    // DBOS retries only a thrown error, so a failed transaction that gets one more try throws.
+    // The last failure returns "failed" instead: the body takes the failed path with no `try`, and a
     // failure of DBOS to record a won step cannot be mistaken for a failed write. A commit can fail
     // after the emit, so `emittedInStep` keeps the later attempts from emitting again.
     // The `undefined` in the annotation exists only because control-flow analysis cannot see the closure assignment; no code may depend on the initial state.
     let emittedInStep: boolean | undefined;
+    let unwritten: Error | undefined;
+    let otherTries = 0;
+    const isLastOtherTry = (): boolean => ++otherTries >= FINAL_STATUS_OTHER_TRIES;
     const finalWrite = await DBOS.runStep(
         async (): Promise<"won" | "refused" | "failed"> => {
             const stepLog = logger.with({ status }).named("persist-final-status");
             const written = await withTransaction(deps.pool, "runs.persistFinalStatus", (client) =>
-                updateRunStatus(client, runId, status, finalError).map((changed) => {
-                    if (changed && !emittedInStep) {
-                        emitRunEnd();
-                        emittedInStep = true;
-                    }
-                    return changed;
-                }),
+                lockRun(client, run)
+                    .andThen(() => updateRunStatus(client, runId, status, finalError))
+                    .andThen((changed): ResultAsync<EndedStep[] | undefined, DbError> => {
+                        if (!changed) return okAsync(undefined);
+                        const keeper = { recorder: deps.provRecorder, logger: stepLog };
+                        return finishRunEnd(keeper, client, runId, leftSteps, terminalAtMs).map((ended) => {
+                            if (!emittedInStep) emitRunEnd();
+                            emittedInStep = true;
+                            return ended;
+                        });
+                    }),
             );
             if (written.isErr()) {
-                const attempt = DBOS.stepStatus;
-                const isLastAttempt =
-                    attempt?.currentAttempt === undefined || attempt.maxAttempts === undefined || attempt.currentAttempt >= attempt.maxAttempts;
                 const failure = { error: describeDbError(written.error), ...stepLog.errorFields(written.error.cause) };
-                if (isLastAttempt) {
+                if (!canPassLater(written.error) && isLastOtherTry()) {
                     stepLog.error("ledger write failed", failure);
                     return "failed";
                 }
-                stepLog.warn("ledger write failed, the step retries", { ...failure, attempt: attempt.currentAttempt });
-                throw new Error(`ledger write failed: ${describeDbError(written.error)}`, { cause: written.error.cause });
+                stepLog.warn("ledger write failed, the step retries", { ...failure, attempt: DBOS.stepStatus?.currentAttempt });
+                unwritten = new Error(`ledger write failed: ${describeDbError(written.error)}`, { cause: written.error.cause });
+                throw unwritten;
             }
             // A refused write means an earlier write already set a terminal status: the run
             // canceler's, or an earlier run of this step before a crash. That writer owns the run end.
-            if (!written.value) return "refused";
-            // DBOS caches the step, so a recovered body records nothing again. A step's own terminal
-            // row already carried its metric; the residue counted here is every settled step
-            // without one — a child the cancel cut before `mark-canceled` (the cancel check runs
-            // before a step body), or one that died before `failStep`. The ledger read is kept
-            // apart from the status write: a failed read costs the metrics, never the write.
-            const stepRows = await queryStepsByRun(deps.pool, runId);
-            if (stepRows.isErr())
-                logger.warn("run metrics: step ledger read failed, residual step outcomes skipped", { error: describeDbError(stepRows.error) });
-            for (const row of stepRows.unwrapOr([])) {
-                if (row.completedAt !== null) continue;
-                if (canceled.has(row.stepId)) recordStepCompleted({ agentId: row.agentId, status: "canceled" });
-                else if (failed.has(row.stepId)) recordStepCompleted({ agentId: row.agentId, status: "failed" });
-            }
+            if (written.value === undefined) return "refused";
+            // DBOS caches the step, so a recovered body counts nothing again. The writer that ended the
+            // row of a step counts its outcome, and this write ended the rows that no child ended.
+            countEndedSteps(written.value);
             recordRunCompleted({ workflow: "analysis", status, durationMs: terminalAtMs - startedAtMs });
             await closeCharge();
             await revokeAuthorization();
             return "won";
         },
-        { name: "persist-final-status", ...FINAL_STATUS_WRITE_RETRY },
+        { name: "persist-final-status", ...FINAL_STATUS_RETRY, shouldRetry: (error) => error === unwritten || !isLastOtherTry() },
     );
 
     // A refused write leaves two owners. When the canceler won, its engine cancel came before its
     // write, so `close-running-charge` throws the cancel and the body does no act of the run end.
     // When a recovery runs the status step again after its own write landed, no cancel occurred and
     // the body completes the run end here. A failed write leaves the row `running` with no owner,
-    // and the body still closes and revokes.
+    // and the body still closes and revokes. The canceler that later ends the row keeps its facts.
     //
     // The revoke step emits the run end before it revokes: a host can persist the run end under the
     // run credential, and the revoke ends that credential. The step checks the cancel before its
@@ -2207,8 +2239,8 @@ async function collectAndComplete(args: CollectAndCompleteArgs): Promise<Execute
         );
     }
 
-    // Sweep never-started steps to `skipped`. Log-don't-rollback, like every other finalisation step here.
-    await ledgerStep(logger, "sweep-pending-steps", () => sweepPendingStepExecutions(deps.pool, runId));
+    // After a failed status write, no transaction ended the open steps. Log-don't-rollback, like every other finalisation step here.
+    await ledgerStep(logger, "sweep-pending-steps", () => endOpenStepsOfRun(deps.pool, run, leftSteps).map(countEndedSteps));
 
     const report = args.report;
     if ((status === "completed" || status === "partial") && report !== undefined) {

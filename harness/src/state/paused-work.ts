@@ -251,25 +251,21 @@ export function recordPause(pool: Querier & Connectable, record: PauseRecord): R
         return tryMutation("pausedWork.record", () => upsertPause(pool, record)).map(() => undefined);
     }
     return withTransaction(pool, "pausedWork.record", (client) =>
-        tryMutation("pausedWork.record", async () => {
-            await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
-            await client.query("SET LOCAL lock_timeout = '10s'");
-            const run = await client.query({
-                text: "SELECT 1 FROM cortex_runs WHERE run_id = $1 AND analysis_id = $2 FOR NO KEY UPDATE",
-                values: [record.workId, analysisId],
-            });
-            // The record references the row of its run, thus a run with no row, for example after a purge, gets none.
-            if (run.rows.length > 0) {
-                await client.query({
-                    text: `INSERT INTO cortex_run_pauses (pause_id, run_id, analysis_id, cause)
+        lockRun(client, { runId: record.workId, analysisId }).andThen((status) =>
+            tryMutation("pausedWork.record", async () => {
+                // The record references the row of its run, thus a run with no row, for example after a purge, gets none.
+                if (status !== null) {
+                    await client.query({
+                        text: `INSERT INTO cortex_run_pauses (pause_id, run_id, analysis_id, cause)
                            SELECT $1::text, $2::text, $3::text, $4::text
                             WHERE NOT ${suspendedSql({ workId: "$2::text", activeStatuses: "$5", exceptWorkflowId: "$6" })}
                            ON CONFLICT (run_id, pause_id) DO NOTHING`,
-                    values: [record.topic, record.workId, analysisId, record.cause.kind, ACTIVE_STATUSES, record.workflowId],
-                });
-            }
-            await upsertPause(client, record);
-        }),
+                        values: [record.topic, record.workId, analysisId, record.cause.kind, ACTIVE_STATUSES, record.workflowId],
+                    });
+                }
+                await upsertPause(client, record);
+            }),
+        ),
     );
 }
 

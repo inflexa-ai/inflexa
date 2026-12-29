@@ -11,11 +11,10 @@ import { err, errAsync, ok, okAsync, Result, ResultAsync } from "neverthrow";
 import PQueue from "p-queue";
 import { z } from "zod";
 
-import { allWithConcurrency } from "../lib/async-utils.js";
-import { type Connectable, type DbError, tryMutation, type TransactionQuerier } from "../lib/db-result.js";
+import { allWithConcurrency, within } from "../lib/async-utils.js";
+import { canPassLater, type Connectable, type DbError, tryMutation, type TransactionQuerier } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import { parseJsonAs } from "../lib/parse-json.js";
-import { errorNameOf } from "../lib/thrown.js";
 import { isUuid } from "../lib/uuid.js";
 import type { Querier } from "../state/db.js";
 import {
@@ -92,6 +91,9 @@ export type ProvRecorder = {
     readonly stop: () => Promise<void>;
 };
 
+/** What a unit of work gets of the recorder. The two work before the start too. */
+export type ProvFactKeeper = Pick<ProvRecorder, "record" | "recordIn">;
+
 export type ProvRecorderTimes = {
     /** How often the loop looks for the facts of this process. */
     readonly tickMs: number;
@@ -134,43 +136,12 @@ function firstPage<T>(items: readonly T[], sizeOf: (item: T) => number, limit: P
     return items.slice(0, end === -1 ? items.length : end);
 }
 
-/** The value of `work`, or `undefined` after `ms` or at the abort of `end`. The work then goes on, and nobody reads its value. */
-async function within<T>(ms: number, work: PromiseLike<T>, end: AbortSignal): Promise<T | undefined> {
-    const limit = new AbortController();
-    const wait = timerSleep(ms, undefined, { signal: AbortSignal.any([limit.signal, end]) }).catch(() => undefined);
-    try {
-        return await Promise.race([work, wait]);
-    } finally {
-        limit.abort();
-    }
-}
-
-/** The code of an error of the server. An error of the network has a `code` too, but no `severity`. */
-const ServerErrorSchema = z.object({ code: z.string(), severity: z.string() }).transform(({ code }) => code);
-/**
- * Serialization, deadlock, a lock that did not come in time, a server that is a read-only copy for now, and a transaction that was
- * idle or open for too long.
- */
-const RETRY_CODES: ReadonlySet<string> = new Set(["40001", "40P01", "55P03", "25006", "25P03", "25P04"]);
-/**
- * Connection, login, a database that does not exist, resources, operator intervention, a fault of the system under the server. A
- * pooler can give the error of its own login or session, and then answer the next statement with another session.
- */
-const RETRY_CLASSES: ReadonlySet<string> = new Set(["08", "28", "3D", "53", "57", "58"]);
-
-/** Whether the same statement can pass later. An error with no answer of the server is a lost connection, except for a value that the driver cannot send. */
-function isTransient({ cause }: DbError): boolean {
-    const code = ServerErrorSchema.safeParse(cause).data;
-    if (code !== undefined) return RETRY_CODES.has(code) || RETRY_CLASSES.has(code.slice(0, 2));
-    return !["TypeError", "RangeError"].includes(errorNameOf(cause) ?? "");
-}
-
 /**
  * The refusal of the rows, or an `err` when a later try can pass. A server that ends a session gives an error that looks like a
  * refusal, and only its severity says so, in the language of the server. Thus the session must answer the statement `after`.
  */
 function refusalOf(session: TransactionQuerier, error: DbError, after: string): ResultAsync<DbError, DbError> {
-    if (isTransient(error)) return errAsync(error);
+    if (canPassLater(error)) return errAsync(error);
     return tryMutation("provRecorder.afterRefusal", () => session.query(after))
         .map(() => error)
         .mapErr(() => error);
@@ -383,6 +354,7 @@ export function createProvRecorder(deps: {
                 ),
             );
             const ended: string[] = [];
+            let isNew = true;
             if (answer.isOk()) {
                 parts = parts.slice(request.length);
                 const next = parts[0]?.row.eventId;
@@ -402,6 +374,7 @@ export function createProvRecorder(deps: {
                 } else if (reason === "replay-differs") {
                     // The log has a gap of this fact with another content.
                     ended.push(refused.eventId);
+                    isNew = false;
                 } else {
                     logger.error("the log refused a gap, thus the row waits", { analysisId, eventId: refused.eventId, reason });
                 }
@@ -409,10 +382,10 @@ export function createProvRecorder(deps: {
                 parts = [...parts.slice(0, at), ...instead, ...parts.slice(at).filter(({ row }) => row.eventId !== refused.eventId)];
             }
             if (ended.length === 0) continue;
-            // Only here, because each row ends one time. A request, a part, or a refused gap comes again at each pass.
-            sentAt.set(analysisId, performance.now());
             const marked = await markProvEventsAppended(pool, analysisId, ended);
             if (marked.isErr()) return err(marked.error);
+            // Only here, because each row gets its mark one time. A request, a part, or a failed mark comes again at each pass.
+            if (isNew) sentAt.set(analysisId, performance.now());
         }
         return ok(undefined);
     }

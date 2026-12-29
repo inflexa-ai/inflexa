@@ -23,7 +23,7 @@ const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T.*Z$/;
 
 import { dbosRecvRecorder, dbosWriteStreamRecorder } from "./__fixtures__/dbos-event-mocks.js";
 import { textOf } from "../../lib/unknown-text.js";
-import { afterAll, afterEach, beforeEach, describe, expect, it, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock, test } from "bun:test";
 import { PAUSE_CLEAR_WRITE, PAUSE_RECORD_WRITE, STEP_EXECUTIONS_UPDATE } from "./sql-writes.js";
 import { referencedToolOutput } from "../../lib/test/text-shapes.js";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -40,7 +40,9 @@ import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
 import type { SpawnSession } from "../../auth/types.js";
+import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { createCapturingLogger, silentLogger, type CapturingLogger } from "../../__tests__/setup/logger.js";
+import { captureMetrics, type MetricsCapture } from "../../__tests__/setup/metrics.js";
 import { classifyReadPath } from "../../provenance/collector.js";
 import type { ChatProvider, ChatUsage } from "../../providers/types.js";
 import type { SandboxClient } from "../../sandbox/client.js";
@@ -49,6 +51,8 @@ import { AccessRefused } from "../../catalog/sign-in.js";
 import { fakeLeases, leaseOverClient, type FakeLeases } from "../../sandbox/__fixtures__/leases.js";
 import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../../state/db.js";
+import { insertRun } from "../../state/runs.js";
+import { endOpenSteps, queryStepsByRun } from "../../state/step-executions.js";
 import type { SandboxRef, SandboxSpec } from "../../sandbox/types.js";
 import { createDiskStepFiles } from "../../execution/disk-step-files.js";
 import { createNoopArtifactRegistry } from "../../execution/noop-artifact-registry.js";
@@ -57,7 +61,7 @@ import type { ArtifactManifestEntry } from "../../schemas/artifact-manifest.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import type { ArtifactRegistry, ArtifactSyncInput } from "../../execution/artifact-registry.js";
 import type { GateFailure } from "../../lib/hooks.js";
-import { callTools, reply, scriptedModel, text, toolCall, type ScriptedReply } from "../../testing.js";
+import { callTools, reply, scriptedModel, text, toolCall, type ScriptedReply, type ScriptStep } from "../../testing.js";
 import type { KeptToolOutput, ToolOutputStore } from "../../loop/tool-output.js";
 import { SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS } from "../../agents/sandbox/index.js";
 import type { CatalogServices } from "../../catalog/equip.js";
@@ -1812,4 +1816,70 @@ describe("sandbox-step usage in the step row", () => {
         expect(values).toContain(REASON);
         expect(values).toContain(JSON.stringify({ inputTokens: 8, outputTokens: 3 }));
     });
+});
+
+describe("sandbox-step outcome metric", () => {
+    let rig: DbosTestRig;
+    let capture: MetricsCapture;
+    // The step reads the tables of the engine, thus a schema with no engine is not enough.
+    beforeAll(async () => {
+        rig = await setupDbosForTests("sandbox_step_outcome");
+        const { runId, analysisId } = usageStepInput();
+        (await insertRun(rig.pool, { runId, analysisId, workflowName: "executeAnalysis" }))._unsafeUnwrap();
+    }, 60_000);
+    afterAll(() => rig.drop());
+    beforeEach(async () => {
+        capture = captureMetrics();
+        await runInWorkflow();
+    });
+    afterEach(async () => {
+        await capture.dispose();
+        await rig.pool.query("DELETE FROM cortex_step_executions");
+    });
+
+    /** Run the step. With `canceled`, a cancel ends the open steps of the run just before the last write of the step. */
+    async function runStep(replies: readonly ScriptStep[], canceled: boolean): Promise<void> {
+        const dbos = await import("@dbos-inc/dbos-sdk");
+        const lastWrites = ["mark-complete", "mark-blocked", "mark-failed"];
+        Reflect.set(
+            dbos.DBOS,
+            "runStep",
+            mock(async (fn: () => Promise<unknown>, config?: { name?: string }) => {
+                if (canceled && lastWrites.includes(config?.name ?? ""))
+                    (await endOpenSteps(rig.pool, USAGE_RUN_ID, { reason: "external_cancel" }))._unsafeUnwrap();
+                return fn();
+            }),
+        );
+        const deps = usageStepDeps(undefined);
+        const { provider } = scriptedModel(replies);
+        await runSandboxStepBody(usageStepInput(), { ...deps, pool: rig.pool, provider, agentDeps: { ...deps.agentDeps, pool: rig.pool } }).catch(
+            () => undefined,
+        );
+    }
+
+    const rowsOfRun = async () => (await queryStepsByRun(rig.pool, USAGE_RUN_ID))._unsafeUnwrap();
+
+    const refused = new APICallError({ message: "no", url: "https://model.test", requestBodyValues: {}, statusCode: 400, isRetryable: false });
+    const ends: ReadonlyArray<readonly [row: string, outcome: string, replies: readonly ScriptStep[]]> = [
+        ["completed", "completed", [reply([text("done")]), reply([text("## Summary")])]],
+        ["blocked", "failed", [callTools(toolCall("b1", "report", { reason: "The input has no batch column." }))]],
+        ["failed", "failed", [{ fail: refused }]],
+    ];
+
+    it.each(ends)("counts a %s step one time as %s", async (row, outcome, replies) => {
+        await runStep(replies, false);
+
+        expect(await rowsOfRun()).toMatchObject([{ stepId: USAGE_STEP_ID, status: row }]);
+        expect(await capture.sums("cortex.step.completed")).toEqual([[{ agent_id: USAGE_AGENT_ID, status: outcome }, 1]]);
+    });
+
+    it.each(ends)(
+        "counts no outcome when a cancel comes before the last write of a %s step (scenario: A cancel ends the row before the last write of the step)",
+        async (_row, _outcome, replies) => {
+            await runStep(replies, true);
+
+            expect(await rowsOfRun()).toMatchObject([{ stepId: USAGE_STEP_ID, status: "canceled", error: "external_cancel" }]);
+            expect(await capture.sums("cortex.step.completed")).toEqual([]);
+        },
+    );
 });

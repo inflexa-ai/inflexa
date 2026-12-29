@@ -1034,16 +1034,34 @@ describe("a snapshot", () => {
         return { store, documents, calls };
     }
 
+    const isMark = (statement: string): boolean => statement.includes("SET appended_at");
+    /** The marks whose answer no recorder has yet. The quiet time starts with that answer. */
+    let openMarks = 0;
+
     function runningOf(over: Over = {}): ProvRecorder {
-        const recorder = recorderOf({ ...over, times: { ...snapshotTimes, ...over.times } });
+        const database = over.database ?? pool;
+        const watched: Database = {
+            query: async (statement, values) => {
+                if (!isMark(typeof statement === "string" ? statement : statement.text)) return database.query(statement, values);
+                openMarks++;
+                try {
+                    return await database.query(statement, values);
+                } finally {
+                    openMarks--;
+                }
+            },
+            connect: () => database.connect(),
+        };
+        const recorder = recorderOf({ ...over, database: watched, times: { ...snapshotTimes, ...over.times } });
         recorder.start();
         return recorder;
     }
 
-    /** Keep the facts, and wait until the log has them. */
+    /** Keep the facts, and wait until the log has them and the recorder knows it. */
     async function send(recorder: ProvRecorder, ...facts: ProvFact[]): Promise<void> {
         (await recorder.record(facts))._unsafeUnwrap();
-        while ((await waitingRows()) > 0) await Bun.sleep(2);
+        await until(async () => (await waitingRows()) === 0 && openMarks === 0);
+        await Bun.sleep(0);
     }
 
     async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
@@ -1221,6 +1239,49 @@ describe("a snapshot", () => {
         const { throughSeq, sha256 } = await newestSnapshot();
         expect(throughSeq).toBeGreaterThan(0);
         expect(sha256).toBe(new Bun.CryptoHasher("sha256").update(await documentThrough(throughSeq)).digest("hex"));
+    });
+
+    test("a mark that fails at each pass does not hold back the snapshot (rule N4)", async () => {
+        let isAway = false;
+        let refusedMarks = 0;
+        const database = databaseWith((statement) => {
+            if (!isAway || !isMark(statement)) return;
+            refusedMarks++;
+            throw new Error("away");
+        });
+        const recorder = runningOf({ store: hostOf().store, database, times: { passMs: MINUTE } });
+        await send(recorder, started());
+        isAway = true;
+        (await recorder.record([ended]))._unsafeUnwrap();
+        await until(() => refusedMarks === 1);
+        for (let pass = 1; pass <= quietMs / MINUTE; pass++) {
+            later += MINUTE;
+            await until(() => refusedMarks === 1 + pass);
+        }
+        await until(hasSnapshots(1));
+        expect((await newestSnapshot()).throughSeq).toBe(1);
+    });
+
+    test("a gap that the log has with another content does not start the quiet time again (rule N4)", async () => {
+        const interrupted: ProvFact = { type: "call_interrupted", analysisId: A, threadId: "t1", turnId: "w1", runId: null, callId: "c1" };
+        let refusals = 0;
+        const { store, calls } = hostOf({
+            append: (analysisId, envelopes) => {
+                const refused = envelopes.findIndex((envelope) => payloadOf(envelope).includes(idOf(interrupted)));
+                if (refused === -1) return storeOf(log).append(analysisId, envelopes);
+                refusals++;
+                return errAsync({ type: "refused", entry: refused, reason: "replay-differs" });
+            },
+        });
+        const recorder = runningOf({ store });
+        await send(recorder, started());
+        later += quietMs - MINUTE;
+        await send(recorder, interrupted);
+        expect(refusals).toBe(1);
+        expect(calls).toEqual([]);
+        later += MINUTE;
+        await until(hasSnapshots(1));
+        expect(calls).toEqual(["document", "append"]);
     });
 
     test("two recorders after one last entry make one snapshot, which holds the entries of the two (scenario: Two processes make a snapshot of the same entries)", async () => {

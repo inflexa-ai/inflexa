@@ -174,7 +174,8 @@ export function queryActiveRunsByAnalysis(pool: Querier, analysisId: string | un
 /**
  * Lock the row of the run until the transaction of `client` ends, and give its status. A run of a different analysis, and
  * an absent run, give `null`. `work.resume` holds the lock while it sends its messages, and
- * `endPausedRun` and `recordPause` take the same lock. A lock wait ends after 10 s with an error.
+ * `endPausedRun` and `recordPause` take the same lock. A lock wait ends after 10 s with an error. The server keeps the
+ * session of a lost host, and with it the lock, thus it ends the session after 30 s with no statement.
  *
  * `READ COMMITTED`, thus each later statement of the transaction reads what the earlier holder of the lock committed, and
  * what it sent before its commit. Postgres refuses the change of the level after a read in a transaction of a different
@@ -187,6 +188,7 @@ export function lockRun(
     return tryQuery("runs.lockRun", async () => {
         await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
         await client.query("SET LOCAL lock_timeout = '10s'");
+        await client.query("SET LOCAL idle_in_transaction_session_timeout = '30s'");
         const { rows } = await client.query<{ status: string }>({
             text: "SELECT status FROM cortex_runs WHERE run_id = $1 AND analysis_id = $2 FOR NO KEY UPDATE",
             values: [runId, analysisId],

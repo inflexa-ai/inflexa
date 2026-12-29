@@ -1,9 +1,26 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Pool } from "pg";
+import { z } from "zod";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { describeDbError, tryMutation, tryQuery, withTransaction, type DbError } from "../db-result.js";
+import { canPassLater, describeDbError, tryMutation, tryQuery, withTransaction, type DbError } from "../db-result.js";
 import { errorMessageOf } from "../thrown.js";
+
+describe("canPassLater", () => {
+    const server = (code: string): Error => Object.assign(new Error("the server answered"), { code, severity: "ERROR" });
+
+    it.each<[string, unknown, boolean]>([
+        ["a lost connection", new Error("Connection terminated unexpectedly"), true],
+        ["a network error, whose code is not one of the server", Object.assign(new Error("pipe"), { code: "EPIPE" }), true],
+        ["a deadlock", server("40P01"), true],
+        ["a class of the system under the server", server("58030"), true],
+        ["a statement with no permission", server("42501"), false],
+        ["a row that the code cannot read", z.string().safeParse(1).error, false],
+        ["a value that the driver cannot send", new RangeError("Invalid string length"), false],
+    ])("%s", (_name, cause, expected) => {
+        expect(canPassLater({ type: "query_failed", op: "test", cause })).toBe(expected);
+    });
+});
 
 describe("db-result", () => {
     let pool: Pool;

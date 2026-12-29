@@ -15,6 +15,7 @@ import { bootHarness, type BootHarnessDeps } from "../boot.js";
 
 import { tryMutation, withTransaction } from "../../lib/db-result.js";
 import { initCortexState } from "../../state/init.js";
+import { upsertAnalysis, upsertPlan } from "../../state/index.js";
 import { insertProvEvents } from "../../state/prov-events.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 
@@ -164,6 +165,60 @@ describe("bootHarness", () => {
                 await host.said("stopped");
                 await host.said("appended 2");
                 expect(await waiting()).toEqual([]);
+            },
+            TIMEOUT_MS,
+        );
+
+        it.each([
+            ["start", "/started", 1],
+            // More refusals than one try of the status write.
+            ["end", "/end:body", 3],
+        ])(
+            "continues a run that the stop found while it waited for the store at its %s, and the log gets one start and one end (scenario: The harness stops while the store is away)",
+            async (_place, refusedFact, refusals) => {
+                const runId = "11111111-0000-4000-8000-000000000001";
+                const planId = "pln-0000000a";
+                const step = {
+                    id: "qc",
+                    name: "qc",
+                    track: "T1",
+                    step_type: "analysis",
+                    question: "do it",
+                    acceptance_criteria: ["completes"],
+                    depends_on: [],
+                    agent: "analyst",
+                    maxSteps: 10,
+                };
+                const plan = { title: "Plan", analytical_narrative: "n", created_at: "2026-01-01T00:00:00Z", steps: [step] };
+                (await upsertAnalysis(db.pool, analysisId))._unsafeUnwrap();
+                (await upsertPlan(db.pool, { planId, analysisId, plan }))._unsafeUnwrap();
+                const statusOfWorkflow = async (): Promise<unknown> => {
+                    const { rows } = await db.pool.query<{ status: string }>("SELECT status FROM dbos.workflow_status WHERE workflow_uuid = $1", [runId]);
+                    return rows[0]?.status;
+                };
+
+                host = startHostProcess(HOST, db.pool, {
+                    PROV_ANALYSIS_ID: analysisId,
+                    PROV_PLAN_ID: planId,
+                    PROV_RUN_ID: runId,
+                    PROV_REFUSED_FACT: refusedFact,
+                });
+                await host.said(`refused ${String(refusals)}`);
+                host.go();
+                await host.said("stopped");
+                expect(await statusOfWorkflow()).toBe("PENDING");
+                await host.kill();
+                const first = host.lines();
+
+                const second = startHostProcess(HOST, db.pool, { PROV_ANALYSIS_ID: analysisId });
+                host = second;
+                await second.said(`entry run:${runId}/end:body`);
+                await until("the end of the workflow", async () => (await statusOfWorkflow()) !== "PENDING");
+                second.go();
+                await second.said("stopped");
+
+                const ofRun = [...first, ...second.lines()].filter((line) => line.startsWith(`entry run:${runId}/`) && !line.includes("/step:"));
+                expect(ofRun).toEqual([`entry run:${runId}/started`, `entry run:${runId}/end:body`]);
             },
             TIMEOUT_MS,
         );

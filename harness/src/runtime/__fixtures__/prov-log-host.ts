@@ -1,31 +1,72 @@
-/** A host that boots with a provenance log, and shuts down at a byte of stdin. */
+/**
+ * A host that boots with a provenance log, and shuts down at a byte of stdin. It launches the run `PROV_RUN_ID` of the plan
+ * `PROV_PLAN_ID`, when the two are set. It says each entry that its log gets. Its database refuses each fact whose id contains
+ * `PROV_REFUSED_FACT`.
+ */
 
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { DBOS } from "@dbos-inc/dbos-sdk";
 import { createKeypairSigner } from "@inflexa-ai/prov-kernel";
 import { okAsync } from "neverthrow";
 import { Pool } from "pg";
+import { z } from "zod";
 
 import { silentLogger } from "../../__tests__/setup/logger.js";
+import { makeLocalAuth } from "../../auth/local-auth-context.js";
+import type { AgentSession } from "../../auth/types.js";
 import { createInMemoryCatalog } from "../../catalog/memory.js";
 import { singleCatalog } from "../../catalog/owner.js";
+import { createDbosRunLauncher } from "../../execution/dbos-run-launcher.js";
+import { parseJsonAs } from "../../lib/parse-json.js";
 import { insertProvEvents } from "../../state/prov-events.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { bootHarness } from "../boot.js";
 import { constructionSandbox, constructionWorkflows, conversationDeps } from "./construction-core.js";
 
-const { DB_PG_HOST = "", DB_PG_PORT = "", DB_PG_USER = "", DB_PG_PASSWORD = "", DB_PG_NAME = "", PROV_ANALYSIS_ID = "" } = process.env;
+const { DB_PG_HOST = "", DB_PG_PORT = "", DB_PG_USER = "", DB_PG_PASSWORD = "", DB_PG_NAME = "" } = process.env;
+const { PROV_ANALYSIS_ID = "", PROV_PLAN_ID, PROV_RUN_ID, PROV_REFUSED_FACT } = process.env;
 const pool = new Pool({ host: DB_PG_HOST, port: Number(DB_PG_PORT), user: DB_PG_USER, password: DB_PG_PASSWORD, database: DB_PG_NAME });
 const say = (line: string): void => void process.stdout.write(`${line}\n`);
+if (PROV_REFUSED_FACT !== undefined) {
+    let refusals = 0;
+    // The waits between the tries of a status write are not under test.
+    const runStep = DBOS.runStep.bind(DBOS);
+    Object.assign(DBOS, {
+        runStep: ((act, config) => runStep(act, { ...config, intervalSeconds: 0.01, backoffRate: 1 })) satisfies typeof DBOS.runStep,
+    });
+    pool.on("connect", (client) => {
+        const query: (...args: unknown[]) => unknown = client.query.bind(client);
+        Object.assign(client, {
+            query: (...args: unknown[]): unknown => {
+                const statement = JSON.stringify(args);
+                if (!statement.includes("INSERT INTO cortex_prov_events") || !statement.includes(PROV_REFUSED_FACT)) return query(...args);
+                refusals++;
+                say(`refused ${String(refusals)}`);
+                return Promise.reject(new Error("the database is away"));
+            },
+        });
+    });
+}
 const signer = createKeypairSigner(await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]));
 
+const EnvelopeSchema = z.object({ payload: z.string() });
+const StatementSchema = z.object({ predicate: z.object({ eventId: z.string() }) });
+const eventIdOf = (envelope: string): string =>
+    parseJsonAs(Buffer.from(parseJsonAs(envelope, EnvelopeSchema).payload, "base64").toString(), StatementSchema).predicate.eventId;
+
+const workflows = constructionWorkflows();
 const { runtime, shutdown } = await bootHarness({
     core: {
         mcp: { stdio: "allow" },
         resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
-        conversation: conversationDeps(),
-        workflows: constructionWorkflows(),
+        conversation: { ...conversationDeps(), pool, runLauncher: createDbosRunLauncher({ pool }) },
+        workflows: {
+            ...workflows,
+            sandboxStep: { ...workflows.sandboxStep, pool },
+            buildExecuteAnalysis: (sandboxStep) => ({ ...workflows.buildExecuteAnalysis(sandboxStep), pool, sandboxStepCallable: sandboxStep }),
+        },
         sandbox: constructionSandbox(),
         catalogs: singleCatalog(createInMemoryCatalog()),
     },
@@ -46,6 +87,7 @@ const { runtime, shutdown } = await bootHarness({
         store: {
             originOf: () => okAsync("prov.example.org/test"),
             append: (_analysisId, envelopes) => {
+                for (const envelope of envelopes) say(`entry ${eventIdOf(envelope)}`);
                 say(`appended ${String(envelopes.length)}`);
                 return okAsync(undefined);
             },
@@ -62,12 +104,22 @@ const { runtime, shutdown } = await bootHarness({
     },
 });
 // The last work of a harness that stops: a background call that reports facts while the shutdown waits for it.
-Object.assign(runtime.backgroundCalls, {
-    drain: async () => {
-        const rows = ["late-1", "late-2"].map((eventId) => ({ analysisId: PROV_ANALYSIS_ID, eventId, scope: "analysis", delta: "{}", gap: null }));
-        (await insertProvEvents(pool, rows))._unsafeUnwrap();
-    },
-});
+if (PROV_REFUSED_FACT === undefined)
+    Object.assign(runtime.backgroundCalls, {
+        drain: async () => {
+            const rows = ["late-1", "late-2"].map((eventId) => ({ analysisId: PROV_ANALYSIS_ID, eventId, scope: "analysis", delta: "{}", gap: null }));
+            (await insertProvEvents(pool, rows))._unsafeUnwrap();
+        },
+    });
+if (PROV_PLAN_ID !== undefined) {
+    const session: AgentSession = {
+        identity: { user: "u-42", org: "org-1" },
+        scope: { kind: "analysis", analysisId: PROV_ANALYSIS_ID, projectId: "p1" },
+        provenance: { agentId: "test", callPath: [] },
+        auth: makeLocalAuth(),
+    };
+    (await runtime.launchPlanRun({ session, planId: PROV_PLAN_ID, runId: PROV_RUN_ID }))._unsafeUnwrap();
+}
 say("booted");
 await once(process.stdin, "data");
 await shutdown("SIGTERM");

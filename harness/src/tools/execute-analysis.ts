@@ -22,12 +22,14 @@ import { scopeRefusal } from "../auth/scope.js";
 import { analysisScopeOf, type AgentSession, type AnalysisScope } from "../auth/types.js";
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import { DEFAULT_SANDBOX_MAX_STEPS } from "../config/resource-limits.js";
+import type { ProvFactKeeper } from "../provenance/recorder.js";
 import { emitApproval, type ProvenanceSeam } from "../provenance/seam.js";
 import type { AuthorizedRun, RunAuthorizer } from "../execution/run-authorizer.js";
 import { subscribeThread } from "../state/run-subscriptions.js";
 import { insertRunAgent } from "../state/agent-instances.js";
 import { defaultRunnerBrief, runAgentHandleOf } from "../agents/run-agent.js";
 import { EXTERNAL_CANCEL_REASON, type EndDeadRun } from "../execution/run-canceler.js";
+import { finishRunEnd } from "../execution/run-facts.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { deliverNotice, passGate } from "../lib/hooks.js";
@@ -236,6 +238,11 @@ export type LaunchPlanRunDeps = Pick<
 > & {
     /** Receives the approval of a plan. Absent: the launch emits nothing. */
     readonly provenance?: ProvenanceSeam;
+    /**
+     * Keeps the approval of a plan, and the end of the paused run that a retry continues. Absent: the host has no log. No later
+     * writer keeps the two, thus a host with a log starts a retry through `CoreRuntime.retryRun`, which has the recorder.
+     */
+    readonly provRecorder?: ProvFactKeeper;
 };
 
 /**
@@ -383,6 +390,7 @@ function workflowInput(
         analysisId: string;
         threadId: string | null;
         runSession: ExecuteAnalysisInput["runSession"];
+        launchedBy: string;
         synthesisEnabled: boolean;
         runMode: "plan" | "adhoc";
         setup: RunSetupSnapshot;
@@ -403,6 +411,7 @@ function workflowInput(
         agentByStepId: Object.fromEntries(plan.steps.map((step) => [step.id, step.agent ?? ""])),
         setup: args.setup,
         runSession: args.runSession,
+        launchedBy: args.launchedBy,
         synthesisEnabled: args.synthesisEnabled,
         runMode: args.runMode,
         // A stored plan with no brief, and an ad hoc plan, give the run agent the request with no latitude to change a step.
@@ -704,6 +713,7 @@ async function startRun(deps: LaunchPlanRunDeps, args: StartRunArgs): Promise<Re
         analysisId,
         threadId,
         runSession,
+        launchedBy: userId,
         synthesisEnabled: true,
         runMode: args.mode,
         setup: setup.value,
@@ -713,14 +723,17 @@ async function startRun(deps: LaunchPlanRunDeps, args: StartRunArgs): Promise<Re
     });
     // The thread of the source run can be archived, and a retry never subscribes an archived thread.
     const { endsRunId } = args;
-    /** End the paused run, and give the input with the steps that completed until its lock. */
+    /** End the paused run as each writer that ends a run does, and give the input with the steps that completed until its lock. */
     const inputAfterEnd = (client: TransactionQuerier): ResultAsync<ExecuteAnalysisInput, DbError | StaleView> =>
         endsRunId === undefined
             ? okAsync(input)
             : endPausedRun(client, { runId: endsRunId, analysisId }, EXTERNAL_CANCEL_REASON)
-                  .andThen((ended): ResultAsync<Record<string, string>, DbError | StaleView> =>
-                      ended ? completedStepsOf(client, endsRunId) : errAsync({ type: "newer", runId: endsRunId }),
-                  )
+                  .andThen((ended): ResultAsync<Record<string, string>, DbError | StaleView> => {
+                      if (!ended) return errAsync({ type: "newer", runId: endsRunId });
+                      return finishRunEnd({ recorder: deps.provRecorder, logger }, client, endsRunId, { reason: EXTERNAL_CANCEL_REASON }).andThen(() =>
+                          completedStepsOf(client, endsRunId),
+                      );
+                  })
                   .map((reused) => ({ ...input, reusedStepRunById: reusedStepsOfPlan(plan, reused) }));
     const retryThread = identity.retriedFromRunId === null || threadId === null ? undefined : { threadId, userId };
     const committed = await deps.runLauncher.launchWith(deps.executeAnalysisWorkflow, { workflowId: runId, endsRunId }, (client) =>
@@ -743,6 +756,7 @@ async function startRun(deps: LaunchPlanRunDeps, args: StartRunArgs): Promise<Re
                         startedAt: newest === null ? undefined : new Date(Math.max(Date.now(), Date.parse(newest.startedAt) + 1)).toISOString(),
                         mandateId, // oss-core-managed-ok: run-mandate ledger (nullable; OSS leaves null)
                     })
+                        .andThen(() => keepApproval(deps.provRecorder, client, { analysisId, runId, planId }, input.approval))
                         .andThen(() => insertRunAgent(client, { runId, analysisId, userId }))
                         .andThen(() => (threadId === null ? okAsync(undefined) : subscribeThread(client, { runId, threadId, mode: "wake" })))
                         .map(() => launched),
@@ -788,6 +802,17 @@ async function startRun(deps: LaunchPlanRunDeps, args: StartRunArgs): Promise<Re
     if (active.value === null) return err({ type: "store_failed", cause: failure });
     if (args.retriedFromRunId === undefined) await subscribeLauncher(deps, session, active.value.runId);
     return ok({ runId: active.value.runId, started: false });
+}
+
+function keepApproval(
+    recorder: ProvFactKeeper | undefined,
+    client: TransactionQuerier,
+    launch: { readonly analysisId: string; readonly runId: string; readonly planId: string },
+    approval: ExecuteAnalysisInput["approval"],
+): ResultAsync<void, DbError> {
+    if (recorder === undefined || approval === undefined) return okAsync(undefined);
+    const { threadId, approvedBy, atMs } = approval;
+    return recorder.recordIn(client, [{ type: "plan_approved", ...launch, threadId, userId: approvedBy, atMs }]);
 }
 
 /**

@@ -18,7 +18,8 @@
  *   3. `assertConnectionBudget(...)` — needs the live pool; gates launch so a
  *      misconfigured pool fails loudly at boot, not under load.
  *   4. `assembleCoreRuntime(core)` — registers the durable-workflow cohort and
- *      builds the conversation agent (register-before-launch invariant).
+ *      builds the conversation agent (register-before-launch invariant). It gets the recorder of the provenance log, thus a
+ *      run that the launch of DBOS recovers can keep its facts.
  *   5. `beforeLaunch()` — embedder hook for host-specific pre-launch work that
  *      must attach before DBOS launch re-emits events (scheduled sweeps, an
  *      legacy-workflow reap, an agent-switch install). Runs after registration
@@ -117,13 +118,13 @@ export async function bootHarness(deps: BootHarnessDeps): Promise<BootedHarness>
     await initCortexState(pool, logger, { ownerOfOwnerlessThreads: deps.ownerOfOwnerlessThreads });
     await assertConnectionBudget({ pool, logger, config: deps.connectionBudget });
 
-    const runtime = assembleCoreRuntime(deps.core);
+    const recorder = deps.provenanceLog && createProvRecorder({ pool, logger, log: deps.provenanceLog });
+    const runtime = assembleCoreRuntime(deps.core, recorder);
 
     await deps.beforeLaunch?.();
 
     await launchDbos({ config: deps.dbos, logger });
 
-    const recorder = deps.provenanceLog && createProvRecorder({ pool, logger, log: deps.provenanceLog });
     recorder?.start();
 
     const bootLog = logger.named("boot");
