@@ -46,8 +46,12 @@ class Pages:
         self._of_size: dict[tuple[int, int], list[int]] = {}
         # The smaller pages that each page names, and the parts of the file that the library read.
         self._smaller: dict[int, list[int]] = {}
-        self._sorted: list[int] | None = None
+        self._sorted: list[int] = []
         self._read: list[Range] = []
+        # The count of the pages that `_sorted` knows, and of the reads that `opened` told.
+        self._known = self._told = 0
+        # The entries of the smaller pages, beside the ones of the chain.
+        self._small: dict[int, bytes] = {}
         self._kept = 0
         self._next: int = self._place.unpack_from(first, 8 if big else 4)[0]
         remote.seek(0)
@@ -109,9 +113,11 @@ class Pages:
     def opened(self) -> set[int]:
         """The smaller pages that the library can have opened since the last call, from the parts of the file that it read. It does not tell
         which ones."""
-        if self._sorted is None or self._next:
+        if self._known != len(self._smaller):
+            # A new page can name a smaller one that an earlier read had.
+            self._known, self._told = len(self._smaller), 0
             self._sorted = sorted({place for smaller in self._smaller.values() for place in smaller})
-        places, read, self._read = self._sorted, self._read, []
+        places, read, self._told = self._sorted, self._read[self._told :], len(self._read)
         return {place for start, end in read for place in places[bisect_left(places, start) : bisect_left(places, end)]}
 
     def of_size(self, size: tuple[int, int]) -> list[int]:
@@ -136,7 +142,9 @@ class Pages:
     def tags(self, place: int) -> dict[int, int]:
         """The tags that the reader needs, and the counts of the strips and of the restart marks. The library could understand a
         doubtful tag in another way, thus such a page is refused."""
-        entries = self._entries[place] if place in self._entries else self._page(place)[0]
+        if place not in self._entries and place not in self._small:
+            self._small[place] = self._page(place)[0]
+        entries = self._entries.get(place) or self._small[place]
         found: dict[int, int] = {}
         for tag, form, length, value in self._entry.iter_unpack(entries):
             if tag in (RESTARTS, STRIPS):

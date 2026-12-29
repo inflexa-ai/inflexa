@@ -161,6 +161,8 @@ class Images:
                     if entry["kind"] == "pyramid-level" or image_at not in self._level_pages:
                         self._level_pages.setdefault(image_at, []).append(entry["offset"])
         self._looks: dict[tuple[int, int], _Look] = {}
+        # What the pages of each full image tell.
+        self._wholes: dict[int, _Look] = {}
         # The tags of the smaller pages that the library can have opened.
         self._opened: list[dict[int, int]] = []
         self._images: dict[str, Image] = {}
@@ -250,6 +252,11 @@ class Images:
         is, and no answer tells that one is there."""
         sizes = [(level["size_x"], level["size_y"]) for level in self._file.levels(at)]
         whole = self._look(sizes[0])
+        if self._tiff:
+            # A level can be a copy of the full image, and its page is not in the chain.
+            copy = _look([self._tiff.tags(page) for page in self._level_pages[at][1:]], sizes[0])
+            whole = _Look(whole.pages, *(one or other for one, other in zip(whole[1:], copy[1:], strict=True)))
+        self._wholes[at] = whole
         if self._can_show_the_label(at, whole):
             return []
         return [0, *(place for place in range(1, len(sizes)) if self._is_level(at, place, sizes, whole))]
@@ -437,7 +444,7 @@ class Images:
             if self._tiff and level:
                 # Each plane can have its own page for a level, and only now the reader can know it. No pixel of a photo goes out.
                 self._opened += [self._tiff.tags(page) for page in self._tiff.opened()]
-                if _has_a_photo(_look(self._opened, image.stored[level]), self._look(image.stored[0])):
+                if _has_a_photo(_look(self._opened, image.stored[level]), self._wholes[image.at]):
                     raise ReadError("unsupported", "layout")
             return pixels.reshape(region[3], region[2], image.samples)
 
