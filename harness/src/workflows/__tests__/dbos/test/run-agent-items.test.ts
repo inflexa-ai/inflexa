@@ -191,7 +191,6 @@ const parent = DBOS.registerWorkflow(
 beforeAll(async () => {
     rig = await setupDbosForTests("run_items");
     workspaceRoot = await mkdtemp(join(tmpdir(), "cortex-run-items-"));
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

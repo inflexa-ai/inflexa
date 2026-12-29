@@ -189,7 +189,6 @@ beforeAll(async () => {
     workspaceRoot = await mkdtemp(join(tmpdir(), "cortex-run-agent-turn-"));
     watches = createThreadWatches(() => listener);
     instances = createAgentInstances({ pool: rig.pool, kinds, watches, wake, stillRuns: () => Promise.resolve(false) });
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

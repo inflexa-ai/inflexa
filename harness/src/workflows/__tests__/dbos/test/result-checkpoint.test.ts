@@ -60,7 +60,6 @@ let rig: DbosTestRig;
 
 beforeAll(async () => {
     rig = await setupDbosForTests("result_checkpoint");
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

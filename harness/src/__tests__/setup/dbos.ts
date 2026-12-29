@@ -7,12 +7,10 @@
  * in the shared `dbos` schema in the same database, and are partitioned
  * across tests via unique workflow IDs.
  *
- * Why one DBOS per process: `DBOS.launch()` is process-global state. A
- * second `launch()` without `shutdown({ deregister: true })` is rejected
- * and re-launching after a shutdown loses every `registerWorkflow` call
- * the harness made at import time. The simplest contract — and the one
- * that mirrors production — is to launch once and let unique workflow IDs
- * provide cross-test isolation.
+ * Why one DBOS per process: `DBOS.launch()` is process-global state, and it
+ * closes the registration of workflows. The simplest contract — and the one
+ * that mirrors production — is to share one engine and let unique workflow
+ * IDs provide cross-test isolation.
  *
  * Lifecycle:
  *
@@ -20,23 +18,29 @@
  *      1. starts (or attaches to) the pgvector container via `getTestPool()`
  *      2. points `DB_PG_*` env vars at it and resets the env cache so
  *         `launchDbos()` builds its `systemDatabaseUrl` from the test DB
- *      3. calls the existing `launchDbos()` exactly once
+ *      3. calls the existing `launchDbos()`, and makes the polls of the engine
+ *         short
  *      4. carves out a fresh per-test cortex schema via `withSchema()`
  *      5. returns the per-test pool for explicit injection (`rig.pool`)
  *
  *  - Subsequent `withDbos` calls: reuse the same DBOS engine, return a
- *    fresh per-test schema + a unique-ID minter.
+ *    fresh per-test schema + a unique-ID minter. A test file that shut the engine
+ *    down to register its workflows gets it launched again.
  *
  *  - A process-exit hook calls `DBOS.shutdown()` so the removal of the
  *    container doesn't tear the DB out from under a still-running engine.
  *
- * The rig deliberately does NOT call `DBOS.shutdown` between tests —
- * doing so would deregister every workflow the harness wired up at
- * import time.
+ * The rig does NOT call `DBOS.shutdown` between tests, because each launch
+ * costs time. A plain shutdown keeps each registration, and
+ * `shutdown({ deregister: true })` would lose the ones of the harness.
  */
 
 import { afterEach, beforeAll } from "bun:test";
 import { DBOS } from "@dbos-inc/dbos-sdk";
+import { DBOSExecutor } from "@dbos-inc/dbos-sdk/internal/dbos-executor";
+import { SystemDatabase } from "@dbos-inc/dbos-sdk/internal/system_database";
+import { INTERNAL_QUEUE_NAME } from "@dbos-inc/dbos-sdk/internal/utils";
+import { registerInternalQueue, wfQueueRunner } from "@dbos-inc/dbos-sdk/internal/wfqueue";
 import { setTimeout as sleep } from "node:timers/promises";
 import { silentLogger } from "./logger.js";
 import { randomUUID } from "node:crypto";
@@ -56,13 +60,14 @@ const DBOS_TEST_APPLICATION_VERSION = "test-1";
 const DBOS_TEST_EXECUTOR_ID = "test";
 
 type SharedDbosState = {
-    launchPromise: Promise<void> | null;
-    shutdownRegistered: boolean;
+    /** Settles when the last launch that a caller asked for ends. It never rejects, thus a failed launch does not stop the next one. */
+    lastLaunch: Promise<void>;
+    hasLaunched: boolean;
 };
 
 const shared: SharedDbosState = {
-    launchPromise: null,
-    shutdownRegistered: false,
+    lastLaunch: Promise.resolve(),
+    hasLaunched: false,
 };
 
 function sanitizeWorkflowIdPrefix(prefix: string): string {
@@ -135,53 +140,91 @@ export function poolConnectionEnv(pool: Pool): {
     };
 }
 
-/**
- * Ensure DBOS is launched against the test container exactly once per
- * process. Concurrent callers share the same promise — DBOS.launch is
- * not safe to call twice in flight.
- */
-async function ensureDbosLaunched(basePool: Pool): Promise<void> {
-    if (shared.launchPromise) return shared.launchPromise;
-    shared.launchPromise = (async () => {
-        const env = poolConnectionEnv(basePool);
-        process.env.DB_PG_HOST = env.host;
-        process.env.DB_PG_PORT = env.port;
-        process.env.DB_PG_USER = env.user;
-        process.env.DB_PG_PASSWORD = env.password;
-        process.env.DB_PG_NAME = env.database;
-        process.env.DB_PG_SSLMODE = "disable";
-        process.env.DBOS_APP_NAME = DBOS_TEST_APP_NAME;
-        process.env.DBOS_APPLICATION_VERSION = DBOS_TEST_APPLICATION_VERSION;
-        // The harness picks executorID off HOSTNAME if set; pin it explicitly so
-        // tests don't pick up the developer's hostname.
-        process.env.HOSTNAME = DBOS_TEST_EXECUTOR_ID;
-        await launchDbos({
-            config: {
-                dbHost: process.env.DB_PG_HOST,
-                dbPort: process.env.DB_PG_PORT,
-                dbName: process.env.DB_PG_NAME,
-                dbUser: process.env.DB_PG_USER,
-                dbPassword: process.env.DB_PG_PASSWORD,
-                dbSslMode: "disable",
-                appName: process.env.DBOS_APP_NAME,
-                applicationVersion: process.env.DBOS_APPLICATION_VERSION,
-                executorId: process.env.HOSTNAME,
-            },
-            logger: silentLogger,
-        });
+const TEST_POLL_MS = 50;
 
-        if (!shared.shutdownRegistered) {
-            shared.shutdownRegistered = true;
-            const shutdown = (): void => {
-                // Fire-and-forget — exit handlers can't await.
-                void shutdownDbos({ logger: silentLogger });
-            };
-            process.once("beforeExit", shutdown);
-            process.once("SIGINT", shutdown);
-            process.once("SIGTERM", shutdown);
-        }
-    })();
-    return shared.launchPromise;
+/*
+ * DBOS looks for the end of a workflow, a cancel, and the work of a queue each second, and a wait for a message sees a
+ * cancel after 10 seconds. A test that waits for one of them would pay that time. The queues below get their interval
+ * before the first launch, because the queue loop reads it at its start.
+ */
+
+// The queue of each resume and recovery. It has no row, and DBOS keeps a registration that it finds at the launch.
+registerInternalQueue(INTERNAL_QUEUE_NAME, { minPollingIntervalMs: TEST_POLL_MS });
+
+// The interval of a queue with a row is short only for the queue loop. The row keeps its own value.
+// oxlint-disable-next-line typescript/unbound-method -- the wrapper below calls it with its own `this`
+const listQueues = SystemDatabase.prototype.listQueues;
+SystemDatabase.prototype.listQueues = async function (applicationName) {
+    const queues = await listQueues.call(this, applicationName);
+    return queues.map((queue) => ({ ...queue, pollingIntervalSec: Math.min(queue.pollingIntervalSec, TEST_POLL_MS / 1000) }));
+};
+
+// The loop looks for a new queue at this interval, a private static field. A release that renames it must fail here, and
+// not make the tests slow.
+const RECONCILE_FIELD = "reconcileIntervalMs";
+if (typeof Reflect.get(wfQueueRunner.constructor, RECONCILE_FIELD) !== "number") throw new Error(`The queue loop of DBOS has no field ${RECONCILE_FIELD}.`);
+Reflect.set(wfQueueRunner.constructor, RECONCILE_FIELD, TEST_POLL_MS);
+
+/** Launch the engine for the first time in this process, with the config of the test container. */
+async function launchFirst(basePool: Pool): Promise<void> {
+    const env = poolConnectionEnv(basePool);
+    process.env.DB_PG_HOST = env.host;
+    process.env.DB_PG_PORT = env.port;
+    process.env.DB_PG_USER = env.user;
+    process.env.DB_PG_PASSWORD = env.password;
+    process.env.DB_PG_NAME = env.database;
+    process.env.DB_PG_SSLMODE = "disable";
+    process.env.DBOS_APP_NAME = DBOS_TEST_APP_NAME;
+    process.env.DBOS_APPLICATION_VERSION = DBOS_TEST_APPLICATION_VERSION;
+    // The harness picks executorID off HOSTNAME if set; pin it explicitly so
+    // tests don't pick up the developer's hostname.
+    process.env.HOSTNAME = DBOS_TEST_EXECUTOR_ID;
+    await launchDbos({
+        config: {
+            dbHost: process.env.DB_PG_HOST,
+            dbPort: process.env.DB_PG_PORT,
+            dbName: process.env.DB_PG_NAME,
+            dbUser: process.env.DB_PG_USER,
+            dbPassword: process.env.DB_PG_PASSWORD,
+            dbSslMode: "disable",
+            appName: process.env.DBOS_APP_NAME,
+            applicationVersion: process.env.DBOS_APPLICATION_VERSION,
+            executorId: process.env.HOSTNAME,
+        },
+        logger: silentLogger,
+    });
+    shared.hasLaunched = true;
+
+    const shutdown = (): void => {
+        // Fire-and-forget — exit handlers can't await.
+        void shutdownDbos({ logger: silentLogger });
+    };
+    process.once("beforeExit", shutdown);
+    process.once("SIGINT", shutdown);
+    process.once("SIGTERM", shutdown);
+}
+
+/** Launch the engine if it does not run. A launch after a test file shut it down reads the config that the first one set. */
+async function launchIfDown(basePool: Pool): Promise<void> {
+    if (!shared.hasLaunched) await launchFirst(basePool);
+    if (!DBOS.isInitialized()) await DBOS.launch();
+    const engine = DBOSExecutor.globalInstance;
+    if (engine === undefined) throw new Error("DBOS is not launched.");
+    engine.systemDatabase.dbPollingIntervalResultMs = TEST_POLL_MS;
+    engine.systemDatabase.dbPollingIntervalEventMs = TEST_POLL_MS;
+    engine.systemDatabase.dbPollingIntervalStreamMs = TEST_POLL_MS;
+    engine.systemDatabase.dbPollingIntervalCancelMs = TEST_POLL_MS;
+}
+
+/**
+ * Ensure DBOS is launched against the test container. Callers at the same
+ * time wait for each other — DBOS.launch is not safe to call twice in
+ * flight.
+ */
+function ensureDbosLaunched(basePool: Pool): Promise<void> {
+    const launch = shared.lastLaunch.then(() => launchIfDown(basePool));
+    shared.lastLaunch = launch.catch(() => undefined);
+    return launch;
 }
 
 /**

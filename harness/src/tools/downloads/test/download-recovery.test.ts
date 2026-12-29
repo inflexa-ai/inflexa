@@ -65,7 +65,6 @@ const callInWorkflow = DBOS.registerWorkflow(
 
 beforeAll(async () => {
     rig = await setupDbosForTests("download_recovery");
-    await DBOS.launch();
     folder = await mkdtemp(join(tmpdir(), "download-recovery-"));
 });
 

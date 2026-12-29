@@ -64,7 +64,6 @@ const work = createWork({
 
 beforeAll(async () => {
     rig = await setupDbosForTests("work_list");
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

@@ -54,7 +54,6 @@ const kinds = defaultKindRegistry();
 beforeAll(async () => {
     rig = await setupDbosForTests("run_agent_chat");
     listener = createSignalListener(rig.pool, { fallbackMs: 500 });
-    if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
 afterAll(async () => {

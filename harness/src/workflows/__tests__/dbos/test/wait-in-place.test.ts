@@ -130,7 +130,6 @@ const buildsAgent = DBOS.registerWorkflow(
 
 beforeAll(async () => {
     rig = await setupDbosForTests("wait_in_place");
-    if (!DBOS.isInitialized()) await DBOS.launch();
     // The tests start side by side. A burst of new connections can leave one that never opens, and `pg` waits for it with no
     // limit. Thus the pool opens its connections one after the other here.
     const clients: PoolClient[] = [];
