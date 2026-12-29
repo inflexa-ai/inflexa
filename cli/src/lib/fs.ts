@@ -12,7 +12,7 @@ import {
     writeFileSync,
     type Stats,
 } from "node:fs";
-import { access, lstat, mkdir, open, opendir, readlink, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, open, opendir, readlink, realpath, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { randomUUIDv7 } from "bun";
@@ -269,6 +269,19 @@ export function isLink(path: string, op: string): ResultAsync<boolean, FsError> 
         }
     };
     return new ResultAsync(joinPending(pendingLinks, path, read));
+}
+
+/** The reads of {@link realPathOf} that have not settled, by path. */
+const pendingRealPaths = new Map<string, Promise<string | null>>();
+
+/** The real path of `path`, or `null` when the system gives none. */
+export function realPathOf(path: string): Promise<string | null> {
+    return joinPending(pendingRealPaths, path, () =>
+        realpath(path).then(
+            (real) => real,
+            () => null,
+        ),
+    );
 }
 
 /** The reads of {@link isEmptyFolder} that have not settled, by path. */

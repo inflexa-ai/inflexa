@@ -223,7 +223,7 @@ describe("workspaceRootForAnalysisId", () => {
         const { anchorId } = analysis();
         const copy = tmp();
         (await writeMarker(copy, anchorId))._unsafeUnwrap();
-        updateAnchorCachedPath(anchorId, copy)._unsafeUnwrap();
+        updateAnchorCachedPath(anchorId, home, copy)._unsafeUnwrap();
         expect((await workspaceRootForAnalysisId("ana1"))._unsafeUnwrap()).toBe(join(copy, ".inflexa", "analyses", "myslug"));
 
         deleteAnalysis("ana1")._unsafeUnwrap();

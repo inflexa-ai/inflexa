@@ -1,4 +1,5 @@
 import { okAsync, type ResultAsync } from "neverthrow";
+import { describeUnverifiedFolder } from "../../api/anchors.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import type { AnchorMarker } from "../../types/anchor.ts";
 import type { IdOrName } from "../../lib/types.ts";
@@ -16,7 +17,7 @@ export type ResolvedContext =
     | { kind: "anchor"; anchorPath: string; analyses: Analysis[] } // a folder with 0+ analyses → pick/new
     | { kind: "pick"; analyses: Analysis[] } // ambiguous → interactive picker
     | { kind: "copy"; cwd: string; dir: string; original: string; marker: AnchorMarker } // `dir` is a copy of `original` → the command offers a new identity
-    | { kind: "unverified"; cwd: string; dir: string; original: string } // `original` does not answer → `dir` can be a copy or a move
+    | { kind: "unverified"; cwd: string; dir: string; original: string } // `original` cannot be read now → `dir` can be a copy or a move
     | { kind: "empty"; cwd: string }; // nothing here → offer to start one
 
 /** Flags that override cwd-based resolution; each is an id-or-name reference. */
@@ -90,11 +91,6 @@ export function resolveContext(cwd: string, flags: ContextFlags, opts?: ContextO
     });
 }
 
-/** The way forward for an `unverified` context: no command can act on the folder until the original answers. */
-export function unverifiedMessage(ctx: { dir: string; original: string }): string {
-    return `${ctx.dir} holds the marker of ${ctx.original}, which does not answer, thus it can be a copy or a move. Try again when ${ctx.original} answers.`;
-}
-
 function plural(n: number, one: string, many: string): string {
     return `${n} ${n === 1 ? one : many}`;
 }
@@ -111,7 +107,7 @@ export function describeContext(ctx: ResolvedContext): string {
         case "copy":
             return `context: ${ctx.dir} is a copy of ${ctx.original} — give it a new identity before use`;
         case "unverified":
-            return `context: ${ctx.dir} holds the marker of ${ctx.original}, which does not answer — it can be a copy or a move`;
+            return `context: ${ctx.dir} holds the marker of ${ctx.original}, which cannot be read now — it can be a copy or a move`;
         case "empty":
             return `context: empty — ${ctx.cwd} (no analysis here; start one?)`;
     }
@@ -151,7 +147,7 @@ export async function resolveSingleAnalysis(flags: ContextFlags, emptyHint: stri
             fail(`${ctx.dir} is a copy of ${ctx.original}. Run \`inflexa\` there to give the copy a new identity first.`);
             break;
         case "unverified":
-            fail(unverifiedMessage(ctx));
+            fail(describeUnverifiedFolder(ctx));
             break;
         default: {
             const exhaustive: never = ctx;

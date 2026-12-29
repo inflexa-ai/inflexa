@@ -6,7 +6,7 @@ import { getAnalysis } from "../../db/primary_query.ts";
 import { isDirWritable, lookAtPath, mkdirResultAsync, pathExistsAsync, renameResultAsync, rmResultAsync, type FsError, type PathLook } from "../../lib/fs.ts";
 import { withinDeadline } from "../../lib/timer.ts";
 import { MARKER_READ_LIMIT_MS, resolveAnchor } from "../anchor/anchor.ts";
-import { missingDriveAt } from "../anchor/backstop.ts";
+import { missingDriveAt } from "../anchor/missing_drive.ts";
 import { readMarkerStrict } from "../anchor/marker.ts";
 
 /**
