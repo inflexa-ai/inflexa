@@ -1301,7 +1301,12 @@ export function browserEnvValue(): string | undefined {
  * unasked-for message must not also take away the command that a person runs deliberately.
  */
 export function updateNoticeSuppressed(): boolean {
-    return Boolean(process.env[noUpdateNoticeVar]) || Boolean(process.env[ciVar]);
+    return Boolean(process.env[noUpdateNoticeVar]) || isCi();
+}
+
+/** Whether this is a CI run. */
+export function isCi(): boolean {
+    return Boolean(process.env[ciVar]);
 }
 
 // Dev-tooling paths for `bun run dev:install` (scripts/dev_install.ts): where the `inflexa`
