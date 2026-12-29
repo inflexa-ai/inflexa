@@ -71,6 +71,13 @@ export class ExecTimeoutError extends Error {
     }
 }
 
+const failuresOfStarted = new WeakSet<Error>();
+
+/** Whether the command of a failed exec started. The host never got its end, thus nobody knows what it did, and it can run on. */
+export function hasCommandStarted(failure: Error): boolean {
+    return failuresOfStarted.has(failure);
+}
+
 /** The effects of one exec. Each member has a default, and a test replaces it. */
 export type ExecDeps = {
     /** Defaults to `globalThis.fetch`. */
@@ -166,7 +173,7 @@ export async function runExec(
     // A machine from before the exec token refuses each request of this host, or it takes each request of each local
     // process. Neither is a machine to run on, thus the exec fails before a request leaves the host.
     const { execToken } = ref;
-    if (execToken === undefined) return syntheticFailureResult(execId, "sandbox-no-exec-token");
+    if (execToken === undefined) return { ...syntheticFailureResult(execId, "sandbox-no-exec-token"), hasStarted: false };
     const authorization = `Bearer ${execToken}`;
     const submitted = await submitExec(fetchImpl, ref, body, authorization);
     if (submitted.kind === "unreachable") {
@@ -175,13 +182,19 @@ export async function runExec(
         // No command of this exec ran, thus a passed limit of the machine comes from an earlier command, and the
         // failure is a dead machine.
         const verdict = deps.isAlive === undefined ? undefined : await probeLiveness(deps.isAlive, ref);
-        if (verdict?.kind === "dead") return syntheticFailureResult(execId, syntheticFailureReason(undefined));
+        if (verdict?.kind === "dead") return { ...syntheticFailureResult(execId, syntheticFailureReason(undefined)), hasStarted: false };
         throw submitted.cause;
     }
     const output = holdableOutput(execId, emit, deps, access);
-    const end = await pollExec(ref, execId, output, deadlineMs, deps, authorization);
-    await output.settle();
-    return unwrapOrThrow(end);
+    try {
+        const end = await pollExec(ref, execId, output, deadlineMs, deps, authorization);
+        await output.settle();
+        return unwrapOrThrow(end);
+    } catch (cause) {
+        const failure = toThrowable(cause);
+        failuresOfStarted.add(failure);
+        throw failure;
+    }
 }
 
 /** The most characters of poll answers whose events an exec holds during an outage of the host. */

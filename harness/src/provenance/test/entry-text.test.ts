@@ -1,0 +1,348 @@
+import { describe, expect, test } from "bun:test";
+
+import { entryCommandLine, entryTemplate, entryText } from "../entry-text.js";
+
+/** The part of each secret that must not stay, thus a value that is cut in half shows. */
+const TAIL = "hunter2x9";
+
+const key = `sk-ant-api03-Ab1Cd2Ef3Gh4${TAIL}Ij5`;
+
+/** Values with no blank: each character that ends a word of another grammar stands before the tail. */
+const joined = [
+    "",
+    "//",
+    "],",
+    "ab,",
+    "ab;",
+    "ab&",
+    "ab|",
+    "ab)",
+    "ab}",
+    "ab]",
+    "ab:",
+    "ab=",
+    "ab@",
+    "$",
+    "[ab]",
+    "ab\\ ",
+    "ab\\&",
+    "AKIAABCDEFGHIJ123456,",
+].map((lead) => lead + TAIL);
+const spaced = ["correct horse ", "ab, c; d "].map((lead) => lead + TAIL);
+const inDoubleQuotes = (text: string): string => `"${text.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+
+const MARKER = "[REDACTED: a secret and the text behind it]";
+
+/** One form of the list, as the text of a line. Only `start` stays in the entry. */
+type Form = {
+    readonly name: string;
+    readonly start: string;
+    readonly open?: string;
+    readonly close?: string;
+    readonly end?: string;
+    readonly values?: readonly string[];
+};
+
+const inQuotes = [...joined, ...spaced];
+const toLineEnd = [...joined, ...spaced, `ab"${TAIL}`, `ab'${TAIL}`];
+const forms: readonly Form[] = [
+    { name: "an assignment", start: "PGPASSWORD=", end: " psql -h db" },
+    {
+        name: "an assignment with a quote in it",
+        start: "PGPASSWORD=",
+        end: " psql -h db",
+        values: [`ab"${TAIL}"`, `ab'${TAIL}'`, `"ab"${TAIL}`, `'a b'\\''${TAIL}'`],
+    },
+    { name: "an assignment in double quotes", start: "PGPASSWORD=", open: '"', close: '"', end: " psql -h db", values: inQuotes },
+    { name: "an assignment with a backslash at its end", start: "PGPASSWORD=", open: '"', close: '"', end: " psql -h db", values: [`${TAIL} b\\\\`] },
+    { name: "an assignment with a quote that does not close", start: "export API_KEY=", open: '"', values: spaced },
+    { name: "an assignment behind its own quote", start: 'echo "DB_TOKEN="', end: " > .env" },
+    { name: "an assignment in quotes behind its own quote", start: 'echo "DB_TOKEN="', open: "'", close: "'", end: " > .env", values: inQuotes },
+    { name: "an assignment in three quotes", start: "password = ", open: '"""', close: '"""', end: "\nconnect(password)", values: inQuotes },
+    { name: "an assignment in two strings", start: "PGPASSWORD=", open: '"ab""', close: '"', end: " psql -h db", values: inQuotes },
+    { name: "an assignment that appends", start: "DB_TOKEN+=", end: " run" },
+    { name: "an assignment in single quotes", start: "PGPASSWORD=", open: "'", close: "'", end: " psql -h db", values: inQuotes },
+    { name: "an assignment with blanks", start: "password = ", open: '"', close: '"', end: "\nconnect(password)", values: inQuotes },
+    { name: "an arrow of R", start: "api_key <- ", open: '"', close: '"', end: "\nconnect(api_key)", values: inQuotes },
+    { name: "a global arrow of R", start: "api_key <<- ", open: "'", close: "'", end: "\nconnect(api_key)", values: inQuotes },
+    { name: "a chain of arrows of R", start: "key<-api_key<-", open: '"', close: '"', end: "; run(key)", values: inQuotes },
+    { name: "an assignment behind an arrow of R", start: "x<<-password=", open: '"', close: '"', end: "; run(x)", values: inQuotes },
+    { name: "a pair of a map", start: "{ 'user' => 'ana', 'password' => ", open: "'", close: "'", end: ", 'port' => 5432 }", values: inQuotes },
+    { name: "an argument of a function", start: "connect(user = 'ana', password=", open: '"', close: '"', end: ", port=5432)", values: inQuotes },
+    { name: "an item of a map", start: 'os.environ["API_KEY"] = ', open: '"', close: '"', end: "; run()", values: inQuotes },
+    { name: "an item of a list of R", start: 'cfg[["password"]] <- ', open: '"', close: '"', end: "; run(cfg)", values: inQuotes },
+    { name: "an item of a list of R with blanks", start: 'cfg$db[[ "api_token" ]] = ', open: "'", close: "'", end: "; run(cfg)", values: inQuotes },
+    { name: "an assignment in one quoted word", start: 'docker run -e "DB_PASSWORD=', close: '"', end: " img", values: inQuotes },
+    { name: "a variable after another quoted one", start: 'FLAGS="-v" DB_TOKEN=', end: " run" },
+    { name: "a variable in the value of another one", start: 'CMD="DB_TOKEN=', end: ' run"' },
+    { name: "a field of JSON", start: '{"user":"ana","password":', open: '"', close: '"', end: ',"port":5432}', values: inQuotes },
+    { name: "a field with a number", start: '{"password": ', end: ', "port": 5432}', values: ["1234"] },
+    { name: "a field in single quotes", start: "{'password': ", open: "'", close: "'", end: ", 'port': 5432}", values: inQuotes },
+    { name: "a header", start: 'curl -H "X-Api-Key: ', close: '"', end: " https://h.org/x.csv", values: [...inQuotes, `ab'${TAIL}`, `ab\\"${TAIL}`] },
+    {
+        name: "a header in single quotes",
+        start: "curl -H 'Authorization: ",
+        open: "Token ",
+        close: "'",
+        end: " https://h.org/x.csv",
+        values: [...inQuotes, `ab"${TAIL}`],
+    },
+    { name: "a header that is joined to its option", start: 'curl -H"X-Api-Key: ', close: '"', end: " https://h.org/x.csv", values: inQuotes },
+    {
+        name: "a header in the value of an option",
+        start: 'wget --header="Authorization: ',
+        open: "Token ",
+        close: '"',
+        end: " https://h.org/x.csv",
+        values: inQuotes,
+    },
+    { name: "a line of YAML", start: "db:\n  password: ", end: "\n  user: ana", values: toLineEnd },
+    { name: "a line of YAML in quotes", start: "echo 'password: ", end: "\nuser: ana' > c.yml", values: inQuotes },
+    { name: "a cookie", start: "GET /\nCookie: ", open: "sid=", end: "\nHost: h.org", values: toLineEnd },
+    { name: "an option", start: "mysql --password ", end: " --host db", values: [...joined, `ab"${TAIL}"`] },
+    { name: "an option in quotes", start: "mysql --password ", open: '"', close: '"', end: " --host db", values: inQuotes },
+    { name: "an option in a list", start: 'run(["mysql", "--password", ', open: '"', close: '"', end: ', "--host", "db"])', values: inQuotes },
+    { name: "an option with one dash", start: "tool -password ", end: " --host db" },
+    { name: "an option with an equals sign", start: "mysql --password=", end: " --host db" },
+    { name: "an option in the value of a variable", start: 'FLAGS="--password ', end: ' --host db"' },
+    { name: "an option with its value on the next line", start: "mysql --password \\\n  ", end: " --host db" },
+    { name: "a user", start: "curl -u ana:", end: " https://h.org/x.csv" },
+    { name: "a user in quotes", start: "curl -u ", open: '"ana:', close: '"', end: " https://h.org/x.csv", values: inQuotes },
+    { name: "a user of a domain", start: "curl --ntlm -u ", open: "'CORP\\ana:", close: "'", end: " https://h.org/x.csv", values: inQuotes },
+    { name: "a user with a blank", start: "curl -u ", open: '"ana smith:', close: '"', end: " https://h.org/x.csv", values: inQuotes },
+    { name: "a user and a password in quotes of their own", start: "curl -u ", open: '"ana":"', close: '"', end: " https://h.org/x.csv", values: inQuotes },
+    { name: "a user before a password in quotes", start: "curl -u ana:", open: "'", close: "'", end: " https://h.org/x.csv", values: inQuotes },
+    { name: "a user on the next line", start: "curl -u \\\n  ana:", end: " https://h.org/x.csv" },
+    { name: "a user that is joined to its option", start: "curl -uana:", end: " https://h.org/x.csv" },
+    { name: "a user with an equals sign", start: "curl --user=ana:", end: " https://h.org/x.csv" },
+    { name: "a user in quotes with an equals sign", start: "curl --user=", open: '"ana smith:', close: '"', end: " https://h.org/x.csv", values: inQuotes },
+    { name: "a user with an apostrophe", start: "curl -u ", open: `"o'neil smith:`, close: '"', end: " https://h.org/x.csv", values: inQuotes },
+    { name: "a user in an ANSI string", start: "curl -u $", open: "'ana:", close: "'", end: " https://h.org/x.csv", values: inQuotes },
+    { name: "a user with a quoted part", start: "curl -u ana", open: '"b smith":', end: " https://h.org/x.csv" },
+    { name: "an option in a list over lines", start: 'run([\n  "mysql",\n  "--password",\n  ', open: '"', close: '"', end: ",\n])", values: inQuotes },
+    { name: "a user in a list over lines", start: 'run([\n  "curl",\n  "-u",\n  ', open: '"ana smith:', close: '"', end: ",\n])", values: inQuotes },
+    { name: "a user in a list", start: 'run(["curl", "-u", ', open: '"ana:', close: '"', end: ', "https://h.org/x.csv"])', values: inQuotes },
+    { name: "a user in the value of a variable", start: 'FLAGS="-u ana:', end: ' -v"' },
+    { name: "a parameter of a URL", start: "curl https://h.org/run?token=", end: " -o x.csv" },
+    {
+        name: "a password of a URL",
+        start: "curl https://ana:",
+        close: "@h.org/x.csv",
+        end: " -o x.csv",
+        values: [TAIL, `ab,${TAIL}`, `ab;${TAIL}`, `AKIAABCDEFGHIJ123456-${TAIL}`, `${"ab.".repeat(300)}${TAIL}`],
+    },
+    {
+        name: "a password of a URL whose user has a secret name",
+        start: "git clone https://x-access-token:",
+        close: "@h.org/a/b",
+        end: " && cd b",
+        values: [TAIL],
+    },
+    {
+        name: "a password of a URL whose user has an apostrophe",
+        start: "curl https://o'",
+        open: "neil:",
+        close: "@h.org/x.csv",
+        end: " -o x.csv",
+        values: [TAIL],
+    },
+    { name: "a connection string", start: "psql ", open: "postgres://ana:", close: "@db/x", end: " -c 'select 1'", values: [TAIL] },
+    { name: "a key", start: "use ", end: " for it", values: [key, `sk-ant-api03-Ab1Cd2Ef3Gh4\n${TAIL}Ij5Kl6Mn7Op8`] },
+    { name: "a private key", start: "echo '", open: "-----BEGIN PRIVATE KEY-----\n", close: "\n-----END PRIVATE KEY-----", end: "' > k", values: spaced },
+];
+
+const lineOf = ({ start, open = "", close = "", end = "" }: Form, value: string): string => start + open + value + close + end;
+const inShells = (line: string): string[] => [
+    line,
+    `bash -c ${inDoubleQuotes(line)}`,
+    `ssh h ${inDoubleQuotes(`bash -c ${inDoubleQuotes(line)}`)}`,
+    // The two usual ways to put a single quote between single quotes.
+    `ssh h '${line.replaceAll("'", "'\\''")}'`,
+    `bash -c '${line.replaceAll("'", `'"'"'`)}'`,
+];
+const words = (text: string): string[] =>
+    [...new Intl.Segmenter("en", { granularity: "word" }).segment(text)].flatMap(({ segment, isWordLike }) => (isWordLike === true ? [segment] : []));
+
+describe("a line keeps the text before its first secret, and nothing behind it (scenario: A password in a command line)", () => {
+    test.each(forms.map((form) => [form.name, form] as const))("%s", (_name, form) => {
+        for (const value of form.values ?? joined) {
+            for (const text of inShells(`cd /x && ${lineOf(form, value)}`)) {
+                const shown = entryText(text);
+                const before = shown.slice(0, -MARKER.length);
+                expect({ shown, isStart: text.startsWith(before) && shown.endsWith(MARKER) }).toEqual({ shown, isStart: true });
+                expect({ shown, holds: before.includes(TAIL) || before.includes("1234") }).toEqual({ shown, holds: false });
+                expect({ shown, missing: words(`cd x ${form.start}`).filter((word) => !before.includes(word)) }).toEqual({ shown, missing: [] });
+            }
+        }
+    });
+
+    test("a user and its password go in each spelling of the option (scenario: A password in a command line)", () => {
+        const quotes = ["", '"', "'", "`"];
+        const joints = [" ", "  ", ", ", ",", ",\n    ", "\n    ", " \\\n  "];
+        const users = ["ana", "ana smith", "CORP\\ana", "ana@h.org", "$(cat https://h.org/u)"];
+        const joined = quotes.flatMap((quote) => ["-u", "--user="].map((option) => ({ start: quote + option, quote })));
+        const apart = quotes.flatMap((first) =>
+            ["-u", "--user"].flatMap((option) => joints.flatMap((joint) => quotes.map((quote) => ({ start: first + option + first + joint + quote, quote })))),
+        );
+        const items = ["-u", "--user"].flatMap((option) => quotes.map((quote) => ({ start: `${option}\n  - ${quote}`, quote })));
+        const leaks: string[] = [];
+        for (const { start, quote } of [...joined, ...apart, ...items]) {
+            for (const user of users) {
+                if (quote === "" && user.includes(" ")) continue;
+                for (const text of inShells(`run curl ${start}${user}:${TAIL}${quote} x`)) {
+                    const shown = entryText(text);
+                    if (shown.includes(TAIL) || !shown.includes("curl")) leaks.push(`${text} => ${shown}`);
+                }
+            }
+        }
+        expect(leaks).toEqual([]);
+    });
+
+    test("no two secrets in one line leave a part of one (scenario: Two secrets in one line)", () => {
+        const first = "first8k3";
+        const leaks: string[] = [];
+        for (const one of forms) {
+            const start = lineOf({ ...one, end: "" }, (one.values?.[0] ?? TAIL).replaceAll(TAIL, first));
+            for (const other of forms) {
+                for (const separator of [" ", ";", ",", "&&", "|", "\n"]) {
+                    for (const value of new Set([other.values?.[0] ?? TAIL, other.values?.at(-1) ?? TAIL])) {
+                        const text = start + separator + lineOf(other, value);
+                        const shown = entryText(text);
+                        if ([TAIL, first, "1234"].some((part) => shown.includes(part))) leaks.push(`${text} => ${shown}`);
+                    }
+                }
+            }
+        }
+        expect(leaks).toEqual([]);
+    });
+});
+
+describe("a command keeps the count of its words, and only the word with a secret loses text (scenario: A secret in one word)", () => {
+    const anywhere = [...joined, ...spaced, `ab"${TAIL}`, `ab'${TAIL}`, `ab\n${TAIL}`];
+
+    test.each<[string, (value: string) => string[], string[]]>([
+        ["the word after an option", (value) => ["db", "--password", value, "x"], ["db", "--password", MARKER, "x"]],
+        ["the word after an option with one dash", (value) => ["db", "-password", value, "x"], ["db", "-password", MARKER, "x"]],
+        ["an option with an equals sign", (value) => ["db", `--password=${value}`, "x"], ["db", `--password=${MARKER}`, "x"]],
+        ["a variable", (value) => ["env", `PGPASSWORD=${value}`, "psql"], ["env", `PGPASSWORD=${MARKER}`, "psql"]],
+        ["a value with an equals sign", (value) => ["env", `PGPASSWORD==${value}`, "psql"], ["env", `PGPASSWORD=${MARKER}`, "psql"]],
+        ["a header", (value) => ["curl", "-H", `X-Api-Key: ${value}`, "u"], ["curl", "-H", `X-Api-Key:${MARKER}`, "u"]],
+        ["a joined header", (value) => ["curl", `-HX-Api-Key: ${value}`, "u"], ["curl", `-HX-Api-Key:${MARKER}`, "u"]],
+        ["a header of an option", (value) => ["wget", `--header=X-Api-Key: ${value}`, "u"], ["wget", `--header=X-Api-Key:${MARKER}`, "u"]],
+        ["the word after -u", (value) => ["curl", "-u", `ana:${value}`, "u"], ["curl", "-u", `ana:${MARKER}`, "u"]],
+        ["the word after --user", (value) => ["curl", "--user", `CORP\\ana b:${value}`, "u"], ["curl", "--user", `CORP\\ana b:${MARKER}`, "u"]],
+        ["a joined user", (value) => ["curl", `-uana b:${value}`, "u"], ["curl", `-uana b:${MARKER}`, "u"]],
+        ["a joined user of a long option", (value) => ["curl", `--user=CORP\\ana b:${value}`, "u"], ["curl", `--user=CORP\\ana b:${MARKER}`, "u"]],
+        ["a password of a URL", () => ["curl", `https://ana:${TAIL}@h.org/x`, "u"], ["curl", `https://ana:${MARKER}`, "u"]],
+        ["a key", () => ["x", key, "u"], ["x", MARKER, "u"]],
+        ["a key as the user", () => ["curl", "-u", `${key}:`, "u"], ["curl", "-u", MARKER, "u"]],
+        ["a line for another machine", (value) => ["ssh", "h", `db --password ${value}`], ["ssh", "h", `db --password${MARKER}`]],
+        ["the program of a shell", (value) => ["bash", "-lc", `PGPASSWORD=${value} psql`, "x"], ["bash", "-lc", `PGPASSWORD=${MARKER}`, "x"]],
+        ["a command of one word", (value) => [`PGPASSWORD=${value} psql`], [`PGPASSWORD=${MARKER}`]],
+        ["a body of JSON", (value) => ["curl", "-d", `{"n":1,"password":"${value}"}`, "u"], ["curl", "-d", `{"n":1,"password":${MARKER}`, "u"]],
+    ])("%s", (_name, argvOf, shown) => {
+        for (const value of anywhere) expect(entryCommandLine(argvOf(value))).toEqual(shown);
+    });
+
+    test.each([[["db", "--password", "--host", "db", "--max-tokens", "5"]], [["grep", "password", "a.txt"]], [["tool", "-v", "5432:5432", "--name", "ana b"]]])(
+        "a command with no secret does not change: %j",
+        (argv) => {
+            expect(entryCommandLine(argv)).toEqual(argv);
+        },
+    );
+});
+
+test.each([
+    "Rscript a.R --max-tokens 5 --tokenizer bpe && ls -la | grep x",
+    'x <- read.csv("data/a.csv"); y = x$token_count; if (a == b) print(y)',
+    "curl https://h.org:8080/a@b?format=csv -H 'Accept: text/csv' -o out.csv",
+    `The plan: compare ${"ACGT".repeat(10)} with the control, then "summarize" the 'result'.`,
+    'python3 -u a.py "" \\\n  --name "ana b"',
+    'python3 -u "a.py"\necho "n: 5"',
+    "mysql --password --host db",
+    "mysql --password  --host db",
+    "docker pull h.org/gpu-utils:1.2",
+    `curl -u "$NCBI_USER" https://h.org/x.csv -o "a b.csv"`,
+    `wget -u "$NCBI_USER" http://h.org/x.csv ftp://h.org/y.csv`,
+    "x<-5; y<-x; key<-y",
+    "The token was used, and the password is known.",
+    "sort -u a.txt | awk -F: '{print $1}'; git push -u origin main",
+    "wget http://h.org:8080/x.csv; ssh ana@h.org ls",
+    "",
+])("a text with no secret does not change: %s", (text) => {
+    expect(entryText(text)).toBe(text);
+    expect(entryCommandLine([text])).toEqual([text]);
+    expect(entryCommandLine(["x", text])).toEqual(["x", text]);
+});
+
+test("a setting with the name of a secret loses its value, and each other text of a template loses its secrets", () => {
+    const setting = { source: "caller", lines: [3] };
+    const render = {
+        template: "t@1",
+        label: "T",
+        settings: [
+            { ...setting, name: "db_password", value: "hunter2x9" },
+            { ...setting, name: "api_token", value: 1234 },
+            { ...setting, name: "db_url", value: "https://ana:hunter2x9@h/db" },
+            { ...setting, name: "flags", value: ["--password", "hunter2x9", "-v"] },
+            { ...setting, name: "genes", value: ["TP53", "BRCA1"] },
+            { ...setting, name: "alpha", value: 0.05 },
+            { ...setting, name: "paired", value: false },
+            { ...setting, name: "token" },
+        ],
+        overrides: [{ slot: "db_url", reason: "password=hunter2x9 is the new one" }],
+    };
+
+    const shown = entryTemplate(render);
+
+    expect(shown.settings.map(({ value }) => value)).toEqual([
+        MARKER,
+        MARKER,
+        `https://ana:${MARKER}`,
+        ["--password", MARKER, "-v"],
+        ["TP53", "BRCA1"],
+        0.05,
+        false,
+        undefined,
+    ]);
+    expect(shown.overrides).toEqual([{ slot: "db_url", reason: `password=${MARKER}` }]);
+    expect({ ...shown, settings: [], overrides: [] }).toEqual({ ...render, settings: [], overrides: [] });
+});
+
+test("a long text costs a time that does not grow with the square of its length", () => {
+    const size = 200_000;
+    const units = [
+        "a",
+        "a\\",
+        "a ",
+        'a="',
+        "token=",
+        'token="',
+        "-u ",
+        "-u a:",
+        ",-u",
+        '-u "a',
+        "a\\\n",
+        "token: ",
+        '"token: ',
+        "\\",
+        "://a:b",
+        "-a ,",
+        '-u"',
+        '-u""""',
+        '"',
+        ",",
+        "a<-",
+        "-u https:",
+    ];
+    const used = process.cpuUsage();
+    // The engine gives up on a scan that is too long, and then a secret behind it stays.
+    const leaks = units.flatMap((unit) =>
+        [`-u ana:${TAIL}`, `password=${TAIL}`, `https://ana:${TAIL}@h.org`].filter((secret) =>
+            entryText(`${unit.repeat(size / unit.length)}\n${secret}`).includes(TAIL),
+        ),
+    );
+    const { user, system } = process.cpuUsage(used);
+    expect(leaks).toEqual([]);
+    expect((user + system) / 1000).toBeLessThan(10_000);
+}, 60_000);

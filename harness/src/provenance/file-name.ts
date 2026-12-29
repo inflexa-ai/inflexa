@@ -17,8 +17,8 @@ import { parseReadPath } from "../workspace/read-access.js";
 
 /** The form of each hash of the harness. Uppercase hex is not one, because two spellings of one hash are two names. */
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the published form of a hash in the kernel, and `z.hash` also takes uppercase hex.
-const Sha256Schema = z.templateLiteral(["sha256:", z.string().regex(/^[0-9a-f]{64}$/)]);
-type Sha256 = z.infer<typeof Sha256Schema>;
+export const Sha256Schema = z.templateLiteral(["sha256:", z.string().regex(/^[0-9a-f]{64}$/)]);
+export type Sha256 = z.infer<typeof Sha256Schema>;
 
 export type NamedFile = { readonly path: string; readonly hash?: string; readonly identity: ProvFileIdentity };
 export type WrittenFile = NamedFile & { readonly hash: Sha256; readonly size: number };
@@ -114,9 +114,8 @@ type MadeBytes = OwnBytes & { readonly kind: "written"; readonly size: number };
 /** A read of a file that the own step of the reader wrote. */
 type OwnReadBytes = OwnBytes & { readonly kind: "own"; readonly received: Received };
 type DownloadedBytes = { readonly kind: "downloaded"; readonly version: string; readonly size: number; readonly source: DownloadSource };
-/** The written item that speaks for a file: its own one, or the one of the folder dataset that holds it. */
+/** The written item that speaks for a file: its own one, or the one of the folder dataset that has it as a member. */
 type ItemOfFile = {
-    readonly path: string;
     /** The path of the item. */
     readonly item: string;
     readonly hash: string | null;
@@ -161,7 +160,7 @@ export function fileOf(place: FilePlace, bytes: Bytes): WrittenFile | Downloaded
             const { item, size, received, reader } = bytes;
             // The item of a dataset has the size of its folder, thus a member has nothing to compare.
             const written = typeof item === "string" ? undefined : item;
-            const isMember = written !== undefined && written.path !== written.item;
+            const isMember = written !== undefined && written.item !== place.path;
             const isReplaced = written !== undefined && !isMember && size !== null && size !== written.sizeBytes;
             const hash = isMember ? undefined : Sha256Schema.safeParse(written?.hash).data;
             const isLast = item !== "not-ended" && !isReplaced;

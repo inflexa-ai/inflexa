@@ -71,7 +71,8 @@ type Json = z.infer<typeof JsonSchema>;
  * - `ok`: the value that the tool gave, or the excerpt of a value longer than
  *   the cap. A cut value keeps only its excerpt. `record` is the call record,
  *   and `images` are the pictures that the wire of the run carries.
- * - `error`: the text that the model reads, already cut when it is long.
+ * - `error`: the text that the model reads, already cut when it is long. `record` is there when the call changed
+ *   something before it failed.
  * - `denied`: the user rejected the approval that the tool asked for.
  * - `backgrounded`: a message of the user, or the `background` field of the call, moved the call to the background.
  *   `text` is the placeholder, and the end of the call comes as an item of the inbox.
@@ -84,7 +85,7 @@ export const ToolCallOutputSchema = z.discriminatedUnion("outcome", [
         record: JsonSchema.optional(),
         images: z.array(ToolResultImageSchema).optional(),
     }),
-    z.object({ outcome: z.literal("error"), text: z.string() }),
+    z.object({ outcome: z.literal("error"), text: z.string(), record: JsonSchema.optional() }),
     z.object({ outcome: z.literal("denied"), reason: z.string() }),
     z.object({ outcome: z.literal("backgrounded"), callId: z.string(), shortId: z.string(), text: z.string() }),
 ]);
@@ -362,7 +363,7 @@ export function foldCallRecords(
         const tool = byId.get(call.toolName);
         if (tool?.foldCallRecord === undefined) continue;
         try {
-            tool.foldCallRecord(call.record, call.by, session);
+            tool.foldCallRecord(call.record, call.by, session, call.toolCallId);
         } catch (err) {
             log.error("a tool call record did not fold", { tool: tool.id, toolCallId: call.toolCallId, ...log.errorFields(err) });
         }
@@ -570,7 +571,7 @@ async function settleCall(
         const result = await tool.execute(data, ctx);
         if (result.isErr()) {
             logToolFailure(tool, ctx.invocationId, result.error, run.log);
-            return { output: errorOutput(toolErrorContent(result.error)) };
+            return { output: errorOutput(toolErrorContent(result.error), result.error) };
         }
         // The one place a result description runs: the ok value in hand, the
         // input already validated, and the guard inside the compute.
@@ -600,7 +601,7 @@ async function settleCall(
         // The child of the call continues in the background, and the model reads the placeholder.
         if (err instanceof BackgroundedCallSignal) return err.backgrounded;
         logToolFailure(tool, ctx.invocationId, err, run.log);
-        return { output: errorOutput(toolErrorContent(err)) };
+        return { output: errorOutput(toolErrorContent(err), err) };
     }
 }
 
@@ -687,9 +688,11 @@ function okOutput(toolId: string, value: unknown, run: ToolRunContext): ToolCall
     return output;
 }
 
-function errorOutput(text: string): ToolCallOutput {
+function errorOutput(text: string, failure?: unknown): ToolCallOutput {
+    const record = readToolCallRecord(failure);
     // A thrown tool error routinely quotes stderr verbatim — as exposed to NUL as a success payload.
-    return { outcome: "error", text: stripNulCharacters(text) };
+    const output = { outcome: "error", text: stripNulCharacters(text) } as const;
+    return record === undefined ? output : { ...output, record: jsonValue(record) };
 }
 
 /**
@@ -727,7 +730,7 @@ async function cutLongOutput(output: ToolCallOutput, tool: Tool, toolCallId: str
         kept = { ref, keptLength: content.length };
     }
     const excerpt = excerptOf(text, kept, cap);
-    if (output.outcome === "error") return { outcome: "error", text: excerpt };
+    if (output.outcome === "error") return { ...output, text: excerpt };
     const cut: { -readonly [K in keyof Extract<ToolCallOutput, { outcome: "ok" }>]: Extract<ToolCallOutput, { outcome: "ok" }>[K] } = {
         outcome: "ok",
         excerpt,

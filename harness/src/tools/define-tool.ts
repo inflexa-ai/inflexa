@@ -150,7 +150,12 @@ export function withToolCallRecord<T extends object, R>(value: T, record: R): Wi
     return { ...value, [toolCallRecordKey]: record };
 }
 
-/** Read the call record that a tool ok value carries, or `undefined` when it carries none. */
+/** Put a call record on the failure of a call that changed something before it failed. The failure keeps its identity and its type. */
+export function withCallRecordOnFailure<E extends object, R>(failure: E, record: R): WithToolCallRecord<E, R> {
+    return Object.assign(failure, { [toolCallRecordKey]: record });
+}
+
+/** Read the call record that an ok value or a failure carries, or `undefined` when it carries none. */
 export function readToolCallRecord(value: unknown): unknown {
     if (typeof value !== "object" || value === null) return undefined;
     return toolCallRecordKey in value ? value[toolCallRecordKey] : undefined;
@@ -230,7 +235,7 @@ export type Tool<Input = unknown, Output = unknown> = {
      * See {@link ToolDefinition.foldCallRecord}. The record arrives untyped: the
      * loop passes back only what the `execute` of the same tool attached.
      */
-    foldCallRecord?(record: unknown, by: AnsweredBy, session: AgentSession): void;
+    foldCallRecord?(record: unknown, by: AnsweredBy, session: AgentSession, callId: string): void;
     /** See {@link ToolDefinition.approval}. Absent when the call of the tool never needs the decision of a user. */
     approval?(input: Input, ctx: ToolApprovalContext): AskRequest | undefined | Promise<AskRequest | undefined>;
     /** See {@link ToolDefinition.startsWorkflow}. */
@@ -349,15 +354,18 @@ export type ToolDefinition<Schema extends z.ZodType<z.output<Schema>>, Output, O
      * The loop runs the hook after each round, in the order of the tool
      * calls, on the first run and on each replay alike. Thus state that a
      * replay rebuilds from scratch sees the same records in the same order. A
-     * call with no record never reaches it. A failed call has a record only
-     * when it met a failure of the host: `execute` then throws that failure
-     * with the record under `toolCallRecordKey`. `session` is the session of
-     * the loop, the same one that the call got.
+     * call with no record never reaches it. A call that failed after it changed
+     * something puts its record on the `ToolError` or on the thrown error
+     * (`withCallRecordOnFailure`). `session` is the session of
+     * the loop, the same one that the call got. `callId` is the id of the call,
+     * and the call of a script gives its own id to each nested record. Thus a
+     * tool that records a command is an `ownStep` tool, because the id names
+     * one command.
      *
      * The hook is synchronous. It must never fail a call: the call has settled,
      * and its result may already be cached. The loop logs a throw and goes on.
      */
-    readonly foldCallRecord?: (record: ToolCallRecordOf<Output>, by: AnsweredBy, session: AgentSession) => void;
+    readonly foldCallRecord?: (record: ToolCallRecordOf<Output>, by: AnsweredBy, session: AgentSession, callId: string) => void;
     /**
      * The approval that a call needs, decided from its input before `execute` runs. The hook gives the request that
      * a surface shows the user, or nothing when the call runs with no question. It can read the disk and the

@@ -20,7 +20,7 @@ import { NOT_RUN_TOOL_RESULT, STOPPED_TOOL_RESULT } from "../../memory/tool-call
 import { createAiSdkProvider } from "../../providers/ai-sdk.js";
 import { modelFailureOf } from "../../providers/errors.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
-import { defineTool, withToolCallRecord, withToolResultImages, type Tool, type ToolError } from "../../tools/define-tool.js";
+import { defineTool, withCallRecordOnFailure, withToolCallRecord, withToolResultImages, type Tool, type ToolError } from "../../tools/define-tool.js";
 import { viewCode, viewFields, viewJson, viewText, type ToolCallView } from "../../tools/tool-view.js";
 import { createEditFileTool } from "../../tools/workspace/edit-file.js";
 import { createWorkspaceMutator } from "../../tools/workspace/mutator.js";
@@ -883,6 +883,32 @@ describe("runLoop — tool results", () => {
 
         expect(folded).toEqual([{ lineage: "exec-1" }]);
         expect(promptToolResults(calls[1])).toEqual([{ type: "json", value: { shown: "yes" } }]);
+    });
+
+    it.each<[string, (failure: object) => Promise<Result<never, ToolError>>]>([
+        ["gives", (failure) => Promise.resolve(err(Object.assign(failure, { error: "E".repeat(50_000), retryable: false })))],
+        ["throws", (failure) => Promise.reject(Object.assign(new Error("E".repeat(50_000)), failure))],
+    ])("gives the call record of a call that %s an error to its tool, also when the text of the error is cut", async (_name, fail) => {
+        const folded: unknown[] = [];
+        const failing = defineTool({
+            id: "failing",
+            description: "Changes a file, then fails.",
+            inputSchema: z.object({}),
+            view: "none",
+            describeCall: "none",
+            execute: () => fail(withCallRecordOnFailure({}, { lineage: "write-1" })),
+            foldCallRecord: (record) => {
+                folded.push(record);
+            },
+        });
+        const { provider, calls } = scriptedModel([callTools(toolCall("c1", "failing", {})), reply([text("done")])]);
+
+        await runLoop(agentWith([failing]), [user("go")], makeSession(), options(provider, recordingEmit().emit));
+
+        expect(folded).toEqual([{ lineage: "write-1" }]);
+        const shown = JSON.stringify(promptToolResults(calls[1]));
+        expect(shown).toStartWith('[{"type":"error-text","value":"[Tool result cut: ');
+        expect(shown).not.toContain("write-1");
     });
 
     it("drops the pictures for a wire with no picture in a tool result, tells the model that it saw none, and warns with the count", async () => {

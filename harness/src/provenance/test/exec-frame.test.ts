@@ -7,12 +7,28 @@
 import { describe, expect, test } from "bun:test";
 
 import { ProvenanceCollector } from "../collector.js";
-import { feedExecFrame } from "../exec-frame.js";
+import { feedExecFrame, framePaths } from "../exec-frame.js";
 import type { Logger, LogFields } from "../../lib/logger.js";
 import type { ProvenanceFrame } from "../../sandbox/types.js";
 import { presentAt } from "../../lib/present.js";
 
 const MOUNT = "/a1";
+
+/** The inputs of a step whose one command read `path`. */
+function refsOfRead(path: string): ReturnType<ProvenanceCollector["getTrackedInputs"]> {
+    const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
+    feedExecFrame({
+        callId: "c1",
+        by: { model: "test-model" },
+        collector,
+        mountRoot: MOUNT,
+        command: ["python3", "scripts/x.py"],
+        exitCode: 0,
+        durationMs: 5,
+        provenance: { disabled: false, reads: [{ path, layers: ["python"] }], writes: [], deletes: [] },
+    });
+    return collector.getTrackedInputs();
+}
 
 describe("feedExecFrame", () => {
     test("data read + output write yields a command record with an analysis input + script", () => {
@@ -27,6 +43,7 @@ describe("feedExecFrame", () => {
         };
 
         feedExecFrame({
+            callId: "c1",
             by: { model: "test-model" },
             collector,
             mountRoot: MOUNT,
@@ -52,10 +69,39 @@ describe("feedExecFrame", () => {
         expect(presentAt(dataInputs, 0).fileId).toBe("uuid-1");
     });
 
+    test("the act holds each path one time with each of its layers, and the paths of the frame hold a removed one too", () => {
+        const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
+        const provenance: ProvenanceFrame = {
+            disabled: false,
+            reads: [
+                { path: "/a1/runs/r/s/x.csv", layers: ["inotify"] },
+                { path: "/a1/runs/r/s/./x.csv", layers: ["python", "inotify"] },
+            ],
+            writes: [{ path: "/a1/runs/r/s/y.csv", layers: ["preload"] }],
+            deletes: [{ path: "/a1/runs/r/s/z.csv", layers: ["inotify"] }],
+        };
+        const looks = { "runs/r/s/x.csv": "file:1" } as const;
+
+        const command = ["python3", "x.py"];
+        feedExecFrame({ callId: "c1", by: { model: "test-model" }, collector, mountRoot: MOUNT, command, exitCode: 0, durationMs: 5, provenance, looks });
+
+        expect(framePaths(MOUNT, provenance)).toEqual(["runs/r/s/x.csv", "runs/r/s/y.csv", "runs/r/s/z.csv"]);
+        expect(collector.getActs()).toMatchObject([
+            {
+                looks,
+                files: {
+                    reads: [{ path: "runs/r/s/x.csv", layers: ["inotify", "python"] }],
+                    writes: [{ path: "runs/r/s/y.csv", layers: ["preload"] }],
+                },
+            },
+        ]);
+    });
+
     test("records no script when the caller resolved none, and never guesses one from the argv", () => {
         const collector = new ProvenanceCollector({ stepId: "tmm", runId: "run-001" });
 
         feedExecFrame({
+            callId: "c1",
             by: { model: "test-model" },
             collector,
             mountRoot: MOUNT,
@@ -76,6 +122,7 @@ describe("feedExecFrame", () => {
         });
 
         feedExecFrame({
+            callId: "c1",
             by: { model: "test-model" },
             collector,
             mountRoot: "/a1",
@@ -100,22 +147,7 @@ describe("feedExecFrame", () => {
         // A path no hook should have let through. Prepending the mount root
         // would forge the in-tree name `/a1/etc/passwd`, and reconcile
         // (`attestInputs`) would judge the wrong path.
-        const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
-        feedExecFrame({
-            by: { model: "test-model" },
-            collector,
-            mountRoot: MOUNT,
-            command: ["python3", "scripts/x.py"],
-            exitCode: 0,
-            durationMs: 5,
-            provenance: {
-                disabled: false,
-                reads: [{ path: "/etc/passwd", layers: ["preload"] }],
-                writes: [],
-                deletes: [],
-            },
-        });
-        const refs = collector.getTrackedInputs();
+        const refs = refsOfRead("/etc/passwd");
         expect(refs).toHaveLength(1);
         expect(presentAt(refs, 0).path).toBe("/etc/passwd");
     });
@@ -123,22 +155,7 @@ describe("feedExecFrame", () => {
     test("separators doubled at the mount boundary collapse to the canonical name", () => {
         // POSIX-wise `/a1//data/x.csv` names `/a1/data/x.csv`; the ref must land
         // on the canonical form so it maps into the host tree and dedups.
-        const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
-        feedExecFrame({
-            by: { model: "test-model" },
-            collector,
-            mountRoot: MOUNT,
-            command: ["python3", "scripts/x.py"],
-            exitCode: 0,
-            durationMs: 5,
-            provenance: {
-                disabled: false,
-                reads: [{ path: "/a1//data/inputs/Lab/counts.csv", layers: ["python"] }],
-                writes: [],
-                deletes: [],
-            },
-        });
-        const refs = collector.getTrackedInputs();
+        const refs = refsOfRead("/a1//data/inputs/Lab/counts.csv");
         expect(refs).toHaveLength(1);
         expect(presentAt(refs, 0).path).toBe("/a1/data/inputs/Lab/counts.csv");
         expect(presentAt(refs, 0).source).toBe("input");
@@ -147,7 +164,15 @@ describe("feedExecFrame", () => {
     test("missing frame degrades to no inputs without throwing", () => {
         const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
         expect(() =>
-            feedExecFrame({ by: { model: "test-model" }, collector, mountRoot: "/a1", command: ["python3", "-c", "print(1)"], exitCode: 0, durationMs: 5 }),
+            feedExecFrame({
+                callId: "c1",
+                by: { model: "test-model" },
+                collector,
+                mountRoot: "/a1",
+                command: ["python3", "-c", "print(1)"],
+                exitCode: 0,
+                durationMs: 5,
+            }),
         ).not.toThrow();
         // No writes in the frame → no output records, and no inputs tracked.
         expect(collector.getRecords()).toHaveLength(0);
@@ -157,6 +182,7 @@ describe("feedExecFrame", () => {
     test("disabled frame degrades to no inputs", () => {
         const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
         feedExecFrame({
+            callId: "c1",
             by: { model: "test-model" },
             collector,
             mountRoot: "/a1",
@@ -168,10 +194,33 @@ describe("feedExecFrame", () => {
         expect(collector.getAnalysisInputs()).toHaveLength(0);
     });
 
+    test.each([{ disabled: true }, { disabled: false, truncated: true }])(
+        "the report of an absent list holds no command line, because it can have a password: %j",
+        (flags) => {
+            const collector = new ProvenanceCollector({ stepId: "tmm", runId: "run-001" });
+            const { logger, warnings } = recordingLogger();
+            const provenance = { ...flags, reads: [], writes: [], deletes: [] };
+            feedExecFrame({
+                callId: "c1",
+                by: { model: "test-model" },
+                collector,
+                mountRoot: "/a1",
+                command: ["psql --password=hunter2"],
+                exitCode: 0,
+                durationMs: 5,
+                provenance,
+                logger,
+            });
+            expect(warnings).toMatchObject([{ fields: { callId: "c1" } }]);
+            expect(JSON.stringify(warnings)).not.toContain("hunter2");
+        },
+    );
+
     test("a list that passed the limit is reported, not silently emptied", () => {
         const collector = new ProvenanceCollector({ stepId: "tmm", runId: "run-001" });
         const { logger, warnings } = recordingLogger();
         feedExecFrame({
+            callId: "c1",
             by: { model: "test-model" },
             collector,
             mountRoot: "/a1",
@@ -195,6 +244,7 @@ describe("feedExecFrame", () => {
             );
         }
         feedExecFrame({
+            callId: "c1",
             by: { model: "test-model" },
             collector,
             mountRoot: "/a1",
@@ -218,6 +268,7 @@ describe("feedExecFrame", () => {
         const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
         const { logger, warnings } = recordingLogger();
         feedExecFrame({
+            callId: "c1",
             by: { model: "test-model" },
             collector,
             mountRoot: "/a1",
@@ -228,13 +279,13 @@ describe("feedExecFrame", () => {
             logger,
         });
         expect(warnings).toHaveLength(1);
-        expect(presentAt(warnings, 0).fields).toMatchObject({ command: "python3" });
+        expect(presentAt(warnings, 0).fields).toMatchObject({ callId: "c1" });
     });
 
     test("an absent frame is not reported — nothing claims to have captured anything", () => {
         const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
         const { logger, warnings } = recordingLogger();
-        feedExecFrame({ by: { model: "test-model" }, collector, mountRoot: "/a1", command: ["ls"], exitCode: 0, durationMs: 1, logger });
+        feedExecFrame({ callId: "c1", by: { model: "test-model" }, collector, mountRoot: "/a1", command: ["ls"], exitCode: 0, durationMs: 1, logger });
         expect(warnings).toHaveLength(0);
     });
 });
@@ -262,6 +313,7 @@ describe("feedExecFrame — undeclared same-run siblings", () => {
         const { logger, warnings } = recordingLogger();
 
         feedExecFrame({
+            callId: "c1",
             by: { model: "test-model" },
             collector,
             mountRoot: MOUNT,
@@ -291,6 +343,7 @@ describe("feedExecFrame — undeclared same-run siblings", () => {
         const { logger, warnings } = recordingLogger();
         const feedOnce = (path: string) =>
             feedExecFrame({
+                callId: "c1",
                 by: { model: "test-model" },
                 collector,
                 mountRoot: MOUNT,
@@ -313,6 +366,7 @@ describe("feedExecFrame — undeclared same-run siblings", () => {
 
         expect(() =>
             feedExecFrame({
+                callId: "c1",
                 by: { model: "test-model" },
                 collector,
                 mountRoot: MOUNT,
@@ -345,6 +399,7 @@ describe("feedExecFrame — undeclared same-run siblings", () => {
         const collector = new ProvenanceCollector({ stepId: "T2S2", runId: "run-9", dependsOn: ["T1S1"] });
 
         feedExecFrame({
+            callId: "c1",
             by: { model: "test-model" },
             collector,
             mountRoot: MOUNT,
@@ -370,6 +425,7 @@ describe("feedExecFrame — undeclared same-run siblings", () => {
         const collector = new ProvenanceCollector({ stepId: "T2S2", runId: "run-9", dependsOn: [] });
 
         feedExecFrame({
+            callId: "c1",
             by: { model: "test-model" },
             collector,
             mountRoot: MOUNT,
@@ -393,6 +449,7 @@ describe("feedExecFrame — undeclared same-run siblings", () => {
         const collector = new ProvenanceCollector({ stepId: "de", runId: "run-9", dependsOn: ["qc"] });
 
         feedExecFrame({
+            callId: "c1",
             by: { model: "test-model" },
             collector,
             mountRoot: MOUNT,

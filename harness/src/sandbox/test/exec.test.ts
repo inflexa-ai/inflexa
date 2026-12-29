@@ -9,8 +9,9 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 
 import { EXEC_STREAM_BYTE_CAP } from "../../tools/workspace/result-bounds.js";
-import { ExecTimeoutError, runExec, type ExecAccess, type ExecDeps } from "../exec.js";
+import { ExecTimeoutError, hasCommandStarted, runExec, type ExecAccess, type ExecDeps } from "../exec.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
+import { toThrowable } from "../../lib/result.js";
 import { errorMessageOf } from "../../lib/thrown.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { PROBE_AFTER_UNAVAILABLE_POLLS } from "../liveness.js";
@@ -96,6 +97,13 @@ function tickingClock(stepMs = 1000) {
 }
 
 const completed = { status: "completed", events: [], cursor: 0, result: okResult };
+
+/** The error that an exec ends with. */
+function failureOf(run: Promise<ExecResult>): Promise<Error> {
+    return run.then(() => {
+        throw new Error("the exec ended with a result");
+    }, toThrowable);
+}
 
 const MIB = 1024 * 1024;
 
@@ -201,7 +209,9 @@ describe("the size of an answer", () => {
     test("fails the command when an answer passes 64 MiB before its result", async () => {
         const { fetch, taken } = streamingSandbox('{"status":"running","events":[', ENTRY, 1_000_000, "]}");
 
-        await expect(runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, { ...BASE, fetch })).rejects.toThrow("passed 64 MiB");
+        const failure = await failureOf(runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, { ...BASE, fetch }));
+        expect(failure.message).toContain("passed 64 MiB");
+        expect(hasCommandStarted(failure)).toBe(true);
         // The second poll asks for no event.
         expect(taken()).toBeLessThan(2 * 66 * MIB);
     });
@@ -250,7 +260,9 @@ describe("the submit", () => {
             },
             { preconnect: fetch.preconnect },
         );
-        await expect(runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, { ...BASE, fetch: failing })).rejects.toThrow("503");
+        const failure = await failureOf(runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, { ...BASE, fetch: failing }));
+        expect(failure.message).toContain("503");
+        expect(hasCommandStarted(failure)).toBe(false);
         expect(seen).toHaveLength(1);
     });
 
@@ -267,6 +279,7 @@ describe("the submit", () => {
         });
 
         expect(result.syntheticFailure?.reason).toBe("sandbox-dead");
+        expect(result.hasStarted).toBe(false);
         expect(result.execId).toBe(EXEC_ID);
     });
 
@@ -287,7 +300,9 @@ describe("the submit", () => {
             isAlive: () => Promise.resolve({ alive: true }),
         });
 
-        await expect(run).rejects.toThrow("fetch failed");
+        const failure = await failureOf(run);
+        expect(failure.message).toContain("fetch failed");
+        expect(hasCommandStarted(failure)).toBe(false);
     });
 
     test("the poll URL escapes the colons of the exec id", async () => {
@@ -323,6 +338,7 @@ describe("the exec token", () => {
         const result = await runExec(untokened, EXEC_ID, REQUEST, () => {}, DEADLINE, { ...execDeps, fetch: sandbox(["unavailable"], seen) });
 
         expect(result.syntheticFailure).toEqual({ reason: "sandbox-no-exec-token" });
+        expect(result.hasStarted).toBe(false);
         expect(result.exitCode).toBeNull();
         expect(seen).toEqual([]);
     });
@@ -336,7 +352,9 @@ describe("the exec token", () => {
 
         // The ticking clock bounds the loop, thus the test ends on a timeout if the refusal does not end the exec.
         const { execDeps } = tickingClock();
-        await expect(runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, { ...execDeps, fetch: refusing })).rejects.toThrow("exec token");
+        const failure = await failureOf(runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, { ...execDeps, fetch: refusing }));
+        expect(failure.message).toContain("exec token");
+        expect(hasCommandStarted(failure)).toBe(true);
     });
 });
 
@@ -502,9 +520,9 @@ describe("the poll loop", () => {
 
     test("an unreachable sandbox keeps polling until the deadline, then times out", async () => {
         const { execDeps } = tickingClock();
-        await expect(runExec(REF, EXEC_ID, REQUEST, () => {}, NOW_MS + 3000, { ...BASE, ...execDeps, fetch: sandbox(["unavailable"]) })).rejects.toBeInstanceOf(
-            ExecTimeoutError,
-        );
+        const failure = await failureOf(runExec(REF, EXEC_ID, REQUEST, () => {}, NOW_MS + 3000, { ...BASE, ...execDeps, fetch: sandbox(["unavailable"]) }));
+        expect(failure).toBeInstanceOf(ExecTimeoutError);
+        expect(hasCommandStarted(failure)).toBe(true);
     });
 });
 
@@ -524,6 +542,7 @@ describe("the liveness escalation", () => {
             },
         });
         expect(result.syntheticFailure?.reason).toBe("sandbox-dead");
+        expect(result.hasStarted).toBeUndefined();
         expect(result.execId).toBe(EXEC_ID);
         expect(probes).toBe(1);
         expect(clock.nowMs).toBeLessThan(DEADLINE - 30_000);
@@ -685,6 +704,18 @@ describe("the resource usage frame", () => {
     });
 });
 
+test("a path with a NUL in the list of files costs only its own entry (scenario: A path with a NUL)", async () => {
+    const entries = ["/a/x\0.csv", "/a/y.csv"].map((path) => ({ path, layers: ["python"] }));
+    const result = { ...okResult, provenance: { disabled: false, reads: entries, writes: entries, deletes: entries } };
+    const { provenance } = await runExec(REF, EXEC_ID, REQUEST, () => {}, DEADLINE, {
+        ...BASE,
+        fetch: sandbox([{ status: "completed", events: [], cursor: 0, result }]),
+    });
+
+    const kept = [{ path: "/a/y.csv", layers: ["python"] }];
+    expect(provenance).toEqual({ disabled: false, reads: kept, writes: kept, deletes: kept });
+});
+
 describe("the access of the host", () => {
     type Answer = "confirms" | "outage" | "refuses";
     type Outcome = { readonly result?: ExecResult; readonly error?: unknown };
@@ -781,6 +812,7 @@ describe("the access of the host", () => {
             (elapsed) => (elapsed < 30_000 ? running([event(1)], 1) : { ...completed, events: [event(1), event(2)], cursor: 2 }),
         );
         expect(outcome).toEqual({ error: REFUSED });
+        expect(hasCommandStarted(REFUSED)).toBe(true);
         expect(endedAtMs).toBe(30_000);
         expect(emitted).toEqual([{ n: 1, atMs: 0 }]);
     });

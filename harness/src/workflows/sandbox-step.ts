@@ -80,6 +80,7 @@ import { readStepFiles, type StepFiles } from "../execution/artifact-registratio
 import { inferArtifactType, type ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { StepSummary } from "../schemas/step-summary.js";
 import type { SandboxLeases } from "../sandbox/leases.js";
+import { createFileLooks } from "../workspace/file-looks.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { HARNESS_PRIVATE_DIR, STEP_SUMMARY_FILE, STEP_WORK_DIR, runStepDir, type ResolveWorkspaceRoot } from "../workspace/paths.js";
 import { isItemPath } from "../state/file-rows.js";
@@ -95,7 +96,9 @@ import {
     writeStepNotes,
     type StepFileMetadata,
 } from "../execution/post-step-pipeline.js";
+import { keepStepFacts } from "../execution/step-facts.js";
 import { ProvenanceCollector } from "../provenance/collector.js";
+import type { ProvFactKeeper } from "../provenance/recorder.js";
 import { blockerOf, createStepReportTool } from "../tools/sandbox/report-blocker.js";
 import { createSubmitStepSummaryTool, SUBMIT_STEP_SUMMARY_TOOL_ID } from "../tools/sandbox/submit-step-summary.js";
 import type { AgentInstances } from "../agents/instances.js";
@@ -349,6 +352,8 @@ export type SandboxStepDeps = {
     readonly services: CatalogServices;
     /** The deps of the step agent that do not change from step to step. */
     readonly agentDeps: StepAgentDeps;
+    /** Keeps what the step made. Absent: the host has no log. */
+    readonly provRecorder?: ProvFactKeeper;
     /** The agent instances: a step is an instance under the run agent of its run. Absent: the step has no `ask` and no `progress`. */
     readonly instances?: AgentInstances;
     /**
@@ -577,6 +582,8 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
 
     // (3) runLoop — the harness loop, each call a durable step.
     const fileMetadata = createFileMetadataCell();
+    const workspaceRoot = await deps.resolveWorkspaceRoot(input.analysisId);
+    const lookAtFiles = deps.provRecorder === undefined ? undefined : createFileLooks({ root: workspaceRoot, folder: runStepDir(input.runId, input.stepId) });
     const stepAgentDeps: SandboxAgentDeps = {
         ...deps.agentDeps,
         lineageCollector,
@@ -585,10 +592,11 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         toolOutputStore: deps.toolOutputStore,
         step: {
             lease,
-            workspaceRoot: await deps.resolveWorkspaceRoot(input.analysisId),
+            workspaceRoot,
             analysisId: input.analysisId,
             allowedWritePrefix: writePrefix,
             template: input.template,
+            lookAtFiles,
         },
     };
     // A step has no person: an attached credential that needs a sign-in pauses the step, and a resume builds again.
@@ -1037,7 +1045,15 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                 if (registration.isOk()) {
                     const { notStored, ...files } = registration.value;
                     registeredFiles = files;
-                    const kept = new Set(files.entries.flatMap((entry) => (entry.kind === "file" ? [entry.file] : entry.members)).map(({ path }) => path));
+                    const keptFiles = files.entries.flatMap((entry) => (entry.kind === "file" ? [entry.file] : entry.members));
+                    const { analysisId, runId, stepId } = input;
+                    await keepStepFacts(
+                        { recorder: deps.provRecorder, lookAtFiles, logger },
+                        { analysisId, runId, stepId },
+                        lineageCollector.getActs(),
+                        keptFiles,
+                    );
+                    const kept = new Set(keptFiles.map(({ path }) => path));
                     return { kind: "registered", notStored, dropped: registrationManifest.flatMap(({ path }) => (kept.has(path) ? [] : [path])) };
                 }
                 const failure = registration.error;

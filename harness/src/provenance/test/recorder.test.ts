@@ -252,6 +252,20 @@ describe("a kept fact", () => {
     });
 });
 
+describe("a long list of facts", () => {
+    test("goes to the store in pages, and its order stays (scenarios: A step with many files, A fact above the size of a page)", async () => {
+        const small = Array.from({ length: 1_201 }, (_, index) => reads(`s${String(index)}`));
+        const facts = [...small.slice(0, 800), started({ planSummary: "x".repeat(9 * 1024 * 1024) }), ...small.slice(800)];
+        (await recorderOf().record(facts))._unsafeUnwrap();
+
+        const { rows } = await pool.query<{ event_id: string }>("SELECT event_id FROM cortex_prov_events ORDER BY seq");
+        expect(rows.map(({ event_id }) => event_id)).toEqual(facts.map(idOf));
+        // Each page is a transaction of its own.
+        const pages = await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM cortex_prov_events GROUP BY xmin::text ORDER BY min(seq)");
+        expect(pages.rows.map(({ n }) => n)).toEqual([500, 300, 1, 401]);
+    });
+});
+
 describe("a defect of a fact", () => {
     test("One fact of a list has no correct content: a gap with its number", async () => {
         const facts = [started(), reads("s1", "\ud800"), reads("s2")] as const;

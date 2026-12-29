@@ -229,7 +229,7 @@ describe("write_file tool", () => {
         // A replay returns the cached value and folds its record again, into fresh process state.
         const foldCallRecord = tool.foldCallRecord?.bind(tool);
         if (foldCallRecord === undefined) throw new Error("the tool folds no call record");
-        foldCallRecord(readToolCallRecord(out), { model: "test-model" }, ctx.session);
+        foldCallRecord(readToolCallRecord(out), { model: "test-model" }, ctx.session, "test-tool-call");
         const records = collector.getRecords();
         expect(records.map((record) => record.outputPath)).toEqual(["work/output/replay.txt"]);
         expect(presentAt(records, 0).outputHash).toBe(computeSha256(Buffer.from("v1", "utf8")));

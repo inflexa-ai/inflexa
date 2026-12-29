@@ -9,8 +9,9 @@
  *
  * `redactSecretForms`, `redactSecretFields`, and `redactSecretAssignments` are
  * the value-only rules: only the shown values of a tool call (`loop/tool-value.ts`)
- * get them. They are name-based rules that would mark prose and sequences in a
- * user message. The model reads the unchanged result.
+ * and the texts of the provenance log (`provenance/entry-text.ts`) get them. They
+ * are name-based rules that would mark prose and sequences in a user message. The
+ * model reads the unchanged result.
  */
 
 import { toUSVString } from "node:util";
@@ -593,7 +594,7 @@ const SECRET_NAME_WORDS: readonly string[] = [
     "cookie",
 ];
 
-function isSecretName(name: string): boolean {
+export function isSecretName(name: string): boolean {
     const folded = name.toLowerCase().replaceAll("_", "").replaceAll("-", "");
     return SECRET_NAME_WORDS.some((word) => folded.endsWith(word));
 }
@@ -676,7 +677,7 @@ const PRIVATE_KEY_LINE = /-----(BEGIN|END) [A-Z0-9 ]{0,40}PRIVATE KEY-----/g;
  * the text. An end line with no begin line before it hides the text from the start of the text, or from the end of the
  * block before it, because a window or a cut can start inside a block.
  */
-function redactPrivateKeyBlocks(text: string): string {
+export function redactPrivateKeyBlocks(text: string): string {
     let out = "";
     let copied = 0;
     let blockStart = -1;

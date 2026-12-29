@@ -19,6 +19,7 @@ import type { ExecuteAnalysisFinalStatus } from "../workflows/execute-analysis.j
 import { runStepDir } from "../workspace/paths.js";
 import { PROJECT_ROOT } from "../workspace/read-access.js";
 import type { AnsweredBy } from "./answered-by.js";
+import { entryCommandLine, entryTemplate, entryText } from "./entry-text.js";
 import { callKeyOf, hashOf, idText, setOf } from "./event-id.js";
 import { type DownloadedFile, type FileRead, type NamedFile, sourceOf, type WrittenFile } from "./file-name.js";
 import type { TemplateRender } from "./types.js";
@@ -221,11 +222,16 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
             return { ...ofRun(fact, "approved"), event: () => ({ type: "plan_approved", ...byPerson(fact.userId), approval }) };
         }
         case "run_started": {
-            const { runId, userId, planSummary, indexRootIds, atMs } = fact;
+            const { runId, userId, indexRootIds, atMs } = fact;
             if (userId === null || userId === "") return { ...ofRun(fact, "started"), event: "no-person" };
             const folders = indexRootIds === "unknown" ? indexRootIds : indexRootIds.map((id) => `${PROJECT_ROOT}/${id}` as const);
-            const run = { runId, planSummary, startedAtMs: atMs, folders };
-            return { ...ofRun(fact, "started"), event: () => ({ type: "run_started", analysisId, actor: actors.starterOf(userId), run }) };
+            return {
+                ...ofRun(fact, "started"),
+                event: () => {
+                    const planSummary = fact.planSummary === undefined ? undefined : entryText(fact.planSummary);
+                    return { type: "run_started", analysisId, actor: actors.starterOf(userId), run: { runId, planSummary, startedAtMs: atMs, folders } };
+                },
+            };
         }
         case "run_completed": {
             const { runId, status, durationMs, atMs } = fact;
@@ -251,22 +257,25 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
             const { command, args, exitCode, durationMs, scriptPath, outputs, inputs } = fact;
             return {
                 ...ofStep(fact, `command:${hashOf(fact.callId)}`),
-                event: () => ({
-                    type: "command_executed",
-                    ...byStep(fact),
-                    ...madeBy(fact),
-                    command: {
-                        kind: "command",
-                        callKey: callKeyOf(fact),
-                        command,
-                        args: args && [...args],
-                        exitCode,
-                        durationMs,
-                        scriptPath,
-                        outputs: [...outputs],
-                        inputs: inputs.map((input) => ({ ...input, source: isOfStep(input, fact) ? "own" : sourceOf(input) })),
-                    },
-                }),
+                event: () => {
+                    const [program = "", ...words] = entryCommandLine([command, ...(args ?? [])]);
+                    return {
+                        type: "command_executed",
+                        ...byStep(fact),
+                        ...madeBy(fact),
+                        command: {
+                            kind: "command",
+                            callKey: callKeyOf(fact),
+                            command: program,
+                            args: words,
+                            exitCode,
+                            durationMs,
+                            scriptPath,
+                            outputs: [...outputs],
+                            inputs: inputs.map((input) => ({ ...input, source: isOfStep(input, fact) ? "own" : sourceOf(input) })),
+                        },
+                    };
+                },
             };
         }
         case "step_file_written": {
@@ -278,8 +287,8 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
                 const written = { ...file, producer: "command" } as const;
                 return { ...name, event: () => ({ type: "file_written", ...byStep(fact), model, file: written, generation: by }) };
             }
-            const { callId, tool, template } = by;
-            const call = { callKey: callKeyOf({ ...fact, callId }), invocationId: callId, tool, template };
+            const { callId, tool } = by;
+            const call = { callKey: callKeyOf({ ...fact, callId }), invocationId: callId, tool, template: by.template && entryTemplate(by.template) };
             const written = { ...file, producer: "file_tool" } as const;
             return { ...name, event: () => ({ type: "file_written", ...byStep(fact), ...madeBy(by), file: written, generation: "call", call }) };
         }
@@ -292,8 +301,8 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
             };
         }
         case "turn_file_written": {
-            const { file, tool, template } = fact;
-            const call = { ...callRefOf(fact), tool, template };
+            const { file, tool } = fact;
+            const call = { ...callRefOf(fact), tool, template: fact.template && entryTemplate(fact.template) };
             const written = { ...file, producer: "file_tool" } as const;
             return {
                 ...ofCall(fact, `file:${hashOf(file.path, file.hash)}`),
@@ -348,8 +357,11 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
             };
         }
         case "report_title_set": {
-            const { threadId, title } = fact;
-            return { ...ofCall(fact, "title"), event: () => ({ type: "report_title_set", ...byCall(fact), title: { threadId, title } }) };
+            const { threadId } = fact;
+            return {
+                ...ofCall(fact, "title"),
+                event: () => ({ type: "report_title_set", ...byCall(fact), title: { threadId, title: entryText(fact.title) } }),
+            };
         }
         case "report_derivation_run": {
             const { threadId, outputPath, outputHash, scriptHash, sources } = fact;

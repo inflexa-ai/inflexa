@@ -21,6 +21,7 @@ import type { ChatProvider, EmbeddingProvider } from "../../providers/types.js";
 import type { BoundLease } from "../../sandbox/leases.js";
 import type { ExtendAnalysisFarm, ToolchainSource } from "../../sandbox/types.js";
 import type { Tool } from "../../tools/define-tool.js";
+import type { LookAtFiles } from "../../workspace/file-looks.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { ProvenanceCollector as LineageCollector } from "../../provenance/collector.js";
 import { createWorkspaceReadLineage, type WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
@@ -76,6 +77,8 @@ export type SandboxStepCoords = {
     readonly allowedWritePrefix: string;
     /** The template of a template step, from the durable step input. Absent for an open step. */
     readonly template?: StepTemplate;
+    /** The looks at the files of the step after each write and each command. Absent on a host with no provenance log. */
+    readonly lookAtFiles?: LookAtFiles;
 };
 
 /** The shared dependency graph every sandbox agent draws from. */
@@ -163,6 +166,7 @@ function buildWorkspaceTools(deps: SandboxAgentDeps, readOnly: boolean, readLine
               analysisId: step.analysisId,
               workingDir: step.allowedWritePrefix,
               lineageCollector,
+              lookAtFiles: step.lookAtFiles,
           });
     const mutateTools = mutator
         ? [
@@ -184,6 +188,7 @@ function buildWorkspaceTools(deps: SandboxAgentDeps, readOnly: boolean, readLine
                       workspaceFs,
                       lineageCollector,
                       mountRoot: `/${step.analysisId}`,
+                      lookAtFiles: step.lookAtFiles,
                       farmLockFile: deps.farmLockFile,
                       imagePackagesFile: deps.imagePackagesFile,
                       logger: deps.logger,
@@ -200,6 +205,7 @@ function buildWorkspaceTools(deps: SandboxAgentDeps, readOnly: boolean, readLine
             defaultCwd: workingDir,
             lineageCollector,
             mountRoot: `/${step.analysisId}`,
+            lookAtFiles: step.lookAtFiles,
         }),
         ...mutateTools,
         ...runTemplate,

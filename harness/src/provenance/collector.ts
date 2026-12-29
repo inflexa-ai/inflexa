@@ -12,8 +12,9 @@
 import type { AnsweredBy } from "./answered-by.js";
 import { RESERVED_RESOURCE_ID } from "../auth/scope.js";
 import type { ArtifactRecord } from "../execution/artifact-record.js";
+import type { FileLooks } from "../workspace/file-looks.js";
 import { isSafeId } from "../workspace/paths.js";
-import type { ProvenanceRecord, InputContent, InputRef, InputSource, Producer } from "./types.js";
+import type { ProvenanceRecord, InputContent, InputRef, InputSource, Producer, TemplateRender } from "./types.js";
 
 /** A single observed write from the provenance frame.
  *
@@ -33,6 +34,39 @@ export type ObservedWrite = {
     /** File size in bytes. */
     size: number;
 };
+
+/** `looks`: what was at the paths of the act directly after it. Absent on a host with no provenance log. */
+type ActCall = { readonly callId: string; readonly by: AnsweredBy; readonly looks?: FileLooks };
+
+/** A path that a capture reported, and the layers of the capture that saw it. Only `inotify` watches folders. Each other layer runs inside the processes of the command. */
+export type FileUse = { readonly path: string; readonly layers: readonly string[] };
+
+/** A write of a file tool, with the bytes that landed. `path` is relative to the analysis. */
+export type ToolWriteAct = ActCall & {
+    readonly kind: "tool_write";
+    readonly tool: string;
+    readonly path: string;
+    readonly hash: string;
+    readonly size: number;
+    readonly template?: TemplateRender;
+};
+
+export type CommandAct = ActCall & {
+    readonly kind: "command";
+    readonly command: string;
+    readonly args: readonly string[];
+    readonly exitCode: number;
+    readonly durationMs?: number;
+    readonly scriptPath?: string;
+    /**
+     * The paths are relative to the analysis, or absolute outside its tree. `null` when nobody knows the files of the command. A
+     * capture misses changes, thus an absent path is no proof that the command did not change it.
+     */
+    readonly files: { readonly reads: readonly FileUse[]; readonly writes: readonly FileUse[] } | null;
+};
+
+/** One act of the step that can change its files. */
+export type StepAct = ToolWriteAct | CommandAct;
 
 // ── Input classification ────────────────────────────────────────────
 
@@ -191,6 +225,9 @@ export class ProvenanceCollector {
      */
     private readonly supersededRecords: ProvenanceRecord[] = [];
 
+    /** The loop runs the calls that change something one at a time, thus the order of the acts is the order on the disk. */
+    private readonly acts: StepAct[] = [];
+
     /** Refused read paths already narrated, so the same edge is reported once per step. */
     private readonly narratedRefusals = new Set<string>();
 
@@ -199,6 +236,15 @@ export class ProvenanceCollector {
         this.runId = opts.runId;
         this.dependsOn = opts.dependsOn ?? [];
         this.stepPrefix = `runs/${opts.runId}/${opts.stepId}/`;
+    }
+
+    recordAct(act: StepAct): void {
+        this.acts.push(act);
+    }
+
+    /** Each act of the step, in the order in which they ran. */
+    getActs(): readonly StepAct[] {
+        return this.acts;
     }
 
     /**
@@ -310,7 +356,10 @@ export class ProvenanceCollector {
      * File tool writes are agent-authored content — not derived from input
      * files via execution — so no inputs are attributed.
      */
-    recordFileToolWrite(artifact: ArtifactRecord, by: AnsweredBy): void {
+    recordFileToolWrite(artifact: ArtifactRecord, by: AnsweredBy, looks?: FileLooks): void {
+        const { path, hash, size, template, invocationId: callId, toolName: tool = "unknown" } = artifact;
+        this.recordAct({ kind: "tool_write", callId, by, looks, tool, path, hash, size, template });
+
         // Normalize analysis-relative paths to step-relative (mirroring
         // recordCommandExecution) so file-tool and command records land in one
         // keyspace. Without this the cross-feed last-write-wins unlink dead-fires
@@ -328,7 +377,7 @@ export class ProvenanceCollector {
             outputSize: artifact.size,
             producer: {
                 type: "file_tool",
-                tool: artifact.toolName ?? "unknown",
+                tool,
                 invocationId: artifact.invocationId,
                 by,
                 template: artifact.template,

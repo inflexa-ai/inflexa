@@ -13,13 +13,17 @@ import type { LoopStep } from "../../../loop/run-loop.js";
 import type { ToolCallOutput } from "../../../loop/tool-adapter.js";
 import { ProvenanceCollector } from "../../../provenance/collector.js";
 import { leaseOverClient } from "../../../sandbox/__fixtures__/leases.js";
+import { execPastDeadline, execWithNoToken } from "../../../sandbox/__fixtures__/lost-exec.js";
+import type { SandboxClient } from "../../../sandbox/client.js";
 import type { ExecRequest, ExecResult, SandboxRef } from "../../../sandbox/types.js";
+import type { LookAtFiles } from "../../../workspace/file-looks.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { stepWritePrefix } from "../../../workspace/paths.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 import { readToolCallRecord } from "../../define-tool.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createWorkspaceMutator } from "../../workspace/mutator.js";
+import type { RenderResponse } from "../client.js";
 import { contractAnswer, fakeKnowledgeClient, renderAnswer, SNAPSHOT, substituteRenderAnswer } from "../__fixtures__/fake-client.js";
 import { createRunTemplateTool, hasSuccessfulTemplateRun, RUN_TEMPLATE_TOOL_ID, type TemplateBinding } from "../run-template.js";
 import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
@@ -56,22 +60,34 @@ describe("run_template", () => {
         rmSync(base, { recursive: true, force: true });
     });
 
-    function build(opts: { binding?: TemplateBinding; template?: string; answers?: Parameters<typeof fakeKnowledgeClient>[0]; exitCode?: number } = {}) {
+    type BuildOpts = {
+        binding?: TemplateBinding;
+        template?: string;
+        answers?: Parameters<typeof fakeKnowledgeClient>[0];
+        exitCode?: number;
+        exec?: SandboxClient["exec"];
+        isLeaseHeld?: boolean;
+        lookAtFiles?: LookAtFiles;
+    };
+
+    function build(opts: BuildOpts = {}) {
         const workspaceRoot = join(base, ANALYSIS);
         const workingDir = stepWritePrefix({ workspaceRoot, runId: "run-1", stepId: "T1S2" });
         const collector = new ProvenanceCollector({ stepId: "T1S2", runId: "run-1" });
-        const mutator = createWorkspaceMutator({ workspaceRoot, analysisId: ANALYSIS, workingDir, lineageCollector: collector });
+        const { lookAtFiles } = opts;
+        const mutator = createWorkspaceMutator({ workspaceRoot, analysisId: ANALYSIS, workingDir, lineageCollector: collector, lookAtFiles });
         const fake = fakeKnowledgeClient(opts.answers ?? {});
         const execs: ExecRequest[] = [];
         const result: ExecResult = { execId: "wf:1", exitCode: opts.exitCode ?? 0, stdout: "done\n", stderr: "", durationMs: 7, timedOut: false };
         const lease = leaseOverClient(
             {
-                exec: (_ref, request) => {
+                exec: (ref, request, ...rest) => {
                     execs.push(request);
-                    return Promise.resolve(result);
+                    return opts.exec?.(ref, request, ...rest) ?? Promise.resolve(result);
                 },
             },
             REF,
+            { held: opts.isLeaseHeld },
         );
         const workspaceFs = createWorkspaceFilesystem(
             diskReads({
@@ -89,6 +105,7 @@ describe("run_template", () => {
             workspaceFs,
             lineageCollector: collector,
             mountRoot: `/${ANALYSIS}`,
+            lookAtFiles,
         });
         return { tool, workingDir, calls: fake.calls, execs, collector };
     }
@@ -140,6 +157,60 @@ describe("run_template", () => {
         expect(execs).toHaveLength(0);
     });
 
+    const COMPANION = { path: "helpers.R", content: "h <- 1\n" };
+    const SCRIPT_PATH = "runs/run-1/T1S2/work/tpl-deseq2-two-group.R";
+    const COMPANION_PATH = "runs/run-1/T1S2/work/helpers.R";
+    const COMMAND = ["Rscript", `/${ANALYSIS}/${SCRIPT_PATH}`];
+
+    it.each<[string, BuildOpts & { readonly cwd?: string; readonly files?: RenderResponse["files"] }, readonly string[], readonly string[] | undefined]>([
+        ["a companion file outside the step", { files: [COMPANION, { path: "../../../../x.R", content: "" }] }, [SCRIPT_PATH, COMPANION_PATH], undefined],
+        ["a directory that does not exist", { cwd: "does-not-exist" }, [SCRIPT_PATH, COMPANION_PATH], undefined],
+        ["no sandbox", { isLeaseHeld: false }, [SCRIPT_PATH, COMPANION_PATH], undefined],
+        ["a submit that fails", { exec: () => Promise.reject(new Error("submit failed")) }, [SCRIPT_PATH, COMPANION_PATH], undefined],
+        ["a machine that takes no command", { exec: execWithNoToken }, [SCRIPT_PATH, COMPANION_PATH], undefined],
+        ["a command past its deadline", { exec: execPastDeadline }, [SCRIPT_PATH, COMPANION_PATH], COMMAND],
+        ["a command that ends", {}, [SCRIPT_PATH, COMPANION_PATH], COMMAND],
+    ])(
+        "keeps each file that landed, and the command only when it started: %s (scenario: A template that fails after its script landed)",
+        async (_name, { cwd, files = [COMPANION], ...opts }, landed, command) => {
+            const { tool, collector } = build({ binding: binding(), answers: { render: { ...renderAnswer(), files } }, ...opts });
+            const { ctx } = makeToolContext();
+
+            const ended = await tool.execute({ slots: { counts_path: COUNTS }, cwd }, ctx).then(
+                (settled) =>
+                    settled.match<unknown>(
+                        (value) => value,
+                        (failure) => failure,
+                    ),
+                (cause: unknown) => cause,
+            );
+            tool.foldCallRecord?.(readToolCallRecord(ended), { model: "test-model" }, ctx.session, "c1");
+
+            const acts = collector.getActs();
+            expect(acts.flatMap((act) => (act.kind === "tool_write" ? [act.path] : []))).toEqual([...landed]);
+            expect(acts.flatMap((act) => (act.kind === "command" ? [[act.command, ...act.args]] : []))).toEqual(command === undefined ? [] : [[...command]]);
+            expect(new Set(acts.map(({ callId, kind }) => (kind === "command" ? callId : "write")))).toEqual(
+                new Set(command === undefined ? ["write"] : ["write", "c1"]),
+            );
+        },
+    );
+
+    it("looks at the script after its landing and at each path of the frame after the command, on a host with a provenance log", async () => {
+        const provenance = { disabled: false, reads: [{ path: `/${ANALYSIS}/${SCRIPT_PATH}`, layers: ["preload"] }], writes: [], deletes: [] };
+        const ran: ExecResult = { execId: "wf:1", exitCode: 0, stdout: "", stderr: "", durationMs: 7, timedOut: false, provenance };
+        let n = 0;
+        const lookAtFiles: LookAtFiles = (paths) => Promise.resolve(Object.fromEntries(paths.map((path) => [path, `file:${++n}` as const])));
+        const { tool, collector } = build({ binding: binding(), lookAtFiles, exec: () => Promise.resolve(ran) });
+        const { ctx } = makeToolContext();
+        const out = (await tool.execute({ slots: { counts_path: COUNTS } }, ctx))._unsafeUnwrap();
+        tool.foldCallRecord?.(readToolCallRecord(out), { model: "test-model" }, ctx.session, "c1");
+
+        expect(collector.getActs().map(({ kind, looks }) => [kind, looks])).toEqual([
+            ["tool_write", { [SCRIPT_PATH]: "file:1" }],
+            ["command", { [SCRIPT_PATH]: "file:2" }],
+        ]);
+    });
+
     it("gives a failed run as data with its exit code", async () => {
         const { tool } = build({ binding: binding(), exitCode: 2 });
         const { ctx } = makeToolContext();
@@ -156,7 +227,7 @@ describe("run_template", () => {
         const out = (
             await tool.execute({ slots: { counts_path: COUNTS, lfc_shrink: "ashr" }, overrides: [{ slot: "lfc_shrink", reason }] }, ctx)
         )._unsafeUnwrap();
-        tool.foldCallRecord?.(readToolCallRecord(out), { model: "test-model" }, ctx.session);
+        tool.foldCallRecord?.(readToolCallRecord(out), { model: "test-model" }, ctx.session, "test-tool-call");
 
         const record = presentFind(collector.getRecords(), (candidate) => candidate.outputPath === "work/tpl-deseq2-two-group.R", "the record of the script");
         expect(record.producer).toMatchObject({
@@ -182,7 +253,7 @@ describe("run_template", () => {
         const { tool, collector } = build({ binding: binding(), answers: { render: { ...answer, slots: [...answer.slots, ...sent] } } });
         const { ctx } = makeToolContext();
         const out = (await tool.execute({ slots: { counts_path: COUNTS, min_count: 10, min_samples: 3 } }, ctx))._unsafeUnwrap();
-        tool.foldCallRecord?.(readToolCallRecord(out), { model: "test-model" }, ctx.session);
+        tool.foldCallRecord?.(readToolCallRecord(out), { model: "test-model" }, ctx.session, "test-tool-call");
 
         const record = presentFind(collector.getRecords(), (candidate) => candidate.outputPath === "work/tpl-deseq2-two-group.R", "the record of the script");
         if (record.producer.type !== "file_tool") throw new Error("the script has no file-tool record");
@@ -314,7 +385,7 @@ describe("run_template and the facts of the machine", () => {
         const { tool, collector } = build({ render: { ...answer, slots: [...answer.slots, unread] } });
         const { ctx } = makeToolContext();
         const out = (await tool.execute({ slots: { counts_path: COUNTS } }, ctx))._unsafeUnwrap();
-        tool.foldCallRecord?.(readToolCallRecord(out), { model: "test-model" }, ctx.session);
+        tool.foldCallRecord?.(readToolCallRecord(out), { model: "test-model" }, ctx.session, "test-tool-call");
         const record = presentFind(collector.getRecords(), (candidate) => candidate.outputPath === "work/tpl-deseq2-two-group.R", "the record of the script");
         if (record.producer.type !== "file_tool") throw new Error("the script has no file-tool record");
         expect(record.producer.template?.settings).toEqual([{ name: "counts_path", value: COUNTS, source: "caller", lines: [1] }]);
@@ -407,6 +478,50 @@ describe("the template of a step reaches the agent of the step", () => {
         expect(openStep.tools.some((tool) => tool.id === RUN_TEMPLATE_TOOL_ID)).toBe(false);
         expect(templateStep.systemPrompt).toContain("# Template Step");
         expect(openStep.systemPrompt).not.toContain("# Template Step");
+    });
+
+    it("gives the looks of the step to each tool that changes a file", async () => {
+        const base = makeFakeSandboxAgentDeps();
+        const workspaceRoot = mkdtempSync(join(tmpdir(), "step-tools-"));
+        const lineageCollector = new ProvenanceCollector({ stepId: "step-001", runId: "run-001" });
+        const allowedWritePrefix = stepWritePrefix({ workspaceRoot, runId: "run-001", stepId: "step-001" });
+        const provenance = { disabled: false, reads: [], writes: [], deletes: [] };
+        const exec = () => Promise.resolve({ execId: "wf:1", exitCode: 0, stdout: "", stderr: "", durationMs: 1, timedOut: false, provenance });
+        const agent = createSandboxAgent(
+            {
+                ...base,
+                templateSource: fakeKnowledgeClient().client,
+                lineageCollector,
+                step: {
+                    ...base.step,
+                    lease: leaseOverClient({ exec }, REF),
+                    workspaceRoot,
+                    allowedWritePrefix,
+                    template: { ref: TEMPLATE, binding: binding() },
+                    lookAtFiles: () => Promise.resolve({ looked: "gone" }),
+                },
+            },
+            analyst,
+        );
+        const { ctx } = makeToolContext();
+        const calls: [string, unknown][] = [
+            ["write_file", { path: "x.csv", content: "one" }],
+            ["execute_command", { command: "ls" }],
+            [RUN_TEMPLATE_TOOL_ID, { slots: { counts_path: COUNTS } }],
+        ];
+        for (const [id, input] of calls) {
+            const tool = presentFind(agent.tools, (one) => one.id === id, "the tool of the agent");
+            tool.foldCallRecord?.(readToolCallRecord((await tool.execute(input, ctx))._unsafeUnwrap()), { model: "test-model" }, ctx.session, id);
+        }
+        rmSync(workspaceRoot, { recursive: true, force: true });
+
+        const looks = { looked: "gone" } as const;
+        expect(lineageCollector.getActs().map((act) => [act.kind, act.looks])).toEqual([
+            ["tool_write", looks],
+            ["command", looks],
+            ["tool_write", looks],
+            ["command", looks],
+        ]);
     });
 
     it("gives no run_template when no template source is bound", () => {
