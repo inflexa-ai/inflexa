@@ -1,5 +1,6 @@
 """The label of a slide can have the name of a patient. No answer has the photo of the label, or the one of the whole slide with it."""
 
+import struct
 from typing import Any
 
 import numpy as np
@@ -133,6 +134,25 @@ def test_a_page_that_two_images_share(file: File) -> None:
         made.pages[0].tags["ImageDescription"].overwrite(text.replace('IFD="3"', 'IFD="1"'))
         made.pages[1].tags["NewSubfileType"].overwrite(9)
     assert file.facts().refusal == (422, "unsupported")
+
+
+def test_a_list_of_levels_that_readers_can_understand_in_two_ways(file: File) -> None:
+    """A classic TIFF has no places of 8 bytes."""
+    stack(file)
+    with tifffile.TiffFile(file.path) as made:
+        entry = made.pages[1].tags["SubIFDs"].offset
+    with file.path.open("r+b") as out:
+        out.seek(entry + 2)
+        out.write(struct.pack("<H", 16))
+    assert file.facts().refusal == (422, "unsupported")
+
+
+def test_a_plate_with_many_images_of_one_size(file: File) -> None:
+    """The rule looks at each page one time. One look for each image took longer than a read can."""
+    with tifffile.TiffWriter(file.path, ome=True) as out:
+        for well in range(384):
+            out.write(np.zeros((80, 16, 16), "u1"), photometric="minisblack", metadata={"axes": "ZYX", "Name": f"well {well}"})
+    assert len(names(file)) == 384
 
 
 def test_a_full_image_with_tiles_on_one_plane_only(file: File) -> None:
