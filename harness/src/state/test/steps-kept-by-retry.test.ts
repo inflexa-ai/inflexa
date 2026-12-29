@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { Pool } from "pg";
 
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
-import { withSchema } from "../../__tests__/setup/postgres.js";
+import { withSchemaBesideEngine } from "../../__tests__/setup/postgres.js";
 import type { RunSession } from "../../auth/types.js";
 import { RESUME_MESSAGE } from "../../workflows/pause.js";
 import type { Querier } from "../db.js";
@@ -32,7 +32,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-    ({ pool, drop } = await withSchema("steps-kept-by-retry"));
+    ({ pool, drop } = await withSchemaBesideEngine("steps-kept-by-retry"));
 });
 
 afterEach(async () => {

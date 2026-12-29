@@ -89,7 +89,7 @@ Use one of these routes:
 
 /**
  * Throw unless the database of `pool` is free of a relation that no extension owns, in `public` and in
- * `current_schema()`. Reads only. Called by `startContainer()` in the override branch only.
+ * `current_schema()`. Reads only. Called by `serverPool()` for a server that the environment names.
  */
 export async function assertDatabaseIsDedicated(pool: Pool): Promise<void> {
     const { rows } = await pool.query<FoundRelation>(FIND_RELATIONS);

@@ -796,9 +796,14 @@ database state. Do not assert that method X was called N times with arguments Y,
 because that couples a test to an implementation detail.
 
 **Postgres testcontainer**: a test that touches the database uses
-`withSchema(testName)` from `__tests__/setup/postgres.ts`, which hands each test an
-isolated schema scoped through `search_path`, against one
-`pgvector/pgvector:pg18` database. The cold start is about 3 seconds.
+`withSchema(testName)` from `__tests__/setup/postgres.ts`. It gives each test a
+database of its own, cloned from a template with the tables of the harness and of
+DBOS (`__tests__/setup/test-databases.ts`). The server is one
+`pgvector/pgvector:pg18`. The cold start is about 3 seconds.
+
+The first test file of a run makes the template, and each test file gets a clone
+of it. Thus the files that run at the same time share no table and no engine. The
+next run on the same server removes the databases of a run that ended.
 
 Set `CORTEX_TEST_PG_URL` to the URL of a dedicated Postgres to skip the container
 start. It points each test at that Postgres, and it gives instant feedback during
@@ -870,8 +875,9 @@ factory under test. There is no global pool accessor and no test-override seam.
 
 **DBOS testcontainer**: a test that needs a launched DBOS engine uses
 `setupDbosForTests` from `__tests__/setup/dbos.ts`. The rig launches lazily, shares
-one DBOS engine across `bun test`, and carves out a fresh cortex schema for each
-test with `withSchema()`. Use it for a workflow test or a runtime-shape test. A
+one DBOS engine across the test files of a module registry, and carves out a fresh
+cortex schema for each test in the database of the engine. A test that needs a
+second schema in that database uses `withSchemaBesideEngine()`. Use it for a workflow test or a runtime-shape test. A
 pure body-level unit test needs no DBOS engine, because outside a workflow the
 loop runs each call directly.
 

@@ -16,7 +16,7 @@ import type { PauseWaiter } from "../../contracts/chat-parts.js";
 import { Kysely, PostgresDialect } from "kysely";
 import type { Migration } from "kysely/migration";
 
-import { withSchema } from "../../__tests__/setup/postgres.js";
+import { withSchemaBesideEngine } from "../../__tests__/setup/postgres.js";
 import { HOLD_MESSAGE, RESUME_MESSAGE } from "../../workflows/pause.js";
 import { withTransaction, type DbError, type TransactionQuerier } from "../../lib/db-result.js";
 import { initCortexState } from "../init.js";
@@ -63,7 +63,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-    ({ pool, drop } = await withSchema("paused-work"));
+    ({ pool, drop } = await withSchemaBesideEngine("paused-work"));
 });
 
 afterEach(async () => {

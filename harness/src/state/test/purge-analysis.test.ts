@@ -34,7 +34,7 @@ import { errAsync } from "neverthrow";
 
 import { createDbosLedgerSeeder, WORKFLOW_CASCADE_TABLES, type DbosLedgerSeeder } from "../../__tests__/setup/dbos-ledger.js";
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
-import { withSchema } from "../../__tests__/setup/postgres.js";
+import { withSchemaBesideEngine } from "../../__tests__/setup/postgres.js";
 import { createDbosWorkflowPurger } from "../../execution/dbos-workflow-purger.js";
 import { runEndIdOf } from "../../execution/run-launcher.js";
 import type { WorkflowPurger } from "../../execution/workflow-purger.js";
@@ -832,7 +832,7 @@ describe("createAnalysisPurge", () => {
         // plan row is reachable only by the purge's own statement. This is the shape
         // of a database whose `cortex_plans` predates the key: the table exists, so
         // the state DDL adds no constraint to it, and nothing cascades.
-        const isolated = await withSchema("purge_analysis_no_cascade");
+        const isolated = await withSchemaBesideEngine("purge_analysis_no_cascade");
         try {
             const cascadesToState = async (): Promise<number> => {
                 const { rows } = await isolated.pool.query<{ n: number }>(

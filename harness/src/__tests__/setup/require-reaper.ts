@@ -89,7 +89,7 @@ export function defaultRyukPrivileged(env: NodeJS.ProcessEnv): void {
 
 /**
  * Throw unless a reaper is up, the second way to remove the container that this
- * fallback is about to start. Called by `startContainer()` only when
+ * fallback is about to start. Called by `startPostgresContainer()` only when
  * `CORTEX_TEST_PG_URL` is unset, i.e. only when a container is actually about to
  * be created.
  */

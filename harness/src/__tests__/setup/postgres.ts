@@ -1,9 +1,6 @@
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the testcontainers wait matches the Postgres readiness line of the server log
-const POSTGRES_READY_LOG = /database system is ready to accept connections/;
-
 /**
- * Postgres test helper — hands out per-test schemas scoped via `search_path`
- * against one `pgvector/pgvector:pg18` database.
+ * Postgres test helper — hands out the databases of the tests on one
+ * `pgvector/pgvector:pg18` server (see `test-databases.ts`).
  *
  * Two ways to point tests at a Postgres:
  *
@@ -37,95 +34,54 @@ const POSTGRES_READY_LOG = /database system is ready to accept connections/;
  * service container.
  *
  * Each test should call `withSchema(testName)` to get a `{ pool, drop }`
- * pair and `afterEach(drop)` to tear it down.
+ * pair and `afterEach(drop)` to tear it down. A test of code that writes a row
+ * and a workflow in one transaction uses `setupDbosForTests`, or
+ * `withSchemaBesideEngine` next to it.
  */
 
 import { randomUUID } from "node:crypto";
-import { setTimeout as sleep } from "node:timers/promises";
 
-import { GenericContainer, Wait } from "testcontainers";
-import { Pool, type PoolConfig } from "pg";
-import { initCortexState } from "../../state/init.js";
+import { Pool } from "pg";
+
 import { readSchemaCopy } from "./schema-copy.js";
 import { assertDatabaseIsDedicated, databaseLabel } from "./require-dedicated-database.js";
-import { assertContainerWillBeReaped } from "./require-reaper.js";
-import { removeAtProcessEnd } from "./test-container.js";
+import { MIGRATED_SCHEMA, openTestDatabases, type TestDatabase, type TestDatabases } from "./test-databases.js";
 
-const PG_IMAGE = "pgvector/pgvector:pg18";
-const PG_USER = "cortex";
-const PG_PASSWORD = "cortex";
-const PG_DB = "cortex";
+let _databases: Promise<TestDatabases> | undefined;
 
-let _startPromise: Promise<Pool> | undefined;
-let _extensionPromise: Promise<void> | undefined;
-
-class PostgresContainer extends GenericContainer {
-    // Testcontainers calls this before the start, thus a container whose start fails goes too.
-    protected override containerCreated(containerId: string): Promise<void> {
-        removeAtProcessEnd(containerId);
-        return Promise.resolve();
+async function serverPool(): Promise<Pool> {
+    const override = process.env.CORTEX_TEST_PG_URL;
+    if (!override) {
+        // A run with a server loads no container library, which costs more than most of the test files.
+        const { startPostgresContainer } = await import("./postgres-container.js");
+        return startPostgresContainer();
     }
+    const pool = new Pool({ connectionString: override });
+    try {
+        await assertDatabaseIsDedicated(pool);
+    } catch (err) {
+        await pool.end().catch(() => {
+            /* the refusal is the error to report */
+        });
+        throw err;
+    }
+    return pool;
 }
 
-async function startContainer(): Promise<Pool> {
-    const override = process.env.CORTEX_TEST_PG_URL;
-    if (override) {
-        const pool = new Pool({ connectionString: override });
-        try {
-            await assertDatabaseIsDedicated(pool);
-        } catch (err) {
-            await pool.end().catch(() => {
-                /* the refusal is the error to report */
-            });
-            throw err;
-        }
-        return pool;
-    }
+/** Only the first file of a run fills the template, thus only that file loads the migrations and DBOS. */
+async function fillTemplate(pool: Pool): Promise<void> {
+    await ensureVectorInPublic(pool);
+    await pool.query(`CREATE SCHEMA "${MIGRATED_SCHEMA}"`);
+    const { initCortexState } = await import("../../state/init.js");
+    await initCortexState(pool);
+    const { makeEngineTables } = await import("./engine-tables.js");
+    await makeEngineTables(pool);
+}
 
-    // Only the fallback creates a container, so only the fallback has to prove
-    // that a reaper is up. Throws with both safe routes named otherwise.
-    await assertContainerWillBeReaped();
-
-    // The default port-probe wait strategy hangs under Bun when run against
-    // the postgres image (the port opens during the initdb bootstrap before
-    // the final server is up). Use the log-message strategy with count=2 —
-    // the official postgres images print "ready to accept connections" once
-    // for the bootstrap server and once for the final server.
-    const container = await new PostgresContainer(PG_IMAGE)
-        .withEnvironment({
-            POSTGRES_USER: PG_USER,
-            POSTGRES_PASSWORD: PG_PASSWORD,
-            POSTGRES_DB: PG_DB,
-        })
-        .withExposedPorts(5432)
-        .withCommand(["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off"])
-        .withWaitStrategy(Wait.forLogMessage(POSTGRES_READY_LOG, 2))
-        .withStartupTimeout(60_000)
-        .start();
-
-    const pool = new Pool({
-        host: container.getHost(),
-        port: container.getMappedPort(5432),
-        user: PG_USER,
-        password: PG_PASSWORD,
-        database: PG_DB,
-    });
-
-    // Crude readiness loop — the container's postgres process accepts
-    // connections before it's actually ready for queries, and testcontainers'
-    // default log wait can be flaky across pg versions.
-    const deadline = Date.now() + 30_000;
-    for (;;) {
-        try {
-            await pool.query("SELECT 1");
-            break;
-        } catch (err) {
-            if (Date.now() > deadline) throw err;
-            await sleep(200);
-        }
-    }
-
-    return pool;
+function databases(): Promise<TestDatabases> {
+    // Memoize the *promise*, assigned synchronously before the first await, thus callers at the same time share one start.
+    _databases ??= serverPool().then((server) => openTestDatabases(server, fillTemplate));
+    return _databases;
 }
 
 /**
@@ -160,22 +116,16 @@ Use one of these remedies:
                                    the setup installs pgvector in public there`;
 }
 
+// All workers of a run wait for its first template, and that wait can be longer than the limit of one test hook. The load
+// of a file has no limit. With no server in the environment, a file that uses no database must start no container.
+if (process.env.CORTEX_TEST_PG_URL) await databases();
+
 /**
- * Get the shared base `pg.Pool` for the default database. Lazily starts
- * the container (if no override is set) on first call. The caller SHALL
- * NOT close this pool — it lives for the duration of the test run.
+ * The pool on the database of this module registry. The caller SHALL NOT close this pool: it lives until the process
+ * ends.
  */
 export async function getTestPool(): Promise<Pool> {
-    // Memoize the *promise*, assigned synchronously before the first await —
-    // concurrent callers racing the cold start share one container instead
-    // of each starting its own.
-    _startPromise ??= startContainer();
-    const pool = await _startPromise;
-    // Install pgvector in `public` once per test run, and refuse a database that holds it in another schema. This
-    // runs before any test schema exists, because `withSchema` awaits this function before `CREATE SCHEMA`.
-    _extensionPromise ??= ensureVectorInPublic(pool);
-    await _extensionPromise;
-    return pool;
+    return (await databases()).own;
 }
 
 let _schemaCounter = 0;
@@ -186,44 +136,54 @@ export type TestSchema = {
     drop: () => Promise<void>;
 };
 
-let _schemaCopyPromise: Promise<string> | undefined;
-
-/** The migrations run one time for each module registry. Each later schema is a copy of what they made. */
-function migratedSchemaCopy(): Promise<string> {
-    _schemaCopyPromise ??= (async () => {
-        const migrated = await withMigratedSchema("migrated");
-        try {
-            return await readSchemaCopy(migrated.pool);
-        } finally {
-            await migrated.drop();
-        }
-    })().catch((cause: unknown) => {
-        // The next schema tries again, thus one lost connection does not fail each later test of the process.
-        _schemaCopyPromise = undefined;
-        throw cause;
-    });
-    return _schemaCopyPromise;
-}
-
 /**
- * Create a uniquely-named Postgres schema with the tables of the Cortex state,
- * and return a pool whose default `search_path` points at the new schema. The
- * caller wires the returned `drop` into `afterEach` to tear the schema down.
+ * The tables of the Cortex state for one test, in a database of its own. The engine of `setupDbosForTests` does not use
+ * this database: refer to {@link withSchemaBesideEngine}. The caller wires the returned `drop` into `afterEach`.
  */
 export async function withSchema(testName: string): Promise<TestSchema> {
-    const copy = await migratedSchemaCopy();
+    const { pool, drop } = await (await databases()).clone(testName);
+    return { pool, schemaName: MIGRATED_SCHEMA, drop };
+}
+
+/** A new database with no table and no extension. */
+export async function newEmptyDatabase(): Promise<TestDatabase> {
+    return (await databases()).empty();
+}
+
+let _schemaCopy: Promise<string> | undefined;
+
+/** The first caller takes the schema that the clone brings, and each later one gets a copy of it. */
+let _clonedSchemaTaken = false;
+
+/**
+ * The tables of the Cortex state for one test, in the database of the DBOS engine. Code that writes a row and a workflow
+ * in one transaction needs the two in one database.
+ */
+export async function withSchemaBesideEngine(testName: string): Promise<TestSchema> {
+    if (!_clonedSchemaTaken) {
+        _clonedSchemaTaken = true;
+        return openSchema(MIGRATED_SCHEMA, () => Promise.resolve());
+    }
+    _schemaCopy ??= (await databases()).withClone(readSchemaCopy).catch((cause: unknown) => {
+        // The next schema tries again, thus one lost connection does not fail each later test of the process.
+        _schemaCopy = undefined;
+        throw cause;
+    });
+    const copy = await _schemaCopy;
     return newSchema(testName, async (pool) => {
         await pool.query(copy);
     });
 }
 
-/** The same as {@link withSchema}, but the migrations themselves make the tables. */
+/** The same as {@link withSchemaBesideEngine}, but the migrations themselves make the tables. */
 export function withMigratedSchema(testName: string): Promise<TestSchema> {
-    return newSchema(testName, (pool) => initCortexState(pool));
+    return newSchema(testName, async (pool) => {
+        const { initCortexState } = await import("../../state/init.js");
+        await initCortexState(pool);
+    });
 }
 
 async function newSchema(testName: string, makeTables: (pool: Pool) => Promise<void>): Promise<TestSchema> {
-    const base = await getTestPool();
     const safeName = testName
         .toLowerCase()
         .split("")
@@ -231,22 +191,16 @@ async function newSchema(testName: string, makeTables: (pool: Pool) => Promise<v
         .join("")
         .slice(0, 40);
     const schemaName = `t_${safeName}_${randomUUID().slice(0, 8)}_${_schemaCounter++}`;
+    await (await getTestPool()).query(`CREATE SCHEMA "${schemaName}"`);
+    return openSchema(schemaName, makeTables);
+}
 
-    await base.query(`CREATE SCHEMA "${schemaName}"`);
-
+async function openSchema(schemaName: string, makeTables: (pool: Pool) => Promise<void>): Promise<TestSchema> {
+    const base = await getTestPool();
     // The search_path is a startup parameter, so every connection handed out
     // resolves tables in the test schema before falling back to public (where
     // pgvector lives), with no query to race.
-    const cfg: PoolConfig = base.options;
-    const pool = new Pool({
-        host: cfg.host,
-        port: cfg.port,
-        user: cfg.user,
-        password: cfg.password,
-        database: cfg.database,
-        connectionString: cfg.connectionString,
-        options: `-c search_path=${schemaName},public`,
-    });
+    const pool = new Pool({ ...base.options, options: `-c search_path=${schemaName},public` });
 
     const drop = async (): Promise<void> => {
         await pool.end().catch(() => {

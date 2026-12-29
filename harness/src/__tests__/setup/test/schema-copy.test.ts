@@ -3,7 +3,7 @@
 import { afterEach, expect, it, setDefaultTimeout } from "bun:test";
 import type { Pool } from "pg";
 
-import { withMigratedSchema, withSchema, type TestSchema } from "../postgres.js";
+import { withMigratedSchema, withSchemaBesideEngine, type TestSchema } from "../postgres.js";
 import { readSchemaCopy } from "../schema-copy.js";
 
 setDefaultTimeout(60_000);
@@ -66,9 +66,11 @@ async function rowsOf(pool: Pool): Promise<Record<string, unknown[]>> {
 }
 
 it("a copy has the same catalog and the same rows as a schema that the migrations made", async () => {
+    // The first schema of a file is the one that its database brings, and only the next ones are copies.
+    await keep(withSchemaBesideEngine("cloned"));
     // The copy comes first, thus the migrations always run beside a full schema. A migration that looks at the objects of
     // each schema then makes a different result.
-    const copy = await keep(withSchema("copy"));
+    const copy = await keep(withSchemaBesideEngine("copy"));
     const migrated = await keep(withMigratedSchema("copy_migrated"));
 
     const catalog = await catalogOf(migrated);
@@ -95,7 +97,7 @@ it.each([
          ALTER TABLE cortex_migration DISABLE TRIGGER same`,
     ],
 ])("the reader of the copy refuses a schema with the %s, which it does not write: %s", async (part, ddl) => {
-    const pool = await keep(withSchema("copy_unknown"));
+    const pool = await keep(withSchemaBesideEngine("copy_unknown"));
     await pool.query(ddl);
     await expect(readSchemaCopy(pool)).rejects.toThrow(`does not know: ${part}. Add it to schema-copy.ts.`);
 });
