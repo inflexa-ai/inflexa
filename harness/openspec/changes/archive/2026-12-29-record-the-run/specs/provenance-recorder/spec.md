@@ -120,7 +120,7 @@ While the transaction that ends a run fails with an error that a later try is kn
 
 #### Scenario: An unknown error at the end
 
-- **GIVEN** a run whose body is at its end, and a database that refuses one login with a code that no rule knows
+- **GIVEN** a run whose body is at its end, and a database that refuses one login of its status write with a code that no rule knows
 - **WHEN** the database takes the next login
 - **THEN** the row ends, and the log has the end of each started step and one end of the run from its body
 
