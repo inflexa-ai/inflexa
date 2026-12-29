@@ -142,9 +142,16 @@ describe("measure_image", () => {
         });
         expect(objects).toMatchObject({ method: "local-contrast-1", estimatedCount: 2, narrower: 0, wider: 0 });
         expect(objects?.medianWidth).toBeCloseTo(9, 9);
-        expect(objects?.channels[0]?.medianInObject).toStartWith("150 (1 of 2 objects are above");
-        expect(objects?.channels[0]?.medianAround).toStartWith("200 (1 of 2 objects are above");
-        expect(objects?.channels[1]).toEqual({ place: 1, name: "DAPI", medianInObject: "850", medianAround: "40" });
+        expect(objects?.channels[0]?.inObject).toContain("50 % (1) are above ");
+        expect(objects?.channels[0]?.inObject).toEndWith(". The median of the objects above the limit is 200, and of the others 100");
+        expect(objects?.channels[0]?.around).toContain("50 % (1) are above ");
+        expect(objects?.channels[0]?.around).toEndWith(". The median of the objects above the limit is 300, and of the others 100");
+        expect(objects?.channels[1]).toEqual({
+            place: 1,
+            name: "DAPI",
+            inObject: "The median of all objects is 850",
+            around: "The median of all objects is 40",
+        });
         expect(objects?.each?.[0]).toMatchObject({ x: 10, y: 20, meanInObject: [100, 900], meanAround: [300, 40] });
         expect(objects?.each?.[0]?.width).toBeCloseTo(8, 9);
         expect(objects?.each?.[0]?.radius).toBeCloseTo(8, 9);
@@ -161,23 +168,25 @@ describe("measure_image", () => {
                 limit: 100,
                 limitFrom: "caller",
                 measured: 5,
-                share: "2 of 5 objects are above 100, which is 40 % (from 20 % to 80 % when this limit moves by 20 %)",
+                share: "20 to 80 % of the 5 objects are above the limit: 40 % (2) are above 100, and the range is for a limit that moves by 20 %",
             },
         ]);
         expect(objects.each).toBeUndefined();
     });
 
-    test("a median of 0 comes with the count of the bright objects (scenario: A stain in some of the objects)", async () => {
+    test("the brightness of a stain is the share of the bright objects and their median, and never a median of 0 for all (scenario: A stain in some of the objects)", async () => {
         const rows: Row[] = Array.from({ length: 95 }, (_, at) => [1, 1, 100, at < 22 ? 9_000 : 0, 25_000, at < 22 ? 4_000 : 0, 800]);
         const { channels } = await objectsIn(answerWith([part(rows)]), { objects: NUCLEI, channels: [0] });
-        expect(channels[0]?.medianInObject).toBe("0 (22 of 95 objects are above 814, which is 23.2 % (from 23.2 % to 23.2 % when this limit moves by 20 %))");
-        expect(channels[0]?.medianAround).toContain("0 (22 of 95 objects");
+        expect(channels[0]?.inObject).toBe(
+            "23.2 to 23.2 % of the 95 objects are above the limit: 23.2 % (22) are above 814, and the range is for a limit that moves by 20 %. The median of the objects above the limit is 9,000, and of the others 0",
+        );
+        expect(channels[0]?.around).toStartWith("23.2 to 23.2 % of the 95 objects are above the limit: 23.2 % (22) are above ");
     });
 
     test("a channel with no name has no count of positive objects (scenario: A channel with no name)", async () => {
         const answer = answerWith([part([[1, 1, 100, 5, 900, 5, 900]])]);
         const { channels } = await objectsIn(answer, { objects: NUCLEI, channels: [2] });
-        expect(channels[0]).toMatchObject({ place: 2, name: null, medianInObject: "5", medianAround: "5" });
+        expect(channels[0]).toMatchObject({ place: 2, name: null, inObject: "The median of all objects is 5", around: "The median of all objects is 5" });
     });
 
     test("without a limit, the tool takes one and says so (scenario: A limit of the tool)", async () => {
@@ -192,7 +201,7 @@ describe("measure_image", () => {
             })
         ).positive;
         expect(inside).toMatchObject({ limitFrom: "tool", measured: 5 });
-        expect(inside?.share).toContain("which is 40 % (from 40 % to 40 %");
+        expect(inside?.share).toContain("40 to 40 % of the 5 objects are above the limit: 40 % (2)");
         expect(inside?.limit).toBeGreaterThan(14);
         expect(inside?.limit).toBeLessThan(400);
         expect(around).toMatchObject({ limit: null, measured: 0 });

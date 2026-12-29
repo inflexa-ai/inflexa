@@ -753,9 +753,9 @@ When the host gives `askDataReader`, the conversation agent MUST have the script
 
 ### Requirement: An answer about an image names its choices
 
-The answer of `measure_image` MUST name the file, its version, the image, and the method with its version. A share of positive objects MUST come with its limit, with who set the limit, and with the range of the share between a limit 20 % lower and one 20 % higher. When no object is found, the estimated count MUST be null and never 0, and the answer MUST say why. The share MUST be a text with its range, thus an agent cannot take the share without the range.
+The answer of `measure_image` MUST name the file, its version, the image, and the method with its version. A share of positive objects MUST come with its limit, with who set the limit, and with the range of the share between a limit 20 % lower and one 20 % higher. When no object is found, the estimated count MUST be null and never 0, and the answer MUST say why. The share MUST be a text with its range, thus an agent cannot take the share without the range. The range MUST be the first number of the text.
 
-Each number of the brightness MUST have its statistic in its name. The text of the median of a channel MUST also hold the count of the objects above a limit of the tool, because a median of 0 does not show a stain in fewer than half of the objects. The channel of the objects and a channel with no name MUST have no such count.
+Each number of the brightness MUST have its statistic in its name or in its text. The text of the brightness of a stain in the objects MUST start with the share of the objects above a limit of the tool. After it MUST come the median of the objects above the limit and the median of the others. It MUST NOT hold a median over all objects, because this median is 0 for a stain in fewer than half of the objects, and it reads as no stain. The channel of the objects and a channel with no name MUST have no limit, and only the median over all objects.
 
 A channel with no name in the file MUST have the name null. A search for objects or a share on such a channel MUST fail until the call gives its stain, and the error MUST tell the agent to ask the person.
 
@@ -770,7 +770,7 @@ A channel with no name in the file MUST have the name null. A search for objects
 #### Scenario: A stain in some of the objects
 - **GIVEN** 95 objects, and 22 of them are bright in a channel that is 0 in the others
 - **WHEN** a script asks for the objects and this channel
-- **THEN** the median is 0, and the same text says that 22 of 95 objects are above the limit
+- **THEN** the text says first which share of the 95 objects is above the limit, and that these are 22, and then the median of these 22 and of the others
 
 #### Scenario: Nothing is found
 - **WHEN** the reader finds no object in the range, and 40 narrower ones
