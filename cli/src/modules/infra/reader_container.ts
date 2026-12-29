@@ -84,6 +84,8 @@ export function readerRunArgs(image: string, network: ReaderNetwork, storagePort
             ? ["--publish", `${LOOPBACK_HOST}::${READER_PORT}`]
             : ["--network", "host", "--env", `HOST=${LOOPBACK_HOST}`, "--env", `PORT=${network.port}`]),
         "--env",
+        "LOCK=required",
+        "--env",
         `GRANT_KEYS_URL=http://${storageHost(network)}:${storagePort}/keys`,
         image,
     ];

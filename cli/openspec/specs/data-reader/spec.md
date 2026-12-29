@@ -43,7 +43,13 @@ A stop of the local server SHALL remove the reader container, also a container w
 
 ### Requirement: The reader has no right on the machine
 
-The container SHALL have a read-only root, `/tmp` in memory only, no capability, no new privileges, no mount of a host path, and a memory limit of at most 4 GiB. Its port SHALL be reachable only on a loopback address of the machine.
+The container SHALL have a read-only root, `/tmp` in memory only, no capability, no new privileges, no mount of a host path, and a memory limit of at most 4 GiB. Its port SHALL be reachable only on a loopback address of the machine. The server SHALL require the lock of the decoders, thus no reader runs on an engine that refuses it.
+
+#### Scenario: An engine that refuses the lock
+
+- **GIVEN** a container engine that refuses the system call filter of the decoders
+- **WHEN** a page needs the reader
+- **THEN** the reader does not start, and no file is read without the lock
 
 #### Scenario: An address of the local network
 
