@@ -1,7 +1,7 @@
-"""One feature of a matrix of cells, from each way to store it."""
+"""Some features of a matrix of cells, from each way to store it."""
 
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import cache
 from typing import Protocol
 
@@ -20,11 +20,11 @@ _UNIT = 64 * KIB
 class Matrix(Protocol):
     layout: str
 
-    def needed(self, rows: Array) -> float:
-        """About how many bytes of the file one feature of these cells needs."""
+    def needed(self, rows: Array, places: Sequence[int]) -> float:
+        """About how many bytes of the file the features of these cells need."""
 
-    def feature(self, at: int, rows: Array) -> Array:
-        """The numbers of one feature, for each of the rows."""
+    def features(self, places: Sequence[int], rows: Array) -> Array:
+        """The numbers of each feature, for each of the rows."""
 
 
 class SparseByFeature:
@@ -34,10 +34,13 @@ class SparseByFeature:
         self._hdf5, self._cells = hdf5, cells
         self._starts, self._indices, self._data = _stored(hdf5, group, features)
 
-    def needed(self, rows: Array) -> float:
+    def needed(self, rows: Array, places: Sequence[int]) -> float:
         return 0  # Only the numbers of the feature, which no file of a possible size has above the bound.
 
-    def feature(self, at: int, rows: Array) -> Array:
+    def features(self, places: Sequence[int], rows: Array) -> Array:
+        return np.stack([self._feature(at, rows) for at in places])
+
+    def _feature(self, at: int, rows: Array) -> Array:
         first, end = (int(n) for n in self._starts()[at : at + 2])
         cells = within(self._hdf5.load(self._indices, (first, end)), 0, self._cells - 1)
         numbers = self._hdf5.load(self._data, (first, end))
@@ -48,7 +51,7 @@ class SparseByFeature:
 
 
 class SparseByCell:
-    """A feature needs each stored number of the cells, thus the read goes through them in windows."""
+    """A feature needs each stored number of the cells, thus the read goes through them in windows, one time for all features."""
 
     layout = "by_cell"
 
@@ -57,7 +60,7 @@ class SparseByCell:
         self._starts, self._indices, self._data = _stored(hdf5, group, cells)
         self._unit = self._indices.chunks[0] if self._indices.chunks else _UNIT
 
-    def needed(self, rows: Array) -> float:
+    def needed(self, rows: Array, places: Sequence[int]) -> float:
         stored = sum(d.id.get_storage_size() for d in (self._indices, self._data))
         if stored <= PART_BYTES:
             return stored
@@ -65,29 +68,33 @@ class SparseByCell:
         units = self._units(starts[rows], starts[rows + 1])
         return len(units) * stored / math.ceil(len(self._indices) / self._unit)
 
-    def feature(self, at: int, rows: Array) -> Array:
-        low, high = int(rows.min()), int(rows.max()) + 1
-        starts = self._starts()[low : high + 1]
-        units = self._units(starts[rows - low], starts[rows - low + 1])
+    def features(self, places: Sequence[int], rows: Array) -> Array:
+        kept, back = np.unique(rows, return_inverse=True)
+        starts = self._starts()
+        units = self._units(starts[kept], starts[kept + 1])
         # What is stored after the last pointer belongs to no cell, and can be anything.
-        length = int(self._starts()[-1])
+        length = int(starts[-1])
         both = (self._indices, self._data)
 
         def spans(some: Array) -> list[Range]:
             return [s for a, b in _runs(some) for d in both for s in self._hdf5.spans(d, ((a * self._unit, min(b * self._unit, length)),))]
 
-        found = np.zeros(high - low, dtype=self._data.dtype)
+        found = np.zeros((len(places), len(kept)), dtype=self._data.dtype)
         for window in _windows(self._hdf5, units, spans):
             for a, b in _runs(window):
-                box = ((a * self._unit, min(b * self._unit, length)),)
-                places = np.flatnonzero(within(self._hdf5.held(self._indices, box), 0, self._features - 1) == at)
-                stored = places + box[0][0]
-                mine = (stored >= starts[0]) & (stored < starts[-1])
-                if mine.any():
-                    numbers = self._hdf5.held(self._data, box)[places[mine]]
-                    np.add.at(found, np.searchsorted(starts, stored[mine], side="right") - 1, numbers)
-        out: Array = found[rows - low]
-        return out
+                self._add(found, places, starts, kept, (a * self._unit, min(b * self._unit, length)))
+        return in_order(found, back)
+
+    def _add(self, found: Array, places: Sequence[int], starts: Array, kept: Array, piece: Range) -> None:
+        """Add the stored numbers of one piece. A piece can take most of the memory, thus its arrays must end before the next one starts."""
+        features = within(self._hdf5.held(self._indices, (piece,)), 0, self._features - 1)
+        numbers: Array | None = None
+        for found_of, at in zip(found, places, strict=True):
+            held = np.flatnonzero(features == at)
+            at_of, mine = places_in(kept, np.searchsorted(starts, held + piece[0], side="right") - 1)
+            if mine.any():
+                numbers = self._hdf5.held(self._data, (piece,)) if numbers is None else numbers
+                np.add.at(found_of, at_of[mine], numbers[held[mine]])
 
     def _units(self, starts: Array, ends: Array) -> Array:
         """The pieces of the stored numbers that hold a number of these cells."""
@@ -107,26 +114,36 @@ class Dense:
         self._hdf5, self._data, self._axis = hdf5, data, cell_axis
         step = data.dtype.itemsize * (data.shape[1] if cell_axis == 0 else 1)
         self._unit = data.chunks[cell_axis] if data.chunks else max(1, _UNIT // max(1, step))
+        # With no pieces, the file has row after row, and a row of a file by cell has each feature.
+        self._features_together = data.chunks[1 - cell_axis] if data.chunks else (data.shape[1] if cell_axis == 0 else 1)
         self._unit_bytes: float | None = None
 
-    def needed(self, rows: Array) -> float:
+    def needed(self, rows: Array, places: Sequence[int]) -> float:
         stored = self._data.id.get_storage_size()
         if stored <= PART_BYTES:
             return float(stored)
         if self._unit_bytes is None:
             units = np.arange(math.ceil(self._data.shape[self._axis] / self._unit))
             self._unit_bytes = total(self._spans(0, units)) / len(units)
-        return len(np.unique(rows // self._unit)) * self._unit_bytes
+        apart = len({at // self._features_together for at in places})
+        return min(float(stored), len(np.unique(rows // self._unit)) * self._unit_bytes * apart)
 
-    def feature(self, at: int, rows: Array) -> Array:
-        low, high = int(rows.min()), int(rows.max()) + 1
-        found = np.zeros(high - low, dtype=self._data.dtype)
-        for window in _windows(self._hdf5, np.unique(rows // self._unit), lambda some: self._spans(at, some)):
+    def features(self, places: Sequence[int], rows: Array) -> Array:
+        kept, back = np.unique(rows, return_inverse=True)
+        found = np.zeros((len(places), len(kept)), dtype=self._data.dtype)
+        cells = self._data.shape[self._axis]
+
+        def spans(units: Array) -> list[Range]:
+            # Two features can be in the same bytes, which the window fetches one time.
+            return _without_overlap(span for at in places for span in self._spans(at, units))
+
+        for window in _windows(self._hdf5, np.unique(kept // self._unit), spans):
             for a, b in _runs(window):
-                first, end = max(low, a * self._unit), min(high, b * self._unit)
-                found[first - low : end - low] = self._hdf5.held(self._data, self._box(at, first, end)).ravel()
-        out: Array = found[rows - low]
-        return out
+                first, end = a * self._unit, min(b * self._unit, cells)
+                mine = slice(*np.searchsorted(kept, (first, end)))
+                for found_of, at in zip(found, places, strict=True):
+                    found_of[mine] = self._hdf5.held(self._data, self._box(at, first, end)).ravel()[kept[mine] - first]
+        return in_order(found, back)
 
     def _box(self, at: int, first: int, end: int) -> tuple[tuple[int, int], ...]:
         cells, feature = (first, end), (at, at + 1)
@@ -137,18 +154,32 @@ class Dense:
         return [s for a, b in _runs(units) for s in self._hdf5.spans(self._data, self._box(at, a * self._unit, min(b * self._unit, cells)))]
 
 
+def places_in(kept: Array, rows: Array) -> tuple[Array, Array]:
+    """The place of each row in the kept rows, which are in order, and whether it is one of them."""
+    at = np.minimum(np.searchsorted(kept, rows), len(kept) - 1)
+    return at, kept[at] == rows
+
+
+def in_order(found: Array, back: Array) -> Array:
+    """The columns in the order of the question. Nearly each question has its rows in order, and a copy takes the memory two times."""
+    if found.shape[1] == len(back) and (np.diff(back) == 1).all():
+        return found
+    out: Array = found[:, back]
+    return out
+
+
 def part_of(rows: Array, part: int, parts: int) -> Array:
     return rows[part * len(rows) // parts : (part + 1) * len(rows) // parts]
 
 
-def parts_of(matrix: Matrix, rows: Array) -> int:
-    """How many reads one feature of these cells needs, or 0 when they are too many."""
-    needed = matrix.needed(rows)
+def parts_of(matrix: Matrix, rows: Array, places: Sequence[int]) -> int:
+    """How many reads the features of these cells need, or 0 when they are too many."""
+    needed = matrix.needed(rows, places)
     if needed > PARTS * LARGEST_PART_BYTES:
         return 0
     for parts in range(min(PARTS, max(1, math.ceil(needed / PART_BYTES))), PARTS + 1):
         # The need is an estimate from the mean size of a chunk, thus it stays below the bound of a read.
-        if all(matrix.needed(part_of(rows, part, parts)) <= READ_BYTES * 3 / 4 for part in range(parts)):
+        if all(matrix.needed(part_of(rows, part, parts), places) <= READ_BYTES * 3 / 4 for part in range(parts)):
             return parts
     return 0
 
@@ -161,6 +192,16 @@ def _windows(hdf5: Hdf5, units: Array, spans: Callable[[Array], list[Range]]) ->
     for window in np.array_split(units, max(1, math.ceil(needed / _WINDOW_BYTES))):
         hdf5.remote.plan(spans(window))
         yield window
+
+
+def _without_overlap(spans: Iterable[Range]) -> list[Range]:
+    out: list[Range] = []
+    for start, end in sorted(spans):
+        if out and start < out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((start, end))
+    return out
 
 
 def checked_starts(starts: Array, length: int) -> Array:

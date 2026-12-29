@@ -11,7 +11,7 @@ from itertools import accumulate, pairwise
 from typing import Any
 
 from data_reader.errors import ReadError
-from data_reader.limits import ANSWER_BYTES, DECODER_MEMORY
+from data_reader.limits import ANSWER_BYTES, DECODER_MEMORY, SHARED_CODE
 from data_reader.lock import bound, keep_only, lock, refused
 from data_reader.remote import Remote, write_all
 from data_reader.report import Report
@@ -27,6 +27,16 @@ def is_named_r(path: str) -> bool:
     return path.casefold().endswith(_R_NAMES)
 
 
+def delimiter_of(path: str) -> str | None:
+    """The letter between the columns of a text file. No first byte tells that a file is one, thus only its name does."""
+    ending = path.casefold().removesuffix(".gz").rpartition(".")[2]
+    return "," if ending == "csv" else "\t" if ending in ("tsv", "tab", "txt") else None
+
+
+def is_named_scan(path: str) -> bool:
+    return delimiter_of(path) is not None or path.casefold().endswith(".parquet")
+
+
 def is_named_slide(path: str) -> bool:
     return path.casefold().endswith(_SLIDE_NAME)
 
@@ -39,13 +49,12 @@ def read_file(channel: socket.socket, files: Sequence[tuple[str, int]], read: Re
     report = Report()
     paths, sizes = zip(*files, strict=True)
     ends = list(accumulate(sizes))
-    named_r = is_named_r(paths[0])
     slide = list(zip(paths, pairwise([0, *ends]), strict=True)) if is_named_slide(paths[0]) else []
 
     def answer() -> bytes:
         remote = Remote(0, ends[-1])
         try:
-            body = answer_of(remote, named_r, read, report, slide)
+            body = answer_of(remote, paths[0], read, report, slide)
         except Exception:
             if remote.error:
                 raise remote.error from None
@@ -85,7 +94,7 @@ def check_lock(channel: socket.socket) -> None:
 
 def _run(channel: socket.socket, answer: Callable[[], bytes], report: Report, memory: int, locked: bool) -> None:
     keep_only(channel.detach())
-    bound(memory)
+    bound(memory + SHARED_CODE)
     if locked:
         lock().load()
     body, failure = b"", None
