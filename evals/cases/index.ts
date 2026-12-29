@@ -8,6 +8,7 @@ import { drugCases } from "./drug.js";
 import { fileNoteCases } from "./file-notes.js";
 import { formatCases } from "./formats.js";
 import { mdvCases } from "./mdv.js";
+import { measureCases } from "./measures.js";
 import { noViewCases } from "./no-view.js";
 import { pictureCases } from "./picture.js";
 import { plannerCases } from "./planner.js";
@@ -23,6 +24,7 @@ export const allCases: readonly EvalCase[] = [
     ...pictureCases,
     ...noViewCases,
     ...cellCases,
+    ...measureCases,
     ...cliHostToolCases,
     ...projectFileCases,
     ...plannerCases,
