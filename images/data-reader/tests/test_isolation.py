@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from data_reader.limits import DECODER_MEMORY, READ_SECONDS, READS_AT_ONCE
+from data_reader.limits import DECODER_MEMORY, READ_SECONDS, READS_AT_ONCE, SHARED_CODE
 from tests.client import Reader, until
 from tests.host import Host, new_key, public
 from tests.hostile_reader import REACHES
@@ -214,7 +214,7 @@ def test_a_platform_that_refuses_the_lock_still_reads(unlocked: Reader, reader: 
 
 def test_a_decoder_without_the_lock_keeps_its_bounds(unlocked: Reader, host: Host) -> None:
     assert attempt(unlocked, host, "file") == (200, "done")  # There is no lock.
-    assert attempt(unlocked, host, "limits") == (200, str([DECODER_MEMORY, READ_SECONDS]))
+    assert attempt(unlocked, host, "limits") == (200, str([DECODER_MEMORY + SHARED_CODE, READ_SECONDS]))
     assert attempt(unlocked, host, "memory") == (422, "too-large")
     assert attempt(unlocked, host, "loop") == (422, "too-large")
     names = attempt(unlocked, host, "environment")[1].split()

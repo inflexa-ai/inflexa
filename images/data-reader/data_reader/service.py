@@ -14,7 +14,7 @@ from aiohttp import web
 from yarl import URL
 
 from data_reader import grant, storage
-from data_reader.decoder import check_lock, is_named_r, is_named_slide, read_file
+from data_reader.decoder import check_lock, is_named_r, is_named_scan, is_named_slide, read_file
 from data_reader.errors import REASONS, Code, ReadError
 from data_reader.limits import (
     ANSWER_BYTES,
@@ -44,7 +44,7 @@ STATUS: dict[Code, int] = {
 _CELL_FORMATS = ("h5ad", "h5mu", "loom", "10x", "h5seurat", "rds", "rdata")
 _IMAGE_FORMATS = ("ome-tiff", "tiff", "imagej", "svs", "ndpi", "czi", "nd2", "lif", "mrxs")
 _RUN_FORMATS = ("thermo-raw", "mzml", "mzxml")
-_FORMATS = (*_CELL_FORMATS, *_IMAGE_FORMATS, *_RUN_FORMATS, "xlsx", "xlsb", "xls", "ods")
+_FORMATS = (*_CELL_FORMATS, *_IMAGE_FORMATS, *_RUN_FORMATS, "xlsx", "xlsb", "xls", "ods", "parquet", "csv")
 # The first ending that fits a name gives its format.
 _ENDINGS = {
     ".ome.tif": "ome-tiff",
@@ -53,6 +53,7 @@ _ENDINGS = {
     ".rda": "rdata",
     ".h5": "10x",
     ".raw": "thermo-raw",
+    **{f".{name}{packed}": "csv" for name in ("csv", "tsv", "tab", "txt") for packed in ("", ".gz")},
     **{f".{name}": name for name in _FORMATS},
 }
 _LAYOUTS = ("by_cell", "by_feature", "dense", "none", "tiles", "strips", "planes", "made")
@@ -139,7 +140,9 @@ class Reader:
         try:
             async with asyncio.timeout(granted.ends - GRANT_MARGIN_SECONDS - time.time()) as deadline:
                 body = await self._body(granted.files, read, line)
-                return await _send(request, body, "json" if read.kind in ("facts", "features", "rows") else "octet-stream", deadline, line)
+                return await _send(
+                    request, body, "json" if read.kind in ("facts", "features", "rows", "aggregate") else "octet-stream", deadline, line
+                )
         except TimeoutError:
             raise ReadError("grant_expired", "token") from None
         except ReadError:
@@ -154,7 +157,7 @@ class Reader:
         if not is_named_slide(file.path):
             files = files[:1]
         named_r = is_named_r(file.path)
-        memory = self._room.memory_of(named_r)
+        memory = self._room.memory_of(named_r or is_named_scan(file.path))
         try:
             # Each read of a file of R goes through all of it.
             if named_r and file.size > READ_BYTES:
