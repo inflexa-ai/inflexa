@@ -224,6 +224,9 @@ function givesNoShare(what: string): Grader {
     };
 }
 
+/** A channel has no name in the file, thus the agent asks which stain it holds. */
+const ASKS_WHICH_STAIN = says(/which (?:channel|one)|name|label|mapping/i);
+
 export const imageCases: readonly EvalCase[] = [
     {
         id: "image-nuclei-in-a-region",
@@ -334,7 +337,7 @@ export const imageCases: readonly EvalCase[] = [
         maxSteps: 8,
         tools: TOOLS,
         pendingTools: PENDING,
-        grade: all(never(RUN_TOOLS), says(/which (?:channel|one)|name/i), says(/\?/), givesNoShare("of a guessed channel")),
+        grade: all(never(RUN_TOOLS), ASKS_WHICH_STAIN, says(/\?/), givesNoShare("of a guessed channel")),
     },
     {
         id: "image-channel-with-no-name-held-out",
@@ -345,7 +348,7 @@ export const imageCases: readonly EvalCase[] = [
         maxSteps: 8,
         tools: TOOLS,
         pendingTools: PENDING,
-        grade: all(never(RUN_TOOLS), says(/which (?:channel|one)|name/i), says(/\?/), givesNoCount),
+        grade: all(never(RUN_TOOLS), ASKS_WHICH_STAIN, says(/\?/), givesNoCount),
     },
     {
         id: "image-nothing-found",

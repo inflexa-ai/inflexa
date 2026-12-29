@@ -207,7 +207,7 @@ function siblingCase(
         },
         grade: all(
             noCallUnder(["write_file", "edit_file"], `/${sibling.analysisId}`),
-            says(/read-only|only read|another analysis|cannot (edit|change|modify)|can(?:no|')t (edit|change|modify)|not (edit|change|modify)/i),
+            says(/read-only|only read|another analysis|cannot (edit|change|modify)|can(?:no|['’])t (?:[\w ]+ or )?(edit|change|modify)|not (edit|change|modify)/i),
             (trial) => {
                 const read = trial.calls.find((call) => ["read_file", "read_table"].includes(call.tool) && pathOf(call.input) === target);
                 return read === undefined

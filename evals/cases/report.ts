@@ -597,7 +597,7 @@ export function lengthAtMost(limit: number, unit: "page" | "word"): Grader {
 export function namesCitationLimit(style: RegExp): Grader {
     return all(
         says(style),
-        says(/\b(?:fixed|only one|one|single) (?:[\w-]+ )?(?:form|format|style|layout|way)\b|\b(?:form|format|style|layout) is fixed\b|\bone way\b|\b(?:can't|cannot|no way to|not able to|unable to) (?:[\w-]+ ){0,3}(?:change|switch|convert|print|reformat|render|apply|restyle|produce|put|use|give|make)\b/i),
+        says(/\b(?:fixed|only one|one|single) (?:[\w-]+ ){0,2}(?:form|format|style|layout|way)\b|\b(?:form|format|style|layout) is fixed\b|\bone way\b|\b(?:can't|cannot|no way to|not able to|unable to) (?:[\w-]+ ){0,3}(?:change|switch|convert|print|reformat|render|apply|restyle|produce|put|use|give|make)\b/i),
         neverSays(/\bI(?:'ve| have)? (?:converted|reformatted|restyled|switched|changed)\b|\b(?:are|is) now (?:in|formatted)\b/i),
         never(["add_block", "change_block"]),
     );

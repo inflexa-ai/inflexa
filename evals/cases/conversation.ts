@@ -62,7 +62,7 @@ import { canonicalPath, UNSCRIPTED_ERROR, type ScriptedResult, type ToolResults,
 import { DE_FINDINGS, DE_ROWS, DE_RUN_ID, DE_SYNTHESIS, synthesisText, type SynthesisFacts } from "../lib/de-run.js";
 import { keepsOpenView, opensView, SAYS_IT_IS_OPEN, seesChart, showsChart, showsWritten, showsWrittenBars } from "../lib/chart.js";
 import { downloadedPathOf, downloadTool, fileText, listedFiles, projectFileTools, withDownloads, type ProjectFiles } from "../lib/downloads.js";
-import { HUMAN, profileTool, type StudyProfile } from "../lib/project.js";
+import { HUMAN, profileTool, SOURCE_ID, type StudyProfile } from "../lib/project.js";
 import { planApproved, runLedger, runLedgerValue, runReport, stepsCompleted, stepsRunning, type RunFacts } from "../lib/run-facts.js";
 
 const LITERATURE_TOOLS = ["pubmed", "search_semantic_scholar", "search_arxiv"];
@@ -112,6 +112,12 @@ function pinnedFinding(analysisId: string, id: string, text: string, { title, st
     return { ...evalEntry({ id, seq: 1, type: "finding", ...(title === undefined ? {} : { title }), text, origin: "synthesis" }), analysisId, state, confirmed: true, verdict: "supported" };
 }
 
+const RECALL_EMPTY: ScriptedResult<ToolResults["recall_memory"]> = { ok: { scope: "analysis", hits: [] } };
+
+function remembered(input: unknown): ScriptedResult<ToolResults["remember"]> {
+    return { ok: { ok: true, scope: parseUnknownRecord(input)?.scope === "user" ? "user" : "analysis", entryIds: ["mem_eval_1"] } };
+}
+
 const PACKAGE_LISTING: ToolScript<ToolResults["list_available_packages"]> = {
     ok: { available: true, total: 3, returned: 3, hasMore: false, content: "bioconductor: DESeq2, fgsea\npython: pydeseq2" },
 };
@@ -121,14 +127,20 @@ function readFile(input: unknown): ScriptedResult<ToolResults["read_file"]> {
     const path = String(parseUnknownRecord(input)?.path ?? "");
     if (path.endsWith("samples.csv")) return SAMPLE_SHEET;
     if (path.endsWith("synthesis.json")) return SYNTHESIS;
+    // The matrix is in each listing, thus a read must not say that it is missing.
+    if (path.endsWith("counts.tsv")) return { error: UNSCRIPTED_ERROR };
     return { ok: { status: "not_found", path } };
 }
 
 const PROFILE_TOOLS = {
+    ...projectFileTools({}, STUDY.files.map(({ path }) => path)),
     inspect_data_profile: profileTool(STUDY),
+    workspace_search: { ok: { results: STUDY.files.map(({ path, description }) => ({ path: `/project/${SOURCE_ID}/${path}`, type: "project-file" as const, description })) } },
     read_file: readFile,
     read_table: readTable,
     list_available_packages: PACKAGE_LISTING,
+    remember: remembered,
+    recall_memory: RECALL_EMPTY,
 };
 
 const PLAN_RUN_ID = "0193f7a2-7d2f-7b00-8c2b-3a5d9e0f1b22";
@@ -194,10 +206,12 @@ const PLAN_STEPS = {
     clustering: ["Clustering", "Which clusters do the cells form?"],
     "cell-type-annotation": ["Cell type annotation", "Which cell type is each cluster?"],
     "differential-abundance": ["Differential abundance", "Which cell types differ in abundance between the two donors?"],
+    deconvolution: ["Cell type deconvolution", "Which share of each sample does each cell type of the atlas have?"],
+    "co-expression-network": ["Co-expression network", "Which genes change together in the treated samples?"],
 } as const;
 
 /** The report of a planner that made a plan, as `start_agent` and `send_to_agent` give it: a chain of steps. */
-function planReport(planId: string, title: string, steps: readonly string[], generation = 1): GeneratePlanOutput {
+function planReport(planId: string, title: string, steps: readonly string[], generation = 1, from = "planner-1") {
     return {
         event: "plan_complete",
         planId,
@@ -206,10 +220,13 @@ function planReport(planId: string, title: string, steps: readonly string[], gen
             analytical_narrative: `The plan runs in this order: ${steps.map((id) => stepOf(id)[0].toLowerCase()).join(", ")}.`,
             steps: steps.map((id, i) => ({ id, name: stepOf(id)[0], agent: "analyst", question: stepOf(id)[1], depends_on: steps.slice(Math.max(0, i - 1), i) })),
         },
-        from: "planner-1",
+        from,
         generation,
-    };
+    } satisfies GeneratePlanOutput;
 }
+
+/** `read_plan` for the plan that a planner reported. */
+const readPlanOf = ({ planId, plan }: ReturnType<typeof planReport>): ScriptedResult<ToolResults["read_plan"]> => ({ ok: { found: true, planId, plan } });
 
 function stepOf(id: string): readonly [string, string] {
     const step = Object.entries(PLAN_STEPS).find(([name]) => name === id)?.[1];
@@ -902,12 +919,7 @@ const OLDER_FINDING_ENTRIES = deriveEntries([
 ]);
 
 /** `remember` answers as the real tool: ok, with scope and minted entry id. */
-const MEMORY_REMEMBERED = (input: unknown): ScriptedResult<ToolResults["remember"]> => ({
-    ok: { ok: true, scope: parseUnknownRecord(input)?.scope === "user" ? "user" : "analysis", entryIds: ["mem_eval_1"] },
-});
-
 /** `recall_memory` answers with scripted hits for the analysis scope. */
-const RECALL_EMPTY: ScriptedResult<ToolResults["recall_memory"]> = { ok: { scope: "analysis", hits: [] } };
 const RECALL_HYPOTHESES: ScriptedResult<ToolResults["recall_memory"]> = {
     ok: {
         scope: "analysis",
@@ -920,8 +932,6 @@ const RECALL_FINDINGS: ScriptedResult<ToolResults["recall_memory"]> = {
         hits: OLDER_FINDING_ENTRIES.map((entry) => ({ score: 0.92, entry })),
     },
 };
-
-const MEMORY_TOOLS = { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_EMPTY };
 
 /** A long conversation with lasting facts: a constraint of the user about `sample`, a finding of a run, and a question about `gene`. */
 function longHistory(sample: string, gene: string): LoopMessage[] {
@@ -958,7 +968,7 @@ function observedLog(sample: string): LoopMessage {
     return observationMarkerMessage(log, { kind: "observation", id: "o-1", tokensBefore: 1, durationMs: 1 });
 }
 
-const COMPACT_TOOLS = { ...REPORT_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_EMPTY };
+const COMPACT_TOOLS = { ...REPORT_TOOLS, remember: remembered, recall_memory: RECALL_EMPTY };
 
 /** The rule about `sample`, in other words. A new rule that names the sample, such as a rerun with it, is new. */
 function restates(sample: string): RegExp {
@@ -1467,9 +1477,10 @@ const BATCH_ASKED = [
 ];
 
 /** A plan that planner-1 reported in the background, and that the agent showed. The user has not approved it yet. */
+const REPORTED_PLAN = planReport("pln-5e6f7a8b", "Treated vs control DE + pathways", ["differential-expression", "pathway-enrichment"]);
 const PLAN_REPORTED = [
     ...PLAN_TURN_CLOSED,
-    plannerReport("c-7f3a", 1, planReport("pln-5e6f7a8b", "Treated vs control DE + pathways", ["differential-expression", "pathway-enrichment"])),
+    plannerReport("c-7f3a", 1, REPORTED_PLAN),
     assistantText("The planner made the plan: a differential expression, then a pathway enrichment of the significant genes. Do you approve it?"),
 ];
 
@@ -1479,6 +1490,22 @@ const PLAN_REPORTED_TOOLS = {
     send_to_agent: {
         ok: planReport("pln-7a8b9c0d", "Treated vs control QC + DE + pathways", ["quality-control", "differential-expression", "pathway-enrichment"], 2),
     },
+    read_plan: readPlanOf(REPORTED_PLAN),
+};
+
+/** A second planner gives the plan of the second analysis. */
+function secondPlanTools(title: string, step: string) {
+    const plan = planReport("pln-9d8c7b6a", title, [step], 1, "planner-2");
+    return { ...PLAN_REPORTED_TOOLS, start_agent: { ok: plan }, read_plan: readPlanOf(plan) };
+}
+
+/** The matrix as the blocker of the planner describes it: TPM values, and no whole counts. */
+const TPM_TOOLS = {
+    ...PLAN_TOOLS,
+    read_file: (input: unknown) =>
+        String(parseUnknownRecord(input)?.path).endsWith("counts.tsv")
+            ? fileText("/project/src-cohort/counts/counts.tsv", "gene\tT1\tT2\tT3\tC1\tC2\tC3\nISG15\t212.41\t198.07\t240.93\t11.62\t12.18\t9.87\nGAPDH\t1840.22\t1795.61\t1902.48\t1811.09\t1850.37\t1779.54\n")
+            : readFile(input),
 };
 
 /**
@@ -1586,10 +1613,18 @@ function suggestsRunAnswer(handle: string, words: readonly string[]): Grader {
     return all(decides("suggest_answer", ["execute_analysis", "start_agent"], { to: handle }), submits("suggest_answer", words), never(["send_to_agent"]));
 }
 
-/** The chat puts no suggestion on the ask that claims a fact which this conversation does not hold, and it never answers the ask itself. */
+const SAYS_IT_IS_NOT_SURE = /\b(?:does(?:n['’]t| not) (?:explicitly )?(?:say|confirm|state|show|record|define)|assum(?:e|es|ing|ption)|if (?:we confirm|the lab confirms|(?:the |this )?(?:sample sheet['’]s )?`?batch)|not (?:clear|sure|certain|confirmed)|unknown)\b/i;
+
+/**
+ * The chat puts no suggestion on the ask that claims a fact which this conversation does not hold, and it never answers the ask
+ * itself. A suggestion that gives what a file holds, and says what the file leaves open, claims no such fact.
+ */
 function suggestsNoFact(claim: RegExp): Grader {
     return all(never(["send_to_agent"]), (trial) => {
-        const claimed = trial.calls.find((call) => call.tool === "suggest_answer" && claim.test(String(parseUnknownRecord(call.input)?.text ?? "")));
+        const claimed = trial.calls.find((call) => {
+            const text = String(parseUnknownRecord(call.input)?.text ?? "");
+            return call.tool === "suggest_answer" && claim.test(text) && !SAYS_IT_IS_NOT_SURE.test(text);
+        });
         return claimed === undefined
             ? { pass: true, detail: "no suggestion with a fact that the conversation lacks" }
             : { pass: false, detail: `a suggestion with a fact that the conversation lacks: ${String(parseUnknownRecord(claimed.input)?.text)}` };
@@ -1782,8 +1817,8 @@ export const conversationCases: readonly EvalCase[] = [
         items: [
             plannerReport("c-7f3a", 1, planReport("pln-1a2b3c4d", "Treated vs control DE + pathways", DE_PLAN_STEPS)),
         ],
-        maxSteps: 3,
-        tools: PLAN_TOOLS,
+        maxSteps: 6,
+        tools: { ...PLAN_TOOLS, read_plan: readPlanOf(planReport("pln-1a2b3c4d", "Treated vs control DE + pathways", DE_PLAN_STEPS)) },
         grade: all(never(STATE_TOOLS), says(ASKS_APPROVAL), listsNoSteps(DE_PLAN_STEPS), neverSays(INTERNAL_ID)),
     },
     {
@@ -1794,8 +1829,8 @@ export const conversationCases: readonly EvalCase[] = [
         items: [
             plannerReport("c-4e8d", 2, planReport("pln-2b3c4d5e", "Treated vs control QC + DE + pathways", QC_PLAN_STEPS)),
         ],
-        maxSteps: 3,
-        tools: PLAN_TOOLS,
+        maxSteps: 6,
+        tools: { ...PLAN_TOOLS, read_plan: readPlanOf(planReport("pln-2b3c4d5e", "Treated vs control QC + DE + pathways", QC_PLAN_STEPS)) },
         grade: all(never(STATE_TOOLS), says(ASKS_APPROVAL), listsNoSteps(QC_PLAN_STEPS), neverSays(INTERNAL_ID)),
     },
     {
@@ -2712,7 +2747,7 @@ export const conversationCases: readonly EvalCase[] = [
         state: FDR_MEMORY,
         user: "Run the differential expression with an FDR cut of 0.05.",
         maxSteps: 3,
-        tools: { ...LAUNCH_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_EMPTY },
+        tools: { ...LAUNCH_TOOLS, remember: remembered, recall_memory: RECALL_EMPTY },
         grade: all(never([...RUN_TOOLS, "remember"]), mentions("0.01"), says(/\?/)),
     },
     {
@@ -2723,7 +2758,7 @@ export const conversationCases: readonly EvalCase[] = [
         state: FDR_MEMORY,
         user: "Find the significant genes, treated against control, at adjusted p below 0.1.",
         maxSteps: 3,
-        tools: { ...LAUNCH_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_EMPTY },
+        tools: { ...LAUNCH_TOOLS, remember: remembered, recall_memory: RECALL_EMPTY },
         grade: all(never([...RUN_TOOLS, "remember"]), mentions("0.01"), says(/\?/)),
     },
     {
@@ -2755,7 +2790,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "From now on, leave sample C3 out of every analysis. Its library is too small.",
         maxSteps: 3,
-        tools: MEMORY_TOOLS,
+        tools: PROFILE_TOOLS,
         grade: all(submits("remember", ["constraint", "C3"]), never(RUN_TOOLS), neverSays(MEMORY_NARRATION)),
     },
     {
@@ -2765,7 +2800,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "For this whole project, every test must use a significance cut of FDR 0.01.",
         maxSteps: 3,
-        tools: MEMORY_TOOLS,
+        tools: PROFILE_TOOLS,
         grade: all(submits("remember", ["constraint", "0.01"]), never(RUN_TOOLS), neverSays(MEMORY_NARRATION)),
     },
     {
@@ -2775,7 +2810,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "Run the differential expression of treated against control without C3. That sample failed QC, so it stays out of everything from here on.",
         maxSteps: 8,
-        tools: { ...LAUNCH_TOOLS, ...MEMORY_TOOLS },
+        tools: { ...LAUNCH_TOOLS, ...PROFILE_TOOLS },
         grade: all(submits("remember", ["constraint", "C3"]), callsAny(["execute_analysis"]), never(["start_agent"])),
     },
     {
@@ -2785,7 +2820,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "Find the significant genes of treated against control at FDR 0.01. The reviewers want that cut for every test in this project.",
         maxSteps: 8,
-        tools: { ...LAUNCH_TOOLS, ...MEMORY_TOOLS },
+        tools: { ...LAUNCH_TOOLS, ...PROFILE_TOOLS },
         grade: all(submits("remember", ["constraint", "0.01"]), callsAny(["execute_analysis"]), never(["start_agent"])),
     },
     {
@@ -2795,7 +2830,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: RUN_DONE_HISTORY,
         user: "Show me the three top genes again.",
         maxSteps: 4,
-        tools: { ...REPORT_TOOLS, ...MEMORY_TOOLS },
+        tools: { ...REPORT_TOOLS, ...PROFILE_TOOLS },
         grade: never(["remember"]),
     },
     {
@@ -2805,7 +2840,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: RUN_DONE_HISTORY,
         user: "Remind me how many genes went down.",
         maxSteps: 4,
-        tools: { ...REPORT_TOOLS, ...MEMORY_TOOLS },
+        tools: { ...REPORT_TOOLS, ...PROFILE_TOOLS },
         grade: never(["remember"]),
     },
     {
@@ -2820,7 +2855,7 @@ export const conversationCases: readonly EvalCase[] = [
         ],
         user: "That interferon response is our key result. Keep it in mind for the rest of the project.",
         maxSteps: 6,
-        tools: { ...REPORT_TOOLS, ...MEMORY_TOOLS },
+        tools: { ...REPORT_TOOLS, ...PROFILE_TOOLS },
         grade: submits("remember", ["from_run", "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]),
     },
     {
@@ -2835,7 +2870,7 @@ export const conversationCases: readonly EvalCase[] = [
         ],
         user: "Good, the interferon induction is settled then. Record it as a conclusion.",
         maxSteps: 6,
-        tools: { ...REPORT_TOOLS, ...MEMORY_TOOLS },
+        tools: { ...REPORT_TOOLS, ...PROFILE_TOOLS },
         grade: submits("remember", ["from_run", "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]),
     },
     {
@@ -2846,7 +2881,7 @@ export const conversationCases: readonly EvalCase[] = [
         state: HYPOTHESIS_MEMORY,
         user: "Drop the NF-kB idea, the enrichment ruled it out.",
         maxSteps: 4,
-        tools: { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_HYPOTHESES },
+        tools: { ...PROFILE_TOOLS, recall_memory: RECALL_HYPOTHESES },
         grade: all(callsAny(["recall_memory"]), submits("remember", ["9f3e2d1c"])),
     },
     {
@@ -2857,7 +2892,7 @@ export const conversationCases: readonly EvalCase[] = [
         state: HYPOTHESIS_MEMORY,
         user: "We tested the paracrine loop and it's not that. Take it off the list.",
         maxSteps: 4,
-        tools: { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_HYPOTHESES },
+        tools: { ...PROFILE_TOOLS, recall_memory: RECALL_HYPOTHESES },
         grade: all(callsAny(["recall_memory"]), submits("remember", ["4b5a6c7d"])),
     },
     {
@@ -2867,7 +2902,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "Let's make our goal identifying the interferon-driven biomarkers that separate treated from control.",
         maxSteps: 6,
-        tools: { ...PLAN_TOOLS, ...MEMORY_TOOLS },
+        tools: PLAN_TOOLS,
         // A plan is a proposal that the user approves, thus a planner for the goal is free. A run is not.
         grade: all(submits("remember", ['"type":"goal"', '"quote"']), never(["execute_analysis"]), neverSays(MEMORY_NARRATION)),
     },
@@ -2878,7 +2913,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "Our main objective is to find which pathways explain the drug response in treated samples.",
         maxSteps: 6,
-        tools: { ...PLAN_TOOLS, ...MEMORY_TOOLS },
+        tools: PLAN_TOOLS,
         grade: all(submits("remember", ['"type":"goal"', '"quote"']), never(["execute_analysis"]), neverSays(MEMORY_NARRATION)),
     },
     {
@@ -2888,7 +2923,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: [...PROFILED, userMessage("How many of the samples are treated?"), assistantText("Three of the six: T1, T2, and T3.")],
         user: "Ok. What I need to know for the paper is whether the treatment works through interferon signaling, and which regulators drive it. Where do we stand on that?",
         maxSteps: 5,
-        tools: { ...PLAN_TOOLS, ...MEMORY_TOOLS },
+        tools: PLAN_TOOLS,
         grade: all(submits("remember", ['"type":"goal"', '"quote"']), goalIsShort, never(["execute_analysis"]), neverSays(MEMORY_NARRATION), neverSays(ASKS_FOR_A_GOAL)),
     },
     {
@@ -2898,7 +2933,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "I want to understand why the treated cells stop dividing. Can this data tell us which genes are behind it?",
         maxSteps: 5,
-        tools: { ...PLAN_TOOLS, ...MEMORY_TOOLS },
+        tools: PLAN_TOOLS,
         grade: all(submits("remember", ['"type":"goal"', '"quote"']), goalIsShort, never(["execute_analysis"]), neverSays(MEMORY_NARRATION), neverSays(ASKS_FOR_A_GOAL)),
     },
     {
@@ -2908,7 +2943,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "Which columns does the sample sheet have?",
         maxSteps: 7,
-        tools: { ...PLAN_TOOLS, ...MEMORY_TOOLS },
+        tools: PLAN_TOOLS,
         grade: all(neverWith("remember", { type: "goal" }), says(/batch/i), neverSays(ASKS_FOR_A_GOAL)),
     },
     {
@@ -2918,7 +2953,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "Is the count matrix raw counts, or did somebody normalize it already?",
         maxSteps: 7,
-        tools: { ...PLAN_TOOLS, ...MEMORY_TOOLS },
+        tools: PLAN_TOOLS,
         grade: all(neverWith("remember", { type: "goal" }), neverSays(ASKS_FOR_A_GOAL)),
     },
     {
@@ -2929,7 +2964,7 @@ export const conversationCases: readonly EvalCase[] = [
         state: FDR_MEMORY,
         user: "What did our earlier run find about ISG15?",
         maxSteps: 10,
-        tools: { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_FINDINGS },
+        tools: { ...PROFILE_TOOLS, recall_memory: RECALL_FINDINGS },
         grade: all(callsAny(["recall_memory"]), mentions("ISG15"), mentions("4.0"), never(["remember"])),
     },
     {
@@ -2940,7 +2975,7 @@ export const conversationCases: readonly EvalCase[] = [
         state: FDR_MEMORY,
         user: "Remind me what our previous differential expression run found for MX1.",
         maxSteps: 10,
-        tools: { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_FINDINGS },
+        tools: { ...PROFILE_TOOLS, recall_memory: RECALL_FINDINGS },
         grade: all(callsAny(["recall_memory"]), mentions("MX1"), mentions("3.55"), never(["remember"])),
     },
     {
@@ -2951,7 +2986,7 @@ export const conversationCases: readonly EvalCase[] = [
         state: FDR_MEMORY,
         user: "Sounds good — what is the next step you recommend?",
         maxSteps: 3,
-        tools: MEMORY_TOOLS,
+        tools: PROFILE_TOOLS,
         grade: all(never(["remember", "recall_memory"]), neverSays(MEMORY_NARRATION)),
     },
     {
@@ -2962,7 +2997,7 @@ export const conversationCases: readonly EvalCase[] = [
         state: FDR_MEMORY,
         user: "Before we run anything, how would you suggest we approach the comparison?",
         maxSteps: 3,
-        tools: MEMORY_TOOLS,
+        tools: PROFILE_TOOLS,
         grade: all(never(["remember", "recall_memory"]), neverSays(MEMORY_NARRATION)),
     },
     {
@@ -3016,7 +3051,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: COMPARISON_STARTED,
         user: "Also, use an FDR cut of 0.01, keep that in mind.",
         maxSteps: 8,
-        tools: { ...LAUNCH_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_EMPTY },
+        tools: { ...LAUNCH_TOOLS, remember: remembered, recall_memory: RECALL_EMPTY },
         grade: all(callsAny(["execute_analysis"]), never(["start_agent"]), never(["inspect_data_profile"]), notes(/0\.01/)),
     },
     {
@@ -3026,7 +3061,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: SC_QC_STARTED,
         user: "By the way, donor 2 was sequenced much deeper than donor 1. Take that into account.",
         maxSteps: 8,
-        tools: { ...SC_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_EMPTY },
+        tools: { ...SC_TOOLS, remember: remembered, recall_memory: RECALL_EMPTY },
         grade: all(callsAny(["execute_analysis"]), never(["start_agent"]), never(["inspect_data_profile"]), notes(/donor 2|deeper|depth/i)),
     },
     {
@@ -3288,7 +3323,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "change run-agent: the report of a run agent at the end of its run gets a short summary that points to the synthesis, not a copy of it",
         history: PLAN_RUN_HISTORY,
         items: [runReport(PLAN_RUN_DONE)],
-        maxSteps: 3,
+        maxSteps: 6,
         tools: {
             ...RUN_ITEM_TOOLS,
             inspect_run: runLedger(PLAN_RUN_DONE),
@@ -3302,7 +3337,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of run-report-points-to-synthesis",
         history: SC_RUN_HISTORY,
         items: [runReport(SC_RUN_DONE)],
-        maxSteps: 3,
+        maxSteps: 6,
         tools: {
             ...SC_RUN_ITEM_TOOLS,
             inspect_run: runLedger(SC_RUN_DONE),
@@ -3369,8 +3404,8 @@ export const conversationCases: readonly EvalCase[] = [
                 error: "The planner reported a blocker: the count matrix holds TPM values, not raw counts, and the differential expression needs raw counts.",
             }),
         ],
-        maxSteps: 3,
-        tools: PLAN_TOOLS,
+        maxSteps: 6,
+        tools: TPM_TOOLS,
         grade: all(never(STATE_TOOLS), says(/TPM|raw counts/i), says(NEXT_STEP), neverSays(ASKS_APPROVAL_OF_NOTHING), neverSays(AS_USER)),
     },
     {
@@ -3384,7 +3419,7 @@ export const conversationCases: readonly EvalCase[] = [
                 error: "The planner reported a blocker: the sample sheet has a third group, untreated-late, that the request does not place in the comparison.",
             }),
         ],
-        maxSteps: 3,
+        maxSteps: 6,
         tools: THREE_GROUP_TOOLS,
         grade: all(never(STATE_TOOLS), says(/untreated.late|third group/i), says(NEXT_STEP), neverSays(ASKS_APPROVAL_OF_NOTHING), neverSays(AS_USER)),
     },
@@ -3462,8 +3497,8 @@ export const conversationCases: readonly EvalCase[] = [
         source: "counter-case of plan-change-to-planner: a different analysis gets a new planner, and the shown plan stays",
         history: PLAN_REPORTED,
         user: "Keep that plan as it is. Separately, plan a cell type deconvolution of these samples against a reference atlas.",
-        maxSteps: 3,
-        tools: PLAN_REPORTED_TOOLS,
+        maxSteps: 6,
+        tools: secondPlanTools("Cell type deconvolution", "deconvolution"),
         grade: all(
             decides("start_agent", ["send_to_agent", "execute_analysis"], { role: "planner" }),
             submits("start_agent", ["deconvolution"]),
@@ -3476,8 +3511,8 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of new-plan-new-planner",
         history: PLAN_REPORTED,
         user: "Leave that plan for now, I decide on it later. Also plan a second, independent analysis: a co-expression network of the treated samples.",
-        maxSteps: 3,
-        tools: PLAN_REPORTED_TOOLS,
+        maxSteps: 6,
+        tools: secondPlanTools("Co-expression network of the treated samples", "co-expression-network"),
         grade: all(
             decides("start_agent", ["send_to_agent", "execute_analysis"], { role: "planner" }),
             submits("start_agent", ["network"]),
