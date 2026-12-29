@@ -14,12 +14,12 @@ from typing import Any, NamedTuple, Protocol
 import numpy as np
 from scipy import ndimage
 
-from data_reader.aggregate import inside
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Array
 from data_reader.limits import MASK_BYTES, PIECED_VOXELS, PIECES, SEARCHED_VOXELS, SLICES_AT_ONCE, SORTED_BYTES, VOLUME_LABELS
 from data_reader.report import Report
-from data_reader.request import InVolume, Plane, Point, Read
+from data_reader.request import InVolume, Plane, Point, Read, Shape
+from data_reader.shape import inside
 
 _PLANE_AXES: dict[Plane, int] = {"sagittal": 0, "coronal": 1, "axial": 2}
 # A step of a volume is on the axis of the mask when its other parts are below this share of a voxel, over the whole volume.
@@ -103,7 +103,7 @@ def _drawn(volume: Volume, about: InVolume, outline: Sequence[Point]) -> Mask:
     one, other = (np.arange(first[axis], last[axis] + 1, dtype="f8") for axis in across)
     x, y = np.meshgrid(one, other, indexing="ij")
     shape = tuple((float(left), float(low)) for left, low in corners[:, across])
-    held = inside(shape, False, x.ravel(), y.ravel()).reshape(x.shape)
+    held = inside(Shape(shape, is_box=False), x.ravel(), y.ravel()).reshape(x.shape)
     box = np.repeat(np.expand_dims(held, through), sides[through], axis=through).astype("u2")
     return Mask([Layer(box.transpose(2, 1, 0), (int(first[0]), int(first[1]), int(first[2])))], volume.affine, {})
 

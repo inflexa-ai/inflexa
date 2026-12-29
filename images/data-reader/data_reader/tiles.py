@@ -4,6 +4,7 @@ memory is short. Thus each bound comes before the call."""
 import io
 import json
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from typing import IO, Any, NamedTuple, cast
 
 import numpy as np
@@ -13,10 +14,12 @@ from PIL import Image as Picture
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Array
 from data_reader.limits import ANSWER_BYTES, BAND_BYTES, GIB, PLANE_BYTES, STORAGE_WAITS, STRIP_BYTES, TILE, WHOLE_PLANE_BYTES
+from data_reader.measure import measure
 from data_reader.microscopes import CZI, GEL, LIF, ND2, OneSegment, frames_of, vendor_of
 from data_reader.remote import Range, Remote
 from data_reader.report import Report
-from data_reader.request import Read
+from data_reader.request import InImage, Read
+from data_reader.shape import Box
 from data_reader.slide import MRXS, Slide
 from data_reader.tiff import (
     COLORS,
@@ -69,17 +72,6 @@ class Level(NamedTuple):
     height: int
 
 
-class Box(NamedTuple):
-    x: int
-    y: int
-    end_x: int
-    end_y: int
-
-    @property
-    def area(self) -> int:
-        return (self.end_x - self.x) * (self.end_y - self.y)
-
-
 class Image(NamedTuple):
     at: int
     name: str
@@ -95,6 +87,8 @@ class Image(NamedTuple):
     pixel_bytes: int
     # The names of the channels, or None for an image of colors.
     channels: list[str] | None
+    # Whether the pixels are red, green, and blue. With more than 8 bits, they are channels and still a picture in white light.
+    is_rgb: bool
     # How the file stores the pixels: in tiles, in strips or blocks, or only as whole planes.
     layout: str
     # Why no read of this image can work, although other images of the file open.
@@ -157,6 +151,8 @@ class Images:
                 return self._facts()
             case "tiles":
                 return self._tiles(read)
+            case "measure" if isinstance(read.about, InImage):
+                return self._measure(read, read.about)
             case _:
                 raise ReadError("not_found", "name")
 
@@ -197,7 +193,8 @@ class Images:
             layout = "tiles" if self._vendor in (CZI, MRXS) else "planes"
             refusal = self._refusal(at, told, dtype.itemsize, stored[-1] if len(levels) > len(stored) else None)
         names = told.get("sample_names")
-        is_color = not names and not is_gray and samples in (3, 4) and dtype == np.uint8 and told["size_c"] == 1
+        is_rgb = not names and not is_gray and samples in (3, 4)
+        is_color = is_rgb and dtype == np.uint8 and told["size_c"] == 1
         return Image(
             at,
             name,
@@ -210,6 +207,7 @@ class Images:
             samples,
             samples * dtype.itemsize,
             None if is_color else names or _channel_names(told["channels"], samples, not is_gray),
+            is_rgb,
             layout,
             refusal,
         )
@@ -279,13 +277,31 @@ class Images:
             plane = max(plane, self._row_bytes.get(at, 0))
         return ReadError("too-large", "address_space", needed=plane) if plane > WHOLE_PLANE_BYTES else None
 
-    def _tiles(self, read: Read) -> bytes:
+    def _asked(self, read: Read) -> Image:
         if (image := self._images.get(read.name)) is None:
             raise ReadError("not_found", "name")
         if image.refusal:
             raise image.refusal
         if read.level >= len(image.levels) or read.plane >= image.planes or read.time >= image.times:
             raise ReadError("not_found", "name")
+        return image
+
+    def _measure(self, read: Read, about: InImage) -> bytes:
+        image = self._asked(read)
+        if image.channels is None or image.is_rgb:
+            raise ReadError("unsupported", "colors")
+        channels = (*read.channels, *([about.objects.channel] if about.objects else []))
+        if any(channel >= len(image.channels) for channel in channels):
+            raise ReadError("not_found", "name")
+
+        def pixels(level: int, channel: int, box: Box) -> Array:
+            self._report.layout = "made" if level >= len(image.stored) else image.layout
+            return self._pixels(image, replace(read, level=level), channel // image.samples, box)[..., channel % image.samples]
+
+        return measure(image.levels, image.pixel_bytes, read, about, pixels)
+
+    def _tiles(self, read: Read) -> bytes:
+        image = self._asked(read)
         width, height = image.levels[read.level]
         if (
             any(column * TILE >= width or row * TILE >= height for column, row in read.places)

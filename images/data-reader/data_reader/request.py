@@ -49,6 +49,7 @@ Kind = Literal[
     "coverage",
     "variants",
     "volume",
+    "measure",
 ]
 NumberTest = Literal[
     "equals", "notEqual", "lessThan", "lessThanOrEqual", "greaterThan", "greaterThanOrEqual", "absGreaterThan", "absLessThan"
@@ -67,13 +68,20 @@ class Region:
 
 
 @dataclass(frozen=True)
+class Shape:
+    """A rectangle with its edges, or a free shape."""
+
+    # The two ends of the rectangle, or the corners.
+    corners: tuple[Corner, ...]
+    is_box: bool
+
+
+@dataclass(frozen=True)
 class InRegion:
-    """The cells inside of a shape on a map: a rectangle with its edges, or a free shape."""
+    """The cells inside of a shape on a map."""
 
     map: str
-    # The two ends of the rectangle, or the corners.
-    shape: tuple[Corner, ...]
-    is_box: bool
+    shape: Shape
 
 
 @dataclass(frozen=True)
@@ -92,8 +100,7 @@ class InPlane:
 
     x: Axis
     y: Axis
-    shape: tuple[Corner, ...]
-    is_box: bool
+    shape: Shape
 
 
 @dataclass(frozen=True)
@@ -202,6 +209,24 @@ class InVolume:
 
 
 @dataclass(frozen=True)
+class ObjectsOf:
+    """The separate objects of a channel: their range of widths in pixels of the full image, and whether they are darker than the ground."""
+
+    channel: int
+    width: tuple[float, float]
+    dark: bool
+
+
+@dataclass(frozen=True)
+class InImage:
+    """The part of an image to measure: a shape in pixels of the full image, or the rest of the image, and the objects to find in it."""
+
+    shape: Shape
+    exclude: bool
+    objects: ObjectsOf | None
+
+
+@dataclass(frozen=True)
 class Read:
     kind: Kind
     limit: int
@@ -234,7 +259,7 @@ class Read:
     y: tuple[int, int] = (0, 0)
     balanced: bool = False
     # What a read of numbers alone is about.
-    about: Trace | Pairs | Coverage | Variants | InVolume | None = None
+    about: Trace | Pairs | Coverage | Variants | InVolume | InImage | None = None
 
 
 def parse(body: bytes) -> tuple[str, Read]:
@@ -350,6 +375,21 @@ def parse(body: bytes) -> tuple[str, Read]:
             by = _one_of(Literal["label", "piece"], asked["by"])
             labels = tuple(_integer(one, 1, 65_535) for one in _list(asked["labels"], 0, VOLUME_LABELS))
             read = Read("volume", limit, region, about=InVolume(has_mask, corners, through, plane, by, labels))
+        case "measure":
+            asked = _fields(fields["read"], {"kind", "image", "plane", "time", "channels", "shape", "exclude", "objects", "part"})
+            read = Read(
+                "measure",
+                limit,
+                region,
+                _text(asked["image"]),
+                part=_integer(asked["part"], 0, _LARGEST),
+                plane=_integer(asked["plane"], 0, _LARGEST),
+                time=_integer(asked["time"], 0, _LARGEST),
+                channels=_different(_list(asked["channels"], 1, MEASURES)),
+                about=InImage(
+                    _shape(asked["shape"]), _flag(asked["exclude"]), None if asked["objects"] is None else _objects(asked["objects"])
+                ),
+            )
         case _:
             _refuse()
     if "grant" not in fields:
@@ -367,7 +407,7 @@ def _filter(value: Any) -> Filter:
             return Filter(_in_plane(told["region"]), _flag(told["exclude"]))
         case "region":
             told = _fields(value, {"kind", "map", "region", "exclude"})
-            return Filter(_in_region(_text(told["map"]), told["region"]), _flag(told["exclude"]))
+            return Filter(InRegion(_text(told["map"]), _shape(told["region"])), _flag(told["exclude"]))
         case "set":
             told = _fields(value, {"kind", "column", "values", "exclude"}, {"group"})
             values = tuple(_text(one) for one in _list(told["values"], 1, SET_VALUES))
@@ -389,16 +429,16 @@ def _filter(value: Any) -> Filter:
             _refuse()
 
 
-def _in_region(map_name: str, value: Any) -> InRegion:
+def _shape(value: Any) -> Shape:
     kind = value.get("kind") if isinstance(value, dict) else None
     match kind:
         case "box":
             box = _fields(value, {"kind", "x", "y"})
             # A person can draw the rectangle from any of its corners.
             (left, right), (low, high) = sorted(_edges(box["x"])), sorted(_edges(box["y"]))
-            return InRegion(map_name, ((left, low), (right, high)), True)
+            return Shape(((left, low), (right, high)), True)
         case "lasso":
-            return InRegion(map_name, _corners(_fields(value, {"kind", "corners"})["corners"]), False)
+            return Shape(_corners(_fields(value, {"kind", "corners"})["corners"]), False)
         case _:
             _refuse()
 
@@ -410,12 +450,20 @@ def _in_plane(value: Any) -> InPlane:
             box = _fields(value, {"kind", "x", "y"})
             x, y = (_fields(box[side], {"column", "from", "to"}) for side in ("x", "y"))
             (left, right), (low, high) = (_rising(side["from"], side["to"]) for side in (x, y))
-            return InPlane(Axis(_text(x["column"])), Axis(_text(y["column"])), ((left, low), (right, high)), True)
+            return InPlane(Axis(_text(x["column"])), Axis(_text(y["column"])), Shape(((left, low), (right, high)), True))
         case "lasso":
             lasso = _fields(value, {"kind", "x", "y", "corners"})
-            return InPlane(_axis(lasso["x"]), _axis(lasso["y"]), _corners(lasso["corners"]), False)
+            return InPlane(_axis(lasso["x"]), _axis(lasso["y"]), Shape(_corners(lasso["corners"]), False))
         case _:
             _refuse()
+
+
+def _objects(value: Any) -> ObjectsOf:
+    told = _fields(value, {"channel", "width", "dark"})
+    width = _rising(*_list(told["width"], 2, 2))
+    if width[0] <= 0 or width[1] > _LARGEST:
+        _refuse()
+    return ObjectsOf(_integer(told["channel"], 0, _LARGEST), width, _flag(told["dark"]))
 
 
 def _axis(value: Any) -> Axis:

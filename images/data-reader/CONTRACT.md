@@ -62,6 +62,18 @@ type ReadRequest = {
         by: 'label' | 'piece'
         labels: number[] // 0 to 500 labels of the mask, 1 to 65,535. None: each label
       }
+    | {
+        kind: 'measure'
+        image: string
+        plane: number
+        time: number
+        channels: number[] // places in `channels`, 1 to 50 different ones. An image of colors has no numbers
+        shape: Shape // in pixels of the full image
+        exclude: boolean // true: the image without the shape
+        // The separate objects of one channel, for example nuclei. The widths are in pixels of the full image, the smallest one first
+        objects: { channel: number; width: [number, number]; dark: boolean } | null
+        part: number // 0 to parts - 1
+      }
 }
 
 type Place = { sequence: string; from: number; to: number } // bases from 1, and both ends are in it. A read has 1 to 100 places
@@ -93,7 +105,7 @@ type TextTest = 'contains' | 'notContains' | 'equals' | 'notEqual' | 'startsWith
 
 ### The answers
 
-`facts`, `features`, `rows`, `aggregate`, `trace`, `pairs`, `coverage`, `variants`, and `volume` are `application/json`. The facts name the viewer, and each viewer has its own facts and reads:
+`facts`, `features`, `rows`, `aggregate`, `trace`, `pairs`, `coverage`, `variants`, `volume`, and `measure` are `application/json`. The facts name the viewer, and each viewer has its own facts and reads:
 
 ```ts
 type Facts = Cells | Tables | Tiles | Spectra | Contacts | Alignments | Variants | Volume | Summary
@@ -122,6 +134,22 @@ type Aggregate = {
     // A number that is not finite is null. `spread` is null for a group with no number, and for an answer with more than one part.
     measures: { count: number; sum: number | null; above: number; spread: { min: number | null; median: number | null; max: number | null } | null }[]
   }[] // only the groups with a row
+}
+
+type Measure = {
+  parts: number
+  pixel: number  // the width of a counted pixel, in pixels of the full image
+  pixels: number // the counted pixels of this part
+  // One for each asked channel. `count` has the pixels with a number. A sum that is not finite is null, and `min` and `max` of no number too
+  channels: { count: number; sum: number | null; min: number | null; max: number | null }[]
+  objects: {
+    method: string  // the name and the version of the method
+    smaller: number // objects that are narrower than the range, and they are not in `each`
+    larger: number
+    // The middle and the area in pixels of the full image, then the mean of each asked channel in the object, then the mean of each one in
+    // the ring around it. A mean of no pixel is null
+    each: (number | null)[][]
+  } | null
 }
 
 type Tables = {
@@ -305,6 +333,21 @@ The files with an image are OME-TIFF, plain TIFF, BigTIFF, TIFF of ImageJ, the s
 - `micrometers` is `null` when the file does not give a size, or gives sizes for the width and the height that differ by more than 1 %.
 - The reader refuses inverted gray, colors through a table, CMYK, and CIELAB with `unsupported`. When a plane is in another file, a read of it is `unsupported`, and the other planes open.
 - A tile shows the pixels in the order of the file. The reader does not turn an image whose file asks for it.
+
+### The numbers of an image
+
+A `measure` gives the numbers of the pixels in a shape. With `objects`, it also finds the separate objects of one channel and measures each asked channel in them. It does not use `limit` and `region` of the request.
+
+- Ask for part 0, and then for the other parts that its answer names. The counts and the sums add up. An answer with a part missing is not a count.
+- An object belongs to the shape and to a part by its middle. Thus it is in one part only, also when it is on a border.
+- The width of an object is the one of a circle with the same area. The range of the widths is the choice of the caller, and it changes the count. On images with nuclei that people outlined, a range that was 30 % too small gave 13 to 48 % more objects than the people counted, because it cuts them. A range that was 40 % too large gave from 24 % fewer to 10 % more.
+- The count is an estimate by a fixed method, with no learned weights. It is for separate round objects, for example nuclei. It does not find whole cells that touch, and it cuts small nuclei with bright spots in two.
+- An empty list does not prove that nothing is there. `smaller` and `larger` tell of objects with another width.
+- The ring has about a quarter of the typical width. A stain on the skin of a cell is brighter in the ring than in a nucleus. An object that others enclose has no ring.
+- With `objects`, the reader takes the coarsest pixels that still give about 24 pixels to the typical width. A typical width below 6 pixels of the full image gives `unsupported`. Without `objects`, it takes the finest level with at most 64 parts, thus the numbers of a large part of a slide come from a coarser level.
+- An image with red, green, and blue in each pixel gives `unsupported`, also with 16 bits.
+- The pixels of a shape and of the rest of the image can come from two levels, because the rest is larger. `pixel` tells the level. Their means compare, and their counts and sums do not add up to the ones of the whole image.
+- A shape outside of the image, also with `exclude`, and a `part` after the last one, give 400.
 
 ### The runs of a mass spectrometer
 

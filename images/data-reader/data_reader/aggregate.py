@@ -8,6 +8,7 @@ the same cells as the page does.
 
 import math
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import Any, NoReturn, Protocol
 
 import numpy as np
@@ -18,7 +19,6 @@ from data_reader.limits import GROUPS, MEASURED_NUMBERS, PARTS
 from data_reader.matrix import part_of
 from data_reader.request import (
     Axis,
-    Corner,
     Filter,
     InPlane,
     InRange,
@@ -32,6 +32,7 @@ from data_reader.request import (
     TextIs,
     TextTest,
 )
+from data_reader.shape import inside
 from data_reader.table import Groups
 from data_reader.table_cell import EXACT, number_of
 
@@ -206,10 +207,10 @@ def _passing(
     """Whether each of the rows passes the filter. `column` gives the values of the rows, and `whole` the ones of all cells."""
     rule = one.rule
     if isinstance(rule, InRegion):
-        passes = inside(rule.shape, rule.is_box, *(axis.astype("f8") for axis in cells.map(rule.map)))
+        passes = inside(rule.shape, *(axis.astype("f8") for axis in cells.map(rule.map)))
     elif isinstance(rule, InPlane):
-        shape = tuple((corner(rule.x, x), corner(rule.y, y)) for x, y in rule.shape)
-        passes = inside(shape, rule.is_box, *(_drawn(axis, _values(column(axis.column)).astype("f8")) for axis in (rule.x, rule.y)))
+        shape = replace(rule.shape, corners=tuple((corner(rule.x, x), corner(rule.y, y)) for x, y in rule.shape.corners))
+        passes = inside(shape, *(_drawn(axis, _values(column(axis.column)).astype("f8")) for axis in (rule.x, rule.y)))
     else:
         passes = _holds(rule.condition, column(rule.column))
         if rule.group:
@@ -264,21 +265,6 @@ def _drawn(axis: Axis, values: Array) -> Array:
 def corner(axis: Axis, value: float) -> float:
     """An app computes a corner from its place on the screen, and a place past the smallest number gives a 0."""
     return math.log10(max(value, math.ulp(0))) if axis.log else value
-
-
-def inside(shape: tuple[Corner, ...], is_box: bool, x: Array, y: Array) -> Array:
-    if is_box:
-        (left, low), (right, high) = shape
-        within: Array = (x >= left) & (x <= right) & (y >= low) & (y <= high)
-        return within
-    # A ray from the point crosses the line an odd number of times. The form is the one of `lassoTest` in the contracts of the harness.
-    passes = np.zeros(len(x), dtype=bool)
-    x1, y1 = shape[-1]
-    for x2, y2 in shape:
-        if y1 != y2:
-            passes ^= ((y1 > y) != (y2 > y)) & (x < (x2 - x1) * ((y - y1) / (y2 - y1)) + x1)
-        x1, y1 = x2, y2
-    return passes
 
 
 def _values(column: Groups | Array) -> Array:
