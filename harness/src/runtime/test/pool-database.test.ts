@@ -6,6 +6,7 @@ import { Pool } from "pg";
 import { poolConnectionEnv } from "../../__tests__/setup/dbos.js";
 import { newDatabase } from "../../__tests__/setup/own-database.js";
 import { getTestPool } from "../../__tests__/setup/postgres.js";
+import { startSilentPostgres } from "../../lib/test/silent-server.js";
 import { errorMessageOf } from "../../lib/thrown.js";
 import { assertPoolOnDbosDatabase, type DbosConfig } from "../dbos.js";
 
@@ -61,5 +62,17 @@ describe("assertPoolOnDbosDatabase", () => {
         const message = errorMessageOf(await assertPoolOnDbosDatabase({ pool, config }).catch((cause: unknown) => cause));
         expect(message).toContain('The system database "no_such_database"');
         expect(message).not.toContain("a-secret-word");
+    });
+
+    it("refuses a system database that cuts the connection during the check, and the process goes on", async () => {
+        const pool = await getTestPool();
+        const server = await startSilentPostgres("closes");
+        try {
+            const config = { ...configOf(pool), dbHost: "127.0.0.1", dbPort: String(server.port) };
+            const message = errorMessageOf(await assertPoolOnDbosDatabase({ pool, config }).catch((cause: unknown) => cause));
+            expect(message).toEndWith(`on 127.0.0.1:${String(server.port)} does not answer.`);
+        } finally {
+            await server.close();
+        }
     });
 });

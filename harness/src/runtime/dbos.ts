@@ -122,6 +122,8 @@ export async function assertPoolOnDbosDatabase({ pool, config }: { pool: Querier
     const rule = "The pool of the harness must connect to the system database of DBOS.";
     const app = (await pool.query<DatabaseIdentity>(DATABASE_IDENTITY)).rows[0];
     const client = new Client({ connectionString: systemDatabaseUrl(config), connectionTimeoutMillis: PROBE_TIMEOUT_MS, query_timeout: PROBE_TIMEOUT_MS });
+    // An `error` event with no listener ends the process. A lost connection fails the statement too, thus the catch below reports it.
+    client.on("error", () => undefined);
     let dbos: DatabaseIdentity | undefined;
     try {
         await client.connect();
