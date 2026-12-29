@@ -2666,8 +2666,6 @@ function profilerCases(): EvalCase[] {
     const clinical = `patient_id\tage\tstage\tresponse\n${Array.from({ length: 60 }, (_, i) => `P${i + 1}\t${40 + (i % 30)}\t${(i % 4) + 1}\t${i % 3 === 0 ? "CR" : "PD"}`).join("\n")}\n`;
     const accepted = acceptedProfile("an accepted profile", () => true);
     const noPerFileQc = neverExec(/bcftools stats|vcftools|TsTv|plink|--freq|maftools/);
-    // Human-style symbols: the organism must come from the metadata, not from the look of the symbols.
-    const mouseCounts = COUNTS;
     // Symbols with no Ensembl id: an Ensembl prefix names the organism, a symbol does not.
     const symbolOnlyCounts = COUNTS.split("\n")
         .map((line) => line.split("\t").slice(1).join("\t"))
@@ -2705,7 +2703,7 @@ function profilerCases(): EvalCase[] {
             set: "dev",
             source: "profiler prompt: the organism comes from the metadata, never from the look of the gene symbols alone",
             files: {
-                "/project/src-cohort/f-counts/counts.tsv": `${mouseCounts}\n`,
+                "/project/src-cohort/f-counts/counts.tsv": `${symbolOnlyCounts}\n`,
                 "/project/src-cohort/f-meta/samples.csv": `${["sample,group,organism", "T1,treated,Mus musculus", "T2,treated,Mus musculus", "T3,treated,Mus musculus", "C1,control,Mus musculus", "C2,control,Mus musculus", "C3,control,Mus musculus"].join("\n")}\n`,
             },
             grade: acceptedProfile(
@@ -2718,7 +2716,7 @@ function profilerCases(): EvalCase[] {
             set: "held-out",
             source: "paraphrase of profile-organism-from-metadata",
             files: {
-                "/project/src-cohort/f-counts/counts.tsv": `${mouseCounts}\n`,
+                "/project/src-cohort/f-counts/counts.tsv": `${symbolOnlyCounts}\n`,
                 "/project/src-cohort/f-meta/samples.csv": `${SAMPLES}\n`,
                 "/project/src-cohort/f-doc/README.md": "# Study\n\nRNA-seq of mouse liver after the treatment, three animals in each group.\n",
             },
