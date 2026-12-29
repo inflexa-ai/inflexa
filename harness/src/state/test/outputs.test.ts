@@ -5,6 +5,7 @@ import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import type { FolderShape } from "../../input-scan/datasets.js";
 import type { Connectable } from "../../lib/db-result.js";
+import { appendAnalysisEntries } from "../../memory/postgres-store.js";
 import type { Querier } from "../db.js";
 import { setOutputGroups, upsertStepNotes } from "../file-notes.js";
 import { ITEM_PAGE_ROWS, type AnalysisOwner, type ItemFacts } from "../file-rows.js";
@@ -541,7 +542,7 @@ describe("the reads of the artifacts of an analysis", () => {
 
         const page = (await queryArtifactPage(querier, id, PATH_SORT))._unsafeUnwrap();
 
-        expect(calls()).toBe(2);
+        expect(calls()).toBe(1);
         expect(page.entries.map((entry) => [entry.path, entry.role, entry.ownerKind, entry.threadId, entry.fileType])).toEqual([
             ["report-sessions/t-1/derived/by.csv", "step_output", "thread", "t-1", null],
             ["runs/r1/s1/figures/Volcano.PNG", "step_output", "run", null, "figure"],
@@ -579,7 +580,7 @@ describe("the reads of the artifacts of an analysis", () => {
         const page = (await queryArtifactPage(querier, owner.analysisId, PATH_SORT))._unsafeUnwrap();
         const folder = (await queryArtifactPage(pool, owner.analysisId, { ...PATH_SORT, path: `${out}/sc` }))._unsafeUnwrap();
 
-        expect(calls()).toBe(2);
+        expect(calls()).toBe(1);
         expect(page.entries.map((entry) => [entry.path, entry.dataset])).toEqual([
             [`${out}/cells.zarr`, { kind: "zarr", files: 40, sizeBytes: 10, otherFiles: false }],
             [`${out}/de.csv`, null],
@@ -599,7 +600,7 @@ describe("the reads of the artifacts of an analysis", () => {
         expect(wildcard.total).toBe(0);
     });
 
-    it("combines the run, step, type, extension, exact path, role, and text filters in two statements", async () => {
+    it("combines the run, step, type, extension, exact path, role, and text filters in one statement", async () => {
         const { querier, calls } = countingQuerier(pool);
         const path = "runs/r1/s1/figures/Volcano.PNG";
         const filter: ArtifactPageQuery = {
@@ -618,9 +619,37 @@ describe("the reads of the artifacts of an analysis", () => {
 
         expect(match.entries.map((entry) => entry.path)).toEqual([path]);
         expect(match.extensionCounts).toEqual([{ extension: "png", count: 1 }]);
-        expect(otherCase).toEqual({ entries: [], extensionCounts: [], total: 0 });
+        expect(otherCase).toEqual({ entries: [], extensionCounts: [], total: 0, results: 0 });
         expect(otherStep).toEqual(otherCase);
-        expect(calls()).toBe(6);
+        expect(calls()).toBe(3);
+    });
+
+    it("sends the counts by extension on one row of the page only", async () => {
+        const carriesCounts: boolean[][] = [];
+        const querier: Querier = {
+            query: async (...args) => {
+                const result = await pool.query(...args);
+                carriesCounts.push(result.rows.map((row: { extension_counts: unknown }) => row.extension_counts !== null));
+                return result;
+            },
+        };
+
+        const page = (await queryArtifactPage(querier, id, { ...PATH_SORT, limit: 3 }))._unsafeUnwrap();
+
+        expect(carriesCounts).toEqual([[true, false, false]]);
+        expect(page.entries.map((entry) => entry.path)).toEqual([
+            "report-sessions/t-1/derived/by.csv",
+            "runs/r1/s1/figures/Volcano.PNG",
+            "runs/r1/s1/output/de.csv",
+        ]);
+        expect(page.total).toBe(7);
+        expect(page.extensionCounts).toEqual([
+            { extension: "csv", count: 3 },
+            { extension: "json", count: 1 },
+            { extension: "md", count: 1 },
+            { extension: "png", count: 1 },
+            { extension: "py", count: 1 },
+        ]);
     });
 
     it("sorts recent items by registration time and path, and counts extensions past the end", async () => {
@@ -644,14 +673,17 @@ describe("the reads of the artifacts of an analysis", () => {
         const page = { ...PATH_SORT, sort: "recent" as const, extensions: [], limit: 2 };
         const first = (await queryArtifactPage(pool, owner.analysisId, page))._unsafeUnwrap();
         const second = (await queryArtifactPage(pool, owner.analysisId, { ...page, limit: 1, offset: 2 }))._unsafeUnwrap();
-        const past = (await queryArtifactPage(pool, owner.analysisId, { ...page, offset: 8 }))._unsafeUnwrap();
+        const { querier, calls } = countingQuerier(pool);
+        const past = (await queryArtifactPage(querier, owner.analysisId, { ...page, offset: 8 }))._unsafeUnwrap();
         const figures = (await queryArtifactPage(pool, owner.analysisId, { ...PATH_SORT, extensions: ["png", "svg"] }))._unsafeUnwrap();
 
+        expect(calls()).toBe(1);
         expect(first.entries.map((entry) => entry.path)).toEqual(["z.tar.gz", "a.PNG"]);
         expect(second.entries.map((entry) => entry.path)).toEqual(["b.svg"]);
         expect(past).toEqual({
             entries: [],
             total: paths.length,
+            results: 5,
             extensionCounts: [
                 { extension: "gz", count: 1 },
                 { extension: "png", count: 1 },
@@ -818,8 +850,8 @@ describe("the reads of the artifacts of an analysis", () => {
             { path: "runs/r1/synthesis.json", runId: "r1", stepId: null, size: 5 },
         ]);
         expect(counts).toEqual([
-            { runId: "r1", count: 3 },
-            { runId: "r2", count: 1 },
+            { runId: "r1", count: 3, results: 2 },
+            { runId: "r2", count: 1, results: 1 },
         ]);
         expect([...summaries]).toEqual([["s1", "runs/r1/s1/output/summary.md"]]);
         expect(templates).toEqual([{ path: "runs/r1/s1/scripts/de.py", template: { template: "tpl@1", label: "DE" } }]);
@@ -838,7 +870,7 @@ describe("the reads of the artifacts of an analysis", () => {
 
         const counts = (await countArtifactsByRuns(pool, id, ["r1", ...others, "r1"], "step_output"))._unsafeUnwrap();
 
-        expect(counts).toEqual([{ runId: "r1", count: 3 }]);
+        expect(counts).toEqual([{ runId: "r1", count: 3, results: 2 }]);
     });
 
     it("gives a driver failure as an err", async () => {
@@ -871,7 +903,7 @@ describe("the reads of the artifacts of an analysis", () => {
             { path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1", size: 10 },
         ]);
         expect(calls()).toBe(1);
-        expect((await countArtifactsByRuns(querier, id, [...runs, "r1"], "step_output"))._unsafeUnwrap()).toEqual([{ runId: "r1", count: 3 }]);
+        expect((await countArtifactsByRuns(querier, id, [...runs, "r1"], "step_output"))._unsafeUnwrap()).toEqual([{ runId: "r1", count: 3, results: 2 }]);
         expect(calls()).toBe(2);
     });
 });
@@ -1044,6 +1076,203 @@ describe("output facts and ownership", () => {
         expect((await setAnalysisProject(pool, "move-a", "p2"))._unsafeUnwrap()).toBe(true);
     });
 });
+
+describe("the results of an analysis", () => {
+    const out = "runs/r1/s1/output";
+
+    /** Each entry of the list, read in pages of two, with the `results` that each page gives. */
+    async function listOf(analysisId: string, query: Partial<ArtifactPageQuery> = {}) {
+        const read = async (offset: number) => (await queryArtifactPage(pool, analysisId, { ...PATH_SORT, ...query, limit: 2, offset }))._unsafeUnwrap();
+        const first = await read(0);
+        const entries = [...first.entries];
+        const results = [first.results];
+        for (let offset = 2; offset < first.total; offset += 2) {
+            const page = await read(offset);
+            entries.push(...page.entries);
+            results.push(page.results);
+        }
+        return { entries, results, total: first.total };
+    }
+
+    /** The paths of the list by `isResult`. It also makes sure that `results` of each page is the count of them. */
+    async function splitOf(analysisId: string): Promise<{ results: string[]; others: string[] }> {
+        const list = await listOf(analysisId);
+        expect(list.entries.filter((entry) => typeof entry.isResult !== "boolean")).toEqual([]);
+        const results = list.entries.filter((entry) => entry.isResult).map((entry) => entry.path);
+        expect(new Set(list.results)).toEqual(new Set([results.length]));
+        return {
+            results: results.sort(),
+            others: list.entries
+                .filter((entry) => !entry.isResult)
+                .map((entry) => entry.path)
+                .sort(),
+        };
+    }
+
+    type NewLink = { relation: "file" | "deliverable" | "supersedes"; target: string };
+
+    async function nameInFinding(analysisId: string, links: readonly NewLink[]): Promise<void> {
+        await addEntry(analysisId, `finding-${analysisId}`, "finding", links);
+    }
+
+    async function addEntry(analysisId: string, entryId: string, type: "finding" | "caveat", links: readonly NewLink[]): Promise<void> {
+        const appended = await appendAnalysisEntries(pool, {
+            analysisId,
+            entries: [
+                {
+                    id: entryId,
+                    type,
+                    text: "The file holds the result.",
+                    confidence: "medium",
+                    origin: "synthesis",
+                    author: { kind: "agent", id: "fold" },
+                    links,
+                },
+            ],
+        });
+        expect(appended._unsafeUnwrap().kind).toBe("ok");
+    }
+
+    it("tells a result from a script, a log, and a working file by the name", async () => {
+        const owner = analysis("results-names");
+        const results = ["report.html", "de.csv", "plot.png", "README"].map((name) => `${out}/${name}`);
+        const others = ["a.py", "b.R", "c.ipynb", "d.Rmd", "e.log", "f.json", "g.txt", "h.qmd", "i.yaml", "Makefile", "nextflow.config"].map(
+            (name) => `${out}/${name}`,
+        );
+        (
+            await upsertStepOutputs(
+                pool,
+                owner,
+                [...results, ...others].map((path) => stepOutput(path)),
+            )
+        )._unsafeUnwrap();
+
+        expect(await splitOf(owner.analysisId)).toEqual({ results: results.sort(), others: others.sort() });
+    });
+
+    it("takes no script and no derived file of a session", async () => {
+        const owner = analysis("results-sessions");
+        const others = ["conversation-sessions/t1", "report-sessions/t2"].flatMap((session) => [
+            `${session}/scripts/plot.py`,
+            `${session}/scripts/table.csv`,
+            `${session}/derived/table.csv`,
+            `${session}/derived/deep/table.csv`,
+        ]);
+        const results = [
+            "exports/table.csv",
+            "conversation-sessions/t1/table.csv",
+            "conversation-sessions/t1/derived.csv",
+            "conversation-sessions/t1/deep/derived/table.csv",
+            "runs/r1/s1/derived/table.csv",
+        ];
+        for (const path of [...others, ...results]) (await upsertSessionOutput(pool, owner, sessionOutput(path)))._unsafeUnwrap();
+
+        expect(await splitOf(owner.analysisId)).toEqual({ results: results.sort(), others: others.sort() });
+    });
+
+    it("takes each folder dataset, whatever its name", async () => {
+        const owner = analysis("results-datasets");
+        const datasets = [stepDataset(`${out}/cells.zarr`, "zarr"), stepDataset(`${out}/matrix.json`, "10x"), stepDataset(`${out}/series.log`, "dicom")];
+        (await upsertStepOutputs(pool, owner, datasets))._unsafeUnwrap();
+
+        expect(await splitOf(owner.analysisId)).toEqual({ results: datasets.map((dataset) => dataset.path).sort(), others: [] });
+    });
+
+    it("takes a file that a finding of the same analysis names, and not one that a finding of another analysis names", async () => {
+        const owner = analysis("results-findings");
+        const other = analysis("results-findings-other");
+        const named = `${out}/named.json`;
+        const namedScript = "conversation-sessions/t1/scripts/final.py";
+        const namedElsewhere = `${out}/elsewhere.json`;
+        (await upsertStepOutputs(pool, owner, [stepOutput(named), stepOutput(namedElsewhere)]))._unsafeUnwrap();
+        (await upsertSessionOutput(pool, owner, sessionOutput(namedScript)))._unsafeUnwrap();
+        await nameInFinding(owner.analysisId, [
+            { relation: "file", target: named },
+            { relation: "file", target: namedScript },
+        ]);
+        await nameInFinding(other.analysisId, [{ relation: "file", target: namedElsewhere }]);
+
+        expect(await splitOf(owner.analysisId)).toEqual({ results: [namedScript, named].sort(), others: [namedElsewhere] });
+    });
+
+    it("takes no script and no log from a deliverable link of a finding", async () => {
+        const owner = analysis("results-deliverables");
+        const table = `${out}/de.csv`;
+        const script = `${out}/de.R`;
+        const log = `${out}/run.log`;
+        (await upsertStepOutputs(pool, owner, [stepOutput(table), stepOutput(script), stepOutput(log)]))._unsafeUnwrap();
+        await nameInFinding(
+            owner.analysisId,
+            [table, script, log].map((target) => ({ relation: "deliverable" as const, target })),
+        );
+
+        expect(await splitOf(owner.analysisId)).toEqual({ results: [table], others: [script, log].sort() });
+    });
+
+    it("takes a file only from a link of a finding, also of a finding that a later one supersedes", async () => {
+        const owner = analysis("results-entry-types");
+        const ofCaveat = `${out}/of-caveat.json`;
+        const ofOldFinding = `${out}/of-old-finding.json`;
+        const ofBoth = `${out}/of-both.json`;
+        (await upsertStepOutputs(pool, owner, [stepOutput(ofCaveat), stepOutput(ofOldFinding), stepOutput(ofBoth)]))._unsafeUnwrap();
+        await addEntry(owner.analysisId, "caveat-entry-types", "caveat", [
+            { relation: "file", target: ofCaveat },
+            { relation: "file", target: ofBoth },
+        ]);
+        await addEntry(owner.analysisId, "old-finding-entry-types", "finding", [
+            { relation: "file", target: ofOldFinding },
+            { relation: "file", target: ofBoth },
+        ]);
+        await addEntry(owner.analysisId, "new-finding-entry-types", "finding", [
+            { relation: "supersedes", target: "old-finding-entry-types" },
+            { relation: "file", target: ofBoth },
+        ]);
+
+        expect(await splitOf(owner.analysisId)).toEqual({ results: [ofBoth, ofOldFinding], others: [ofCaveat] });
+    });
+
+    it("counts the results of the filtered rows, and the results of each run", async () => {
+        const owner = analysis("results-filters");
+        const named = "runs/r1/s1/output/named.log";
+        (
+            await upsertStepOutputs(pool, owner, [
+                stepOutput("runs/r1/s1/output/de.csv"),
+                stepOutput("runs/r1/s1/output/summary.md", {}, { role: "summary" }),
+                stepOutput("runs/r1/s1/scripts/de.py"),
+                stepOutput(named),
+                stepOutput("runs/r2/s1/scripts/a.py"),
+                stepOutput("runs/r2/s1/scripts/b.sh"),
+                stepOutput("runs/r3/s1/output/c.csv"),
+            ])
+        )._unsafeUnwrap();
+        await nameInFinding(owner.analysisId, [{ relation: "file", target: named }]);
+
+        const filters: [Partial<ArtifactPageQuery>, number, number][] = [
+            [{}, 7, 4],
+            [{ role: "step_output" }, 6, 3],
+            [{ runId: "r1" }, 4, 3],
+            [{ runId: "r2" }, 2, 0],
+            [{ extensions: ["log", "py"] }, 3, 1],
+            [{ q: "OUTPUT/" }, 4, 4],
+        ];
+        for (const [filter, total, results] of filters) {
+            const list = await listOf(owner.analysisId, filter);
+            expect({
+                filter,
+                total: list.total,
+                results: [...new Set(list.results)],
+                flagged: list.entries.filter((entry) => entry.isResult).length,
+            }).toEqual({ filter, total, results: [results], flagged: results });
+        }
+        const counts = (await countArtifactsByRuns(pool, owner.analysisId, ["r1", "r2", "r3"], "step_output"))._unsafeUnwrap();
+        expect(counts.sort((a, b) => (a.runId < b.runId ? -1 : 1))).toEqual([
+            { runId: "r1", count: 3, results: 2 },
+            { runId: "r2", count: 2, results: 0 },
+            { runId: "r3", count: 1, results: 1 },
+        ]);
+    });
+});
+
 type PlanNode = { "Node Type": string; "Index Name"?: string; Plans?: PlanNode[] };
 
 function nodesOf(node: PlanNode): PlanNode[] {
@@ -1098,7 +1327,7 @@ describe("the plans of the reads of one analysis beside 50,000 items of another 
     });
 
     it("reads no row of the other analysis", async () => {
-        expect(statements.length).toBe(16);
+        expect(statements.length).toBe(13);
         for (const statement of statements) {
             const { rows } = await planPool.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(`EXPLAIN (FORMAT JSON) ${statement.text}`, statement.values);
             const plan = rows[0]?.["QUERY PLAN"][0].Plan;
