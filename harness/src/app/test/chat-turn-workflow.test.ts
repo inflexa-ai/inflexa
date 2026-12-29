@@ -127,8 +127,6 @@ let childProvider: ChatProvider = scriptedModel([]).provider;
 let parkChildTool = false;
 let childParked = false;
 let childToolRuns = 0;
-let researchCallsSettled = 0;
-let pausingResearchSettled = 0;
 
 const TOKEN_HEADER = "x-test-token";
 
@@ -377,15 +375,11 @@ const research = defineTool({
     startsWorkflow: true,
     concurrent: true,
     execute: async (input, ctx) => {
-        try {
-            // A child that a recovery runs in a new process finds no credential in the cache of that process.
-            if (dropCredentialBeforeChild && ctx.session.scope.kind === "analysis" && ctx.session.scope.threadId !== undefined)
-                turnCredentials.drop(ctx.session.scope.threadId);
-            const report = await researcher(input, ctx);
-            return ok({ report });
-        } finally {
-            researchCallsSettled += 1;
-        }
+        // A child that a recovery runs in a new process finds no credential in the cache of that process.
+        if (dropCredentialBeforeChild && ctx.session.scope.kind === "analysis" && ctx.session.scope.threadId !== undefined)
+            turnCredentials.drop(ctx.session.scope.threadId);
+        const report = await researcher(input, ctx);
+        return ok({ report });
     },
 });
 
@@ -457,11 +451,7 @@ const pausingResearch = defineTool({
     concurrent: true,
     execute: async (input, ctx) => {
         if (dropCredentialBeforeChild && ctx.session.scope.kind === "analysis") turnCredentials.drop(ctx.session.scope.threadId ?? "");
-        try {
-            return ok({ report: await pausingResearcher(input, ctx) });
-        } finally {
-            pausingResearchSettled += 1;
-        }
+        return ok({ report: await pausingResearcher(input, ctx) });
     },
 });
 
@@ -1550,9 +1540,8 @@ describe("a chat turn as a workflow", () => {
                 waiting: [{ workflowId: turnId, state: "retrying", cause: { kind: "host", reason: "service_unavailable" } }],
             });
             await turns.stop(turnId);
-            await DBOS.retrieveWorkflow(turnId)
-                .getResult()
-                .catch(() => undefined);
+            // The workflow is CANCELLED before the stop closes its records, and the body leaves after that close.
+            await executionLeft(turnId);
         } finally {
             catalogService.down = false;
         }
@@ -1583,9 +1572,8 @@ describe("a chat turn as a workflow", () => {
 
             expect(await work.list(ANALYSIS)).toMatchObject([{ workId: turnId, kind: "turn", waiting: [] }]);
             await turns.stop(turnId);
-            await DBOS.retrieveWorkflow(turnId)
-                .getResult()
-                .catch(() => undefined);
+            // The workflow is CANCELLED before the stop closes its records, and the body leaves after that close.
+            await executionLeft(turnId);
         } finally {
             catalogService.down = false;
         }
@@ -3321,7 +3309,6 @@ describe("the sub-agents of a chat turn workflow", () => {
         credentialAfterRestart = makeLocalAuth();
         childParked = false;
         parkChildTool = true;
-        pausingResearchSettled = 0;
         const child = scriptedModel([callTools(toolCall("k1", "child_park", {})), reply([text("a report")])], { resolveRequestHeaders: tokenHeaders });
         childProvider = child.provider;
         provider = scriptedModel([callTools(toolCall("p1", "pausing_research", { brief: "a" })), reply([text("Done.")])]).provider;
@@ -3330,16 +3317,12 @@ describe("the sub-agents of a chat turn workflow", () => {
         const turnId = await startTurn(threadId);
         const childId = `${turnId}-p1`;
         await waitUntil(() => childParked);
-        const childEnded = DBOS.retrieveWorkflow(childId)
-            .getResult()
-            .catch(() => undefined);
         // The cancel of the turn and its child is the crash. The recovery runs where the turn has no live credential.
         await DBOS.cancelWorkflow(turnId, { cancelChildren: true });
-        await childEnded;
+        await executionLeft(childId, 15_000);
         credentialAfterRestart = undefined;
         turnCredentials.drop(threadId);
-        // A `recv` of the turn reads the cancel at its next poll of the database.
-        await waitUntil(() => pausingResearchSettled === 1, 15_000);
+        await executionLeft(turnId, 15_000);
         await DBOS.resumeWorkflow(childId);
         const handle = await DBOS.resumeWorkflow(turnId);
 
@@ -3418,7 +3401,6 @@ describe("the sub-agents of a chat turn workflow", () => {
     it("recovers a child from its checkpoints, and the child makes no model request again", async () => {
         credentialAfterRestart = makeLocalAuth();
         childToolRuns = 0;
-        researchCallsSettled = 0;
         childParked = false;
         parkChildTool = true;
         const child = scriptedModel([callTools(toolCall("k1", "child_park", {})), reply([text("a report")])]);
@@ -3430,15 +3412,11 @@ describe("the sub-agents of a chat turn workflow", () => {
         const turnId = await startTurn(threadId);
         const childId = `${turnId}-r1`;
         await waitUntil(() => childParked);
-        const childEnded = DBOS.retrieveWorkflow(childId)
-            .getResult()
-            .catch(() => undefined);
         // The cancel of the turn cancels its child too, as a crash ends both. A cancelled execution runs until it reads
-        // the cancel, thus the resume waits until the turn left its call of the child.
+        // the cancel, thus the resume waits until the two left the engine.
         await DBOS.cancelWorkflow(turnId, { cancelChildren: true });
-        await childEnded;
-        // A `recv` of the turn reads the cancel at its next poll of the database.
-        await waitUntil(() => researchCallsSettled === 1, 15_000);
+        await executionLeft(childId, 15_000);
+        await executionLeft(turnId, 15_000);
         await DBOS.resumeWorkflow(childId);
         const handle = await DBOS.resumeWorkflow(turnId);
         await handle.getResult();
