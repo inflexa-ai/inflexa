@@ -83,7 +83,7 @@ The reader SHALL answer a read only with a grant that a host signed for the data
 - **THEN** the answer is 400 `bad_request`, thus a page of an unknown origin cannot start a read
 
 #### Scenario: A request that is too large
-- **WHEN** the body of a request is larger than 4 MB
+- **WHEN** the body of a request is larger than 6 MB
 - **THEN** the answer is 413 `bad_request`, and the reader does not read the rest
 
 #### Scenario: A packed request

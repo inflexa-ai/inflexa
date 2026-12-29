@@ -138,7 +138,7 @@ Do a check of these points first:
 - The storage is near. The limit of one read is 20 seconds.
 - A browser opens few connections to one address with HTTP/1.1, and a feature can have
   16 parts. Measure the parts through the real address.
-- A proxy before the reader permits a request of 4 MB and an answer of 5 MB. The grant of a DICOM series
+- A proxy before the reader permits a request of 6 MB and an answer of 5 MB. The grant of a DICOM series
   has an address for each slice, thus its request is the largest one. The reader takes 8 requests
   above 1 MB at the same time, and each one must come in 20 seconds.
 

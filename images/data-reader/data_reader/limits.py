@@ -4,8 +4,9 @@ KIB = 1 << 10
 MIB = 1 << 20
 GIB = 1 << 30
 
-# A grant names each file of a series of slices, with an address that a cloud signs.
-BODY_BYTES = 4_000_000
+# A grant names each file of a series of slices, with an address that a cloud signs. AWS Lambda takes a request of 6 MiB, with the
+# event around the body.
+BODY_BYTES = 6_000_000
 # Nobody checked the sender of a body while it comes. Thus only a few bodies above the usual size are in memory at the same time, each one
 # for a short time.
 USUAL_BODY_BYTES = 1_000_000
