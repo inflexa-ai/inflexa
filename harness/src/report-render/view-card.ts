@@ -34,7 +34,7 @@ export type ViewCardInput = {
     readonly fonts: readonly string[];
 };
 
-export type ViewFiles<File> = { readonly table: File; readonly trees: { readonly x?: File; readonly y?: File }; readonly tests?: File };
+export type ViewFiles<File> = { readonly table: File; readonly trees: { readonly x?: File; readonly y?: File }; readonly tests?: File; readonly track?: File };
 
 /** `card` is the JSON of the title, the markup, and the figure where it fits. `png` is the picture that the agent sees. */
 export type ViewCardAnswer =
@@ -49,6 +49,7 @@ export async function viewCard({ title, view, limits, wasm, fonts }: ViewCardInp
         table: tableOf(files.table),
         trees: { x: files.trees.x && tableOf(files.trees.x), y: files.trees.y && tableOf(files.trees.y) },
         tests: files.tests && tableOf(files.tests),
+        track: files.track && tableOf(files.track),
     };
     const chart = deriveView(view, tables);
     if (chart.isErr()) return { kind: "unreadable", detail: chart.error };

@@ -13,6 +13,7 @@
 
 import { z } from "zod";
 
+import { type ChartType } from "./chart-types.js";
 import { MAX_REGION_CORNERS, MIN_REGION_CORNERS, RegionPointSchema, VOLUME_PLANES } from "./file-regions.js";
 import {
     boxRule,
@@ -88,6 +89,11 @@ const TWO_COLORS = { message: "Give `group` or `color`, because a chart colors b
 function oneColor({ group, color }: { readonly group?: string | undefined; readonly color?: string | undefined }): boolean {
     return group === undefined || color === undefined;
 }
+
+/** The columns of the two bars whose parts make one bar. */
+const parts = { x: column("The category."), y: column("The value of the part."), group: column("The part.") };
+
+const track = { dataPath: column(), start: column(), end: column(), label: column("The name of the row.") };
 
 /** Each type of a chart with the columns that it reads. An order of the categories is the order of the rows. */
 export const VIEW_CHARTS = {
@@ -274,7 +280,55 @@ export const VIEW_CHARTS = {
             tests: testTable,
         })
         .refine(categoryHasGroup, LONE_CATEGORY),
-};
+    pie: z.strictObject({
+        type: z.literal("pie").describe("One row for each slice."),
+        group: column("The slice."),
+        value: column(),
+        donut: z.boolean().optional(),
+    }),
+    radar: z.strictObject({
+        type: z.literal("radar").describe("One row for each corner of each polygon."),
+        x: column("The axis, for example the gene."),
+        y: column("The value, on one scale for all axes."),
+        group: column("The polygon."),
+    }),
+    "stacked-bar": z.strictObject({
+        type: z.literal("stacked-bar").describe("One row for each part of each bar."),
+        ...parts,
+    }),
+    "normalized-bar": z.strictObject({
+        type: z.literal("normalized-bar").describe("The same as `stacked-bar`, with the share of each part."),
+        ...parts,
+    }),
+    oncoprint: z.strictObject({
+        type: z.literal("oncoprint").describe("One row for each alteration. A row with an empty `value` is a sample with none."),
+        x: column("The sample."),
+        y: column("The gene."),
+        value: column("The one class of the gene in the sample, for example `Missense_Mutation`, or `Multi_Hit` for more."),
+        tracks: z.array(column()).min(1).max(4).optional().describe("Strips over the matrix, for example the subtype of a sample."),
+    }),
+    lollipop: z.strictObject({
+        type: z.literal("lollipop").describe("One row for each mutation of one protein."),
+        x: column("The position of the amino acid."),
+        y: column("The count."),
+        group: column("The class of the mutation.").optional(),
+        label: column("The change of the protein. The three largest counts show it.").optional(),
+        track: z
+            .strictObject({ ...track, length: column("The length of the protein.").optional() })
+            .optional()
+            .describe("The table of the protein domains."),
+    }),
+    locuszoom: z.strictObject({
+        type: z.literal("locuszoom").describe("One row for each variant of one region."),
+        x: column("The position in base pairs."),
+        y: column("The p value itself."),
+        color: column("The r² with the lead variant."),
+        label: column("The name of the variant. The lead shows.").optional(),
+        metric: column("The recombination rate.").optional(),
+        group: column("The chromosome, one for all rows.").optional(),
+        track: z.strictObject(track).optional().describe("The table of the genes."),
+    }),
+} satisfies Record<ChartType, z.ZodType>;
 
 export const ViewChartSchema = z.discriminatedUnion("type", [
     VIEW_CHARTS.heatmap,
@@ -297,6 +351,13 @@ export const ViewChartSchema = z.discriminatedUnion("type", [
     VIEW_CHARTS.line,
     VIEW_CHARTS.histogram,
     VIEW_CHARTS.box,
+    VIEW_CHARTS.pie,
+    VIEW_CHARTS.radar,
+    VIEW_CHARTS["stacked-bar"],
+    VIEW_CHARTS["normalized-bar"],
+    VIEW_CHARTS.oncoprint,
+    VIEW_CHARTS.lollipop,
+    VIEW_CHARTS.locuszoom,
 ]);
 export type ViewChart = z.infer<typeof ViewChartSchema>;
 export type ViewChartType = ViewChart["type"];

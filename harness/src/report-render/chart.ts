@@ -306,6 +306,7 @@ export type MarkSettings = {
     readonly samples: boolean | null;
     /** How the groups of a histogram share a bin. */
     readonly arrangement: "stacked" | "overlaid";
+    readonly donut: boolean;
     readonly maxBins: number;
 };
 
@@ -313,7 +314,7 @@ export type MarkSettings = {
 const MAX_REPORT_BINS = 1_000;
 
 /** The marks of a report. A bar draws a cell of its table, because each number of a report has its cell. */
-const REPORT_MARKS: MarkSettings = { means: false, samples: null, arrangement: "overlaid", maxBins: MAX_REPORT_BINS };
+const REPORT_MARKS: MarkSettings = { means: false, samples: null, arrangement: "overlaid", donut: false, maxBins: MAX_REPORT_BINS };
 
 /**
  * The resolved parts of a chart beside the rows of its binding: the value of each statistic, in block order,
@@ -905,7 +906,7 @@ function deriveBase(
         case "box":
             return deriveBox(block, rows, columns, marks);
         case "pie":
-            return derivePie(block, rows, columns);
+            return derivePie(block, rows, columns, marks);
         case "violin":
             return deriveViolin(block, rows, columns);
         case "stacked-bar":
@@ -1790,7 +1791,12 @@ function pointSeries({ data, rows }: RowPoints, name: string | undefined): Echar
 }
 
 /** One slice per group category, in first-appearance order. A repeated category refuses. */
-function derivePie(block: ResolvedChartBlock, rows: readonly ChartRow[], columns: readonly string[] | undefined): Result<EchartOption, RenderProblem> {
+function derivePie(
+    block: ResolvedChartBlock,
+    rows: readonly ChartRow[],
+    columns: readonly string[] | undefined,
+    { donut }: MarkSettings,
+): Result<EchartOption, RenderProblem> {
     for (const channel of ["group", "value"] as const) {
         if (block.encoding[channel] === undefined) {
             // An author reaches for `x` on a pie as on a bar, thus the refusal names the two channels of a slice.
@@ -1822,7 +1828,7 @@ function derivePie(block: ResolvedChartBlock, rows: readonly ChartRow[], columns
     }
 
     return ok({
-        series: [{ type: "pie", radius: "55%", data }],
+        series: [{ type: "pie", radius: donut ? ["35%", "55%"] : "55%", data, [SERIES_ROWS_MEMBER]: rows.map((_, index) => Uint32Array.of(index)) }],
     });
 }
 

@@ -92,14 +92,16 @@ type ChartParts = {
     readonly thresholds: { readonly significance: number; readonly effect?: number } | undefined;
     readonly arrangement: Extract<ViewChart, { type: "histogram" }>["arrangement"];
     readonly tests: Extract<ViewChart, { type: "bar" | "box" }>["tests"];
+    readonly donut: boolean | undefined;
+    readonly track: Extract<ViewChart, { type: "lollipop" }>["track"];
     /** The members that name a column of the table. */
     readonly encoding: Readonly<Record<string, string | string[] | undefined>>;
 };
 
 export function chartParts(chart: ViewChart): ChartParts {
-    const absent = { trees: undefined, thresholds: undefined, arrangement: undefined, tests: undefined };
-    const { type, trees, thresholds, arrangement, tests, ...encoding } = { ...absent, ...chart };
-    return { type, trees, thresholds, arrangement, tests, encoding };
+    const absent = { trees: undefined, thresholds: undefined, arrangement: undefined, tests: undefined, track: undefined, donut: undefined };
+    const { type, trees, thresholds, arrangement, tests, track, donut, ...encoding } = { ...absent, ...chart };
+    return { type, trees, thresholds, arrangement, tests, track, donut, encoding };
 }
 
 /** The columns that a chart reads from its table, without the ones of its trees and of its tests. */
@@ -383,7 +385,7 @@ export type AxisScale = "linear" | "log" | "neg_log10";
 
 /** The scale that the type of the chart sets for an axis. */
 export function chartScale({ type }: ViewChart, axis: "x" | "y"): AxisScale {
-    if (axis === "y" && (type === "volcano" || type === "manhattan")) return "neg_log10";
+    if (axis === "y" && (type === "volcano" || type === "manhattan" || type === "locuszoom")) return "neg_log10";
     return axis === "x" && type === "ma" ? "log" : "linear";
 }
 
