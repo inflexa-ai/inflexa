@@ -1,5 +1,7 @@
 """The label of a slide can have the name of a patient. No answer has the photo of the label, or the one of the whole slide with it."""
 
+from typing import Any
+
 import pytest
 import tifffile
 
@@ -111,3 +113,38 @@ def test_a_level_that_is_smaller_than_one_tile(file: File) -> None:
         out.write(SCAN[::8, ::8], metadata=None, subfiletype=1, **TILED)
     [image] = file.images
     assert [level["width"] for level in image["levels"]] == [1500, 188]
+
+
+@pytest.mark.parametrize("photo", ["proportions", "mark", "strips"])
+def test_a_photo_that_a_file_calls_a_level(file: File, photo: str) -> None:
+    """The file says which page is a level, and the rule for a plain TIFF holds here too."""
+    pixels = LABEL if photo == "proportions" else fields(300, 375)[:, ::-1]
+    how: dict[str, Any] = {"photometric": "rgb"} if photo == "strips" else {"photometric": "rgb", "tile": (64, 64)}
+    size = {"PhysicalSizeX": 0.5, "PhysicalSizeY": 0.5}
+    with tifffile.TiffWriter(file.path, ome=True) as out:
+        out.write(SCAN, subifds=2, metadata={"axes": "YXS", "Name": "scan", **size}, **TILED)
+        out.write(pixels, subfiletype=9 if photo == "mark" else 1, **how)
+        out.write(SCAN[::8, ::8], subfiletype=1, **TILED)
+    [image] = file.images
+    assert image["levels"] == [{"width": 1500, "height": 1200}, {"width": 188, "height": 150}]
+    for level in range(len(image["levels"])):
+        assert_fields(file.level(level, ())[0])
+
+
+def test_an_image_that_only_its_mark_tells(file: File) -> None:
+    size = {"PhysicalSizeX": 0.5, "PhysicalSizeY": 0.5}
+    with tifffile.TiffWriter(file.path, ome=True) as out:
+        for name, data, mark in (("a", SCAN, 0), ("b", MACRO, 9)):
+            out.write(data, photometric="rgb", subfiletype=mark, metadata={"axes": "YXS", "Name": name, **size})
+    assert names(file) == ["a"]
+
+
+@pytest.mark.parametrize("size", [(4000, 1251), (1251, 4000)])
+def test_a_level_whose_sides_a_scanner_cut(file: File, size: tuple[int, int]) -> None:
+    """A scanner leaves the last part of a pixel out. The longer side can then miss more than two pixels of the exact proportions."""
+    height, width = size
+    with tifffile.TiffWriter(file.path) as out:
+        out.write(fields(height, width), metadata=None, **TILED)
+        out.write(fields(height // 4, width // 4), metadata=None, subfiletype=1, **TILED)
+    [image] = file.images
+    assert image["levels"][1] == {"width": width // 4, "height": height // 4}

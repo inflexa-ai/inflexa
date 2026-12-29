@@ -24,7 +24,7 @@ For an OME-TIFF, a plain TIFF or BigTIFF, a TIFF of ImageJ, an Aperio SVS file, 
 
 ### Requirement: No label of a slide
 
-The label of a slide can have the name of a patient. No answer of the reader SHALL have the photo of the label, or the photo of the whole slide with its label. The reader SHALL leave out an image that a name such as `label image`, `macro image`, `thumbnail`, or `overview` marks, and the image that covers the whole slide in a Leica SCN file. When it is not sure, the reader SHALL leave the image out: an image of colors with no pixel size, or with a pixel above 5 µm, beside a scan or a larger image. In a plain TIFF, a smaller page SHALL be a level only when it has the proportions of the full image, and tiles when the full image has tiles.
+The label of a slide can have the name of a patient. No answer of the reader SHALL have the photo of the label, or the photo of the whole slide with its label. The reader SHALL leave out an image that a name such as `label image`, `macro image`, `thumbnail`, or `overview` marks, an image that a TIFF marks as a photo of the slide, and the image that covers the whole slide in a Leica SCN file. When it is not sure, the reader SHALL leave the image out: an image of colors with no pixel size, or with a pixel above 5 µm, beside a scan or a larger image. One rule SHALL give the levels of each image, in a file of each format, and each read of a pixel SHALL take its level from it. A smaller level SHALL count only when it has the proportions of the full image. In a TIFF, it SHALL also have no mark of a photo, and tiles when the full image has tiles.
 
 #### Scenario: A slide with a label
 - **WHEN** an SVS, NDPI, or QPTIFF file has a slide, a label, and an overview
@@ -41,6 +41,10 @@ The label of a slide can have the name of a patient. No answer of the reader SHA
 #### Scenario: A photo of the slide as a page of a plain TIFF
 - **WHEN** a plain TIFF has a slide, a level of it, and a smaller page with other proportions
 - **THEN** the page is no level, and the smallest level shows the slide
+
+#### Scenario: A label that the file calls a level
+- **WHEN** an OME-TIFF names a page as a level, and the page has other proportions, the mark of a photo, or strips beside a slide in tiles
+- **THEN** the page is no level, and no tile shows it
 
 #### Scenario: A label alone
 - **WHEN** a file has only the photo of a label
