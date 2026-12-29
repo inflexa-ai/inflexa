@@ -17,7 +17,7 @@ import type { Result } from "neverthrow";
 
 import type { ChartBlock, ChartComposition, ChartEncoding, ChartType } from "../../contracts/report-blocks.js";
 import type { PresetAxisTitles, PresetClassification } from "../chart-presets.js";
-import type { ChartFile, ChartRow, EchartOption } from "../chart.js";
+import type { ChartFile, ChartRow, EchartOption, MarkSettings } from "../chart.js";
 import type { RenderProblem } from "../types.js";
 import type { ColumnLabels, ColumnMeanings, FigureStatistic } from "./common.js";
 import { GSEA_FIGURE } from "./gsea.js";
@@ -152,6 +152,7 @@ export type FigureComposeExtras = {
  * - `trees` holds the resolved tree of each axis that the block binds one for.
  * - `textPx` is the text size of the page. The export scales each `graphic` text from it.
  * - `file` holds what a filter hides from the rows. Without it, the rows are the whole file.
+ * - `genes` says which rows an oncoprint draws.
  * - `compose` derives one composition over the bound rows through the shared machinery of `chart.ts`.
  */
 export type FigureContext = {
@@ -164,6 +165,7 @@ export type FigureContext = {
     readonly trees?: { readonly x?: FigureTree; readonly y?: FigureTree };
     readonly textPx: number;
     readonly file?: ChartFile;
+    readonly genes: MarkSettings["genes"];
     readonly compose: (composition: ChartComposition, extras?: FigureComposeExtras) => Result<EchartOption, RenderProblem>;
 };
 

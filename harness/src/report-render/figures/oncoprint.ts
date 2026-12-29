@@ -24,6 +24,7 @@ import { err, ok, type Result } from "neverthrow";
 
 import { channelColumn, channelOrder, channelTransform, type ChartBlock, type ChartChannel } from "../../contracts/report-blocks.js";
 import { declaredForColumn } from "../../contracts/report-reference.js";
+import { MAX_NAMED_GENES } from "../../contracts/view.js";
 import { CELL_GLYPH_RENDERER } from "../chart-renderers.js";
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
 import {
@@ -150,8 +151,16 @@ function deriveOncoprint(block: ChartBlock, table: readonly ChartRow[], context:
     }
     const altered = alteredSamples(rows, sample.value.column, gene.value.column, klass.value.column);
     // The matrix draws one cell for each gene and each sample, whether or not a row names the pair.
-    const genes = mostAltered(allGenes.value, altered, Math.floor(CHART_SLOT_LIMIT / samples.value.length));
-    const cut = genes.length < allGenes.value.length ? `the ${genes.length} most altered of ${allGenes.value.length} genes` : undefined;
+    const limit = Math.floor(CHART_SLOT_LIMIT / samples.value.length);
+    if (typeof context.genes !== "string" && context.genes.length > limit) {
+        return err(
+            chartProblem(
+                context.blockId,
+                `The oncoprint of ${samples.value.length} samples holds ${limit} genes at most, and the chart names ${context.genes.length}.`,
+            ),
+        );
+    }
+    const { genes, cut } = drawnGenes(context.genes, allGenes.value, altered, limit);
 
     const stated = legendClasses(rows, klass.value.column);
     for (const [column, names] of [
@@ -429,13 +438,36 @@ function alteredSamples(rows: readonly ChartRow[], sample: string, gene: string,
     return altered;
 }
 
-/** At most `limit` genes, the ones with the most altered samples, in the order of `genes`. */
-function mostAltered(genes: readonly (Cell | undefined)[], altered: ReadonlyMap<string, ReadonlySet<string>>, limit: number): readonly (Cell | undefined)[] {
-    if (genes.length <= limit) return genes;
+/** The rows of a view of a table with more genes than a chart can name. */
+const MOST_ALTERED_GENES = 30;
+
+type DrawnGenes = { readonly genes: readonly (Cell | undefined)[]; readonly cut: string | undefined };
+
+/** The genes of the rows of the matrix, at most `limit`, and what the axis says when the table has more. */
+function drawnGenes(
+    asked: FigureContext["genes"],
+    all: readonly (Cell | undefined)[],
+    altered: ReadonlyMap<string, ReadonlySet<string>>,
+    limit: number,
+): DrawnGenes {
+    if (typeof asked !== "string") {
+        const cells = new Map(all.map((gene) => [String(gene), gene]));
+        const genes = asked.map((name) => cells.get(name) ?? name);
+        const absent = asked.filter((name) => !cells.has(name)).length;
+        const found = `${genes.length - absent} of ${all.length} genes`;
+        return { genes, cut: absent === 0 ? found : `${found}, and ${absent} that the table does not have` };
+    }
+    const isLong = asked === "most altered" && all.length > MAX_NAMED_GENES;
+    const count = isLong ? Math.min(limit, MOST_ALTERED_GENES) : limit;
+    if (all.length <= count) return { genes: all, cut: undefined };
     const countOf = (gene: Cell | undefined): number => altered.get(String(gene))?.size ?? 0;
-    const kept = new Set([...genes].sort((a, b) => countOf(b) - countOf(a)).slice(0, limit));
-    return genes.filter((gene) => kept.has(gene));
+    const most = [...all].sort((a, b) => countOf(b) - countOf(a) || (isLong ? byName(a, b) : 0)).slice(0, count);
+    const kept = new Set(most);
+    return { genes: isLong ? most : all.filter((gene) => kept.has(gene)), cut: `the ${count} most altered of ${all.length} genes` };
 }
+
+/** The order by code units, as the data reader breaks a tie. */
+const byName = (a: Cell | undefined, b: Cell | undefined): number => Number(String(a) > String(b)) - Number(String(a) < String(b));
 
 /**
  * The share bar at the right of the matrix: for each gene, the count of its altered samples over the count of

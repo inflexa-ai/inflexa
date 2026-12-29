@@ -59,6 +59,7 @@ export function deriveView(view: ChartView, { table, trees, tests: testTable, tr
         arrangement: chartParts(view.chart).arrangement ?? "stacked",
         donut: chartParts(view.chart).donut ?? false,
         maxBins: MAX_VIEW_BINS,
+        genes: chartParts(view.chart).genes ?? "most altered",
     };
     const inputs = {
         marks,

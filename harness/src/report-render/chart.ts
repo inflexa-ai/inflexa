@@ -311,13 +311,15 @@ export type MarkSettings = {
     readonly arrangement: "stacked" | "overlaid";
     readonly donut: boolean;
     readonly maxBins: number;
+    /** The rows of an oncoprint: the named genes, the most altered ones of a long table, or each gene that the slots hold. */
+    readonly genes: readonly string[] | "most altered" | "all";
 };
 
 /** One far value can ask for millions of bins, and a page has no place for more than these. */
 const MAX_REPORT_BINS = 1_000;
 
 /** The marks of a report. A bar draws a cell of its table, because each number of a report has its cell. */
-const REPORT_MARKS: MarkSettings = { means: false, samples: null, arrangement: "overlaid", donut: false, maxBins: MAX_REPORT_BINS };
+const REPORT_MARKS: MarkSettings = { means: false, samples: null, arrangement: "overlaid", donut: false, maxBins: MAX_REPORT_BINS, genes: "all" };
 
 /**
  * The resolved parts of a chart beside the rows of its binding: the value of each statistic, in block order,
@@ -724,6 +726,7 @@ function deriveFigure(
         trees: trees.value,
         textPx: CHART_PAGE_TEXT_PX,
         file: inputs.file,
+        genes: (inputs.marks ?? REPORT_MARKS).genes,
         compose: (composition, extras) =>
             deriveComposition(block.id, composition, rows, columns, labels, { ...extras, focus: block.focus, meanings, file: inputs.file }),
     };

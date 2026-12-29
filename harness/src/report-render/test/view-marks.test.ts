@@ -10,7 +10,7 @@ import { CHART_INK, CHART_PALETTE, chartPageSize, MUTED_CHART_COLOR } from "../d
 import { deriveView } from "../derive-view.js";
 import { shownRows, viewTable, type ChartView, type ViewTable } from "../view-rows.js";
 import { workbenchChart, type WorkbenchChart } from "../workbench-chart.js";
-import { optionAt, optionList, seriesOf } from "./options.js";
+import { optionArray, optionAt, optionList, seriesOf } from "./options.js";
 
 type TableInput = Extract<ViewInput, { kind: "table" }>;
 
@@ -713,5 +713,66 @@ describe("the settings of a view on marks", () => {
 
             expect(paint(appOf(viewOf(chart), VALUES).option)).toEqual(paint(pictureOf(viewOf(chart), VALUES).option));
         }
+    });
+});
+
+describe("the genes of an oncoprint", () => {
+    const ONCOPRINT = { type: "oncoprint", x: "sample", y: "gene", value: "class" } as const;
+    /** Gene `G<n>` has a mutation in `n` of 90 samples. */
+    const cohort = (genes: number): ChartRow[] => [
+        ...Array.from({ length: 90 }, (_, sample) => ({ sample: `S${String(sample)}`, gene: "G1" })),
+        ...Array.from({ length: genes }, (_, gene) =>
+            Array.from({ length: gene + 1 }, (_, sample) => ({ sample: `S${String(sample)}`, gene: `G${String(gene + 1)}`, class: "Silent" })),
+        ).flat(),
+    ];
+    const drawnGenes = (option: EchartOption): unknown => optionArray(option, "yAxis")[0]?.data;
+    const drawn = (chart: TableInput["chart"], rows: readonly ChartRow[]) => {
+        const { option, facts } = pictureOf(viewOf(chart), rows);
+        return { genes: drawnGenes(option), cut: facts.cut };
+    };
+
+    it("are the 30 most altered ones of more than 60, the most altered first", () => {
+        const { genes, cut } = drawn(ONCOPRINT, cohort(61));
+        expect(genes).toEqual(Array.from({ length: 30 }, (_, place) => `G${String(61 - place)}`));
+        expect(cut).toBe("the 30 most altered of 61 genes");
+    });
+
+    it("that tie stand by their names, and the axis says how many show", () => {
+        const rows = Array.from({ length: 61 }, (_, gene) => ({ sample: "S1", gene: `G${String(99 - gene)}`, class: "Silent" }));
+        const { option } = pictureOf(viewOf(ONCOPRINT), rows);
+        expect(drawnGenes(option)).toEqual(Array.from({ length: 30 }, (_, place) => `G${String(39 + place)}`));
+        expect(optionArray(option, "xAxis")[0]?.name).toBe("sample (n = 1), the 30 most altered of 61 genes");
+    });
+
+    it("are all of them up to 60, in the order of the table", () => {
+        const { genes, cut } = drawn(ONCOPRINT, cohort(60));
+        expect(genes).toEqual(Array.from({ length: 60 }, (_, place) => `G${String(place + 1)}`));
+        expect(cut).toBeUndefined();
+    });
+
+    it("are the named ones in their order, with each sample in the shares", () => {
+        const view = viewOf({ ...ONCOPRINT, genes: ["G9", "TP53", "G61"] });
+        const { option, facts } = pictureOf(view, cohort(61));
+        expect(drawnGenes(option)).toEqual(["G9", "TP53", "G61"]);
+        expect(facts.cut).toBe("2 of 61 genes, and 1 that the table does not have");
+        const shares = seriesOf(option).find(({ xAxisIndex, type }) => type === "bar" && xAxisIndex === 2);
+        expect(shares?.data).toMatchObject([{ value: 9 / 90 }, { value: 0 }, { value: 61 / 90 }]);
+        expect(drawnGenes(appOf(view, cohort(61)).option)).toEqual(["G9", "TP53", "G61"]);
+    });
+
+    it("are refused with the count that fits when a cohort has too many samples for the named ones", () => {
+        const rows = Array.from({ length: 2_000 }, (_, sample) => ({ sample: `S${String(sample)}`, gene: "G0", class: "Silent" }));
+        const view = viewOf({ ...ONCOPRINT, genes: Array.from({ length: 60 }, (_, gene) => `G${String(gene)}`) });
+        expect(deriveView(view, { table: tableOf(rows), trees: {} })._unsafeUnwrapErr()).toBe(
+            "The oncoprint of 2000 samples holds 50 genes at most, and the chart names 60.",
+        );
+    });
+
+    it("of a report stay as they are", () => {
+        expect(drawnGenes(reportOf(ONCOPRINT, cohort(61)))).toHaveLength(61);
+    });
+
+    it.each([[[]], [Array.from({ length: 61 }, (_, i) => `G${String(i)}`)], [["G1", "G1"]]])("are 1 to 60 different names", (genes) => {
+        expect(ViewSchema.safeParse({ kind: "table", source: { path: "a.csv" }, chart: { ...ONCOPRINT, genes } }).success).toBe(false);
     });
 });
