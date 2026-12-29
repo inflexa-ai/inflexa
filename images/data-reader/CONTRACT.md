@@ -171,7 +171,7 @@ type Tiles = {
   viewer: 'tiles'
   images: {
     name: string // no other image of the file has it
-    kind: 'image' | 'label' | 'overview'
+    kind: 'image'
     levels: { width: number; height: number }[] // the full image first, and the smallest one last
     tileSize: number
     micrometers: number | null // the size of a pixel of the full image
@@ -317,6 +317,7 @@ The files with an image are OME-TIFF, plain TIFF, BigTIFF, TIFF of ImageJ, the s
 - An ND2 and a LIF store whole planes. A plane with more than 128 MiB of pixels gives `too-large`. The channels of an ND2 are in one plane, thus they count together.
 - A place of a CZI where the microscope stored no block is 0. A block that is smaller than the file says is filled up with 0, as Zeiss gives the rule.
 - The colors of a LIF are the channels `Red`, `Green`, and `Blue`.
+- **The label of a slide is in no answer**, because it can have the name of a patient. The same is true for the photo of the whole slide. The reader leaves such an image out by its name, for example `label image` or `macro image`, and by what the file of a Leica slide tells. An image of colors is also left out when its pixel is not known or larger than 5 µm, and the file has a scan or a larger image beside it. A file with only such images gives `unsupported`. In a plain TIFF, a smaller page is a level only with the proportions of the full image, and with tiles when the full image has them.
 - An MRXS slide is an `.mrxs` file and a folder with the same name. The grant has all these files. Without a file that a read needs, the answer is `unsupported`.
 - The photos of an MRXS slide overlap. The stored picture that comes later in the grid is on top. A place with no photo has the background color of the file. In a smaller level, a pixel is the nearest stored one, thus it can be half a pixel away from its place.
 - A fluorescence slide of MRXS has one channel of 8 bits for each filter. More than three filters, or pictures in JPEG XR, give `unsupported`.

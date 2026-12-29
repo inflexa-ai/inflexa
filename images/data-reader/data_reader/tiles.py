@@ -3,6 +3,7 @@ memory is short. Thus each bound comes before the call."""
 
 import io
 import json
+import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from typing import IO, Any, NamedTuple, cast
@@ -26,6 +27,7 @@ from data_reader.tiff import (
     COMPRESSION,
     HEIGHT,
     PLANAR,
+    PURPOSE,
     RESTARTS,
     SAMPLES,
     STRIP_ROWS,
@@ -62,6 +64,14 @@ _ONE_PLANE_FOR_EACH_SAMPLE = 2
 _GRAY, _RGB, _TABLE, _YCBCR = 1, 2, 3, 6
 _RGB_NAMES = ("Red", "Green", "Blue", "Alpha")
 _JPEG_QUALITY = 90
+# A scanner takes a photo of the label of a slide, and one of the whole slide with its label. These are the names that programs give them.
+_PHOTO_NAME = re.compile(r"(?<![a-z])(?:label|barcode|macro|overview|thumbnail|preview)(?![a-z-])", re.IGNORECASE)
+# The largest pixel of a scan in micrometers, at a magnification of about 2. A pixel of a photo of a slide is larger.
+_SCANNED_PIXEL = 5
+# The mark that a scanner puts on the photo of the whole slide.
+_PHOTO_PURPOSE = 8
+# A writer rounds the sides of a level up or down.
+_ROUNDED = 2
 # What the header of an answer takes for a tile and for an array, at most.
 _TOLD_BYTES = 100
 _SUM_NUMBERS = 1 << 20
@@ -75,8 +85,9 @@ class Level(NamedTuple):
 class Image(NamedTuple):
     at: int
     name: str
-    # The levels of the file. The levels that the reader makes come after them.
+    # The levels of the file, and the place of each one in the file. The levels that the reader makes come after them.
     stored: list[Level]
+    places: list[int]
     levels: list[Level]
     planes: int
     times: int
@@ -117,6 +128,8 @@ class Images:
         self._row_bytes: dict[int, int] = {}
         # Each page of an image and of its levels. A file can put pages with different colors into one image.
         self._pages: dict[int, set[int]] = {}
+        # The first page of an image, and then the page of each of its smaller levels.
+        self._level_pages: dict[int, list[int]] = {}
         if self._vendor:
             if self._file.format != self._vendor:
                 raise ReadError("unsupported", "layout")
@@ -136,8 +149,13 @@ class Images:
             for entry in entries:
                 if (image_at := entry.get("image")) is not None:
                     self._pages.setdefault(image_at, set()).add(entry["offset"])
+                    if entry["kind"] == "pyramid-level" or image_at not in self._level_pages:
+                        self._level_pages.setdefault(image_at, []).append(entry["offset"])
         self._images: dict[str, Image] = {}
         for at, told in enumerate(self._file.images):
+            # The label can have the name of a patient, thus no answer tells that the image is there.
+            if self._can_show_the_label(at):
+                continue
             name = told.get("name") or f"Image {at + 1}"
             image = self._image(at, told, _free_name(name, self._images))
             self._images[image.name] = image
@@ -178,9 +196,13 @@ class Images:
 
     def _image(self, at: int, told: Any, name: str) -> Image:
         dtype, samples = np.dtype(self._file.dtype(at)), told["samples_per_pixel"]
-        stored = [Level(level["size_x"], level["size_y"]) for level in self._file.levels(at)]
-        if min(min(level) for level in stored) <= 0:
+        found = self._file.levels(at)
+        if min(min(level["size_x"], level["size_y"]) for level in found) <= 0:
             raise ReadError("unsupported", "layout")
+        # The library takes each smaller page of a plain TIFF for a level, also the photos of a slide.
+        is_plain = self._report.format == "tiff"
+        places = [0, *(place for place in range(1, len(found)) if not is_plain or self._is_level((at, place), (at, 0)))]
+        stored = [Level(found[place]["size_x"], found[place]["size_y"]) for place in places]
         levels = list(stored)
         while max(levels[-1]) > TILE:
             levels.append(Level(-(-levels[-1].width // 2), -(-levels[-1].height // 2)))
@@ -199,6 +221,7 @@ class Images:
             at,
             name,
             stored,
+            places,
             levels,
             told["size_z"],
             told["size_t"],
@@ -211,6 +234,36 @@ class Images:
             layout,
             refusal,
         )
+
+    def _can_show_the_label(self, at: int) -> bool:
+        """Whether an image is a photo of the label or of the whole slide, or can be one. The name tells it, or the slide of a Leica
+        scanner. Else a picture in colors with no pixel of a scan can be a photo, when a scan or a larger image is beside it."""
+        images = self._file.images
+        told = images[at]
+        if told["size_c"] == 1 and _PHOTO_NAME.search(told.get("name") or ""):
+            return True
+        if ((told.get("extra") or {}).get("scn") or {}).get("covers_slide"):
+            return True
+        if told["samples_per_pixel"] < 3 or _is_scan(told):
+            return False
+        area = told["size_x"] * told["size_y"]
+        larger = [other for other, one in enumerate(images) if one["size_x"] * one["size_y"] > area]
+        # A file can have its smaller levels as images of their own.
+        if any(self._is_level((at, 0), (other, 0)) for other in larger):
+            return False
+        return bool(larger) or any(_is_scan(one) for one in images)
+
+    def _is_level(self, one: tuple[int, int], full: tuple[int, int]) -> bool:
+        """Whether a level of an image shows the same as another one. It has the same proportions, and tiles when the other one has them."""
+        level, whole = (self._file.levels(image)[place] for image, place in (one, full))
+        height = level["size_x"] * whole["size_y"] / whole["size_x"]
+        if abs(height - level["size_y"]) > _ROUNDED or self._tiff is None:
+            return False
+        try:
+            tags, whole_tags = (self._tiff.tags(self._level_pages[image][place]) for image, place in (one, full))
+        except (KeyError, IndexError):
+            return False
+        return not tags.get(PURPOSE, 0) & _PHOTO_PURPOSE and (TILE_WIDTH in tags or TILE_WIDTH not in whole_tags)
 
     def _check_pages(self, tiff: Pages, at: int, value_bytes: int, smallest: Level | None) -> bool:
         """Refuse what the library shows wrong or cannot hold, and tell whether the image is gray. `smallest` is the level that the reader
@@ -351,7 +404,9 @@ class Images:
 
         def stored(level: int, box: Box) -> Array:
             region = (box.x, box.y, box.end_x - box.x, box.end_y - box.y)
-            pixels: Array = self._file.read_plane(image=image.at, c=channel, z=read.plane, t=read.time, level=level, region=region)
+            pixels: Array = self._file.read_plane(
+                image=image.at, c=channel, z=read.plane, t=read.time, level=image.places[level], region=region
+            )
             return pixels.reshape(region[3], region[2], image.samples)
 
         if read.level < len(image.stored):
@@ -387,6 +442,11 @@ class Images:
             # Two bands do not fit beside a large strip.
             del pixels
         return np.stack(squares)
+
+
+def _is_scan(told: Any) -> bool:
+    size = _micrometers(told.get("physical_size") or {})
+    return size is not None and size <= _SCANNED_PIXEL
 
 
 def _too_large(width: int, smallest: Level | None, pixel_bytes: int) -> ReadError | None:

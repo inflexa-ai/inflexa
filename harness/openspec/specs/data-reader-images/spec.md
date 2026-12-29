@@ -8,7 +8,7 @@ The data reader gives a viewer the tiles of an image that a browser cannot open 
 
 ### Requirement: The facts of an image file
 
-For an OME-TIFF, a plain TIFF or BigTIFF, a TIFF of ImageJ, an Aperio SVS file, a Hamamatsu NDPI file, or a file of a microscope that this capability names, the reader SHALL name the viewer `tiles`. It SHALL give for each image a name that no other image of the file has, its kind (`image`, `label`, or `overview`), the size of each level with the full image first, the size of a tile, and the counts of the planes and the times. It SHALL give the size of a pixel in micrometers or `null`, and the pixels as `color` or as named channels of one type.
+For an OME-TIFF, a plain TIFF or BigTIFF, a TIFF of ImageJ, an Aperio SVS file, a Hamamatsu NDPI file, or a file of a microscope that this capability names, the reader SHALL name the viewer `tiles`. It SHALL give for each image a name that no other image of the file has, its kind `image`, the size of each level with the full image first, the size of a tile, and the counts of the planes and the times. It SHALL give the size of a pixel in micrometers or `null`, and the pixels as `color` or as named channels of one type.
 
 #### Scenario: An OME-TIFF with channels
 - **WHEN** a client asks for the facts of an OME-TIFF with three named channels, 5 planes, 4 times, and a pixel size
@@ -18,13 +18,33 @@ For an OME-TIFF, a plain TIFF or BigTIFF, a TIFF of ImageJ, an Aperio SVS file, 
 - **WHEN** a file has two images that both have the name `A`
 - **THEN** each image has its own name in the facts, and a read with this name gives the pixels of this image
 
-#### Scenario: A slide with a label
-- **WHEN** an SVS file has a slide, a thumbnail, a label, and an overview
-- **THEN** the facts give the slide with the levels of the file, and no image is the label with the kind `image`
-
 #### Scenario: A pixel size that the file does not tell
 - **WHEN** a file has no pixel size, or only the resolution of a print, or a size for the width that differs from the one for the height by more than 1 %
 - **THEN** the pixel size is `null`
+
+### Requirement: No label of a slide
+
+The label of a slide can have the name of a patient. No answer of the reader SHALL have the photo of the label, or the photo of the whole slide with its label. The reader SHALL leave out an image that a name such as `label image`, `macro image`, `thumbnail`, or `overview` marks, and the image that covers the whole slide in a Leica SCN file. When it is not sure, the reader SHALL leave the image out: an image of colors with no pixel size, or with a pixel above 5 µm, beside a scan or a larger image. In a plain TIFF, a smaller page SHALL be a level only when it has the proportions of the full image, and tiles when the full image has tiles.
+
+#### Scenario: A slide with a label
+- **WHEN** an SVS, NDPI, or QPTIFF file has a slide, a label, and an overview
+- **THEN** the facts give only the slide with the levels of the file
+
+#### Scenario: A slide in an OME-TIFF
+- **WHEN** an OME-TIFF has the images `scan`, `label image`, and `macro image`
+- **THEN** the facts give only `scan`, and a read of `label image` gives 404 `not_found`
+
+#### Scenario: A label with no name
+- **WHEN** a file has a scan with a pixel of 0.5 µm, and an image of colors with no pixel size
+- **THEN** the facts give only the scan
+
+#### Scenario: A photo of the slide as a page of a plain TIFF
+- **WHEN** a plain TIFF has a slide, a level of it, and a smaller page with other proportions
+- **THEN** the page is no level, and the smallest level shows the slide
+
+#### Scenario: A label alone
+- **WHEN** a file has only the photo of a label
+- **THEN** the answer is 422 `unsupported`
 
 ### Requirement: Small levels of an image that has none
 

@@ -49,12 +49,18 @@ def qptiff(levels: Sequence[Array], names: Sequence[str]) -> bytes:
     return out.getvalue()
 
 
-def leica(levels: Sequence[Array]) -> bytes:
-    """A slide of colors. The size of a view is in nanometers."""
+def leica(levels: Sequence[Array], photo: Array | None = None) -> bytes:
+    """A slide of colors. The size of a view is in nanometers. `photo` shows the whole slide, thus also its label."""
     height, width = levels[0].shape[:2]
     pages = "".join(f'<dimension sizeX="{one.shape[1]}" sizeY="{one.shape[0]}" r="{at}" ifd="{at}"/>' for at, one in enumerate(levels))
     view = f'<view sizeX="{width * 500}" sizeY="{height * 500}" offsetX="0" offsetY="0"/>'
     image = f'<image name="slide"><pixels sizeX="{width}" sizeY="{height}">{pages}</pixels>{view}</image>'
+    if photo is not None:
+        high, wide = photo.shape[:2]
+        page = f'<dimension sizeX="{wide}" sizeY="{high}" r="0" ifd="{len(levels)}"/>'
+        whole = '<view sizeX="9000000" sizeY="9000000" offsetX="0" offsetY="0"/>'
+        image += f'<image name="first"><pixels sizeX="{wide}" sizeY="{high}">{page}</pixels>{whole}</image>'
+        levels = [*levels, photo]
     slide = f'<collection name="a" sizeX="9000000" sizeY="9000000">{image}</collection>'
     about = f'{_XML}<scn xmlns="http://www.leica-microsystems.com/scn/2010/10/01">{slide}</scn>'
     out = io.BytesIO()
