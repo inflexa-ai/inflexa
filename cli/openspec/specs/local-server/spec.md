@@ -115,7 +115,7 @@ When `inflexa server status` or the error of a different API version prints the 
 
 ### Requirement: Each API request carries the bearer token or a session cookie
 
-At its start, the server MUST make a random 256-bit token, and it MUST write the token only to the discovery file. Each request to a path under `/api/` MUST send `Authorization: Bearer <token>`, or the valid session cookie of a browser sign-in (refer to "A browser signs in with a one-time link"). The sign-in request `GET /api/v1/session` needs no credential, because its nonce proves it. `POST /api/v1/session/nonce` accepts only the bearer token. A request with no valid credential MUST get 401 `unauthorized`. The server MUST compare the token in constant time. The token proves that the caller is a process of the OS user that can read the file. One server serves one OS user, thus each client acts as that user: the ask grants MUST use the one user id `local`, and each client can answer each pending ask.
+At its start, the server MUST make a random 256-bit token, and it MUST write the token only to the discovery file. Each request to a path under `/api/` MUST send `Authorization: Bearer <token>`, or the valid session cookie of a browser sign-in (refer to "A browser signs in with a one-time link"). The sign-in request `GET /api/v1/session` needs no credential, because its nonce proves it. `GET /api/v1/server/proof` needs none, because a client asks it before it sends a credential. `POST /api/v1/session/nonce` accepts only the bearer token. A request with no valid credential MUST get 401 `unauthorized`. The server MUST compare the token in constant time. The token proves that the caller is a process of the OS user that can read the file. One server serves one OS user, thus each client acts as that user: the ask grants MUST use the one user id `local`, and each client can answer each pending ask.
 
 #### Scenario: A request with no token
 
@@ -331,7 +331,7 @@ The pull MUST write one line at its start and one line for its outcome.
 
 ### Requirement: A client starts a server when none answers
 
-An `instance` command MUST connect to the server before its action runs. The client MUST read the discovery file and probe `GET /api/v1/server` with a limit of 2 s. A server that answers in any phase counts. A file whose process is dead is stale, and the client MUST remove it, after it reads the file again. The client MUST use the liveness rule of the instance lock: on this machine, a dead pid or a pid with a different start time is a dead process. An answer to the probe that accepts the token proves a server of this machine, whatever machine id the file names. With no such answer, a file of a different machine id names the server of that host, which shares the data folder. The client MUST NOT remove that file or start a server. The command MUST fail with a message that names the host and the file, and that says to stop Inflexa on that host, or to remove the file if that host is gone.
+An `instance` command MUST connect to the server before its action runs. The client MUST read the discovery file and probe `GET /api/v1/server` with a limit of 2 s. A server that answers in any phase counts. A file whose process is dead is stale, and the client MUST remove it, after it reads the file again. The client MUST use the liveness rule of the instance lock: on this machine, a dead pid or a pid with a different start time is a dead process, and the port of such a file MUST get no request. A listener that proves itself is a server of this machine, whatever machine id the file names. With no proof, a file of a different machine id names the server of that host, which shares the data folder. The client MUST NOT remove that file or start a server. The command MUST fail with a message that names the host and the file, and that says to stop Inflexa on that host, or to remove the file if that host is gone.
 
 A file with a start token whose process lives but whose port does not answer names a busy server. A file with no start token does not prove that the pid is the server, thus the client MUST go to the start, as for no server. The client MUST then probe again until the server answers, up to 30 s, and it MUST tell the person that it waits. It MUST NOT start a second server, because a second server cannot bind the port. If the process ends during the wait, the file is stale. If the server does not answer within 30 s, the command MUST fail with a message that names the pid, the port, and the server log.
 
@@ -454,7 +454,7 @@ The `server` commands MUST be `machine` or `standalone` commands.
 
 - `inflexa server start` MUST start the server in the background, as the requirement "inflexa server start runs the server in the background" says.
 - `inflexa server status` MUST show if a server runs. For a running server, it MUST show the pid, the port, the phase, the start time, the versions, the active work, and the log path. For the server and for the client, it MUST show the path and the install channel of the binary, when the discovery file holds them. `--json` MUST give the same data as one JSON document. It MUST write nothing: a stale discovery file stays for `server stop`.
-- `inflexa server stop` MUST send the stop request with the mode `now`, or `drain` with `--drain`. Then it MUST wait for the exit of the pid, up to 60 s for `now` and 120 s for `drain`. With no server, it MUST say so and succeed. A stale discovery file MUST be removed. A live pid that does not answer MUST fail with the pid to end.
+- `inflexa server stop` MUST send the stop request with the mode `now`, or `drain` with `--drain`. Then it MUST wait for the exit of the pid, up to 60 s for `now` and 120 s for `drain`. With no server, it MUST say so and succeed. A stale discovery file MUST be removed. A live pid that does not answer MUST fail with the pid to end. A server that does not prove itself MUST get a stop signal, and no request, when the start time of its process equals the one of the file. If not, the command MUST fail with the pid.
 - `inflexa server logs` MUST print the path of the server log and its last lines, 50 by default or `--lines <n>`. `--follow` MUST then print each line that the server appends, also across a rotation, until Ctrl+C. Its cost MUST follow the count of lines, not the size of the file.
 - `inflexa server walk <scope> [--hidden] [--depth <n>] [--width <n>]` MUST walk the scope and write the binary records of the walk to stdout. It MUST be hidden from the help. It is the child of a search, and it is not a command for a person.
 
@@ -528,7 +528,7 @@ Each list MUST take the query values `page` (zero-based, default 0) and `perPage
 
 The transcript read `GET {T}/messages` is the one list that pages by a cursor. It takes `before` and `limit` in place of `page` and `perPage`, as its own requirement states.
 
-Two lists have no page. The recent-file read `GET /api/v1/fs/recents` takes `limit` in place of `page` and `perPage`, and it gives `{entries}` only. The pins of a project, `GET /api/v1/projects/:projectId/evidence-pins`, take no `page`, `perPage`, or `limit`, and they give `{pins}` only. The requirement of each one states it.
+These lists have no page. The recent-file read `GET /api/v1/fs/recents` takes `limit` in place of `page` and `perPage`, and it gives `{entries}` only. The pins of a project, `GET /api/v1/projects/:projectId/evidence-pins`, take no `page`, `perPage`, or `limit`, and they give `{pins}` only. The regions of a file, `GET /api/v1/projects/:projectId/files/regions`, take `path` and no `page`, `perPage`, or `limit`, and they give `{regions}` only. The requirement of each one states it.
 
 #### Scenario: A body that is not JSON
 
@@ -4831,3 +4831,136 @@ Each run of `GET {A}/runs` and the run of `GET {A}/run/:runId` MUST carry `retry
 - **GIVEN** a read of the kept steps that fails
 - **WHEN** a client lists the runs or reads one run
 - **THEN** the server answers 200, and no run has `retryKeepsSteps`
+
+### Requirement: The server lists the named regions of a file
+
+`GET /api/v1/projects/:projectId/files/regions?path=` MUST answer 200 with `{ regions }`: the regions of that file in that project, the oldest first, with no pages. Each region MUST have the form of `@inflexa-ai/harness/contracts/file-regions`, with `author` `null`. An absent or empty `path` MUST get 400 `validation_error`.
+
+#### Scenario: Two regions of a file
+
+- **GIVEN** a file with a region, and a later region
+- **WHEN** a client lists the regions of the file
+- **THEN** `regions` holds the first region, then the later one, and no region of another file
+
+### Requirement: A person adds a named region
+
+`POST /api/v1/projects/:projectId/files/regions` MUST answer 201 with the region, and 400 `validation_error` for a body that the contract refuses. For a file with 200 regions in the project, it MUST answer 409 `conflict` with `details.reason` `region_limit_reached`. When the regions of a file hold too many names and outlines together, it MUST answer 409 `conflict` with `details.reason` `region_size_limit_reached`.
+
+#### Scenario: A full file
+
+- **GIVEN** a file with 200 regions
+- **WHEN** a client adds one more
+- **THEN** the server answers 409 `conflict` with the reason `region_limit_reached`
+
+#### Scenario: The regions of a file are too large
+
+- **GIVEN** a file whose regions are at the limit of their size
+- **WHEN** a client adds a region, or gives one a larger place
+- **THEN** the server answers 409 `conflict` with the reason `region_size_limit_reached`, and each region stays
+
+### Requirement: A person changes or deletes a named region
+
+`PATCH /api/v1/projects/:projectId/files/regions/:regionId` MUST take `updatedAt`, and `name`, `place` with `versionTag`, or both, and answer 200 with the region, and 404 `not_found` for a region that is gone. `updatedAt` is the text of the region that the client read. When the region has another one now, the server MUST write nothing and answer 409 `stale_revision` with the current region in `region`. A body with no correct `updatedAt` MUST get 400 `validation_error` with the message `Reload the page`. A body with neither, a `place` without `versionTag`, a `versionTag` without `place`, a `place` that the contract refuses, and a `place` of another kind MUST get 400 `validation_error`. A size over the limit MUST get 409 `region_size_limit_reached`. A rename MUST keep the version tag, and each change MUST keep the author. `DELETE` MUST answer 204, also for a region that is gone. To each route, a region of another project is gone.
+
+#### Scenario: Two windows with one region
+
+- **GIVEN** a region that two windows opened, and a new name that the first one saved
+- **WHEN** the second window saves its own name
+- **THEN** the server answers 409 `stale_revision` with the region of the first one, and the region stays
+
+#### Scenario: A page from before the update of the server
+
+- **WHEN** a client changes a region and sends no `updatedAt`
+- **THEN** the server answers 400 `validation_error` with the message `Reload the page`, and the region stays
+
+#### Scenario: A new place on a new version of the file
+
+- **WHEN** a client gives a region a new `place` with the `versionTag` of the file
+- **THEN** the region holds the new place and that version, and it keeps its name and its author
+
+#### Scenario: A region of another project
+
+- **WHEN** a client lists, renames, or deletes a region of project Q under project P
+- **THEN** the list is empty, the rename gets 404, the delete gets 204, and the region of Q does not change
+
+### Requirement: The delete of a project removes its regions
+
+When a person deletes a project, the server MUST delete the regions of its files. When Postgres is down at the delete, the server MUST delete them at the next start that is ready, or at the next delete. It MUST NOT delete the regions of a project for another reason, also not when SQLite does not hold the project.
+
+#### Scenario: A deleted project
+
+- **WHEN** a person deletes a project whose files have regions
+- **THEN** no region of that project stays
+
+#### Scenario: A delete while Postgres is down
+
+- **GIVEN** a project with regions, and a runtime that is not ready
+- **WHEN** a person deletes the project, and the runtime becomes ready
+- **THEN** no region of that project stays
+
+#### Scenario: An older copy of the SQLite file
+
+- **WHEN** a person restores a copy of the SQLite file from before a project
+- **THEN** the regions of that project stay
+
+#### Scenario: A delete that is refused
+
+- **WHEN** a person deletes a project that holds an analysis
+- **THEN** the server answers 409 `conflict`, and each region stays
+
+### Requirement: The region routes need the runtime and a project
+
+Each route of the regions takes the id or the name of a project. An unknown project MUST get 404 `not_found`. While the runtime is not ready, each route MUST answer 503 `unavailable`.
+
+#### Scenario: An unknown project
+
+- **WHEN** a client lists the regions of a file in a project that does not exist
+- **THEN** the server answers 404 `not_found`
+
+### Requirement: The path of a person names the file of a region
+
+`path` is the absolute path that the server gave to the client. The server MUST map a path at or below a live item of the source of the project to the entry of that item, and a path in the workspace of an analysis of the project to that analysis. A path whose file has no region, or is not on the disk and has no key, gives an empty list. For each other path, the list MUST be empty, and `POST` MUST answer 409 `conflict` with `details.reason` `not_in_project`.
+
+#### Scenario: The person and the agent name one file
+
+- **GIVEN** a region that a client added with the path of a file in a source folder
+- **WHEN** an agent reads the regions of the staged entry of that file
+- **THEN** it gets that region
+
+#### Scenario: A file that is gone
+
+- **WHEN** a client lists the regions of a file that is no longer on the disk
+- **THEN** the server answers 200
+
+#### Scenario: A new region on a file that is gone
+
+- **WHEN** a client adds a region to a path of the project with no file
+- **THEN** the server answers 404 `not_found`
+
+#### Scenario: A file outside the project
+
+- **WHEN** a client adds a region to a file that is in no source and in no analysis of the project
+- **THEN** the server answers 409 with the reason `not_in_project`
+
+### Requirement: The server proves itself before it gets a request
+
+`GET /api/v1/server/proof?nonce=<64 hex characters>` MUST answer with an HMAC-SHA256 over the port of the server and the nonce, with the token of the discovery file as the key. It MUST need no credential, and no answer MUST hold the token. A different nonce form MUST get 400 `validation_error`.
+
+Before each request, a client MUST send a new random nonce to this route, and it MUST compare the answer in constant time. Without a correct proof, the client MUST send nothing else, and `inflexa gui` MUST open no page and print no link. The proof and each request MUST go to the loopback address with no proxy of the environment. The message MUST say to run `inflexa server stop` and to start the server again.
+
+#### Scenario: A program that is not the server holds the port
+
+- **GIVEN** a discovery file whose port a different program holds
+- **WHEN** a client looks for the server, sends a chat, or runs `inflexa gui`
+- **THEN** the program gets no token and no body, no page opens, and the client gives the message
+
+#### Scenario: An old proof
+
+- **WHEN** a listener answers with the proof of an earlier nonce, or with the proof of a server on a different port
+- **THEN** the client does not use the listener
+
+#### Scenario: A server of an older version
+
+- **GIVEN** a server with no proof route
+- **WHEN** a client finds it
+- **THEN** the client sends it no token, and the message says to stop it and to start it again

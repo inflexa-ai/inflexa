@@ -5,8 +5,7 @@
 # was already advanced by the build (see the build workflow). A red run
 # surfaces a failing status for a maintainer to review; it rolls nothing back.
 #
-# The store arrives one way (design.md "acceptance obtains the store from the
-# published store artifact"): pass --store <dir> at a store extracted from the
+# The store arrives one way: pass --store <dir> at a store extracted from the
 # published artifact, and the suite mounts it read-only into sandbox-base. This
 # is the store a user pulls, thus it is the honest source for the import-all
 # invariant. The image bakes no package, thus no baked-image route exists.

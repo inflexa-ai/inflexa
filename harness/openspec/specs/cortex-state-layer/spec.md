@@ -14,9 +14,9 @@ migrations, serialized across replicas by a Postgres advisory lock so concurrent
 startups never race on DDL.
 
 This spec covers `cortex_analysis_state` (per-analysis singleton: status and the
-data-profile lifecycle) and the items of an analysis in `cortex_items`, which
+data-profile lifecycle) and the outputs of an analysis in `cortex_outputs`, which
 carry the two reconciliation keys — `artifact_id` from provenance registration
-and `file_id`, the key of the file.
+and `file_key`, the key of the file.
 
 ## Requirements
 
