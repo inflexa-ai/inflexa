@@ -83,8 +83,16 @@ The reader SHALL answer a read only with a grant that a host signed for the data
 - **THEN** the answer is 400 `bad_request`, thus a page of an unknown origin cannot start a read
 
 #### Scenario: A request that is too large
-- **WHEN** the body of a request is larger than 1 MB
+- **WHEN** the body of a request is larger than 4 MB
 - **THEN** the answer is 413 `bad_request`, and the reader does not read the rest
+
+#### Scenario: A packed request
+- **WHEN** a request has a `Content-Encoding`
+- **THEN** the answer is 400 `bad_request`, because its length does not tell what it takes
+
+#### Scenario: Large requests that do not end
+- **WHEN** 8 requests above 1 MB are on their way, and one more comes
+- **THEN** its answer is 503 `busy`, and the requests up to 1 MB still get their answers
 
 ### Requirement: A read ends before its grant
 
@@ -224,12 +232,20 @@ The image SHALL answer the calls of a function URL of AWS Lambda as the service 
 
 ### Requirement: The files that a read can use
 
-A read SHALL use only the first file of its grant, except for a slide in a folder and for a matrix folder of 10x, which can use each file of its grant. The version and the size of each used file SHALL be the ones of the grant.
+A read SHALL use only the first file of its grant, except for these kinds. A slide in a folder and a matrix folder of 10x can use each file of the grant. A genome file can use the second file, which is its index. A volume uses each slice of its series, and the last file when the read has a mask. The version and the size of each used file SHALL be the ones of the grant. A grant SHALL name at most 1,000 files.
 
 #### Scenario: A grant with two files
 - **WHEN** a grant has an H5AD file and a second file
 - **THEN** the reader asks the storage only for the first one
 
+#### Scenario: Another file beside an index
+- **WHEN** a grant has an H5AD file and then a BAI
+- **THEN** the facts are the ones of the H5AD file alone
+
 #### Scenario: A member that changed
 - **WHEN** a data file of a slide has another version than the grant names
 - **THEN** the read is 409 `file_changed`
+
+#### Scenario: A series of slices
+- **WHEN** a grant has the 236 slices of a series and a mask
+- **THEN** one read measures the scan in the mask
