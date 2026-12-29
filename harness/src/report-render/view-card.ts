@@ -11,6 +11,8 @@ import type { ChartRow } from "./chart.js";
 import { deriveView } from "./derive-view.js";
 import { CHART_GROUND, chartPageSize, SCATTER_CROWD_ROWS, type ChartExportSize } from "./design.js";
 import { imageDataUrl } from "./figure-image.js";
+import { FEWER_MARKS, tooManyMarks } from "./mark-limits.js";
+import { matrixImages } from "./matrix-image.js";
 import type { ViewFacts } from "./view-facts.js";
 import { viewTable, type ChartView, type ViewTable } from "./view-rows.js";
 
@@ -39,7 +41,9 @@ export type ViewFiles<File> = { readonly table: File; readonly trees: { readonly
 /** `card` is the JSON of the title, the markup, and the figure where it fits. `png` is the picture that the agent sees. */
 export type ViewCardAnswer =
     | { readonly kind: "card"; readonly card: string; readonly png: Uint8Array; readonly facts: ViewFacts }
-    | { readonly kind: "unreadable"; readonly detail: string };
+    | { readonly kind: "unreadable"; readonly detail: string }
+    /** The view is right, and only its picture has too many marks. */
+    | { readonly kind: "over_marks"; readonly detail: string };
 
 /** The fewest characters of one point in the JSON of an option: `[1,2],`. */
 const POINT_MIN_CHARS = 6;
@@ -53,14 +57,18 @@ export async function viewCard({ title, view, limits, wasm, fonts }: ViewCardInp
     };
     const chart = deriveView(view, tables);
     if (chart.isErr()) return { kind: "unreadable", detail: chart.error };
-    const { option, bodyPx, widthPx, facts } = chart.value;
+    const { option, bodyPx, widthPx, facts, seriesGroups } = chart.value;
+    const tooMany = tooManyMarks(view.chart.type, option, facts.rows.shown, new Set(seriesGroups.filter((group) => group !== undefined)).size);
+    if (tooMany !== undefined) return { kind: "over_marks", detail: tooMany };
     const size = chartPageSize(bodyPx, widthPx);
 
     const echarts = await loadChartRuntime();
     const points = plottedPoints(option);
-    const drawn = points > SCATTER_CROWD_ROWS ? thinPointLayers(echarts, option, size) : undefined;
+    // Each step from here lays the chart out, thus the cells of a large matrix are one image before it.
+    const light = matrixImages(echarts, option);
+    const drawn = plottedPoints(light) > SCATTER_CROWD_ROWS ? thinPointLayers(echarts, light, size) : undefined;
     if (drawn?.isErr() === true) return { kind: "unreadable", detail: `the chart runtime refused the figure: ${drawn.error}` };
-    const svg = renderChartSvg(echarts, drawn?.unwrapOr(option) ?? option, size);
+    const svg = renderChartSvg(echarts, drawn?.unwrapOr(light) ?? light, size);
     if (svg.isErr()) return { kind: "unreadable", detail: `the chart runtime refused the figure: ${svg.error}` };
     const marks = withGround(svg.value);
     const picture = await svgPng({ svg: new TextEncoder().encode(marks), widthPx: size.widthPx, wasm, fonts });
@@ -80,7 +88,7 @@ export async function viewCard({ title, view, limits, wasm, fonts }: ViewCardInp
         const image = pictureSvg(picture.png, size);
         card = cardOf(image, figure) ?? cardOf(marks) ?? cardOf(image);
     }
-    if (card === undefined) return { kind: "unreadable", detail: "the picture of the figure is too large for the chat; plot fewer rows" };
+    if (card === undefined) return { kind: "over_marks", detail: `the picture of the chart is too large for the chat; ${FEWER_MARKS}` };
     return { kind: "card", card, png: picture.png, facts };
 }
 

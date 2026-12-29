@@ -75,6 +75,7 @@ const viewAnswerSchema = z.discriminatedUnion("kind", [
         facts: ViewFactsSchema,
     }),
     z.object({ kind: z.literal("unreadable"), detail: reasonText }),
+    z.object({ kind: z.literal("over_marks"), detail: reasonText }),
     z.object({ kind: z.literal("file"), path: z.string(), refusal: tableRefusalSchema }),
     z.object({ kind: z.literal("over_bytes") }),
     z.object({ kind: z.literal("over_cells"), cells: count }),
@@ -157,6 +158,8 @@ export async function drawView(
                         .mapErr(noPicture);
                 case "unreadable":
                     return err(wrongView(answer.detail));
+                case "over_marks":
+                    return err(noPicture(answer.detail));
                 case "file":
                     if (!pathsOfView(view).includes(answer.path)) return err(noPicture(OTHER_FORM));
                     return err({
