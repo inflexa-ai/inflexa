@@ -3,7 +3,7 @@
  *
  * - `sandboxOrientCorePrompt` — the facts of the sandbox for each agent that
  *   runs commands in it (plannable steps and the data profiler): no network, no
- *   installs, and the installed command-line tools. Always appended by
+ *   installs, the installed command-line tools, and what no script may open. Always appended by
  *   `createSandboxAgent`. A tool rule lives in the description of its tool, and
  *   the path model lives in the file tools, which agents without a sandbox hold too.
  *
@@ -43,6 +43,9 @@ that is the whole of what exists. A lookup of an outside source runs on the
 host, in \`run_script\`.
 
 \`samtools\`, \`bcftools\`, \`tabix\`, \`bedtools\`, and \`vcftools\` are installed.
+
+Never open, print, or save the label or the macro image of a slide: it can hold
+data of a patient.
 `;
 
 /**
