@@ -94,6 +94,7 @@ import { keepTheModelsOfAStep } from "./20261228100000_keep_the_models_of_a_step
 import { giveAChatToAPersonWhoWroteInIt } from "./20261228110000_give_a_chat_to_a_person_who_wrote_in_it.js";
 import { keepTheProvenanceEvents } from "./20261228120000_keep_the_provenance_events.js";
 import { rememberThePurgedAnalyses } from "./20261229120000_remember_the_purged_analyses.js";
+import { askAboutTheFilesThatLeft } from "./20261230090000_ask_about_the_files_that_left.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -194,5 +195,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261228110000_give_a_chat_to_a_person_who_wrote_in_it": giveAChatToAPersonWhoWroteInIt(logger),
         "20261228120000_keep_the_provenance_events": keepTheProvenanceEvents,
         "20261229120000_remember_the_purged_analyses": rememberThePurgedAnalyses,
+        "20261230090000_ask_about_the_files_that_left": askAboutTheFilesThatLeft,
     };
 }

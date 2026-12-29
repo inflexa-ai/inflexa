@@ -40,6 +40,7 @@ import {
     type IndexRootProfileDeps,
     type IndexRootProfileWorkflowInput,
 } from "../index-root-profile.js";
+import { QUIET_LOOK } from "../__fixtures__/look-ports.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -151,6 +152,7 @@ async function start(script: (indexRootId: string) => readonly ScriptStep[], opt
     const revoked: string[] = [];
     let model = scriptedModel(script(indexRootId), { resolveRequestHeaders: opts.resolveRequestHeaders });
     const depsOf = (): IndexRootProfileDeps => ({
+        ...QUIET_LOOK,
         logger: silentLogger,
         provider: model.provider,
         pool: rig.pool,

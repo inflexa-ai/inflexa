@@ -97,6 +97,11 @@ const THREAD_KEYED_DELETES: readonly { readonly op: string; readonly sql: string
  * rows either way; the cascade stays a backstop behind it.
  */
 const ANALYSIS_KEYED_STATEMENTS: readonly { readonly op: string; readonly sql: string }[] = [
+    // The outputs are locked before their words, which is the order of a record of stored files (`unlisted-keys.ts`).
+    {
+        op: "purgeAnalysis.holdOutputs",
+        sql: "SELECT count(*) FROM (SELECT FROM cortex_outputs WHERE analysis_id = $1 ORDER BY path FOR UPDATE) AS held",
+    },
     // The notes go first, thus the delete of the outputs has no note to cascade to. A note of the analysis on the key of
     // a file has no output to go with, and a note of a profile names no analysis. A profile of a drive can replace a
     // word on a key at the same time, thus those rows are locked in the order of the keys, as each writer locks them.

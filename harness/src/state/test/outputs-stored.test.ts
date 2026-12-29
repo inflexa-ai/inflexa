@@ -152,15 +152,15 @@ describe("recordStoredFiles", () => {
 });
 
 describe("the listed row of a stored output", () => {
-    it("deletes no mark of a key whose file gets no listed row, because its path is too long there", async () => {
+    it("deletes no left file of a key whose file gets no listed row, because its path is too long there", async () => {
         const path = `runs/r1/de/output/${"x".repeat(1000)}.csv`;
         await seed(output(path));
-        await pool.query("INSERT INTO cortex_gone_files (organization_id, file_key) VALUES ('o1', 'k1'), ('o1', 'k2')");
+        await pool.query("INSERT INTO cortex_left_files (index_root_id, file_key, any_group) VALUES ('src1', 'k1', false), ('src1', 'k2', false)");
         await seed(output(CSV));
 
         await record(stored(path, "k1"), stored(CSV, "k2"));
 
-        expect(await rowsOf("SELECT file_key FROM cortex_gone_files")).toEqual([{ file_key: "k1" }]);
+        expect(await rowsOf("SELECT file_key FROM cortex_left_files")).toEqual([{ file_key: "k1" }]);
     });
 
     it("gives a listed file the shape and the facts of the dataset that the output is", async () => {
@@ -186,13 +186,6 @@ describe("the key of a listed file", () => {
 
         await write(listed("a.csv", null, "v2"));
         expect(await listing()).toEqual([{ path: "a.csv", shape: "file", file_key: null, version: "v2", columns: null }]);
-    });
-
-    it("deletes the mark of each key that a look writes, and no other mark", async () => {
-        await pool.query("INSERT INTO cortex_gone_files (organization_id, file_key) VALUES ('o1', 'k1'), ('o2', 'k1'), ('o1', 'k2')");
-        (await upsertListedFiles(pool, "src1", [listed("a.csv", "k1")]))._unsafeUnwrap();
-
-        expect(await rowsOf("SELECT file_key FROM cortex_gone_files")).toEqual([{ file_key: "k2" }]);
     });
 });
 

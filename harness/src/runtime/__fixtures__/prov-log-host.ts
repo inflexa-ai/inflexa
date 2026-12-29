@@ -24,6 +24,7 @@ import { insertProvEvents } from "../../state/prov-events.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { bootHarness } from "../boot.js";
 import { constructionSandbox, constructionWorkflows, conversationDeps } from "./construction-core.js";
+import { QUIET_LOOK } from "../../tasks/__fixtures__/look-ports.js";
 
 const { DB_PG_HOST = "", DB_PG_PORT = "", DB_PG_USER = "", DB_PG_PASSWORD = "", DB_PG_NAME = "" } = process.env;
 const { PROV_ANALYSIS_ID = "", PROV_PLAN_ID, PROV_RUN_ID, PROV_REFUSED_FACT } = process.env;
@@ -59,6 +60,7 @@ const eventIdOf = (envelope: string): string =>
 const workflows = constructionWorkflows();
 const { runtime, shutdown } = await bootHarness({
     core: {
+        ...QUIET_LOOK,
         mcp: { stdio: "allow" },
         resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
         conversation: { ...conversationDeps(), pool, runLauncher: createDbosRunLauncher({ pool }) },

@@ -9,10 +9,10 @@
  * costs only its own row. Each accessor takes the querier of the caller and opens no transaction, except
  * {@link replaceStepOutputs}, which takes a pool.
  *
- * Order of the row locks of {@link recordStoredFiles}: the outputs by path, the profile row of the drive, its listed
- * rows, the marks of the cleanup, then the words, those on keys before those on outputs. The profile row comes before a
- * word, thus a removal of the drive cannot deadlock with the record. PostgreSQL promises no order of the data-changing
- * parts of a statement, thus each step reads a count or the rows of the step before it.
+ * Order of the row locks of {@link recordStoredFiles} (`unlisted-keys.ts` gives the order of each writer): the outputs
+ * by path, the profile row of the drive, its listed rows, the words, those on keys before those on outputs, the left
+ * files, then the kept keys. PostgreSQL promises no order of the data-changing parts of a statement, thus each step reads
+ * a count or the rows of the step before it.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -42,7 +42,7 @@ import {
     type ItemOwner,
     type Written,
 } from "./file-rows.js";
-import { unmarkSql } from "./listed-files.js";
+import { keptSql } from "./unlisted-keys.js";
 import { NOT_A_RESULT_EXTENSIONS, NOT_A_RESULT_NAMES } from "./result-files.js";
 import { ArtifactTemplateSchema, type ArtifactOwnerKind, type ArtifactRole, type ArtifactTemplate } from "./schema.js";
 
@@ -243,7 +243,7 @@ function moveWordsSql(source: string, after?: string): string {
         WHERE m.file_key IS NOT NULL${after === undefined ? "" : ` AND (SELECT count(*) FROM ${after}) >= 0`}),
     held_keys AS (
         SELECT k.file_key FROM cortex_file_notes k
-        WHERE k.file_key = ANY(ARRAY(SELECT file_key FROM words WHERE rank = 1))
+        WHERE k.file_key = ANY(ARRAY(SELECT file_key FROM words WHERE rank = 1)) AND (SELECT count(*) FROM words) >= 0
         ORDER BY k.file_key COLLATE "C" FOR UPDATE),
     held_paths AS (
         SELECT u.path FROM cortex_file_notes u
@@ -258,7 +258,8 @@ function moveWordsSql(source: string, after?: string): string {
         SELECT to_key, ${MOVED_FIELDS.join(", ")} FROM taken WHERE rank = 1
         ORDER BY to_key COLLATE "C"
         ON CONFLICT (file_key) DO UPDATE SET
-            index_root_id = NULL, generation = NULL, ${MOVED_FIELDS.map((field) => `${field} = EXCLUDED.${field}`).join(", ")})`;
+            index_root_id = NULL, generation = NULL, ${MOVED_FIELDS.map((field) => `${field} = EXCLUDED.${field}`).join(", ")}
+        RETURNING 1)`;
 }
 
 /** The columns that a note keeps when it moves from an output to a key. */
@@ -292,7 +293,9 @@ function ofNewDataset(column: string): string {
  * - `targets` are the rows of the listing. A dataset that is listed keeps its facts, and gets only the key of a dataset
  *   entry, not that of a file. A listed file of another version and no key loses its key. A listed row of a file whose
  *   output is a dataset now takes the shape and the facts of the output.
- * - Only a key that gets a listed row loses its marks and its left file: a path too long below the folder gets none.
+ * - Only a key that gets a listed row loses its left file: a path too long below the folder gets none.
+ * - `listed` locks the rows in the order of the paths, and it gives the key that each row had before it, also a key that
+ *   another write committed after the snapshot. Such a key that no written row has is kept.
  */
 const RECORD_STORED_PAGE = `WITH input AS (
         SELECT * FROM json_to_recordset($3::json) AS r(path text, version text, size_bytes bigint, file_key text, entry boolean, metadata boolean, files int)),
@@ -333,14 +336,20 @@ const RECORD_STORED_PAGE = `WITH input AS (
             size_bytes = CASE WHEN l.shape = 'file' THEN EXCLUDED.size_bytes ELSE l.size_bytes END,
             changed_at = CASE WHEN l.shape = 'file' AND (l.version <> EXCLUDED.version OR EXCLUDED.shape <> 'file') THEN clock_timestamp()
                 ELSE l.changed_at END
-        RETURNING file_key),
-    ${unmarkSql("SELECT file_key FROM listed", "listed")},
+        RETURNING new.path, new.file_key, old.file_key AS old_key),
+    ${moveWordsSql("matched", "listed")},
     held_left AS (
         SELECT file_key FROM cortex_left_files
-        WHERE index_root_id = $2 AND file_key = ANY(ARRAY(SELECT file_key FROM listed)) AND (SELECT count(*) FROM unmarked) >= 0
+        WHERE index_root_id = $2 AND file_key = ANY(ARRAY(SELECT file_key FROM listed)) AND (SELECT count(*) FROM moved) >= 0
         ORDER BY file_key COLLATE "C" FOR UPDATE),
-    relisted AS (DELETE FROM cortex_left_files WHERE index_root_id = $2 AND file_key = ANY(ARRAY(SELECT file_key FROM held_left)) RETURNING 1),
-    ${moveWordsSql("matched", "relisted")}
+    relisted AS (
+        DELETE FROM cortex_left_files
+        WHERE index_root_id = $2 AND file_key = ANY(ARRAY(SELECT file_key FROM held_left)) AND (SELECT count(*) FROM held_left) >= 0
+        RETURNING 1),
+    keyed_again AS (
+        SELECT path, old_key AS file_key FROM listed
+        WHERE old_key <> ALL(ARRAY(SELECT file_key FROM listed WHERE file_key IS NOT NULL))),
+    ${keptSql("$2", "keyed_again", "relisted")}
     SELECT count(*)::int AS changed FROM written`;
 
 /** An entry of {@link RECORD_STORED_PAGE}: a stored file, or the folder of a dataset with its entry file. */
@@ -393,7 +402,8 @@ function entriesOfFolders(files: readonly StoredFile[]): StoredEntry[] {
  * is (see `RECORD_STORED_PAGE`). A `null` key removes no key.
  *
  * The words of an output go to its key. Each file is also listed at its place in the index root, with the columns of its
- * output, until the next look replaces the row. An index root with no profile row gets no listed file.
+ * output, until the next look replaces the row. An index root with no profile row gets no listed file. A key that a
+ * listed row loses here is kept.
  */
 export function recordStoredFiles(
     q: Querier,

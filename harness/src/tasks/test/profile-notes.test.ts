@@ -25,6 +25,7 @@ import { syncIndexRootItems } from "../index-root-items.js";
 import { profileWordsOf } from "../__fixtures__/profile-words.js";
 import type { KeyedFile } from "../index-root-items.js";
 import { profileNotes, withKeysOfNotedFiles, writeProfileNotes, type NotedProfile } from "../profile-notes.js";
+import { QUIET_LOOK } from "../__fixtures__/look-ports.js";
 
 const ROOT = "/project/src1";
 const GROUP_NOTE = { description: "The glucose readings of one subject at one visit.", kind: "measurements" } as const;
@@ -230,7 +231,7 @@ describe("the write of the notes of a profile", () => {
             resolveProjectView,
         });
         (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
-        (await syncIndexRootItems({ pool, workspaceFs, logger: silentLogger }, session(indexRootId), indexRootId))._unsafeUnwrap();
+        (await syncIndexRootItems({ ...QUIET_LOOK, pool, workspaceFs, logger: silentLogger }, session(indexRootId), indexRootId))._unsafeUnwrap();
         return workspaceFs;
     }
 

@@ -110,7 +110,8 @@ export type NoticeName =
     | "ArtifactRegistry.sync"
     | "UsageRecorder.record"
     | "syncSessionFile"
-    | "nameSessionFiles";
+    | "nameSessionFiles"
+    | "profileIndexRoots";
 
 export type GateRefusal =
     | { readonly kind: "failed"; readonly gate: GateName; readonly reason: string; readonly transient: false }

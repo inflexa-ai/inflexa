@@ -665,8 +665,7 @@ export type { Pool } from "pg";
 // and `CoreRuntime.removeIndexRootProfiles`. A removal takes at most
 // `INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS` ids, thus an embedder with more index roots to remove sends them in chunks of that size.
 export { INDEX_ROOT_PROFILE_REMOVAL_MAX_IDS } from "./tasks/index-root-profile.js";
-// A host calls it for each organization, for example one time a day.
-export { cleanGoneFiles, type CleanedGoneFiles, type CleanGoneFilesDeps } from "./tasks/gone-files.js";
+export type { ProfileIndexRoots } from "./tasks/gone-files.js";
 // The free facts of an index root: `CoreRuntime.refreshIndexRootFacts` after each stage.
 export type { IndexRootFacts, IndexRootFactsParams, IndexRootFactsRefusal } from "./tasks/index-root-facts.js";
 export type {

@@ -8,9 +8,10 @@
  * there, thus each write of a listed key deletes it. A look writes the new row of a moved file before it deletes the old
  * one, also in another page, thus a file that only moved in its index root has no row at the end of the look.
  *
- * Order of the row locks of a write: the profile row of the index root (a key share), its listed rows by path, the marks
- * of the cleanup by key and organization, then the left files that it deletes by key, then those that it inserts or
- * updates by key.
+ * Each write that takes a key away from the listed rows keeps that key in `cortex_unlisted_keys`, also when another row
+ * has it. `unlisted-keys.ts` gives the order of the row locks: the profile row of the index root (a key share), its
+ * listed rows by path, the left files that the write deletes by key, then those that it inserts or updates by key, then
+ * the kept keys.
  */
 
 import type { ResultAsync } from "neverthrow";
@@ -35,6 +36,7 @@ import {
     type ShapeColumns,
     type Written,
 } from "./file-rows.js";
+import { keptSql } from "./unlisted-keys.js";
 import { anyGroupSql } from "./word-rights.js";
 
 /**
@@ -55,20 +57,6 @@ export const ROOT_SHARE = "SELECT FROM cortex_index_root_profiles WHERE index_ro
 export const ROOT_HELD = `(SELECT count(*) FROM (${ROOT_SHARE}) AS root) >= 0`;
 
 /**
- * The delete of the marks of the cleanup of the keys that the query `keys` gives, as the common table expressions
- * `marked` and `unmarked` of a write. It locks the marks by key and organization before it deletes them, the order of
- * each writer of marks. PostgreSQL promises no order of the data-changing parts of a statement, thus `marked` reads a
- * count of `after`, the part whose row locks come first.
- */
-export function unmarkSql(keys: string, after: string): string {
-    return `marked AS (
-        SELECT file_key FROM cortex_gone_files
-        WHERE file_key = ANY(ARRAY(${keys})) AND (SELECT count(*) FROM ${after}) >= 0
-        ORDER BY file_key COLLATE "C", organization_id FOR UPDATE),
-    unmarked AS (DELETE FROM cortex_gone_files WHERE file_key = ANY(ARRAY(SELECT file_key FROM marked)) RETURNING 1)`;
-}
-
-/**
  * The delete of the left files of the index root `$1` with a key that the query `keys` gives, as the common table
  * expressions `held_left` and `relisted` of a write. It reads a count of `after`, thus it locks no left file before the
  * locks of `after`.
@@ -78,7 +66,10 @@ function relistedSql(keys: string, after: string): string {
         SELECT file_key FROM cortex_left_files
         WHERE index_root_id = $1 AND file_key = ANY(ARRAY(${keys})) AND (SELECT count(*) FROM ${after}) >= 0
         ORDER BY file_key COLLATE "C" FOR UPDATE),
-    relisted AS (DELETE FROM cortex_left_files WHERE index_root_id = $1 AND file_key = ANY(ARRAY(SELECT file_key FROM held_left)) RETURNING 1)`;
+    relisted AS (
+        DELETE FROM cortex_left_files
+        WHERE index_root_id = $1 AND file_key = ANY(ARRAY(SELECT file_key FROM held_left)) AND (SELECT count(*) FROM held_left) >= 0
+        RETURNING 1)`;
 }
 
 /**
@@ -132,8 +123,7 @@ export function readListedPage(q: Querier, indexRootId: string, after: string | 
 }
 
 /**
- * The delete of the marks of the cleanup runs in the statement of the write, because a listed key is not gone. A row
- * changes for another version, another key, and another time, which replaces the row of a stored output.
+ * A row changes for another version, another key, and another time, which replaces the row of a stored output.
  *
  * A look writes the row of a moved file before it deletes the old one, thus a written row with no columns takes those of
  * a listed row with its key and version, else those of the output whose stored copy it is. A row with no key asks for
@@ -145,20 +135,14 @@ export function readListedPage(q: Querier, indexRootId: string, after: string | 
  * that key takes. Each other row keeps its group. The `OFFSET 0` keeps the index root out
  * of the choice of the index: with no statistics, the primary key would read each row of the index root for each file.
  *
- * `replaced` holds the rows whose key goes, as they were before the write. It locks each row of the page in the order of
- * the paths, thus it also reads a key that another write committed while it waited. `written` reads its count, thus the
- * locks come before the write, which would hide its rows from a locking read. A key of the input is listed, thus it is no
- * left file.
+ * `written` locks the rows in the order of the paths, and it gives the key and the group that each row had before it:
+ * also those of a row that another write committed after the snapshot, which no read of this statement can see.
+ * `keyed_again` holds the rows whose key goes. A key of the input is listed, thus it is no left file and it needs no
+ * question.
  */
 const UPSERT_LISTED_FILES = `WITH input AS (
         SELECT * FROM json_to_recordset($2::json)
             AS r(${PAGE_FIELDS}, shape text, members int, any_slice_name boolean, version text, modified_at timestamptz, file_key text)),
-    replaced AS MATERIALIZED (
-        SELECT b.index_root_id, b.path, b.file_key, b.group_key
-        FROM (SELECT path, file_key, version FROM input WHERE ${ROOT_HELD} ORDER BY path COLLATE "C") AS r
-        CROSS JOIN LATERAL (SELECT index_root_id, path, file_key, group_key, version FROM cortex_listed_files
-                            WHERE index_root_id = $1 AND path = r.path FOR NO KEY UPDATE) AS b
-        WHERE b.file_key <> r.file_key OR (r.file_key IS NULL AND b.version <> r.version AND b.file_key IS NOT NULL)),
     written AS (
     INSERT INTO cortex_listed_files AS l (index_root_id, path, shape, members, any_slice_name, size_bytes, format, columns, version, modified_at, file_key, group_key)
     SELECT $1, r.path, r.shape, r.members, r.any_slice_name, r.size_bytes, r.format,
@@ -172,7 +156,7 @@ const UPSERT_LISTED_FILES = `WITH input AS (
                (SELECT g.group_key FROM (SELECT index_root_id, group_key FROM cortex_listed_files WHERE file_key = r.file_key OFFSET 0) AS g
                 WHERE g.index_root_id = $1 AND g.group_key IS NOT NULL LIMIT 1) END
     FROM input r
-    WHERE ${ROOT_HELD} AND (SELECT count(*) FROM replaced) >= 0
+    WHERE ${ROOT_HELD}
     ORDER BY r.path COLLATE "C"
     ON CONFLICT (index_root_id, path) DO UPDATE SET
         shape = EXCLUDED.shape, members = EXCLUDED.members, any_slice_name = EXCLUDED.any_slice_name, size_bytes = EXCLUDED.size_bytes,
@@ -184,13 +168,13 @@ const UPSERT_LISTED_FILES = `WITH input AS (
     WHERE l.version IS DISTINCT FROM EXCLUDED.version
        OR l.modified_at IS DISTINCT FROM EXCLUDED.modified_at
        OR (EXCLUDED.file_key IS NOT NULL AND l.file_key IS DISTINCT FROM EXCLUDED.file_key)
-    RETURNING 1),
-    ${unmarkSql("SELECT file_key FROM input", "written")},
-    ${relistedSql("SELECT file_key FROM input", "unmarked")},
+    RETURNING new.index_root_id, new.path, new.file_key, old.file_key AS old_key, old.group_key AS old_group),
+    ${relistedSql("SELECT file_key FROM input", "written")},
     keyed_again AS (
-        SELECT * FROM replaced
-        WHERE file_key <> ALL(ARRAY(SELECT file_key FROM input WHERE file_key IS NOT NULL))),
-    ${departedSql("keyed_again", "$3", "relisted")}
+        SELECT index_root_id, path, old_key AS file_key, old_group AS group_key FROM written
+        WHERE old_key IS DISTINCT FROM file_key AND old_key <> ALL(ARRAY(SELECT file_key FROM input WHERE file_key IS NOT NULL))),
+    ${departedSql("keyed_again", "$3", "relisted")},
+    ${keptSql("$1", "keyed_again", "departed")}
     SELECT count(*)::int AS written FROM written`;
 
 /**
@@ -200,8 +184,8 @@ const UPSERT_LISTED_FILES = `WITH input AS (
  * columns that its key has at that version. A file with an empty version is refused. A write of an index root with no
  * profile row fails.
  *
- * A row that gets another key leaves a left file for its old key, unless its path is in one of `outputFolders`, the
- * folders of the known analyses.
+ * A row that gets another key or loses it keeps the old key, and leaves a left file for it, unless its path is in one of
+ * `outputFolders`, the folders of the known analyses.
  */
 export function upsertListedFiles(
     q: Querier,
@@ -235,12 +219,14 @@ const DELETE_LISTED_FILES = `WITH held AS (
     gone AS (
         DELETE FROM cortex_listed_files WHERE index_root_id = $1 AND path = ANY(ARRAY(SELECT path FROM held))
         RETURNING index_root_id, path, file_key, group_key),
-    ${departedSql("gone", "$3", "gone")}
+    ${departedSql("gone", "$3", "gone")},
+    ${keptSql("$1", "gone", "departed")}
     SELECT count(*)::int AS deleted FROM gone`;
 
 /**
- * Delete the listed files of an index root at a list of paths, and give the count. A deleted file with a key leaves a
- * left file, unless its path is in one of `outputFolders`, the folders of the known analyses.
+ * Delete the listed files of an index root at a list of paths, and give the count. The key of a deleted file is kept. A
+ * deleted file with a key leaves a left file, unless its path is in one of `outputFolders`, the folders of the known
+ * analyses.
  */
 export function deleteListedFiles(q: Querier, indexRootId: string, paths: readonly string[], outputFolders: readonly string[]): ResultAsync<number, DbError> {
     return eachPage(paths, (page) =>
@@ -259,8 +245,7 @@ const WRITE_LISTED_KEYS = `WITH input AS (SELECT * FROM json_to_recordset($2::js
     written AS (
         UPDATE cortex_listed_files AS l SET file_key = h.file_key FROM held h
         WHERE l.index_root_id = $1 AND l.path = h.path RETURNING l.file_key),
-    ${unmarkSql("SELECT file_key FROM written", "written")},
-    ${relistedSql("SELECT file_key FROM written", "unmarked")}
+    ${relistedSql("SELECT file_key FROM written", "written")}
     SELECT count(*)::int AS written FROM written`;
 
 /** One statement can change a row only once, thus the last entry of a path wins. */
@@ -270,8 +255,7 @@ function lastOfEachPath<T extends { readonly path: string }>(rows: readonly T[])
 
 /**
  * Write the key that the host gave a listed file, only on a row that has none and still has the version of the listing
- * that the caller read. The time of the last change stays. The marks of the cleanup of the written keys go, because a
- * listed key is not gone, and so do the left files of these keys.
+ * that the caller read. The time of the last change stays. The left files of the written keys go.
  */
 export function writeListedKeys(
     q: Querier,

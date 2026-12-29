@@ -135,7 +135,8 @@ async function reverseTheSplit(db: Parameters<Migration["up"]>[0]): Promise<void
     await sql`DO $$
         BEGIN
             IF to_regclass(format('%I.cortex_outputs', current_schema())) IS NOT NULL THEN
-                DROP TABLE cortex_file_notes, cortex_group_notes, cortex_listed_files, cortex_outputs, cortex_downloads, cortex_gone_files, cortex_left_files;
+                DROP TABLE cortex_file_notes, cortex_group_notes, cortex_listed_files, cortex_outputs, cortex_downloads, cortex_left_files;
+                DROP TABLE IF EXISTS cortex_gone_files, cortex_unlisted_keys;
                 ALTER TABLE cortex_index_root_profiles DROP COLUMN protected;
                 CREATE TABLE cortex_items ();
                 CREATE TABLE cortex_file_notes ();

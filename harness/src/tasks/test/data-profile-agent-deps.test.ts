@@ -26,6 +26,7 @@ import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { profilerSandboxAgentDeps, type DataProfileDeps } from "../data-profile.js";
 import { fakeLeases } from "../../sandbox/__fixtures__/leases.js";
 import { agentOrThrow } from "../../catalog/sign-in.js";
+import { QUIET_LOOK } from "../__fixtures__/look-ports.js";
 
 const CATALOG = createInMemoryCatalog();
 const SERVICES: CatalogServices = testCatalogServices(CATALOG);
@@ -36,6 +37,7 @@ async function buildProfiler(deps: Parameters<typeof buildProfilerAgent>[2]) {
 
 function makeProfileDeps(over: Partial<DataProfileDeps> = {}): DataProfileDeps {
     return {
+        ...QUIET_LOOK,
         provider: makeFakeChatProvider(),
         pool: makeFakePool(),
         leases: fakeLeases(makeFakeSandboxAgentDeps().step.lease),

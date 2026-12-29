@@ -42,6 +42,7 @@ import { indexRootNeedsProfile, refreshIndexRootFacts, type IndexRootFacts } fro
 import { factsProfile } from "../profile-facts.js";
 import type { HostFiles } from "../../workspace/host-files.js";
 import { diskReads, endlessHost, memoryHost } from "../../workspace/__fixtures__/read-access.js";
+import { QUIET_LOOK } from "../__fixtures__/look-ports.js";
 
 const ROOT = "/project/src1";
 
@@ -230,6 +231,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
 
     async function refresh(indexRootId: string): Promise<IndexRootFacts> {
         const deps = {
+            ...QUIET_LOOK,
             pool,
             workspaceFs: createWorkspaceFilesystem(diskReads({ resolveProjectView, resolveWorkspaceRoot: noAnalysis })),
             resolveProjectView,
@@ -278,6 +280,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
                 siblings: [],
             });
         const deps = {
+            ...QUIET_LOOK,
             pool,
             workspaceFs: createWorkspaceFilesystem({ files: host, resolveProjectView: managed }),
             resolveProjectView: managed,
@@ -347,7 +350,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
 
         const params = { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId: "src2" };
         const outcome = (
-            await refreshIndexRootFacts({ pool, workspaceFs, resolveProjectView, runAuthorizer: createLocalRunAuthorizer() }, params)
+            await refreshIndexRootFacts({ ...QUIET_LOOK, pool, workspaceFs, resolveProjectView, runAuthorizer: createLocalRunAuthorizer() }, params)
         )._unsafeUnwrap();
 
         expect(outcome).toEqual({ kind: "running" });
@@ -366,6 +369,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
             });
         const refreshOver = async (files: HostFiles): Promise<string> => {
             const deps = {
+                ...QUIET_LOOK,
                 pool,
                 workspaceFs: createWorkspaceFilesystem({ files, resolveProjectView: view }),
                 resolveProjectView: view,
@@ -421,7 +425,10 @@ describe("refreshIndexRootFacts over a staged folder", () => {
             (await ensureIndexRootRow(pool, "src2"))._unsafeUnwrap();
             const params = { identity: { user: "embedder", org: "org-1" }, auth: makeLocalAuth(), indexRootId: "src2" };
 
-            const outcome = await refreshIndexRootFacts({ pool, workspaceFs, resolveProjectView, runAuthorizer: createLocalRunAuthorizer() }, params);
+            const outcome = await refreshIndexRootFacts(
+                { ...QUIET_LOOK, pool, workspaceFs, resolveProjectView, runAuthorizer: createLocalRunAuthorizer() },
+                params,
+            );
 
             expect(outcome._unsafeUnwrap()).toEqual({ kind: "absent" });
             expect((await readIndexRootProfiles(pool, ["src2"]))._unsafeUnwrap()).toEqual([]);
@@ -445,6 +452,7 @@ describe("refreshIndexRootFacts over a staged folder", () => {
                 siblings: [],
             });
         const deps = {
+            ...QUIET_LOOK,
             pool,
             workspaceFs: createWorkspaceFilesystem({ files, resolveProjectView: view }),
             resolveProjectView: view,

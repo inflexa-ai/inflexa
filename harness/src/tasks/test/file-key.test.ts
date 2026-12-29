@@ -13,12 +13,12 @@ import { readDownloadSources, writeDownloads } from "../../state/downloads.js";
 import { replaceProfileNotes, upsertStepNotes } from "../../state/file-notes.js";
 import { listFileRegions, makeFileRegion } from "../../state/file-regions.js";
 import { searchFiles, type FileHit } from "../../state/file-search.js";
-import { ensureIndexRootRow } from "../../state/index-root-profiles.js";
+import { claimWaitingWords, ensureIndexRootRow, setIndexRootProtected } from "../../state/index-root-profiles.js";
 import { queryArtifactOrigins, recordStoredFiles, upsertStepOutputs } from "../../state/outputs.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { FindGoneKeys, HostFiles } from "../../workspace/host-files.js";
+import type { ProfileIndexRoots } from "../gone-files.js";
 import { endlessHost, memoryHost } from "../../workspace/__fixtures__/read-access.js";
-import { cleanGoneFiles } from "../gone-files.js";
 import { syncIndexRootItems, type SyncedIndexRoot } from "../index-root-items.js";
 
 /** The key of each file of an index root, by path. `null`: the host names none. */
@@ -26,9 +26,27 @@ type Drive = Readonly<Record<string, string | null>>;
 
 let pool: Pool;
 let drop: () => Promise<void>;
+/** The keys that the host calls gone, and each question that a look asked. */
+let gone: ReadonlySet<string>;
+let asked: { organizationId: string; keys: readonly string[] }[];
+let answer: FindGoneKeys;
+/** The index roots that each look named to the host. */
+let named: (readonly string[])[];
+let profileIndexRoots: ProfileIndexRoots;
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("file-key"));
+    gone = new Set();
+    asked = [];
+    named = [];
+    profileIndexRoots = ({ indexRootIds }) => {
+        named.push(indexRootIds);
+        return okAsync(undefined);
+    };
+    answer = ({ organizationId }, keys) => {
+        asked.push({ organizationId, keys });
+        return okAsync(keys.filter((key) => gone.has(key)));
+    };
     for (const indexRootId of ["src1", "src2"]) (await ensureIndexRootRow(pool, indexRootId))._unsafeUnwrap();
 });
 
@@ -53,7 +71,8 @@ function lookOver(files: HostFiles, indexRootId = "src1") {
         provenance: { agentId: "test", callPath: ["test"] },
         auth: makeLocalAuth(),
     } as const;
-    return syncIndexRootItems({ pool, workspaceFs, logger: createCapturingLogger() }, session, indexRootId);
+    const ports = { findGoneKeys: answer, profileIndexRoots };
+    return syncIndexRootItems({ pool, workspaceFs, logger: createCapturingLogger(), ...ports }, session, indexRootId);
 }
 
 const look = async (drive: Drive, versions: Record<string, string> = {}, indexRootId = "src1"): Promise<SyncedIndexRoot> =>
@@ -251,79 +270,175 @@ describe("a look writes the listing and nothing else", () => {
     });
 });
 
-describe("the facts of a gone file go after 30 days", () => {
-    const asked: { organizationId: string; keys: readonly string[] }[] = [];
-    const answering =
-        (gone: readonly string[] | "all"): FindGoneKeys =>
-        ({ organizationId }, keys) => {
-            asked.push({ organizationId, keys });
-            return okAsync(gone === "all" ? [...keys] : keys.filter((key) => gone.includes(key)));
-        };
-    const clean = async (findGoneKeys: FindGoneKeys, organizationId = "o1") =>
-        (await cleanGoneFiles({ pool, findGoneKeys }, { organizationId }))._unsafeUnwrap();
-    const passDays = (days: number) => pool.query("UPDATE cortex_gone_files SET gone_since = gone_since - make_interval(days => $1)", [days]);
+describe("a look erases the facts of a gone file", () => {
     const wordsLeft = async (): Promise<string[]> =>
-        (await pool.query<{ file_key: string }>("SELECT file_key FROM cortex_file_notes ORDER BY file_key")).rows.map((row) => row.file_key);
+        (await pool.query<{ file_key: string }>("SELECT file_key FROM cortex_file_notes WHERE file_key IS NOT NULL ORDER BY file_key")).rows.map(
+            (row) => row.file_key,
+        );
+    const downloadsLeft = async (): Promise<string[]> =>
+        (await pool.query<{ file_key: string }>("SELECT file_key FROM cortex_downloads ORDER BY file_key")).rows.map((row) => row.file_key);
 
     beforeEach(async () => {
-        asked.length = 0;
         await look({ "a.csv": "k1", "b.csv": "k2", "c.csv": "k3" });
         await describeFiles({ k1: "treated", k2: "control" });
         await recordDownload("k1", "a.csv");
         await drawOn("k1");
+        asked.length = 0;
+    });
+
+    it("scenario: A deleted file", async () => {
+        gone = new Set(["k1", "k2"]);
+
         await look({ "b.csv": "k2", "c.csv": "k3" });
+
+        expect([await wordsLeft(), await downloadsLeft(), await regionsOf("k1")]).toEqual([["k2"], [], ["Tumor"]]);
+        expect(asked).toEqual([{ organizationId: "org-1", keys: ["k1"] }]);
     });
 
-    it("scenario: A host that knows no key", async () => {
-        expect(await clean(answering("all"))).toEqual({ marked: 1, deleted: 0 });
-        await passDays(29);
-        expect(await clean(answering("all"))).toEqual({ marked: 0, deleted: 0 });
+    it("scenario: A deleted file of a step", async () => {
+        const owner = { kind: "analysis", analysisId: "A", projectId: "p1" } as const;
+        const ofStep = { by: "step", runId: "r1", stepId: "s1", stepTitle: "DE", role: "output", hash: "h", artifactType: "output" } as const;
+        const output = { path: "a.csv", sizeBytes: 1, format: "csv", columns: null, kind: "file" } as const;
+        (await upsertStepOutputs(pool, owner, [{ ...output, origin: { ...ofStep, template: null, linkTarget: null } }]))._unsafeUnwrap();
+        const note = { target: "item", path: "a.csv", note: { title: "DE", description: "a result", kind: "result-table" } } as const;
+        (await upsertStepNotes(pool, owner, [{ note, embedding: null, textDigest: null }]))._unsafeUnwrap();
+        (await recordStoredFiles(pool, PLACE, [{ path: "a.csv", version: "1", sizeBytes: 1, fileKey: "k9" }]))._unsafeUnwrap();
+        expect(await wordsLeft()).toEqual(["k1", "k2", "k9"]);
+        gone = new Set(["k9"]);
+
+        await look({ "a.csv": "k1", "b.csv": "k2", "c.csv": "k3" });
+
         expect(await wordsLeft()).toEqual(["k1", "k2"]);
-        // Only a key with words and in no listing is asked for.
-        expect(asked).toEqual([
-            { organizationId: "o1", keys: ["k1"] },
-            { organizationId: "o1", keys: ["k1"] },
-        ]);
     });
 
-    it("scenario: A file that is gone for 30 days", async () => {
-        await clean(answering(["k1"]));
-        await passDays(30);
-        expect(await clean(answering(["k1"]))).toEqual({ marked: 0, deleted: 1 });
+    it("scenario: A file that a person can restore keeps its words, and a restore shows them again", async () => {
+        await look({ "b.csv": "k2", "c.csv": "k3" });
+        expect(await wordsLeft()).toEqual(["k1", "k2"]);
+
+        await look({ "a.csv": "k1", "b.csv": "k2", "c.csv": "k3" });
+
+        expect(await foundBy("treated")).toEqual(["src1/a.csv"]);
+        expect(await sourceOf("src1", "a.csv")).toEqual(SOURCE);
+    });
+
+    it("scenario: A file that moved to another index root", async () => {
+        await look({ "b.csv": "k2", "c.csv": "k3" });
+        await look({ "a.csv": "k1" }, {}, "src2");
+        asked.length = 0;
+        gone = new Set(["k1"]);
+
+        await look({ "b.csv": "k2", "c.csv": "k3" });
+
+        expect(asked).toEqual([]);
+        expect(await foundBy("treated")).toEqual(["src2/a.csv"]);
+    });
+
+    it("scenario: A missing file that a person removes later", async () => {
+        await look({ "b.csv": "k2", "c.csv": "k3" });
+        gone = new Set(["k1"]);
+
+        await look({ "b.csv": "k2", "c.csv": "k3" });
+
         expect(await wordsLeft()).toEqual(["k2"]);
-        expect(await regionsOf("k1")).toEqual(["Tumor"]);
-        await look({ "a.csv": "k1", "b.csv": "k2" });
-        expect(await sourceOf("src1", "a.csv")).toBeUndefined();
-    });
-
-    it("scenario: A key that comes back", async () => {
-        await clean(answering(["k1"]));
-        await passDays(29);
-        await look({ "a.csv": "k1", "b.csv": "k2" });
-        await look({ "b.csv": "k2" });
-        await passDays(2);
-        expect(await clean(answering(["k1"]))).toEqual({ marked: 1, deleted: 0 });
-        expect(await wordsLeft()).toEqual(["k1", "k2"]);
-    });
-
-    it("scenario: Two organizations in one database", async () => {
-        await clean(answering(["k1"]), "o1");
-        await passDays(30);
-        await clean(answering([]), "o2");
-        expect(await clean(answering(["k1"]), "o1")).toEqual({ marked: 0, deleted: 1 });
-    });
-
-    it("an answer that the key is not gone deletes the mark", async () => {
-        await clean(answering(["k1"]));
-        await passDays(30);
-        await clean(answering([]));
-        expect(await clean(answering(["k1"]))).toEqual({ marked: 1, deleted: 0 });
+        expect(asked.map(({ keys }) => keys)).toEqual([["k1"], ["k1"]]);
     });
 
     it("scenario: A host that does not answer", async () => {
-        const down: FindGoneKeys = () => errAsync({ type: "fetch_failed", op: "test.gone", cause: new Error("down") });
-        expect((await cleanGoneFiles({ pool, findGoneKeys: down }, { organizationId: "o1" }))._unsafeUnwrapErr()).toMatchObject({ op: "test.gone" });
-        expect((await pool.query("SELECT FROM cortex_gone_files")).rowCount).toBe(0);
+        const answers = answer;
+        answer = () => errAsync({ type: "fetch_failed", op: "test.gone", cause: new Error("down") });
+        await look({ "b.csv": "k2", "c.csv": "k3" });
+        expect([await wordsLeft(), await downloadsLeft()]).toEqual([["k1", "k2"], ["k1"]]);
+
+        answer = answers;
+        gone = new Set(["k1"]);
+        await look({ "b.csv": "k2", "c.csv": "k3" });
+
+        expect(await wordsLeft()).toEqual(["k2"]);
+    });
+
+    it("scenario: More keys than one question holds", async () => {
+        const many = Object.fromEntries(Array.from({ length: 1_000 }, (_, i) => [`f${i}.csv`, `a${String(i).padStart(4, "0")}`]));
+        await look({ ...many, "a.csv": "k1", "b.csv": "k2" });
+        await describeFiles(Object.fromEntries(Object.values(many).map((key) => [key, "phantom"])));
+        asked.length = 0;
+        gone = new Set(["k1"]);
+
+        await look({ "b.csv": "k2" });
+
+        expect(asked.map(({ keys }) => keys.length)).toEqual([1_000, 1]);
+        expect((await wordsLeft()).filter((key) => key.startsWith("k"))).toEqual(["k2"]);
+    });
+
+    it("asks nothing about a file with no words, no download, and no left row", async () => {
+        gone = new Set(["k3"]);
+        await look({ "a.csv": "k1", "b.csv": "k2" });
+        expect(asked).toEqual([]);
+        expect((await pool.query("SELECT FROM cortex_unlisted_keys")).rowCount).toBe(0);
+    });
+
+    it("a listing that stopped erases nothing of a file that it does not name", async () => {
+        gone = new Set(["k1", "k2", "k3"]);
+        (await lookOver(endlessHost({ "b.csv": "x" }, "cells", {}, {}, { "b.csv": "k2" })))._unsafeUnwrap();
+        expect(asked).toEqual([]);
         expect(await wordsLeft()).toEqual(["k1", "k2"]);
+    });
+
+    it("a downloaded file that goes before any look is asked for", async () => {
+        await recordDownload("k7", "new.csv");
+        gone = new Set(["k7"]);
+        await look({ "a.csv": "k1", "b.csv": "k2", "c.csv": "k3" });
+        expect(await downloadsLeft()).toEqual(["k1"]);
+    });
+});
+
+describe("a look at a protected index root names the index roots whose words wait", () => {
+    beforeEach(async () => {
+        await look({ "a.csv": "k1", "b.csv": "k2" });
+        await describeFiles({ k1: "treated", k2: "control" });
+        // Only a stored result makes the file that leaves a left file.
+        await pool.query(
+            "UPDATE cortex_index_root_profiles SET status = 'completed', started_at = now(), completed_at = now(), result = '{}' WHERE index_root_id = 'src1'",
+        );
+        (await setIndexRootProtected(pool, "src2", true))._unsafeUnwrap();
+    });
+
+    it("scenario: A file that moves into a protected index root", async () => {
+        await look({ "b.csv": "k2" });
+        expect(named).toEqual([]);
+
+        await look({ "a.csv": "k1" }, {}, "src2");
+
+        expect(named).toEqual([["src1"]]);
+        expect(asked.map(({ keys }) => keys)).toEqual([["k1"]]);
+    });
+
+    it("scenario: Words that an attempt claimed", async () => {
+        await look({ "b.csv": "k2" });
+        await look({ "a.csv": "k1" }, {}, "src2");
+        named.length = 0;
+        (await claimWaitingWords(pool, "src1", "wf-1"))._unsafeUnwrap();
+
+        await look({ "a.csv": "k1" }, {}, "src2");
+
+        expect(named).toEqual([]);
+    });
+
+    it("a host that fails does not fail the look, and the next look names them again", async () => {
+        await look({ "b.csv": "k2" });
+        const names = profileIndexRoots;
+        profileIndexRoots = () => errAsync({ reason: "down" });
+        await look({ "a.csv": "k1" }, {}, "src2");
+
+        profileIndexRoots = names;
+        await look({ "a.csv": "k1" }, {}, "src2");
+
+        expect(named).toEqual([["src1"]]);
+    });
+
+    it("a look at an open index root names none", async () => {
+        (await setIndexRootProtected(pool, "src2", false))._unsafeUnwrap();
+        await look({ "b.csv": "k2" });
+        await look({ "a.csv": "k1" }, {}, "src2");
+        expect(named).toEqual([]);
     });
 });

@@ -57,6 +57,8 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import { dbosClientFor } from "../execution/dbos-workflow-purger.js";
 import { registerSandboxStep, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../workflows/sandbox-step.js";
 import type { DataProfileDeps } from "../tasks/data-profile.js";
+import type { LookPorts, ProfileIndexRoots } from "../tasks/gone-files.js";
+import type { FindGoneKeys } from "../workspace/host-files.js";
 import { moveAnalysisToProject, type AnalysisProjectMove, type AnalysisProjectMoveRefusal } from "../app/analysis-project.js";
 import {
     profileQueueOf,
@@ -123,7 +125,7 @@ export type CoreWorkflowDeps = {
     readonly buildExecuteAnalysis: (
         sandboxStep: SandboxStepCallable,
     ) => Omit<ExecuteAnalysisDeps, "memory" | "runItems" | "catalogs" | "readAccess" | "provRecorder">;
-    readonly dataProfile: Omit<DataProfileDeps, "usageRecorder" | "toolOutputStore" | "leases" | "services" | "resolveProjectView">;
+    readonly dataProfile: Omit<DataProfileDeps, "usageRecorder" | "toolOutputStore" | "leases" | "services" | "resolveProjectView" | keyof LookPorts>;
 };
 
 /** The sandboxes of the runtime. The assembly builds the one sandbox module over the client. */
@@ -201,6 +203,10 @@ export type McpRuntimeOptions = {
 };
 
 export type CoreRuntimeDeps = {
+    /** Which files the host no longer has. After each look at an index root, the harness erases what it knows about them. */
+    readonly findGoneKeys: FindGoneKeys;
+    /** Starts the profiles of the index roots that a look at a protected one names. A host with no protected index root never gets a call. */
+    readonly profileIndexRoots: ProfileIndexRoots;
     /**
      * The read view of a session: the sources of its project and the other analyses that its person can read. The
      * harness ships no realization: each embedder gives the view of its own project model and access control.
@@ -667,6 +673,8 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps, provRecorder?: ProvFa
     const profileQueue = profileQueueOf(deps.profileConcurrency);
     const indexRootProfile = registerIndexRootProfileWorkflow({
         ...wf.dataProfile,
+        findGoneKeys: deps.findGoneKeys,
+        profileIndexRoots: deps.profileIndexRoots,
         leases,
         services,
         usageRecorder,
@@ -856,6 +864,8 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps, provRecorder?: ProvFa
                     pool: conversation.pool,
                     logger: conversation.logger,
                     workspaceFs: conversation.workspaceFs,
+                    findGoneKeys: deps.findGoneKeys,
+                    profileIndexRoots: deps.profileIndexRoots,
                     resolveProjectView: deps.resolveProjectView,
                     runAuthorizer: conversation.runAuthorizer,
                 },

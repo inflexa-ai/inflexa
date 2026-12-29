@@ -1508,6 +1508,11 @@ async function bootHarnessRuntimeOnce(
             // runtime. It is present in a release build only, where the extract above staged the bytes.
             core: {
                 resolveProjectView,
+                // A person can put a file back, for example from the trash of the system, thus no missing file is gone. The end of
+                // a source or of an analysis erases what the harness knows about its files.
+                findGoneKeys: () => okAsync([]),
+                // A local install protects no source, thus the harness names none here.
+                profileIndexRoots: () => okAsync(undefined),
                 listPinnedFindings: listPinnedFindingsPort,
                 // Inflexa local has one library, thus each owner of the harness reads the same catalog.
                 catalogs: singleCatalog(catalog),

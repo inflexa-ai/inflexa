@@ -21,9 +21,10 @@ import { readListedPage } from "../state/listed-files.js";
 import { knownAnalyses } from "../state/outputs.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { belowRoot, bytesOf, canonicalRootOf, itemDigestOf, itemsOf, provesGone, writeListing, type ListingItem } from "./listed-items.js";
+import { askAfterLook, type LookPorts } from "./gone-files.js";
 import { withStoredItems } from "./stored-listing.js";
 
-export type IndexRootItemsDeps = {
+export type IndexRootItemsDeps = LookPorts & {
     readonly pool: Querier & Connectable;
     readonly workspaceFs: WorkspaceFilesystem;
     readonly logger: Logger;
@@ -167,8 +168,9 @@ function readDatabaseTime(pool: Querier): ResultAsync<string, DbError> {
 }
 
 /**
- * List an index root and make its items the same as the listing. The index root must have its profile row, thus a sync
- * that ends after the removal of the index root writes no item.
+ * List an index root and make its items the same as the listing. Then ask the host which of the files that left are gone,
+ * and tell it which other index roots wait for this one. The index root must have its profile row, thus a sync that ends
+ * after the removal of the index root writes no item.
  */
 export function syncIndexRootItems(deps: IndexRootItemsDeps, session: AgentSession, indexRootId: string): ResultAsync<SyncedIndexRoot, IndexRootSyncFailure> {
     const logger = deps.logger.named("index-root-items").with({ indexRootId });
@@ -188,6 +190,7 @@ export function syncIndexRootItems(deps: IndexRootItemsDeps, session: AgentSessi
                 const outputFolders = listing.places.map(({ folder }) => folder);
                 return new ResultAsync(writeListing({ pool: deps.pool, logger }, indexRootId, listing.all, outputFolders))
                     .andThen(() => (truncated ? ok(undefined) : recordIndexRootListing(deps.pool, indexRootId, listedAfter)))
+                    .andThen(() => ResultAsync.fromSafePromise(askAfterLook({ ...deps, logger }, session, indexRootId)))
                     .map((): SyncedIndexRoot => ({
                         described: listing.described,
                         summary: summaryOf(canonicalRootOf(indexRootId), listing),
