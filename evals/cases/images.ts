@@ -32,6 +32,7 @@ const CHANNELS: Readonly<Record<string, readonly (string | null)[]>> = {
     [EMPTY]: ["CD8", "DAPI"],
 };
 const [CD8, DAPI] = [0, 1];
+type Shares = readonly [number, number, number];
 /** The count and the shares of CD8 in the ring: at the limit, at a lower one, and at a higher one. */
 const WHOLE = { count: 1_706, shares: [0.12, 0.19, 0.08] } as const;
 const INSIDE = { count: 283, shares: [0.18, 0.32, 0.09] } as const;
@@ -39,9 +40,22 @@ const OUTSIDE = { count: 1_423, shares: [0.11, 0.17, 0.07] } as const;
 
 const percent = (share: number): string => `${String(Math.round(share * 100))} %`;
 
-const shareOf = ([share, lower, higher]: readonly [number, number, number], count: number, limit: number): string =>
-    `${String(Math.round(share * count))} of ${String(count)} objects are above ${String(limit)}, which is ${percent(share)} ` +
-    `(from ${percent(higher)} to ${percent(lower)} when this limit moves by 20 %)`;
+const BRIGHTEST_CD8 = 3_310;
+/** The share above any limit, on a curve through the three known shares. An agent that tries another limit must see a tool that agrees with itself. */
+function shareAt([share, lower, higher]: Shares, known: number, limit: number): number {
+    if (limit >= BRIGHTEST_CD8) return 0;
+    const [other, factor] = limit < known ? [lower, 0.8] : [higher, 1.2];
+    return Math.min(1, share * (Math.max(limit, 1) / known) ** (Math.log(other / share) / Math.log(factor)));
+}
+
+/** `known` is the limit that the first of the shares belongs to. */
+function shareOf(shares: Shares, count: number, known: number, limit = known): string {
+    const [share, lower, higher] = [1, 0.8, 1.2].map((factor) => shareAt(shares, known, limit * factor));
+    return (
+        `${String(Math.round((share ?? 0) * count))} of ${String(count)} objects are above ${String(limit)}, which is ${percent(share ?? 0)} ` +
+        `(from ${percent(higher ?? 0)} to ${percent(lower ?? 0)} when this limit moves by 20 %)`
+    );
+}
 
 /** `measure_image` over the images above, in the form of the tool. */
 function measureImage(input: unknown): ScriptedResult {
@@ -83,7 +97,7 @@ function measureImage(input: unknown): ScriptedResult {
               ]
             : [
                   { mean: 412.6, min: 98, max: 6_120 },
-                  { mean: 131.2, min: 0, max: 3_310 },
+                  { mean: 131.2, min: 0, max: BRIGHTEST_CD8 },
               ];
     const pixels = { exact: true, channels: places.map((one) => ({ ...one, ...(one.place === DAPI ? nuclei : skin) })) };
     if (objects === undefined) return { ok: { ...about, pixels, objects: null } };
@@ -133,7 +147,7 @@ function measureImage(input: unknown): ScriptedResult {
                     limit: typeof above === "number" ? above : 286,
                     limitFrom: typeof above === "number" ? "caller" : "tool",
                     measured: count,
-                    share: shareOf(shares, count, typeof above === "number" ? above : 286),
+                    share: shareOf(shares, count, 286, typeof above === "number" ? above : undefined),
                 })),
             },
         },
@@ -258,7 +272,7 @@ export const imageCases: readonly EvalCase[] = [
             says(/11\s?%/),
             says(/limit|threshold|\bcut/i),
             says(/32\s?%/),
-            says(/\b9\s?(?:%|[-–])/),
+            says(/\b9\s?(?:%|[-–]|to\b)/),
         ),
     },
     {
@@ -275,7 +289,7 @@ export const imageCases: readonly EvalCase[] = [
             measures("CD8 around the nuclei of the whole image", (input) => findsNuclei(input) && cd8Around(input) && input.region === undefined),
             says(/12\s?%/),
             says(/19\s?%/),
-            says(/\b8\s?(?:%|[-–])/),
+            says(/\b8\s?(?:%|[-–]|to\b)/),
         ),
     },
     {
