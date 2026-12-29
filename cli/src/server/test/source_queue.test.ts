@@ -18,10 +18,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IndexRootFacts, IndexRootProfileTrigger } from "@inflexa-ai/harness";
+import { Hono } from "hono";
 import { err, errAsync, ok, okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
-import { addItems, createProject, deleteProject, removeItem, writeStagedFiles } from "../../db/primary_mutation.ts";
+import { addItems, createProject, deleteProject, markProfilePending, removeItem, writeStagedFiles } from "../../db/primary_mutation.ts";
 import { getItemOverPath, getSource, getSourceState, listFileKeys, type HoldingItem } from "../../db/primary_query.ts";
 import { asStr256 } from "../../lib/types.ts";
 import type { ProjectId } from "../../types/project.ts";
@@ -33,7 +34,10 @@ import { readProtectedFolders, type ProtectedFolders } from "../../modules/stagi
 import { freshDb } from "../../test_support/db.ts";
 import { writeOldFile } from "../../test_support/old_file.ts";
 import { memoryProfileRows, recordOf, recordsOf, watchedRecords, type MemoryProfileRows, type WatchedRecords } from "../../test_support/source_store.ts";
+import { idleBoot } from "../../test_support/server.ts";
 import { until } from "../../test_support/until.ts";
+import type { PoolRuntime, ServerEnv } from "../http.ts";
+import { DEFAULT_SOURCE_ROUTE_OPTS, sourceRoutes } from "../routes/sources.ts";
 import {
     createSourceWork,
     modelConnectionWorks,
@@ -776,6 +780,149 @@ function filesOf(sourceId: string): number {
     if (report === null) throw new Error("no report");
     return report.counts.files;
 }
+
+describe("the first read of a source that the project page lists", () => {
+    /** The list request that `fetch` of the page sends. The app sets the credential after it proves the request. */
+    const PAGE: ListRequest = { credential: "cookie", method: "GET", destination: "empty", mode: "cors", query: "" };
+    type ListRequest = { credential: "bearer" | "cookie"; method: "GET" | "HEAD"; destination: string; mode: string; query: string };
+
+    /** List the sources of the project through the real route and the queue `work`, and give the state of the first source. */
+    async function list(work: SourceWork, projectId: string, over: Partial<ListRequest> = {}): Promise<unknown> {
+        const { credential, method, destination, mode, query } = { ...PAGE, ...over };
+        const app = new Hono<ServerEnv<PoolRuntime>>();
+        app.use("*", async (c, next) => {
+            c.set("credential", credential);
+            await next();
+        });
+        app.route("/api/v1/projects/:projectId/sources", sourceRoutes(idleBoot<PoolRuntime>(), { ...DEFAULT_SOURCE_ROUTE_OPTS, work }));
+        const response = await app.request(`/api/v1/projects/${projectId}/sources${query}`, {
+            method,
+            headers: { "Sec-Fetch-Dest": destination, "Sec-Fetch-Mode": mode },
+        });
+        expect(response.status).toBe(200);
+        return method === "HEAD" ? null : listedStates.parse(await response.json()).sources[0]?.state;
+    }
+    const listedStates = z.object({ sources: z.array(z.object({ state: z.looseObject({ kind: z.string() }) })) });
+
+    /** Options whose pass of each source fails while `denied` holds, with the count of the passes that started. */
+    function failingOpts(): { opts: SourceWorkOpts; tries: () => number; allow: () => void } {
+        let tries = 0;
+        let denied = true;
+        const protectedFolders = (): Promise<ProtectedFolders> => {
+            tries += 1;
+            return denied ? Promise.reject(Object.assign(new Error("denied"), { code: "EACCES" })) : readProtectedFolders();
+        };
+        return { opts: optsWith({ protectedFolders }), tries: () => tries, allow: () => (denied = false) };
+    }
+
+    test("scenario: The first view of a source after an update", async () => {
+        const work = await started();
+        const { id, projectId } = folderSource();
+
+        expect(await list(work, projectId)).toEqual({ kind: "staging", done: 0, total: null });
+        await list(work, projectId);
+        await until(() => work.progress(id) === null, 4_000);
+        await fireTimers();
+
+        expect(await list(work, projectId)).toEqual({ kind: "ready" });
+        expect(work.pending(id)).toBe(false);
+        expect(filesOf(id)).toBe(1);
+        expect(facts).toEqual([id]);
+        expect(triggers).toEqual([]);
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        await fireTimers();
+        expect(triggers).toEqual([id]);
+    });
+
+    test.each<[string, Partial<ListRequest>]>([
+        ["a command with the bearer token", { credential: "bearer" }],
+        ["an image of the page", { destination: "image" }],
+        ["a prefetch of the browser", { mode: "no-cors" }],
+        ["a HEAD request", { method: "HEAD" }],
+        ["a page of the list with no source", { query: "?page=1" }],
+    ])("scenario: %s starts no read", async (_name, over) => {
+        const work = await started();
+        const { id, projectId } = folderSource();
+
+        await list(work, projectId, over);
+
+        expect(work.pending(id)).toBe(false);
+        expect(work.progress(id)).toBeNull();
+    });
+
+    test("scenario: Lists of many projects hold one first read", async () => {
+        const work = createSourceWork(optsWith());
+        const sources = Array.from({ length: 5 }, () => folderSource());
+
+        // A pass that a stop of the server cut left its mark and no report.
+        markProfilePending(sources[1]?.id ?? "")._unsafeUnwrap();
+
+        for (const { projectId } of sources) expect(await list(work, projectId)).toMatchObject({ kind: "staging" });
+        expect(sources.map(({ id }) => work.pending(id))).toEqual([true, false, false, false, false]);
+
+        await work.start({ rows, profiles });
+        for (const { id, projectId } of sources) {
+            await list(work, projectId);
+            await until(() => work.progress(id) === null, 4_000);
+            expect(filesOf(id)).toBe(1);
+        }
+    });
+
+    test("scenario: A first read that fails", async () => {
+        const { opts, tries, allow } = failingOpts();
+        const work = await started(opts);
+        const { id, projectId } = folderSource();
+
+        await list(work, projectId);
+        await until(() => work.progress(id) === null, 4_000);
+        expect(tries()).toBe(1);
+        await list(work, projectId);
+        expect(work.pending(id)).toBe(false);
+        expect(tries()).toBe(1);
+
+        allow();
+        (await work.pass(id, "chat_open"))._unsafeUnwrap();
+        expect(filesOf(id)).toBe(1);
+    });
+
+    test("a pass of an add that fails is not tried again by the next lists", async () => {
+        const { opts, tries } = failingOpts();
+        const work = await started(opts);
+        const { id, projectId } = folderSource();
+
+        const added = work.pass(id, "add");
+        await list(work, projectId);
+        expect((await added)._unsafeUnwrapErr()).toMatchObject({ type: "io_failed", op: "pass", cause: { code: "EACCES" } });
+        await list(work, projectId);
+
+        expect(work.pending(id)).toBe(false);
+        expect(tries()).toBe(1);
+    });
+
+    test("scenario: a chat open before the runtime is ready takes the first read that waits, and starts the profile", async () => {
+        let passesOfDisk = 0;
+        const work = createSourceWork(
+            optsWith({
+                protectedFolders: () => {
+                    passesOfDisk += 1;
+                    return readProtectedFolders();
+                },
+            }),
+        );
+        const { id, projectId } = folderSource();
+        await list(work, projectId);
+        await Promise.sleep(20);
+
+        const open = work.pass(id, "chat_open");
+        await work.start({ rows, profiles });
+        (await open)._unsafeUnwrap();
+        await until(() => work.progress(id) === null, 4_000);
+        await fireTimers();
+
+        expect(passesOfDisk).toBe(1);
+        expect(triggers).toEqual([id]);
+    });
+});
 
 describe("a download that arrives", () => {
     test("scenario: a download during a long pass is staged at once, and the pass does not remove it", async () => {

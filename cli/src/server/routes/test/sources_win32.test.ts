@@ -22,6 +22,7 @@ const IDLE: SourceRouteOpts<PoolRuntime> = {
     busyReasons: () => Promise.resolve([]),
     copyProbe: { sourcesDir: "C:\\sources", links: () => Promise.resolve(true), deviceOf: () => Promise.resolve(1) },
     work: {
+        firstRead: () => undefined,
         pass: () => Promise.resolve(ok({ kind: "gone" })),
         trash: () => Promise.resolve(true),
         progress: () => null,

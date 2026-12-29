@@ -30,7 +30,13 @@ import { NO_PROOF } from "../../../test_support/source_store.ts";
 // copy probe reads the file system of the sources dir, and the queues of the sources run passes, thus each is a fake
 // here. The fake queue records each pass and each trash of an entry, and gives the progress that a test sets.
 
-const queued: { passes: [string, PassCause][]; trashed: [string, string][]; progress: Map<string, PassProgress>; pending: Set<string>; gates: string[] } = {
+const queued: {
+    passes: [string, PassCause][];
+    trashed: [string, string][];
+    progress: Map<string, PassProgress>;
+    pending: Set<string>;
+    gates: string[];
+} = {
     passes: [],
     trashed: [],
     progress: new Map(),
@@ -46,6 +52,7 @@ function fakeWork(onPass: (sourceId: string) => void = () => undefined, outcome:
             onPass(sourceId);
             return Promise.resolve(ok(outcome));
         },
+        firstRead: () => undefined,
         trash: (sourceId, entry) => {
             queued.trashed.push([sourceId, entry]);
             return Promise.resolve(true);
