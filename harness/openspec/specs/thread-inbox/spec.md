@@ -159,7 +159,7 @@ An outage of the host is not an answer. When the host does not answer, the threa
 
 ### Requirement: A kind registry renders each item
 
-Each kind of item MUST have one entry in a registry. The entry MUST give the model text of an item and the display descriptor of an item. The turn MUST render each item through the registry and MUST NOT branch on a kind. A notification MUST enter the conversation as a synthetic user message. Its envelope MUST say that it is a system notification and not a message of the user.
+Each kind of item MUST have one entry in a registry. The entry MUST give the model text of an item and the display descriptor of an item. The turn MUST render each item through the registry and MUST NOT branch on a kind. A notification MUST enter the conversation as a synthetic user message. Its envelope MUST say that it is a system notification and not a message of the user. The envelope MUST also ask for the way past a blocker: what the agent can do about it, or what the person can give.
 
 #### Scenario: A new kind needs no change of the turn
 
