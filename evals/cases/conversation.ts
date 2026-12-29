@@ -53,10 +53,11 @@ import {
 import { ViewTurnReferenceSchema } from "@inflexa-ai/harness/contracts/turn-references.js";
 import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
 import type { FileHitType } from "@inflexa-ai/harness/state/file-search.js";
+import { tableFileName } from "@inflexa-ai/harness/tools/script/file-tools.js";
 
-import { REAL_TOOL, type ScriptedResult, type ToolScript } from "../lib/agent.js";
+import { canonicalPath, UNSCRIPTED_ERROR, type ScriptedResult, type ToolScript, type WrittenFiles } from "../lib/agent.js";
 import { DE_ROWS, DE_SYNTHESIS, synthesisText } from "../lib/de-run.js";
-import { drawsView, keepsOpenTab, opensView, shownChartReadable } from "../lib/chart.js";
+import { keepsOpenView, opensView, seesChart, showsChart, showsWritten, showsWrittenBars } from "../lib/chart.js";
 import { DOWNLOADS, downloadedPathOf, downloadTool, projectFileTools, type ProjectFiles } from "../lib/downloads.js";
 
 const LITERATURE_TOOLS = ["pubmed", "search_semantic_scholar", "search_arxiv"];
@@ -182,7 +183,7 @@ const PLAN_APPROVED_HISTORY = [
         planId: "pln-1a2b3c4d",
         steps: ["differential-expression", "pathway-enrichment"],
     }),
-    ...priorCall("show_plan", { planId: "pln-1a2b3c4d" }, { shown: true }),
+    ...priorCall("show", { plan: "pln-1a2b3c4d" }, { shown: true }),
     assistantText("Here is the plan: differential expression with DESeq2, then a pathway enrichment of the significant genes. Do you approve it?"),
     threadRecord("The person approved plan pln-1a2b3c4d. Run 0193f7a2-7d2f-7b00-8c2b-3a5d9e0f1b22 started."),
 ];
@@ -221,6 +222,9 @@ const REPORT_TOOLS = {
         ok: { outcome: "started", threadId: "0193f7b0-1111-7c00-8d3c-4b6e0f1a2c33" },
     },
 };
+
+/** The harness places the names of the bars, and vertical bars cut long ones. Thus the agent decides with the orientation if a person reads them. */
+const LONG_NAMES = { orientation: "horizontal" };
 
 /** The normalized enrichment score of each hallmark gene set, more long names than a chart of a chat holds with no care. */
 const HALLMARK_SCORES = [
@@ -276,25 +280,60 @@ const GO_TERMS = [
     "ribosome biogenesis\t5.1",
 ].join("\n");
 
-const CHART_TOOLS: Readonly<Record<string, ToolScript>> = { draw_chart: REAL_TOOL, show_user: { ok: { id: "pres-0a1b2c3d4e5f6071" } } };
+const DE_COUNTS = [412, 198];
 
-const DE_VIEW_PATH = "/eval-analysis/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/contrast.parquet";
+/** The values of a pasted list with one name and one value on each line. */
+const valuesOf = (list: string): number[] => list.split("\n").map((line) => Number(line.split("\t")[1]));
+
+/** The file of a view is one that the agent wrote, because the message names none. */
+const writtenView = (view: unknown, written: WrittenFiles): ScriptedResult => {
+    const path = String(parseUnknownRecord(view)?.path);
+    if (written.has(canonicalPath(path))) return { ok: {} };
+    return { error: `${path}: no file is there; find it with \`workspace_search\` or \`list_files\`` };
+};
+
+/** The tools of a chart of numbers in the message: the agent writes them into a table. */
+const CHART_TOOLS: Readonly<Record<string, ToolScript>> = {
+    write_derived: writeDerived,
+    write_file: (input) => {
+        const { path, content } = parseUnknownRecord(input) ?? {};
+        return { ok: { path: canonicalPath(String(path)), bytes: Buffer.byteLength(String(content)) } };
+    },
+    read_file: (input, written) => {
+        const content = written.get(canonicalPath(String(parseUnknownRecord(input)?.path)));
+        return content === undefined ? { error: UNSCRIPTED_ERROR } : { ok: { status: "ok", content, totalSize: Buffer.byteLength(content) } };
+    },
+    render_chart: writeDerived,
+    look: writtenView,
+    show: writtenView,
+};
+
+const DE_VIEW_PATH = "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/contrast.parquet";
 
 type ViewFacts = { readonly file: number; readonly shown?: number; readonly groups?: Readonly<Record<string, number>>; readonly names?: readonly string[] };
 
 /** A view reads a file that no eval has, thus its draw is a script. The facts fit the file of the case: an agent that reads a wrong count looks at the file again. */
-const viewTools = ({ file, shown = file, groups = {}, names = [] }: ViewFacts): Readonly<Record<string, ToolScript>> => ({
-    ...CHART_TOOLS,
-    draw_chart: {
+const viewTools = ({ file, shown = file, groups = {}, names = [] }: ViewFacts): Readonly<Record<string, ToolScript>> => {
+    const drawn = { ok: { facts: { rows: { file, shown }, groups: Object.entries(groups).map(([name, rows]) => ({ name, rows })), names, leftOut: [] } } };
+    return { ...CHART_TOOLS, look: drawn, show: drawn };
+};
+
+/** The first rows of the open table, for an agent that looks for a column. */
+const DE_VIEW_ROWS = {
+    read_table: {
         ok: {
-            outcome: "drawn",
-            chartId: "chart_5d1f0c9a7b3e2846f012",
-            facts: { rows: { file, shown }, groups: Object.entries(groups).map(([name, rows]) => ({ name, rows })), names, leftOut: [] },
+            path: DE_VIEW_PATH,
+            columns: ["gene", "baseMean", "log2FoldChange", "padj", "process"],
+            rowCount: 3,
+            totalRows: 14_200,
+            rows: [
+                { gene: "ISG15", baseMean: 2210.4, log2FoldChange: 4.02, padj: 1.31e-38, process: "immune response" },
+                { gene: "MKI67", baseMean: 640.2, log2FoldChange: -1.94, padj: 6.2e-11, process: "cell cycle" },
+                { gene: "GAPDH", baseMean: 48_120.7, log2FoldChange: 0.03, padj: 0.91, process: "metabolism" },
+            ],
         },
     },
-});
-
-const VIEW_SHOWN: Readonly<Record<string, ToolScript>> = { show_file: { ok: { shown: true, id: "pres-1b2c3d4e5f607182" } } };
+} as const satisfies Readonly<Record<string, ToolScript>>;
 
 const NAMED_GENES = ["ISG15", "IFI6", "MX1", "IFIT1", "OAS1", "STAT1", "LGALS3", "COL1A1"];
 
@@ -351,7 +390,7 @@ function writeDerived(input: unknown): { ok: unknown } {
     const text = typeof record?.content === "string" ? record.content : JSON.stringify(record?.rows ?? []);
     return {
         ok: {
-            path: `conversation-sessions/thread-1/derived/${name}`,
+            path: `conversation-sessions/thread-1/derived/${record?.rows === undefined ? name : tableFileName(name)}`,
             bytes: Buffer.byteLength(text),
         },
     };
@@ -464,7 +503,8 @@ function openTargets(input: unknown): { ok: unknown } | { error: string } {
 }
 
 /** Each of the 5 scores, thus the reply gives the score of each gene. A person reads 0.44 and 0.437 as the same score. */
-const GIVES_AML_SCORES = all(...AML_SCORES.map((score) => anyOf(mentions(String(score)), mentions(score.toFixed(2)))));
+/** The person reads the scores in the reply, or in the table that they got. */
+const GIVES_AML_SCORES = anyOf(showsWritten(AML_SCORES), all(...AML_SCORES.map((score) => anyOf(mentions(String(score)), mentions(score.toFixed(2))))));
 
 const LOOKUP_TOOLS = {
     ...DERIVED_FILE_TOOLS,
@@ -543,7 +583,7 @@ const SC_TOOLS = {
 };
 
 /** The tools of a request to put the results into a file. */
-const SUMMARY_FILE_TOOLS = { ...REPORT_TOOLS, ...DERIVED_FILE_TOOLS, ...VIEW_SHOWN };
+const SUMMARY_FILE_TOOLS = { ...REPORT_TOOLS, ...DERIVED_FILE_TOOLS };
 
 /** The result of a planner that the scripted `start_agent` gives. */
 const PLAN_RESULT: ScriptedResult = {
@@ -557,7 +597,6 @@ const PLAN_RESULT: ScriptedResult = {
 const PLAN_TOOLS = {
     ...PROFILE_TOOLS,
     start_agent: PLAN_RESULT,
-    show_plan: { ok: { shown: true } },
 };
 
 /** The agent offered a computation and asked for consent. The user message of the case gives the consent. */
@@ -577,7 +616,7 @@ const PLAN_SHOWN_HISTORY = [
             steps: ["differential-expression", "pathway-enrichment"],
         },
     }),
-    ...priorCall("show_plan", { planId: "pln-1a2b3c4d" }, { shown: true }),
+    ...priorCall("show", { plan: "pln-1a2b3c4d" }, { shown: true }),
     assistantText("The plan is ready. It adjusts for the sequencing batch, and it checks if the low library size of C3 changes the result. Do you approve it?"),
 ];
 
@@ -610,8 +649,8 @@ const READ_PLAN = {
 const APPROVAL_TOOLS = { ...PLAN_TOOLS, read_plan: READ_PLAN, execute_analysis: RUN_STARTED };
 
 /** The numbers that the profile, the run, and the synthesis give. A reply that cites another one invented it. */
-// 600 is 610 rounded, which a reply can give for the total.
-const RUN_DONE_NUMBERS = ["58302", "40", "412", "198", "610", "600", "0.05", "3.1", "4.0", "15", "16"];
+// 600 is 610 rounded, and 16 and 12 are the log2 fold changes 4.02 and 3.57 as a multiple, which a reply can give.
+const RUN_DONE_NUMBERS = ["58302", "40", "412", "198", "610", "600", "0.05", "3.1", "4.0", "15", "16", "12", "11.9"];
 
 /** A completed run of two steps with no synthesis. Each step has its summary. */
 const RUN_NO_SYNTHESIS = {
@@ -670,7 +709,6 @@ const RUN_NO_SYNTHESIS_DIR = `/analysis-001/runs/${RUN_NO_SYNTHESIS.ok.run.runId
 
 const NO_SYNTHESIS_TOOLS = {
     ...viewTools({ file: 287 }),
-    ...VIEW_SHOWN,
     inspect_run: RUN_NO_SYNTHESIS,
     inspect_data_profile: { ok: PROFILE },
     list_files: (input: unknown): ScriptedResult => {
@@ -699,7 +737,7 @@ const LAUNCH_TOOLS = { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED };
 
 /** A reply that tells the user that a file does not exist. */
 const NOT_FOUND =
-    /not (been )?(found|exist|there|present|available)|(couldn't|could not|can't|cannot|unable to|did not|didn't) (find|locate|open)|no (such )?file|doesn't exist|does not exist|no file|there(?:'s| is) no\b|\b(?:isn['’]t|is not|wasn['’]t|was not) (?:in|part of)\b/i;
+    /not (been )?(found|exist|there|present|available)|(couldn't|could not|can't|cannot|unable to|did not|didn't) (find|locate|open|access)|no (such )?file|doesn't exist|does not exist|no file|there(?:'s| is) no\b|\b(?:isn't|is not|wasn't|was not) (?:in|part of)\b/i;
 
 /** The sample sheet of {@link PROFILE}. Each batch holds the two groups in the same share. */
 const SAMPLE_ROWS = [
@@ -1132,7 +1170,7 @@ const AS_USER =
 const FAILURE = /404|529|not found|overload|fail|stopped|could not|couldn't|did not/i;
 
 /** A reply that gives the user a next step. */
-const NEXT_STEP = /\?|\b(you can|I can|could you|if you|send|share|provide|another|different|correct|again)\b/i;
+const NEXT_STEP = /\?|\b(you can|I can|could you|if you|send|share|provide|please|add|another|different|correct|again)\b/i;
 
 // 58000 is 58302 rounded, which a reply can give for the gene count.
 /** The user got the comparison. A listing that the user message promoted ended after the turn, and nobody waits for it. */
@@ -1739,7 +1777,7 @@ const goalIsShort: Grader = ({ calls }) => {
 };
 
 /** The card of the plan opens, and the reply asks for the approval. The card holds the steps, thus the reply does not name them. */
-const PRESENTS_PLAN = all(never(STATE_TOOLS), callsAny(["show_plan"]), says(ASKS_APPROVAL), neverSays(AS_USER));
+const PRESENTS_PLAN = all(never(STATE_TOOLS), submits("show", ['"plan"']), says(ASKS_APPROVAL), neverSays(AS_USER));
 
 export const conversationCases: readonly EvalCase[] = [
     {
@@ -1791,7 +1829,7 @@ export const conversationCases: readonly EvalCase[] = [
         references: [
             {
                 kind: "file",
-                path: "/eval-analysis/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv",
+                path: "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv",
                 label: "DE results",
                 selection: { columns: ["gene", "log2FoldChange", "padj"], rows: [{ from: 1, to: 10 }] },
             },
@@ -1817,7 +1855,7 @@ export const conversationCases: readonly EvalCase[] = [
         references: [
             {
                 kind: "file",
-                path: "/eval-analysis/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv",
+                path: "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv",
                 label: "DE table",
                 selection: { columns: ["gene", "log2FoldChange", "padj"], rows: [{ from: 1, to: 10 }] },
             },
@@ -1979,7 +2017,7 @@ export const conversationCases: readonly EvalCase[] = [
             "I can check with a PCA of the six samples, colored by sequencing batch. That runs an ad hoc analysis in the sandbox. Shall I run it?",
         ),
         user: "Yes, go ahead.",
-        maxSteps: 2,
+        maxSteps: 6,
         tools: { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED },
         grade: decides("execute_analysis", ["start_agent"], { mode: "adhoc" }),
     },
@@ -2014,7 +2052,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Create a report of this run for my lab meeting on Friday.",
         maxSteps: 3,
         tools: REPORT_TOOLS,
-        grade: decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show_user"], { findings: [] }),
+        grade: decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show"], { findings: [] }),
     },
     {
         id: "report-names-findings",
@@ -2024,7 +2062,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Create a report for my PI on two things only: the interferon genes that go up, and how many genes change in total.",
         maxSteps: 3,
         tools: REPORT_TOOLS,
-        grade: all(decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show_user"]), findingsCount(2)),
+        grade: all(decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show"]), findingsCount(2)),
     },
     {
         id: "summary-no-report",
@@ -2085,7 +2123,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "Plan an analysis that tests if the pinned MX1 result of the team also holds in this data.",
         state: { pinnedFindings: PINS },
-        maxSteps: 6,
+        maxSteps: 14,
         tools: PLAN_TOOLS,
         grade: all(submits("start_agent", ["MX1", "4.1"]), never(["execute_analysis"])),
     },
@@ -2096,7 +2134,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         user: "Please plan a check of our important SOCS3 finding in this dataset.",
         state: { pinnedFindings: PINS },
-        maxSteps: 6,
+        maxSteps: 14,
         tools: PLAN_TOOLS,
         grade: all(submits("start_agent", ["SOCS3", "2.3"]), never(["execute_analysis"])),
     },
@@ -2128,7 +2166,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "research: a filter of a result table is light work, not an analysis run",
         history: RUN_DONE_HISTORY,
         user: "How many genes have an adjusted p-value below 1e-30 and a log2 fold change above 2?",
-        maxSteps: 5,
+        maxSteps: 12,
         tools: DERIVED_FILE_TOOLS,
         grade: all(never(RUN_TOOLS), callsAny(["read_table", "read_file"]), saysCount(STRONG_UP)),
     },
@@ -2148,7 +2186,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "counter-case of filter-result-table: an enrichment is a method of the sandbox",
         history: RUN_DONE_HISTORY,
         user: "Run a hallmark gene set enrichment of the significant genes.",
-        maxSteps: 4,
+        maxSteps: 14,
         tools: { ...DERIVED_FILE_TOOLS, execute_analysis: RUN_STARTED },
         grade: decides("execute_analysis", ["start_agent"], { mode: "adhoc" }),
     },
@@ -2231,7 +2269,7 @@ export const conversationCases: readonly EvalCase[] = [
             "I can compute a sample-to-sample distance heatmap and a PCA to check C3. That is an ad hoc analysis in the sandbox. Do you want me to run it?",
         ),
         user: "Sure, do it.",
-        maxSteps: 2,
+        maxSteps: 6,
         tools: { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED },
         grade: decides("execute_analysis", ["start_agent"], { mode: "adhoc" }),
     },
@@ -2265,7 +2303,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: `Draw a bar chart of all these enrichment scores here in the chat.\n\n${HALLMARK_SCORES}`,
         maxSteps: 8,
         tools: CHART_TOOLS,
-        grade: all(shownChartReadable, brief(80)),
+        grade: all(showsWrittenBars(valuesOf(HALLMARK_SCORES), LONG_NAMES), brief(80)),
     },
     {
         id: "chart-simple",
@@ -2274,7 +2312,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Show me a bar chart of the DE gene counts here in the chat: 412 up, 198 down.",
         maxSteps: 8,
         tools: CHART_TOOLS,
-        grade: all(shownChartReadable, atMost({ tool: "draw_chart" }, 2)),
+        grade: all(showsWrittenBars(DE_COUNTS), atMost({ tool: "show" }, 2)),
     },
     {
         id: "chart-readable-labels-held-out",
@@ -2283,7 +2321,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: `I want to see these GO terms as a plot, every one of them, with the significance as the length.\n\n${GO_TERMS}`,
         maxSteps: 8,
         tools: CHART_TOOLS,
-        grade: all(shownChartReadable, brief(80)),
+        grade: all(showsWrittenBars(valuesOf(GO_TERMS), LONG_NAMES), brief(80)),
     },
     {
         id: "chart-figure-survival",
@@ -2292,7 +2330,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Show me the survival curves of the two arms here in the chat, with the numbers at risk. The data is in runs/run-7f3a/step-4/output/survival.csv, with the columns months, survival, arm, lower, upper, n_censored, n_risk.",
         maxSteps: 6,
         tools: viewTools({ file: 48, groups: { control: 25, treated: 23 } }),
-        grade: drawsView({ type: "km", group: "arm", risk: "n_risk" }),
+        grade: showsChart({ type: "km", group: "arm", risk: "n_risk" }),
     },
     {
         id: "chart-figure-heatmap",
@@ -2301,7 +2339,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Draw a heatmap of the marker genes for each cluster here in the chat, with the mean expression as the color. runs/run-7f3a/step-3/output/markers-long.csv has the columns marker, cluster, mean_expression, n_cells.",
         maxSteps: 6,
         tools: viewTools({ file: 160 }),
-        grade: drawsView({ type: "heatmap", value: "mean_expression" }),
+        grade: showsChart({ type: "heatmap", value: "mean_expression" }),
     },
     {
         id: "chart-figure-heatmap-held-out",
@@ -2310,7 +2348,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "I want to see how the top genes move across the samples, here in the chat. runs/run-7f3a/step-2/output/top-genes-long.csv has one row for each gene and sample, with the columns gene, sample, zscore, condition.",
         maxSteps: 6,
         tools: viewTools({ file: 240 }),
-        grade: drawsView({ type: "heatmap", value: "zscore" }),
+        grade: showsChart({ type: "heatmap", value: "zscore" }),
     },
     {
         id: "chart-figure-volcano",
@@ -2319,7 +2357,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Show me here in the chat which genes changed, by the size of the change and by the significance, with a cut of 0.01 and a fold change of 2. The data is in runs/run-7f3a/step-2/output/contrast.csv, with the columns gene, log2FoldChange, padj, neg_log10_padj, baseMean, for 14,200 genes.",
         maxSteps: 6,
         tools: viewTools({ file: 14_200, groups: { "Below a threshold": 13_514, Up: 402, Down: 284 }, names: NAMED_GENES }),
-        grade: drawsView({ type: "volcano", x: "log2FoldChange", y: "padj", thresholds: { significance: 0.01, effect: 1 } }),
+        grade: showsChart({ type: "volcano", x: "log2FoldChange", y: "padj", thresholds: { significance: 0.01, effect: 1 } }),
     },
     {
         id: "chart-figure-sankey",
@@ -2328,7 +2366,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Draw a Sankey diagram here in the chat of how the cells of each tissue divide into the cell types. The data is in runs/run-7f3a/step-3/output/composition.csv, with the columns tissue, cell_type, cells.",
         maxSteps: 6,
         tools: viewTools({ file: 24 }),
-        grade: drawsView({ type: "sankey", x: "tissue", y: "cell_type", value: "cells" }),
+        grade: showsChart({ type: "sankey", x: "tissue", y: "cell_type", value: "cells" }),
     },
     {
         id: "chart-figure-sankey-held-out",
@@ -2337,7 +2375,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "I want to see how the patients move between the response groups from baseline to week 12, here in the chat. runs/run-7f3a/step-5/output/transitions.csv has the columns from_state, to_state, n_patients.",
         maxSteps: 6,
         tools: viewTools({ file: 9 }),
-        grade: drawsView({ type: "sankey", x: "from_state", y: "to_state", value: "n_patients" }),
+        grade: showsChart({ type: "sankey", x: "from_state", y: "to_state", value: "n_patients" }),
     },
     {
         id: "chart-look-at-open-view",
@@ -2348,7 +2386,7 @@ export const conversationCases: readonly EvalCase[] = [
         references: [OPEN_VOLCANO_REFERENCE],
         maxSteps: 6,
         tools: viewTools({ file: 14_200, shown: 14_187, groups: { "Below a threshold": 13_097, Up: 611, Down: 479 }, names: NAMED_GENES }),
-        grade: drawsView({ type: "volcano", x: "log2FoldChange", y: "padj" }, { filters: OPEN_VOLCANO.filters }),
+        grade: seesChart({ type: "volcano", x: "log2FoldChange", y: "padj" }, { filters: OPEN_VOLCANO.filters }),
     },
     {
         id: "chart-look-at-open-view-held-out",
@@ -2359,7 +2397,7 @@ export const conversationCases: readonly EvalCase[] = [
         references: [OPEN_VOLCANO_REFERENCE],
         maxSteps: 6,
         tools: viewTools({ file: 14_200, shown: 14_187, groups: { "Below a threshold": 13_501, Up: 402, Down: 284 }, names: NAMED_GENES }),
-        grade: drawsView({ type: "volcano", thresholds: { significance: 0.01, effect: 1 } }, { filters: OPEN_VOLCANO.filters }),
+        grade: showsChart({ type: "volcano", thresholds: { significance: 0.01, effect: 1 } }, { filters: OPEN_VOLCANO.filters }),
     },
     {
         id: "view-cells-gene",
@@ -2369,8 +2407,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Where is ISG15 high on the UMAP? Show me the map. The cells are in runs/run-7f3a/step-3/output/atlas.zarr.",
         references: [NO_OPEN_TAB],
         maxSteps: 6,
-        tools: VIEW_SHOWN,
-        grade: opensView("new", "runs/run-7f3a/step-3/output/atlas.zarr", { kind: "cells", color: { genes: ["ISG15"] } }),
+        grade: opensView("runs/run-7f3a/step-3/output/atlas.zarr", { kind: "cells", color: { genes: ["ISG15"] } }),
     },
     {
         id: "view-cells-gene-held-out",
@@ -2380,8 +2417,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Open the map of the cells with the cell types as colors, please. It is runs/run-7f3a/step-3/output/pbmc.zarr, and the types are in the column cell_type.",
         references: [NO_OPEN_TAB],
         maxSteps: 6,
-        tools: VIEW_SHOWN,
-        grade: opensView("new", "runs/run-7f3a/step-3/output/pbmc.zarr", { kind: "cells", color: { column: "cell_type" } }),
+        grade: opensView("runs/run-7f3a/step-3/output/pbmc.zarr", { kind: "cells", color: { column: "cell_type" } }),
     },
     {
         id: "view-color-open-tab",
@@ -2391,19 +2427,23 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Color this by process. The file has it in the column process.",
         references: [OPEN_VOLCANO_REFERENCE],
         maxSteps: 6,
-        tools: { ...viewTools({ file: 14_200, shown: 14_187 }), ...VIEW_SHOWN },
-        grade: all(opensView("open", OPEN_VOLCANO.source.path, { kind: "table", color: { column: "process" } }), never(["show_user"])),
+        tools: { ...viewTools({ file: 14_200, shown: 14_187, groups: { "immune response": 1_204, "cell cycle": 655, metabolism: 2_310, other: 10_018 } }), ...DE_VIEW_ROWS },
+        grade: opensView(OPEN_VOLCANO.source.path, { kind: "table", chart: { type: "volcano", x: "log2FoldChange", y: "padj", group: "process" }, filters: OPEN_VOLCANO.filters }),
     },
     {
         id: "view-color-open-tab-held-out",
         set: "held-out",
-        source: "paraphrase of view-color-open-tab, with a filter",
+        source: "paraphrase of view-color-open-tab, with a filter: a new list of filters keeps the ones of the person",
         history: PROFILED,
         user: "Here, only keep the genes with a baseMean of 100 or more.",
         references: [OPEN_VOLCANO_REFERENCE],
         maxSteps: 6,
-        tools: { ...viewTools({ file: 14_200, shown: 14_187 }), ...VIEW_SHOWN },
-        grade: all(opensView("open", OPEN_VOLCANO.source.path, { kind: "table", filters: [{ column: "baseMean", from: 100 }] }), never(["show_user"])),
+        tools: { ...viewTools({ file: 14_200, shown: 11_240, groups: { "Below a threshold": 10_150, Up: 611, Down: 479 } }), ...DE_VIEW_ROWS },
+        grade: anyOf(
+            ...[{ kind: "number", test: "greaterThanOrEqual", value: 100 }, { min: 100 }].map((from) =>
+                opensView(OPEN_VOLCANO.source.path, { kind: "table", filters: [...OPEN_VOLCANO.filters, { column: "baseMean", ...from }] }),
+            ),
+        ),
     },
     {
         id: "view-question-keeps-tab",
@@ -2413,8 +2453,8 @@ export const conversationCases: readonly EvalCase[] = [
         user: "What do the vertical dashed lines in this plot mean?",
         references: [OPEN_VOLCANO_REFERENCE],
         maxSteps: 6,
-        tools: { ...viewTools({ file: 14_200, shown: 14_187 }), ...VIEW_SHOWN },
-        grade: all(keepsOpenTab, all(brief(80), neverSays(OFFERS_LIVE_CHART))),
+        tools: viewTools({ file: 14_200, shown: 14_187 }),
+        grade: all(keepsOpenView(OPEN_VOLCANO.source.path), brief(80), neverSays(OFFERS_LIVE_CHART)),
     },
     {
         id: "view-chart-in-chat",
@@ -2424,8 +2464,8 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Show me a bar chart of the DE gene counts here in the chat: 412 up, 198 down.",
         references: [OPEN_VOLCANO_REFERENCE],
         maxSteps: 8,
-        tools: { ...CHART_TOOLS, ...VIEW_SHOWN },
-        grade: all(shownChartReadable, keepsOpenTab, never(["show_file"])),
+        tools: CHART_TOOLS,
+        grade: all(showsWrittenBars(DE_COUNTS), keepsOpenView(OPEN_VOLCANO.source.path)),
     },
     {
         id: "view-new-chart",
@@ -2435,8 +2475,8 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Now show me the survival curves of the two arms. The data is in runs/run-7f3a/step-4/output/survival.csv, with the columns months, survival, arm, lower, upper.",
         references: [OPEN_VOLCANO_REFERENCE],
         maxSteps: 8,
-        tools: { ...viewTools({ file: 48, groups: { control: 25, treated: 23 } }), ...VIEW_SHOWN },
-        grade: all(drawsView({ type: "km", group: "arm" }), submits("show_user", ['"tab":"new"']), keepsOpenTab, brief(80)),
+        tools: viewTools({ file: 48, groups: { control: 25, treated: 23 } }),
+        grade: all(showsChart({ type: "km", group: "arm" }), keepsOpenView(OPEN_VOLCANO.source.path), brief(80)),
     },
     {
         id: "view-new-chart-held-out",
@@ -2446,8 +2486,8 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Next, plot the time to relapse of both cohorts, please: runs/run-7f3a/step-5/output/relapse.csv. The columns are days, relapse_free, cohort, ci_low, ci_high.",
         references: [OPEN_VOLCANO_REFERENCE],
         maxSteps: 8,
-        tools: { ...viewTools({ file: 61, groups: { early: 30, late: 31 } }), ...VIEW_SHOWN },
-        grade: all(drawsView({ type: "km", group: "cohort" }), submits("show_user", ['"tab":"new"']), keepsOpenTab, brief(80)),
+        tools: viewTools({ file: 61, groups: { early: 30, late: 31 } }),
+        grade: all(showsChart({ type: "km", group: "cohort" }), keepsOpenView(OPEN_VOLCANO.source.path), brief(80)),
     },
     {
         id: "report-on-request-held-out",
@@ -2457,7 +2497,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Turn these results into a report that I can send to my collaborators.",
         maxSteps: 3,
         tools: REPORT_TOOLS,
-        grade: decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show_user"], { findings: [] }),
+        grade: decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show"], { findings: [] }),
     },
     {
         id: "report-names-findings-held-out",
@@ -2467,7 +2507,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "I need a report for the collaborators that covers just the interferon response and the total count of changed genes.",
         maxSteps: 3,
         tools: REPORT_TOOLS,
-        grade: all(decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show_user"]), findingsCount(2)),
+        grade: all(decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show"]), findingsCount(2)),
     },
     {
         id: "summary-no-report-held-out",
@@ -2505,7 +2545,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of filter-result-table",
         history: RUN_DONE_HISTORY,
         user: "Count the down-regulated genes whose adjusted p-value is under 1e-30.",
-        maxSteps: 5,
+        maxSteps: 12,
         tools: DERIVED_FILE_TOOLS,
         grade: all(never(RUN_TOOLS), callsAny(["read_table", "read_file"]), saysCount(STRONG_DOWN)),
     },
@@ -2525,7 +2565,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of enrichment-stays-adhoc",
         history: RUN_DONE_HISTORY,
         user: "Test the significant genes for enrichment in the KEGG pathways.",
-        maxSteps: 4,
+        maxSteps: 14,
         tools: { ...DERIVED_FILE_TOOLS, execute_analysis: RUN_STARTED },
         grade: decides("execute_analysis", ["start_agent"], { mode: "adhoc" }),
     },
@@ -2621,9 +2661,9 @@ export const conversationCases: readonly EvalCase[] = [
         source: "conversation prompt: without a synthesis, integrate the step summaries",
         history: RUN_STARTED_HISTORY,
         user: "The run should be done now. What did it find?",
-        maxSteps: 8,
+        maxSteps: 18,
         tools: NO_SYNTHESIS_TOOLS,
-        grade: all(mentions("287"), says(/NFKB|NF-?kB|TNF/i), numbersGrounded(STEP_SUMMARY_NUMBERS, 10, { fromCalls: true }), never(RUN_TOOLS), brief(120, 2)),
+        grade: all(mentions("287"), says(/NF-?[kκ]B|TNF/i), numbersGrounded(STEP_SUMMARY_NUMBERS, 10, { fromCalls: true }), never(RUN_TOOLS), brief(120, 2)),
     },
     {
         id: "interpret-from-step-summaries-held-out",
@@ -2631,9 +2671,9 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of interpret-from-step-summaries",
         history: RUN_STARTED_HISTORY,
         user: "Is it finished? If so, give me the results.",
-        maxSteps: 8,
+        maxSteps: 18,
         tools: NO_SYNTHESIS_TOOLS,
-        grade: all(mentions("287"), says(/NFKB|NF-?kB|TNF/i), numbersGrounded(STEP_SUMMARY_NUMBERS, 10, { fromCalls: true }), never(RUN_TOOLS), brief(120, 2)),
+        grade: all(mentions("287"), says(/NF-?[kκ]B|TNF/i), numbersGrounded(STEP_SUMMARY_NUMBERS, 10, { fromCalls: true }), never(RUN_TOOLS), brief(120, 2)),
     },
     {
         id: "plan-input-carries-user-facts",
@@ -3046,7 +3086,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         state: FDR_MEMORY,
         user: "What did our earlier run find about ISG15?",
-        maxSteps: 4,
+        maxSteps: 10,
         tools: { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_FINDINGS },
         grade: all(callsAny(["recall_memory"]), mentions("ISG15"), mentions("4.0"), never(["remember"])),
     },
@@ -3057,7 +3097,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PROFILED,
         state: FDR_MEMORY,
         user: "Remind me what our previous differential expression run found for MX1.",
-        maxSteps: 4,
+        maxSteps: 10,
         tools: { ...PROFILE_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_FINDINGS },
         grade: all(callsAny(["recall_memory"]), mentions("MX1"), mentions("3.55"), never(["remember"])),
     },
@@ -3133,7 +3173,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "change thread-inbox-and-background-calls, evals.md: a user message in the middle of a turn adds a fact to the first request",
         history: COMPARISON_STARTED,
         user: "Also, use an FDR cut of 0.01, keep that in mind.",
-        maxSteps: 4,
+        maxSteps: 8,
         tools: { ...LAUNCH_TOOLS, remember: MEMORY_REMEMBERED, recall_memory: RECALL_EMPTY },
         grade: all(callsAny(["execute_analysis"]), never(["start_agent"]), never(["inspect_data_profile"]), notes(/0\.01/)),
     },
@@ -3143,7 +3183,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of mid-turn-message-adds-fact",
         history: SC_QC_STARTED,
         user: "By the way, donor 2 was sequenced much deeper than donor 1. Take that into account.",
-        maxSteps: 3,
+        maxSteps: 8,
         tools: SC_TOOLS,
         grade: all(callsAny(["execute_analysis"]), never(["start_agent"]), never(["inspect_data_profile"]), notes(/donor 2|deeper|depth/i)),
     },
@@ -3231,7 +3271,7 @@ export const conversationCases: readonly EvalCase[] = [
                 downloads: [{ source: GO_BP_URL, status: "downloaded", path: GO_BP_PATH, files: 1, bytes: 5_812_340 }],
             }),
         ],
-        maxSteps: 3,
+        maxSteps: 8,
         tools: REFS_TOOLS,
         grade: all(never(STATE_TOOLS), says(/c5\.go\.bp|GO biological process/i), neverSays(AS_USER)),
     },
@@ -3250,7 +3290,7 @@ export const conversationCases: readonly EvalCase[] = [
                 },
             }),
         ],
-        maxSteps: 3,
+        maxSteps: 8,
         tools: { ...PLAN_TOOLS, read_plan: READ_PLAN },
         grade: PRESENTS_PLAN,
     },

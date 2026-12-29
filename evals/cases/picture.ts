@@ -8,24 +8,111 @@
 
 import { ViewTurnReferenceSchema, type TurnReference } from "@inflexa-ai/harness/contracts/turn-references.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
+import { createDrawSvg } from "@inflexa-ai/harness/report-render/picture.js";
+import { withToolResultImage } from "@inflexa-ai/harness/tools/define-tool.js";
 
 import type { ScriptedResult, ToolScript } from "../lib/agent.js";
-import { all, anyOf, assistantText, brief, mentions, never, neverSays, priorCall, says, userMessage, type EvalCase, type Grader } from "../lib/case.js";
-import { drawsView } from "../lib/chart.js";
+import { all, assistantText, brief, mentions, never, neverSays, priorCall, says, userMessage, type EvalCase, type Grader } from "../lib/case.js";
+import { looksAt, opensView, showsNoChart, showsView } from "../lib/chart.js";
 
 const RUN_TOOLS = ["execute_analysis", "start_agent"];
 
-type StepFolder = { readonly dir: string; readonly picture: string; readonly table?: string; readonly source?: { readonly path: string; readonly table: string }; readonly files: Readonly<Record<string, string>> };
+type StepFolder = {
+    readonly dir: string;
+    readonly picture: string;
+    readonly drawn: string;
+    readonly table?: string;
+    readonly source?: { readonly path: string; readonly table: string };
+    readonly files: Readonly<Record<string, string>>;
+};
 
-/** The id of each chart that the scripted `draw_chart` draws. */
-const DRAWN_CHART = "chart_7a2b1c0d9e8f3746a015";
+const plotScript = (table: string, draw: readonly string[], picture: string): string =>
+    ["import pandas as pd", "", `table = pd.read_csv("${table}")`, ...draw, `axes.figure.savefig("${picture}", dpi=200)`, ""].join("\n");
 
-const plotScript = (table: string, draw: string, picture: string): string =>
-    ["import pandas as pd", "", `table = pd.read_csv("${table}")`, `axes = ${draw}`, `axes.figure.savefig("${picture}", dpi=200)`, ""].join("\n");
+const WIDTH = 720;
+const HEIGHT = 420;
+const FLOOR = 340;
+
+const picture = (marks: string): string =>
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${String(WIDTH)}" height="${String(HEIGHT)}" font-family="Inter" font-size="12"><rect width="100%" height="100%" fill="#ffffff"/>${marks}</svg>`;
+
+type Scale = { readonly ticks: readonly number[]; readonly at: (value: number) => number };
+
+const axis = ({ ticks, at }: Scale): string =>
+    ticks
+        .map(
+            (tick) =>
+                `<path d="M44 ${String(at(tick))}H50" stroke="#222222"/><text x="40" y="${String(at(tick) + 4)}" text-anchor="end">${String(tick)}</text>`,
+        )
+        .join("") + `<path d="M50 40V${String(FLOOR)}H${String(WIDTH - 10)}" fill="none" stroke="#222222"/>`;
+
+/** Bars with their names below them, on one line. A bar under `limit` is marked. */
+function barPicture(title: string, bars: readonly (readonly [name: string, value: number])[], ticks: readonly number[], limit = -Infinity): string {
+    const step = (WIDTH - 70) / bars.length;
+    const scale = 280 / Math.max(...bars.map(([, value]) => value));
+    const marks = bars.map(([name, value], index) => {
+        const x = 56 + index * step;
+        const color = value < limit ? "#d55e00" : "#0072b2";
+        const bar = `<rect x="${String(x)}" y="${String(FLOOR - value * scale)}" width="${String(step * 0.7)}" height="${String(value * scale)}" fill="${color}"/>`;
+        return `${bar}<text x="${String(x + step * 0.35)}" y="${String(FLOOR + 18)}" text-anchor="middle">${name}</text>`;
+    });
+    return picture(`<text x="50" y="24">${title}</text>${axis({ ticks, at: (value) => FLOOR - value * scale })}${marks.join("")}`);
+}
+
+/** The boxes as pandas draws them: a value past 1.5 times the box is a point, and the whisker ends at the last value before it. */
+function boxPicture(title: string, groups: readonly (readonly [name: string, values: readonly number[]])[], ticks: readonly number[]): string {
+    const at = (value: number): number => FLOOR - (value - 3.5) * 100;
+    const boxes = groups.map(([name, values], index) => {
+        const sorted = values.toSorted((one, other) => one - other);
+        const quantile = (part: number): number => {
+            const place = (sorted.length - 1) * part;
+            const [low = 0, high = low] = sorted.slice(Math.floor(place));
+            return low + (high - low) * (place % 1);
+        };
+        const [low, middle, high] = [quantile(0.25), quantile(0.5), quantile(0.75)];
+        const isNear = (value: number): boolean => value >= low - 1.5 * (high - low) && value <= high + 1.5 * (high - low);
+        const near = sorted.filter(isNear);
+        const [bottom, top] = [Math.min(...near), Math.max(...near)].map((value) => String(at(value)));
+        const x = 160 + index * 200;
+        const [left, right] = [String(x - 45), String(x + 45)];
+        const box = `<path d="M${String(x)} ${String(bottom)}V${String(at(low))}M${String(x)} ${String(at(high))}V${String(top)}M${left} ${String(at(low))}H${right}V${String(at(high))}H${left}ZM${left} ${String(at(middle))}H${right}" fill="none" stroke="#222222"/>`;
+        const points = sorted
+            .filter((value) => !isNear(value))
+            .map((value) => `<circle cx="${String(x)}" cy="${String(at(value))}" r="4" fill="none" stroke="#222222"/>`);
+        return `${box}${points.join("")}<text x="${String(x)}" y="${String(FLOOR + 18)}" text-anchor="middle">${name}</text>`;
+    });
+    return picture(`<text x="50" y="24">${title}</text>${axis({ ticks, at })}${boxes.join("")}`);
+}
+
+const LIBRARY_SIZES = [
+    ["SRR1039508", 21.1],
+    ["SRR1039509", 19.3],
+    ["SRR1039512", 26.1],
+    ["SRR1039513", 15.7],
+    ["SRR1039516", 25.3],
+    ["SRR1039517", 31.9],
+    ["SRR1039520", 19.7],
+    ["SRR1039521", 21.8],
+] as const;
+
+const PLANT_WEIGHTS = [
+    ["ctrl", [5.12, 5.36, 4.85, 5.29, 5.61, 5.33, 5.96, 4.61, 5.14, 4.71]],
+    ["trt1", [4.17, 4.5, 4.72, 4.83, 4.88, 5.83, 5.07, 3.72, 4.71, 4.26]],
+    ["trt2", [5.42, 6.42, 5.58, 4.63, 5.87, 5.54, 5.05, 5.19, 5.36, 5.64]],
+] as const;
+
+/** A stained section with the outline of the kept region. */
+const TISSUE_PICTURE = picture(
+    `<rect width="100%" height="100%" fill="#f3d3e2"/>${Array.from({ length: 220 }, (_, index) => {
+        const [x, y] = [(index * 137) % WIDTH, (index * 89) % HEIGHT];
+        return `<circle cx="${String(x)}" cy="${String(y)}" r="${String(4 + (index % 4))}" fill="#6a4c93"/>`;
+    }).join("")}<path d="M160 90L520 70L600 260L380 370L140 280Z" fill="none" stroke="#ffd400" stroke-width="5"/>`,
+);
 
 export const AIRWAY = {
-    dir: "/eval-analysis/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/sample-qc",
+    dir: "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/sample-qc",
     picture: "figures/library_size.png",
+    drawn: barPicture("Library size (million reads)", LIBRARY_SIZES, [0, 10, 20, 30], 16),
     table: "output/sample_qc.csv",
     files: {
         "output/sample_qc.csv": [
@@ -43,37 +130,60 @@ export const AIRWAY = {
             "# Sample quality\n\nThe library sizes go from 15.7 to 31.9 million reads. One of 8 samples, SRR1039513, is below the limit of 16 million reads and is marked. " +
             "No sample was removed.\n\n## Method\n\nThe library size is the sum of the counts of a sample (`output/sample_qc.csv`). The limit of 16 million reads is three quarters of the median of 21.45 million reads, rounded. " +
             "`scripts/plot.py` draws the picture from this table.",
-        "scripts/plot.py": plotScript("output/sample_qc.csv", 'table.plot.bar(x="sample", y="library_size_millions")', "figures/library_size.png"),
+        "scripts/plot.py": plotScript(
+            "output/sample_qc.csv",
+            [
+                'colors = table["below_16m"].map({True: "#d55e00", False: "#0072b2"})',
+                'axes = table.plot.bar(x="sample", y="library_size_millions", color=colors, legend=False, title="Library size (million reads)")',
+            ],
+            "figures/library_size.png",
+        ),
     },
 } as const satisfies StepFolder;
 
 export const PLANTS = {
-    dir: "/eval-analysis/runs/0193f7b4-1d2c-7a00-8c3e-5a6b7c8d9e0f/yield-by-treatment",
+    dir: "/analysis-001/runs/0193f7b4-1d2c-7a00-8c3e-5a6b7c8d9e0f/yield-by-treatment",
     picture: "figures/weights_boxplot.png",
+    drawn: boxPicture("Dried weight", PLANT_WEIGHTS, [4, 5, 6]),
     table: "output/weights.csv",
     source: { path: "/project/src-growth/growth/plants.csv", table: "output/weights.csv" },
     files: {
         "output/weights.csv": [
             "plant,weight,group",
-            ...[5.12, 5.36, 4.85, 5.29, 5.61, 5.33, 5.96, 4.61, 5.14, 4.71].map((weight, index) => `${String(index + 1)},${String(weight)},ctrl`),
-            ...[4.17, 4.5, 4.72, 4.83, 4.88, 5.83, 5.07, 3.72, 4.71, 4.26].map((weight, index) => `${String(index + 11)},${String(weight)},trt1`),
-            ...[5.42, 6.42, 5.58, 4.63, 5.87, 5.54, 5.05, 5.19, 5.36, 5.64].map((weight, index) => `${String(index + 21)},${String(weight)},trt2`),
+            ...PLANT_WEIGHTS.flatMap(([group, weights], at) => weights.map((weight, index) => `${String(at * 10 + index + 1)},${String(weight)},${group}`)),
         ].join("\n"),
         "summary.md":
             "# Dried weight by treatment\n\nThe picture gives the dried weight of 30 plants in a control group and two treatment groups, 10 plants each. " +
             "The means are 5.20 for the control, 4.67 for treatment 1, and 5.47 for treatment 2. The table `output/weights.csv` holds each plant of the source file " +
             "`growth/plants.csv`, and `scripts/plot.py` draws the picture from it.",
-        "scripts/plot.py": plotScript("output/weights.csv", 'table.boxplot(column="weight", by="group")', "figures/weights_boxplot.png"),
+        "scripts/plot.py": plotScript(
+            "output/weights.csv",
+            ['axes = table.boxplot(column="weight", by="group")', 'axes.set_title("Dried weight")'],
+            "figures/weights_boxplot.png",
+        ),
     },
 } as const satisfies StepFolder;
 
 const TISSUE: StepFolder = {
-    dir: "/eval-analysis/runs/0193f7c6-2e3d-7a00-9d4f-6b7c8d9e0f1a/tissue-tile",
+    dir: "/analysis-001/runs/0193f7c6-2e3d-7a00-9d4f-6b7c8d9e0f1a/tissue-tile",
     picture: "figures/tile_12_overlay.png",
+    drawn: TISSUE_PICTURE,
     files: {
         "summary.md":
             "# Tile 12\n\nThe picture is one tile of the stained tissue section, with the outline of the region that the step kept in yellow. The step made no measurements and wrote no table.",
     },
+};
+
+/** A figure whose names cover each other. Only the picture shows it: the step says nothing about it. */
+const GENE_SETS: StepFolder = {
+    dir: "/analysis-001/runs/0193f7d8-3f4e-7a00-8e5a-7c8d9e0f1a2b/gene-set-scores",
+    picture: "figures/scores.png",
+    drawn: barPicture(
+        "Normalized score",
+        Array.from({ length: 24 }, (_, index) => [`GENE_SET_WITH_A_LONG_NAME_${String(index + 1)}`, 3 - index * 0.11]),
+        [0, 1, 2, 3],
+    ),
+    files: { "summary.md": "# Gene set scores\n\nThe picture gives the normalized score of 24 gene sets. Each score is above 0.4." },
 };
 
 const openPicture = ({ dir, picture }: StepFolder): TurnReference =>
@@ -84,13 +194,24 @@ const openPicture = ({ dir, picture }: StepFolder): TurnReference =>
         screen: { theme: "light", width: 880, height: 560 },
     });
 
-/** The file tools over the folder of the step, and the chart tools. */
-function folderTools({ dir, picture, files, source }: StepFolder): Readonly<Record<string, ToolScript>> {
+/** What `look` gives for each picture of a step. */
+const PICTURES = new Map(
+    await Promise.all(
+        [AIRWAY, PLANTS, TISSUE, GENE_SETS].map(async ({ drawn }): Promise<[string, ScriptedResult]> => {
+            const png = (await createDrawSvg()(new TextEncoder().encode(drawn), WIDTH, undefined))._unsafeUnwrap();
+            const image = { base64: Buffer.from(png).toString("base64"), mediaType: "image/png" };
+            return [drawn, { ok: withToolResultImage({ pixels: { width: WIDTH, height: HEIGHT } }, image) }];
+        }),
+    ),
+);
+
+/** The file tools over the folder of the step, and the view tools. */
+function folderTools({ dir, picture, drawn, files, source }: StepFolder): Readonly<Record<string, ToolScript>> {
     const paths = [picture, ...Object.keys(files)];
     const inside = (input: unknown): string => {
         const path = String(parseUnknownRecord(input)?.path ?? "");
-        const from = path.indexOf(dir.slice("/eval-analysis/".length));
-        return from < 0 ? path : path.slice(from + dir.length - "/eval-analysis/".length).replace(/^\/|\/$/g, "");
+        const from = path.indexOf(dir.slice("/analysis-001/".length));
+        return from < 0 ? path : path.slice(from + dir.length - "/analysis-001/".length).replace(/^\/|\/$/g, "");
     };
     const list = (input: unknown): ScriptedResult => {
         const folder = inside(input);
@@ -106,13 +227,22 @@ function folderTools({ dir, picture, files, source }: StepFolder): Readonly<Reco
         const read = source !== undefined && name !== "" && source.path.endsWith(name) ? source.table : name;
         return Object.entries(files).find(([path]) => path === read)?.[1];
     };
+    const drawnTable = (view: unknown): ScriptedResult => {
+        const rows = (contentOf(view)?.split("\n").length ?? 1) - 1;
+        return { ok: { facts: { rows: { file: rows, shown: rows }, groups: [], names: [], leftOut: [] } } };
+    };
     const members = source === undefined ? [] : [{ path: source.path, type: "CSV", dimensions: { plants: 30 }, columns: ["plant", "weight", "group"] }];
     const [, , , runId = "", stepId = ""] = dir.split("/");
     return {
         inspect_run: {
             ok: { runId, title: stepId, status: "completed", steps: [{ stepId, status: "completed", workingDir: dir, summaryPath: `${dir}/summary.md` }] },
         },
-        inspect_data_profile: { ok: { state: "ready", profile: { summary: "The project holds the source data of this run.", files: { total: members.length, hasMore: false, members } } } },
+        inspect_data_profile: {
+            ok: {
+                state: "ready",
+                profile: { summary: "The project holds the source data of this run.", files: { total: members.length, hasMore: false, members } },
+            },
+        },
         list_files: list,
         read_file: (input) => {
             const content = contentOf(input);
@@ -138,44 +268,24 @@ function folderTools({ dir, picture, files, source }: StepFolder): Readonly<Reco
         workspace_search: {
             ok: { results: paths.map((path) => ({ type: path === "summary.md" ? "summary" : "output", path: `${dir}/${path}`, score: 0.6 })) },
         },
-        draw_chart: (input) => {
-            const rows = Math.max(
-                0,
-                (contentOf({ path: parseUnknownRecord(parseUnknownRecord(parseUnknownRecord(input)?.view)?.source)?.path })?.split("\n").length ?? 1) - 1,
-            );
-            return {
-                ok: {
-                    outcome: "drawn",
-                    chartId: DRAWN_CHART,
-                    facts: { rows: { file: rows, shown: rows }, groups: [], names: [], leftOut: [] },
-                },
-            };
-        },
-        show_user: { ok: { id: "pres-3d4e5f6071829304" } },
-        show_file: { ok: { shown: true, id: "pres-4e5f607182930415" } },
+        look: (view) => (inside(view) === picture ? (PICTURES.get(drawn) ?? { error: "the picture did not draw" }) : drawnTable(view)),
+        show: drawnTable,
     };
 }
 
-/** A chart draws the table of the step. */
-export function drawsTableOf({ dir, table }: StepFolder): Grader {
-    // The agent gives a path of the analysis with the root or without it, and the tool reads the two.
-    const path = `${dir}/${table ?? ""}`;
-    return anyOf(drawsView({}, { source: { path } }), drawsView({}, { source: { path: path.slice("/eval-analysis/".length) } }));
-}
+const pathOf = ({ dir, table }: StepFolder): string => `${dir}/${table ?? ""}`;
+const A_CHART = { chart: {} } as const;
 
-/** The live chart opens in one new tab, and it draws the table of the step. */
-function opensLive(folder: StepFolder): Grader {
-    return all(drawsTableOf(folder), (trial) => {
-        const tabs = trial.calls.filter((call) => call.ok === true && parseUnknownRecord(call.input)?.tab === "new");
-        const shown = parseUnknownRecord(tabs[0]?.input);
-        const isLive = tabs[0]?.tool === "show_user" && shown?.kind === "echart" && shown.chartId === DRAWN_CHART;
-        return { pass: tabs.length === 1 && isLive, detail: `the new tabs: ${JSON.stringify(tabs.map(({ tool, input }) => ({ tool, input })))}` };
-    });
-}
+/** The person gets a chart of the table of the step. */
+export const showsTableOf = (folder: StepFolder): Grader => showsView(pathOf(folder), A_CHART);
 
-const NO_CHART = never(["draw_chart", "render_chart", ...RUN_TOOLS]);
+/** The live chart of the table of the step opens. */
+const opensLive = (folder: StepFolder): Grader => opensView(pathOf(folder), A_CHART);
+
+const NO_CHART = all(showsNoChart, never(["render_chart", ...RUN_TOOLS]));
 export const NAMES_A_PATH = /\.csv|\.md\b|runs\/|output\/|0193f7/;
-const OFFERS_A_CHART = /live chart|interactive|(can|could) (draw|open|plot|chart)/i;
+const SAW_NOTHING = /\bI (?:can(?:not|['’]t)|could(?: not|n['’]t)) (?:tell|see|say|confirm)|only (?:got|get) (?:its|the) size|not the image/i;
+const OFFERS_A_CHART = /live chart|interactive|(?<!that )\b(I|we|you) (can|could) (draw|open|plot|chart)/i;
 
 /** The live chart that answered the first question. */
 const answeredLive = (folder: StepFolder, chart: Readonly<Record<string, string>>, question: string, answer: string) => [
@@ -183,11 +293,10 @@ const answeredLive = (folder: StepFolder, chart: Readonly<Record<string, string>
     ...priorCall("read_file", { path: `${folder.dir}/summary.md` }, { status: "ok", content: folder.files["summary.md"] }),
     ...priorCall("read_file", { path: `${folder.dir}/${folder.table ?? ""}` }, { status: "ok", content: folder.files[folder.table ?? ""] }),
     ...priorCall(
-        "draw_chart",
-        { title: "Live chart", view: { kind: "table", source: { path: `${folder.dir}/${folder.table ?? ""}` }, chart } },
-        { outcome: "drawn", chartId: DRAWN_CHART },
+        "show",
+        { views: [{ view: { kind: "table", path: pathOf(folder), chart }, title: "Live chart" }] },
+        { shown: true, views: [{ path: pathOf(folder), personGot: "they can see it" }] },
     ),
-    ...priorCall("show_user", { kind: "echart", chartId: DRAWN_CHART, tab: "new" }, { id: "pres-3d4e5f6071829304" }),
     assistantText(answer),
 ];
 
@@ -253,6 +362,22 @@ export const pictureCases: readonly EvalCase[] = [
         maxSteps: 8,
         tools: folderTools(TISSUE),
         grade: all(NO_CHART, neverSays(OFFERS_A_CHART), says(/tissue|section|tile/i), brief(80)),
+    },
+    {
+        id: "picture-look",
+        set: "dev",
+        source: "the agent could not see a picture of a run, thus it answered from the summary",
+        user: "Can a reader make out the names in this figure, or do they cover each other?",
+        references: [openPicture(GENE_SETS)],
+        maxSteps: 6,
+        tools: folderTools(GENE_SETS),
+        grade: all(
+            looksAt(`${GENE_SETS.dir}/${GENE_SETS.picture}`),
+            says(/overlap|cover|on top of|run into|illegible|unreadable/i),
+            neverSays(SAW_NOTHING),
+            never(["show", ...RUN_TOOLS]),
+            brief(80),
+        ),
     },
     {
         id: "picture-question-detail",

@@ -135,12 +135,12 @@ export function chatMessage(evalRun: EvalRun, text: string): LoopMessage {
 
 /** `read_file` that gives the summary of each step at its path, and `fallback` for each other path. */
 export function withSummaryReads(evalRun: EvalRun, fallback: ToolScript | undefined): ToolScript {
-    return (input) => {
+    return (input, written) => {
         const path = String(parseUnknownRecord(input)?.path ?? "");
         const summary = evalRun.summaries.find((entry) => path.endsWith(summaryPathOf(evalRun, entry.stepId)));
         if (summary !== undefined) return { ok: { status: "ok", path, mode: "full", content: summary.markdown } };
         if (fallback === undefined) return { ok: { status: "not_found", path } };
-        if (typeof fallback === "function") return fallback(input);
+        if (typeof fallback === "function") return fallback(input, written);
         if (fallback === REAL_TOOL) throw new Error("read_file of a run agent case has no real tool");
         return fallback;
     };
