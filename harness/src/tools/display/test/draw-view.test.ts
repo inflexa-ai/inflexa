@@ -180,17 +180,19 @@ describe("the formats of a file", () => {
         expect(await refusalOf(viewOf(path, VOLCANO))).toStartWith(reason);
     });
 
-    it("a Parquet file and a JSON file keep an infinite number, and an integer over 2^53 as text", async () => {
+    // A picture starts a process, thus each test draws one.
+    it.each([
+        ["odd.parquet", "an infinite number", { kind: "number", column: "effect", test: "greaterThan", value: 1_000 }, 1],
+        ["odd.json", "an infinite number", { kind: "number", column: "effect", test: "greaterThan", value: 1_000 }, 1],
+        ["odd.parquet", "an integer over 2^53 as text", { kind: "set", column: "id", values: ["9007199254740993"] }, 1],
+        ["odd.parquet", "an integer of 2^53 in a column of small ones", { kind: "number", column: "small", test: "absGreaterThan", value: 0 }, 3],
+    ])("%s keeps %s", async (path, _what, filter, shown) => {
         // The columns: `id` 9007199254740993, 7, 2^53; `effect` Infinity, -Infinity, 1.5; `small` 1, 2^53, -2^53; `v` 1, NaN, null.
         await copyFile(new URL("../__fixtures__/odd.parquet", import.meta.url), join(root, "odd.parquet"));
         await writeFile(join(root, "odd.json"), '[{"v":1,"small":1,"effect":1e400},{"v":2,"small":2,"effect":1.5}]');
-        const chart = { type: "scatter", x: "v", y: "small" };
-        const shown = async (path: string, filter: unknown) => (await drawnCard(viewOf(path, chart, { filters: [filter] }))).facts.rows.shown;
 
-        expect(await shown("odd.parquet", { kind: "number", column: "effect", test: "greaterThan", value: 1_000 })).toBe(1);
-        expect(await shown("odd.json", { kind: "number", column: "effect", test: "greaterThan", value: 1_000 })).toBe(1);
-        expect(await shown("odd.parquet", { kind: "set", column: "id", values: ["9007199254740993"] })).toBe(1);
-        expect(await shown("odd.parquet", { kind: "number", column: "small", test: "absGreaterThan", value: 0 })).toBe(3);
+        const { facts } = await drawnCard(viewOf(path, { type: "scatter", x: "v", y: "small" }, { filters: [filter] }));
+        expect(facts.rows.shown).toBe(shown);
     });
 });
 
