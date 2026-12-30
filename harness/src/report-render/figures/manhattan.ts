@@ -41,7 +41,7 @@ import { CHART_INK, CHART_PALETTE, MUTED_CHART_COLOR } from "../design.js";
 import { pGuideText } from "../number-format.js";
 import { isAllDigits } from "../../lib/text.js";
 import type { RenderProblem } from "../types.js";
-import { categoryName, pValueFault, SERIES_ROWS_MEMBER, transformColumn } from "./common.js";
+import { categoryName, FIGURE_RANK_MEMBER, pValueFault, SERIES_GROUP_MEMBER, SERIES_ROWS_MEMBER, transformColumn, type PointRank } from "./common.js";
 import {
     axisOf,
     BELOW_RESOLUTION_NAME,
@@ -319,10 +319,8 @@ function deriveManhattan(block: ChartBlock, rows: readonly ChartRow[], context: 
         ],
     };
     // The most significant lead variants show their names, one for each chromosome at most.
-    const leadRows = found
-        .flatMap((chromosome) => (chromosome.lead !== undefined ? [chromosome.lead] : []))
-        .sort((a, b) => (leads(a, b, xs, ranks) ? -1 : 1))
-        .slice(0, MANHATTAN_LABEL_COUNT);
+    const allLeads = found.flatMap((chromosome) => (chromosome.lead !== undefined ? [chromosome.lead] : [])).sort((a, b) => (leads(a, b, xs, ranks) ? -1 : 1));
+    const leadRows = allLeads.slice(0, MANHATTAN_LABEL_COUNT);
     const composed = context.compose(composition, { preset: { x: CHROMOSOME_TITLE, y: NEG_LOG10_P_TITLE } });
     if (composed.isErr()) return err(composed.error);
 
@@ -338,6 +336,14 @@ function deriveManhattan(block: ChartBlock, rows: readonly ChartRow[], context: 
     const names =
         labelColumn === undefined ? [] : leadRows.map((index) => ({ x: xs[index] ?? 0, y: ys[index] ?? 0, text: String(rows[index]?.[labelColumn]) }));
     const span = low !== undefined && high !== undefined ? { min: low, max: high } : undefined;
+    const zerosOf = new Map<Cell | undefined, number[]>();
+    for (const index of zeroRows) {
+        const chromosome = rows[index]?.[groupColumn];
+        const held = zerosOf.get(chromosome);
+        if (held === undefined) zerosOf.set(chromosome, [index]);
+        else held.push(index);
+    }
+    const rank: PointRank = { rows: Uint32Array.from(allLeads), count: MANHATTAN_LABEL_COUNT };
     const text = sizedSeries([CHROMOSOME_NAMES, POINT_NAMES], (frame) => {
         if (span === undefined) return [];
         const tried = leadsThatFit(names, frame);
@@ -370,29 +376,24 @@ function deriveManhattan(block: ChartBlock, rows: readonly ChartRow[], context: 
                 }
                 return guided;
             }),
-            ...(zeroRows.length > 0
-                ? [
-                      {
-                          type: "scatter",
-                          name: BELOW_RESOLUTION_NAME,
-                          symbol: BELOW_RESOLUTION_SYMBOL,
-                          symbolSize: BELOW_RESOLUTION_SYMBOL_PX,
-                          itemStyle: { opacity: DENSE_SIGNAL_OPACITY },
-                          tooltip: BELOW_RESOLUTION_TOOLTIP,
-                          [SERIES_ROWS_MEMBER]: Uint32Array.from(zeroRows),
-                          data: zeroRows.map((index) => {
-                              const group = rows[index]?.[groupColumn];
-                              return {
-                                  name: labelColumn === undefined ? undefined : String(rows[index]?.[labelColumn]),
-                                  value: [xs[index] ?? 0, zeroY],
-                                  itemStyle: { color: group === undefined ? MANHATTAN_COLORS[0] : colorOf(categoryName(group)) },
-                              };
-                          }),
-                      },
-                  ]
-                : []),
+            ...[...zerosOf].map(([chromosome, held]) => ({
+                type: "scatter",
+                name: BELOW_RESOLUTION_NAME,
+                symbol: BELOW_RESOLUTION_SYMBOL,
+                symbolSize: BELOW_RESOLUTION_SYMBOL_PX,
+                itemStyle: { opacity: DENSE_SIGNAL_OPACITY },
+                tooltip: BELOW_RESOLUTION_TOOLTIP,
+                [SERIES_GROUP_MEMBER]: chromosome === undefined ? null : String(chromosome),
+                [SERIES_ROWS_MEMBER]: Uint32Array.from(held),
+                data: held.map((index) => ({
+                    name: labelColumn === undefined ? undefined : String(rows[index]?.[labelColumn]),
+                    value: [xs[index] ?? 0, zeroY],
+                    itemStyle: { color: chromosome === undefined ? MANHATTAN_COLORS[0] : colorOf(categoryName(chromosome)) },
+                })),
+            })),
             ...text.page,
         ],
+        [FIGURE_RANK_MEMBER]: labelColumn === undefined ? undefined : rank,
     });
 }
 

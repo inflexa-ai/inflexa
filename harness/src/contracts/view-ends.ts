@@ -1,6 +1,7 @@
 /** What a change of an open view ends in it. Browser-safe: imports only the modules beside it. */
 
-import { ViewChartSchema, type FileView, type ViewChart, type ViewOf } from "./view.js";
+import { chartScale, undrawnSettings } from "./view-charts.js";
+import { updateWith, ViewChartSchema, withoutSettings, type FileView, type ViewChart, type ViewOf } from "./view.js";
 
 export type Members = Readonly<Record<string, unknown>>;
 
@@ -45,21 +46,28 @@ type ChartColumn = "x" | "y" | "group" | "color";
 
 function endedInTable(open: ViewOf<"table">, asked: Members): object {
     const ended: Record<string, unknown> = {};
+    let settings: object = {};
     const chart = chartMember.parse(asked.chart);
     if (chart !== undefined) {
         const columnsOf = (one: ViewChart | null): Partial<Readonly<Record<ChartColumn, string>>> => one ?? {};
         const isOther = (column: ChartColumn): boolean => columnsOf(chart)[column] !== columnsOf(open.chart)[column];
         const isOtherType = chart?.type !== open.chart?.type;
-        const free = { min: null, max: null, log: false };
-        const axes = { ...open.axes };
-        if (isOtherType || isOther("x")) axes.x = free;
-        if (isOtherType || isOther("y")) axes.y = free;
-        const other = Object.entries(axes).filter(([, axis]) => axis === free);
+        const showsLogarithm = (one: ViewChart | null, axis: "x" | "y"): boolean => one !== null && chartScale(one.type, axis) === "neg_log10";
+        const other = (["x", "y"] as const).flatMap((axis) => {
+            const isOtherColumn = isOther(axis);
+            if (!isOtherType && !isOtherColumn) return [];
+            const free: { min: null; max: null; log: boolean; title?: null } = { min: null, max: null, log: false };
+            // A title names the values that the axis shows, and a log axis shows the values of the column too.
+            const isOtherTitle = isOtherColumn || showsLogarithm(chart, axis) !== showsLogarithm(open.chart, axis);
+            if (isOtherTitle && typeof open.axes[axis].title === "string") free.title = null;
+            return [[axis, free] as const];
+        });
         if (other.length > 0) Object.assign(ended, { axes: Object.fromEntries(other), camera: null });
         if (isOther("group") || isOther("color")) ended.look = { hiddenGroups: [] };
         if (chart !== null && open.form === "table" && !("form" in asked)) ended.form = "chart";
+        if (chart !== null && isOtherType) settings = withoutSettings(undrawnSettings(chart.type, open));
     }
     // The limits must show, and the camera wins over them.
     if ("axes" in asked) ended.camera = null;
-    return ended;
+    return updateWith("table", settings, ended);
 }

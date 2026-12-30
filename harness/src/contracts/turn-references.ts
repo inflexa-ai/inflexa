@@ -177,6 +177,8 @@ export const ViewTurnReferenceSchema = z.strictObject({
                 .default(null),
         })
         .optional(),
+    /** The app opens the two views of a `beside` next to each other. Absent for an app that opens the first one alone. */
+    showsBeside: z.boolean().optional(),
     /** What only the app knows of the drawing: its theme, and the size of the tab in CSS pixels. */
     screen: z.strictObject({ theme: z.enum(["light", "dark"]), width: z.int().positive(), height: z.int().positive() }),
     /** What the message does not hold, for example `the names of the selection: 50 of 412`. See {@link closedNotes}. */

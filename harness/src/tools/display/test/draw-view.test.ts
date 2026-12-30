@@ -463,9 +463,24 @@ describe("the rows and the facts of a view", () => {
 
         expect((await drawnCard(viewOf("genes.csv", VOLCANO, set))).facts.leftOut).toEqual([]);
         expect((await drawnCard(viewOf("genes.csv", VOLCANO, set), undefined, messages)).facts.leftOut).toEqual(["selection"]);
-        const bar = { type: "bar", x: "gene", y: "effect" };
-        expect((await drawnCard(viewOf("genes.csv", bar, set))).facts.leftOut).toEqual(["axes", "labels"]);
-        expect((await drawnCard(viewOf("genes.csv", bar, { axes: set.axes }))).facts.leftOut).toEqual(["axes"]);
+    });
+
+    it("the text size of a figure that the harness draws whole is in its picture", async () => {
+        const figure = FIGURE_CASES.find(({ view }) => view.chart.type === "forest");
+        if (figure === undefined) throw new Error("no case is a forest plot");
+        await writeCase(figure);
+        const sizesOf = async (textSize: "large" | null): Promise<string[]> => {
+            const { markup, facts } = await drawnCard({ ...figure.view, look: { textSize } });
+            expect(facts.leftOut).toEqual([]);
+            const sizes = markup
+                .split("font-size:")
+                .slice(1)
+                .map((text) => text.slice(0, text.indexOf("px")).trim());
+            return [...new Set(sizes)];
+        };
+
+        expect(await sizesOf(null)).toEqual(["12"]);
+        expect(await sizesOf("large")).toEqual(["15"]);
     });
 
     it("the picture shows the genes at the ends of a range", async () => {

@@ -12,7 +12,7 @@ import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { textOf } from "../lib/unknown-text.js";
 import type { EchartOption } from "./chart.js";
-import { CHART_RENDERERS, type RenderApi, type RenderPaint } from "./chart-renderers.js";
+import { CHART_RENDERERS, type PlotEdges, type RenderApi, type RenderPaint } from "./chart-renderers.js";
 import { CHART_FONT_STACK, CHART_THEMES, chartTheme, GUIDE_LINE_COLOR, styledColor, type ChartStyle } from "./design.js";
 
 /** The part of the chart runtime that holds the registries of the themes and of the named renderers. */
@@ -34,11 +34,18 @@ const BASES_PER_MEGABASE = 1e6;
 /** The decimals of a position on a genome axis, in megabases: one kilobase. */
 const GENOME_POSITION_DIGITS = 3;
 
+/** The edges of a plot on two axes. Another coordinate system, for example a radar, has none. */
+function plotOf(coordSys: unknown): PlotEdges | undefined {
+    const { x, y, width, height } = parseUnknownRecord(coordSys) ?? {};
+    if (typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || typeof height !== "number") return undefined;
+    return { left: x, right: x + width, top: y, bottom: y + height };
+}
+
 /** Register each theme and each named renderer. A second registration of one name gives the same value. */
 export function registerChartParts(runtime: ChartRegistries): void {
     for (const theme of CHART_THEMES) runtime.registerTheme(theme.name, chartTheme(theme.textPx, theme.style));
     for (const { name, render } of CHART_RENDERERS) {
-        runtime.registerCustomSeries(name, (params, api) => render({ itemPayload: params.itemPayload }, rendererApi(api)));
+        runtime.registerCustomSeries(name, (params, api) => render({ itemPayload: params.itemPayload, plot: plotOf(params.coordSys) }, rendererApi(api)));
     }
 }
 

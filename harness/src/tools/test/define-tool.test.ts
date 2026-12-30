@@ -63,6 +63,19 @@ describe("defineTool", () => {
         expect(properties.sort.items.required).toEqual(["column"]);
     });
 
+    it("leaves out the bounds of a safe integer, and keeps a real bound", () => {
+        const { jsonSchema } = defineTool({
+            id: "search-thing",
+            description: "Search for a thing.",
+            inputSchema: z.object({ row: z.int().min(0), shift: z.int(), page: z.int().max(50) }),
+            view: "none",
+            describeCall: () => "",
+            execute: () => Promise.resolve(ok({})),
+        });
+
+        expect(jsonSchema.properties).toEqual({ row: { type: "integer", minimum: 0 }, shift: { type: "integer" }, page: { type: "integer", maximum: 50 } });
+    });
+
     it("throws at construction for a discriminated-union schema", () => {
         const unionSchema = z.discriminatedUnion("kind", [
             z.object({ kind: z.literal("a"), a: z.string() }),

@@ -523,7 +523,11 @@ describe("the view of the app in a chat turn", () => {
         const guarded = await contextRecordGuard(reader).transformParams?.({ type: "stream", params: { prompt }, model: new MockLanguageModelV4() });
 
         expect(guarded?.prompt.map(userPromptText)).toEqual([WITHHELD_VIEW]);
-        expect(await readOpenViews(reader.readAccess, { session: reader.session, messages: [record] })).toEqual({ views: [], isCut: false });
+        expect(await readOpenViews(reader.readAccess, { session: reader.session, messages: [record] })).toEqual({
+            views: [],
+            isCut: false,
+            showsBeside: false,
+        });
     });
 
     it.each([
@@ -536,6 +540,7 @@ describe("the view of the app in a chat turn", () => {
         expect(await readOpenViews(refusingReadAccess, { session: sessionFor(), messages: [{ role: "user", content: "", providerOptions }] })).toEqual({
             views: [],
             isCut: false,
+            showsBeside: false,
         });
     });
 
@@ -604,6 +609,27 @@ describe("the live view of a card", () => {
         const { liveView: _liveView, ...picture } = cardOf(OWN, box);
 
         expect(await withoutUnreadableViews(readerOf([]), cardOf(OWN, box))).toEqual(picture);
+    });
+
+    it("scenario: Only the file beside is protected", async () => {
+        const { liveView, ...picture } = cardOf(OWN);
+        const both = { ...picture, liveView: { ...liveView, beside: { view: cardOf(TREATED).liveView.view, linked: true } } };
+
+        expect(await withoutUnreadableViews(readerOf([]), transcriptOf(both))).toEqual(transcriptOf(picture));
+        expect(await withoutUnreadableViews(readerOf(["s-clinic"]), transcriptOf(both))).toEqual(transcriptOf(both));
+    });
+
+    it("scenario: Only a file that the update names is protected", async () => {
+        const tests = { dataPath: TESTS, first: "a", second: "b", p: "p" };
+        const { liveView, ...picture } = cardOf(OWN);
+        const changed = { ...liveView, update: { chart: { type: "box", x: "arm", y: "value", tests } } };
+        const alone = { ...picture, liveView: changed };
+        const both = { ...picture, liveView: { ...liveView, beside: { view: changed.view, update: changed.update } } };
+
+        for (const card of [alone, both]) {
+            expect(await withoutUnreadableViews(readerOf([]), transcriptOf(card))).toEqual(transcriptOf(picture));
+            expect(JSON.stringify(await withoutUnreadableViews(readerOf(["s-clinic"]), transcriptOf(card)))).toContain(TESTS);
+        }
     });
 
     it("scenario: A reader with the right", async () => {

@@ -170,10 +170,20 @@ export type LiveViewOfCall = { readonly liveView: LiveView; readonly callId: str
  * The live view of a card, with an `update` when the agent shows it now. It holds no selection of the person, and the app
  * opens the file at its version of now.
  */
-export function liveViewOf(view: FileView, update?: object): LiveView {
-    const ofPerson = Object.entries<{ readonly set: string }>(VIEW_MEMBERS[view.kind]).filter(([, { set }]) => set === "person");
+export function liveViewOf(
+    view: FileView,
+    update?: object,
+    beside?: { readonly view: FileView; readonly update: object; readonly isLinked: boolean },
+): LiveView {
+    const second = beside && { ...liveViewOf(beside.view, beside.update), linked: beside.isLinked || undefined };
+    const ofPerson = Object.entries<{ readonly set: string }>(VIEW_MEMBERS[view.kind]).filter(([member, { set }]) => set === "person" && member in view);
     const cleared = Object.fromEntries(ofPerson.map(([member]) => [member, null]));
-    return LiveViewSchema.parse({ version: VIEW_VERSION, view: { ...view, ...cleared, source: { path: view.source.path, version: null } }, update });
+    return LiveViewSchema.parse({
+        version: VIEW_VERSION,
+        view: { ...view, ...cleared, source: { path: view.source.path, version: null } },
+        update,
+        beside: second,
+    });
 }
 
 /** The most files of one card. Two or more render as a gallery. */

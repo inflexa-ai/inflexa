@@ -77,6 +77,27 @@ describe("the update of a live view", () => {
     });
 });
 
+describe("a view beside a live view", () => {
+    const beside = { view: { kind: "genome", source: { path: "/a1/peaks.bed" } }, update: { locus: "chr1:1-9" } };
+    const live = (second: unknown): LiveView =>
+        LiveViewSchema.parse({ version: 1, view: { kind: "table", source }, update: { form: "chart" }, beside: second });
+
+    it("holds its view, its update, and a link only when the call asked for it", () => {
+        const complete = FileViewSchema.parse(beside.view);
+
+        const both: unknown = live(beside).beside;
+        expect(both).toEqual({ view: complete, update: beside.update });
+        expect(live({ ...beside, linked: true }).beside).toMatchObject({ linked: true });
+        expect(live(undefined)).not.toHaveProperty("beside");
+    });
+
+    it("a wrong one is absent, and the first view stays", () => {
+        for (const wrong of [{ view: { kind: "run", runId: "r1" } }, { ...beside, linked: false }, "beside", null])
+            expect(live(wrong)).toEqual(live(undefined));
+        expect(live({ ...beside, update: { form: "chart" } }).beside).not.toHaveProperty("update");
+    });
+});
+
 describe("a view with an update", () => {
     const open = FileViewSchema.parse({
         kind: "table",

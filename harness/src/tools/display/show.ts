@@ -28,11 +28,14 @@ import { calledView, KINDS, lostRight, readCalledView, type CalledView, type Vie
 import { drawView, type DrawnView } from "./draw-view.js";
 
 /** What the person got. The reply of the agent says this and no more. */
-export type PersonGot = "they can see it" | typeof IN_A_TAB | typeof IN_THEIR_TAB | typeof A_CARD | typeof A_PLAIN_CARD;
+export type PersonGot = "they can see it" | typeof APART | typeof LINKED | typeof IN_A_TAB | typeof IN_THEIR_TAB | typeof A_CARD | typeof A_PLAIN_CARD;
 /** The app changes the open tab in place, and the person can look at another one by now. */
 const IN_THEIR_TAB = "it changed in the tab that they had open: say that it changed, not that it is open";
 /** The app opens a new view behind the tab that the person looks at, and marks it with a dot. */
 export const IN_A_TAB = "it is ready in a tab beside the chat, and another tab can be in front of it: say that it is ready, not that it is open";
+const BESIDE = "the two views are ready beside each other in one tab, and another tab can be in front of it: say that they are ready, not that they are open";
+export const APART = `${BESIDE}. This call links no filters, and the person can link them there`;
+export const LINKED = `${BESIDE}. The filters of the two are linked`;
 export const A_CARD = "a card: nothing is open until they open it";
 const A_PLAIN_CARD = "a card of the plain file: nothing is open until they open it, and it shows nothing of what you set, thus do not say that it does";
 
@@ -46,8 +49,10 @@ export function personGotOf({
     isOpen,
     isPlain,
     isChart,
-}: Readonly<Record<"isFirst" | "hasViews" | "isOpen" | "isPlain" | "isChart", boolean>>): PersonGot {
+    beside,
+}: Readonly<Record<"isFirst" | "hasViews" | "isOpen" | "isPlain" | "isChart", boolean>> & { readonly beside?: "apart" | "linked" }): PersonGot {
     if (!hasViews) return isPlain || isChart ? A_CARD : A_PLAIN_CARD;
+    if (beside !== undefined) return beside === "linked" ? LINKED : APART;
     if (!isFirst) return A_CARD;
     if (!isOpen) return IN_A_TAB;
     // The app brings the tab of an open file to the front for a view that changes nothing.
@@ -80,6 +85,12 @@ const ShowInputSchema = z
             .max(MAX_FILES)
             .optional()
             .describe("The first one opens where the app can open it, and the others are cards. Files with no member set make one gallery."),
+        beside: z
+            .enum(["apart", "linked"])
+            .optional()
+            .describe(
+                "Opens exactly two views beside each other. `linked` joins their filters: use it only when the person asked to link or to filter both together, and else `apart`.",
+            ),
         plan: z.string().regex(PLAN_ID_RE).optional().describe("The plan of a planner report, or of a run, by its id. Do not write its steps again."),
     })
     .refine(({ views, plan }) => (views === undefined) !== (plan === undefined), { message: "Give `views` or `plan`." });
@@ -88,6 +99,8 @@ const ShowInputSchema = z
 const CARD_FRAME_CHARS = 1_000;
 const TOO_LARGE_FOR_A_CARD =
     "the view is too large for a card, with the filters that the person has open; use fewer names or outlines in `filters`, or a saved region";
+
+const liveChars = ({ view, update }: CalledView): number => JSON.stringify(liveViewOf(view, update)).length;
 
 type ShowDeps = {
     readonly pool: PlanRowQuerier;
@@ -110,7 +123,13 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
     const refused = (reason: string): Result<ShowOutput, ToolError> => ok({ shown: false, reason });
 
     /** The view of the call with its picture. The error is a sentence for the agent. `read` takes each view whose files the draw reads. */
-    async function readyView({ view: named, title }: Asked, deps: ViewDeps, read: FileView[], signal: AbortSignal): Promise<Result<Ready, string>> {
+    async function readyView(
+        { view: named, title }: Asked,
+        deps: ViewDeps,
+        read: FileView[],
+        signal: AbortSignal,
+        heldChars: number,
+    ): Promise<Result<Ready, string>> {
         const { path } = named;
         const parsed = readCalledView(named);
         if (parsed.isErr()) return err(parsed.error);
@@ -119,9 +138,9 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
         if (path.includes("://")) return err(`${path}: only a model file of AlphaFold DB shows by its URL; download the file, then give its path`);
         const called = await calledView(parsed.value, deps);
         if (called.isErr()) return err(called.error);
-        const { view, update, isOpen } = called.value;
+        const { view, isOpen } = called.value;
         read.push(view);
-        const besideChars = JSON.stringify(liveViewOf(view, update)).length + CARD_FRAME_CHARS;
+        const besideChars = liveChars(called.value) + heldChars + CARD_FRAME_CHARS;
         if (besideChars > TOOL_OUTPUT_KEEP_MAX) return err(TOO_LARGE_FOR_A_CARD);
         if (view.kind !== "table" || view.chart === null || view.form === "table") return ok({ kind: "file", path, title, called: called.value });
         const { session } = deps;
@@ -144,9 +163,11 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
         inputSchema: ShowInputSchema,
         view: "none",
         describeCall: ({ views = [], plan }) => plan ?? (views.length === 1 ? (views[0]?.view.path ?? "") : `${String(views.length)} files`),
-        execute: async ({ views = [], plan }, ctx): Promise<Result<ShowOutput, ToolError>> => {
+        execute: async ({ views = [], beside, plan }, ctx): Promise<Result<ShowOutput, ToolError>> => {
             const { session, signal, invocationId } = ctx;
             const source = session.provenance;
+            if (beside !== undefined && (views.length !== 2 || views.some(({ view }) => view.kind === "structure" && parseStructureUrl(view.path) !== null)))
+                return refused("`beside` takes exactly two views of files, and no plan and no structure of AlphaFold DB; nothing was shown");
             if (plan !== undefined) {
                 const scope = { analysisId: analysisScopeOf(session.scope).analysisId, viewer: { userId: session.identity.user } };
                 const card = unwrapOrThrow(await buildPlanCardData(pool, plan, scope));
@@ -160,14 +181,19 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
             const ready: Ready[] = [];
             const read: FileView[] = [];
             let failure: string | undefined;
-            for (const asked of views) {
-                const one = await readyView(asked, deps, read, signal);
+            const inOrder = [...views.entries()];
+            // The card of the first view holds the second one too, thus the second one tells its size first.
+            for (const [index, asked] of beside === undefined ? inOrder : inOrder.reverse()) {
+                const [other] = beside === undefined ? [] : ready;
+                const heldChars = other === undefined || other.kind === "structure" ? 0 : liveChars(other.called);
+                const one = await readyView(asked, { ...deps, isBeside: beside !== undefined && index === 1 }, read, signal, heldChars);
                 if (one.isErr()) {
                     failure = one.error;
                     break;
                 }
                 ready.push(one.value);
             }
+            if (beside !== undefined) ready.reverse();
             // A refusal of a draw can hold a text of the file too, for example the names of its columns.
             const counted = ready.flatMap((one) => (one.kind === "chart" ? (one.drawn.counted ?? []) : []));
             const lost = await lostRight(read, deps, counted);
@@ -176,7 +202,7 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
             if (failure !== undefined) return refused(views.length === 1 ? failure : `${failure}; nothing was shown`);
 
             const files = ready.flatMap((one) => (one.kind === "file" && one.called.isPlain ? [one] : []));
-            if (files.length > 1 && files.length === ready.length) {
+            if (beside === undefined && files.length > 1 && files.length === ready.length) {
                 const data = fileReferenceCard(
                     undefined,
                     files.map(({ title, called }) => ({ ...called.entry, caption: title })),
@@ -185,6 +211,8 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
                 return ok({ shown: true, views: files.map(({ path }) => ({ path, personGot: A_CARD })) });
             }
 
+            const second = beside === undefined ? undefined : ready.flatMap((one) => (one.kind === "structure" ? [] : [one.called]))[1];
+            const besideLive = second && { ...second, isLinked: beside === "linked" };
             const shown: ShownView[] = [];
             const pictures: ToolResultImage[] = [];
             for (const [index, one] of ready.entries()) {
@@ -195,13 +223,14 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
                 }
                 const { view, update, entry } = one.called;
                 const isFirst = index === 0;
-                const live = { liveView: liveViewOf(view, isFirst ? update : undefined), callId: `${invocationId}:${String(index)}` };
+                const live = { liveView: isFirst ? liveViewOf(view, update, besideLive) : liveViewOf(view), callId: `${invocationId}:${String(index)}` };
                 const personGot = personGotOf({
                     isFirst,
                     hasViews: open !== undefined,
                     isOpen: one.called.isOpen,
                     isPlain: one.called.isPlain,
                     isChart: one.kind === "chart",
+                    beside: open?.showsBeside === true ? beside : undefined,
                 });
                 const { path } = one;
                 if (one.kind === "chart") {

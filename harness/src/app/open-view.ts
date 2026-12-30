@@ -11,7 +11,7 @@ import type { LanguageModelMiddleware, ModelMessage } from "ai";
 import { z } from "zod";
 
 import { attachedOf, UNSAFE_NOTE, type TurnReference } from "../contracts/turn-references.js";
-import { LiveViewSchema, type FileView, type LiveView } from "../contracts/view.js";
+import { LiveViewSchema, viewWith, type FileView, type LiveView } from "../contracts/view.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import {
@@ -43,6 +43,7 @@ export function referenceRecords(references: readonly TurnReference[], inboxItem
                       openView: view.active?.view,
                       besideView: view.active?.compare?.view,
                       openViewIsCut: view.cut.includes(UNSAFE_NOTE),
+                      showsBeside: view.showsBeside,
                   }),
               ]),
     ];
@@ -76,8 +77,8 @@ export function contextRecordGuard(reader: Reader): LanguageModelMiddleware {
     };
 }
 
-/** What the app showed when the person sent a message. `isCut` says that a part of the views had to go. */
-export type OpenViews = { readonly views: readonly FileView[]; readonly isCut: boolean };
+/** What the app showed when the person sent a message. `isCut` says that a part of the views had to go, and `showsBeside` that the app opens two views next to each other. */
+export type OpenViews = { readonly views: readonly FileView[]; readonly isCut: boolean; readonly showsBeside: boolean };
 
 /**
  * The files that the person had open when they sent the newest message. An older message does not count. `undefined` says
@@ -93,7 +94,7 @@ export async function readOpenViews(
     const paths = pathsOfRecord(record);
     const isReadable = paths !== undefined && (await canReadEach({ readAccess, session }, paths));
     const views = [record.openView, record.besideView].flatMap((view) => (isReadable && view !== undefined && "source" in view ? [view] : []));
-    return { views, isCut: record.openViewIsCut === true };
+    return { views, isCut: record.openViewIsCut === true, showsBeside: record.showsBeside === true };
 }
 
 /** Whether the session can read each path. A failed decision is a no. */
@@ -137,7 +138,13 @@ export async function withoutUnreadableViews(reader: Reader, answer: unknown): P
     const held: unknown[] = [];
     withLiveViews(answer, (liveView) => void held.push(liveView));
     if (held.length === 0) return answer;
-    const pathsOf = (liveView: LiveView | undefined): string[] => (liveView === undefined ? [] : pathsOfView(liveView.view));
+    // The app puts the update over the view, thus the files of both count.
+    const pathsOf = (liveView: LiveView | undefined): string[] =>
+        [liveView, liveView?.beside].flatMap((side) => {
+            if (side === undefined) return [];
+            const { view, update = {} } = side;
+            return [view, viewWith(view, update).unwrapOr(view)].flatMap(pathsOfView);
+        });
     const readable = await readablePaths(
         reader,
         held.flatMap((liveView) => pathsOf(LiveViewSchema.safeParse(liveView).data)),
@@ -165,8 +172,8 @@ function withLiveViews(value: unknown, replace: (liveView: unknown) => LiveView 
         const data = parseUnknownRecord(members.data);
         if (data === undefined) return ofCard(members);
         // A stored part holds the members of its card in `data`, thus a view beside it goes, whatever `replace` answers.
-        const { liveView: beside, ...part } = members;
-        if (beside !== undefined) replace(beside);
+        const { liveView: outside, ...part } = members;
+        if (outside !== undefined) replace(outside);
         return { ...part, data: ofCard(data) };
     }
     return Object.fromEntries(Object.entries(members).map(([key, member]) => [key, withLiveViews(member, replace)]));

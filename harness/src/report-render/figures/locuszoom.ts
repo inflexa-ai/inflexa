@@ -531,6 +531,7 @@ function coverage(marks: ReadonlyArray<readonly [number, number]>): (from: numbe
 function guideSeries(text: string, line: number, room: GuideRoom): EchartOption {
     return {
         type: "scatter",
+        id: GUIDE_LABEL,
         name: GUIDE_LABEL,
         silent: true,
         symbolSize: 0,
@@ -704,6 +705,7 @@ const withRows = (series: EchartOption, rows: readonly number[]): EchartOption =
 function leadSeries(data: EchartOption): EchartOption {
     return {
         type: "scatter",
+        id: LEAD_VARIANT_NAME,
         name: LEAD_VARIANT_NAME,
         symbol: "diamond",
         symbolSize: LEAD_PX,

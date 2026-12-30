@@ -11,6 +11,9 @@ export const MAX_LASSO_CORNERS = 64;
 /** The rows that one filter names, and the values of one filter. */
 export const MAX_FILTER_ITEMS = 100;
 
+/** The names of a selection, of the labels, and of the values of a column. */
+export const MAX_VIEW_NAMES = 50;
+
 // A refinement and not `min(1)`: the tools of each request carry this schema many times, and `minLength` tells a model nothing.
 export const nonEmpty = z.string().refine((text) => text !== "", "Give a text that is not empty.");
 /** The most genes that an oncoprint draws with a name for each. */
@@ -24,6 +27,7 @@ export const GeneNamesSchema = z
     .refine((names) => new Set(names).size === names.length, "a gene stands two times");
 
 export const column = (text?: string): z.ZodString => (text === undefined ? nonEmpty : nonEmpty.describe(text));
+export const listOf = <Item extends z.ZodType>(item: Item, most: number): z.ZodDefault<z.ZodArray<Item>> => z.array(item).max(most).default([]);
 export const orNull = <Schema extends z.ZodType>(schema: Schema): z.ZodDefault<z.ZodNullable<Schema>> => schema.nullable().default(null);
 
 const corner = z.tuple([z.number(), z.number()]);
@@ -37,8 +41,8 @@ const columnRange = z.strictObject(rangeMembers).refine(isRising, RANGE_ENDS);
 export const group = z
     .strictObject({ column: column(), value: z.string().nullable().describe("Null is the rows with no value.") })
     .optional()
-    .describe("Only the rows of one group of the chart, for example of one segment of a bar.");
-export const partRange = { kind: z.literal("range").describe("The numbers from one end to the other, with both ends."), ...rangeMembers, group };
+    .describe("The rows of one group of the chart.");
+export const partRange = { kind: z.literal("range").describe("Both ends count."), ...rangeMembers, group };
 export const rangeRule = z.strictObject(partRange).refine(isRising, RANGE_ENDS);
 
 /** The rows whose numbers in two columns are in both ranges, with the ends in them. The numbers are the ones of the columns, also where the axis draws a logarithm. */
@@ -47,8 +51,8 @@ export const boxRule = z.strictObject({ kind: z.literal("box"), x: columnRange, 
 /** An axis on which a person drew a lasso, because the rows inside it must stay the same when the chart takes other axes. */
 const lassoAxis = z.strictObject({
     column: column(),
-    log: z.boolean().default(false).describe("Whether the axis draws the logarithm, as a volcano plot does for the p value."),
-    zero: orNull(z.number().positive()).describe("The value at whose place a logarithm draws a 0. Null is no place."),
+    log: z.boolean().default(false).describe("The axis draws the logarithm, as for a p value."),
+    zero: orNull(z.number().positive()).describe("Where a logarithm draws a 0. Null is no place."),
 });
 
 /** The rows inside a line around them. A corner holds the numbers of the two columns, and the line between two corners is straight on the axes of the rule. */
@@ -104,3 +108,7 @@ export const valuesRule = (most: number) =>
 
 /** The rows of one group of a chart. */
 export type ViewGroup = NonNullable<z.infer<typeof group>>;
+
+/** A row by its place in the file, from 0, with the name that proves it, because two rows can have one name. */
+export const ViewRowSchema = z.strictObject({ row: z.int().min(0), name: z.string() });
+export type ViewRow = z.infer<typeof ViewRowSchema>;

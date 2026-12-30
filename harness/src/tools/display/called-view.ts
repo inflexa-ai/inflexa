@@ -11,7 +11,20 @@ import { pathsOfView } from "../../app/turn-references.js";
 import type { AgentSession } from "../../auth/types.js";
 import type { FileReferenceEntry } from "../../contracts/chat-parts.js";
 import { endedBy, isNew, type Members } from "../../contracts/view-ends.js";
-import { FileViewSchema, pathsOfChart, updateWith, ViewChartSchema, viewWith, ViewUpdateSchemas, type FileView, type ViewChart } from "../../contracts/view.js";
+import { chartScale, typesWith, undrawnSettings } from "../../contracts/view-charts.js";
+import {
+    FileViewSchema,
+    pathsOfChart,
+    updateWith,
+    VIEW_CHARTS,
+    ViewChartSchema,
+    viewWith,
+    ViewUpdateSchemas,
+    type ChartSetting,
+    type FileView,
+    type ViewChart,
+    type ViewChartType,
+} from "../../contracts/view.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { chartParts } from "../../report-render/view-rows.js";
 import { isSafeId, RUNS_ROOT, SYNTHESIS_STEP_ID } from "../../workspace/paths.js";
@@ -115,7 +128,26 @@ async function placesOf(
     return ok(places);
 }
 
-export type ViewDeps = { readonly readAccess: Pick<ReadAccess, "findEach">; readonly session: AgentSession; readonly open: OpenViews | undefined };
+const quoted = (settings: readonly ChartSetting[]): string => settings.map((setting) => `\`${setting}\``).join(", ");
+
+/** The refusal of the settings that the agent named and the chart does not draw, or `undefined`. */
+function settingRefusal(type: ViewChartType, asked: Members): string | undefined {
+    const undrawn = undrawnSettings(type, asked);
+    const [first] = undrawn;
+    if (first === undefined) return undefined;
+    const onLog = undrawn.filter((setting) => setting.endsWith(".log") && chartScale(type, setting === "axes.x.log" ? "x" : "y") !== "linear");
+    const why = onLog.length > 0 ? `The axis of ${quoted(onLog)} shows a logarithm already. ` : "";
+    const others = typesWith(first).join(", ");
+    return `a ${type} does not draw ${quoted(undrawn)}. ${why}It draws ${quoted(VIEW_CHARTS[type].settings)}. \`${first}\` is for ${others}. Leave it out or take another type; nothing was drawn`;
+}
+
+export type ViewDeps = {
+    readonly readAccess: Pick<ReadAccess, "findEach">;
+    readonly session: AgentSession;
+    readonly open: OpenViews | undefined;
+    /** Whether the view shows beside another one of the call, thus it goes over the second side of a file that is open beside itself. */
+    readonly isBeside?: boolean;
+};
 
 /**
  * The refusal of a call whose session lost a file of its views, or `undefined`. A draw takes seconds, and the person can
@@ -140,14 +172,18 @@ export async function lostRight(
 }
 
 /** The view of one call. The error is a sentence for the agent. */
-export async function calledView({ kind, path: named, ...members }: CalledViewInput, { open, ...reader }: ViewDeps): Promise<Result<CalledView, string>> {
+export async function calledView(
+    { kind, path: named, ...members }: CalledViewInput,
+    { open, isBeside = false, ...reader }: ViewDeps,
+): Promise<Result<CalledView, string>> {
     const asked: Members = members;
     const chart = ViewChartSchema.nullish().parse(asked.chart);
     const places = await placesOf([named, ...pathsOfChart(chart ?? null)], reader);
     if (places.isErr()) return err(places.error);
     const at = (one: string): string => places.value.get(one)?.canonical ?? one;
     const source = { path: at(named) };
-    const held = open?.views.find((view) => view.kind === kind && view.source.path === source.path);
+    const sides = open?.views.filter((view) => view.kind === kind && view.source.path === source.path);
+    const held = isBeside ? sides?.at(-1) : sides?.[0];
     if (held !== undefined && "filters" in asked && open?.isCut === true) {
         return err("the message left a part of the open view out, and it can be a filter of the person; name no `filters`, or ask them to set the filter");
     }
@@ -157,6 +193,8 @@ export async function calledView({ kind, path: named, ...members }: CalledViewIn
     const update = held === undefined || fresh !== undefined ? placed : updateWith(kind, endedBy(held, placed), placed);
     const file = places.value.get(named);
     return viewWith(fresh ?? held ?? FileViewSchema.parse({ kind, source }), update).andThen((view) => {
+        const undrawn = view.kind === "table" && view.chart !== null ? settingRefusal(view.chart.type, asked) : undefined;
+        if (undrawn !== undefined) return err(undrawn);
         const tests = view.kind === "table" && view.chart !== null ? chartParts(view.chart).tests : undefined;
         if (tests !== undefined && !isStepFile(tests.dataPath)) return err(TESTS_OF_A_RUN);
         return ok({

@@ -30,6 +30,7 @@ import {
     toNumber,
     valueAxis,
     valueAxisTitle,
+    SERIES_GROUP_MEMBER,
     SERIES_ROWS_MEMBER,
 } from "./common.js";
 import type { FigureContext, FigureModule, FigureTrack } from "./index.js";
@@ -130,7 +131,12 @@ function deriveLollipop(block: ChartBlock, rows: readonly ChartRow[], context: F
         group === undefined
             ? [stemSeries(stemTitle, CHART_PALETTE[0], stems, label)]
             : classes.map((name, index) => stemSeries(categoryName(name), colors[index] ?? CHART_PALETTE[0], stemsOf.get(name) ?? [], label));
-    if (label !== undefined) series.push(labelSeries(stems, label));
+    if (label !== undefined) {
+        const labeled = byCount(stems).slice(0, LABELED_COUNT);
+        // A series for each class, thus a view that hides a class hides its labels too.
+        const ofClass = group === undefined ? [labeled] : classes.map((name) => labeled.filter(({ row }) => classOf(row, group) === name));
+        for (const [index, held] of ofClass.entries()) if (held.length > 0) series.push({ ...labelSeries(held, label), [SERIES_GROUP_MEMBER]: classes[index] });
+    }
 
     const positionTitle = valueAxisTitle(context.labels, position.value, POSITION_TITLE);
     const countAxis = { ...valueAxis("y", stemTitle, { min: 0 }), minInterval: 1 };
@@ -244,7 +250,7 @@ function stemSeries(name: string, color: string, stems: readonly Stem[], label: 
     };
 }
 
-/** The labels of the three largest counts: one point with no symbol at each head, and its text above it. */
+/** The labels of some stems: one point with no symbol at each head, and its text above it. */
 function labelSeries(stems: readonly Stem[], label: string): EchartOption {
     return {
         type: "scatter",
@@ -253,9 +259,7 @@ function labelSeries(stems: readonly Stem[], label: string): EchartOption {
         z: 10,
         label: { show: true, formatter: "{b}", position: "top", distance: 6, color: CHART_INK },
         labelLayout: { hideOverlap: true },
-        data: byCount(stems)
-            .slice(0, LABELED_COUNT)
-            .map((stem) => ({ name: String(stem.row[label] ?? ""), value: [stem.x, stem.y] })),
+        data: stems.map((stem) => ({ name: String(stem.row[label] ?? ""), value: [stem.x, stem.y] })),
     };
 }
 

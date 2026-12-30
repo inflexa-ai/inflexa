@@ -12,9 +12,19 @@ import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
 import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../../../workspace/filesystem.js";
 
 /** A message of a person whose app shows `view`, beside `compare` when it compares two, or no file when `view` is absent. */
-export function messageWith(view?: object, { compare, cut = [] }: { readonly compare?: object; readonly cut?: readonly string[] } = {}): ModelMessage[] {
+export function messageWith(
+    view?: object,
+    { compare, cut = [], showsBeside }: { readonly compare?: object; readonly cut?: readonly string[]; readonly showsBeside?: boolean } = {},
+): ModelMessage[] {
     const active = view && { tab: "t", view, compare: compare && { view: compare } };
-    const reference = ViewTurnReferenceSchema.parse({ kind: "view", version: 1, active, cut, screen: { theme: "light", width: 900, height: 600 } });
+    const reference = ViewTurnReferenceSchema.parse({
+        kind: "view",
+        version: 1,
+        active,
+        cut,
+        showsBeside,
+        screen: { theme: "light", width: 900, height: 600 },
+    });
     return [{ role: "user", content: "Color this by process" }, ...referenceRecords([reference])];
 }
 

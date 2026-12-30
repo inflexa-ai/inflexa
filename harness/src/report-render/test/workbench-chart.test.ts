@@ -9,6 +9,7 @@ import { registerChartParts } from "../chart-draw.js";
 import { renderChartSvg } from "../chart-export.js";
 import { deriveView } from "../derive-view.js";
 import { CHART_PALETTE, chartPageSize, MUTED_CHART_COLOR } from "../design.js";
+import { BELOW_RESOLUTION_SYMBOL } from "../figures/dense.js";
 import type { ChartRow, EchartOption } from "../chart.js";
 import { viewTable, type ChartView, type ViewTable } from "../view-rows.js";
 import { workbenchChart, type WorkbenchChart } from "../workbench-chart.js";
@@ -300,8 +301,8 @@ describe("the chart of a view for the workbench", () => {
         const manhattan = chartOf(viewOf({ type: "manhattan", x: "depth", y: "p", group: "arm" }));
 
         expect([...manhattan.colors.keys()].sort()).toEqual(["A", "B"]);
-        const zeros = seriesOf(manhattan.option).find(({ name }) => name === "p = 0");
-        expect(optionAt(zeros ?? {}, "itemStyle").color).toBeUndefined();
+        const zeros = seriesOf(manhattan.option).filter(({ symbol }) => symbol === BELOW_RESOLUTION_SYMBOL);
+        expect(zeros.map((series) => [series.name, optionAt(series, "itemStyle").color])).toEqual([["A", undefined]]);
         expect(chartOf(viewOf({ type: "scatter", x: "effect", y: "p", color: "depth" })).colors.size).toBe(0);
     });
 

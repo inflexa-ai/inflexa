@@ -72,7 +72,8 @@ export function supersededFileReferences(parts: readonly { readonly type: string
         const isCharted = ({ path }: FileReferenceEntry): boolean => folder !== undefined && path.startsWith(`${folder}/`) && charted.has(path);
         const files = part.files.filter((file) => !later.has(fileReferencePath(file)) && !isCharted(file));
         for (const file of part.files) later.add(fileReferencePath(file));
-        if (files.length === part.files.length) continue;
+        // The card of the view beside comes after this one, and it can show the same file.
+        if (files.length === part.files.length || part.liveView?.beside !== undefined) continue;
         const isEmpty = files.length === 0 || (part.files.some(isCharted) && files.every(isScript));
         superseded.set(index, isEmpty ? null : { ...part, files });
     }
