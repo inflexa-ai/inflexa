@@ -41,7 +41,9 @@ export async function startPostgresContainer(): Promise<Pool> {
             POSTGRES_DB: PG_DB,
         })
         .withExposedPorts(5432)
-        .withCommand(["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off"])
+        .withCommand(["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"])
+        // Each test clones a database, which copies files. In the memory it waits for no disk.
+        .withTmpFs({ "/var/lib/postgresql": "rw" })
         .withWaitStrategy(Wait.forLogMessage(POSTGRES_READY_LOG, 2))
         .withStartupTimeout(60_000)
         .start();
