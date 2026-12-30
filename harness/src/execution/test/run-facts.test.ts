@@ -35,10 +35,22 @@ async function startRun(userId: string | null, stepIds: readonly string[]): Prom
     (await seedStepExecutions(pool, rows))._unsafeUnwrap();
 }
 
+let startedSteps = 0;
+afterEach(() => {
+    startedSteps = 0;
+});
+
 async function runStep(stepId: string, status: "completed" | "failed" | "blocked" | "canceled"): Promise<StepExecutionRow> {
     (await insertStepExecution(pool, { runId, stepId, analysisId, wave: 0, agentId: "analyst" }))._unsafeUnwrap();
     (await recordStepModels(pool, { runId, stepId, models: [{ model: `model-of-${stepId}` }] }))._unsafeUnwrap();
     (await updateStepExecution(pool, runId, stepId, { status, durationMs: 1234 }))._unsafeUnwrap();
+    // The steps come in the order of their starts, and two steps of a fast test can start in one millisecond.
+    startedSteps += 1;
+    await pool.query("UPDATE cortex_step_executions SET started_at = $3 WHERE run_id = $1 AND step_id = $2", [
+        runId,
+        stepId,
+        new Date(Date.parse(startedAt) + startedSteps * 1_000),
+    ]);
     const row = (await queryStepsByRun(pool, runId))._unsafeUnwrap().find((step) => step.stepId === stepId);
     if (row === undefined) throw new Error(`no row for ${stepId}`);
     return row;
