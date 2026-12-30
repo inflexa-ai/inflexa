@@ -210,6 +210,18 @@ describe("the named renderers", () => {
         expect(childAt(element, 1).shape).toEqual({ cx: 882, cy: 27, r: STEM_HEAD_RADIUS_PX });
         expect(childAt(element, 1).style).toMatchObject({ fill: SERIES_COLOR });
     });
+
+    it.each([
+        ["goes through the plot from its top", 40, [10, 30], []],
+        ["ends in the plot", 20, [10, 20], [20]],
+        ["ends before the plot", 5, undefined, []],
+    ] as const)("a stem that %s draws only its part in the plot", (_name, count, line, heads) => {
+        const element = stemRenderer({ plot: { left: 0, right: 100, top: 10, bottom: 30 } }, stubApi([50, count]));
+        const shapes = (type: string) => (element.children ?? []).flatMap((child) => (child.type === type ? [child.shape] : []));
+
+        expect(shapes("line")).toMatchObject(line === undefined ? [] : [{ y1: line[0], y2: line[1] }]);
+        expect(shapes("circle")).toMatchObject(heads.map((cy) => ({ cy })));
+    });
 });
 
 /**

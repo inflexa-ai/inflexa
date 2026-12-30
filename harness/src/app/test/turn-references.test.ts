@@ -614,6 +614,22 @@ describe("the view of the app", () => {
         expect(view.cut).toEqual(["the open tab, a view of the kind table"]);
     });
 
+    it("scenario: A column of a choice that is not safe", () => {
+        const cleared = { role: "label", column: null, by: "person" } as const;
+        const view = checked(viewOf(table({ chosen: [{ role: "group", column: "sk-ant-api03-123456789012345678901234", by: "person" }, cleared] })));
+
+        // An entry with no column would say that the person emptied the role.
+        expect(view.active?.view).toMatchObject({ chosen: [cleared] });
+        expect(view.cut).toEqual(["each part with a credential or a control character"]);
+        expect(viewText(view)).toContain('"chosen":[{"role":"label","column":null,"by":"person"}]');
+    });
+
+    it("reads a choice of a link, which leaves each null out", () => {
+        const link = table({ chosen: [{ role: "group", by: "person" }] });
+
+        expect(checked(viewOf(link)).active?.view).toMatchObject({ chosen: [{ role: "group", column: null, by: "person" }] });
+    });
+
     it("loses a value with a credential, and the message stays", () => {
         const view = checked(
             viewOf(
