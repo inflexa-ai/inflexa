@@ -204,6 +204,24 @@ describe("charts from raw observations", () => {
         expect(app.colors.get("a")).toBe(appWithoutOtherGroup.colors.get("a"));
     });
 
+    it("keeps group columns named after object properties separate", () => {
+        const proto = draw({ ...LINE, group: "__proto__" }, [
+            { day: 1, value: 2, ["__proto__"]: "a" },
+            { day: 1, value: 6, ["__proto__"]: "b" },
+        ]);
+        expect(proto.seriesGroups).toEqual(["a", "b"]);
+        expect(seriesOf(proto.option).map(({ name, data }) => [name, optionNumberRows(data)])).toEqual([
+            ["a", [[1, 2]]],
+            ["b", [[1, 6]]],
+        ]);
+        const ctor = draw({ ...LINE, group: "constructor" }, [
+            { day: 1, value: 10, ["constructor"]: "a" },
+            { day: 1, value: 20, ["constructor"]: "" },
+        ]);
+        expect(ctor.seriesGroups).toEqual(["a", null]);
+        expect(optionNumberRows(seriesOf(ctor.option)[ctor.seriesGroups.indexOf(null)]?.data)).toEqual([[1, 20]]);
+    });
+
     it("draws the line mean without groups and refuses unusable rows", () => {
         const line = { type: "line", x: "day", y: "value", aggregate: "mean" };
         expect(

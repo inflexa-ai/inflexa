@@ -43,7 +43,7 @@ const columnOf =
         (text === undefined ? nonEmpty.clone() : column(text)).register(columnRoles, { kind, label, help });
 
 const numbers = columnOf("number");
-const COUNT_ROWS = "Omit to count rows. With it, one row per mark.";
+const COUNT_ROWS = "Omit to count rows.";
 const pValues = (help: string, text?: string): z.ZodString => columnOf("pValue")("P value", help, text);
 const survivals = columnOf("survival");
 const categories = columnOf("category");
@@ -69,7 +69,7 @@ const testTable = z
         category: column("The value of `x` in which the test compares two values of `group`.").optional(),
     })
     .optional()
-    .describe("The tests of a run whose p values show over the groups. A filter of the view also picks the tests with its column.");
+    .describe("Run tests whose p values show over groups. View filters apply to matching columns.");
 
 const LONE_CATEGORY = { message: "A `category` of a test needs the `group` of the chart.", path: ["tests", "category"] };
 
@@ -239,9 +239,7 @@ export const VIEW_CHARTS = {
             .strictObject({
                 type: z
                     .literal("km")
-                    .describe(
-                        "Calculate from one row per subject with `event`, or draw a finished curve in `y`. Use time and event from one endpoint. Set `axes.y.title` when the endpoint is known.",
-                    ),
+                    .describe("With `event`, one row per subject; else finished curve in `y`. Same endpoint for both. Name it in `axes.y.title` if known."),
                 x: numbers("Time", "The time since the start of the follow-up."),
                 y: survivals("Event-free probability", "Also called survival probability, S(t).", "The event-free probability, from 0 to 1.").optional(),
                 event: groups("Event", "Whether the event occurred or the follow-up ended first.").optional(),
@@ -382,7 +380,7 @@ export const VIEW_CHARTS = {
     },
     manhattan: {
         chart: z.strictObject({
-            type: z.literal("manhattan").describe("One row for each variant. For a larger table, keep each p under 0.01 and a random sample of the others."),
+            type: z.literal("manhattan").describe("One row per variant. For large tables, keep p < 0.01 and a random sample of others."),
             x: numbers("Position", "The cumulative position along the genome.", "The position along the genome, cumulative over the chromosomes."),
             y: pValues("Raw or adjusted, and the axis shows its -log10.", "The p value itself."),
             group: groups("Chromosome", "The chromosomes alternate in two colors.", "The chromosome."),
@@ -406,12 +404,8 @@ export const VIEW_CHARTS = {
     qq: {
         chart: z
             .strictObject({
-                type: z
-                    .literal("qq")
-                    .describe(
-                        "Give `p` for raw p values. For large tables, compute quantiles over all rows under study, then thin the finished `x` and `y` coordinates. Keep all p values when you compute ranks.",
-                    ),
-                p: pValues("Unadjusted p values, with plotted values strictly between 0 and 1.", "Use the unadjusted p values.").optional(),
+                type: z.literal("qq").describe("`p` for raw p values. For large tables, rank all p values, compute quantiles, then thin finished `x` and `y`."),
+                p: pValues("Unadjusted p values, with plotted values strictly between 0 and 1.", "Unadjusted p values.").optional(),
                 x: numbers("Expected -log10(P)", "The quantile under the null hypothesis.", "The expected -log10(p).").optional(),
                 y: numbers("Observed -log10(P)", "The quantile of the test at the same rank.", "The observed -log10(p).").optional(),
                 low: numbers("Lower limit", "The lower end of the band under the null hypothesis.", "The lower limit of the band, with `high`.").optional(),
@@ -452,10 +446,10 @@ export const VIEW_CHARTS = {
     roc: {
         chart: z
             .strictObject({
-                type: z.literal("roc").describe("Give `score`, `class`, and `positive` for raw rows, or `x` and `y` for a finished curve."),
+                type: z.literal("roc").describe("`score`, `class`, `positive` for raw rows, or `x`, `y` for a curve."),
                 score: numbers("Score", "A higher score indicates the positive class.").optional(),
                 class: groups("Class", "The observed class of each row.").optional(),
-                positive: nonEmpty.optional().describe("The positive class value. For a numeric column, the text gives the number, for example `1.0` for 1."),
+                positive: nonEmpty.optional().describe("Positive class value (for numbers, text like `1.0` for 1)."),
                 x: numbers("False positive rate", "1 minus the specificity.", "The false positive rate.").optional(),
                 y: numbers("True positive rate", "The sensitivity.", "The true positive rate.").optional(),
                 group: groups("Group", "One finished curve for each value.", "The curve. Put the AUC into its name.").optional(),
@@ -488,9 +482,7 @@ export const VIEW_CHARTS = {
     },
     sankey: {
         chart: z.strictObject({
-            type: z
-                .literal("sankey")
-                .describe("One row for each flow, for example of patients between two visits. A name is one node, thus put the stage into it."),
+            type: z.literal("sankey").describe("One row per flow (for example between visits). Each name is one node; include the stage."),
             x: categories("Source", "The node where the flow starts.", "The source."),
             y: categories("Target", "The node where the flow ends.", "The target."),
             value: numbers("Value", "The width of the flow."),
@@ -544,19 +536,12 @@ export const VIEW_CHARTS = {
             .strictObject({
                 type: z.literal("bar"),
                 x: categories("Category", "One bar for each value.", "The category."),
-                y: numbers(
-                    "Value",
-                    "The value to summarize, or empty to count rows.",
-                    "Omit to count rows. Repeated values give their mean and standard deviation.",
-                ).optional(),
+                y: numbers("Value", "The value to summarize, or empty to count rows.", "Omit to count rows. Repeated values give mean and SD.").optional(),
                 group: groups("Color", "One bar for each value, side by side in each category.", "A split of each category.").optional(),
                 low: numbers("Lower limit", "The lower end of the error bar.", "The lower end of the error bar, with `high`.").optional(),
                 high: numbers("Upper limit", "The upper end of the error bar.").optional(),
                 tests: testTable,
-                orientation: z
-                    .enum(CHART_ORIENTATIONS)
-                    .optional()
-                    .describe("`horizontal` fits long categories. Use `x` for Category. If supplied, `y` takes one value per bar."),
+                orientation: z.enum(CHART_ORIENTATIONS).optional().describe("`horizontal` for long categories (`x` stays category; `y`, if set, one per bar)."),
             })
             .refine(bothLimits, LONE_LIMIT)
             .refine(categoryHasGroup, LONE_CATEGORY)
@@ -573,11 +558,11 @@ export const VIEW_CHARTS = {
     },
     line: {
         chart: z.strictObject({
-            type: z.literal("line").describe('One row for each point of each line, or repeated measurements with `aggregate: "mean"`.'),
+            type: z.literal("line").describe('One row per point, or repeated rows with `aggregate: "mean"`.'),
             x: places("X", "The horizontal axis, numeric or categorical."),
             y: places("Y", "The vertical axis, numeric or categorical."),
             group: groups("Group", "One line for each value.", "The line.").optional(),
-            aggregate: z.literal("mean").optional().describe("Draw the mean of the numeric y values at each x in each group."),
+            aggregate: z.literal("mean").optional().describe("Mean of numeric y at each x per group."),
         }),
         settings: [...titles, ...limits.x, "axes.x.log", ...limits.y, "axes.y.log", "look.opacity", "look.hiddenGroups", "look.hideGrid", "look.textSize"],
         selection: { press: { values: "group" } },
@@ -695,11 +680,7 @@ export const VIEW_CHARTS = {
     network: {
         chart: z
             .strictObject({
-                type: z
-                    .literal("network")
-                    .describe(
-                        "One row for each edge, for example of terms that share genes. A row with an empty `y` gives `size` and the color of the node `x`.",
-                    ),
+                type: z.literal("network").describe("One row per edge. An empty `y` sets `size` and color for node `x`."),
                 x: categories("Node", "The first end of the edge."),
                 y: categories("Neighbor", "The second end of the edge.", "The other node."),
                 value: numbers("Edge weight", "The width of the edge.", "The weight.").optional(),
@@ -713,7 +694,7 @@ export const VIEW_CHARTS = {
     },
     chord: {
         chart: z.strictObject({
-            type: z.literal("chord").describe("Flows inside one set, for example signals between cell types. The rows of one pair add up."),
+            type: z.literal("chord").describe("Flows in one set. Rows of a pair add up."),
             x: categories("Source", "The sector where the flow starts.", "The source."),
             y: categories("Target", "The sector where the flow ends.", "The target."),
             value: numbers("Value", "The width of the flow, and with no column the rows count.", "Without it, a flow counts its rows.").optional(),
@@ -733,7 +714,7 @@ export const VIEW_CHARTS = {
     },
     swimmer: {
         chart: z.strictObject({
-            type: z.literal("swimmer").describe("One row for each period or event of a patient. An empty `high` is an event at `low`."),
+            type: z.literal("swimmer").describe("One row per patient period or event. Empty `high` is an event at `low`."),
             y: categories("Lane", "One lane for each value.", "The patient."),
             low: numbers("Start", "The start of the period, or the time of the event.", "The start."),
             high: numbers("End", "The end of the period, and an empty cell marks an event.", "The end."),

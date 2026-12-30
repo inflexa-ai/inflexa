@@ -692,6 +692,8 @@ describe("the view of the app", () => {
                         { role: "x", column: "other", by: "person" },
                         { role: "y", column: chart.y, by: "person" },
                         { role: "group", column: null, by: "person" },
+                        { role: "group", column: secret, by: "person" },
+                        { role: secret, column: "gene", by: "app" },
                     ],
                 }),
                 { cut: ["each part with a credential or a control character"] },
@@ -715,7 +717,9 @@ describe("the view of the app", () => {
         const body = rendered.content[0];
         if (body?.type !== "text") throw new Error("the model record has no text");
         expect(body.text).not.toContain('"column":"other"');
+        expect(body.text).not.toContain(secret);
         expect(body.text).toContain("each part with a credential or a control character");
+        expect(JSON.stringify(contextRecordOf(rendered))).not.toContain(secret);
         expect(contextRecordOf(rendered)?.openView).toMatchObject({
             look: { samples: false },
             chosen: [
@@ -755,6 +759,31 @@ describe("the view of the app", () => {
             openView: { chosen: [...chosen], filters: [...filters] },
             besideView: { filters: [...filters] },
         });
+    });
+
+    it("keeps a stored view record with an earlier choice lead unchanged when all choices hold", async () => {
+        const chosen = [{ role: "x", column: chart.x, by: "person" }] as const;
+        const view = checked(viewOf(table({ chosen: [...chosen] })));
+        const [message] = referenceRecords([view]);
+        if (message?.role !== "user" || typeof message.content !== "string") throw new Error("the record has no view");
+        const oldLead =
+            "`chosen` holds the columns that were set by hand, by this person or by the one who shared the view. They belong to the chart of this table, which the screen may not show now. For each role with `by: person`, give the same column in a new `chart`, also of another type, when its type has that role. A role with null there stays empty. Change one only when the person asks for it.";
+        const oldText = message.content
+            .split("\n")
+            .map((line) => (line.startsWith("`by: person` entries in `chosen`") ? oldLead : line))
+            .join("\n");
+        expect(oldText).not.toBe(message.content);
+        const session = makeSession({ scope: { kind: "analysis", analysisId: "a1", projectId: "p1" } });
+        const result = await contextRecordGuard({ session, readAccess: readAccessOver(".") }).transformParams?.({
+            type: "stream",
+            params: { prompt: [{ role: "user", content: [{ type: "text", text: oldText }], providerOptions: message.providerOptions }] },
+            model: new MockLanguageModelV4(),
+        });
+        const guarded = result?.prompt[0];
+        if (guarded?.role !== "user") throw new Error("the guard gave no view record");
+
+        expect(guarded.content).toEqual([{ type: "text", text: oldText }]);
+        expect(contextRecordOf(guarded)?.openView).toMatchObject({ chosen: [...chosen] });
     });
 
     it("keeps the comparison cut when it removes a choice", () => {

@@ -11,7 +11,7 @@ import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
 import type { LanguageModelMiddleware, ModelMessage } from "ai";
 import { z } from "zod";
 
-import { attachedOf, MAX_VIEW_TEXT_CHARS, UNSAFE_NOTE, type TurnReference, type ViewTurnReference } from "../contracts/turn-references.js";
+import { attachedOf, MAX_VIEW_TEXT_CHARS, UNSAFE_NOTE, viewText, type TurnReference, type ViewTurnReference } from "../contracts/turn-references.js";
 import { LiveViewSchema, VIEW_VERSION, viewWith, type FileView, type LiveView } from "../contracts/view.js";
 import { safeParseJsonAs } from "../lib/parse-json.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
@@ -93,6 +93,8 @@ function viewRecordForModel(
     const text = texts.join("\n");
     const view = viewFromPrompt(text, record);
     if (view === undefined || !pathsOfReference(view).every((path) => readable.has(path))) return undefined;
+    const body = text.slice(text.lastIndexOf("\n") + 1);
+    if (body === viewText(view)) return message;
     const checked = formatOpenView(view);
     const { providerOptions } = contextRecordMessage("open-view", checked, viewMetadata(view, paths, record.inboxItemId));
     return { ...message, content: [{ type: "text", text: checked }], providerOptions: { ...message.providerOptions, ...providerOptions } };
