@@ -339,7 +339,7 @@ document. `deriveLineageModel(provJson)` SHALL take the exact stored PROV-JSON
 string, unify it under `PROV_UNIFY_OPTIONS`, and return a
 `{ nodes, edges }` model: typed, presentation-free nodes (`analysis`, `input`,
 `file`, `report`, and `report_version` entities, `activity` nodes with the kinds `run`/`step`/`command`/
-`file_tool`/`action`, and `agent` nodes with the kinds
+`file_tool`/`script`/`action`, and `agent` nodes with the kinds
 `system`/`user`/`model`) and edges for exactly the seven relation kinds
 `used`, `generated`, `informed`, `derived`, `attributed`, `associated`, and
 `invalidated`. A file node SHALL carry `identity`, with
@@ -350,7 +350,10 @@ from an identity, and no other node SHALL carry it. An activity typed `inflexa:F
 with no type also classifies as `file_tool`. The
 activity node surfaces `invocationId` when the activity carries one. A node of an analysis, of a file, and of an
 activity SHALL carry `leftOut` with the keys of its `inflexa:leftOut`, when its record has
-one, because an absent text is not the same as no text. An edge
+one, because an absent text is not the same as no text. A command node SHALL carry `programs`
+with the names of its `inflexa:program`, sorted: an empty list for the status `none`, and
+`unknown` for the status `unknown`. With no such attribute, the node SHALL have no `programs`.
+An edge SHALL carry `role` with the `prov:role` of its relation, when the relation has one. An edge
 SHALL point in the PROV assertion orientation (formal
 argument 0 to formal argument 1) and SHALL carry a deterministic id: the
 relation's dialect id when one exists, else the value-derived fallback
@@ -409,6 +412,26 @@ and the hash.
 - **WHEN** `deriveLineageModel` runs
 - **THEN** both nodes carry the activity kind `file_tool`, and the call node
   carries its `invocationId`
+
+#### Scenario: A command names its programs and its script
+
+- **GIVEN** a document with a command that ran `sh` and `samtools`, and read its script and a
+  table, each with an identity
+- **WHEN** `deriveLineageModel` runs
+- **THEN** the command node has `programs` with `samtools` and `sh`, the edge to the script has
+  the role `script`, and the edge to the table has no role
+
+#### Scenario: No program ran
+
+- **GIVEN** a document with a command whose only `inflexa:program` is `none`
+- **WHEN** `deriveLineageModel` runs
+- **THEN** the command node has `programs` with an empty list
+
+#### Scenario: The host did not see the programs
+
+- **GIVEN** a document with a command whose only `inflexa:program` is `unknown`
+- **WHEN** `deriveLineageModel` runs
+- **THEN** the command node has `programs` with the value `unknown`, and not a list
 
 #### Scenario: The walk traverses only generation and usage
 

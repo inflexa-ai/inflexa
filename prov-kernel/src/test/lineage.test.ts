@@ -3,7 +3,16 @@ import { readFileSync } from "node:fs";
 import type { ProvDocument } from "@inflexa-ai/tsprov";
 import { createProvDocumentModel, defaultProvDigest, PROV_UNIFY_OPTIONS, type ProvDocumentModel } from "../document.js";
 import { applyProvEvent, applyProvEventDelta, type ProvEvent } from "../events.js";
-import { computeLineage, computeReachable, deriveLineageModel, findFileEntity, type LineageEdge, type LineageEdgeKind, type LineageModel } from "../lineage.js";
+import {
+    computeLineage,
+    computeReachable,
+    deriveLineageModel,
+    findFileEntity,
+    type LineageActivityNode,
+    type LineageEdge,
+    type LineageEdgeKind,
+    type LineageModel,
+} from "../lineage.js";
 import { keepAllTexts, type PhiFilter } from "../phi_filter.js";
 import type { ProvActor, ProvCallRef, ProvCommandRef, ProvDownloadSource, ProvFileRef, ProvModelId, ProvStepRef } from "../types.js";
 import { parseProvJson, storedDocument } from "./prov-json.js";
@@ -822,6 +831,17 @@ describe("deriveLineageModel — tolerance", () => {
         expect(Object.keys(versionNode)).toEqual(["kind", "qn", "label"]);
     });
 
+    test("a label and a role with a language give their text", () => {
+        const json = JSON.stringify({
+            prefix: { inflexa: "https://inflexa.ai/prov#" },
+            agent: { "inflexa:agent-1": { "prov:label": { $: "Ana", lang: "en" } } },
+            used: { "inflexa:used-1": { "prov:activity": "inflexa:cmd-1", "prov:entity": "inflexa:file-1", "prov:role": { $: "script", lang: "en" } } },
+        });
+        const model = deriveLineageModel(json)._unsafeUnwrap();
+        expect(nodeOf(model, "inflexa:agent-1")?.label).toBe("Ana");
+        expect(edgeOf(model, "inflexa:used-1")?.role).toBe("script");
+    });
+
     test("a statement kind outside the seven is skipped, not an error", () => {
         const doc = parseProvJson(removalJson);
         doc["agent"] = { "inflexa:agent-system": {}, "inflexa:agent-model-x": {} };
@@ -1166,6 +1186,71 @@ describe("a file with an identity", () => {
         const callQn = `inflexa:call-${defaultProvDigest("t1|call-read")}`;
         expect(nodeOf(lineage, callQn)).toMatchObject({ activity: "file_tool", tool: "read_file" });
         expect(qns(computeLineage(lineage, [provModel.fileQName(reference)], { direction: "forward" }))).toContain(callQn);
+    });
+
+    test("the edge to the script of a command and of a script run has the role, and each other edge has none", () => {
+        const [script, data] = ["scripts/de.R", "output/x.csv"].map((name) => ({ path: `runs/r1/s1/${name}`, hash: last.hash, identity, size: 1 }) as const);
+        const ran = provModel.freshDocument({ analysisId: "a1" });
+        const reads = [script, data].map((file) => ({ ...file, source: "artifact" }) as const);
+        applyProvEvent(provModel, ran, {
+            type: "command_executed",
+            ...by,
+            model,
+            step: stepRef,
+            command: {
+                kind: "command",
+                callKey: "1".repeat(64),
+                command: "Rscript de.R",
+                exitCode: 0,
+                scriptPath: script.path,
+                outputs: [last],
+                inputs: reads,
+            },
+        });
+        applyProvEvent(provModel, ran, {
+            type: "script_run",
+            ...by,
+            model,
+            script: { callKey: "2".repeat(64), invocationId: "c1", script, reads: [reads[1]], writes: [], tools: [], ok: true },
+        });
+        const { edges } = modelFrom(ran);
+        const roles = edges.filter(({ role }) => role !== undefined).map(({ kind, to, role }) => [kind, to, role]);
+
+        const toScript = ["used", provModel.fileQName(script), "script"];
+        expect(roles).toEqual([toScript, toScript]);
+        expect(edges.filter(({ to }) => to === provModel.fileQName(data)).map((edge) => Object.keys(edge))).toEqual([
+            ["id", "kind", "from", "to"],
+            ["id", "kind", "from", "to"],
+        ]);
+    });
+
+    test.each<[string, ProvCommandRef["programs"], LineageActivityNode["programs"]]>([
+        ["a pipe", ["sh", "samtools", "samtools"], ["samtools", "sh"]],
+        ["one program", ["Rscript"], ["Rscript"]],
+        ["two programs with the names of the two statuses", ["unknown", "none"], ["none", "unknown"]],
+        ["a program with the name `unknown`, beside another one", ["unknown", "sh"], ["sh", "unknown"]],
+        ["no program", [], []],
+        ["a host that did not see them", "unknown", "unknown"],
+        ["a recorder that does not ask", undefined, undefined],
+    ])("the programs of a command: %s", (_name, programs, expected) => {
+        const ran = provModel.freshDocument({ analysisId: "a1" });
+        applyProvEvent(provModel, ran, {
+            type: "command_executed",
+            ...by,
+            model,
+            step: stepRef,
+            command: { kind: "command", command: "x", exitCode: 0, programs, outputs: [last], inputs: [] },
+        });
+        const commands = modelFrom(ran).nodes.filter((node) => node.kind === "activity" && node.activity === "command");
+        const node: LineageActivityNode = {
+            kind: "activity",
+            qn: provModel.commandQName(stepRef, [last]),
+            activity: "command",
+            label: "x",
+            command: "x",
+            exitCode: 0,
+        };
+        expect(commands).toStrictEqual([expected === undefined ? node : { ...node, programs: expected }]);
     });
 
     test("a walk from a file that two calls wrote reaches the two calls", () => {
