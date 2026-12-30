@@ -17,10 +17,9 @@ name: Release Bump
 # release starts the moment the operator clicks Run workflow.
 #
 # Nothing here weakens the release gate. The bump commit runs main's test and
-# lint like any other commit (test.yml skips its suites only when a real run
-# already tested the content below the version change), and release.yml,
-# release-harness.yml, and release-prov-kernel.yml each refuse to ship until
-# that commit's own checks report success. Only the human round-trip is removed.
+# lint like any other commit, and release.yml, release-harness.yml, and
+# release-prov-kernel.yml each refuse to ship until that commit's own checks
+# report success. Only the human round-trip is removed.
 #
 # This workflow publishes nothing itself. It moves a version field, and the
 # existing per-component release workflow reacts to that push exactly as it does
