@@ -7,11 +7,13 @@
  * right to one gets none of its content through the agent, also from an older message.
  */
 
+import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
 import type { LanguageModelMiddleware, ModelMessage } from "ai";
 import { z } from "zod";
 
-import { attachedOf, UNSAFE_NOTE, type TurnReference } from "../contracts/turn-references.js";
-import { LiveViewSchema, viewWith, type FileView, type LiveView } from "../contracts/view.js";
+import { attachedOf, MAX_VIEW_TEXT_CHARS, UNSAFE_NOTE, type TurnReference, type ViewTurnReference } from "../contracts/turn-references.js";
+import { LiveViewSchema, VIEW_VERSION, viewWith, type FileView, type LiveView } from "../contracts/view.js";
+import { safeParseJsonAs } from "../lib/parse-json.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import {
@@ -22,10 +24,22 @@ import {
     isSyntheticUserMessage,
     OPEN_VIEW_KEY,
     type ContextKind,
+    type ContextRecordMeta,
 } from "../memory/ai-sdk-message-storage.js";
 import { WITHHELD_PINS } from "../workspace/pinned-findings.js";
 import type { DecisionSession, ReadAccess } from "../workspace/read-access.js";
-import { formatOpenView, formatTurnReferences, pathsOfReference, pathsOfView, WITHHELD_VIEW } from "./turn-references.js";
+import { formatOpenView, formatTurnReferences, parseStoredTurnReferences, pathsOfReference, pathsOfView, WITHHELD_VIEW } from "./turn-references.js";
+
+function viewMetadata(view: ViewTurnReference, viewPaths: readonly string[], inboxItemId?: string): ContextRecordMeta {
+    return {
+        inboxItemId,
+        viewPaths,
+        openView: view.active?.view,
+        besideView: view.active?.compare?.view,
+        openViewIsCut: view.cut.includes(UNSAFE_NOTE),
+        showsBeside: view.showsBeside,
+    };
+}
 
 /** The records that come after a user message: what the person attached, and what the app showed. */
 export function referenceRecords(references: readonly TurnReference[], inboxItemId?: string): ModelMessage[] {
@@ -34,22 +48,55 @@ export function referenceRecords(references: readonly TurnReference[], inboxItem
     const item = inboxItemId === undefined ? {} : { inboxItemId };
     return [
         ...(attached.length === 0 ? [] : [contextRecordMessage("turn-references", formatTurnReferences(attached), item)]),
-        ...(view === undefined
-            ? []
-            : [
-                  contextRecordMessage("open-view", formatOpenView(view), {
-                      ...item,
-                      viewPaths: pathsOfReference(view),
-                      openView: view.active?.view,
-                      besideView: view.active?.compare?.view,
-                      openViewIsCut: view.cut.includes(UNSAFE_NOTE),
-                      showsBeside: view.showsBeside,
-                  }),
-              ]),
+        ...(view === undefined ? [] : [contextRecordMessage("open-view", formatOpenView(view), viewMetadata(view, pathsOfReference(view), inboxItemId))]),
     ];
 }
 
+function viewFromPrompt(text: string, record: NonNullable<ReturnType<typeof contextRecordOf>>): ViewTurnReference | undefined {
+    const body = text.slice(text.lastIndexOf("\n") + 1);
+    if (body.length > MAX_VIEW_TEXT_CHARS) return undefined;
+    try {
+        const parsed = safeParseJsonAs(body, z.looseObject({}));
+        const active = parseUnknownRecord(parsed.data?.active);
+        if (active === undefined) return undefined;
+        // The text can omit required null values. Restore the typed sides before validating the view.
+        const beside = parseUnknownRecord(active.compare);
+        const compare = beside === undefined ? active.compare : { ...beside, view: record.besideView ?? beside.view };
+        const [view] =
+            parseStoredTurnReferences([
+                {
+                    ...parsed.data,
+                    kind: "view",
+                    version: VIEW_VERSION,
+                    showsBeside: record.showsBeside,
+                    active: { ...active, view: record.openView ?? active.view, compare },
+                },
+            ]) ?? [];
+        return view?.kind === "view" ? view : undefined;
+    } catch (error) {
+        if (error instanceof SyntaxError) return undefined;
+        throw error;
+    }
+}
+
 const WITHHELD_TEXTS: Partial<Record<ContextKind, string>> = { "open-view": WITHHELD_VIEW, "pinned-findings": WITHHELD_PINS };
+
+function viewRecordForModel(
+    message: LanguageModelV4Prompt[number],
+    record: NonNullable<ReturnType<typeof contextRecordOf>>,
+    paths: readonly string[],
+    readable: ReadonlySet<string>,
+): LanguageModelV4Prompt[number] | undefined {
+    if (message.role !== "user") return undefined;
+    const texts = message.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+    if (!texts.some((text) => text.includes('"chosen":'))) return message;
+    const text = texts.join("\n");
+    const view = viewFromPrompt(text, record);
+    if (view === undefined || !pathsOfReference(view).every((path) => readable.has(path))) return undefined;
+    const checked = formatOpenView(view);
+    const { providerOptions } = contextRecordMessage("open-view", checked, viewMetadata(view, paths, record.inboxItemId));
+    return { ...message, content: [{ type: "text", text: checked }], providerOptions: { ...message.providerOptions, ...providerOptions } };
+}
 
 /** The middleware that withholds each record with a path that the session cannot read. A failed decision, and a record that names no list of paths, withhold it too. */
 export function contextRecordGuard(reader: Reader): LanguageModelMiddleware {
@@ -65,8 +112,15 @@ export function contextRecordGuard(reader: Reader): LanguageModelMiddleware {
             );
             const prompt = params.prompt.map((message, index) => {
                 const record = records[index];
-                const withheld = record && WITHHELD_TEXTS[record.kind];
-                if (withheld === undefined || pathsOfRecord(record)?.every((path) => readable.has(path)) === true) return message;
+                if (record === undefined) return message;
+                const withheld = WITHHELD_TEXTS[record.kind];
+                if (withheld === undefined) return message;
+                const paths = pathsOfRecord(record);
+                if (paths?.every((path) => readable.has(path)) === true) {
+                    if (record.kind !== "open-view") return message;
+                    const checked = viewRecordForModel(message, record, paths, readable);
+                    if (checked !== undefined) return checked;
+                }
                 // The metadata of a view holds its sides too.
                 const { [OPEN_VIEW_KEY]: _view, [BESIDE_VIEW_KEY]: _beside, ...metadata } = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE] ?? {};
                 const providerOptions = { ...message.providerOptions, [HARNESS_PROVIDER_NAMESPACE]: metadata };
@@ -93,7 +147,12 @@ export async function readOpenViews(
     if (record === undefined) return undefined;
     const paths = pathsOfRecord(record);
     const isReadable = paths !== undefined && (await canReadEach({ readAccess, session }, paths));
-    const views = [record.openView, record.besideView].flatMap((view) => (isReadable && view !== undefined && "source" in view ? [view] : []));
+    const views = [record.openView, record.besideView].flatMap<FileView>((view) => {
+        if (!isReadable || view === undefined || !("source" in view)) return [];
+        if (view.kind !== "table") return [view];
+        const { chosen: _chosen, ...table } = view;
+        return [table];
+    });
     return { views, isCut: record.openViewIsCut === true, showsBeside: record.showsBeside === true };
 }
 
