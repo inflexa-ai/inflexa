@@ -34,10 +34,10 @@ A `bar`, `stacked-bar`, `normalized-bar`, or `lollipop` without `y`, or a `pie` 
 - **WHEN** every filtered row lacks a required category or a numeric position
 - **THEN** the builder refuses the chart and gives the reason
 
-#### Scenario: A text Position column
+#### Scenario: Numeric positions beside a nonnumeric cell
 
-- **WHEN** a lollipop that counts rows uses a typed text Position column
-- **THEN** the builder refuses the chart and asks for a numeric Position column
+- **WHEN** a lollipop counts numeric positions in a column that also has a nonnumeric cell
+- **THEN** it counts the numeric positions and includes the nonnumeric row in the count of skipped rows
 
 #### Scenario: Row limit
 

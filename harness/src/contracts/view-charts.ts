@@ -185,6 +185,8 @@ export type AxisScale = "linear" | "log" | "neg_log10";
  * What a person selects. A press on one mark selects its `row`, or each row with its value in one role (`values`) or with a
  * number in its bin (`range`), in the `group` of a second role. A drag selects a box or a lasso on the `plane` of the two
  * axes, or a range of `x`.
+ *
+ * When the facts give a count, use `countMarkRuleOf` for presses and `countArea` for the position range of a counted stem.
  */
 export type ChartSelection = {
     readonly press: "row" | ({ readonly group?: string } & ({ readonly values: string } | { readonly range: string }));
