@@ -1,7 +1,9 @@
+# chart-settings Specification
+
 ## Purpose
 A person and the agent set a chart with the same words. This capability gives one table of the chart types: the columns that each one takes, the settings that it draws, and what a person can select on it.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: One table describes each chart type
 
@@ -99,12 +101,12 @@ A stored view, the view that a person has open, and a card MUST NOT be refused f
 
 ### Requirement: The agent reads from the table what a chart can do
 
-The descriptions of the axes, the look, and the names of the points MUST list for each setting the types that draw it, made from the table. They MUST be the same text in each request.
+The descriptions of the axes and the look MUST name the types that draw at most one of their settings, and the description of the names MUST name the types that draw them. The lists MUST come from the table. They hold no more, because each request carries them, and a refusal gives the settings of any other type. They MUST be the same text in each request.
 
 #### Scenario: The schema of a call
 
 - **WHEN** the agent gets the schema of `look`
-- **THEN** the description of the look names the types that draw an opacity
+- **THEN** the description of the look says that a heatmap draws only the text size
 
 ### Requirement: Each chart has one selection
 
