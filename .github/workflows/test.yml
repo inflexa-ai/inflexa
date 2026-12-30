@@ -68,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3]
     defaults:
       run:
         working-directory: cli
@@ -106,9 +106,10 @@ jobs:
           bun run kernel:local
 
       # The parts work as in the `harness-part` job below. The workers of a part share no module
-      # state, no database, and no port, because the preload gives each process its own.
+      # state, no database, and no port, because the preload gives each process its own. Some
+      # tests start two servers and use a core for 3 seconds, thus two workers and not four.
       - name: Run tests
-        run: bun test --parallel=4 --no-isolate --shard=${{ matrix.part }}/${{ strategy.job-total }} --timings=test-timings.json
+        run: bun test --parallel=2 --no-isolate --shard=${{ matrix.part }}/${{ strategy.job-total }} --timings=test-timings.json
 
   # See the comment of the `harness` job.
   cli:
@@ -131,8 +132,8 @@ jobs:
           fi
           passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
             --jq '[.jobs[] | select(.name | startswith("test (cli, part ")) | select(.conclusion == "success")] | length')
-          echo "$passed of 2 parts passed"
-          [ "$passed" -eq 2 ]
+          echo "$passed of 3 parts passed"
+          [ "$passed" -eq 3 ]
 
   # The Local files of a project run on native Windows. The suites of the SQLite
   # layer, of the path forms, of the staging module, and of the keys of files
@@ -182,7 +183,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        # The part `drawings` has the tests of one folder, and the numbered parts have each other test.
+        part: ["1/3", "2/3", "3/3", drawings]
     defaults:
       run:
         working-directory: harness
@@ -240,25 +242,32 @@ jobs:
       # Bun cuts the sorted list of test files into parts of equal time, thus each
       # file runs in exactly one part. A file that test-timings.json does not name
       # counts with the median time. An old number makes the parts uneven, but it
-      # never drops a file. A drawing keeps a core busy for seconds, thus there are no
-      # more workers than cores: with six, the drawings passed the limit of a test. To
-      # write the numbers again, remove the file, then run
+      # never drops a file. To write the numbers again, remove the file, then run
       # `bun run test:full --timings=test-timings.json --update-timings`.
       - name: Run tests
-        run: bun test --parallel=4 --no-isolate --shard=${{ matrix.part }}/${{ strategy.job-total }} --timings=test-timings.json
+        if: matrix.part != 'drawings'
+        env:
+          PART: ${{ matrix.part }}
+        run: bun test --parallel=4 --no-isolate --shard="$PART" --timings=test-timings.json --path-ignore-patterns='src/tools/display/test/**'
+
+      # A drawing uses a core for up to 4 seconds of the 5 that a test has. Four of them at one
+      # time share the cores of the runner and pass the limit, thus they get two workers.
+      - name: Run the tests of the drawings
+        if: matrix.part == 'drawings'
+        run: bun test --parallel=2 --no-isolate --timings=test-timings.json src/tools/display/test/
 
       # The input-scan container decoder is a Python file, and
       # bun:test cannot reach it. Pinned into a venv put on PATH, so `test:python`
       # resolves the same pytest here as on a developer machine.
       - name: Set up Python tooling
-        if: matrix.part == 1
+        if: matrix.part == '1/3'
         run: |
           python3 -m venv .venv
           .venv/bin/pip install --quiet --disable-pip-version-check pytest==8.4.1
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run Python tests
-        if: matrix.part == 1
+        if: matrix.part == '1/3'
         run: bun run test:python
 
   # The ruleset of main and the release workflows wait for the name of this job.
