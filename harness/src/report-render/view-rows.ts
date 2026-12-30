@@ -117,8 +117,24 @@ export function chartParts(chart: ViewChart): ChartParts {
         genes: undefined,
         orientation: undefined,
         eventIs: undefined,
+        positive: undefined,
+        aggregate: undefined,
     };
-    const { type, trees, thresholds, arrangement, tests, track, donut, genes, orientation, eventIs: _eventIs, ...encoding } = { ...absent, ...chart };
+    const {
+        type,
+        trees,
+        thresholds,
+        arrangement,
+        tests,
+        track,
+        donut,
+        genes,
+        orientation,
+        eventIs: _eventIs,
+        positive: _positive,
+        aggregate: _aggregate,
+        ...encoding
+    } = { ...absent, ...chart };
     return { type, trees, thresholds, arrangement, tests, track, donut, genes, orientation, encoding };
 }
 

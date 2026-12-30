@@ -44,20 +44,32 @@ const chartMember = ViewChartSchema.nullish();
 
 type ChartColumn = "x" | "y" | "group" | "color";
 
+function calculatedAxisOf(chart: ViewChart | null, axis: "x" | "y"): string | undefined {
+    switch (chart?.type) {
+        case "km":
+            return axis === "y" && chart.event !== undefined ? JSON.stringify(["km", chart.event, [...new Set(chart.eventIs)].sort()]) : undefined;
+        case "qq":
+            return chart.p === undefined ? undefined : JSON.stringify(["qq", chart.p]);
+        case "roc":
+            return chart.score === undefined ? undefined : JSON.stringify(["roc", chart.score, chart.class, chart.positive]);
+        case "line":
+            return axis === "y" ? chart.aggregate : undefined;
+        default:
+            return undefined;
+    }
+}
+
 function endedInTable(open: ViewOf<"table">, asked: Members): object {
     const ended: Record<string, unknown> = {};
     let settings: object = {};
     const chart = chartMember.parse(asked.chart);
     if (chart !== undefined) {
         const columnsOf = (one: ViewChart | null): Partial<Readonly<Record<ChartColumn, string>>> => one ?? {};
-        // The event and its values decide what the y axis of a calculated Kaplan-Meier curve shows.
-        const eventOf = (one: ViewChart | null): string | undefined =>
-            one?.type === "km" && one.event !== undefined ? JSON.stringify([one.event, [...new Set(one.eventIs)].sort()]) : undefined;
         const isOther = (column: ChartColumn): boolean => columnsOf(chart)[column] !== columnsOf(open.chart)[column];
         const isOtherType = chart?.type !== open.chart?.type;
         const showsLogarithm = (one: ViewChart | null, axis: "x" | "y"): boolean => one !== null && chartScale(one.type, axis) === "neg_log10";
         const other = (["x", "y"] as const).flatMap((axis) => {
-            const isOtherColumn = isOther(axis) || (axis === "y" && eventOf(chart) !== eventOf(open.chart));
+            const isOtherColumn = isOther(axis) || calculatedAxisOf(chart, axis) !== calculatedAxisOf(open.chart, axis);
             if (!isOtherType && !isOtherColumn) return [];
             const free: { min: null; max: null; log: boolean; title?: null } = { min: null, max: null, log: false };
             // A title names the values that the axis shows, and a log axis shows the values of the column too.

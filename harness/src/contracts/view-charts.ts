@@ -406,17 +406,21 @@ export const VIEW_CHARTS = {
     qq: {
         chart: z
             .strictObject({
-                type: z
-                    .literal("qq")
-                    .describe(
-                        "One row for each p value. For a larger table, compute the quantiles first, then keep each p under 0.01 and a random sample of the others.",
-                    ),
-                x: numbers("Expected -log10(P)", "The quantile under the null hypothesis.", "The expected -log10(p)."),
-                y: numbers("Observed -log10(P)", "The quantile of the test at the same rank.", "The observed -log10(p)."),
+                type: z.literal("qq").describe("Give `p` to calculate the quantiles from p values, or give the finished coordinates in `x` and `y`."),
+                p: pValues("Raw or adjusted p values strictly between 0 and 1.", "Calculate the expected and observed -log10(p) from this column.").optional(),
+                x: numbers("Expected -log10(P)", "The quantile under the null hypothesis.", "The expected -log10(p).").optional(),
+                y: numbers("Observed -log10(P)", "The quantile of the test at the same rank.", "The observed -log10(p).").optional(),
                 low: numbers("Lower limit", "The lower end of the band under the null hypothesis.", "The lower limit of the band, with `high`.").optional(),
                 high: numbers("Upper limit", "The upper end of the band under the null hypothesis.").optional(),
             })
-            .refine(bothLimits, LONE_LIMIT),
+            .refine(bothLimits, LONE_LIMIT)
+            .refine(
+                ({ p, x, y, low, high }) => (p === undefined ? x !== undefined && y !== undefined : [x, y, low, high].every((field) => field === undefined)),
+                {
+                    message: "Give `p` for raw p values or `x` and `y` for finished coordinates. The band goes with finished coordinates.",
+                    path: ["p"],
+                },
+            ),
         settings: [...titles, ...limits.x, ...limits.y, ...points, "look.hideGuides", "look.hideGrid", "look.textSize"],
         selection: { press: "row", area: "plane" },
     },
@@ -441,12 +445,27 @@ export const VIEW_CHARTS = {
         selection: { press: "row", area: "plane" },
     },
     roc: {
-        chart: z.strictObject({
-            type: z.literal("roc").describe("One row for each cut of each curve."),
-            x: numbers("False positive rate", "1 minus the specificity.", "The false positive rate."),
-            y: numbers("True positive rate", "The sensitivity.", "The true positive rate."),
-            group: groups("Group", "One curve for each value.", "The curve. Put the AUC into its name.").optional(),
-        }),
+        chart: z
+            .strictObject({
+                type: z.literal("roc").describe("Give `score`, `class`, and `positive` for raw rows, or `x` and `y` for a finished curve."),
+                score: numbers("Score", "A higher score indicates the positive class.").optional(),
+                class: groups("Class", "The observed class of each row.").optional(),
+                positive: nonEmpty.optional().describe("The exact text of the positive class, for example `1` for the number 1. Read the class values first."),
+                x: numbers("False positive rate", "1 minus the specificity.", "The false positive rate.").optional(),
+                y: numbers("True positive rate", "The sensitivity.", "The true positive rate.").optional(),
+                group: groups("Group", "One finished curve for each value.", "The curve. Put the AUC into its name.").optional(),
+            })
+            .refine(
+                ({ score, class: observed, positive, x, y, group }) =>
+                    score === undefined && observed === undefined && positive === undefined
+                        ? x !== undefined && y !== undefined
+                        : score !== undefined && observed !== undefined && positive !== undefined && x === undefined && y === undefined && group === undefined,
+                { message: "Give `score`, `class`, and the positive class value in `positive`, or give `x` and `y` for a finished curve.", path: ["positive"] },
+            )
+            .refine(({ score, class: observed }) => score === undefined || score !== observed, {
+                message: "Give different columns for `score` and `class`.",
+                path: ["class"],
+            }),
         settings: [...titles, "look.textSize"],
         selection: { press: { values: "group" } },
     },
@@ -549,10 +568,11 @@ export const VIEW_CHARTS = {
     },
     line: {
         chart: z.strictObject({
-            type: z.literal("line").describe("One row for each point of each line."),
+            type: z.literal("line").describe('One row for each point of each line, or repeated measurements with `aggregate: "mean"`.'),
             x: places("X", "The horizontal axis, numeric or categorical."),
             y: places("Y", "The vertical axis, numeric or categorical."),
             group: groups("Group", "One line for each value.", "The line.").optional(),
+            aggregate: z.literal("mean").optional().describe("Draw the mean of the numeric y values at each x in each group."),
         }),
         settings: [...titles, ...limits.x, "axes.x.log", ...limits.y, "axes.y.log", "look.opacity", "look.hiddenGroups", "look.hideGrid", "look.textSize"],
         selection: { press: { values: "group" } },
