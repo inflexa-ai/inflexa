@@ -53,11 +53,9 @@ import {
 import { agentProviderInner, currentAgentModels } from "../agent_switch.ts";
 import { modelKeyValue } from "../../customization/credentials.ts";
 import { resolveModelConnection, type AgentEffort, type AgentName, type ResolvedHarnessConfig, type ResolvedModelConnection } from "../config.ts";
-import { Bus } from "../../../lib/bus.ts";
 import { present } from "../../../lib/present.ts";
-import type { StampedEvent } from "../../../types/events.ts";
-import { buildChatSession } from "../turn.ts";
 import { freshDb } from "../../../test_support/db.ts";
+import { buildAgentSession } from "../../../test_support/builders.ts";
 import { captureLog } from "../../../test_support/log_capture.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 
@@ -346,7 +344,6 @@ function recordingSeams(calls: string[]): BootSeams {
             calls.push("backfillMessageIds");
             return okAsync({ rows: 0, ids: 0 });
         },
-        liveWorkflowIds: () => okAsync([]),
         registerNotificationSweep: () => {
             calls.push("registerNotificationSweep");
         },
@@ -403,6 +400,7 @@ describe("bootHarnessRuntime", () => {
         // that agent). Roles on the same model AND effort share ONE inner. The default efforts
         // differ, thus the roles do not share here.
         expect(runtime.conversation.model).toBe("claude-test-model");
+        expect(runtime.conversation.provider.bind({ session: buildAgentSession(), live: false }).providerSlug).toBe("anthropic");
         expect(runtime.sandbox.model).toBe("claude-test-model");
         expect(agentProviderInner(runtime.conversation.provider)).not.toBe(agentProviderInner(runtime.sandbox.provider));
         // The assembled conversation agent + its agent provider are on the handle (the chat turn drives
@@ -1421,28 +1419,6 @@ describe("bootHarnessRuntime — the usage-recorder seam", () => {
         expect(lastCore?.usageRecorder).toBeDefined();
         expect(lastChatTurns).not.toBeNull();
         expect(runtime.chatTurns === lastChatTurns).toBe(true);
-    });
-
-    test.each([
-        ["the turn that was live before the launch names no model", ["turn-old"], [null, "anthropic/m"]],
-        ["a failed read of the live workflows names no model", null, [null, null]],
-    ])("%s", async (_name, live, models) => {
-        const liveWorkflowIds: BootSeams["liveWorkflowIds"] = () => (live === null ? errAsync(new Error("no database")) : okAsync(live));
-        await awaitOk(bootHarnessRuntime({ seams: { ...recordingSeams([]), liveWorkflowIds }, config: testConfig() }));
-        const recorded: unknown[] = [];
-        const listen = (event: StampedEvent): void => void (event.type === "prov.report_previewed" && recorded.push(event.model));
-        Bus.on("inflexa", listen);
-        onTestFinished(() => void Bus.off("inflexa", listen));
-
-        for (const turnId of ["turn-old", "turn-new"]) {
-            await lastCore?.onTurnStarted?.({ analysisId: "a1", threadId: "t1", turnId, origin: "user" });
-            lastCore?.provenance?.emitSessionEvent?.(
-                { type: "preview", analysisId: "a1", threadId: "t1", documentHash: "h", by: { model: "m" } },
-                { ...buildChatSession("a1", "p1", "t1"), turnId },
-            );
-        }
-
-        expect(recorded).toEqual(models);
     });
 
     test("a turn that a recovery runs after a restart gets the local credential", async () => {

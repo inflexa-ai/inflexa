@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { fixedTurnAgent, type AgentDefinition, type AgentSession, type ChatProvider, type ChatTurns, type RunProvenanceEvent } from "@inflexa-ai/harness";
 
-import { repliesOf } from "../../../test_support/prov_events.ts";
 import { createRunProvenanceEmitter } from "../prov_bridge.ts";
 import { buildChatSession, runChatTurn } from "../turn.ts";
 import {
@@ -76,7 +75,7 @@ function setup(
         sandbox: createSwappableProvider(fakeProvider(sel(models.sandbox))),
         observer: createSwappableProvider(fakeProvider(sel(models.observer))),
     };
-    const emitRunEvent = createRunProvenanceEmitter(repliesOf("anthropic"));
+    const emitRunEvent = createRunProvenanceEmitter();
     let rebuilds = 0;
 
     installAgentSwitch({

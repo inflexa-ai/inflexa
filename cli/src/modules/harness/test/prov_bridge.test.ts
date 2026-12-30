@@ -2,14 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { Buffer } from "node:buffer";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { ArtifactManifestEntry, ArtifactRegistrationInput, RunProvenanceEvent, SessionProvenanceEvent } from "@inflexa-ai/harness";
+import type { ArtifactManifestEntry, ArtifactRegistrationInput, RunProvenanceEvent } from "@inflexa-ai/harness";
 
 import { Bus } from "../../../lib/bus.ts";
 import { env } from "../../../lib/env.ts";
 import { captureBusEvents } from "../../../test_support/bus_spy.ts";
 import { buildAgentSession } from "../../../test_support/builders.ts";
 import { fakeCollector, type FakeProducer } from "../../../test_support/fake_collector.ts";
-import { repliesOf } from "../../../test_support/prov_events.ts";
 import type { StampedEvent } from "../../../types/events.ts";
 import type { ProvModelId } from "../../../types/prov.ts";
 import { provModel } from "../../prov/document.ts";
@@ -38,11 +37,11 @@ const inputEvents = (): InputEvent[] => busEvents().filter((e: StampedEvent): e 
 const noSession = buildAgentSession();
 
 const PROVIDER = "anthropic";
-const BY = { model: "claude-test" } as const;
+const BY = { provider: PROVIDER, model: "claude-test" } as const;
 /** {@link BY} as the document names it. */
 const modelId: ProvModelId = "anthropic/claude-test";
 /** A reply of another model than the asked one, and a reply whose model nobody recorded. */
-const MOVED = { model: "claude-small", askedModel: "claude-test" } as const;
+const MOVED = { provider: PROVIDER, model: "claude-small", askedModel: "claude-test" } as const;
 const UNRECORDED = { model: null } as const;
 
 function entry(path: string, hash: string | undefined, size: number): ArtifactManifestEntry {
@@ -51,7 +50,7 @@ function entry(path: string, hash: string | undefined, size: number): ArtifactMa
 
 describe("createBusArtifactRegistry — register", () => {
     test("two entries sharing one producer group into a single command event carrying both outputs", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         // One producer OBJECT shared across both records — the collector's shape for a multi-output command.
         const cmd: FakeProducer = {
             type: "command",
@@ -113,7 +112,7 @@ describe("createBusArtifactRegistry — register", () => {
     });
 
     test("a file-tool write emits a call-generation file event and no command event", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const tool: FakeProducer = { type: "file_tool", by: BY, tool: "write_file", invocationId: "call-9" };
         const input: ArtifactRegistrationInput = {
             resourceId: "an-1",
@@ -140,7 +139,7 @@ describe("createBusArtifactRegistry — register", () => {
     });
 
     test("an edited rendered script emits its render as an earlier version with the template facts, and a run of the render reads that version", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const template = {
             template: "tpl-qc-eda@1.4.0",
             label: "QC",
@@ -181,7 +180,7 @@ describe("createBusArtifactRegistry — register", () => {
 
     test("scenario: Two calls of one step with two models", async () => {
         const run: FakeProducer = { type: "command", by: MOVED, command: "python3 de.py", exitCode: 0, timestamp: "t" };
-        const write: FakeProducer = { type: "file_tool", by: UNRECORDED, tool: "write_file", invocationId: "call-2" };
+        const write: FakeProducer = { type: "file_tool", by: { provider: "openai", model: "m" }, tool: "write_file", invocationId: "call-2" };
         const input: ArtifactRegistrationInput = {
             resourceId: "an-1",
             runId: "run-001",
@@ -197,19 +196,19 @@ describe("createBusArtifactRegistry — register", () => {
             ),
         };
 
-        (await createBusArtifactRegistry(repliesOf(PROVIDER)).register(input, noSession))._unsafeUnwrap();
+        (await createBusArtifactRegistry().register(input, noSession))._unsafeUnwrap();
 
         const moved = { model: "anthropic/claude-small", askedModel: modelId };
         expect(commandEvents()).toMatchObject([moved]);
         expect(fileEvents()).toMatchObject([
             { file: { hash: "sha256:first" }, model: modelId },
             { file: { hash: "sha256:de" }, ...moved },
-            { file: { hash: "sha256:md" }, model: null },
+            { file: { hash: "sha256:md" }, model: "openai/m" },
         ]);
     });
 
     test("a leaf entry (no collector record) emits no command event and keeps step generation", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const input: ArtifactRegistrationInput = {
             resourceId: "an-1",
             runId: "run-001",
@@ -232,7 +231,7 @@ describe("createBusArtifactRegistry — register", () => {
     });
 
     test("an intra-step artifacts read resolves to a command-scoped 'step' input, while a phantom self-read is dropped", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const cmdA: FakeProducer = { type: "command", by: BY, command: "python3 de.py", exitCode: 0, durationMs: 900, timestamp: "t" };
         const cmdB: FakeProducer = { type: "command", by: BY, command: "python3 plot.py", exitCode: 0, durationMs: 300, timestamp: "t" };
         const input: ArtifactRegistrationInput = {
@@ -269,7 +268,7 @@ describe("createBusArtifactRegistry — register", () => {
     });
 
     test("a command input carries the fileId key only when a file id resolved, for a read and for a self-read", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const cmdA: FakeProducer = { type: "command", by: BY, command: "python3 de.py", exitCode: 0, durationMs: 900, timestamp: "t" };
         const cmdB: FakeProducer = { type: "command", by: BY, command: "python3 plot.py", exitCode: 0, durationMs: 300, timestamp: "t" };
         const input: ArtifactRegistrationInput = {
@@ -307,7 +306,7 @@ describe("createBusArtifactRegistry — register", () => {
     });
 
     test("a command carries args, durationMs, and scriptPath as keys only when the collector captured them", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const bare: FakeProducer = { type: "command", by: BY, command: "make", exitCode: 0, timestamp: "t" };
         const full: FakeProducer = { type: "command", by: BY, command: "python3 de.py", args: ["--n", "3"], exitCode: 0, durationMs: 500, timestamp: "t" };
         const input: ArtifactRegistrationInput = {
@@ -335,7 +334,7 @@ describe("createBusArtifactRegistry — register", () => {
     });
 
     test("a step-relative scriptPath is scoped to the analysis output space so the builder can resolve it", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const cmd: FakeProducer = { type: "command", by: BY, command: "python3 scripts/de.py", exitCode: 0, durationMs: 500, timestamp: "t" };
         const input: ArtifactRegistrationInput = {
             resourceId: "an-1",
@@ -353,7 +352,7 @@ describe("createBusArtifactRegistry — register", () => {
     });
 
     test("step-level input_used passes non-artifacts reads through and still skips the step's own artifacts reads", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const input: ArtifactRegistrationInput = {
             resourceId: "an-1",
             runId: "run-001",
@@ -396,7 +395,7 @@ describe("createBusArtifactRegistry — register", () => {
     });
 
     test("a prior read strips to the SAME analysis-relative path the producing run's file event used", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const input: ArtifactRegistrationInput = {
             resourceId: "an-1",
             runId: "run-002",
@@ -416,7 +415,7 @@ describe("createBusArtifactRegistry — register", () => {
     });
 
     test("two analyses that read one project file key one entity, under its canonical path", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const read = { path: "/project/src-1/counts.csv", hash: "sha256:pc", source: "project" as const };
         for (const resourceId of ["an-1", "an-2"]) {
             const input: ArtifactRegistrationInput = {
@@ -445,7 +444,7 @@ describe("createBusArtifactRegistry — register", () => {
     });
 
     test("a read of a file of another analysis keys the entity of its producer, and names that analysis", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const read = { path: "/an-2/runs/run-009/step-x/output/x.csv", hash: "sha256:x", source: "artifact" as const, analysisId: "an-2" };
         const input: ArtifactRegistrationInput = {
             resourceId: "an-1",
@@ -469,7 +468,7 @@ describe("createBusArtifactRegistry — register", () => {
     });
 
     test("a hash-less entry fails registration without emitting, while its siblings still emit", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const input: ArtifactRegistrationInput = {
             resourceId: "an-1",
             runId: "run-001",
@@ -496,7 +495,7 @@ describe("createBusArtifactRegistry — register", () => {
     });
 
     test("a hash-less tracked input fails registration without emitting, while its siblings still emit", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const input: ArtifactRegistrationInput = {
             resourceId: "an-1",
             runId: "run-001",
@@ -530,7 +529,7 @@ describe("createBusArtifactRegistry — register", () => {
     });
 
     test("a zero-entry, zero-input step emits nothing and returns empty arrays", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const input: ArtifactRegistrationInput = {
             resourceId: "an-1",
             runId: "run-001",
@@ -546,7 +545,7 @@ describe("createBusArtifactRegistry — register", () => {
     });
 
     test("a throw from a bus subscriber comes back as a refusal with the message, and no suspend", async () => {
-        const registry = createBusArtifactRegistry(repliesOf(PROVIDER));
+        const registry = createBusArtifactRegistry();
         const input: ArtifactRegistrationInput = {
             resourceId: "an-1",
             runId: "run-001",
@@ -572,7 +571,7 @@ describe("createBusArtifactRegistry — register", () => {
 
 describe("createRunProvenanceEmitter", () => {
     test("run_started maps to prov.run_started, passing startedAtMs through from atMs", () => {
-        const emit = createRunProvenanceEmitter(repliesOf(PROVIDER));
+        const emit = createRunProvenanceEmitter();
         const event: RunProvenanceEvent = {
             type: "run_started",
             analysisId: "an-1",
@@ -594,7 +593,7 @@ describe("createRunProvenanceEmitter", () => {
     });
 
     test("step_completed maps to prov.step_completed, passing completedAtMs + durationMs through", () => {
-        const emit = createRunProvenanceEmitter(repliesOf(PROVIDER));
+        const emit = createRunProvenanceEmitter();
         const event: RunProvenanceEvent = {
             type: "step_completed",
             analysisId: "an-1",
@@ -619,7 +618,7 @@ describe("createRunProvenanceEmitter", () => {
     });
 
     test("step_completed with no durationMs leaves it unset in the outcome", () => {
-        const emit = createRunProvenanceEmitter(repliesOf(PROVIDER));
+        const emit = createRunProvenanceEmitter();
         // The child-error settlement branch carries no durable duration.
         const event: RunProvenanceEvent = {
             type: "step_completed",
@@ -643,13 +642,13 @@ describe("createRunProvenanceEmitter", () => {
     });
 
     test("the provider slug of the connection comes before the id verbatim", () => {
-        createRunProvenanceEmitter(repliesOf("deepseek"))({
+        createRunProvenanceEmitter()({
             type: "step_completed",
             analysisId: "an-1",
             runId: "run-1",
             stepId: "step-de",
             status: "completed",
-            models: [{ model: "some-alias-v2" }],
+            models: [{ provider: "deepseek", model: "some-alias-v2" }],
             atMs: 1_700_000_400_000,
         });
 
@@ -657,7 +656,7 @@ describe("createRunProvenanceEmitter", () => {
     });
 
     test("run_completed maps to prov.run_completed, passing completedAtMs + durationMs through", () => {
-        const emit = createRunProvenanceEmitter(repliesOf(PROVIDER));
+        const emit = createRunProvenanceEmitter();
         const event: RunProvenanceEvent = {
             type: "run_completed",
             analysisId: "an-1",
@@ -687,9 +686,7 @@ function onlyEvent(): StampedEvent {
     return present(busEvents()[0]);
 }
 
-const emitWithSession = createSessionEmit(repliesOf(PROVIDER));
-/** Emit an act of one chat turn. */
-const emitSession = (event: SessionProvenanceEvent): void => emitWithSession(event, { ...noSession, turnId: "turn-1" });
+const emitSession = createSessionEmit();
 
 describe("createSessionEmit", () => {
     test("a created report session carries the thread, the kind, and the parent", () => {
@@ -972,7 +969,7 @@ describe("createProvenanceSeam", () => {
     });
 
     test("the accessor gives the exact installed object, and a null install clears it", () => {
-        const seam = createProvenanceSeam(repliesOf(PROVIDER));
+        const seam = createProvenanceSeam();
 
         installProvenanceSeam(seam);
         // Reference equality is the whole point: the core bag, the run-engine deps, and the chat turn

@@ -1177,12 +1177,13 @@ describe("step-executions: the models of a step", () => {
         ] as const) {
             await seedRunning(pool, runId, stepId);
         }
-        await record("run-keyed", [SONNET_FOR_OPUS, OPUS]);
+        const attributed = { ...SONNET_FOR_OPUS, provider: "anthropic" };
+        await record("run-keyed", [attributed, OPUS]);
         await record("run-keyed", [SONNET], pool, "s2");
         await record("run-keyed-other", [{ model: null }]);
 
         const read = async (runId: string, stepId: string) => (await queryStepModels(pool, runId, stepId))._unsafeUnwrap();
-        expect(await read("run-keyed", "s1")).toEqual([SONNET_FOR_OPUS, OPUS]);
+        expect(await read("run-keyed", "s1")).toEqual([attributed, OPUS]);
         expect(await read("run-keyed", "s2")).toEqual([SONNET]);
         expect(await read("run-keyed", "s3")).toEqual([]);
         expect(await read("run-keyed-other", "s1")).toEqual([{ model: null }]);

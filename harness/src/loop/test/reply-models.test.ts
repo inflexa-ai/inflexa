@@ -9,7 +9,7 @@ import { defineTool, withToolCallRecord } from "../../tools/define-tool.js";
 import { runLoop } from "../run-loop.js";
 
 /** Run one script, and give the model of each call as the call and its record saw it, and the models of each reply. */
-async function modelsOf(script: readonly ScriptedReply[], askedModel?: string) {
+async function modelsOf(script: readonly ScriptedReply[], askedModel?: string, providerSlug?: string) {
     const called: [string, AnsweredBy][] = [];
     const folded: AnsweredBy[] = [];
     const replies: (readonly AnsweredBy[])[] = [];
@@ -28,7 +28,10 @@ async function modelsOf(script: readonly ScriptedReply[], askedModel?: string) {
     const { provider } = scriptedModel(script, { modelId: "big-5" });
     const agent = { id: "test-agent", systemPrompt: "", model: "big-5", tools: [act], maxIterations: 5 };
     await runLoop(agent, [{ role: "user", content: "go" }], makeSession(), {
-        provider,
+        provider: {
+            ...provider,
+            bind: (binding) => ({ ...provider.bind(binding), providerSlug }),
+        },
         askedModel,
         signal: new AbortController().signal,
         emit: () => undefined,
@@ -126,5 +129,19 @@ describe("the model that wrote a call", () => {
     it("keeps the asked model of the work that the run continues", async () => {
         const { called } = await modelsOf([callTools(act("a")), done], "huge-6");
         expect(called).toEqual({ a: { model: "big-5", askedModel: "huge-6" } });
+    });
+
+    it("records the requested model when the provider is unknown", async () => {
+        const { called, replies } = await modelsOf([callTools(act("a")), done], "vendor/huge-6", "vendor/alias");
+        const by = { model: "big-5", askedModel: "huge-6" };
+        expect(called).toEqual({ a: by });
+        expect(replies[0]).toEqual([by]);
+    });
+
+    it("omits an empty requested model", async () => {
+        const { called, replies } = await modelsOf([callTools(act("a")), done], "vendor/", "vendor");
+        const by = { model: "big-5", provider: "vendor" };
+        expect(called).toEqual({ a: by });
+        expect(replies[0]).toEqual([by]);
     });
 });

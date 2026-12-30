@@ -99,6 +99,8 @@ export type ProviderCall = {
 
 export type AiSdkProviderDeps = ProviderHostPolicy & {
     readonly model: LanguageModelV4;
+    /** The host's provider slug for provenance. If absent, the provider is unknown. */
+    readonly providerSlug?: string;
     readonly capabilities?: Partial<ProviderCapabilities>;
     readonly logger?: Logger;
     /**
@@ -298,6 +300,8 @@ export type AiSdkProviderConfig =
 
 export type ConfiguredAiSdkProviderDeps = ProviderHostPolicy & {
     readonly config: AiSdkProviderConfig;
+    /** The host's provider slug for provenance. If absent, the provider is unknown. */
+    readonly providerSlug?: string;
     readonly logger?: Logger;
 };
 
@@ -912,7 +916,7 @@ export function createAiSdkProvider(deps: AiSdkProviderDeps): ChatProvider {
             }),
         });
         const providerOptions = deps.providerOptionsFor?.({ session: call.session, reasoning });
-        return { model, settings: { ...outputCeiling, reasoning, providerOptions }, telemetry };
+        return { model, providerSlug: deps.providerSlug, settings: { ...outputCeiling, reasoning, providerOptions }, telemetry };
     }
 
     // The provider advertises the guard limit on its own instance, thus a
@@ -1057,6 +1061,7 @@ function refusalFallbackModelOf(config: AiSdkProviderConfig): string | undefined
 
 function providerOfConfig(deps: ConfiguredAiSdkProviderDeps): ChatProvider {
     const config = deps.config;
+    const connection = { ...hostPolicyOf(deps), providerSlug: deps.providerSlug };
     const requestTimeoutMs = config.requestTimeoutMs;
     const effectiveFetch = requestTimeoutMs === undefined ? config.fetch : wrapFetchWithRequestTimeout(config.fetch ?? globalThis.fetch, requestTimeoutMs);
 
@@ -1079,7 +1084,7 @@ function providerOfConfig(deps: ConfiguredAiSdkProviderDeps): ChatProvider {
         const binding = bindingMode !== "off" && getModelCapabilities(config.model).rejectsThinkingDisabled ? bindingMode : undefined;
         return createAiSdkProvider({
             model: provider.chat(config.model),
-            ...hostPolicyOf(deps),
+            ...connection,
             capabilities: { ...pictureDefault, ...config.capabilities },
             logger: deps.logger,
             maxOutputTokens: config.maxOutputTokens,
@@ -1117,7 +1122,7 @@ function providerOfConfig(deps: ConfiguredAiSdkProviderDeps): ChatProvider {
             // factory callable of the package resolves to the same path today,
             // but nothing in the package holds it there.
             model: withStoreDirective(provider.responses(config.model), config.store ?? false),
-            ...hostPolicyOf(deps),
+            ...connection,
             capabilities: { ...pictureDefault, ...config.capabilities },
             logger: deps.logger,
             // The package puts this number on the wire as it is, and it clamps
@@ -1152,7 +1157,7 @@ function providerOfConfig(deps: ConfiguredAiSdkProviderDeps): ChatProvider {
         // The compatible package reads the neutral `reasoning` of the call, thus
         // the seam needs no middleware to carry the depth into its namespace.
         model: provider.chatModel(config.model),
-        ...hostPolicyOf(deps),
+        ...connection,
         capabilities: { ...pictureDefault, ...config.capabilities },
         logger: deps.logger,
         maxOutputTokens: config.maxOutputTokens,

@@ -154,7 +154,7 @@ describe("provider configuration front door", () => {
             model: "claude-opus-4-7",
             fetch: cap.fetch,
         };
-        const deps: ConfiguredAiSdkProviderDeps = { config };
+        const deps: ConfiguredAiSdkProviderDeps = { config, providerSlug: "anthropic" };
         const provider = createConfiguredAiSdkProvider(deps);
 
         const outcome = await drive(provider);
@@ -162,6 +162,7 @@ describe("provider configuration front door", () => {
         expect(outcome.failure).toBeUndefined();
         expect(outcome).toMatchObject({ finishReason: "stop", text: "Hello, world" });
         expect(provider.capabilities.toolCalling).toBe(true);
+        expect(provider.bind({ session: makeSession(), live: false }).providerSlug).toBe("anthropic");
     });
 
     it("constructs a working openai-compatible ChatProvider from the package root", async () => {
@@ -174,13 +175,14 @@ describe("provider configuration front door", () => {
             model: "local-tool-model",
             fetch: cap.fetch,
         };
-        const provider = createConfiguredAiSdkProvider({ config });
+        const provider = createConfiguredAiSdkProvider({ config, providerSlug: "self-hosted" });
 
         const outcome = await drive(provider);
 
         expect(outcome.failure).toBeUndefined();
         expect(outcome).toMatchObject({ finishReason: "stop", text: "Hello, world" });
         expect(provider.capabilities.toolCalling).toBe(true);
+        expect(provider.bind({ session: makeSession(), live: false }).providerSlug).toBe("self-hosted");
     });
 
     it("constructs a working openai ChatProvider from the package root", async () => {
@@ -191,7 +193,7 @@ describe("provider configuration front door", () => {
             model: "gpt-5.1",
             fetch: cap.fetch,
         };
-        const deps: ConfiguredAiSdkProviderDeps = { config };
+        const deps: ConfiguredAiSdkProviderDeps = { config, providerSlug: "openai" };
         const provider = createConfiguredAiSdkProvider(deps);
 
         const outcome = await drive(provider);
@@ -199,6 +201,8 @@ describe("provider configuration front door", () => {
         expect(outcome.failure).toBeUndefined();
         expect(outcome).toMatchObject({ finishReason: "stop", text: "Hello, world" });
         expect(provider.capabilities.toolCalling).toBe(true);
+        expect(provider.bind({ session: makeSession(), live: false }).providerSlug).toBe("openai");
+        expect(provider.withModel?.("gpt-5.2").bind({ session: makeSession(), live: false }).providerSlug).toBe("openai");
     });
 
     it("builds two provider instances over one connection, each carrying its own bound model", async () => {
