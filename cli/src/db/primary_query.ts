@@ -2271,6 +2271,17 @@ export function getProvLogCheckpoint(logId: number): Result<ProvLogCheckpoint | 
 }
 
 /** Exported for the plan test. */
+export const GET_PROV_LOG_CHECKPOINT_AT_SQL = "SELECT tree_size AS treeSize, note FROM prov_log_checkpoints WHERE log_id = ? AND tree_size = ?";
+
+/**
+ * The checkpoint of a log with exactly the size `treeSize`. An append of many leaves has one checkpoint, thus `null` does not
+ * say that the log is smaller than `treeSize`.
+ */
+export function getProvLogCheckpointAt(logId: number, treeSize: number): Result<ProvLogCheckpoint | null, DbError> {
+    return tryQuery("getProvLogCheckpointAt", (conn) => conn.query<ProvLogCheckpoint, [number, number]>(GET_PROV_LOG_CHECKPOINT_AT_SQL).get(logId, treeSize));
+}
+
+/** Exported for the plan test. */
 export const LIST_PROV_LOG_HASHES_SQL = `SELECT j.value AS hash_index, h.hash FROM json_each(?2) j
  LEFT JOIN prov_log_hashes h ON h.log_id = ?1 AND h.hash_index = j.value ORDER BY j.key`;
 

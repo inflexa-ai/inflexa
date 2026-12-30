@@ -4,6 +4,7 @@ import { fstatSync, readdirSync, readSync } from "node:fs";
 import { ok } from "neverthrow";
 
 import { errnoCode } from "../../lib/fs.ts";
+import { present } from "../../lib/present.ts";
 import { freshDb, resetDb } from "../../test_support/db.ts";
 import { stringContaining } from "../../test_support/matchers.ts";
 import { migrations, runMigrations } from "../primary_migrations.ts";
@@ -19,15 +20,18 @@ import {
 } from "../primary_mutation.ts";
 import {
     GET_OPEN_PROV_LOG_SQL,
+    GET_PROV_LOG_CHECKPOINT_AT_SQL,
     GET_PROV_LOG_CHECKPOINT_SQL,
     GET_PROV_LOG_SUBJECT_SQL,
     getProvLogCheckpoint,
     getProvLogSubject,
+    getProvLogCheckpointAt,
     LIST_PROV_LOG_HASHES_SQL,
     LIST_PROV_LOG_LEAVES_SQL,
     LIST_PROV_LOG_PARTS_SQL,
     listProvLogLeaves,
     listProvLogParts,
+    type ProvLogCheckpoint,
     type ProvLogPart,
 } from "../primary_query.ts";
 import { withTransaction } from "../util.ts";
@@ -86,18 +90,27 @@ function insertNext(table: LogTable, change: Row = {}): void {
     insert(table, { ...NEXT[table], ...change });
 }
 
-/** One log with a leaf of `analysis:a` and a leaf of `analysis:b`, each with its entry, and the checkpoint of the size 2. The analysis `c` has no leaf. */
-function insertTwoLeaves(): void {
+function nextId(table: "prov_log_subjects" | "prov_log_payloads"): number {
+    return present(db.query<{ next: number }, []>(`SELECT coalesce(max(id), 0) + 1 AS next FROM ${table}`).get()).next;
+}
+
+/**
+ * One log with a leaf of `analysis:a` and a leaf of `analysis:b`, each with its entry, and the checkpoint of the size 2. The analysis
+ * `c` has no leaf.
+ */
+function insertTwoLeaves(log_id = 1): void {
     for (const id of ["a", "b", "c"]) insertAnalysis(id);
-    insertNext("prov_logs", { id: 1, origin: "log.example/1" });
+    const origin = `log.example/${log_id}`;
+    insertNext("prov_logs", { id: log_id, origin });
     for (const [at, subject] of ["analysis:a", "analysis:b"].entries()) {
+        const subject_id = nextId("prov_log_subjects");
         const subject_key = bytes(at + 1);
-        insertNext("prov_log_subjects", { id: at + 1, subject, subject_key });
-        insertNext("prov_log_leaves", { leaf_index: at, subject_key, subject_seq: 0, prev_leaf_index: -1, prev_leaf_hash: bytes(0) });
-        insertNext("prov_log_payloads", { id: at + 1, leaf_index: at, part: 1, subject_id: at + 1 });
+        insertNext("prov_log_subjects", { id: subject_id, subject, subject_key, log_id });
+        insertNext("prov_log_leaves", { leaf_index: at, subject_key, subject_seq: 0, prev_leaf_index: -1, prev_leaf_hash: bytes(0), log_id });
+        insertNext("prov_log_payloads", { id: nextId("prov_log_payloads"), leaf_index: at, part: 1, log_id, subject_id });
     }
-    for (const hash_index of [0, 1, 2]) insertNext("prov_log_hashes", { hash_index });
-    insertNext("prov_log_checkpoints", { tree_size: 2, note: noteOf("log.example/1", 2) });
+    for (const hash_index of [0, 1, 2]) insertNext("prov_log_hashes", { hash_index, log_id });
+    insertNext("prov_log_checkpoints", { tree_size: 2, note: noteOf(origin, 2), log_id });
 }
 
 /** A database with the rows of {@link insertTwoLeaves}. */
@@ -546,8 +559,8 @@ describe("the erase of a subject", () => {
             const leaf = { subject_key: bytes(12), log_id: 2 };
             insertNext("prov_log_leaves", { ...leaf, leaf_index: 0, kind: "gap", subject_seq: 0, prev_leaf_index: -1, prev_leaf_hash: bytes(0) });
             insertNext("prov_log_leaves", { ...leaf, leaf_index: 1, kind });
-            const { next } = db.query<{ next: number }, []>("SELECT max(id) + 1 AS next FROM prov_log_payloads").get() ?? { next: Number.NaN };
-            for (const leaf_index of [0, 1]) insertNext("prov_log_payloads", { ...noEvent, id: next + leaf_index, leaf_index, log_id: 2, subject_id: 3 });
+            for (const leaf_index of [0, 1])
+                insertNext("prov_log_payloads", { ...noEvent, id: nextId("prov_log_payloads"), leaf_index, log_id: 2, subject_id: 3 });
         }
         const deleteOf = (logId: number, leafIndex: number): void =>
             void db.run("DELETE FROM prov_log_payloads WHERE log_id = ? AND leaf_index = ?", [logId, leafIndex]);
@@ -790,7 +803,7 @@ describe("the relations of the log", () => {
 function insertAnalysis(id: string): void {
     db.run("INSERT OR IGNORE INTO anchors (id, created_at, updated_at, cached_path, marker_written, last_seen) VALUES ('n1', 1, 1, '/a', 1, 1)");
     db.run("INSERT OR IGNORE INTO projects (id, created_at, updated_at, name) VALUES ('p1', 1, 1, 'P1')");
-    db.query("INSERT INTO analyses (id, created_at, updated_at, name, slug, anchor_id, project_id) VALUES (?1, 1, 2, ?1, ?1, 'n1', 'p1')").run(id);
+    db.query("INSERT OR IGNORE INTO analyses (id, created_at, updated_at, name, slug, anchor_id, project_id) VALUES (?1, 1, 2, ?1, ?1, 'n1', 'p1')").run(id);
 }
 
 function insertDocument(analysis_id: string): void {
@@ -884,6 +897,26 @@ describe("the functions of the log", () => {
         expect(appendAt(2)._unsafeUnwrap()).toBe("appended");
         expect(getProvLogCheckpoint(1)._unsafeUnwrap()).toEqual({ treeSize: 3, note: noteOf("log.example/1", 3) });
         expect(getProvLogCheckpoint(2)._unsafeUnwrap()).toBeNull();
+    });
+
+    test("a checkpoint is found only at its exact size in its own log", () => {
+        for (const leaf_index of [2, 3]) {
+            insertNext("prov_log_leaves", { leaf_index, subject_seq: leaf_index - 1, prev_leaf_index: leaf_index === 2 ? 0 : 2 });
+            insertNext("prov_log_payloads", { id: leaf_index + 1, leaf_index, event: `entry e${leaf_index}`, part: 1 });
+        }
+        for (const hash_index of [3, 4, 5, 6]) insertNext("prov_log_hashes", { hash_index });
+        insertNext("prov_log_checkpoints", { tree_size: 4, note: noteOf("log.example/1", 4) });
+        insertTwoLeaves(2);
+
+        const at = (logId: number, treeSize: number): ProvLogCheckpoint | null => getProvLogCheckpointAt(logId, treeSize)._unsafeUnwrap();
+        expect([1, 2, 3, 4, 5].map((size) => at(1, size))).toEqual([
+            null,
+            { treeSize: 2, note: noteOf("log.example/1", 2) },
+            null,
+            { treeSize: 4, note: noteOf("log.example/1", 4) },
+            null,
+        ]);
+        expect([2, 4].map((size) => at(2, size))).toEqual([{ treeSize: 2, note: noteOf("log.example/2", 2) }, null]);
     });
 
     test.each([0, 1, 3])("an append after the size %d writes nothing in a log of the size 2", (size) => {
@@ -1352,6 +1385,7 @@ describe("the query plans of the log", () => {
     test.each([
         ["the open log", GET_OPEN_PROV_LOG_SQL, [], ["SEARCH prov_logs USING PRIMARY KEY (id=?)", "SEARCH prov_logs USING PRIMARY KEY"]],
         ["the newest checkpoint", GET_PROV_LOG_CHECKPOINT_SQL, [1], ["SEARCH prov_log_checkpoints USING PRIMARY KEY (log_id=?)"]],
+        ["the checkpoint of a size", GET_PROV_LOG_CHECKPOINT_AT_SQL, [1, 2], ["SEARCH prov_log_checkpoints USING PRIMARY KEY (log_id=? AND tree_size=?)"]],
         ["the hashes", LIST_PROV_LOG_HASHES_SQL, [1, "[]"], ["SEARCH h USING PRIMARY KEY (log_id=? AND hash_index=?) LEFT-JOIN"]],
         [
             "a subject and its head",

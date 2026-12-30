@@ -1,8 +1,21 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    statSync,
+    symlinkSync,
+    truncateSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 
 import type { ProvLogStore } from "@inflexa-ai/harness";
 import { foldLog } from "@inflexa-ai/harness/provenance/snapshot";
@@ -10,23 +23,26 @@ import { computeCommitment, createKeypairSigner, divideDelta, formatLeafRecord, 
 import { parseEnvelope } from "@inflexa-ai/prov-kernel/dsse";
 import { createMemoryLog, type AppendError } from "@inflexa-ai/prov-kernel/memory_log";
 import { ed25519Signer, formatCheckpoint, leafHash, signNote, storedHashes, storedHashIndex, treeHash, type HashReader } from "@inflexa-ai/tlog";
-import { ok } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { appendProvLog, deleteAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
+import { db } from "../../../db/primary.ts";
 import { getAnalysis, getProvLogSubject, listProvLogHashes, listProvLogLeaves } from "../../../db/primary_query.ts";
 import { env } from "../../../lib/env.ts";
+import * as fs from "../../../lib/fs.ts";
 import { sha256Of } from "../../../lib/hash.ts";
 import { flushLogs } from "../../../lib/log.ts";
 import { present } from "../../../lib/present.ts";
 import { freshDb, insertTestAnalysis, resetDb } from "../../../test_support/db.ts";
 import { buildAnalysis } from "../../../test_support/builders.ts";
 import { captureLog } from "../../../test_support/log_capture.ts";
-import { stringContaining } from "../../../test_support/matchers.ts";
+import { objectContaining, stringContaining } from "../../../test_support/matchers.ts";
 import { signedEntry, signedRecord, verifiedLog } from "../../../test_support/prov_log.ts";
 import { awaitOk } from "../../../test_support/result.ts";
-import { createProvLogStore } from "../log_store.ts";
-import { loadOrGenerateKeypair, resetSigningForTests, type ImportedKeypair } from "../signing.ts";
+import { assertTestSandbox } from "../../../test_support/sandbox.ts";
+import { checkProvAnchor, createProvLogStore } from "../log_store.ts";
+import { loadOrGenerateKeypair, loadPublicKey, resetSigningForTests, type ImportedKeypair } from "../signing.ts";
 
 const CHILD = join(import.meta.dir, "../../../test_support/log_child.ts");
 const A = "0190a000-0000-7000-8000-00000000000a";
@@ -53,6 +69,7 @@ function freshAnalyses(): Database {
 beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), "inflexa-prov-log-"));
     resetSigningForTests(join(dir, "prov_key.json"));
+    removeAnchors();
     conn = freshAnalyses();
     store = createProvLogStore(loadOrGenerateKeypair);
     keypair = await awaitOk(loadOrGenerateKeypair());
@@ -61,9 +78,18 @@ beforeEach(async () => {
 
 afterEach(() => {
     resetDb();
+    removeAnchors();
     resetSigningForTests(null);
     rmSync(dir, { recursive: true, force: true });
 });
+
+function removeAnchors(): void {
+    assertTestSandbox(env.provAnchorDir);
+    rmSync(env.provAnchorDir, { recursive: true, force: true });
+}
+
+/** The message of each line that the log of the CLI has, in order. */
+const textsOf = (lines: string[]): string[] => lines.flatMap((line) => JSON.parseWith(line, z.object({ msg: z.string() }))?.msg ?? []);
 
 type Fields = Partial<Parameters<typeof signedEntry>[1]> & { eventId: string };
 /** A signed entry of the analysis `A` in the log of the test. */
@@ -185,8 +211,7 @@ describe("the append", () => {
         await log.stop();
         const reason = `the database ${realpathSync(env.dbPath)} has the journal mode delete and no WAL`;
         const text = `The provenance log in ${dirname(env.dbPath)} does not go on, because a write to its database failed: ${reason}. New provenance waits and is not lost.`;
-        const texts = log.lines.map((line) => JSON.parseWith(line, z.object({ msg: z.string() }))?.msg);
-        expect(texts.filter((said) => said?.startsWith("The provenance log in"))).toEqual([text, text]);
+        expect(textsOf(log.lines).filter((said) => said.startsWith("The provenance log in"))).toEqual([text, text]);
         expect(size()).toBe(1);
     });
 
@@ -218,6 +243,7 @@ describe("the append", () => {
         expect(verified.leaves).toBe(3 * each);
         expect(verified.sizes).toEqual(Array.from({ length: 3 * each }, (_, i) => i + 1));
         expect((await eventsOf(A)).map(({ subjectSeq }) => subjectSeq)).toEqual(Array.from({ length: 2 * each }, (_, i) => i));
+        expect(await awaitOk(checkProvAnchor(keypair.publicKey))).toMatchObject({ state: "pass", logSize: 3 * each });
     }, 60_000);
 
     test("appends that start together in one process each get their leaves", async () => {
@@ -443,6 +469,8 @@ describe("a refusal", () => {
             await awaitOk(store.append(B, [await stored(9, { analysisId: B })]));
             unlock(`prov_log_${table}`);
             conn.run(`UPDATE prov_log_${table} ${change}`);
+            // The anchor also finds some of these. This is the rule for a log that has none.
+            removeAnchors();
 
             // Also a request that can bring no new leaf: no insert trigger runs for it.
             for (const envelopes of [[await request()], [await request(), await stored(4)]]) {
@@ -459,6 +487,7 @@ describe("a refusal", () => {
         for (const eventId of ["e0", "e1"]) await awaitOk(store.append(A, [await entry({ eventId })]));
         unlock("prov_log_checkpoints");
         conn.run("DELETE FROM prov_log_checkpoints WHERE tree_size = 2");
+        removeAnchors();
 
         expect((await store.append(A, [await entry({ eventId: "e2" })]))._unsafeUnwrapErr()).toMatchObject({
             type: "retry",
@@ -692,5 +721,420 @@ describe("the analysis and the log", () => {
             const outside = rows.map(({ envelope: _, ...row }) => row);
             expect(Bun.inspect(outside)).not.toContain(person);
         }
+    });
+});
+
+describe("the anchor", () => {
+    const anchorPath = (of = origin): string => join(env.provAnchorDir, `${sha256Of(of)}.txt`);
+    const anchorText = (): string => readFileSync(anchorPath(), "utf8");
+    const anchorSize = (): number => Number(anchorText().split("\n")[1]);
+    const newestNote = (): string | undefined => conn.query<{ note: string }, []>("SELECT note FROM prov_log_checkpoints ORDER BY tree_size DESC").get()?.note;
+    /** Append the event `eventId` to the analysis `A`. */
+    const add = async (eventId: string): Promise<string> =>
+        (await store.append(A, [await entry({ eventId })])).match(
+            () => "ok",
+            ({ type }) => type,
+        );
+    const verdict = async (key?: null): Promise<unknown> => awaitOk(checkProvAnchor(key === null ? null : await awaitOk(loadPublicKey())));
+    const pass = (anchor: number, log = anchor): object => ({ state: "pass", anchorSize: anchor, logSize: log });
+    const unanchored = (file: string, logSize: number): unknown => objectContaining({ state: "not checked", reason: "UNANCHORED", file, logSize });
+    const conflict = (anchor: number, log: number): unknown =>
+        objectContaining({ state: "conflict", reason: "ANCHOR_NOT_IN_LOG", anchorSize: anchor, logSize: log });
+    /** Put the bytes of another copy of the database in the place of the open one, as a person does with no CLI open. */
+    function putBack(copy: Uint8Array): void {
+        resetDb();
+        writeFileSync(env.dbPath, copy);
+        conn = db()._unsafeUnwrap();
+    }
+    /** The level and the text of what the log of the CLI says about the anchor during `work`. */
+    async function said(work: () => Promise<void>): Promise<unknown[]> {
+        const log = captureLog();
+        await work();
+        await log.stop();
+        const lines = log.lines.flatMap((line) => JSON.parseWith(line, z.object({ level: z.number(), msg: z.string() })) ?? []);
+        return lines.filter(({ msg }) => msg.includes(env.provAnchorDir)).map(({ level, msg }) => [level, msg]);
+    }
+    const warn = (text: string): unknown => [40, stringContaining(text)];
+    const error = (text: string): unknown => [50, stringContaining(text)];
+    /** Another process appends `count` entries. With `ownAnchor`, it has a config folder of its own. */
+    function appendInAnotherProcess(count: number, { ownAnchor = false } = {}): void {
+        const { exitCode } = Bun.spawnSync([process.execPath, CHILD, join(dir, "prov_key.json"), A, "other", String(count)], {
+            env: ownAnchor ? { ...Bun.env, XDG_CONFIG_HOME: join(dir, "config") } : Bun.env,
+            stderr: "inherit",
+        });
+        expect(exitCode).toBe(0);
+    }
+    /** Append `e1`, and give the answer of `flush` for each file whose name ends with `suffix`. */
+    async function addWithFlush(suffix: string, flush: (path: string, op: string) => Result<void, fs.FsError>): Promise<string> {
+        const real = fs.syncFileResult;
+        const spy = spyOn(fs, "syncFileResult").mockImplementation((path, op) => (path.endsWith(suffix) ? flush(path, op) : real(path, op)));
+        try {
+            return await add("e1");
+        } finally {
+            spy.mockRestore();
+        }
+    }
+
+    const ABSENT = "The provenance log has no anchor";
+    const DAMAGED = "is damaged, or another key signed it. The next entry moves it to";
+    const UNREAD = "cannot be read, thus nothing shows if an older copy of the provenance log came back. Correct its permissions, or move it away.";
+    const NOT_MOVED = "did not take the newest checkpoint of the provenance log. The next entry tries again.";
+    const CONFLICT = "does not contain its own checkpoint of";
+
+    test("scenario: An append moves the anchor", async () => {
+        expect(await verdict()).toEqual(unanchored("absent", 0));
+
+        const texts = await said(async () => {
+            for (const eventId of ["e0", "e1"]) {
+                expect(await add(eventId)).toBe("ok");
+                expect(anchorText()).toBe(newestNote() ?? "");
+                expect(await verdict()).toEqual(pass(size()));
+            }
+        });
+
+        expect(texts).toEqual([]);
+        expect(readdirSync(env.provAnchorDir)).toEqual([`${sha256Of(origin)}.txt`]);
+        expect(statSync(anchorPath()).mode & 0o777).toBe(0o600);
+        // A restore of the data folder must not take the anchor back.
+        expect(relative(dirname(env.dbPath), env.provAnchorDir)).toStartWith("..");
+    });
+
+    test("scenario: A flush fails, and the same request comes again", async () => {
+        await add("e0");
+        chmodSync(`${env.dbPath}-wal`, 0o400);
+        expect([await add("e1"), size(), anchorSize(), await verdict()]).toEqual(["retry", 2, 1, pass(1, 2)]);
+        chmodSync(`${env.dbPath}-wal`, 0o600);
+
+        expect([await add("e1"), size(), anchorSize()]).toEqual(["ok", 2, 2]);
+    });
+
+    test("the anchor gets the checkpoint from before the flush, and not one of another process after it", async () => {
+        await add("e0");
+        const real = fs.syncFileResult;
+
+        const added = await addWithFlush("-wal", (path, op) => {
+            const flushed = real(path, op);
+            appendInAnotherProcess(2, { ownAnchor: true });
+            return flushed;
+        });
+
+        expect([added, await verdict()]).toEqual(["ok", pass(2, 4)]);
+    });
+
+    test("scenario: Another process moves the anchor to a larger tree", async () => {
+        await add("e0");
+        const real = fs.syncFileResult;
+
+        const added = await addWithFlush(".tmp", (path, op) => {
+            const flushed = real(path, op);
+            appendInAnotherProcess(3);
+            return flushed;
+        });
+
+        expect([added, await verdict()]).toEqual(["ok", pass(5)]);
+        expect(readdirSync(env.provAnchorDir)).toEqual([`${sha256Of(origin)}.txt`]);
+    });
+
+    test("scenario: The disk refuses the flush of the anchor", async () => {
+        await add("e0");
+
+        const texts = await said(async () => {
+            const added = await addWithFlush(".tmp", (_path, op) => err({ type: "io_failed", op, cause: new Error("refused") }));
+            expect([added, await verdict()]).toEqual(["ok", pass(1, 2)]);
+        });
+
+        expect(texts).toEqual([warn(NOT_MOVED)]);
+        expect(readdirSync(env.provAnchorDir)).toEqual([`${sha256Of(origin)}.txt`]);
+    });
+
+    test.each([
+        ["a folder", (path: string): void => void mkdirSync(path, { recursive: true })],
+        [
+            "a device",
+            (path: string): void => {
+                mkdirSync(dirname(path), { recursive: true });
+                symlinkSync("/dev/null", path);
+            },
+        ],
+    ])("scenario: The anchor cannot be read: %s", async (_name, make) => {
+        make(anchorPath());
+        const { ino } = statSync(anchorPath());
+
+        const texts = await said(async () => {
+            expect([await add("e0"), await add("e1")]).toEqual(["ok", "ok"]);
+        });
+
+        expect(texts).toEqual([warn(UNREAD)]);
+        expect(await verifiedLog(conn, keypair)).toEqual({ leaves: 2, sizes: [1, 2] });
+        expect([await verdict(), statSync(anchorPath()).ino]).toEqual([unanchored("unread", 2), ino]);
+    });
+
+    test("scenario: The anchor cannot be written", async () => {
+        await add("e0");
+        const texts = await said(async () => {
+            chmodSync(env.provAnchorDir, 0o500);
+            expect([await add("e1"), await add("e2"), await verdict()]).toEqual(["ok", "ok", pass(1, 3)]);
+            chmodSync(env.provAnchorDir, 0o700);
+            expect([await add("e3"), await verdict()]).toEqual(["ok", pass(4)]);
+            chmodSync(env.provAnchorDir, 0o500);
+            expect(await add("e4")).toBe("ok");
+            chmodSync(env.provAnchorDir, 0o700);
+        });
+
+        expect(texts).toEqual([warn(NOT_MOVED), warn(NOT_MOVED)]);
+    });
+
+    test("scenario: Two data folders with one config folder", async () => {
+        await add("e0");
+        const first = { copy: conn.serialize(), origin, text: anchorText() };
+        conn = freshAnalyses();
+        origin = await awaitOk(store.originOf(A));
+
+        expect([await verdict(), await add("e0"), await add("e1"), await verdict()]).toEqual([unanchored("absent", 0), "ok", "ok", pass(2)]);
+        writeFileSync(anchorPath(), "noise");
+        expect([await add("e2"), await verdict()]).toEqual(["ok", pass(3)]);
+        expect(readFileSync(anchorPath(first.origin), "utf8")).toBe(first.text);
+
+        putBack(first.copy);
+        origin = first.origin;
+        expect([await verdict(), await add("e1"), await verdict()]).toEqual([pass(1), "ok", pass(2)]);
+    });
+
+    test("scenarios: An old copy of the database comes back, A rollback, The newer database comes back", async () => {
+        await add("e0");
+        const old = conn.serialize();
+        await add("e1");
+        await add("e2");
+        const newer = conn.serialize();
+        const before = anchorText();
+
+        putBack(old);
+        const texts = await said(async () => {
+            expect([await verdict(), await add("e3"), await add("e0")]).toEqual([conflict(3, 1), "retry", "retry"]);
+        });
+        const text =
+            `The provenance log in ${env.dbPath} (1 entries) does not contain its own checkpoint of 3 entries in ${anchorPath()}. ` +
+            "An older copy of the database came back, two data folders have copies of one database, or the database is damaged. " +
+            "New provenance waits and is not lost. Put the newer database back.";
+        expect(texts).toEqual([[50, text]]);
+        expect(await verifiedLog(conn, keypair)).toEqual({ leaves: 1, sizes: [1] });
+        expect(anchorText()).toBe(before);
+
+        putBack(newer);
+        expect([await verdict(), await add("e3"), await verdict()]).toEqual([pass(3), "ok", pass(4)]);
+        expect(await verifiedLog(conn, keypair)).toEqual({ leaves: 4, sizes: [1, 2, 3, 4] });
+    });
+
+    test("scenario: The old copy has the log and no entry", async () => {
+        const empty = conn.serialize();
+        await add("e0");
+        putBack(empty);
+
+        expect([await verdict(), await add("e1"), size()]).toEqual([conflict(1, 0), "retry", 0]);
+    });
+
+    test("scenario: Another tree of the same size", async () => {
+        await add("e0");
+        const old = conn.serialize();
+        await add("e1");
+        const kept = anchorText();
+        putBack(old);
+        writeFileSync(anchorPath(), newestNote() ?? "");
+        for (const at of [2, 3]) {
+            expect(await add(`other ${String(at)}`)).toBe("ok");
+            const own = anchorText();
+            writeFileSync(anchorPath(), kept);
+
+            expect({ at, verdict: await verdict(), added: await add("e9") }).toEqual({ at, verdict: conflict(2, at), added: "retry" });
+            expect([size(), anchorText()]).toEqual([at, kept]);
+            writeFileSync(anchorPath(), own);
+        }
+    });
+
+    test("scenario: No anchor", async () => {
+        await add("e0");
+        rmSync(anchorPath());
+
+        const texts = await said(async () => {
+            expect(await verdict()).toEqual(unanchored("absent", 1));
+            expect(existsSync(anchorPath())).toBe(false);
+            expect([await add("e1"), await verdict()]).toEqual(["ok", pass(2)]);
+        });
+
+        expect(texts).toEqual([warn(ABSENT)]);
+    });
+
+    test("scenario: The file is damaged", async () => {
+        await add("e0");
+        const damages = ["noise ".repeat(100), "", "\n\n\n", "a\n1e999\nb", "a\n-0.5\nb"];
+        const texts = await said(async () => {
+            for (const [at, noise] of damages.entries()) {
+                writeFileSync(anchorPath(), noise);
+
+                expect(await verdict()).toEqual(unanchored("damaged", at + 1));
+                expect(anchorText()).toBe(noise);
+                expect([await add(`e${String(at + 1)}`), await verdict()]).toEqual(["ok", pass(at + 2)]);
+                expect(readFileSync(`${anchorPath()}.damaged`, "utf8")).toBe(noise);
+            }
+        });
+
+        expect(texts).toEqual(damages.map(() => warn(DAMAGED)));
+    });
+
+    test("a damaged file that cannot move away stays as it is", async () => {
+        await add("e0");
+        mkdirSync(join(`${anchorPath()}.damaged`, "kept"), { recursive: true });
+        writeFileSync(anchorPath(), "noise");
+
+        const texts = await said(async () => {
+            expect([await add("e1"), await add("e2")]).toEqual(["ok", "ok"]);
+        });
+
+        expect(texts).toEqual([warn(DAMAGED), warn(NOT_MOVED)]);
+        expect(anchorText()).toBe("noise");
+    });
+
+    test("a file that is larger than each checkpoint is damaged, and nobody reads it", async () => {
+        await add("e0");
+        truncateSync(anchorPath(), 8 * 1024 ** 3);
+
+        expect(await verdict()).toEqual(unanchored("damaged", 1));
+        expect([await add("e1"), await verdict()]).toEqual(["ok", pass(2)]);
+        rmSync(`${anchorPath()}.damaged`);
+    });
+
+    test("a request with no new entry does not write the same anchor again", async () => {
+        await add("e1");
+        let writes = 0;
+
+        const added = await addWithFlush(".tmp", () => {
+            writes++;
+            return ok(undefined);
+        });
+
+        expect([added, writes]).toEqual(["ok", 0]);
+    });
+
+    test("scenario: One changed byte", async () => {
+        await add("e0");
+        const good = readFileSync(anchorPath());
+        for (const at of good.keys()) {
+            const changed = Buffer.from(good);
+            // The lowest bit changes a digit, a letter, and a line end each into another character.
+            changed.writeUInt8(good.readUInt8(at) ^ 1, at);
+            writeFileSync(anchorPath(), changed);
+            expect({ at, verdict: await verdict() }).toEqual({ at, verdict: unanchored("damaged", 1) });
+        }
+        const text = good.toString();
+        for (const changed of [`${text}x`, `${text}\n`, text + text, text.slice(0, -1)]) {
+            writeFileSync(anchorPath(), changed);
+            expect({ changed, verdict: await verdict() }).toEqual({ changed, verdict: unanchored("damaged", 1) });
+        }
+
+        expect([await add("e1"), await verdict()]).toEqual(["ok", pass(2)]);
+    });
+
+    test("scenario: Another signer adds a signature", async () => {
+        await add("e0");
+        const old = conn.serialize();
+        await add("e1");
+        const [body = ""] = anchorText().split("\n\n");
+        const witness = await signNote(`${body}\n`, [await ed25519Signer("witness.example/1", await newPair())]);
+        writeFileSync(anchorPath(), anchorText() + witness.slice(body.length + 2));
+
+        expect([await verdict(), await add("e2"), await verdict()]).toEqual([pass(2), "ok", pass(3)]);
+
+        writeFileSync(anchorPath(), (newestNote() ?? "") + witness.slice(body.length + 2));
+        putBack(old);
+        expect(await verdict()).toEqual(conflict(3, 1));
+    });
+
+    test("scenario: The person has a new signing key", async () => {
+        await add("e0");
+        resetSigningForTests(join(dir, "new_key.json"));
+        const texts = await said(async () => {
+            expect([await verdict(), existsSync(join(dir, "new_key.json"))]).toEqual([pass(1), false]);
+            keypair = await awaitOk(loadOrGenerateKeypair());
+            expect([await add("e1"), await verdict()]).toEqual(["ok", pass(2)]);
+        });
+
+        expect(texts).toEqual([]);
+    });
+
+    test("a verification with no key cannot say `conflict`", async () => {
+        await add("e0");
+        const old = conn.serialize();
+        await add("e1");
+        putBack(old);
+
+        expect(await verdict(null)).toEqual(unanchored("unread", 1));
+        conn = freshAnalyses();
+        expect(await verdict(null)).toEqual(unanchored("absent", 0));
+    });
+
+    test("an error of WebCrypto is not a damage of the file", async () => {
+        await add("e0");
+        const old = conn.serialize();
+        await add("e1");
+        putBack(old);
+        const kept = anchorText();
+        const verify = spyOn(crypto.subtle, "verify").mockRejectedValue(new DOMException("no memory", "OperationError"));
+        try {
+            expect(await verdict()).toEqual(unanchored("unread", 1));
+        } finally {
+            verify.mockRestore();
+        }
+        expect(anchorText()).toBe(kept);
+    });
+
+    test("scenario: Another process moves the anchor during a signature", async () => {
+        await add("e0");
+        const old = conn.serialize();
+        await add("e1");
+        const kept = anchorText();
+        putBack(old);
+        const next = [await entry({ eventId: "e2" })];
+        writeFileSync(anchorPath(), "noise");
+        const sign = crypto.subtle.sign.bind(crypto.subtle);
+        const signature = spyOn(crypto.subtle, "sign").mockImplementation((...args) => {
+            writeFileSync(anchorPath(), kept);
+            return sign(...args);
+        });
+        const texts = await said(async () => {
+            try {
+                await awaitOk(store.append(A, next));
+            } finally {
+                signature.mockRestore();
+            }
+        });
+
+        expect(texts).toEqual([warn(DAMAGED), error(CONFLICT)]);
+        expect([size(), anchorText(), existsSync(`${anchorPath()}.damaged`)]).toEqual([2, kept, false]);
+        expect([await verdict(), await add("e4")]).toEqual([conflict(2, 2), "retry"]);
+    });
+
+    test("scenario: The anchor shows a rollback before a new try", async () => {
+        await add("e0");
+        const old = conn.serialize();
+        await add("e1");
+        const kept = anchorText();
+        putBack(old);
+        writeFileSync(anchorPath(), newestNote() ?? "");
+        const next = [await entry({ eventId: "e2" })];
+        const sign = crypto.subtle.sign.bind(crypto.subtle);
+        const signature = spyOn(crypto.subtle, "sign").mockImplementation((...args) => {
+            // The size of the plan is old after this append, thus the store tries again.
+            appendInAnotherProcess(1, { ownAnchor: true });
+            writeFileSync(anchorPath(), kept);
+            return sign(...args);
+        });
+        try {
+            expect((await store.append(A, next))._unsafeUnwrapErr().type).toBe("retry");
+            expect(signature).toHaveBeenCalledTimes(1);
+        } finally {
+            signature.mockRestore();
+        }
+
+        expect([size(), anchorText()]).toEqual([2, kept]);
     });
 });

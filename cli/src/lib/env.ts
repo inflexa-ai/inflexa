@@ -851,6 +851,8 @@ export const env = Object.freeze({
     configPath,
     authPath: join(configDir(), "inflexa", "auth.json"),
     provKeyPath: join(configDir(), "inflexa", "prov_key.json"),
+    /** Not in the data root: a restore of that folder must not take the anchors back with the database. See src/modules/prov/log_store.ts. */
+    provAnchorDir: join(configDir(), "inflexa", "prov_anchors"),
     /** The custom agents of the user: one `<id>.md` file for each agent. A release never writes here. */
     agentsDir: join(configDir(), "inflexa", "agents"),
     /** The custom skills of the user: one directory with a `SKILL.md` for each skill. A release never writes here. */
@@ -1204,6 +1206,12 @@ export const envDoc: Readonly<
     configPath: { kind: "path", label: "config", description: "settings (telemetry consent)", baseVar: configVar },
     authPath: { kind: "path", label: "auth", description: "Auth0 session tokens, created by `inflexa auth login`", baseVar: configVar },
     provKeyPath: { kind: "path", label: "provenance key", description: "Ed25519 keypair for signing provenance chain hashes", baseVar: configVar },
+    provAnchorDir: {
+        kind: "path",
+        label: "provenance anchors",
+        description: "newest checkpoint of each provenance log, which shows if an older copy of the database came back",
+        baseVar: configVar,
+    },
     agentsDir: { kind: "path", label: "agents", description: "custom agents, one `<id>.md` file each", baseVar: configVar },
     userSkillsDir: { kind: "path", label: "skills", description: "custom skills, one directory with a SKILL.md each", baseVar: configVar },
     templatesDir: { kind: "path", label: "templates", description: "custom templates, versioned `<id>/<n>/` directories with TEMPLATE.md", baseVar: configVar },
