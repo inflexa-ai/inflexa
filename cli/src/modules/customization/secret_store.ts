@@ -80,6 +80,8 @@ export function createSecretStore(opts: SecretStoreOpts): SecretStore {
         renameSync(tmp, opts.filePath);
     };
 
+    const KEYCHAIN_NOT_FOUND = 44;
+
     const keychainRead = async (account: string): Promise<string | undefined> => {
         if (!keychainSafe(account)) return undefined;
         const found = await security(["find-generic-password", "-s", opts.service, "-a", account, "-w"]);
@@ -87,6 +89,11 @@ export function createSecretStore(opts: SecretStoreOpts): SecretStore {
         // `-w` prints a printable value as it is, then a newline. Each secret here is printable text: a token, a key,
         // or the JSON of a sign-in.
         return found.stdout.endsWith("\n") ? found.stdout.slice(0, -1) : found.stdout;
+    };
+    const keychainDelete = async (account: string): Promise<void> => {
+        if (!keychainSafe(account)) return;
+        const deleted = await security(["delete-generic-password", "-s", opts.service, "-a", account]);
+        if (deleted.exitCode !== 0 && deleted.exitCode !== KEYCHAIN_NOT_FOUND) throw new Error(`Keychain delete failed (exit ${deleted.exitCode})`);
     };
     // The value goes in as hexadecimal on the standard input of `security -i`, thus no secret is on a command line that
     // another process can read.
@@ -99,11 +106,11 @@ export function createSecretStore(opts: SecretStoreOpts): SecretStore {
 
     return {
         read: async (account) => {
-            if (platform === "darwin") {
-                const fromKeychain = await keychainRead(account);
-                if (fromKeychain !== undefined) return fromKeychain;
-            }
-            return readFile()[account];
+            // A file entry exists only when the last Keychain write did not succeed, so prefer it over a stale Keychain value.
+            const fromFile = readFile()[account];
+            if (fromFile !== undefined) return fromFile;
+            if (platform === "darwin") return keychainRead(account);
+            return undefined;
         },
         write: async (account, value) => {
             if (platform === "darwin" && (await keychainWrite(account, value))) {
@@ -111,11 +118,19 @@ export function createSecretStore(opts: SecretStoreOpts): SecretStore {
                 if (account in entries) writeFile(withoutKey(entries, account));
                 return;
             }
-            if (platform === "darwin") log.warn({ service: opts.service }, "the Keychain refused a secret; it goes to the 0600 file");
+            if (platform === "darwin") {
+                // Best-effort clear of any older Keychain entry; never block the 0600 file fallback on a locked Keychain.
+                try {
+                    await keychainDelete(account);
+                } catch (cause) {
+                    log.warn({ service: opts.service, err: cause }, "could not clear older Keychain entry before file fallback");
+                }
+                log.warn({ service: opts.service }, "the Keychain refused a secret; it goes to the 0600 file");
+            }
             writeFile({ ...readFile(), [account]: value });
         },
         remove: async (account) => {
-            if (platform === "darwin" && keychainSafe(account)) await security(["delete-generic-password", "-s", opts.service, "-a", account]);
+            if (platform === "darwin") await keychainDelete(account);
             const entries = readFile();
             if (account in entries) writeFile(withoutKey(entries, account));
         },

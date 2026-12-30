@@ -12,7 +12,7 @@ import { clearEnvVars } from "../../../test_support/env_vars.ts";
 import { sha256Of } from "../../../lib/hash.ts";
 import { customizationFixture, writeAgentFile, writeSkill, type CustomizationFixture } from "../../../test_support/customization.ts";
 import { awaitOk } from "../../../test_support/result.ts";
-import { createMcpOAuthProvider } from "../mcp_tokens.ts";
+import { createMcpOAuthProvider, readMcpSignInId } from "../mcp_tokens.ts";
 import { createCustomizationService, PROMPT_FILE_LIMIT, type CustomizationError, type CustomizationService } from "../service.ts";
 
 let fixture: CustomizationFixture;
@@ -474,7 +474,7 @@ describe("MCP servers", () => {
 
     test("the list shows an invalid entry with its problem, and the sign-in state of an OAuth server", async () => {
         fixture.config = { ...fixture.config, mcp: { remote: REMOTE, bad: { type: "ftp" } } };
-        await fixture.tokenStore.write(REMOTE.url, { tokens: TOKENS });
+        await fixture.tokenStore.update(REMOTE.url, () => ({ action: "write", entry: { tokens: TOKENS }, result: undefined }));
 
         const servers = await awaitOk(service.listMcp());
 
@@ -484,7 +484,11 @@ describe("MCP servers", () => {
 
     test("disable writes `enabled: false`, and rm deletes the entry and the tokens of its URL", async () => {
         await awaitOk(service.addMcp("remote", REMOTE));
-        await fixture.tokenStore.write(REMOTE.url, { tokens: TOKENS, clientInformation: { client_id: "c" } });
+        await fixture.tokenStore.update(REMOTE.url, () => ({
+            action: "write",
+            entry: { tokens: TOKENS, clientInformation: { client_id: "c" } },
+            result: undefined,
+        }));
 
         expect(await awaitOk(service.setMcpEnabled("remote", false))).toMatchObject({ entry: { enabled: false } });
         await awaitOk(service.removeMcp("remote"));
@@ -542,7 +546,8 @@ describe("MCP servers", () => {
             await awaitOk(service.mcpAuth("remote", (authorization) => void fetch(authorization.url)));
 
             // The provider of a tool call reads the stored tokens with no browser.
-            const forCalls = createMcpOAuthProvider({ server: "remote", url: oauth.url, store: fixture.tokenStore });
+            const signInId = await readMcpSignInId(fixture.tokenStore, oauth.url);
+            const forCalls = createMcpOAuthProvider({ server: "remote", url: oauth.url, store: fixture.tokenStore, signInId: signInId ?? null });
             expect((await forCalls.tokens())?.access_token).toBe("access-1");
             const call = await fetch(oauth.url, {
                 method: "POST",
@@ -554,9 +559,61 @@ describe("MCP servers", () => {
             expect(await awaitOk(service.mcpLogout("remote"))).toEqual({ status: "revoked" });
             expect(oauth.revoked).toEqual(["refresh-1", "access-1"]);
             expect(await fixture.tokenStore.read(oauth.url)).toBeUndefined();
+            // Logout with no stored sign-in returns not_signed_in rather than a failure.
+            expect(await awaitOk(service.mcpLogout("remote"))).toEqual({ status: "not_signed_in" });
         } finally {
             await oauth.close();
         }
+    });
+
+    test("logout removes stored tokens before revocation finishes and keeps a new sign-in saved during revocation", async () => {
+        fixture.config = { ...fixture.config, mcp: { remote: REMOTE } };
+        await fixture.tokenStore.update(REMOTE.url, () => ({
+            action: "write",
+            entry: { tokens: TOKENS, clientInformation: { client_id: "c-a" }, signInId: "sign-in-a" },
+            result: undefined,
+        }));
+        const started = Promise.withResolvers<undefined>();
+        const release = Promise.withResolvers<undefined>();
+        let revokedToken: string | undefined;
+        let revokedClient: string | undefined;
+        service = createCustomizationService({
+            ...fixture.opts,
+            revoke: async ({ provider }) => {
+                revokedToken = (await provider.tokens())?.access_token;
+                revokedClient = (await provider.clientInformation())?.client_id;
+                started.resolve(undefined);
+                await release.promise;
+                return { status: "revoked" };
+            },
+        });
+
+        const logoutPromise = service.mcpLogout("remote");
+        await started.promise;
+        expect(await fixture.tokenStore.read(REMOTE.url)).toBeUndefined();
+
+        await fixture.tokenStore.update(REMOTE.url, () => ({
+            action: "write",
+            entry: { tokens: { access_token: "b-1", token_type: "Bearer" }, signInId: "sign-in-b" },
+            result: undefined,
+        }));
+        release.resolve(undefined);
+        expect(await awaitOk(logoutPromise)).toEqual({ status: "revoked" });
+        expect(revokedToken).toBe(TOKENS.access_token);
+        expect(revokedClient).toBe("c-a");
+        expect(await fixture.tokenStore.read(REMOTE.url)).toMatchObject({ tokens: { access_token: "b-1" }, signInId: "sign-in-b" });
+    });
+
+    test("logout reports io_failed when deleting from the token store fails", async () => {
+        fixture.config = { ...fixture.config, mcp: { remote: REMOTE } };
+        const failingStore = {
+            read: () => Promise.resolve({ tokens: TOKENS }),
+            update: () => Promise.reject(new Error("Keychain delete failed (exit 36)")),
+        };
+        service = createCustomizationService({ ...fixture.opts, tokenStore: failingStore });
+        const result = await service.mcpLogout("remote");
+        expect(result.isErr()).toBe(true);
+        expect(result._unsafeUnwrapErr()).toMatchObject({ type: "io_failed", op: "delete the MCP tokens" });
     });
 
     test("auth fails when no browser comes back before the timeout", async () => {
@@ -579,7 +636,7 @@ describe("MCP servers", () => {
 
     test("auth and logout refuse a server that does not sign in with OAuth, and logout deletes the tokens", async () => {
         fixture.config = { ...fixture.config, mcp: { lims: LIMS, remote: REMOTE } };
-        await fixture.tokenStore.write(REMOTE.url, { tokens: TOKENS });
+        await fixture.tokenStore.update(REMOTE.url, () => ({ action: "write", entry: { tokens: TOKENS }, result: undefined }));
 
         expect((await service.mcpAuth("lims", () => undefined))._unsafeUnwrapErr()).toEqual({ type: "not_oauth", name: "lims" });
         expect((await service.mcpLogout("lims"))._unsafeUnwrapErr()).toEqual({ type: "not_oauth", name: "lims" });

@@ -2,13 +2,18 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { executorsOf, resolveCatalog, type AgentEntry, type McpOAuthProvider } from "@inflexa-ai/harness";
+import { executorsOf, resolveCatalog, signInToMcpServer, type AgentEntry, type McpOAuthProvider, type ToolContext } from "@inflexa-ai/harness";
+import { ownerOf } from "@inflexa-ai/harness/catalog/owner.js";
+import { createCallLock } from "@inflexa-ai/harness/loop/call-lock.js";
+import { createMcpConnections } from "@inflexa-ai/harness/mcp/connections.js";
+import { startMcpOAuthFixture } from "@inflexa-ai/harness/testing";
 
 import type { Config } from "../../../lib/config.ts";
 import { DEFAULT_THEME_ID } from "../../../lib/design_system.ts";
 import { createFileCatalog, isValidMcpServerName, type FileCatalog } from "../catalog.ts";
-import type { CredentialReader } from "../credentials.ts";
-import { createMcpOAuthProvider, createMcpTokenStore } from "../mcp_tokens.ts";
+import { createCredentialReader, type CredentialReader } from "../credentials.ts";
+import { createMcpOAuthProvider, createMcpTokenStore, readMcpSignInId } from "../mcp_tokens.ts";
+import { createSecretStore } from "../secret_store.ts";
 
 let root = "";
 let builtinSkillsDir = "";
@@ -42,7 +47,23 @@ function writeAgent(id: string, frontmatter: readonly string[], prompt = "Analyz
 
 const credentials: CredentialReader = { read: (name) => Promise.resolve(name === "github" ? "gh-token" : undefined) };
 
-function catalogOver(current: () => Config, mcpAuth?: (server: string, url: string) => McpOAuthProvider): FileCatalog {
+function toolContext(): ToolContext {
+    return {
+        invocationId: "inv-1",
+        by: { model: null },
+        session: {
+            identity: { user: "u1", org: "local" },
+            scope: { kind: "analysis", analysisId: "a1", projectId: "p1" },
+            provenance: { agentId: "chat", callPath: ["chat"] },
+            auth: {},
+        },
+        signal: new AbortController().signal,
+        emit: () => undefined,
+        callLock: createCallLock(),
+    };
+}
+
+function catalogOver(current: () => Config, mcpAuth?: (server: string, url: string, signInId: string | undefined) => McpOAuthProvider): FileCatalog {
     return createFileCatalog({ builtinSkillsDir, userSkillsDir, agentsDir, credentials, mcpAuth, readConfig: current });
 }
 
@@ -241,11 +262,12 @@ describe("createFileCatalog — MCP servers", () => {
         let signInId = "sign-in-1";
         let apiKey = "k1";
         const providers: McpOAuthProvider[] = [];
-        const makeProvider = () =>
+        const makeProvider = (id: string | undefined) =>
             createMcpOAuthProvider({
                 server: "lims",
                 url: "https://lims.example/mcp",
                 store: createMcpTokenStore({ platform: "linux", filePath: join(root, `mcp-tokens-${providers.length}.json`) }),
+                signInId: id ?? null,
             });
         const reader: CredentialReader = { read: (name) => Promise.resolve(name === "lims" ? apiKey : undefined) };
         const catalog = createFileCatalog({
@@ -253,9 +275,9 @@ describe("createFileCatalog — MCP servers", () => {
             userSkillsDir,
             agentsDir,
             credentials: reader,
-            mcpAuth: (server, url) => {
+            mcpAuth: (server, url, id) => {
                 signIns.push([server, url]);
-                const created = makeProvider();
+                const created = makeProvider(id);
                 providers.push(created);
                 return created;
             },
@@ -278,6 +300,169 @@ describe("createFileCatalog — MCP servers", () => {
         expect(signIns).toHaveLength(2);
         expect(third?.transport.kind === "http" ? third.transport.auth : undefined).toBe(providers[1]);
         expect(providers[1]).not.toBe(providers[0]);
+    });
+
+    test("stops a tool bound to sign-in A from sending sign-in B's token through the real pool", async () => {
+        let registerCalls = 0;
+        const oauth = await startMcpOAuthFixture({
+            stateful: true,
+            onOAuthRequest: (pathname) => {
+                if (pathname === "/register") registerCalls += 1;
+            },
+        });
+        const pool = createMcpConnections();
+        try {
+            const store = createMcpTokenStore({ platform: "linux", filePath: join(root, "mcp-tokens-pool.json") });
+            const signIn = async (redirectUrl: string) => {
+                let deliver: (callback: { readonly code: string }) => void = () => undefined;
+                const callback = new Promise<{ readonly code: string }>((resolve) => {
+                    deliver = resolve;
+                });
+                const provider = createMcpOAuthProvider({
+                    server: "lims",
+                    url: oauth.url,
+                    store,
+                    redirectUrl,
+                    openBrowser: (authUrl) => {
+                        void fetch(authUrl, { redirect: "manual" }).then((page) => {
+                            const loc = new URL(page.headers.get("location") ?? "");
+                            deliver({ code: loc.searchParams.get("code") ?? "" });
+                        });
+                    },
+                });
+                await signInToMcpServer({ url: oauth.url, provider, waitForCallback: () => callback });
+            };
+            const catalog = createFileCatalog({
+                builtinSkillsDir,
+                userSkillsDir,
+                agentsDir,
+                credentials,
+                mcpAuth: (server, url, id) => createMcpOAuthProvider({ server, url, store, signInId: id ?? null }),
+                mcpSignInId: (_server, url) => readMcpSignInId(store, url),
+                readConfig: () => config({ mcp: { lims: { type: "http", url: oauth.url, auth: "oauth" } } }),
+            });
+            const owner = ownerOf("chat", { identity: { user: "u1", org: "local" }, scope: { kind: "analysis", analysisId: "a1", projectId: "p1" }, auth: {} });
+
+            await signIn("http://127.0.0.1:4101/callback");
+            const toolsA = await pool.toolsFor(["lims"], await resolveCatalog(catalog), owner);
+            const whoamiA = toolsA.direct[0];
+            expect((await whoamiA?.execute({}, toolContext()))?._unsafeUnwrap()).toMatchObject({ text: "access-1" });
+
+            // Switch from A to B with no intervening logout, and expire A so a 401 occurs before B connects.
+            await signIn("http://127.0.0.1:4102/callback");
+            const registersAfterSignIn = registerCalls;
+            oauth.expire("access-1");
+
+            const resultA = await whoamiA?.execute({}, toolContext());
+            expect(resultA?.isErr()).toBe(true);
+            expect(resultA?._unsafeUnwrapErr()).toMatchObject({ retryable: false });
+            expect(resultA?._unsafeUnwrapErr().error).toContain("sign in");
+            expect(oauth.bearerTokens.filter((token) => token === "access-2")).toEqual([]);
+            expect(registerCalls).toBe(registersAfterSignIn);
+
+            const toolsB = await pool.toolsFor(["lims"], await resolveCatalog(catalog), owner);
+            const whoamiB = toolsB.direct[0];
+            expect((await whoamiB?.execute({}, toolContext()))?._unsafeUnwrap()).toMatchObject({ text: "access-2" });
+
+            // Legacy entries without signInId receive distinct ids across sign-out and sign-in.
+            await store.update(oauth.url, () => ({ action: "delete", result: undefined }));
+            await store.update(oauth.url, () => ({
+                action: "write",
+                entry: { tokens: { access_token: "legacy-1", token_type: "Bearer" } },
+                result: undefined,
+            }));
+            const [legacyOne] = await catalog.mcpServers();
+            const legacyProviderOne = legacyOne?.transport.kind === "http" ? legacyOne.transport.auth : undefined;
+            const legacyIdOne = (await store.read(oauth.url))?.signInId;
+            expect(legacyIdOne).toBeDefined();
+
+            await store.update(oauth.url, () => ({ action: "delete", result: undefined }));
+            await store.update(oauth.url, () => ({
+                action: "write",
+                entry: { tokens: { access_token: "legacy-2", token_type: "Bearer" } },
+                result: undefined,
+            }));
+            const [legacyTwo] = await catalog.mcpServers();
+            const legacyProviderTwo = legacyTwo?.transport.kind === "http" ? legacyTwo.transport.auth : undefined;
+            const legacyIdTwo = (await store.read(oauth.url))?.signInId;
+            expect(legacyIdTwo).toBeDefined();
+            expect(legacyIdTwo).not.toBe(legacyIdOne);
+            expect(legacyProviderTwo).not.toBe(legacyProviderOne);
+            if (legacyProviderOne === undefined || !("tokens" in legacyProviderOne)) throw new Error("expected an OAuth provider");
+            await expect(legacyProviderOne.tokens()).rejects.toMatchObject({ name: "SignInRequired" });
+        } finally {
+            await pool.close();
+            await oauth.close();
+        }
+    });
+
+    test("keeps healthy OAuth servers available when locking a legacy entry fails", async () => {
+        const filePath = join(root, "mcp-tokens-unwritable.json");
+        const store = createMcpTokenStore({ platform: "linux", filePath, lockWaitMs: 100 });
+        await store.update("https://healthy.example/mcp", () => ({
+            action: "write",
+            entry: { tokens: { access_token: "h-1", token_type: "Bearer" }, signInId: "healthy-id" },
+            result: undefined,
+        }));
+        await store.update("https://legacy.example/mcp", () => ({
+            action: "write",
+            entry: { tokens: { access_token: "l-1", token_type: "Bearer" } },
+            result: undefined,
+        }));
+        mkdirSync(`${filePath}.lock`, { recursive: true });
+        const catalog = createFileCatalog({
+            builtinSkillsDir,
+            userSkillsDir,
+            agentsDir,
+            credentials,
+            mcpAuth: (server, url, id) => createMcpOAuthProvider({ server, url, store, signInId: id ?? null }),
+            mcpSignInId: (_server, url) => readMcpSignInId(store, url),
+            readConfig: () =>
+                config({
+                    mcp: {
+                        healthy: { type: "http", url: "https://healthy.example/mcp", auth: "oauth" },
+                        legacy: { type: "http", url: "https://legacy.example/mcp", auth: "oauth" },
+                    },
+                }),
+        });
+
+        const servers = await catalog.mcpServers();
+        const healthy = servers.find((server) => server.name === "healthy");
+        const legacy = servers.find((server) => server.name === "legacy");
+        if (healthy?.transport.kind !== "http" || healthy.transport.auth === undefined || !("tokens" in healthy.transport.auth)) {
+            throw new Error("expected healthy OAuth provider");
+        }
+        if (legacy?.transport.kind !== "http" || legacy.transport.auth === undefined || !("tokens" in legacy.transport.auth)) {
+            throw new Error("expected legacy OAuth provider");
+        }
+        expect((await healthy.transport.auth.tokens())?.access_token).toBe("h-1");
+        await expect(legacy.transport.auth.tokens()).rejects.toMatchObject({ name: "SignInRequired" });
+    });
+
+    test("builds a stdio server with a stored credential from the file when Keychain read exits 36", async () => {
+        const credFile = join(root, "credentials.json");
+        const lockedSecurity = (args: readonly string[]) => {
+            if (args[0] === "find-generic-password" || args[0] === "delete-generic-password") {
+                return Promise.resolve({ exitCode: 36, stdout: "" });
+            }
+            return Promise.resolve({ exitCode: 1, stdout: "" });
+        };
+        const credStore = createSecretStore({ service: "inflexa-cred", filePath: credFile, platform: "darwin", security: lockedSecurity });
+        await credStore.write("api", "file-secret");
+        const reader = createCredentialReader({
+            declarations: () => ({ api: { kind: "stored" } }),
+            stored: credStore,
+        });
+        const catalog = createFileCatalog({
+            builtinSkillsDir,
+            userSkillsDir,
+            agentsDir,
+            credentials: reader,
+            readConfig: () => config({ mcp: { lims: { type: "stdio", command: "lims-mcp", env: { API_KEY: "${cred:api}" } } } }),
+        });
+
+        const [server] = await catalog.mcpServers();
+        expect(server?.transport).toEqual({ kind: "stdio", command: "lims-mcp", args: [], env: { API_KEY: "file-secret" } });
     });
 });
 

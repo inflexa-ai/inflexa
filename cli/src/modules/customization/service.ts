@@ -126,7 +126,7 @@ import {
     type RegistryOpts,
 } from "./mcp_sources.ts";
 import type { SecretStore } from "./secret_store.ts";
-import { createMcpOAuthProvider, createMcpTokenStore, type McpTokenStore } from "./mcp_tokens.ts";
+import { createMcpOAuthProvider, createStaticRevokeProvider, sharedMcpTokenStore, takeMcpSignIn, type McpTokenStore } from "./mcp_tokens.ts";
 import {
     collectTemplateDirFiles,
     insideTemplateDir,
@@ -397,7 +397,7 @@ export function defaultCustomizationOpts(mcpFailures: CustomizationOpts["mcpFail
         writeConfig,
         credentials: createCredentialReader(),
         credentialStore: createCredentialStore(),
-        tokenStore: createMcpTokenStore(),
+        tokenStore: sharedMcpTokenStore(),
         findMcpServers: () => findMcpServers(),
         registry: DEFAULT_REGISTRY_OPTS,
         skillDirs: knownSkillDirs(),
@@ -1492,18 +1492,22 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
             entry.type === "http" && entry.auth === "oauth" ? ok(entry.url) : err<string, CustomizationError>({ type: "not_oauth", name }),
         );
 
-    const removeTokens = (url: string): ResultAsync<void, CustomizationError> =>
-        ResultAsync.fromPromise(opts.tokenStore.remove(url), (cause): CustomizationError => ({ type: "io_failed", op: "delete the MCP tokens", cause }));
-
-    /** Revoke the tokens of `url` at its authorization server, then delete them here, also when the revocation fails. */
+    /** Remove the tokens of `url` under the lock first, then revoke the captured tokens at the authorization server. */
     const signOut = (name: string, url: string): ResultAsync<McpRevocationView, CustomizationError> =>
-        ResultAsync.fromSafePromise(opts.revoke({ url, provider: createMcpOAuthProvider({ server: name, url, store: opts.tokenStore }) })).andThen(
-            (revocation) => {
-                if (revocation.status === "failed")
-                    log.warn({ server: name, reason: revocation.reason }, "the authorization server did not revoke the MCP tokens");
-                return removeTokens(url).map(() => revocation);
-            },
-        );
+        ResultAsync.fromPromise(takeMcpSignIn(opts.tokenStore, url), (cause): CustomizationError => ({
+            type: "io_failed",
+            op: "delete the MCP tokens",
+            cause,
+        })).andThen((removed) => {
+            if (removed?.tokens === undefined) return okAsync<McpRevocationView, CustomizationError>({ status: "not_signed_in" });
+            return ResultAsync.fromSafePromise(opts.revoke({ url, provider: createStaticRevokeProvider(removed.tokens, removed.clientInformation) })).map(
+                (revocation) => {
+                    if (revocation.status === "failed")
+                        log.warn({ server: name, reason: revocation.reason }, "the authorization server did not revoke the MCP tokens");
+                    return revocation;
+                },
+            );
+        });
 
     /**
      * The sign-in of one server. A loopback listener on a free port takes the redirect of the browser. The listener

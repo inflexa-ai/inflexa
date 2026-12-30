@@ -1,6 +1,6 @@
-import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { randomUUIDv7 } from "bun";
 import { err, ok, type Result } from "neverthrow";
@@ -490,4 +490,80 @@ export function releaseInstanceLock(key: string): void {
  */
 export function releaseHeldInstanceLocks(): void {
     for (const key of [...heldKeys]) releaseInstanceLock(key);
+}
+
+/** An acquired short-lived advisory file lock identified by its path and exact record text. */
+export type FileLock = { readonly path: string; readonly record: string };
+
+/** Why acquiring or checking a short-lived advisory file lock failed. */
+export type FileLockError =
+    | { readonly type: "timed_out"; readonly path: string }
+    | { readonly type: "lock_lost"; readonly path: string }
+    | { readonly type: "io_failed"; readonly path: string; readonly cause: unknown };
+
+const FILE_LOCK_WAIT_MS = 5_000;
+const FILE_LOCK_POLL_MS = 25;
+const FILE_LOCK_STALE_MS = 10_000;
+
+function fileLockAgeMs(path: string): number {
+    try {
+        return Date.now() - statSync(path).mtimeMs;
+    } catch {
+        return 0;
+    }
+}
+
+/**
+ * Acquire an exclusive advisory lock file at `path` (`wx` = O_EXCL). Dead holders are reclaimed via
+ * {@link reclaimDeadLock}; corrupt records are reclaimed only after `FILE_LOCK_STALE_MS`.
+ */
+export async function acquireFileLock(
+    path: string,
+    opts: { readonly waitMs?: number; readonly pollMs?: number; readonly staleMs?: number; readonly createParent?: boolean } = {},
+): Promise<Result<FileLock, FileLockError>> {
+    if (opts.createParent === true) {
+        try {
+            mkdirSync(dirname(path), { recursive: true });
+        } catch (cause) {
+            return err({ type: "io_failed", path, cause });
+        }
+    }
+    const record = JSON.stringify({ ...ownProcessIdentity(), token: randomUUIDv7() }) + "\n";
+    const giveUpAt = Date.now() + (opts.waitMs ?? FILE_LOCK_WAIT_MS);
+    const pollMs = opts.pollMs ?? FILE_LOCK_POLL_MS;
+    const staleMs = opts.staleMs ?? FILE_LOCK_STALE_MS;
+    for (;;) {
+        try {
+            writeFileSync(path, record, { flag: "wx", mode: 0o600 });
+            return ok({ path, record });
+        } catch (cause) {
+            if (errnoCode(cause) !== "EEXIST") return err({ type: "io_failed", path, cause });
+        }
+        if (Date.now() >= giveUpAt) return err({ type: "timed_out", path });
+        const read = readLockFile(path);
+        if (read.isErr()) return err({ type: "io_failed", path, cause: read.error });
+        const file = read.value;
+        if (file === null) continue;
+        const dead = file.holder === null ? fileLockAgeMs(path) > staleMs : !isProcessAlive(file.holder);
+        if (dead) {
+            const reclaimed = reclaimDeadLock(path, file.raw);
+            if (reclaimed.isErr()) return err({ type: "io_failed", path, cause: reclaimed.error });
+            continue;
+        }
+        await Promise.sleep(pollMs);
+    }
+}
+
+/** Whether `lock.path` still holds the exact record of `lock`. Missing file is `false`; other read errors are `err`. */
+export function holdsFileLock(lock: FileLock): Result<boolean, unknown> {
+    try {
+        return ok(readFileSync(lock.path, "utf8") === lock.record);
+    } catch (cause) {
+        return errnoCode(cause) === "ENOENT" ? ok(false) : err(cause);
+    }
+}
+
+/** Release `lock` only when the file still holds its exact record. */
+export function releaseFileLock(lock: FileLock): void {
+    if (holdsFileLock(lock).unwrapOr(false)) rmSync(lock.path, { force: true });
 }
