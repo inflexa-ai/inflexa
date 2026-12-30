@@ -338,12 +338,19 @@ For a genome, a structure, and a document, `look` MUST give a reason. The same i
 
 ### Requirement: The agent looks at an image, a scan, and a map of cells
 
-When the host has a data reader, `look` MUST draw an image with channels, a slide, one slice of a scan, and a map of cells. A member that the agent does not name MUST stay as the person has it when they have the file open, and else it MUST have the default of the app. The result MUST name what the picture shows: the image, its part, its channels with their colors and ranges, the slice with its place, its window, and the side of the patient at the left, or the map with its color. `leftOut` MUST name each member that the view sets and the picture does not show. No picture has the saved regions of the file, thus each look MUST name `saved regions` in `leftOut` when the file has one and the view does not hide them. The folder of a 10x matrix is one file of cells. After the draw, a look MUST ask again for the right of the person to each file that the reader got, at the version that the reader got. The picture MUST go to the model and into the stored thread, and into no log and no error.
+When the host has a data reader, `look` MUST draw an image with channels, a slide, one slice of a scan, and a map of cells. A member that the agent does not name MUST stay as the person has it when they have the file open, and else it MUST have the default of the app. The result MUST name what the picture shows: the image, its part, its channels with their colors and ranges, the slice with its place, its window, and the side of the patient at the left, or the map with its color. For an image, `micrometers` MUST be the size of a pixel of the full image as the reader gives it, at each zoom, and it MUST be `null` when the reader gives no size. `leftOut` MUST name each member that the view sets and the picture does not show. No picture has the saved regions of the file, thus each look MUST name `saved regions` in `leftOut` when the file has one and the view does not hide them. The folder of a 10x matrix is one file of cells. After the draw, a look MUST ask again for the right of the person to each file that the reader got, at the version that the reader got. The picture MUST go to the model and into the stored thread, and into no log and no error.
 
 #### Scenario: An image as the app opens it
 
 - **WHEN** the agent looks at an image with the channels `DAPI`, `PanCK`, and `CD8`
 - **THEN** the picture has the three channels in the colors of the app, and the result has their ranges
+
+#### Scenario: The size of a pixel is the one of the file
+
+- **GIVEN** an image of 1,024 by 1,024 pixels, and a file that says 0.5 µm for a pixel
+- **WHEN** the agent looks at the whole image, and then at a small part of it
+- **THEN** `micrometers` is 0.5 in each result, also when the picture has fewer or more pixels than the part
+- **AND** it is `null` for a file that gives no size, or sizes for the width and the height that differ
 
 #### Scenario: One stain alone, zoomed in, over the open view
 
