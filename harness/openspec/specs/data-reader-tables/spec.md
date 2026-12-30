@@ -285,6 +285,11 @@ The reader SHALL give the existing table facts, rows, and aggregate answers for 
 - **WHEN** a client opens a GMT file
 - **THEN** the Sets table has one row per distinct pair of set and gene
 - **AND** the reader skips empty gene fields
+- **AND** repeated fields count once toward the membership limit
+
+#### Scenario: An identifier that looks like a missing value
+- **WHEN** a GMT set or gene or a BIOM ID has the text `NA`
+- **THEN** the rows and aggregate groups keep the identifier
 
 #### Scenario: BIOM abundances
 - **WHEN** a client opens a BIOM 1.0 JSON matrix

@@ -390,10 +390,16 @@ The agent SHALL draw a table view of GMT, BIOM 1.0 JSON, or FASTQ from the reade
 #### Scenario: An UpSet plot of a GMT file
 - **WHEN** the agent shows or looks at the Sets table with gene as the element and set as the group
 - **THEN** it draws the intersections of the memberships from the data reader
+- **AND** it preserves text identifiers such as `NA`
 
 #### Scenario: A FASTQ sample in the assistant
 - **WHEN** the agent draws a FASTQ table
 - **THEN** its answer gives the sample count, truncation flag, and the optional quality position bound from the reader
+- **AND** `show` puts the count in the chart card title and identifies a truncated sample as the first reads
+
+#### Scenario: A FASTQ sample with one read length
+- **WHEN** the agent draws a line chart of a Read length table with one row
+- **THEN** the chart shows a marker at that length and count
 
 #### Scenario: An invalid chart of an open file
 - **WHEN** the agent shows a chart of an open scientific file and names an absent table or column
