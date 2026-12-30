@@ -404,7 +404,7 @@ describe("the view of the app in a chat turn", () => {
         await send("Draw it as a scatter plot.", [colored("person")]);
 
         const rule =
-            "`chosen` holds the columns that were set by hand, by this person or by the one who shared the view. They belong to the chart of this table, which the screen may not show now.";
+            "`by: person` entries in `chosen` hold choices made by hand by this person or by the one who shared the view. They belong to the chart of this table, which the screen may not show now.";
         expect(viewsOf(0)[0]).toContain('"chosen":[{"role":"group","column":"process","by":"app"},{"role":"label","column":null,"by":"app"}]');
         expect(viewsOf(0)[0]).not.toContain(rule);
         expect(viewsOf(1).at(-1)).toContain('"chosen":[{"role":"group","column":"process","by":"person"},{"role":"label","column":null,"by":"person"}]');

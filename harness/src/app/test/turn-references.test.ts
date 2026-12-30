@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { MockLanguageModelV4 } from "ai/test";
 
 import {
     attachedOf,
@@ -16,6 +17,10 @@ import {
 } from "../../contracts/turn-references.js";
 import type { ViewInput } from "../../contracts/view.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
+import { contextRecordOf } from "../../memory/ai-sdk-message-storage.js";
+import { makeSession } from "../../providers/__fixtures__/session.js";
+import { readAccessOver, refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
+import { contextRecordGuard, readOpenViews, referenceRecords } from "../open-view.js";
 import {
     canonicalTurnReferences,
     OPEN_VIEW_HEADER,
@@ -24,6 +29,7 @@ import {
     parseStoredTurnReferences,
     sanitizeTurnReferences,
     TURN_REFERENCES_HEADER,
+    WITHHELD_VIEW,
 } from "../turn-references.js";
 
 describe("sanitizeTurnReferences", () => {
@@ -616,12 +622,176 @@ describe("the view of the app", () => {
 
     it("scenario: A column of a choice that is not safe", () => {
         const cleared = { role: "label", column: null, by: "person" } as const;
-        const view = checked(viewOf(table({ chosen: [{ role: "group", column: "sk-ant-api03-123456789012345678901234", by: "person" }, cleared] })));
+        const view = checked(viewOf(table({ chart: { ...chart, label: undefined }, chosen: [{ role: "group", column: secret, by: "person" }, cleared] })));
 
         // An entry with no column would say that the person emptied the role.
         expect(view.active?.view).toMatchObject({ chosen: [cleared] });
         expect(view.cut).toEqual(["each part with a credential or a control character"]);
         expect(viewText(view)).toContain('"chosen":[{"role":"label","column":null,"by":"person"}]');
+    });
+
+    it("keeps the choices of the chart on each side in table form", () => {
+        const x = { role: "x", column: chart.x, by: "person" } as const;
+        const tracks = { role: "tracks", column: "group", by: "app" } as const;
+        const right = table({
+            chart: { type: "heatmap", x: "sample", y: "gene", value: "expression", tracks: ["batch", "group"] },
+            chosen: [tracks, x, { ...tracks, column: "other" }],
+        });
+        const left = table({ form: "table", chosen: [x, { ...x, column: chart.y }, { ...x, role: "title", column: null }] });
+        const view = checked(viewOf(left, { active: { tab: "tab-1", view: left, compare: { view: right } } }));
+
+        expect(view.active?.view).toMatchObject({ chosen: [x] });
+        expect(view.active?.compare?.view).toMatchObject({ chosen: [tracks] });
+        expect(formatOpenView(view)).toContain("`by: person` entries in `chosen`");
+    });
+
+    it("keeps the note and only the chart choices that survived the scan", () => {
+        const cleared = { role: "group", column: null, by: "person" } as const;
+        const retained = { role: "x", column: chart.x, by: "person" } as const;
+        const left = table({ chart: { ...chart, group: secret }, chosen: [cleared, retained] });
+        const right = table({
+            chosen: [
+                { role: secret, column: "gene", by: "app" },
+                { role: "group", column: secret, by: "person" },
+            ],
+        });
+        const view = checked(viewOf(left, { active: { tab: "tab-1", view: left, compare: { view: right } } }));
+
+        expect(view.active?.view).toMatchObject({ chosen: [retained] });
+        expect(view.active?.compare?.view).not.toHaveProperty("chosen");
+        expect(view.cut).toEqual(["each part with a credential or a control character"]);
+        expect(formatOpenView(view)).not.toContain(secret);
+    });
+
+    it("reads only choices that belong to a chart in a stored reference", () => {
+        const choice = { role: "group", column: "group", by: "person" } as const;
+        const open = table({ chart: null, chosen: [choice] });
+        const beside = table({ chart: { ...chart, group: "group" }, chosen: [choice, { ...choice, column: secret }] });
+        const [view] = parseStoredTurnReferences([viewOf(open, { active: { tab: "tab-1", view: open, compare: { view: beside } } })]) ?? [];
+        if (view?.kind !== "view") throw new Error("the store gave no view");
+
+        expect(view.active?.view).not.toHaveProperty("chosen");
+        expect(view.active?.compare?.view).toMatchObject({ chosen: [choice] });
+        expect(formatOpenView(view)).not.toContain(secret);
+        expect(view.cut).toEqual(["each part with a credential or a control character"]);
+    });
+
+    it("keeps a cleared chart role when a queued view has a cut note", () => {
+        const cleared = { role: "group", column: null, by: "person" } as const;
+        const view = checked(viewOf(table({ chosen: [cleared], table: { search: secret } })));
+
+        expect(parseStoredTurnReferences([view])).toEqual([view]);
+    });
+
+    it("replays chart settings and verified choices through the model guard", async () => {
+        const given = ViewTurnReferenceSchema.parse(
+            viewOf(
+                table({
+                    look: { samples: false },
+                    chosen: [
+                        { role: "x", column: "other", by: "person" },
+                        { role: "y", column: chart.y, by: "person" },
+                        { role: "group", column: null, by: "person" },
+                    ],
+                }),
+                { cut: ["each part with a credential or a control character"] },
+            ),
+        );
+        const [message] = referenceRecords([given]);
+        if (message?.role !== "user" || typeof message.content !== "string") throw new Error("the store gave no view record");
+        const session = makeSession({ scope: { kind: "analysis", analysisId: "a1", projectId: "p1" } });
+        const readAccess = readAccessOver(".");
+        const request = {
+            type: "stream" as const,
+            params: {
+                prompt: [{ role: "user" as const, content: [{ type: "text" as const, text: message.content }], providerOptions: message.providerOptions }],
+            },
+            model: new MockLanguageModelV4(),
+        };
+        const result = await contextRecordGuard({ session, readAccess }).transformParams?.(request);
+        const rendered = result?.prompt[0];
+        if (rendered?.role !== "user") throw new Error("the guard gave no view record");
+
+        const body = rendered.content[0];
+        if (body?.type !== "text") throw new Error("the model record has no text");
+        expect(body.text).not.toContain('"column":"other"');
+        expect(body.text).toContain("each part with a credential or a control character");
+        expect(contextRecordOf(rendered)?.openView).toMatchObject({
+            look: { samples: false },
+            chosen: [
+                { role: "y", column: chart.y, by: "person" },
+                { role: "group", column: null, by: "person" },
+            ],
+        });
+        const toolView = (await readOpenViews(readAccess, { session, messages: [message] }))?.views[0];
+        expect(toolView).toMatchObject({ look: { samples: false } });
+        expect(toolView).not.toHaveProperty("chosen");
+
+        const denied = await contextRecordGuard({ session, readAccess: refusingReadAccess }).transformParams?.(request);
+        expect(denied?.prompt[0]?.content).toEqual([{ type: "text", text: WITHHELD_VIEW }]);
+        const deniedMessage = denied?.prompt[0];
+        expect(deniedMessage && contextRecordOf(deniedMessage)?.openView).toBeUndefined();
+    });
+
+    it("keeps a readable comparison whose filters include rows with no group value", async () => {
+        const filters = [{ kind: "range", column: "padj", from: 0, to: 0.05, group: { column: "batch", value: null } }] as const;
+        const chosen = [{ role: "x", column: chart.x, by: "person" }] as const;
+        const left = table({ filters: [...filters], chosen: [...chosen] });
+        const right = table({ filters: [...filters] });
+        const view = checked(viewOf(left, { active: { tab: "tab-1", view: left, compare: { view: right } } }));
+        const [message] = referenceRecords([view]);
+        if (message?.role !== "user" || typeof message.content !== "string") throw new Error("the record has no view");
+        const session = makeSession({ scope: { kind: "analysis", analysisId: "a1", projectId: "p1" } });
+        const result = await contextRecordGuard({ session, readAccess: readAccessOver(".") }).transformParams?.({
+            type: "stream",
+            params: { prompt: [{ role: "user", content: [{ type: "text", text: message.content }], providerOptions: message.providerOptions }] },
+            model: new MockLanguageModelV4(),
+        });
+        const guarded = result?.prompt[0];
+        if (guarded?.role !== "user") throw new Error("the guard gave no view record");
+
+        expect(guarded.content).toEqual([{ type: "text", text: message.content }]);
+        expect(contextRecordOf(guarded)).toMatchObject({
+            openView: { chosen: [...chosen], filters: [...filters] },
+            besideView: { filters: [...filters] },
+        });
+    });
+
+    it("keeps the comparison cut when it removes a choice", () => {
+        const given = (value: string, chosen: boolean) => {
+            const left = table({
+                filters: [{ kind: "text", column: "gene", test: "contains", value }],
+                chosen: chosen ? [{ role: "x", column: "other", by: "person" }] : undefined,
+            });
+            return viewOf(left, { active: { tab: "tab-1", view: left, compare: { view: table() } } });
+        };
+        const smallest = ViewTurnReferenceSchema.parse(given("a", false));
+        const value = "a".repeat(1 + MAX_VIEW_TEXT_CHARS - viewText(smallest).length);
+        const fitted = checked(given(value, true));
+
+        expect(checked(given(value, false)).active?.compare?.view).toBeDefined();
+        expect(fitted.cut).toEqual(["the second side of the comparison"]);
+        expect(fitted.active?.view).not.toHaveProperty("chosen");
+    });
+
+    it("keeps the comparison cut and the note after the unsafe scan", () => {
+        const given = (value: string, unsafe: boolean) => {
+            const left = table({
+                filters: [{ kind: "text", column: "gene", test: "contains", value }],
+                chosen: [{ role: "x", column: "other", by: "person" }, ...(unsafe ? [{ role: "group", column: secret, by: "person" } as const] : [])],
+            });
+            return viewOf(left, {
+                active: { tab: "tab-1", view: left, compare: { view: table() } },
+                cut: unsafe ? undefined : ["each part with a credential or a control character"],
+            });
+        };
+        const beforeFit = ViewTurnReferenceSchema.parse(given("a", false));
+        const value = "a".repeat(2 + MAX_VIEW_TEXT_CHARS - viewText(beforeFit).length);
+        const fitted = checked(given(value, true));
+
+        expect(fitted.cut).toEqual(["the second side of the comparison", "each part with a credential or a control character"]);
+        expect(fitted.active?.view).not.toHaveProperty("chosen");
+        expect(formatOpenView(fitted)).not.toContain(secret);
     });
 
     it("reads a choice of a link, which leaves each null out", () => {

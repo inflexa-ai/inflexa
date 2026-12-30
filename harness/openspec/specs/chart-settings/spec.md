@@ -60,7 +60,7 @@ The view of a table MUST be able to hold for a role that the person or the app s
 
 The agent sends a whole chart. Thus, when a person set the column of a role, the record of the open view MUST tell the agent to give the same column in a new chart, also of another type that has the role, and to keep a role empty that a person emptied. It MUST say that only a request of the person changes it. A record with no such choice MUST NOT hold this rule.
 
-A shared link and a card of another person hold a choice too. Thus the record MUST NOT say that the person of the message made it, and it MUST say that the choices belong to the chart of the table, because a view in the form of a table keeps them and shows no chart. When a column of a choice is not safe, the whole choice MUST go, because an entry with no column says that a person emptied the role.
+A shared link and a card of another person hold a choice too. Thus the record MUST NOT say that the person of the message made it, and it MUST say that the choices belong to the chart of the table, because a view in the form of a table keeps them and shows no chart. The assistant MUST receive only choices that the chart of that side holds. When a column of a choice is not safe, the whole choice MUST go, because an entry with no column says that a person emptied the role.
 
 #### Scenario: Who set a column
 
@@ -72,6 +72,19 @@ A shared link and a card of another person hold a choice too. Thus the record MU
 - **GIVEN** a view with a choice whose column holds a credential, and a role that a person emptied
 - **WHEN** the harness gives the view to the model
 - **THEN** the first choice is gone, and the second one has a null column
+
+#### Scenario: Choices in a view of a chart
+
+- **WHEN** the assistant receives an open chart or a comparison
+- **THEN** each choice belongs to the chart of its own side after the unsafe text and size checks, even in table form
+- **AND** a choice for a list role is a member of its list
+- **AND** a null choice is for a supported role that was empty before the unsafe text check and stays empty
+
+#### Scenario: The note about unsafe text in a choice
+
+- **WHEN** the harness removes unsafe text from a choice or its chart
+- **THEN** the view records the existing cut note without the unsafe text
+- **AND** a role that the scan emptied does not appear as a cleared choice
 
 #### Scenario: Another chart over a choice of the person
 
