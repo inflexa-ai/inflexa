@@ -327,7 +327,8 @@ describe("the name of a read", () => {
         await startStep(RUN, "now");
         const siblings = Array.from({ length: 4_000 }, (_, index) => ({
             analysisId: `${String(index).padStart(8, "0")}${A.slice(8)}`,
-            output: { indexRootId: "s1", folder: `outputs/analysis-${String(index)}` },
+            // Each length that a folder can have, because a look at each length also costs time.
+            output: { indexRootId: "s1", folder: `outputs/${String(index).padStart(4 + (index % 1_000), "0")}` },
         }));
         const paths = Array.from({ length: 100_000 }, (_, index) => `/project/s1/raw/data/${String(index)}.csv`);
         const places = placesOf(A, siblings);
@@ -1010,6 +1011,15 @@ describe("a question with no answer (scenario: A host that does not answer)", ()
         expect(await filesWithout("downloads")).toEqual([`-:${P}@unknown:RUN/now no-answer`]);
     });
 
+    test("a table that no name needs costs the step no word (scenario: A table that no name needs has no answer)", async () => {
+        const record: ReadsRecord = { kind: "known", files: [], isEndMissing: false };
+        const wordWithout = async (paths: readonly string[], ...away: readonly Table[]) => (await namesOf(paths, { record, pool: without(...away) })).word;
+
+        expect(await wordWithout([P], "listed")).toBe("complete");
+        expect(await wordWithout(["/project/s9/x.csv", `/${C}/data/x.csv`], "evidence", "listed", "downloads")).toBe("complete");
+        expect(await wordWithout([P], "downloads")).toBe("no-answer");
+    });
+
     test("the question about the folders ends at the limit", async () => {
         const signals: (AbortSignal | undefined)[] = [];
         const readAccess: Pick<ReadAccess, "outputsIn"> = {
@@ -1042,7 +1052,8 @@ describe("a question with no answer (scenario: A host that does not answer)", ()
                     return pool.query(config);
                 },
             };
-            const { word } = await namesOf(paths, { pool: slow, limitMs: 50 });
+            const versions = table === "listed" ? Object.fromEntries(paths.map((path) => [path, { kind: "absent" } as const])) : {};
+            const { word } = await namesOf(paths, { versions, pool: slow, limitMs: 50 });
             const atLimit = started;
             await Bun.sleep(150);
 

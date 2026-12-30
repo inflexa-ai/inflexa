@@ -36,7 +36,7 @@ export async function drawPicture(
     let pixels: Pixels | undefined;
     const readSvg = async (): Promise<Result<SvgForModel, string>> => {
         const file = unwrapOrThrow(await workspaceFs.readFile({ session, path, maxBytes: MAX_BYTES }));
-        if (file.kind === "truncated") return err(`the picture holds ${String(file.totalSize)} bytes, over the limit of ${String(MAX_BYTES)}`);
+        if (file.kind === "truncated") return err(`the picture holds ${String(file.size)} bytes, over the limit of ${String(MAX_BYTES)}`);
         if (file.kind !== "ok") return err("the picture is not there, or it changes now; try again");
         if (mediaType === "image/svg+xml") return ok({ svg: file.content, widthPx: SVG_WIDTH_PX });
         const box = imageBox({ mediaType, bytes: file.content });

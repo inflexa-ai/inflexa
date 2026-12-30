@@ -693,11 +693,12 @@ The secret words are the ones of the shown tool calls (`tool-call-values`): a na
 2. A private-key block.
 3. The password of a URL, in `scheme://user:password@host`. A user with a `/`, a `?`, a `#`, or a blank is not in this form, and neither is a password with a `/`, an `@`, a quote, or a blank.
 4. The credential of an option of `curl`, in each of these groups. A new option comes from the manual of `curl`, and not from an example.
-   - A user or a certificate, a colon, and a password: `-u user:password`, `-uuser:password`, `--user user:password`, `--user=user:password`, and the same for `-U`, `--proxy-user`, `--cert`, and `--proxy-cert`.
+   - A user or a certificate, a colon, and a password: `-u user:password`, `-uuser:password`, `--user user:password`, `--user=user:password`, and the same for `--proxy-user`, `--cert`, and `--proxy-cert`.
+   - The same for the short options `-U` and `-E`, and `-b name=value` for a cookie. These three count only behind the word `curl` in the text, or in a later word of its command. A `-b` with no `=` names a file.
    - A proxy with a user, `user:password@host`: `-x`, `--proxy`, `--proxy1.0`, `--preproxy`, `--socks4`, `--socks4a`, `--socks5`, and `--socks5-hostname`. The limits of form 3 are true here too, and the user and the password have at most 500 characters each.
    - The whole value: `--oauth2-bearer` and `--httpsig-key`. The names of `--pass`, `--proxy-pass`, `--tlspassword`, `--proxy-tlspassword`, and `--cookie` are secret names (form 5).
 
-   `-E` and `-b` are no forms, because `grep -E 'chr1:100'` and `samtools view -b x.bam` have the same letters. The options can stand on the next line behind a backslash. The options of `curl` with no value can stand before the `u`, the `U`, or the `x` in one word, for example `-sSfu`. The user can have quotes, and then it can have blanks. The quote can also stand before the option. The option and the user can be two strings of a list, also on two lines. A user in a line has at most 500 characters and no line break. The user of a `-U` in a line ends at its quote, because `-U "$reads" --rg SM:s1` of an aligner has the same letter.
+   Other programs have the letters of `-U`, `-E`, and `-b` too, for example `bowtie2 -U {input.reads:q}`, `grep -E 'chr1:100'`, and `samtools view -b x.bam`. Behind `curl` in one text, the harness does not know where the command of `curl` ends. Thus a letter of a later program can also cost the rest of the text there. The colon of a web address ends no user. The options can stand on the next line behind a backslash. The options of `curl` with no value can stand before the letter of such an option in one word, for example `-sSfu`. The user can have quotes, and then it can have blanks. The quote can also stand before the option. The option and the user can be two strings of a list, also on two lines. A user in a line has at most 500 characters and no line break.
 5. The value of an option with a secret name and one or two dashes, behind a blank, an `=`, or a line that goes on after a backslash. The option and the value can be two strings of a list, also on two lines. A value that starts with `--` is an option and no value. A value has a character that is no blank, no quote, no comma, no `\`, and no `]`.
 6. The value of a secret name behind `=`, `==`, `+=`, `:=`, `=>`, `<-`, or `<<-`, with or without blanks around it: a variable, an argument of a function, a parameter of a URL, or an item of a map. The name can be in quotes and in brackets.
 7. The value of a secret name behind `:`: a header, a cookie, a field of JSON, or a line of YAML. The name can be in quotes.
@@ -1031,7 +1032,7 @@ An entry holds a digest only as `{scheme}:{hex}`. The scheme has lowercase lette
 The last fact of a step MUST say `complete` or the first of these reasons that is true:
 
 - the word of a refused record of the host, or `refused` when it is `complete` or no word. A word has at most 64 characters of `a-z`, `_`, and `-`, and a letter at each end
-- `no-answer`: a question has no answer, also the question if a machine of the step stays
+- `no-answer`: a question that the name of a read needs has no answer, or the question if a machine of the step stays. The listing of an index root is such a question only for a file that is absent, and no question to a table is one for a path outside the view that only a command opened
 - `end-missing`: the record of the host has no end, or a machine of the step was still there after its release and before the host gave the record
 - `disabled`, `truncated`, or `no-frame`: the capture of a command did not start, passed its limit, or gave no list
 - `no-host-record`: the host has no record of the reads
@@ -1040,6 +1041,11 @@ The last fact of a step MUST say `complete` or the first of these reasons that i
 
 - **WHEN** the record of the host is complete, and the machine of the step stays after its release
 - **THEN** the word is `end-missing`, and not `complete`
+
+#### Scenario: A table that no name needs has no answer
+
+- **WHEN** the record of the host is complete, each file has a version, and the listing of the index root gives no answer
+- **THEN** the word is `complete`
 
 ### Requirement: The host decides which texts its log keeps
 

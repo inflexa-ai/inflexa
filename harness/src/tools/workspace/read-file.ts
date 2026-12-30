@@ -159,7 +159,7 @@ export function createReadFileTool(
                         ),
                     );
                 case "truncated":
-                    if (looksBinary(result.content)) return ok({ status: "binary" as const, path, mode, totalSize: result.totalSize });
+                    if (looksBinary(result.content)) return ok({ status: "binary" as const, path, mode, totalSize: result.size });
                     return ok(
                         withRead(
                             {
@@ -167,11 +167,11 @@ export function createReadFileTool(
                                 path,
                                 mode,
                                 content: result.content.toString("utf8"),
-                                totalSize: result.totalSize,
+                                totalSize: result.size,
                                 returnedBytes: result.content.length,
                                 fromAnalysis: result.target.fromAnalysis,
                             },
-                            { ...result, size: result.totalSize },
+                            result,
                             null,
                         ),
                     );

@@ -96,7 +96,7 @@ describe("createWorkspaceFilesystem", () => {
         expect(r.kind).toBe("truncated");
         if (r.kind === "truncated") {
             expect(r.content.length).toBe(1024);
-            expect(r.totalSize).toBe(2048);
+            expect(r.size).toBe(2048);
         }
     });
 
