@@ -22,6 +22,7 @@ Each mark of a chart that counts filtered rows MUST give the places of all its c
 - **AND** if the stem combines color aliases at one original position, the selection uses the original colors as `values` and the position as `group`
 - **AND** if one rule cannot select exactly the source rows, the mark still gives its source rows and has no press rule
 - **AND** an area selection for a numeric Position column uses the position axis
+- **AND** a text Position column gives no area selection
 
 ## MODIFIED Requirements
 

@@ -65,11 +65,6 @@ describe("the table of the charts", () => {
         }
         const axes = area === undefined ? [] : area === "x" ? ["x"] : ["x", "y"];
         for (const axis of axes) expect(["number", "pValue", "place"]).toContain(kindOf(axis));
-        if (type === "lollipop") {
-            const axis = VIEW_CHARTS[type].countArea;
-            expect(kindOf(axis)).toBe("number");
-            expect(axis).toBe("x");
-        }
     });
 
     it("scenario: A label that is true for each use", () => {

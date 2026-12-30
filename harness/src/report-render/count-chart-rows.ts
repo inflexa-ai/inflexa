@@ -120,7 +120,7 @@ export function countChartRows(chart: ViewChart, { columns }: ViewTable, shown: 
         return err(
             chart.type === "lollipop"
                 ? `the Position column "${shortText(first, 80)}" has no numeric value after filters; nothing was drawn`
-                : "no row has the categories or position needed for the count; nothing was drawn",
+                : "no row has the categories needed for the count; nothing was drawn",
         );
     }
 
