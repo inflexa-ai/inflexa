@@ -278,22 +278,17 @@ describe("redactSplitSecrets", () => {
         }
     });
 
-    it("reads a long text in a time that does not grow with the square of its length", () => {
-        // The time of the processor, because the wall clock also counts the other programs of the machine.
-        const start = process.cpuUsage();
-        for (const unit of [
-            "sk- sk-ant- eyJ. ghp_ AKIA Bearer redis://u: ",
-            "sk-",
-            "eyJ ",
-            "eyJ-",
-            "eyJ aaaaaaaaaa.",
-            "redis://u:",
-            "sk-Ab Ab-Cd Ab-Cd Ab-Cd Ab-Cd Ab-Cd ",
-        ]) {
+    // The time limit of the test is longer than the one of the processor. Else a slow machine ends the test before the check.
+    it.each(["sk- sk-ant- eyJ. ghp_ AKIA Bearer redis://u: ", "sk-", "eyJ ", "eyJ-", "eyJ aaaaaaaaaa.", "redis://u:", "sk-Ab Ab-Cd Ab-Cd Ab-Cd Ab-Cd Ab-Cd "])(
+        "reads a long text of %j in a time that does not grow with the square of its length",
+        (unit) => {
+            // The time of the processor, because the wall clock also counts the other programs of the machine.
+            const start = process.cpuUsage();
             redactSplitSecrets(unit.repeat(200_000 / unit.length));
-        }
-        expect(process.cpuUsage(start).user / 1_000).toBeLessThan(5_000);
-    });
+            expect(process.cpuUsage(start).user / 1_000).toBeLessThan(2_000);
+        },
+        30_000,
+    );
 });
 
 describe("normalizeUnicode", () => {
