@@ -223,7 +223,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         form,
         chart: orNull(ViewChartSchema).describe("Null lets the app pick the chart from the columns."),
         chosen: z
-            .array(z.strictObject({ role: nonEmpty, column: column().nullable(), by: z.enum(["person", "app"]) }))
+            .array(z.strictObject({ role: nonEmpty, column: orNull(column()), by: z.enum(["person", "app"]) }))
             .max(MAX_CHOSEN_ROLES)
             .nullable()
             .optional()

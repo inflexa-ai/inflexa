@@ -58,10 +58,18 @@ A view that nobody gave a title MUST hold no member for it, thus an app of an ea
 
 The view of a table MUST be able to hold for a role that the person or the app set its column. The agent MUST read it and MUST NOT set it. A view with no such member MUST open as before.
 
+The agent sends a whole chart. Thus, when the person set the column of a role, the record of the open view MUST tell the agent to give the same column in a new chart, also of another type, and to keep a role empty that the person emptied. It MUST say that only a request of the person changes it. A record with no choice of the person MUST NOT hold this rule.
+
 #### Scenario: Who set a column
 
 - **WHEN** a view holds that the person set `x`
 - **THEN** the agent reads it with the open view, and the schema of its call has no such member
+
+#### Scenario: Another chart over a choice of the person
+
+- **GIVEN** an open volcano plot whose colors the person set to `process`, and whose names the person removed
+- **WHEN** the person asks for a scatter plot of it
+- **THEN** the new chart has the group `process` and no column for the names
 
 ### Requirement: Each chart has the basic settings that it can draw
 

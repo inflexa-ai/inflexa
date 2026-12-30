@@ -380,6 +380,38 @@ describe("the view of the app in a chat turn", () => {
         expect(prompt.some((message) => userPromptText(message).includes(TURN_REFERENCES_HEADER))).toBe(false);
     });
 
+    it("tells the model to keep the columns that the person set, and only when there is one", async () => {
+        const { send, viewsOf } = turnsOver(["Yes.", "Yes."], { held: [] });
+        const colored = (by: "person" | "app") =>
+            ViewTurnReferenceSchema.parse({
+                kind: "view",
+                version: 1,
+                active: {
+                    tab: "tab-1",
+                    view: {
+                        ...ownTable,
+                        chart: { type: "volcano", x: "log2FoldChange", y: "padj", group: "process" },
+                        chosen: [
+                            { role: "group", column: "process", by },
+                            { role: "label", column: null, by },
+                        ],
+                    },
+                },
+                screen: SCREEN,
+            });
+
+        await send("Draw it as a scatter plot.", [colored("app")]);
+        await send("Draw it as a scatter plot.", [colored("person")]);
+
+        const rule = "`chosen` holds the columns that the person set.";
+        expect(viewsOf(0)[0]).toContain('"chosen":[{"role":"group","column":"process","by":"app"},{"role":"label","by":"app"}]');
+        expect(viewsOf(0)[0]).not.toContain(rule);
+        expect(viewsOf(1).at(-1)).toContain('"chosen":[{"role":"group","column":"process","by":"person"},{"role":"label","by":"person"}]');
+        expect(viewsOf(1).at(-1)).toContain(rule);
+        // A role that the person emptied does not bring the empty lists of the view back into the record.
+        expect(viewsOf(1).at(-1)).not.toContain('"filters":[]');
+    });
+
     it("of a drive that the person lost gives no name of its rows, also from an older message", async () => {
         const drives = { held: [INDEX_ROOT_ID] };
         const { send, viewsOf } = turnsOver(["Yes.", "No."], drives);
