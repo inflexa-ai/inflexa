@@ -6,6 +6,7 @@
 import { z } from "zod";
 
 import { pairSafeIndex } from "../lib/text.js";
+import { ReadSampleSchema } from "../workspace/data-reader.js";
 
 /** The members of a view that the picture does not show yet. */
 export const LEFT_OUT = ["axes", "camera", "labels", "look", "selection", "tests"] as const;
@@ -29,6 +30,7 @@ const name = z.string().max(MAX_NAME_CHARS);
 /** What the agent reads beside the picture. `leftOut` names what the view sets and the picture does not show, `cut` says what of the table is past the limit of the picture, `offLogAxis` counts the points at 0 or less, which have no place on a log axis of the view, and `estimate` says how the chart calculated a curve: the rows that it used and left out, `subjects` only when a column proves one row for each, and the values that it read as censored. */
 export const ViewFactsSchema = z.object({
     rows: z.object({ file: count, shown: count }),
+    readSample: ReadSampleSchema.optional(),
     groups: z.array(z.object({ name, rows: count })).max(MAX_FACT_GROUPS),
     names: z.array(name).max(MAX_FACT_NAMES),
     cut: z.string().optional(),

@@ -2,7 +2,22 @@
 
 from collections.abc import Sequence
 
-from data_reader import alignments, cells_hdf5, cells_r, contacts, datafile, dicom, fcs, mgf, nifti, tables, tenx, variants, volume
+from data_reader import (
+    alignments,
+    cells_hdf5,
+    cells_r,
+    contacts,
+    datafile,
+    dicom,
+    fcs,
+    mgf,
+    nifti,
+    scientific_tables,
+    tables,
+    tenx,
+    variants,
+    volume,
+)
 from data_reader.cells import Cells
 from data_reader.decoder import delimiter_of, has_index, is_named_matrix, is_named_r, is_named_slide
 from data_reader.errors import ReadError
@@ -22,6 +37,9 @@ def answer_of(remote: Remote, path: str, read: Read, report: Report, folder: Seq
     """`folder` has the files of a format that is a folder: a slide, or a matrix of 10x."""
     named_r, delimiter = is_named_r(path), delimiter_of(path)
     files = folder or [(path, (0, remote.size))]
+    if science_format := scientific_tables.format_of(path):
+        remote.size = files[0][1][1]
+        return scientific_tables.answer(remote, science_format, read, report)
     if not named_r and delimiter is None and (body := _numbers(remote, files, read, report)) is not None:
         return body
     if folder and is_named_slide(path):

@@ -1,0 +1,136 @@
+"""Named tables from the synthetic demo files, through the reader service."""
+
+import gzip
+import json
+from pathlib import Path
+from shutil import copyfile
+
+import pytest
+
+from data_reader.scientific_tables import FASTQ_BYTES, FASTQ_LINE, FASTQ_READS, SCIENCE_TABLE_BYTES, SCIENCE_TABLE_ROWS
+from tests.client import Answer, Reader
+from tests.host import Host
+
+DEMO = Path(__file__).parent / "scientific"
+
+
+def put(host: Host, name: str, data: bytes) -> str:
+    (host.folder / name).write_bytes(data)
+    return host.grant(name)
+
+
+def rows(reader: Reader, grant: str, table: str, columns: list[int], first: int = 0, count: int = 100) -> Answer:
+    return reader.read(grant, "rows", table=table, columns=columns, **{"from": first, "count": count})
+
+
+def test_gmt_demo(reader: Reader, host: Host) -> None:
+    name = "gene_sets.gmt"
+    copyfile(DEMO / name, host.folder / name)
+    grant = host.grant(name)
+    assert reader.read(grant, "facts").json == {
+        "viewer": "table",
+        "tables": [{"name": "Sets", "rows": 27, "columns": [{"name": "set", "kind": "text"}, {"name": "gene", "kind": "text"}]}],
+    }
+    assert rows(reader, grant, "Sets", [1, 0], first=9, count=2).json == {
+        "from": 9,
+        "count": 2,
+        "columns": [["SMG110", "SMG001"], ["TREATED_UP", "TYPE_MARKERS"]],
+    }
+    groups = reader.read(grant, "aggregate", table="Sets", by="set", measures=[], filters=[], part=0).json["groups"]
+    assert {group["name"]: group["count"] for group in groups} == {"TREATED_UP": 10, "TYPE_MARKERS": 14, "SMALL": 3}
+
+
+def test_gmt_deduplicates_memberships(reader: Reader, host: Host) -> None:
+    grant = put(host, "duplicate.gmt", b"Set\tdescription\tGene\tGene\nSet\tdescription\tGene\n")
+    assert rows(reader, grant, "Sets", [0, 1]).json["columns"] == [["Set"], ["Gene"]]
+    assert rows(reader, grant, "Sets", [0, 1], first=1).json == {"from": 1, "count": 0, "columns": [[], []]}
+    assert rows(reader, grant, "Sets", [2]).refusal == (404, "not_found")
+
+
+def test_biom_demo(reader: Reader, host: Host) -> None:
+    name = "abundance.biom"
+    copyfile(DEMO / name, host.folder / name)
+    grant = host.grant(name)
+    answer = reader.read(grant, "facts").json
+    assert [(table["name"], table["rows"]) for table in answer["tables"]] == [("Abundance", 48), ("Taxa", 8), ("Samples", 6)]
+    assert rows(reader, grant, "Abundance", [0, 1, 2], count=2).json["columns"] == [["Taxon_A", "Taxon_A"], ["S01", "S02"], [50, 29]]
+    assert rows(reader, grant, "Taxa", [0], count=1).json["columns"] == [["Taxon_A"]]
+    assert rows(reader, grant, "Samples", [0], count=1).json["columns"] == [["S01"]]
+    groups = reader.read(grant, "aggregate", table="Abundance", by="sample", measures=["count"], filters=[], part=0).json["groups"]
+    assert next(group for group in groups if group["name"] == "S01")["measures"][0]["sum"] == 189
+
+
+def test_dense_biom_keeps_ids_with_zero_counts(reader: Reader, host: Host) -> None:
+    data = {"matrix_type": "dense", "shape": [1, 2], "rows": [{"id": "T1"}], "columns": [{"id": "S1"}, {"id": "S2"}], "data": [[0, 2.5]]}
+    grant = put(host, "dense.biom", json.dumps(data).encode())
+    assert rows(reader, grant, "Abundance", [0, 1, 2]).json["columns"] == [["T1"], ["S2"], [2.5]]
+    assert rows(reader, grant, "Samples", [0]).json["columns"] == [["S1", "S2"]]
+
+
+def test_fastq_demo(reader: Reader, host: Host) -> None:
+    name = "reads.fastq.gz"
+    copyfile(DEMO / name, host.folder / name)
+    grant = host.grant(name)
+    facts = reader.read(grant, "facts").json
+    assert facts["readSample"] == {"count": 400, "truncated": False}
+    assert [table["name"] for table in facts["tables"]] == ["Quality by position", "Read length", "GC", "Duplicates"]
+    assert rows(reader, grant, "Quality by position", list(range(6)), count=1).json["columns"] == [[1], [400], [36.7], [36], [37], [38]]
+    assert rows(reader, grant, "Read length", [0, 1]).json["columns"] == [[75], [400]]
+    assert sum(rows(reader, grant, "GC", [1], count=101).json["columns"][0]) == 400
+    assert rows(reader, grant, "Duplicates", [0, 1]).json["columns"] == [[1, 2, 3], [387, 5, 1]]
+
+
+def test_fastq_with_no_called_bases_and_variable_lengths(reader: Reader, host: Host) -> None:
+    grant = put(host, "short.fq", b"@a\r\nNn\r\n+\r\n!I\r\n@b\r\nG\r\n+\r\n!")
+    assert rows(reader, grant, "Quality by position", [0, 1, 2]).json["columns"] == [[1, 2], [2, 1], [0, 40]]
+    assert rows(reader, grant, "Read length", [0, 1]).json["columns"] == [[1, 2], [1, 1]]
+    assert rows(reader, grant, "GC", [0, 1]).json["columns"] == [[100], [1]]
+
+
+@pytest.mark.parametrize(
+    ("name", "data"),
+    [
+        ("bad.gmt", b"set\tdescription\t"),
+        ("bad.biom", b'{"matrix_type":"sparse","shape":[1,1],"rows":[{"id":"T"}],"columns":[{"id":"S"}],"data":[[1,0,1]]}'),
+        ("bad.fastq", b"@read\nAC\n+\nI\n"),
+        ("cut.fq", b"@read\nAC\n+\n"),
+        ("cut.fastq.gz", gzip.compress(b"@read\nAC\n+\nII\n")[:-4]),
+    ],
+)
+def test_invalid_layout(reader: Reader, host: Host, name: str, data: bytes) -> None:
+    assert reader.read(put(host, name, data), "facts").refusal == (422, "unsupported")
+
+
+@pytest.mark.parametrize("name", ["big.gmt", "big.biom"])
+def test_science_table_source_limit(reader: Reader, host: Host, name: str) -> None:
+    with (host.folder / name).open("wb") as file:
+        file.truncate(SCIENCE_TABLE_BYTES + 1)
+    assert reader.read(host.grant(name), "facts").refusal == (422, "too-large")
+
+
+def test_gmt_membership_limit(reader: Reader, host: Host) -> None:
+    gmt = "SET\tdescription\t" + "\t".join(str(index) for index in range(SCIENCE_TABLE_ROWS + 1))
+    assert reader.read(put(host, "many.gmt", gmt.encode()), "facts").refusal == (422, "too-large")
+
+
+def test_fastq_line_limit(reader: Reader, host: Host) -> None:
+    data = b"@r\n" + b"A" * (FASTQ_LINE + 1) + b"\n+\n"
+    assert reader.read(put(host, "long.fq", data), "facts").refusal == (422, "too-large")
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_fastq_read_limit(reader: Reader, host: Host, extra: int) -> None:
+    grant = put(host, "many.fastq.gz", gzip.compress(b"@read\nA\n+\nI\n" * (FASTQ_READS + extra)))
+    facts = reader.read(grant, "facts").json
+    assert facts["readSample"] == {"count": FASTQ_READS, "truncated": extra == 1}
+
+
+def test_fastq_prefix_cut_inside_record(reader: Reader, host: Host) -> None:
+    record = b"@" + b"a" * (FASTQ_LINE - 1) + b"\nG\n+\nI\n"
+    count, partial = divmod(FASTQ_BYTES, len(record))
+    assert partial
+    name = "prefix.fastq.gz"
+    with gzip.open(host.folder / name, "wb") as file:
+        for _ in range(count + 1):
+            file.write(record)
+    assert reader.read(host.grant(name), "facts").json["readSample"] == {"count": count, "truncated": True}

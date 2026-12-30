@@ -24,6 +24,7 @@ import type { AskDataReader } from "../../workspace/data-reader.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { defineTool, withToolResultImages, type Tool, type ToolError, type ToolResultImage } from "../define-tool.js";
 import { askAlterations } from "./ask-alterations.js";
+import { askTable } from "./ask-table.js";
 import { calledView, KINDS, lostRight, readCalledView, type CalledView, type ViewDeps } from "./called-view.js";
 import { drawView, type DrawnView } from "./draw-view.js";
 
@@ -145,7 +146,8 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
         if (view.kind !== "table" || view.chart === null || view.form === "table") return ok({ kind: "file", path, title, called: called.value });
         const { session } = deps;
         const ask = askDataReader && askAlterations({ readAccess: workspaceFs.readAccess, askDataReader }, { session, signal });
-        const drawn = await drawView(view, title, { workspaceFs, session, draw, signal, ask }, besideChars);
+        const table = askDataReader && askTable({ readAccess: workspaceFs.readAccess, askDataReader }, { session, signal });
+        const drawn = await drawView(view, title, { workspaceFs, session, draw, signal, ask, askTable: table }, besideChars);
         if (drawn.isOk()) return ok({ kind: "chart", path, title, called: called.value, drawn: drawn.value });
         // The app draws the open file itself, also one that is too large for this picture.
         if (isOpen && drawn.error.kind !== "wrong_view") return ok({ kind: "file", path, title, called: called.value, noPicture: drawn.error.reason });
@@ -157,6 +159,7 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
         description:
             "Show the person files, each as a `view`, or a stored plan by its id. Show the one view that answers, or the files that they asked for. `personGot` says what the person got: say no more than that. " +
             "For a chart you also get its picture and its `facts`: when a person cannot read it, show it again, corrected. " +
+            "GMT gene sets are a named table, Sets, with gene as the element and set as the group of an UpSet chart. " +
             "For a structure of AlphaFold DB, `path` is the `pdbUrl` or the `cifUrl` that `alphafold_prediction` gave. " +
             "Your own words, code, and a small table go into the reply. To chart numbers that are in no file, write them into a CSV with `run_script`, then show the CSV with a `chart`: an SVG is a picture with no values. " +
             "Write an SVG only for a diagram, or for a chart that no type of `look` draws. An image link in the reply does not work.",
