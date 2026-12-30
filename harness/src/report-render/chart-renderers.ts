@@ -52,6 +52,15 @@ export const CELL_GLYPH_SHARE = 0.6;
 /** The radius of the head of a lollipop stem, in pixels. */
 export const STEM_HEAD_RADIUS_PX = 3.5;
 
+/** The runtime rounds the place of a mark, thus a head at a limit can be a part of a pixel past it. */
+const ROUNDING_PX = 0.5;
+const NO_EDGES: PlotEdges = {
+    left: Number.NEGATIVE_INFINITY,
+    right: Number.POSITIVE_INFINITY,
+    top: Number.NEGATIVE_INFINITY,
+    bottom: Number.POSITIVE_INFINITY,
+};
+
 /** The count of grid points of one violin outline. Each item of an outline holds one pair for each point. */
 export const VIOLIN_GRID_POINTS = 64;
 
@@ -76,7 +85,11 @@ const OUTLINE_OPACITY = 0.75;
 /** The first argument of a renderer: the JSON parameters that the series carries in `itemPayload`. */
 export type RenderParams = {
     readonly itemPayload?: Readonly<Record<string, unknown>>;
+    readonly plot?: PlotEdges;
 };
+
+/** The edges of the plot in pixels, with y down. */
+export type PlotEdges = { readonly left: number; readonly right: number; readonly top: number; readonly bottom: number };
 
 /** The colors that a renderer draws its own marks with. `drawableOption` writes them into the `paint` of the payload. */
 export type RenderPaint = { readonly ink: string; readonly guide: string; readonly ground: string };
@@ -257,21 +270,30 @@ export function cellGlyphRenderer(params: RenderParams, api: RenderApi): Rendere
  * Draw one lollipop mutation.
  *
  * An item is `[x, y]`: the amino-acid position and the count. The stem is a thin gray line from the value `0`
- * to the count, and the head is one circle at the count in the color of the series.
+ * to the count, and the head is one circle at the count in the color of the series. The payload can hold the radius and
+ * the opacity of the head.
+ *
+ * The limits of a view can leave a part of it outside of the plot. A clip of the series would cut a head on the edge
+ * in half, thus a stem beside the plot does not draw, and a stem past the top draws to the edge with no head.
  */
 export function stemRenderer(params: RenderParams, api: RenderApi): RenderedElement {
     const { ink, guide } = paintOf(params);
+    const { itemPayload: { radiusPx, opacity } = {}, plot = NO_EDGES } = params;
     const x = api.value(0);
-    const floor = api.coord([x, 0]);
-    const head = api.coord([x, api.value(1)]);
+    const [across, floor] = api.coord([x, 0]);
+    const [, head] = api.coord([x, api.value(1)]);
+    const isBeside = across < plot.left - ROUNDING_PX || across > plot.right + ROUNDING_PX || head > plot.bottom + ROUNDING_PX;
+    if (isBeside) return { type: "group", children: [] };
+    const stem = segment(across, Math.min(floor, plot.bottom), across, Math.max(head, plot.top), guide, 1);
+    if (head < plot.top - ROUNDING_PX) return { type: "group", children: [stem] };
     return {
         type: "group",
         children: [
-            { type: "line", shape: { x1: floor[0], y1: floor[1], x2: head[0], y2: head[1] }, style: { stroke: guide, lineWidth: 1 } },
+            stem,
             {
                 type: "circle",
-                shape: { cx: head[0], cy: head[1], r: STEM_HEAD_RADIUS_PX },
-                style: { fill: api.visual("color"), stroke: ink, lineWidth: 0.5 },
+                shape: { cx: across, cy: head, r: typeof radiusPx === "number" ? radiusPx : STEM_HEAD_RADIUS_PX },
+                style: { fill: api.visual("color"), stroke: ink, lineWidth: 0.5, opacity: typeof opacity === "number" ? opacity : 1 },
             },
         ],
     };

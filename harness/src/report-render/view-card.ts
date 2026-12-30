@@ -15,6 +15,7 @@ import { imageDataUrl } from "./figure-image.js";
 import { FEWER_MARKS, tooManyMarks } from "./mark-limits.js";
 import { matrixImages } from "./matrix-image.js";
 import type { ViewFacts } from "./view-facts.js";
+import { sizesWholeText, VIEW_TEXT_PX } from "./view-look.js";
 import { viewTable, type ChartView, type ViewTable } from "./view-rows.js";
 
 /**
@@ -64,7 +65,8 @@ export async function viewCard({ title, view, limits, wasm, fonts }: ViewCardInp
     const { option, bodyPx, widthPx, facts, seriesGroups } = chart.value;
     const tooMany = tooManyMarks(view.chart.type, option, facts.rows.shown, new Set(seriesGroups.filter((group) => group !== undefined)).size);
     if (tooMany !== undefined) return { kind: "over_marks", detail: tooMany };
-    const size = chartPageSize(bodyPx, widthPx);
+    const page = chartPageSize(bodyPx, widthPx);
+    const size = sizesWholeText(view.chart.type) ? { ...page, textPx: VIEW_TEXT_PX[view.look.textSize ?? "medium"] } : page;
 
     const echarts = await loadChartRuntime();
     const points = plottedPoints(option);

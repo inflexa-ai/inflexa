@@ -16,7 +16,7 @@ import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolResultImages } from "../../define-tool.js";
 import { TOOL_OUTPUT_KEEP_MAX } from "../../../loop/tool-output.js";
 import { FROM_A_TERMINAL, messageWith, projectFiles, writeFiles } from "../__fixtures__/open-view.js";
-import { createShowTool, type ShowOutput } from "../show.js";
+import { APART, createShowTool, LINKED, type ShowOutput } from "../show.js";
 
 const OWN = "/analysis-001/de.csv";
 const SCATTER = { type: "scatter", x: "x", y: "y" };
@@ -139,6 +139,85 @@ describe("show a view", () => {
 
         expect(result).toMatchObject({ views: [{ personGot: READY }, { personGot: CARD }] });
         expect(parts.map((part) => "liveView" in part && part.liveView !== undefined && "update" in part.liveView)).toEqual([true, false]);
+    });
+
+    const besides = (kind: string, ...each: object[]): object => ({ ...views(...each), beside: kind });
+    const TWO = [
+        { kind: "table", path: "de.csv", chart: SCATTER },
+        { kind: "table", path: "/project/s1/de.csv", chart: SCATTER, look: { opacity: 0.4 } },
+    ] as const;
+
+    const IN_AN_APP = messageWith(undefined, { showsBeside: true });
+
+    it("scenario: An app that shows no two views beside each other", async () => {
+        const { result, parts } = await show(besides("linked", ...TWO));
+
+        expect(result).toMatchObject({ shown: true, views: [{ personGot: READY }, { personGot: CARD }] });
+        expect(parts[0]).toMatchObject({ liveView: { beside: { linked: true } } });
+    });
+
+    it("scenario: Two files beside each other, with no link", async () => {
+        const { result, parts, pictures } = await show(besides("apart", ...TWO), IN_AN_APP);
+
+        expect(result).toMatchObject({ shown: true, views: [{ personGot: APART }, { personGot: APART }] });
+        expect(pictures.map(({ label }) => label)).toEqual(["de.csv", "/project/s1/de.csv"]);
+        expect(parts).toMatchObject([
+            {
+                liveView: {
+                    view: { source: { path: OWN } },
+                    update: { chart: SCATTER },
+                    beside: { view: { source: { path: "/project/s1/de.csv" } }, update: { look: { opacity: 0.4 } } },
+                },
+            },
+            { liveView: { view: { source: { path: "/project/s1/de.csv" } } } },
+        ]);
+        expect(JSON.stringify(parts)).not.toContain("linked");
+    });
+
+    it("scenario: The person asked for the link", async () => {
+        const { result, parts } = await show(besides("linked", ...TWO), IN_AN_APP);
+
+        expect(result).toMatchObject({ views: [{ personGot: LINKED }, { personGot: LINKED }] });
+        expect(parts[0]).toMatchObject({ liveView: { beside: { linked: true } } });
+    });
+
+    it("scenario: Two charts of one file", async () => {
+        const sideOf = (value: string): object => ({ kind: "table", source: { path: OWN }, filters: [{ kind: "set", column: "gene", values: [value] }] });
+        const open = messageWith(sideOf("ISG15"), { compare: sideOf("MYC") });
+
+        const { parts } = await show(
+            besides("apart", { kind: "table", path: "de.csv", chart: SCATTER }, { kind: "table", path: "de.csv", form: "table" }),
+            open,
+        );
+
+        expect(parts[0]).toMatchObject({
+            liveView: {
+                view: { filters: [{ values: ["ISG15"] }] },
+                beside: { view: { form: "table", filters: [{ values: ["MYC"] }] }, update: { form: "table" } },
+            },
+        });
+    });
+
+    it("two files with no member set open beside each other, and make no gallery", async () => {
+        const { result, parts } = await show(besides("apart", { kind: "file", path: "doc.pdf" }, { kind: "table", path: "de.csv" }), IN_AN_APP);
+
+        expect(result).toMatchObject({ views: [{ personGot: APART }, { personGot: APART }] });
+        expect(parts).toMatchObject([{ liveView: { beside: { view: { kind: "table" } } } }, { files: [{ path: "de.csv" }] }]);
+    });
+
+    it("scenario: Three views, one view, and a plan with `beside`", async () => {
+        const plan = { plan: "pln-0a1b2c3d", beside: "apart" };
+        for (const input of [besides("apart", ...TWO, TWO[0]), besides("linked", TWO[0]), plan]) {
+            const { result, parts } = await show(input);
+            expect([reasonOf(result), parts]).toEqual([
+                "`beside` takes exactly two views of files, and no plan and no structure of AlphaFold DB; nothing was shown",
+                [],
+            ]);
+        }
+    });
+
+    it("scenario: A terminal gets two cards", async () => {
+        expect((await show(besides("apart", ...TWO), FROM_A_TERMINAL)).result).toMatchObject({ views: [{ personGot: CARD }, { personGot: CARD }] });
     });
 
     it("scenario: Files with no member set make one gallery", async () => {

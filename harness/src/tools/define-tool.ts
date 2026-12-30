@@ -418,6 +418,12 @@ export type ToolDefinition<Schema extends z.ZodType<z.output<Schema>>, Output, O
     execute(input: z.infer<Schema>, ctx: ToolContext): Promise<Result<Output, ToolError>>;
 };
 
+/** Zod writes the bounds of a safe integer into each `z.int()`. They tell a model nothing, and each request carries them. */
+function withoutSafeBounds({ jsonSchema }: { readonly jsonSchema: z.core.JSONSchema.BaseSchema }): void {
+    if (jsonSchema.maximum === Number.MAX_SAFE_INTEGER) delete jsonSchema.maximum;
+    if (jsonSchema.minimum === Number.MIN_SAFE_INTEGER) delete jsonSchema.minimum;
+}
+
 /** The schema describes the output of the parse, where a member with a default is always present. The model writes the input, thus it can leave such a member out. */
 function withOptionalDefaults({ zodSchema, jsonSchema }: { readonly zodSchema: z.core.$ZodTypes; readonly jsonSchema: z.core.JSONSchema.BaseSchema }): void {
     if (zodSchema._zod.def.type !== "object" || jsonSchema.required === undefined) return;
@@ -437,7 +443,12 @@ function withOptionalDefaults({ zodSchema, jsonSchema }: { readonly zodSchema: z
 export function defineTool<Schema extends z.ZodType<z.output<Schema>>, Output extends z.output<OutputSchema>, OutputSchema extends z.ZodType = z.ZodType>(
     def: ToolDefinition<Schema, Output, OutputSchema>,
 ): Tool<z.infer<Schema>, Output> {
-    const jsonSchema: Record<string, unknown> = z.toJSONSchema(def.inputSchema, { override: withOptionalDefaults });
+    const jsonSchema: Record<string, unknown> = z.toJSONSchema(def.inputSchema, {
+        override: (node) => {
+            withOptionalDefaults(node);
+            withoutSafeBounds(node);
+        },
+    });
     delete jsonSchema.$schema;
 
     if (jsonSchema.type !== "object") {

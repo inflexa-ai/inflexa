@@ -389,18 +389,6 @@ function missingFrom(names: readonly string[], column: ViewColumn, rows: readonl
     return names.filter((name) => !held.has(column.kind === "number" ? numberIn(name) : name));
 }
 
-/**
- * What a coordinate of the drawn chart is: the value of the column on a straight axis (`linear`) or on a log axis (`log`),
- * or `-log10` of the value (`neg_log10`).
- */
-export type AxisScale = "linear" | "log" | "neg_log10";
-
-/** The scale that the type of the chart sets for an axis. */
-export function chartScale({ type }: ViewChart, axis: "x" | "y"): AxisScale {
-    if (axis === "y" && (type === "volcano" || type === "manhattan" || type === "locuszoom")) return "neg_log10";
-    return axis === "x" && type === "ma" ? "log" : "linear";
-}
-
 function readColumn(table: ViewTable, name: string): ViewColumn {
     const column = table.columns.get(name);
     // The read refuses a column that the file does not have, thus a missing one here is a fault of the caller.

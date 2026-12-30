@@ -256,6 +256,37 @@ describe("the km figure", () => {
         ]);
     });
 
+    it("scenario: The event column as the probability", () => {
+        const events = [1, 0, 1, 1, 0].map((status, index) => ({ time: index + 1, status, arm: "A" }));
+
+        expect(refusal(kmBlock({ x: "time", y: "status", group: "arm" }), events)).toBe(
+            'The km figure reads an event-free probability, which never rises over the time of a group. The "status" column rises from 0 to 1 at the time 3 of the group "A". ' +
+                "A column of events is no curve, thus calculate the curve first.",
+        );
+        // Each group has its own curve, and a sum of products can rise by an error of the computer.
+        const curves = [
+            { time: 1, surv: 0.3, arm: "A" },
+            { time: 1, surv: 0.9, arm: "B" },
+            { time: 2, surv: 0.3 + 1e-12, arm: "A" },
+        ];
+        expect(derive(kmBlock({ x: "time", y: "surv", group: "arm" }), curves).series).toBeDefined();
+    });
+
+    it("draws two rows of one time from the higher to the lower probability", () => {
+        const rows = [
+            { time: 4, surv: 0.6 },
+            { time: 4, surv: 0.8 },
+            { time: 9, surv: 0.5 },
+        ];
+
+        expect(firstSeries(derive(kmBlock({ x: "time", y: "surv" }), rows)).data).toEqual([
+            [0, 1],
+            [4, 0.8],
+            [4, 0.6],
+            [9, 0.5],
+        ]);
+    });
+
     it("draws no median line where no curve crosses 0.5", () => {
         const option = derive(kmBlock({ x: "time", y: "surv", group: "arm" }), [
             { arm: "A", time: 0, surv: 1 },
@@ -275,7 +306,7 @@ describe("the km figure", () => {
     it("holds the survival axis from 0 to 1", () => {
         const option = derive(kmBlock());
         const survival = firstAxis(option, "yAxis");
-        expect([survival.type, survival.min, survival.max, survival.name]).toEqual(["value", 0, 1, "surv"]);
+        expect([survival.type, survival.min, survival.max, survival.name]).toEqual(["value", 0, 1, "Event-free probability"]);
     });
 
     it("shows the legend at the top for two groups, and no legend for one curve", () => {

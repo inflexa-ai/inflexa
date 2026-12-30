@@ -20,7 +20,7 @@ import { exportOption, OUTLINE_RENDERER } from "./chart-renderers.js";
 import { drawnSvg } from "./drawn-svg.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import { CHART_THEMES, type ChartExportSize, type ChartStyle } from "./design.js";
+import { CHART_THEMES, chartTheme, type ChartExportSize, type ChartStyle } from "./design.js";
 
 /** The module of the chart runtime. The SVG export draws with it on the server. */
 export type ChartRuntime = typeof Echarts;
@@ -106,7 +106,7 @@ function styleOf(theme: string): ChartStyle {
 /** One laid-out instance of the chart runtime with no document, in the theme of the size. The caller disposes it. */
 function drawnChart(echarts: ChartRuntime, option: EchartOption, size: ChartExportSize): Echarts.ECharts {
     registerChartParts(echarts);
-    const chart = echarts.init(null, size.theme, { renderer: "svg", ssr: true, width: size.widthPx, height: size.heightPx });
+    const chart = echarts.init(null, chartTheme(size.textPx, styleOf(size.theme)), { renderer: "svg", ssr: true, width: size.widthPx, height: size.heightPx });
     try {
         chart.setOption(drawableOption(option, styleOf(size.theme)));
         return chart;

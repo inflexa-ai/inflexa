@@ -8,7 +8,13 @@ import { overlaps, type Box } from "../figures/label-room.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 
 export type DrawnText = { readonly text: string; readonly box: Box };
-export type DrawnLayout = { readonly texts: readonly DrawnText[]; readonly guides: readonly Box[]; readonly points: readonly Box[] };
+/** `heads` are the circles that a renderer of the charts draws, for example the head of a lollipop. */
+export type DrawnLayout = {
+    readonly texts: readonly DrawnText[];
+    readonly guides: readonly Box[];
+    readonly points: readonly Box[];
+    readonly heads: readonly Box[];
+};
 
 /** The layout in pixels, with y down. A guide line is a dashed line. */
 export function drawnLayout(
@@ -23,6 +29,7 @@ export function drawnLayout(
         const texts: DrawnText[] = [];
         const guides: Box[] = [];
         const points: Box[] = [];
+        const heads: Box[] = [];
         for (const element of chart.getZr().storage.getDisplayList(true)) {
             const rect = element.getBoundingRect().clone();
             // The runtime draws a point as a symbol of the size 2 around 0, and scales it. A symbol of the legend has its own size.
@@ -34,13 +41,14 @@ export function drawnLayout(
             const style = parseUnknownRecord(element.style);
             if (element.type === "tspan" && typeof style?.text === "string") texts.push({ text: style.text, box });
             else if (isPoint && rect.width > 0) points.push(box);
+            else if (element.type === "circle") heads.push(box);
             else if (style?.lineDash === "dashed") {
                 // The runtime makes the box of a thin line wider for the pointer. The line draws in the middle of it.
                 const [x, y] = [(box.left + box.right) / 2, (box.bottom + box.top) / 2];
                 guides.push(rect.width < rect.height ? { ...box, left: x - 0.5, right: x + 0.5 } : { ...box, bottom: y - 0.5, top: y + 0.5 });
             }
         }
-        return { texts, guides, points };
+        return { texts, guides, points, heads };
     } finally {
         chart.dispose();
     }

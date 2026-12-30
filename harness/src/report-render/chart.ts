@@ -931,7 +931,7 @@ function deriveBase(
         case "pie":
             return derivePie(block, rows, columns, marks);
         case "violin":
-            return deriveViolin(block, rows, columns);
+            return deriveViolin(block, rows, columns, marks);
         case "stacked-bar":
             return deriveBar(block, rows, columns, "stacked");
         case "normalized-bar":
@@ -1890,7 +1890,12 @@ function derivePie(
  * it draws its median as a short line, and its points show each value where the chart draws points. A grouped
  * violin draws its points on the hidden slot axis, each point inside the slot of its group.
  */
-function deriveViolin(block: ResolvedChartBlock, rows: readonly ChartRow[], columns: readonly string[] | undefined): Result<EchartOption, RenderProblem> {
+function deriveViolin(
+    block: ResolvedChartBlock,
+    rows: readonly ChartRow[],
+    columns: readonly string[] | undefined,
+    marks: MarkSettings,
+): Result<EchartOption, RenderProblem> {
     const axes = axesOf(block, rows, columns);
     if (axes.isErr()) return err(axes.error);
     const { x, y, categories } = axes.value;
@@ -1919,7 +1924,7 @@ function deriveViolin(block: ResolvedChartBlock, rows: readonly ChartRow[], colu
 
     const grouped = groups.length > 1;
     const few = drawsDistributionPoints(lanes.flatMap((lane) => lane.slots.map(({ values }) => values)));
-    const samples = samplePlacing(few, grouped, null);
+    const samples = samplePlacing(few, grouped, marks.samples);
     const slotted: EchartOption[] = [];
 
     const series: EchartOption[] = [];
@@ -1930,11 +1935,13 @@ function deriveViolin(block: ResolvedChartBlock, rows: readonly ChartRow[], colu
         const slot = barSlot(place, groups.length);
         const shaped = new Set(lane.shapes.map((shape) => shape.category));
         const medians = lane.slots.flatMap(({ values }, index) => (shaped.has(index) || values.length === 0 ? [] : [medianLine(values, index, slot)]));
+        const stated = groupMember(slots.value.groupColumn, lane.name);
         const color = seriesColor(lane.name, focused.value, block.isChange);
         const onSlots = slotSeries(name, samples === "slotted" ? slotPoints(lane.slots, slot) : NO_POINTS, medians, grouped ? color : CHART_INK);
-        if (onSlots !== undefined) slotted.push(onSlots);
+        if (onSlots !== undefined) slotted.push({ ...onSlots, ...stated });
         const halfWidth = VIOLIN_HALF_WIDTH / groups.length;
         series.push({
+            ...stated,
             type: "custom",
             name,
             renderItem: OUTLINE_RENDERER,
@@ -1950,6 +1957,7 @@ function deriveViolin(block: ResolvedChartBlock, rows: readonly ChartRow[], colu
             ]),
         });
         series.push({
+            ...stated,
             type: "custom",
             name,
             renderItem: INTERVAL_RENDERER,
@@ -1960,7 +1968,7 @@ function deriveViolin(block: ResolvedChartBlock, rows: readonly ChartRow[], colu
         legend.push(name);
     }
     const points = samples === "jittered" ? jitteredPoints(lanes[0]?.slots ?? []) : NO_POINTS;
-    if (points.data.length > 0) series.push(pointSeries(points, legend[0]));
+    if (points.data.length > 0) series.push({ ...pointSeries(points, legend[0]), ...groupMember(slots.value.groupColumn, lanes[0]?.name) });
     series.push(...slotted);
 
     const categoryAxis: EchartOption = {

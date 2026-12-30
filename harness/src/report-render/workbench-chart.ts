@@ -10,6 +10,7 @@
 
 import type { Result } from "neverthrow";
 
+import { chartScale, type AxisScale } from "../contracts/view-charts.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { textOf } from "../lib/unknown-text.js";
@@ -22,8 +23,8 @@ import { itemPlace, toNumber } from "./figures/common.js";
 import { BELOW_RESOLUTION_SYMBOL } from "./figures/dense.js";
 import { MA_P_THRESHOLD } from "./figures/ma.js";
 import { shortText, type ViewFacts } from "./view-facts.js";
-import type { ChartSize } from "./view-look.js";
-import { cellOf, chartParts, chartScale, type AxisScale, type ChartView, type ViewTable } from "./view-rows.js";
+import { sizesWholeText, VIEW_TEXT_PX, type ChartSize } from "./view-look.js";
+import { cellOf, chartParts, type ChartView, type ViewTable } from "./view-rows.js";
 
 export type WorkbenchAxis = { readonly title: string | undefined; readonly scale: AxisScale };
 
@@ -51,6 +52,8 @@ export type WorkbenchChart = {
     readonly colors: ReadonlyMap<string, string>;
     /** The thresholds that a volcano plot or an MA plot draws, also when the view sets none. */
     readonly thresholds: { readonly significance: number; readonly effect?: number } | undefined;
+    /** The size of each text of a figure with one text size, in pixels: the app draws it with the theme of this size. The option holds the sizes of each other chart. */
+    readonly textPx: number | undefined;
     readonly facts: ViewFacts;
 };
 
@@ -147,11 +150,12 @@ export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartS
                 y: {
                     title: titleOf(up),
                     scale: scaleOf(up, view.chart, "y"),
-                    zeroAt: chartScale(view.chart, "y") === "neg_log10" ? zeroHeight(series) : undefined,
+                    zeroAt: chartScale(view.chart.type, "y") === "neg_log10" ? zeroHeight(series) : undefined,
                 },
             },
             colors,
             thresholds: thresholdsOf(view),
+            textPx: sizesWholeText(view.chart.type) ? VIEW_TEXT_PX[view.look.textSize ?? "medium"] : undefined,
             facts,
         };
     });
@@ -200,7 +204,7 @@ function thresholdsOf({ chart }: ChartView): WorkbenchChart["thresholds"] {
 
 /** The type of the chart can set the scale, and the view can make a straight axis a log axis. */
 function scaleOf(axis: unknown, chart: ChartView["chart"], name: "x" | "y"): AxisScale {
-    const ofType = chartScale(chart, name);
+    const ofType = chartScale(chart.type, name);
     return ofType === "linear" && parseUnknownRecord(axis)?.type === "log" ? "log" : ofType;
 }
 

@@ -15,6 +15,7 @@
 import { err, ok, type Result } from "neverthrow";
 
 import type { ChartBlock } from "../../contracts/report-blocks.js";
+import { survivalFault } from "../../contracts/view-charts.js";
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
 import { CHART_BODY_MAX_PX, CHART_BODY_PX, CHART_FONT_STACK, CHART_INK, CHART_PAGE_TEXT_PX } from "../design.js";
 import type { RenderProblem } from "../types.js";
@@ -41,6 +42,9 @@ const KM_READS: ReadonlySet<FigureMember> = new Set<FigureMember>(["x", "y", "gr
 
 /** The Kaplan-Meier survival figure. */
 export const KM_FIGURE: FigureModule = { reads: KM_READS, derive: deriveKm };
+
+/** The title of the curve where neither a label nor the name of the column tells the event. */
+const KM_TITLE = "Event-free probability";
 
 /** The survival at which the median line sits. */
 const MEDIAN_SURVIVAL = 0.5;
@@ -173,7 +177,9 @@ function deriveKm(block: ChartBlock, rows: readonly ChartRow[], context: FigureC
         interval: step,
         axisLabel: onTick(end, step) ? undefined : { showMaxLabel: false },
     };
-    const survivalAxis = valueAxis("y", valueAxisTitle(context.labels, columns.value.survival), { min: 0, max: 1 });
+    // The curve can be of any event. Only a name of words, and not of a program, tells which one.
+    const { survival } = columns.value;
+    const survivalAxis = valueAxis("y", valueAxisTitle(context.labels, survival, survival.trim().includes(" ") ? survival : KM_TITLE), { min: 0, max: 1 });
     const plotGrid = { top: pct(layout.top), bottom: pct(layout.plotBottom), left: pct(left), right: pct(GRID_RIGHT) };
     // The statistics text sits at the top of the plot, and the top of the plot moves with the body.
     const statistics = statisticsGraphic(context.statistics, "top-right").map((text) => ({ ...text, top: pct(layout.top) }));
@@ -261,7 +267,7 @@ function kmColumns(block: ChartBlock, rows: readonly ChartRow[], context: Figure
  *
  * A row whose time or survival is not numeric draws nothing. A survival outside 0 to 1 is no probability,
  * thus it refuses, because the axis holds 0 to 1 and a clip would hide the fault. A bound on the wrong side of
- * the survival refuses too. The sort is stable, thus two rows at one time keep the order of the table.
+ * the survival refuses too, and so does a survival that rises, for example a column of events. Two rows at one time go from the higher to the lower survival, because a curve never rises.
  */
 function kmCurves(rows: readonly ChartRow[], columns: KmColumns, blockId: string): Result<KmCurve[], RenderProblem> {
     const groupOf = (row: ChartRow): Cell => (columns.group === undefined ? "" : (row[columns.group] ?? ""));
@@ -299,7 +305,18 @@ function kmCurves(rows: readonly ChartRow[], columns: KmColumns, blockId: string
             risk: columns.risk === undefined ? null : toNumber(row[columns.risk]),
         });
     }
-    return ok(names.map((name) => ({ name, points: (byName.get(name) ?? []).sort((a, b) => a.time - b.time) })));
+    const fault = survivalFault([...byName].flatMap(([group, points]) => points.map(({ time, survival }) => ({ group, time, share: survival }))));
+    if (fault !== undefined) {
+        const place = `at the time ${fault.time}${columns.group === undefined ? "" : ` of the group "${fault.group}"`}`;
+        return err(
+            chartProblem(
+                blockId,
+                `The km figure reads an event-free probability, which never rises over the time of a group. The "${columns.survival}" column rises from ${fault.from} to ${fault.to} ${place}. ` +
+                    "A column of events is no curve, thus calculate the curve first.",
+            ),
+        );
+    }
+    return ok(names.map((name) => ({ name, points: (byName.get(name) ?? []).sort((a, b) => a.time - b.time || b.survival - a.survival) })));
 }
 
 /** The last time of the table, or 1 for a table with no time past zero. */

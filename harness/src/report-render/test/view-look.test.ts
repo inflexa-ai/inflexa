@@ -10,7 +10,7 @@ import { exportOption } from "../chart-renderers.js";
 import { POINT_NAMES } from "../figures/dense.js";
 import { overlaps } from "../figures/label-room.js";
 import { deriveView, type DerivedView } from "../derive-view.js";
-import type { ChartSize } from "../view-look.js";
+import { sizesWholeText, type ChartSize } from "../view-look.js";
 import { checkedRows, viewTable, type ChartView, type ViewTable } from "../view-rows.js";
 import { workbenchChart } from "../workbench-chart.js";
 import { coveredNames, drawnLayout } from "./drawn-layout.js";
@@ -81,11 +81,10 @@ describe("a view with no settings", () => {
     });
 });
 
-describe("the charts that draw no setting", () => {
-    const WITH_SETTINGS = ["volcano", "ma", "scatter", "bar", "line", "histogram", "box"];
-    const others = FIGURE_CASES.filter(({ view }) => !WITH_SETTINGS.includes(view.chart.type));
+describe("the charts that draw only a text size", () => {
+    const others = FIGURE_CASES.filter(({ view }) => sizesWholeText(view.chart.type));
 
-    it.each(others.map((one) => [one.view.chart.type, one] as const))("scenario: A violin plot with a limit, for %s", (_type, { view, files }) => {
+    it.each(others.map((one) => [one.view.chart.type, one] as const))("a stored %s keeps its drawing beside the other settings", (_type, { view, files }) => {
         const tableIn = (path: string): ViewTable => tableOf(files[path] ?? []);
         const parsed = ViewSchema.parse({
             ...view,
@@ -332,6 +331,190 @@ describe("the groups of a scatter plot", () => {
         expect(app.facts.groups.map(({ name }) => name)).toContain("group_a");
         const points = seriesOf(app.option).filter((_series, index) => app.rows[index] !== undefined);
         expect(points.map((series) => optionAt(series, "itemStyle").opacity)).toEqual([0.4, 0.4, 0.4, 0.4, 0.4]);
+    });
+});
+
+describe("the settings of a figure with marks and names of its own", () => {
+    const GWAS: ChartRow[] = Array.from({ length: 40 }, (_, i) => ({
+        snp: `rs${String(i)}`,
+        chr: i < 20 ? "1" : "2",
+        pos: i * 10 + 1,
+        p: i === 5 ? 1e-12 : i === 30 ? 1e-10 : i === 35 ? 0 : 0.5,
+    }));
+    const MANHATTAN = { type: "manhattan", x: "pos", y: "p", group: "chr", label: "snp" } as const;
+    const MUTATIONS: ChartRow[] = [
+        { aa: "R19H", pos: 19, n: 9, cls: "Missense" },
+        { aa: "R50H", pos: 50, n: 8, cls: "Nonsense" },
+        { aa: "R90H", pos: 90, n: 5, cls: "Missense" },
+    ];
+    const LOLLIPOP = { type: "lollipop", x: "pos", y: "n", group: "cls", label: "aa" } as const;
+    const SAMPLES: ChartRow[] = Array.from({ length: 6 }, (_, i) => ({ sample: `S${String(i)}`, pc1: i * 2, pc2: (i * 5) % 7, arm: i % 2 ? "a" : "b" }));
+    const PCA = { type: "pca", x: "pc1", y: "pc2", group: "arm", label: "sample" } as const;
+    const VALUES: ChartRow[] = Array.from({ length: 48 }, (_, i) => ({ arm: `a${String(i % 2)}`, sex: i % 4 < 2 ? "f" : "m", v: (i * 7) % 13 }));
+    const VIOLIN = { type: "violin", x: "arm", y: "v", group: "sex" } as const;
+    const PERIODS: ChartRow[] = [
+        { patient: "P1", from: 0, to: 8 },
+        { patient: "P2", from: 2, to: 14 },
+    ];
+    const LOCUS = { type: "locuszoom", x: "pos", y: "p", color: "r2", label: "snp" } as const;
+    const VARIANTS: ChartRow[] = GWAS.map((row, i) => ({ ...row, p: 10 ** -(1 + (i % 9)), r2: i / 40 }));
+
+    const textsIn = (option: EchartOption): string[] => drawnLayout(echarts, option, PAGE).texts.map(({ text }) => text);
+    /** How often each name draws. */
+    const timesDrawn = (option: EchartOption, names: readonly string[]): number[] => {
+        const texts = textsIn(option);
+        return names.map((name) => texts.filter((text) => text === name).length);
+    };
+
+    it.each([
+        ["violin", VIOLIN, VALUES, { y: { min: 3, max: 9 } }],
+        ["swimmer", { type: "swimmer", y: "patient", low: "from", high: "to" }, PERIODS, { x: { min: 4, max: 10 } }],
+    ] as const)("the marks of a %s end at the limits", (_type, chart, rows, axes) => {
+        const clips = (more: Partial<TableInput>): unknown[] =>
+            seriesOf(drawn(viewOf(chart, more), rows).option).flatMap(({ type, clip }) => (type === "custom" ? [clip] : []));
+
+        expect(new Set(clips({ axes }))).toEqual(new Set([true]));
+        expect(new Set(clips({}))).toEqual(new Set([undefined]));
+    });
+
+    it("a stem outside of the limits does not draw, and the head at an end draws whole", () => {
+        const { option, facts } = drawn(viewOf(LOLLIPOP, { axes: { x: { min: 20, max: 90 } } }), MUTATIONS);
+
+        expect(drawnLayout(echarts, option, PAGE).heads).toHaveLength(2);
+        expect(seriesOf(option).some(({ clip }) => clip === true)).toBe(false);
+        expect([...facts.names].sort()).toEqual(["R50H", "R90H"]);
+    });
+
+    it("the points of a map take the size of the view, and each one draws", () => {
+        const widthsWith = (look: TableInput["look"]): number[] => {
+            const { option } = drawn(viewOf({ type: "embedding", x: "pc1", y: "pc2", group: "arm" }, { look }), SAMPLES);
+            return drawnLayout(echarts, option, PAGE).points.map(({ left, right }) => Math.round(right - left));
+        };
+
+        expect(widthsWith({ pointSize: 6 })).toEqual(SAMPLES.map(() => 12));
+        expect(widthsWith({}).length).toBe(SAMPLES.length);
+    });
+
+    it("a head of a lollipop takes the size and the opacity of the points", () => {
+        const radii = (look: TableInput["look"]) =>
+            drawnLayout(echarts, drawn(viewOf(LOLLIPOP, { look }), MUTATIONS).option, PAGE).heads.map(({ left, right }) => right - left);
+
+        const [plain, large] = [radii({}), radii({ pointSize: 9, opacity: 0.4 })];
+
+        expect(large.map((width, index) => width - (plain[index] ?? 0))).toEqual([11, 11, 11]);
+        const { option } = drawn(viewOf(LOLLIPOP, { look: { opacity: 0.4 } }), MUTATIONS);
+        expect(seriesOf(option).flatMap(({ itemPayload }) => (itemPayload === undefined ? [] : [itemPayload]))).toEqual([{ opacity: 0.4 }, { opacity: 0.4 }]);
+    });
+
+    it("a stem that goes through the plot draws, also when each head is over it", () => {
+        const { option } = drawn(viewOf(LOLLIPOP, { axes: { y: { min: 2, max: 4 } } }), MUTATIONS);
+
+        expect(optionAt(option, "yAxis")).toMatchObject({ min: 2, max: 4 });
+        expect(drawnLayout(echarts, option, PAGE).heads).toEqual([]);
+        expect(derive(viewOf(LOLLIPOP, { axes: { y: { min: 20 } } }), MUTATIONS)._unsafeUnwrapErr()).toContain("no point is inside the limits");
+    });
+
+    it("a hidden group with few values has no median in a violin plot", () => {
+        const few = [...VALUES, ...[3, 9].map((v) => ({ arm: "a0", sex: "x", v }))];
+        const mediansOf = (look: TableInput["look"]): number =>
+            seriesOf(drawn(viewOf(VIOLIN, { look: { samples: false, ...look } }), few).option).filter((series) => markLineData(series).length > 0).length;
+
+        expect([mediansOf({}), mediansOf({ hiddenGroups: ["x"] })]).toEqual([1, 0]);
+    });
+
+    it("the lines of a locus plot hide with their name, and the genes stay", () => {
+        const track = { dataPath: "genes.csv", start: "start", end: "end", label: "name" };
+        const genes = tableOf([{ start: 20, end: 200, name: "GENEA" }]);
+        const textsWith = (look: TableInput["look"]) => {
+            const { option } = deriveView(viewOf({ ...LOCUS, track }, { look }), { table: tableOf(VARIANTS), trees: {}, track: genes })._unsafeUnwrap();
+            return { texts: textsIn(option), lines: seriesOf(option).flatMap(markLineData).length, guides: drawnLayout(echarts, option, PAGE).guides.length };
+        };
+
+        const [plain, hidden] = [textsWith({}), textsWith({ hideGuides: true, textSize: "large" })];
+
+        expect([plain.guides, hidden.guides]).toEqual([1, 0]);
+        expect(plain.texts.filter((text) => !hidden.texts.includes(text))).toEqual(["p 5e-8"]);
+        expect(hidden.texts).toContain("GENEA");
+        expect(hidden.lines).toBe(1);
+    });
+
+    it("the workbench gets the text size of a figure whose texts have one size", () => {
+        const rows = [1, 2, 3, 4].map((z, i) => ({ s: `S${String(i % 2)}`, g: `G${String(i >> 1)}`, z }));
+        const sizeOf = (textSize: "small" | "large" | null): number | undefined =>
+            workbenchChart(
+                viewOf({ type: "heatmap", x: "s", y: "g", value: "z" }, { look: { textSize } }),
+                { table: tableOf(rows), trees: {} },
+                PAGE,
+            )._unsafeUnwrap().textPx;
+
+        expect([sizeOf(null), sizeOf("small"), sizeOf("large")]).toEqual([12, 10, 15]);
+        expect(workbenchChart(viewOf(VOLCANO), { table: tableOf(GENES), trees: {} }, PAGE)._unsafeUnwrap().textPx).toBeUndefined();
+    });
+
+    it("a hidden group of a violin has no outline and no entry in the legend", () => {
+        const { option } = drawn(viewOf(VIOLIN, { look: { hiddenGroups: ["m"] } }), VALUES);
+
+        const drawnNames = seriesOf(option).flatMap(({ name, data }) => (optionList(data).length > 0 ? [name] : []));
+        expect(new Set(drawnNames)).toEqual(new Set(["f"]));
+        expect(optionArray(optionAt(option, "legend"), "data").map(({ name }) => name)).toEqual(["f"]);
+    });
+
+    it("a hidden class of a lollipop has no name", () => {
+        const { option, facts } = drawn(viewOf(LOLLIPOP, { look: { hiddenGroups: ["Missense"] } }), MUTATIONS);
+
+        expect(facts.names).toEqual(["R50H"]);
+        expect(timesDrawn(option, ["R19H", "R50H", "R90H"])).toEqual([0, 1, 0]);
+    });
+
+    it("the size and the opacity of the points change no tick, no gene, and no lead marker of a locus plot", () => {
+        const track = { dataPath: "genes.csv", start: "start", end: "end", label: "name" };
+        const genes = tableOf([{ start: 20, end: 200, name: "GENEA" }]);
+        const seriesWith = (look: TableInput["look"]) =>
+            seriesOf(deriveView(viewOf({ ...LOCUS, track }, { look }), { table: tableOf(VARIANTS), trees: {}, track: genes })._unsafeUnwrap().option);
+
+        const [plain, styled] = [seriesWith({}), seriesWith({ pointSize: 5, opacity: 0.5 })];
+
+        expect(styled[0]).toMatchObject({ symbolSize: 10, itemStyle: { opacity: 0.5 } });
+        expect(styled.slice(1)).toEqual(plain.slice(1));
+    });
+
+    it("a chosen name that a PCA prints already draws one time, and it keeps its ink", () => {
+        const { option, facts } = drawn(viewOf(PCA, { look: { opacity: 0.3 }, labels: { points: [{ row: 1, name: "S1" }] } }), SAMPLES);
+
+        const names = SAMPLES.map(({ sample }) => String(sample));
+        expect(timesDrawn(option, names)).toEqual([1, 1, 1, 1, 1, 1]);
+        expect([...facts.names].sort()).toEqual(names);
+        for (const series of seriesOf(option)) expect(optionAt(series, "label").opacity).toBe(1);
+    });
+
+    it("a chosen name of a Manhattan plot stands beside the names of the leads", () => {
+        const plain = drawn(viewOf(MANHATTAN), GWAS);
+        const { option, facts } = drawn(viewOf(MANHATTAN, { labels: { points: [{ row: 12, name: "rs12" }] } }), GWAS);
+
+        expect(plain.facts.names).toEqual(["rs35", "rs5"]);
+        expect([...facts.names].sort()).toEqual(["rs12", "rs35", "rs5"]);
+        expect(timesDrawn(option, ["rs12", "rs35", "rs5"])).toEqual([1, 1, 1]);
+        expect(facts.leftOut).toEqual([]);
+        expect(drawn(viewOf(MANHATTAN, { labels: { top: 1 } }), GWAS).facts.names).toEqual(["rs35"]);
+    });
+
+    it("a hidden chromosome has no point, no p value of 0, and no lead name", () => {
+        const { option, seriesRows, facts } = drawn(viewOf(MANHATTAN, { look: { hiddenGroups: ["2"] } }), GWAS);
+
+        expect(facts.names).toEqual(["rs5"]);
+        expect(timesDrawn(option, ["rs35", "rs5"])).toEqual([0, 1]);
+        const rows = seriesRows.flatMap((held) => (held === undefined ? [] : pointRows(held)));
+        expect(rows.filter((row) => row >= 20)).toEqual([]);
+    });
+
+    it.each([
+        ["a Manhattan plot", MANHATTAN, GWAS, { x: { min: 0, max: 150 } }, ["rs5"]],
+        ["a PCA", PCA, SAMPLES, { x: { min: 5, max: 9 } }, ["S3", "S4"]],
+    ] as const)("the facts of %s hold only the names inside the limits", (_name, chart, rows, axes, names) => {
+        const { option, facts } = drawn(viewOf(chart, { axes }), rows);
+
+        expect([...facts.names].sort()).toEqual([...names]);
+        expect(timesDrawn(option, names)).toEqual(names.map(() => 1));
     });
 });
 

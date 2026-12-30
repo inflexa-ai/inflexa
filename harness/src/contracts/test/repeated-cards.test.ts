@@ -49,6 +49,17 @@ describe("supersededFileReferences", () => {
         expect([...supersededFileReferences(parts)]).toEqual([[1, card("fr-a", "conversation-sessions/t1/c1.js")]]);
     });
 
+    test("the card of two views of one file stays beside the card of the second one", () => {
+        const view = { kind: "cells", source: { path: "/A/cells.h5ad" } };
+        const shown = (beside?: object): FileReferencePart => ({
+            ...card("fr-a", "cells.h5ad"),
+            liveView: LiveViewSchema.parse({ version: VIEW_VERSION, view, beside }),
+        });
+
+        expect(supersededFileReferences([shown({ view }), shown()]).size).toBe(0);
+        expect(supersededFileReferences([shown(), shown()]).get(0)).toBeNull();
+    });
+
     describe("a chart of a table that a script wrote", () => {
         const TABLE = "conversation-sessions/t1/derived/counts.csv";
         const SCRIPT = "conversation-sessions/t1/scripts/c1.js";

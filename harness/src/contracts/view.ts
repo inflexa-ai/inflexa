@@ -17,16 +17,16 @@
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import { CHART_ORIENTATIONS, type ChartType } from "./chart-types.js";
 import { groupValues, MAX_REGION_CORNERS, MIN_REGION_CORNERS, moreOutlines, outlineCorners, RegionPointSchema, VOLUME_PLANES } from "./file-regions.js";
 import {
     boxRule,
     column,
-    GeneNamesSchema,
     group,
     isRising,
     lassoRule,
+    listOf,
     MAX_FILTER_ITEMS,
+    MAX_VIEW_NAMES,
     nonEmpty,
     orNull,
     partRange,
@@ -34,380 +34,63 @@ import {
     rangeRule,
     valuesRule,
     ViewRegionSchema,
+    ViewRowSchema,
 } from "./row-rules.js";
+import {
+    chartCamera,
+    chartSettings,
+    hiddenGroups,
+    labelPoints,
+    opacity,
+    pair,
+    plainSetting,
+    pointSize,
+    ViewChartSchema,
+    type ChartSetting,
+} from "./view-charts.js";
 
-export { isInRange, lassoTest, MAX_FILTER_ITEMS, MAX_LASSO_CORNERS, ViewRegionSchema, type LassoRule, type ViewGroup, type ViewRegion } from "./row-rules.js";
+export {
+    isInRange,
+    lassoTest,
+    MAX_FILTER_ITEMS,
+    MAX_LASSO_CORNERS,
+    MAX_VIEW_NAMES,
+    ViewRegionSchema,
+    ViewRowSchema,
+    type LassoRule,
+    type ViewGroup,
+    type ViewRegion,
+    type ViewRow,
+} from "./row-rules.js";
+export {
+    CHART_SETTINGS,
+    pathsOfChart,
+    rolesOf,
+    survivalFault,
+    VIEW_CHARTS,
+    ViewChartSchema,
+    type ChartSelection,
+    type ChartSetting,
+    type ColumnKind,
+    type ColumnRole,
+    type ViewChart,
+    type ViewChartType,
+} from "./view-charts.js";
 
 /** The version of the shape. Each holder of a `View` keeps the version beside it: the reference of a message, and the state of an app. */
 export const VIEW_VERSION = 1;
 
-/** The names of a selection, of the labels, and of the values of a column. */
-export const MAX_VIEW_NAMES = 50;
 export const MAX_VIEW_FILTERS = 32;
+const MAX_CHOSEN_ROLES = 32;
 /** The genes that the table of the cells shows as columns. */
 export const MAX_TABLE_GENES = 50;
 
 const id = nonEmpty;
-const listOf = <Item extends z.ZodType>(item: Item, most: number): z.ZodDefault<z.ZodArray<Item>> => z.array(item).max(most).default([]);
-
-const significance = z.number().positive().max(1);
-
-const chartTree = z.strictObject({
-    dataPath: column("The CSV file of the tree: one row for each edge."),
-    parent: column("The parent node."),
-    child: column("The child node. A leaf is a category of the axis."),
-    height: column("The height of the parent."),
-});
-
-const testTable = z
-    .strictObject({
-        dataPath: column("The table of the tests: a file of a step of a run, with one row for each test."),
-        first: column("The first group: a value of `x`, or a value of `group` when the test has a `category`."),
-        second: column("The second group."),
-        p: column("The p value itself, adjusted when the run adjusted it."),
-        category: column("The value of `x` in which the test compares two values of `group`.").optional(),
-    })
-    .optional()
-    .describe("The tests of a run whose p values show over the groups. A filter of the view also picks the tests with its column.");
-
-const LONE_CATEGORY = { message: "A `category` of a test needs the `group` of the chart.", path: ["tests", "category"] };
-
-function categoryHasGroup({
-    group,
-    tests,
-}: {
-    readonly group?: string | undefined;
-    readonly tests?: { readonly category?: string | undefined } | undefined;
-}): boolean {
-    return tests?.category === undefined || group !== undefined;
-}
-
-const LONE_LIMIT = { message: "Give `low` and `high` together.", path: ["low"] };
-
-function bothLimits({ low, high }: { readonly low?: string | undefined; readonly high?: string | undefined }): boolean {
-    return (low === undefined) === (high === undefined);
-}
-
-const TWO_COLORS = { message: "Give `group` or `color`, because a chart colors by one column.", path: ["color"] };
-
-function oneColor({ group, color }: { readonly group?: string | undefined; readonly color?: string | undefined }): boolean {
-    return group === undefined || color === undefined;
-}
-
-/** The columns of the two bars whose parts make one bar. */
-const parts = { x: column("The category."), y: column("The value of the part."), group: column() };
-
-const track = { dataPath: column(), start: column(), end: column(), label: column() };
-
-/** Each type of a chart with the columns that it reads. An order of the categories is the order of the rows. */
-export const VIEW_CHARTS = {
-    heatmap: z.strictObject({
-        type: z.literal("heatmap").describe("One row for each cell of the matrix."),
-        x: column("For example the sample."),
-        y: column("For example the gene."),
-        value: column(),
-        tracks: z.array(column()).min(1).max(4).optional().describe("Strips over the matrix, for example the condition of a sample."),
-        trees: z
-            .strictObject({ x: chartTree.optional(), y: chartTree.optional() })
-            .refine(({ x, y }) => x !== undefined || y !== undefined, { message: "Give the tree of `x`, of `y`, or both." })
-            .optional()
-            .describe("The dendrogram of an axis, which orders it."),
-    }),
-    upset: z.strictObject({
-        type: z.literal("upset").describe("One row for each member of each set. The figure counts the intersections."),
-        x: column("The member, for example the gene."),
-        group: column("The set, at most 12."),
-    }),
-    km: z
-        .strictObject({
-            type: z.literal("km").describe("One row for each time of each arm."),
-            x: column("The time."),
-            y: column("The survival, from 0 to 1."),
-            group: column("The arm.").optional(),
-            low: column("The lower confidence limit, with `high`.").optional(),
-            high: column().optional(),
-            censor: column("The count censored at the time.").optional(),
-            risk: column("The number at risk, for the risk table.").optional(),
-        })
-        .refine(bothLimits, LONE_LIMIT),
-    violin: z.strictObject({
-        type: z.literal("violin").describe("One row for each observation."),
-        x: column("The category."),
-        y: column("The value."),
-        group: column("A split of each category.").optional(),
-    }),
-    forest: z.strictObject({
-        type: z.literal("forest").describe("One row for each term."),
-        y: column("The term."),
-        x: column("The estimate."),
-        low: column(),
-        high: column(),
-        p: column().optional(),
-        size: column("The weight.").optional(),
-    }),
-    dotplot: z.strictObject({
-        type: z.literal("dotplot").describe("One row for each dot."),
-        y: column("The category, for example the pathway."),
-        x: column("A category or a number, for example the gene ratio."),
-        size: column().optional(),
-        color: column("A number.").optional(),
-        label: column("The name of the dot.").optional(),
-    }),
-    volcano: z
-        .strictObject({
-            type: z.literal("volcano").describe("One row for each gene."),
-            x: column("The effect, for example the log2 fold change."),
-            y: column("The p value itself. The figure takes its -log10."),
-            label: column("The name of the gene. The eight most significant ones show.").optional(),
-            group: column("The color of a category, in place of the colors of the change.").optional(),
-            color: column("A number that colors the points, in place of `group`.").optional(),
-            thresholds: z
-                .strictObject({ significance, effect: z.number().min(0) })
-                .optional()
-                .describe("The cuts of the lines, the names, and the colors of the change. The default is 0.05 and 1."),
-        })
-        .refine(oneColor, TWO_COLORS),
-    ma: z.strictObject({
-        type: z.literal("ma").describe("One row for each gene."),
-        x: column("The mean, not its logarithm."),
-        y: column("The effect."),
-        p: column("The p value, which gives the colors.").optional(),
-        label: column("The name of the gene, on hover.").optional(),
-        thresholds: z.strictObject({ significance }).optional().describe("The cut of the colors. The default is 0.1."),
-    }),
-    manhattan: z.strictObject({
-        type: z.literal("manhattan").describe("One row for each variant. For a larger table, keep each p under 0.01 and a random sample of the others."),
-        x: column("The position along the genome, cumulative over the chromosomes."),
-        y: column("The p value itself."),
-        group: column("The chromosome."),
-        label: column("The name of the variant. The lead of each peak shows.").optional(),
-    }),
-    qq: z
-        .strictObject({
-            type: z
-                .literal("qq")
-                .describe(
-                    "One row for each p value. For a larger table, compute the quantiles first, then keep each p under 0.01 and a random sample of the others.",
-                ),
-            x: column("The expected -log10(p)."),
-            y: column("The observed -log10(p)."),
-            low: column("The lower limit of the band, with `high`.").optional(),
-            high: column().optional(),
-        })
-        .refine(bothLimits, LONE_LIMIT),
-    pca: z.strictObject({
-        type: z.literal("pca").describe("One row for each sample."),
-        x: column("The first component. Give its share of the variance in `labels`."),
-        y: column("The second component."),
-        group: column("The color.").optional(),
-        shape: column("The symbol, for example the batch.").optional(),
-        label: column("The name of the sample. At most 20 samples show it beside the point, and more show it on hover.").optional(),
-    }),
-    roc: z.strictObject({
-        type: z.literal("roc").describe("One row for each cut of each curve."),
-        x: column("The false positive rate."),
-        y: column("The true positive rate."),
-        group: column("The curve. Put the AUC into its name.").optional(),
-    }),
-    gsea: z.strictObject({
-        type: z.literal("gsea").describe("One row for each rank of each gene set."),
-        x: column("The rank."),
-        y: column("The running score."),
-        hit: column("1 where the gene is in the set, else 0."),
-        metric: column("The ranked metric, equal for each set."),
-        group: column("The gene set, at most 8.").optional(),
-    }),
-    sankey: z.strictObject({
-        type: z
-            .literal("sankey")
-            .describe("One row for each flow, for example of patients between two visits. A name is one node, thus put the stage into it."),
-        x: column("The source."),
-        y: column("The target."),
-        value: column("The size."),
-        group: column("The color of the flow.").optional(),
-    }),
-    scatter: z
-        .strictObject({
-            type: z.literal("scatter").describe("One row for each point."),
-            x: column(),
-            y: column(),
-            group: column("The color of a category.").optional(),
-            color: column("A number that colors the points, in place of `group`.").optional(),
-            size: column("A number.").optional(),
-            label: column("The name of the point.").optional(),
-        })
-        .refine(oneColor, TWO_COLORS),
-    embedding: z
-        .strictObject({
-            type: z.literal("embedding").describe("One row for each cell, for example of a UMAP."),
-            x: column(),
-            y: column(),
-            group: column("The cluster or the cell type.").optional(),
-            color: column("A number that colors the cells, in place of `group`.").optional(),
-        })
-        .refine(oneColor, TWO_COLORS),
-    bar: z
-        .strictObject({
-            type: z
-                .literal("bar")
-                .describe("One row for each bar, or one row for each observation: each bar is then the mean of its rows, with the standard deviation."),
-            x: column("The category."),
-            y: column("The value."),
-            group: column("A split of each category.").optional(),
-            low: column("The lower end of the error bar, with `high`.").optional(),
-            high: column().optional(),
-            tests: testTable,
-            orientation: z
-                .enum(CHART_ORIENTATIONS)
-                .optional()
-                .describe(
-                    "`horizontal` for long names of the categories, for example gene sets: vertical bars cut them. It takes one row for each bar. `x` stays the category, and `y` the value.",
-                ),
-        })
-        .refine(bothLimits, LONE_LIMIT)
-        .refine(categoryHasGroup, LONE_CATEGORY)
-        .refine(({ orientation, tests }) => orientation !== "horizontal" || tests === undefined, {
-            message: "`tests` draw over vertical bars only.",
-            path: ["orientation"],
-        }),
-    line: z.strictObject({
-        type: z.literal("line").describe("One row for each point of each line."),
-        x: column(),
-        y: column(),
-        group: column("The line.").optional(),
-    }),
-    histogram: z.strictObject({
-        type: z.literal("histogram").describe("One row for each observation. The chart counts them in bins."),
-        x: column("The value."),
-        group: column("The color of a category.").optional(),
-        arrangement: z
-            .enum(["stacked", "overlaid"])
-            .optional()
-            .describe("The groups in a bin. Use `overlaid` to compare the shapes, and `stacked`, the default, to show the total."),
-    }),
-    box: z
-        .strictObject({
-            type: z.literal("box").describe("One row for each observation."),
-            x: column("The category."),
-            y: column("The value."),
-            group: column("A split of each category.").optional(),
-            tests: testTable,
-        })
-        .refine(categoryHasGroup, LONE_CATEGORY),
-    pie: z.strictObject({
-        type: z.literal("pie").describe("One row for each slice."),
-        group: column(),
-        value: column(),
-        donut: z.boolean().optional(),
-    }),
-    radar: z.strictObject({
-        type: z.literal("radar").describe("One row for each corner of each polygon."),
-        x: column("The axis, for example the gene."),
-        y: column("The value, on one scale for all axes."),
-        group: column("The polygon."),
-    }),
-    "stacked-bar": z.strictObject({
-        type: z.literal("stacked-bar").describe("One row for each part of each bar."),
-        ...parts,
-    }),
-    "normalized-bar": z.strictObject({
-        type: z.literal("normalized-bar").describe("The same as `stacked-bar`, with the share of each part."),
-        ...parts,
-    }),
-    oncoprint: z.strictObject({
-        type: z.literal("oncoprint").describe("One row for each alteration. A row with an empty `value` is a sample with none."),
-        x: column("The sample."),
-        y: column("The gene."),
-        value: column("The class, for example `Missense_Mutation`."),
-        tracks: z.array(column()).min(1).max(4).optional().describe("Strips over the matrix, for example the subtype of a sample."),
-        genes: GeneNamesSchema.optional().describe("Use no filter on `y` with it. Default: the 30 most altered."),
-    }),
-    lollipop: z.strictObject({
-        type: z.literal("lollipop").describe("One row for each mutation of one protein."),
-        x: column("The position of the amino acid."),
-        y: column("The count."),
-        group: column("The class of the mutation.").optional(),
-        label: column("The change of the protein.").optional(),
-        track: z
-            .strictObject({ ...track, length: column("The length of the protein.").optional() })
-            .optional()
-            .describe("The table of the protein domains."),
-    }),
-    locuszoom: z.strictObject({
-        type: z.literal("locuszoom").describe("One row for each variant of one region."),
-        x: column("The position in base pairs."),
-        y: column("The p value itself."),
-        color: column("The r² with the lead variant."),
-        label: column("The name of the variant.").optional(),
-        metric: column("The recombination rate.").optional(),
-        group: column("The chromosome, one for all rows.").optional(),
-        track: z.strictObject(track).optional().describe("The table of the genes."),
-    }),
-    network: z
-        .strictObject({
-            type: z
-                .literal("network")
-                .describe("One row for each edge, for example of terms that share genes. A row with an empty `y` gives `size` and the color of the node `x`."),
-            x: column(),
-            y: column("The other node."),
-            value: column("The weight.").optional(),
-            size: column().optional(),
-            group: column().optional(),
-            color: column("A number, in place of `group`.").optional(),
-        })
-        .refine(oneColor, TWO_COLORS),
-    chord: z.strictObject({
-        type: z.literal("chord").describe("Flows inside one set, for example signals between cell types. The rows of one pair add up."),
-        x: column("The source."),
-        y: column("The target."),
-        value: column("Without it, a flow counts its rows.").optional(),
-    }),
-    waterfall: z.strictObject({
-        type: z.literal("waterfall").describe("The best response in a trial, one sorted bar for each patient."),
-        x: column(),
-        y: column("The change in percent."),
-        group: column().optional(),
-    }),
-    swimmer: z.strictObject({
-        type: z.literal("swimmer").describe("One row for each period or event of a patient. An empty `high` is an event at `low`."),
-        y: column("The patient."),
-        low: column("The start."),
-        high: column("The end."),
-        group: column("The kind of the period or event.").optional(),
-        censor: column("1 where the patient goes on after the end, else 0.").optional(),
-    }),
-    beeswarm: z
-        .strictObject({
-            type: z.literal("beeswarm").describe("One row for each point, for example each SHAP value."),
-            x: column("The value."),
-            y: column("The category, for example the feature."),
-            group: column().optional(),
-            color: column("A number, in place of `group`. For SHAP, the feature value from 0 to 1.").optional(),
-            label: column("On hover.").optional(),
-        })
-        .refine(oneColor, TWO_COLORS),
-} satisfies Record<ChartType, z.ZodType>;
-
-const { heatmap, ...others } = VIEW_CHARTS;
-export const ViewChartSchema = z.discriminatedUnion("type", [heatmap, ...Object.values(others)]);
-export type ViewChart = z.infer<typeof ViewChartSchema>;
-export type ViewChartType = ViewChart["type"];
-
-/** The files that a chart reads beside its table. */
-export function pathsOfChart(chart: ViewChart | null): string[] {
-    const { trees, tests, track } = { trees: undefined, tests: undefined, track: undefined, ...chart };
-    return [trees?.x, trees?.y, tests, track].flatMap((file) => (file === undefined ? [] : [file.dataPath]));
-}
-
 /**
  * A file that a tab shows. `path` is the path that an agent names, `/{analysisId}/...` or `/project/{indexRootId}/...`, thus it tells
  * whether the file is of the analysis or of the project. `version` is null when the host has none.
  */
 const source = z.strictObject({ path: nonEmpty, version: orNull(nonEmpty) });
-
-/** A row by its place in the file, from 0, with the name that proves it, because two rows can have one name. */
-export const ViewRowSchema = z.strictObject({ row: z.int().min(0), name: z.string() });
-export type ViewRow = z.infer<typeof ViewRowSchema>;
 
 /** The conditions of a number, and of a text. A condition of a text ignores the case. */
 export const NUMBER_TESTS = [
@@ -473,31 +156,6 @@ const partlyRead = orNull(z.strictObject({ rows: z.int().min(0), of: orNull(z.in
 export const ViewSelectionSchema = z.strictObject({ rule: ViewSelectionRuleSchema, ...selected, read: partlyRead });
 export type ViewSelection = z.infer<typeof ViewSelectionSchema>;
 
-/** The limits in the numbers that the axis shows, or null for the limits of the data. `log` is for an axis that the chart does not draw as a logarithm itself. */
-const axis = z
-    .strictObject({ min: orNull(z.number()), max: orNull(z.number()), log: z.boolean().default(false) })
-    .refine(({ min, max }) => min === null || max === null || min < max, { message: "`min` is less than `max`.", path: ["min"] })
-    .prefault({});
-
-const opacity = orNull(z.number().min(0).max(1));
-/** The radius of a point in CSS pixels. */
-const pointSize = orNull(z.number().positive().max(20));
-/** The groups that the legend hides. Null names the rows with no group, because a group can have an empty name. */
-const hiddenGroups = listOf(z.string().nullable(), MAX_FILTER_ITEMS);
-
-/** Each null is the value of the chart itself. */
-const look = z
-    .strictObject({
-        opacity,
-        pointSize,
-        textSize: orNull(z.enum(["small", "medium", "large"])),
-        hideGrid: z.boolean().default(false),
-        hideGuides: z.boolean().default(false).describe("The lines of the cut-offs."),
-        samples: orNull(z.boolean()).describe("One point for each row over the bars of means or the boxes."),
-        hiddenGroups,
-    })
-    .prefault({});
-
 const form = orNull(z.enum(["chart", "both", "table"])).describe("Null lets the app pick.");
 
 const tableState = z
@@ -510,17 +168,9 @@ const tableState = z
     })
     .prefault({});
 
-const pair = z.tuple([z.number(), z.number()]);
-const lowToHigh = pair.refine(([low, high]) => low < high, { message: "The low end is less than the high end." });
-
-/** The zoomed part of a chart of points. It is apart from the limits of `axes`, which a person typed and which stay when the zoom ends. */
-const chartCamera = orNull(z.strictObject({ x: lowToHigh, y: lowToHigh })).describe(
-    "The part of the chart that shows, in the unit of the limits of the axes. Null shows the whole chart.",
-);
-
 const hideRegions = z.boolean().default(false).describe("The saved regions on the content.");
 
-const saved = orNull(z.strictObject({ id, name: nonEmpty })).describe("The saved region that the shape shows. Null is a shape that nobody saved.");
+const saved = orNull(z.strictObject({ id, name: nonEmpty })).describe("The saved region of the shape. Null is an unsaved shape.");
 
 /** A place on one map of cells, in the values of its axes. */
 const cellRegion = z.discriminatedUnion("kind", [
@@ -563,8 +213,6 @@ export const ResiduesSchema = z.strictObject({ chain: z.string(), start: z.int()
 
 const GENOME_TRACKS = ["genes", "coverage", "reads", "variants"] as const;
 
-const labelPoints = listOf(ViewRowSchema, MAX_VIEW_NAMES).describe("The points that show their name beside them.");
-
 const CELL_COLUMN = "A column is one of the cells, else the names of the cells (the name of the index in the file, or `cell`), else the gene of that name.";
 
 export const ViewSchema = z.discriminatedUnion("kind", [
@@ -574,19 +222,20 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         sheet: orNull(nonEmpty).describe("The name of the sheet of a workbook. Null is its first sheet."),
         form,
         chart: orNull(ViewChartSchema).describe("Null lets the app pick the chart from the columns."),
-        axes: z.strictObject({ x: axis, y: axis }).prefault({}),
+        chosen: z
+            .array(z.strictObject({ role: nonEmpty, column: column().nullable(), by: z.enum(["person", "app"]) }))
+            .max(MAX_CHOSEN_ROLES)
+            .nullable()
+            .optional()
+            .describe("Who set the column of a role, while the chart holds that column there. You set each other one."),
+        axes: chartSettings.axes,
         hideRegions: z.boolean().optional().describe("The saved regions on the chart."),
-        camera: chartCamera,
+        camera: chartSettings.camera,
         filters: listOf(ViewFilterSchema, MAX_VIEW_FILTERS),
         table: tableState,
-        labels: z
-            .strictObject({
-                top: orNull(z.int().min(0).max(MAX_VIEW_NAMES)).describe("The count of the names that the chart picks. Null is the count of the chart."),
-                points: labelPoints,
-            })
-            .prefault({}),
+        labels: chartSettings.labels,
         selection: orNull(ViewSelectionSchema),
-        look,
+        look: chartSettings.look,
         columnNames: listOf(z.strictObject({ column: column(), name: nonEmpty }), 1_000).describe("The name that a person reads for a column."),
     }),
     z.strictObject({
@@ -719,6 +368,7 @@ export const VIEW_MEMBERS = {
         sheet: drawn,
         form: drawn,
         chart: drawn,
+        chosen: ofPerson,
         axes: held,
         hideRegions: held,
         camera: held,
@@ -854,28 +504,56 @@ export function updateWith(kind: FileView["kind"], update: object, over: object)
     return merged(shapeOf(kind), update, over);
 }
 
+/** The update that puts each setting back to the value of the chart itself. */
+export function withoutSettings(settings: readonly ChartSetting[]): object {
+    const one = (place: ChartSetting): object =>
+        MembersSchema.parse(place.split(".").reduceRight<unknown>((value, name) => ({ [name]: value }), plainSetting(place)));
+    return settings.reduce<object>((update, place) => updateWith("table", update, one(place)), {});
+}
+
 /** The view with an update over it, as `ViewUpdateSchemas` reads one. The error names what does not go together. */
 export function viewWith(view: FileView, update: object): Result<FileView, string> {
     const parsed = FileViewSchema.safeParse(merged(shapeOf(view.kind), view, update));
     return parsed.success ? ok(parsed.data) : err(parsed.error.issues.map(({ path, message }) => `${path.join(".")}: ${message}`).join("; "));
 }
 
+/** One view of a file, with what the agent changes in it now. */
+type ShownView = {
+    [Kind in FileView["kind"]]: { view: ViewOf<Kind>; update?: ViewUpdate<Kind> };
+}[FileView["kind"]];
+
 /**
  * What a card shows beside the chat. With an `update`, the agent shows it now: the app puts the update over the view of
  * the file that is open, else it opens `view`. With none, the person opens `view` from the card. The view holds no
  * selection, because that belongs to the person.
+ *
+ * With `beside`, the app shows the two views beside each other. `linked` says that the person asked to link their filters.
+ * Its absence changes no link: the one that the person made stays, and a new comparison starts with none.
  */
-export type LiveView = {
-    [Kind in FileView["kind"]]: { version: typeof VIEW_VERSION; view: ViewOf<Kind>; update?: ViewUpdate<Kind> };
-}[FileView["kind"]];
+export type LiveView = ShownView & { version: typeof VIEW_VERSION; beside?: ShownView & { linked?: true } };
+
+/** The kind of the view picks the schema of its update, and a bad update reads as absent. */
+function shownView({ view, update }: { readonly view: FileView; readonly update?: unknown }): ShownView {
+    const read = ViewUpdateSchemas[view.kind].safeParse(update);
+    const isWhole = read.success && viewWith(view, read.data).isOk();
+    // SAFETY: `ViewUpdateSchemas` gives the schema of the kind of this view, thus the update belongs to it.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the reason is in the comment above
+    return (isWhole ? { view, update: read.data } : { view }) as ShownView;
+}
+
+// oxlint-disable-next-line @inflexa-ai/no-empty-schema -- `shownView` reads the update, and a bad one is absent.
+const update = z.unknown().optional();
+
+/** A `beside` that this build cannot read is absent, thus the first view stays. */
+const besideSchema = z
+    .object({ view: FileViewSchema, update, linked: z.literal(true).optional() })
+    .optional()
+    .catch(undefined);
 
 export const LiveViewSchema: z.ZodType<LiveView> = z
-    // oxlint-disable-next-line @inflexa-ai/no-empty-schema -- the kind of the view picks the schema of its update, and a bad update reads as absent.
-    .object({ version: z.literal(VIEW_VERSION), view: FileViewSchema, update: z.unknown().optional() })
-    .transform(({ version, view, update }): LiveView => {
-        const read = ViewUpdateSchemas[view.kind].safeParse(update);
-        const isWhole = read.success && viewWith(view, read.data).isOk();
-        // SAFETY: `ViewUpdateSchemas` gives the schema of the kind of this view, thus the update belongs to it.
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the reason is in the comment above
-        return (isWhole ? { version, view, update: read.data } : { version, view }) as LiveView;
+    .object({ version: z.literal(VIEW_VERSION), view: FileViewSchema, update, beside: besideSchema })
+    .transform(({ version, beside, ...first }): LiveView => {
+        const live = { version, ...shownView(first) };
+        if (beside === undefined) return live;
+        return { ...live, beside: { ...shownView(beside), linked: beside.linked } };
     });

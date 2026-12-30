@@ -79,7 +79,7 @@ const SCALE_CHARACTER_SHARE = 0.6;
 const SCALE_BAND_PAD_PX = 8;
 
 /** The arrow of the corner key. It points along the axis that its dimension names. */
-const KEY_ARROW = " →";
+export const KEY_ARROW = " →";
 
 /** The width of the white outline of a category name on the data, in pixels, as scanpy `legend_fontoutline=2`. */
 const NAME_OUTLINE_PX = 2;

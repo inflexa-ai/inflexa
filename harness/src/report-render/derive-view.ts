@@ -9,6 +9,7 @@ import { err, ok, type Result } from "neverthrow";
 
 import type { ChartBlock } from "../contracts/report-blocks.js";
 import type { ArtifactTableReference } from "../contracts/report-reference.js";
+import { rolesOf } from "../contracts/view.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import type { Alterations } from "./alterations.js";
@@ -19,7 +20,7 @@ import { toNumber, type ChartGroup } from "./figures/common.js";
 import { groupTests } from "./p-brackets.js";
 import type { RenderTrack } from "./types.js";
 import { MAX_FACT_GROUPS, MAX_FACT_NAMES, shortText, type ViewFacts } from "./view-facts.js";
-import { drawSettings, groupHider, type ChartSize, type LookedChart } from "./view-look.js";
+import { drawSettings, groupHider, isInPlot, type ChartSize, type LookedChart } from "./view-look.js";
 import { cellOf, chartColumns, chartParts, chartRows, shownRows, viewTable, type ChartView, type ViewTable } from "./view-rows.js";
 
 /**
@@ -80,9 +81,11 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
     const rows = chartRows(table, shown.value);
     const derived = deriveChart(rankBars(view, table, blockOf(view), rows), rows, chartColumns(view.chart), inputs);
     if (derived.isErr()) return err(derived.error.detail);
+    const texts = textFault(view, table);
+    if (texts !== undefined) return err(texts);
     const looked = drawSettings(derived.value, { view, table, shown: shown.value, tests: tests.value, size });
     if (looked.isErr()) return err(looked.error);
-    const { option, seriesRows, seriesGroups, names, leftOut } = looked.value;
+    const { option, seriesRows, seriesGroups, names, leftOut, offLogAxis } = looked.value;
     const { groups, cut } = derived.value;
     const facts: ViewFacts = {
         rows: counted,
@@ -90,9 +93,10 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
             .sort((a, b) => b.rows - a.rows)
             .slice(0, MAX_FACT_GROUPS)
             .map(({ name, rows }) => ({ name: shortText(name), rows })),
-        names: [...new Set(names ?? namesOf(option, view, table, shown.value))].slice(0, MAX_FACT_NAMES).map((name) => shortText(name)),
+        names: [...new Set([...names, ...namesOf(option, view, table, shown.value)])].slice(0, MAX_FACT_NAMES).map((name) => shortText(name)),
         cut,
         leftOut,
+        offLogAxis: offLogAxis === 0 ? undefined : offLogAxis,
     };
     return ok({ ...derived.value, option: paintedOnce(option, view, seriesRows), seriesRows, seriesGroups, shown: shown.value, facts });
 }
@@ -107,6 +111,23 @@ function paintedOnce(option: EchartOption, { chart }: ChartView, seriesRows: Der
     // none does. In a crowd each layer is a path, because an element for each point fills the memory of the runtime.
     const isOneCloud = points > SCATTER_CROWD_ROWS || (chart.type === "embedding" && points >= LARGE_SCATTER_THRESHOLD);
     return onePathLayers(option, isOneCloud ? 1 : LARGE_SCATTER_THRESHOLD);
+}
+
+/**
+ * The reason why a role of numbers draws nothing, or `undefined`: its column holds only texts. Some builders say it
+ * themselves, with a more exact reason.
+ */
+function textFault({ chart }: ChartView, { columns }: ViewTable): string | undefined {
+    const { type, encoding } = chartParts(chart);
+    for (const [role, { kind }] of rolesOf(type)) {
+        const name = encoding[role];
+        if ((kind !== "number" && kind !== "pValue" && kind !== "survival") || typeof name !== "string") continue;
+        const column = columns.get(name);
+        if (column?.kind !== "text" || column.values.some((cell) => cell !== undefined && toNumber(cell) !== null)) continue;
+        const wanted = kind === "pValue" ? "p values from 0 to 1" : "numbers";
+        return `\`${role}\` of a ${type} takes ${wanted}, and the column ${shortText(name, 80)} holds no number; nothing was drawn`;
+    }
+    return undefined;
 }
 
 /** The reason why the rows give no marks, or `undefined`. */
@@ -251,7 +272,7 @@ function fileGroups({ columns, rowCount }: ViewTable, name: string): string[] | 
     return [...values];
 }
 
-/** The names that the option writes beside its points. A label of another thing, for example of a chromosome, is no cell of the label column. */
+/** The names that the option writes beside the points inside its limits. A label of another thing, for example of a chromosome, is no cell of the label column. */
 function namesOf(option: EchartOption, { chart }: ChartView, { columns }: ViewTable, shown: readonly number[]): string[] {
     const column = "label" in chart && chart.label !== undefined ? columns.get(chart.label) : undefined;
     if (column === undefined || !isUnknownArray(option.series)) return [];
@@ -261,7 +282,7 @@ function namesOf(option: EchartOption, { chart }: ChartView, { columns }: ViewTa
         if (parseUnknownRecord(series?.label)?.show !== true || !isUnknownArray(series?.data)) continue;
         for (const item of series.data) {
             const name = parseUnknownRecord(item)?.name;
-            if (typeof name === "string") names.add(name);
+            if (typeof name === "string" && isInPlot(option, item)) names.add(name);
         }
     }
     const cells = new Set<string>();
