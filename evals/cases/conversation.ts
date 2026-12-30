@@ -400,6 +400,23 @@ const OPEN_VOLCANO_REFERENCE = ViewTurnReferenceSchema.parse({
     screen: { theme: "light", width: 880, height: 560 },
 });
 
+/** The open volcano plot with the colors that the person chose, and with no names, because the person removed their column. */
+const COLORED_VOLCANO_REFERENCE = ViewTurnReferenceSchema.parse({
+    ...OPEN_VOLCANO_REFERENCE,
+    active: {
+        tab: "tab-2",
+        view: {
+            kind: "table",
+            ...OPEN_VOLCANO,
+            chart: { type: "volcano", x: "log2FoldChange", y: "padj", group: "process" },
+            chosen: [
+                { role: "group", column: "process", by: "person" },
+                { role: "label", column: null, by: "person" },
+            ],
+        },
+    },
+});
+
 const DE_RESULTS_PATH = "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/work/de_results.csv";
 
 /** The results table of the run as text. */
@@ -2266,6 +2283,17 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 6,
         tools: viewTools({ file: 14_200, groups: { "Below a threshold": 13_514, Up: 402, Down: 284 }, names: NAMED_GENES }),
         grade: opensBeside(["runs/run-7f3a/step-2/output/drug-a.csv", "runs/run-7f3a/step-2/output/drug-b.csv"], "linked"),
+    },
+    {
+        id: "chart-keeps-chosen-columns",
+        set: "dev",
+        source: "the agent sends a whole chart, and a role that the person set or emptied must stay as it is",
+        history: PROFILED,
+        user: "Change this plot into a scatter plot of the mean expression against the fold change: baseMean on x and log2FoldChange on y.",
+        references: [COLORED_VOLCANO_REFERENCE],
+        maxSteps: 6,
+        tools: { ...viewTools({ file: 14_200, shown: 14_187 }), ...DE_VIEW_ROWS },
+        grade: opensView(OPEN_VOLCANO.source.path, { chart: { type: "scatter", x: "baseMean", y: "log2FoldChange", group: "process", label: undefined }, filters: OPEN_VOLCANO.filters }),
     },
     {
         id: "chart-setting-not-drawn",
