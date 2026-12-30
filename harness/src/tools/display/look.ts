@@ -69,7 +69,7 @@ export function createLookTool({
             "Look at a file as the person sees it: a chart of a table, a picture of a run, an image with channels, a slice of a scan, or a map of cells. " +
             "Only you get the picture and facts. " +
             "Look when the question is about a picture, or you must see the data. " +
-            "Take numbers from the facts, not the picture. `micrometers` is the size of a pixel of the full image, not of the picture. `leftOut` names what the picture lacks of the view. " +
+            "Take numbers from the facts, not the picture. `leftOut` names what the picture lacks of the view. " +
             "Judge a stain on its channel alone, zoomed with `camera`: only its `range` makes it bright.",
         inputSchema: LookInputSchema,
         view: "none",

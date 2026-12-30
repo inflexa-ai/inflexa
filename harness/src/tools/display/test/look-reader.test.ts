@@ -157,7 +157,7 @@ describe("look at an image with channels", () => {
             image: {
                 image: "scan",
                 width: 5_000,
-                micrometers: 0.5,
+                fullPixelMicrometers: 0.5,
                 plane: 2,
                 planes: 5,
                 channels: [{ place: 0, name: "DAPI", range: [1, 9] }, {}, {}],
@@ -182,7 +182,7 @@ describe("look at an image with channels", () => {
             }),
         );
 
-        expect(result).toMatchObject({ outcome: "looked", image: { width: 1_024, height: 1_024, shown: box, micrometers } });
+        expect(result).toMatchObject({ outcome: "looked", image: { width: 1_024, height: 1_024, shown: box, fullPixelMicrometers: micrometers } });
     });
 
     it("scenario: One stain alone, zoomed in, over the open view", async () => {
