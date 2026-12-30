@@ -52,6 +52,7 @@ const quoted = (cell: string | number): string => `"${shortText(String(cell), MA
 /** The curve of each group of the shown rows, in the order of their first row. The error is a sentence for the reader of a refusal. */
 export function kmEstimate(chart: Extract<ViewChart, { type: "km" }>, table: ViewTable, shown: readonly number[]): Result<KmEstimate, string> {
     const { x, event, eventIs, group, subject } = chart;
+    if (x === event) return err("time and event must use different columns; nothing was drawn");
     const absent = [x, event, group, subject].find((name) => name !== undefined && !table.columns.has(name));
     if (absent !== undefined) return err(`the file has no column ${quoted(absent)}; nothing was drawn`);
     const columnOf = (name: string | undefined): ViewColumn | undefined => (name === undefined ? undefined : table.columns.get(name));

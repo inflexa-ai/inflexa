@@ -110,6 +110,7 @@ export function workbenchChart(view: ChartView, tables: ViewTables, size: ChartS
         const seriesOf = (entry: unknown, index: number): unknown => {
             const { tooltip: _hover, ...fields } = parseUnknownRecord(entry) ?? {};
             const places = seriesRows[index];
+            if (view.chart.type === "heatmap") return fields;
             if (places !== undefined && (view.chart.type === "pie" || view.chart.type === "radar")) return itemsOf(fields, places, view.chart.group);
             if (view.chart.type === "network" || view.chart.type === "chord") {
                 const isChord = view.chart.type === "chord";

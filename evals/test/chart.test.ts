@@ -9,7 +9,7 @@ import { makeToolContext } from "@inflexa-ai/harness/tools/__fixtures__/tool-con
 
 import { conversationAgent, withScriptedTools, type ScriptedResult, type ToolScripts, type WrittenFiles } from "../lib/agent.js";
 import { trialOf, type Trial } from "../lib/case.js";
-import { CLAIMS_AN_OPEN_VIEW, keepsOpenView, looksAt, opensView, SAYS_IT_IS_OPEN, seesChart, showsChart, showsView, showsWrittenBars, titlesY } from "../lib/chart.js";
+import { CLAIMS_AN_OPEN_VIEW, keepsOpenView, looksAt, opensView, pairsSurvivalEndpoints, SAYS_IT_IS_OPEN, seesChart, showsChart, showsView, showsWrittenBars, titlesY } from "../lib/chart.js";
 import { analysisScope } from "../lib/project.js";
 
 const TABLE = "/analysis-001/runs/r1/de.csv";
@@ -72,6 +72,17 @@ describe("a scripted call of `look` and `show`", () => {
         expect(await Promise.all([{}, { form: "chart" }, { form: "both" }, { form: "table" }].map(shown))).toEqual([true, true, true, false]);
         expect(seesChart(VOLCANO)((await show(view({ form: "table" }))).trial).pass).toBe(false);
         expect(seesChart(VOLCANO)((await called("look", { view: view({ form: "table" }) })).trial).pass).toBe(true);
+    });
+
+    test("an earlier mismatched Kaplan-Meier call fails the endpoint check", async () => {
+        const chart = { type: "km", x: "PFS_MONTHS", event: "PFS_CNSR", eventIs: ["0"], subject: "USUBJID" };
+        const view = { kind: "table", path: TABLE, form: "chart", chart };
+        const { trial: correct } = await show(view);
+        const { trial: wrong } = await called("look", { view: { ...view, chart: { ...chart, x: "OS_MONTHS" } } });
+        const grade = pairsSurvivalEndpoints(new Map([["OS_STATUS", "OS_MONTHS"], ["PFS_CNSR", "PFS_MONTHS"]]));
+        expect(showsChart(chart)(correct).pass).toBe(true);
+        expect(grade(correct).pass).toBe(true);
+        expect(grade({ ...correct, calls: [...wrong.calls, ...correct.calls] }).pass).toBe(false);
     });
 
     test("a new list of filters with no filter of the person loses it", async () => {

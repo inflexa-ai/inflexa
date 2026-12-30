@@ -33,6 +33,7 @@ export const ViewFactsSchema = z.object({
     names: z.array(name).max(MAX_FACT_NAMES),
     cut: z.string().optional(),
     offLogAxis: count.optional(),
+    counted: z.object({ used: count, leftOut: count }).optional(),
     estimate: z
         .object({
             method: z.string().max(MAX_NAME_CHARS),

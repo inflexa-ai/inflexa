@@ -63,7 +63,10 @@ export async function viewCard({ title, view, limits, wasm, fonts }: ViewCardInp
     const chart = deriveView(view, tables);
     if (chart.isErr()) return { kind: "unreadable", detail: chart.error };
     const { option, bodyPx, widthPx, facts, seriesGroups } = chart.value;
-    const tooMany = tooManyMarks(view.chart.type, option, facts.rows.shown, new Set(seriesGroups.filter((group) => group !== undefined)).size);
+    const tooMany =
+        facts.counted === undefined
+            ? tooManyMarks(view.chart.type, option, facts.rows.shown, new Set(seriesGroups.filter((group) => group !== undefined)).size)
+            : undefined;
     if (tooMany !== undefined) return { kind: "over_marks", detail: tooMany };
     const page = chartPageSize(bodyPx, widthPx);
     const size = sizesWholeText(view.chart.type) ? { ...page, textPx: VIEW_TEXT_PX[view.look.textSize ?? "medium"] } : page;

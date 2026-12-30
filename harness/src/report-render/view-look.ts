@@ -358,7 +358,7 @@ function drawableAxes(
     chart: MarkChart,
     { view, table, shown }: LookInput,
 ): { readonly axes: ChartView["axes"]; readonly isWhole: boolean } {
-    const values = "y" in chart ? table.columns.get(chart.y) : undefined;
+    const values = "y" in chart && chart.y !== undefined ? table.columns.get(chart.y) : undefined;
     const hasLog = (): boolean => {
         if (chart.type === "line") return true;
         // A bar starts at 0, and the bins have one width on a straight axis.
@@ -623,7 +623,7 @@ function markSlots(
     const isBar = chart.type === "bar";
     const lanes = series.flatMap(({ type }, index) => (type === (isBar ? "bar" : "boxplot") ? [index] : []));
     const places = new Map<unknown, number>(categories.map((category, index) => [category, index]));
-    const column = table.columns.get(chart.y);
+    const column = chart.y === undefined ? undefined : table.columns.get(chart.y);
     const hasSamples = series.some(({ type }, index) => type === "scatter" && (seriesRows[index]?.length ?? 0) > 0);
     const slots: MarkSlot[] = [];
     let low = Number.POSITIVE_INFINITY;
@@ -687,15 +687,24 @@ function withNames(
     for (const [index, { data, label }] of series.entries()) {
         const rows = seriesRows[index];
         const printsNames = parseUnknownRecord(label)?.show === true;
-        if (!(rows instanceof Uint32Array) || !isUnknownArray(data)) continue;
+        if (rows === undefined || !isUnknownArray(data)) continue;
         for (const [item, entry] of data.entries()) {
             const [x, y] = itemPlace(entry) ?? [Number.NaN, Number.NaN];
             const place = [toX.drawn(x), toY.drawn(y)] as const;
             if (!Number.isFinite(place[0]) || !Number.isFinite(place[1])) continue;
             xs.push(place[0]);
             ys.push(place[1]);
-            places.set(rows[item] ?? -1, place);
-            if (printsNames) printed.set(rows[item] ?? -1, parseUnknownRecord(entry)?.name);
+            const name = printsNames ? parseUnknownRecord(entry)?.name : undefined;
+            if (rows instanceof Uint32Array) {
+                const row = rows[item] ?? -1;
+                places.set(row, place);
+                if (printsNames) printed.set(row, name);
+            } else {
+                for (const row of rows[item] ?? []) {
+                    places.set(row, place);
+                    if (printsNames) printed.set(row, name);
+                }
+            }
         }
     }
     const others = series.filter(({ id }) => id !== POINT_NAMES);

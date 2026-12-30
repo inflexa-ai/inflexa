@@ -300,7 +300,12 @@ export function deriveChartOption(
  * What a filter hides from the rows of a chart: the place in the file of each row, and each value of a column in the order of
  * the file. A column that the file lacks has no values, for example one that a transform makes.
  */
-export type ChartFile = { readonly places: readonly number[]; readonly groups: (column: string) => readonly string[] | undefined };
+export type ChartFile = {
+    readonly places: readonly number[];
+    readonly groups: (column: string) => readonly string[] | undefined;
+    /** A count chart combines cells, but annotations must agree across the contributing rows. */
+    readonly heatmapSource?: readonly ChartRow[] | undefined;
+};
 
 /** How the bars, the bins, and the boxes draw the rows of a chart. */
 export type MarkSettings = {

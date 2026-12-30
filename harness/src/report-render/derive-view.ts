@@ -14,10 +14,12 @@ import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import type { Alterations } from "./alterations.js";
 import { onePathLayers } from "./chart-export.js";
+import { countChartRows, countedMarkRows } from "./count-chart-rows.js";
 import { kmEstimate, type KmEstimate } from "./km-estimate.js";
 import { deriveChart, LARGE_SCATTER_THRESHOLD, type Cell, type ChartRow, type DerivedChart, type EchartOption, type MarkSettings } from "./chart.js";
 import { SCATTER_CROWD_ROWS } from "./design.js";
 import { toNumber, type ChartGroup } from "./figures/common.js";
+import { tooManyMarks } from "./mark-limits.js";
 import { groupTests } from "./p-brackets.js";
 import type { RenderTrack } from "./types.js";
 import { MAX_FACT_GROUPS, MAX_FACT_NAMES, shortText, type ViewFacts } from "./view-facts.js";
@@ -61,12 +63,15 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
 
     const fault = markFault(view, table, shown.value);
     if (fault !== undefined) return err(fault);
+    const counts = countChartRows(view.chart, table, shown.value);
+    if (counts.isErr()) return err(counts.error);
+    const aggregated = counts.value;
     const tests = groupTests(view, testTable);
     if (tests.isErr()) return err(tests.error);
 
     const marks: MarkSettings = {
-        means: true,
-        samples: view.look.samples,
+        means: aggregated === undefined,
+        samples: aggregated === undefined ? view.look.samples : false,
         arrangement: chartParts(view.chart).arrangement ?? "stacked",
         donut: chartParts(view.chart).donut ?? false,
         maxBins: MAX_VIEW_BINS,
@@ -77,24 +82,46 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
         trees: { x: renderTable(trees.x), y: renderTable(trees.y) },
         track: renderTable(track),
         alterations,
-        file: { places: shown.value, groups: (column: string) => fileGroups(table, column) },
+        file: { places: shown.value, groups: (column: string) => fileGroups(table, column), heatmapSource: aggregated?.heatmapSource },
     };
     const estimate = view.chart.type === "km" && view.chart.event !== undefined ? kmEstimate(view.chart, table, shown.value) : undefined;
     if (estimate?.isErr() === true) return err(estimate.error);
     const estimated = estimate?._unsafeUnwrap();
-    const rows = estimated?.rows ?? chartRows(table, shown.value);
+    const rows = estimated?.rows ?? aggregated?.rows ?? chartRows(table, shown.value);
+    const block = blockOf(view);
+    const chartBlock =
+        aggregated === undefined
+            ? block
+            : {
+                  ...block,
+                  encoding: { ...block.encoding, [aggregated.value]: aggregated.column },
+                  binding: {
+                      ...block.binding,
+                      columnLabels: { ...block.binding.columnLabels, [aggregated.column]: view.chart.type === "normalized-bar" ? "Share" : "Count" },
+                  },
+              };
     const derived =
         estimated === undefined
-            ? deriveChart(rankBars(view, table, blockOf(view), rows), rows, chartColumns(view.chart), inputs)
+            ? deriveChart(rankBars(view, table, chartBlock, rows), rows, aggregated?.columns ?? chartColumns(view.chart), inputs)
             : deriveChart(estimatedBlock(view, estimated), rows, undefined, inputs);
     if (derived.isErr()) return err(derived.error.detail);
     const texts = textFault(view, table);
     if (texts !== undefined) return err(texts);
+    const seriesOfMarks = derived.value.seriesRows;
+    const seriesRowsOfView = aggregated === undefined ? seriesOfMarks : seriesOfMarks.map((row) => countedMarkRows(row, aggregated.places));
     // The name of the rows with no group is a name of the chart, and no value of the column.
-    const statedGroups = derived.value.statedGroups.map((name) => (name !== undefined && name === estimated?.noGroup ? null : name));
-    const looked = drawSettings({ ...derived.value, statedGroups }, { view, table, shown: shown.value, tests: tests.value, size });
+    const noGroup = estimated?.noGroup ?? aggregated?.noGroup;
+    const statedGroups = derived.value.statedGroups.map((name) => (name !== undefined && name === noGroup ? null : name));
+    const looked = drawSettings(
+        { ...derived.value, statedGroups, seriesRows: seriesRowsOfView },
+        { view, table, shown: shown.value, tests: tests.value, size },
+    );
     if (looked.isErr()) return err(looked.error);
     const { option, seriesRows, seriesGroups, names, leftOut, offLogAxis } = looked.value;
+    if (aggregated !== undefined) {
+        const limit = tooManyMarks(view.chart.type, option, aggregated.rows.length, new Set(seriesGroups.filter((group) => group !== undefined)).size);
+        if (limit !== undefined) return err(limit);
+    }
     const { groups, cut } = derived.value;
     const facts: ViewFacts = {
         rows: counted,
@@ -106,6 +133,7 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
         cut,
         leftOut,
         offLogAxis: offLogAxis === 0 ? undefined : offLogAxis,
+        counted: aggregated?.facts,
         estimate: estimated?.facts,
     };
     return ok({ ...derived.value, option: paintedOnce(option, view, seriesRows), seriesRows, seriesGroups, shown: shown.value, facts });
@@ -233,7 +261,7 @@ function rankBars({ chart, look, table: { sort } }: ChartView, { columns }: View
     const firsts = new Map<Cell | undefined, ChartRow>();
     for (const row of rows) {
         const cell = group === undefined ? undefined : row[group];
-        if (toNumber(row[y]) === null || (group !== undefined && hides(cell === undefined ? null : String(cell)))) continue;
+        if ((y !== undefined && toNumber(row[y]) === null) || (group !== undefined && hides(cell === undefined ? null : String(cell)))) continue;
         const first = firsts.get(row[x]);
         if (first !== undefined && compare(row, first) >= 0) continue;
         // A key that comes again keeps its old place in a map, and two bars that tie stand in the order of these rows.
