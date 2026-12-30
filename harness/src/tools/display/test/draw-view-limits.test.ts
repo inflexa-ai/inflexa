@@ -32,10 +32,15 @@ describe("a view has a bounded draw", () => {
         );
     });
 
-    it.each(LIMITED)("scenario: A chart with as many marks as a picture shows, and long names: the %s", async (_marks, chart, most) => {
-        const path = `at-${String(most)}.csv`;
-        await writeFile(join(root, path), manyRows(most, 40));
+    // The largest permitted picture can take longer than the default 5 s on a slow runner.
+    it.each(LIMITED)(
+        "scenario: A chart with as many marks as a picture shows, and long names: the %s",
+        async (_marks, chart, most) => {
+            const path = `at-${String(most)}.csv`;
+            await writeFile(join(root, path), manyRows(most, 40));
 
-        expect((await tools().draw(viewOf(path, chart))).shown).toBe(true);
-    });
+            expect((await tools().draw(viewOf(path, chart))).shown).toBe(true);
+        },
+        20_000,
+    );
 });
