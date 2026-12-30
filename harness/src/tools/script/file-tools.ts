@@ -119,7 +119,7 @@ async function readScriptFile(args: ScriptFileRead): Promise<Result<ReadBytes, s
     if (file.kind === "truncated") {
         recordReadRefusal("too_large");
         return err(
-            `${path} is ${String(file.totalSize)} bytes, over the ${String(Number((cap / (1024 * 1024)).toFixed(1)))} MiB cap of a script read; ${args.tooLarge}`,
+            `${path} is ${String(file.size)} bytes, over the ${String(Number((cap / (1024 * 1024)).toFixed(1)))} MiB cap of a script read; ${args.tooLarge}`,
         );
     }
     const archive = kind === undefined || entry === undefined ? undefined : { kind, entry, entryCap: maxBytes };

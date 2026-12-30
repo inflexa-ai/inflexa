@@ -129,6 +129,16 @@ const forms: readonly Form[] = [
     { name: "the user of a proxy", start: "curl -U ana:", end: " https://h.org/x.csv" },
     { name: "the user of a proxy behind joined options", start: "curl -sSfU ana:", end: " https://h.org/x.csv" },
     { name: "the user of a proxy in quotes", start: "curl -U ", open: '"ana:', close: '"', end: " https://h.org/x.csv", values: inQuotes },
+    {
+        name: "the user of a short proxy option with a blank",
+        start: "curl -U ",
+        open: '"ana smith:',
+        close: '"',
+        end: " https://h.org/x.csv",
+        values: inQuotes,
+    },
+    { name: "the password of a short certificate option", start: "curl -sE c.pem:", end: " https://h.org/x.csv" },
+    { name: "a cookie", start: "curl -b ", open: '"sid=', close: '"', end: " https://h.org/x.csv", values: inQuotes },
     { name: "the user of a proxy with a blank", start: "curl --proxy-user ", open: '"ana smith:', close: '"', end: " https://h.org/x.csv", values: inQuotes },
     { name: "the password of a certificate", start: "curl --cert c.pem:", end: " https://h.org/x.csv" },
     {
@@ -282,10 +292,10 @@ describe("a command keeps the count of its words, and only the word with a secre
         }
     });
 
-    // Each option of https://curl.se/docs/manpage.html (8.x) whose value can hold a credential. `-E` and `-b` are no forms: the spec names them.
+    // Each option of https://curl.se/docs/manpage.html (8.x) whose value can hold a credential.
     test.each<[string, string, string]>([
         ...["-u", "--user", "-U", "--proxy-user"].map((option): [string, string, string] => [option, "ana:", ""]),
-        ...["--cert", "--proxy-cert"].map((option): [string, string, string] => [option, "c.pem:", ""]),
+        ...["-E", "--cert", "--proxy-cert"].map((option): [string, string, string] => [option, "c.pem:", ""]),
         ...["-x", "--proxy", "--proxy1.0", "--preproxy", "--socks4", "--socks4a", "--socks5", "--socks5-hostname"].flatMap(
             (option): [string, string, string][] => [
                 [option, "ana:", "@p.org:8080"],
@@ -297,7 +307,7 @@ describe("a command keeps the count of its words, and only the word with a secre
             "",
             "",
         ]),
-        ["--cookie", "sid=", ""],
+        ...["-b", "--cookie"].map((option): [string, string, string] => [option, "sid=", ""]),
         ...["-H", "--header", "--proxy-header"].map((option): [string, string, string] => [option, "Authorization: Basic ", ""]),
     ])("%s of curl keeps no part of its secret (%s)", (option, lead, end) => {
         const value = `${lead}${TAIL}${end}`;
@@ -320,6 +330,13 @@ describe("a command keeps the count of its words, and only the word with a secre
         [["bowtie2", "-x", "idx", "-U", "reads.fq", "--rg", "SM:s1"]],
         [["grep", "-E", "chr1:100", "a@b"]],
         [["samtools", "view", "-b", "in.bam", "chr1:100-200"]],
+        [["pip", "install", "-U", "git+https://github.com/x/y"]],
+        [["bowtie2", "-x", "idx", "-U", "https://h.org/r.fq.gz"]],
+        [["tool", "-u", "https://h.org/r.fq.gz"]],
+        [["psql", "-U", "${PGUSER:-postgres}"]],
+        [["bash", "-c", "curl -O https://h.org/a.bam && samtools view -b a.bam"]],
+        [["curl", "-b", "cookies.txt", "-E", "c.pem", "https://h.org/x"]],
+        [["libcurl-tool", "-U", "a:b"]],
         [["db", "--password", "--host", "db", "--max-tokens", "5"]],
         [["grep", "password", "a.txt"]],
         [["tool", "-v", "5432:5432", "--name", "ana b"]],
@@ -346,6 +363,10 @@ test.each([
     "The token was used, and the password is known.",
     'bowtie2 -x "$idx" -U "$reads" --rg-id s1 --rg SM:s1 -S out.sam && echo "ana@h.org"',
     "samtools view -U out.bam -b in.bam chr1:100-200",
+    "bowtie2 -x {params.idx} -U {input.reads:q}",
+    "bowtie2 -U ${reads:-in.fq} -S out.sam",
+    "pip install -U git+ssh://git@github.com/x/y",
+    "curl -b cookies.txt -O https://h.org/a.bam && samtools view -b a.bam > b.bam",
     "hisat2 -x idx -U reads.fq 2> log; ssh ana@h.org ls",
     "grep -E 'chr1:100' a.bed",
     "curl -x p.org:8080 --cert c.pem --proxy http://p.org:8080 https://h.org:8080/x",
@@ -423,13 +444,16 @@ test("a long text costs a time that does not grow with the square of its length"
         "-u https:",
         "-U a:",
         ',-U"',
+        "curl -U a:",
+        'curl -U "a',
+        "curl -b ",
         ",-x",
         "-x a:b",
         "-x,,,,,,,,",
         ",-ssssssssssx",
         "--proxy-cert ",
     ];
-    const secrets = [`-u ana:${TAIL}`, `-U ana:${TAIL}`, `-x ana:${TAIL}@h.org`, `password=${TAIL}`, `https://ana:${TAIL}@h.org`];
+    const secrets = [`-u ana:${TAIL}`, `curl -U ana:${TAIL}`, `curl -b sid=${TAIL}`, `-x ana:${TAIL}@h.org`, `password=${TAIL}`, `https://ana:${TAIL}@h.org`];
     const wrong = units.flatMap((unit) =>
         secrets.flatMap((secret) => {
             const text = `${unit.repeat(size / unit.length)}\n${secret}`;

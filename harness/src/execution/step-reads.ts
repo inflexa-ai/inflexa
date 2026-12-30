@@ -316,14 +316,20 @@ export async function nameReads(deps: StepReadsDeps, { step, session, view, acts
         return places;
     }
 
-    /** Asks the tables about each place, and gives what they and the other readers say of one. */
+    /** Asks the tables about each place whose name needs them, and gives what they and the other readers say of one. */
     async function evidenceAbout(): Promise<(place: Place) => Evidence> {
-        const ofAnalyses = placed.flatMap(({ file: { analysisId: maker, path } }) => (maker === undefined ? [] : [{ analysisId: maker, path }]));
-        const ofProject = placed.flatMap(({ projectFile }) => projectFile ?? []);
+        const readByTool = new Set(byTools.map(({ path }) => path));
+        // Two paths of one file share a key, and each one can have the row that the name of the other one needs.
+        const needed = new Set([...placeAt].flatMap(([path, { key, isInView }]) => (isInView || readByTool.has(path) ? [key] : [])));
+        const absent = new Set(toAsk.flatMap((path) => (answerAt.get(path)?.kind === "absent" ? [placeAt.get(path)?.key] : [])));
+        const asked = placed.filter(({ key }) => needed.has(key));
+        const ofAnalyses = asked.flatMap(({ file: { analysisId: maker, path } }) => (maker === undefined ? [] : [{ analysisId: maker, path }]));
+        const ofProject = asked.flatMap(({ projectFile }) => projectFile ?? []);
+        const ofListing = asked.flatMap(({ key, projectFile }) => (projectFile !== undefined && absent.has(key) ? [projectFile] : []));
         const [outputs, downloads, listed] = await Promise.all([
             ofAnalyses.length === 0 ? [] : answerOf("readEvidence", (signal) => queryReadEvidence(pool, { runId, stepId }, ofAnalyses, signal)),
             ofProject.length === 0 ? [] : answerOf("downloads", (signal) => readDownloadSources(pool, ofProject, signal)),
-            ofProject.length === 0 ? [] : answerOf("listedFiles", (signal) => queryListedFilePaths(pool, ofProject, signal)),
+            ofListing.length === 0 ? [] : answerOf("listedFiles", (signal) => queryListedFilePaths(pool, ofListing, signal)),
         ]);
         const keyOfPath = (path: string): string | undefined => placeAt.get(path)?.key;
         const keyAt = (file: ProjectFile): string | undefined => keyOfPath(pathOf(file));

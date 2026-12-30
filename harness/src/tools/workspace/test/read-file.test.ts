@@ -10,7 +10,7 @@ import { createReadFileTool } from "../read-file.js";
 /** What a fake seam gives for a path: the read, with no target, which the fake adds. */
 type FileWindow =
     | { kind: "ok"; content: Buffer; truncated: false }
-    | { kind: "truncated"; content: Buffer; totalSize: number }
+    | { kind: "truncated"; content: Buffer; size: number }
     | { kind: "not_found" }
     | { kind: "out_of_scope" };
 import { awaitOk } from "../../../lib/test/result-assert.js";
@@ -66,7 +66,7 @@ describe("createReadFileTool", () => {
 
     it("reports a truncated binary read as binary, carrying the oversize file size", async () => {
         const withNul = Buffer.concat([Buffer.from("plausible text"), Buffer.from([0x00]), Buffer.alloc(16, 0x41)]);
-        const tool = createReadFileTool(fakeFs(() => ({ kind: "truncated", content: withNul, totalSize: 5_000_000 })));
+        const tool = createReadFileTool(fakeFs(() => ({ kind: "truncated", content: withNul, size: 5_000_000 })));
         const { ctx } = makeToolContext();
         const r = (await tool.execute({ path: "data/inputs/big.bin" }, ctx))._unsafeUnwrap();
         expect(r.status).toBe("binary");
@@ -95,7 +95,7 @@ describe("createReadFileTool", () => {
             fakeFs(() => ({
                 kind: "truncated",
                 content: Buffer.alloc(1024, 0x41),
-                totalSize: 1_000_000,
+                size: 1_000_000,
             })),
         );
         const { ctx } = makeToolContext();

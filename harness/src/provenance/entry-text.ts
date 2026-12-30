@@ -17,8 +17,11 @@ const NAME = /(?:(?<![A-Za-z0-9_.-])|(?<=<-))([A-Za-z0-9_.-]+)(?:["'`\\\]\s]*(?:
 /** The options of `curl` with no value can stand in one word before the letter of another one, for example `-sSfu`. */
 const SHORT = "-[0-46:aBfgGhiIjJklLMnNOpqRsSvVZ#]*";
 
-/** The long options of `curl` with a user or a certificate, a colon, and a password. The letter of `--cert` is also the one of `grep -E`, thus it is no form. */
+/** The long options of `curl` with a user or a certificate, a colon, and a password. */
 const LONG_PAIR = "--(?:proxy-)?(?:user|cert)";
+
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the program `curl`, also behind a folder. Other programs have its short options `-U`, `-E`, and `-b` with another meaning, thus those three count only behind this word.
+const CURL = /(?<![A-Za-z0-9_.-])curl(?![A-Za-z0-9_-])/i;
 
 /** The options of `curl` with a proxy, whose address can have a user and a password. */
 const PROXY = String.raw`(?:${SHORT}x|--(?:(?:pre)?proxy|proxy1\.0|socks4a?|socks5(?:-hostname)?))`;
@@ -26,13 +29,35 @@ const PROXY = String.raw`(?:${SHORT}x|--(?:(?:pre)?proxy|proxy1\.0|socks4a?|sock
 /** The options of `curl` whose value is a secret, and whose name does not say it. */
 const SECRET_OPTIONS: ReadonlySet<string> = new Set(["--oauth2-bearer", "--httpsig-key"]);
 
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the option and its user, up to the colon before the password. With a quote before it or in it, the user can hold each character, because a line inside another line has quotes of each form. The user is bounded, because the text of one option can hold many others. No group repeats: the engine of Bun gives up on a long text with such a group, and says that nothing matches.
-const OPTION_USER = new RegExp(
-    String.raw`(?<![A-Za-z0-9_-])(?:${SHORT}u|${LONG_PAIR})[\\,\s"'\x60=-]*(?:[^\s:"'\x60]{0,500}|(?:(?<=["'\x60](?:${SHORT}u|${LONG_PAIR}=))|[^\s:"'\x60]{0,500}["'\x60])[^:\n]{0,500}):`,
-);
+/** An option whose value is a name, a character, and a secret. */
+type PairOption = {
+    /** In a line: the option and the name, up to the character before the secret. */
+    readonly inLine: RegExp;
+    /** A word that is only the option. */
+    readonly word: RegExp;
+    /** A word that holds the option and its value. */
+    readonly joined: RegExp;
+    readonly end: ":" | "=";
+};
 
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- the short option of the user of a proxy. A quote ends its user, because `-U "$reads" --rg SM:s1` of an aligner has the same letter.
-const SHORT_PROXY_USER = new RegExp(String.raw`(?<![A-Za-z0-9_-])${SHORT}U[\\,\s"'\x60=-]*[^\s:"'\x60]{0,500}:`);
+function pairOption(option: string, joined: string, end: PairOption["end"]): PairOption {
+    return {
+        // oxlint-disable-next-line eslint-js/no-restricted-syntax -- with a quote before it or in it, the name can hold each character, because a line inside another line has quotes of each form. The name is bounded, because the text of one option can hold many others. No group repeats: the engine of Bun gives up on a long text with such a group, and says that nothing matches.
+        inLine: new RegExp(
+            String.raw`(?<![A-Za-z0-9_-])(?:${option})[\\,\s"'\x60=-]*(?:[^\s${end}"'\x60]{0,500}|(?:(?<=["'\x60](?:${joined}))|[^\s${end}"'\x60]{0,500}["'\x60])[^${end}\n]{0,500})${end}`,
+        ),
+        // oxlint-disable-next-line eslint-js/no-restricted-syntax -- a complete word.
+        word: new RegExp(`^(?:${option})$`),
+        // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the start of a word.
+        joined: new RegExp(`^(?:${joined})`),
+        end,
+    };
+}
+
+const USER = pairOption(`${SHORT}u|${LONG_PAIR}`, `${SHORT}u|${LONG_PAIR}=`, ":");
+
+/** The user of a proxy or a certificate, and a cookie. A cookie with no `=` is the name of a file. */
+const OF_CURL = [pairOption(`${SHORT}[EU]`, `${SHORT}[EU]`, ":"), pairOption(`${SHORT}b`, `${SHORT}b`, "=")];
 
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the option of a proxy and the user of its address, up to the colon before the password. The two parts are bounded for the same reason as the user of an option.
 const PROXY_USER = new RegExp(String.raw`(?<![A-Za-z0-9_-])${PROXY}[\\,\s"'\x60=]*[^\s:/@"'\x60]{0,500}:(?=[^\s@/"'\x60]{1,500}@)`);
@@ -43,12 +68,6 @@ const WEB_COLON = /(?<=https?|ftp):(?=\/\/)/g;
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the user of a URL, up to the colon before its password. No part holds a `/`, thus the scans of two URLs do not overlap.
 const URL_USER = /:\/\/[^\s:/?#]*:(?=[^\s@/"'`]+@)/;
 
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- a word that is only the option of a user.
-const USER_OPTION = new RegExp(`^(?:${SHORT}[uU]|${LONG_PAIR})$`);
-
-// oxlint-disable-next-line eslint-js/no-restricted-syntax -- a word that holds the option of a user and its user.
-const WORD_WITH_USER = new RegExp(`^(?:${SHORT}[uU]|${LONG_PAIR}=)`);
-
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- a word that is only the option of a proxy.
 const PROXY_OPTION = new RegExp(`^${PROXY}$`);
 
@@ -58,11 +77,13 @@ const OPTION = /^-[A-Za-z0-9_.-]+$/;
 /** The start of the first secret of a listed form, or `Infinity`. */
 function startOfSecret(text: string): number {
     const withoutWebColons = text.replace(WEB_COLON, "_");
+    const curl = text.search(CURL);
+    const ofCurl = curl < 0 ? "" : withoutWebColons.slice(curl);
     return Math.min(
         startOfKnownFormat(text),
         startOfNamedSecret(text),
-        endOfFirst(OPTION_USER, withoutWebColons),
-        endOfFirst(SHORT_PROXY_USER, withoutWebColons),
+        endOfFirst(USER.inLine, withoutWebColons),
+        ...OF_CURL.map(({ inLine }) => curl + endOfFirst(inLine, ofCurl)),
         endOfFirst(PROXY_USER, text),
         endOfFirst(URL_USER, text),
     );
@@ -104,15 +125,21 @@ export function entryText(text: string): string {
     return cutAt(text, startOfSecret(text));
 }
 
+/** The start of the secret of a word, when the word or the one before it has the option. */
+function startInWord(option: PairOption, before: string, word: string): number {
+    const at = option.word.test(before) || option.joined.test(word) ? word.replace(WEB_COLON, "_").indexOf(option.end) : -1;
+    return at < 0 ? Infinity : at + 1;
+}
+
 /** The words of a command. Each word is a text of its own, thus a secret does not take the other words with it, and their count stays. */
 export function entryCommandLine(argv: readonly string[]): string[] {
+    const curl = argv.findIndex((word) => CURL.test(word));
     return argv.map((word, index) => {
         const before = argv[index - 1] ?? "";
         if (OPTION.test(before) && isSecret(before) && !word.startsWith("--")) return MARKER;
-        const hasUser = USER_OPTION.test(before) || WORD_WITH_USER.test(word);
-        const colon = hasUser ? word.indexOf(":") : -1;
+        const pairs = curl >= 0 && index > curl ? [USER, ...OF_CURL] : [USER];
         const option = PROXY_OPTION.test(before) ? `${before} ` : "";
-        return cutAt(word, Math.min(colon < 0 ? Infinity : colon + 1, startOfSecret(option + word) - option.length));
+        return cutAt(word, Math.min(...pairs.map((pair) => startInWord(pair, before, word)), startOfSecret(option + word) - option.length));
     });
 }
 
