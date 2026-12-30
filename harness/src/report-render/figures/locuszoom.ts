@@ -255,7 +255,10 @@ function deriveLocusZoom(block: ChartBlock, rows: readonly ChartRow[], context: 
     const composed = context.compose(composition, { preset: { x: xTitle, y: NEG_LOG10_P_TITLE }, colorOnTop: true });
     if (composed.isErr()) return err(composed.error);
     const option = composed.value;
-    const [points, recombination] = seriesOf(option);
+    const composedSeries = seriesOf(option);
+    const composedCount = rate !== undefined ? 2 : 1;
+    const [points, recombination] = composedSeries.slice(0, composedCount);
+    const composedAux = composedSeries.slice(composedCount);
 
     const nameOf = (index: number): string | undefined => {
         const cell = label === undefined ? undefined : rows[index]?.[label];
@@ -308,6 +311,7 @@ function deriveLocusZoom(block: ChartBlock, rows: readonly ChartRow[], context: 
                   },
               ]
             : []),
+        ...composedAux,
         ...(missing.length > 0 ? [withRows(missingSeries(missing.map((index) => item(index, finite[index] ?? 0))), missing)] : []),
         ...(zeroRows.length > 0
             ? [withRows(zeroSeries(zeroRows.map((index) => ({ ...item(index, zeroY), itemStyle: { color: binColor(r2s[index] ?? null) } }))), zeroRows)]

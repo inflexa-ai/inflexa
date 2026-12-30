@@ -20,7 +20,7 @@ const IMAGES: Readonly<Record<string, string>> = {
     webp: "UklGRjgAAABXRUJQVlA4ICwAAABwAQCdASoGAAQAAgA0JaACdAFAAAD+7/3DBskU3I/+ysf/6Vj//SsfwqAAAA==",
 };
 
-const files = createReportFiles();
+const files = createReportFiles(resolveReportAssetFromInstallation);
 
 async function partsOf(view: ReportView): Promise<Record<string, Uint8Array>> {
     return unzipSync((await files.docx(view))._unsafeUnwrap());

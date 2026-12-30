@@ -5,6 +5,7 @@
  */
 
 import type { PresentationFigure } from "../contracts/chat-parts.js";
+import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { svgPng } from "../lib/svg-png.js";
 import { loadChartRuntime, plottedPoints, renderChartSvg, thinPointLayers } from "./chart-export.js";
 import { thinnedNames } from "./chart-renderers.js";
@@ -51,6 +52,33 @@ export type ViewCardAnswer =
 /** The fewest characters of one point in the JSON of an option: `[1,2],`. */
 const POINT_MIN_CHARS = 6;
 
+/** A single name or label past this length stalls ECharts layout or resvg rasterization long before the point limit applies. */
+const MAX_RENDERED_TEXT_CHARS = 20_000;
+
+function longestOptionText(root: unknown): number {
+    let longest = 0;
+    const stack: unknown[] = [root];
+    const seen = new Set<object>();
+    while (stack.length > 0) {
+        const value = stack.pop();
+        if (typeof value === "string") {
+            if (value.length > longest) longest = value.length;
+            continue;
+        }
+        if (Array.isArray(value)) {
+            if (seen.has(value)) continue;
+            seen.add(value);
+            for (const entry of value) stack.push(entry);
+            continue;
+        }
+        const record = parseUnknownRecord(value);
+        if (record === undefined || seen.has(record)) continue;
+        seen.add(record);
+        for (const entry of Object.values(record)) stack.push(entry);
+    }
+    return longest;
+}
+
 export async function viewCard({ title, view, limits, wasm, fonts }: ViewCardInput, files: ViewFiles<ViewFileRows> | CountedTable): Promise<ViewCardAnswer> {
     const tables =
         "alterations" in files
@@ -69,6 +97,13 @@ export async function viewCard({ title, view, limits, wasm, fonts }: ViewCardInp
     const page = chartPageSize(bodyPx, widthPx);
     const size = sizesWholeText(view.chart.type) ? { ...page, textPx: VIEW_TEXT_PX[view.look.textSize ?? "medium"] } : page;
 
+    const longest = longestOptionText(option);
+    if (longest > MAX_RENDERED_TEXT_CHARS) {
+        return {
+            kind: "over_marks",
+            detail: `the chart has a name or label of ${longest.toLocaleString("en-US")} characters, which is too long for a picture; use shorter names or show the table itself`,
+        };
+    }
     const echarts = await loadChartRuntime();
     const points = plottedPoints(option);
     // Each step from here lays the chart out, thus the cells of a large matrix are one image before it.

@@ -6,6 +6,7 @@ import { okAsync } from "neverthrow";
 import { Pool } from "pg";
 
 import type { ToolOutputStore } from "../../loop/tool-output.js";
+import { resolveReportAssetFromInstallation } from "../../report-render/asset-lookup.js";
 import { createReportSessionAgent, REPORT_SESSION_AGENT_ID, REPORT_SESSION_PROVIDER_OPTIONS } from "../report-session-agent.js";
 import { runLoop } from "../../loop/run-loop.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
@@ -83,6 +84,7 @@ function buildAgent(toolOutputStore?: ToolOutputStore, catalog: AgentCatalog = c
         threads: refuseThreads,
         derivations: refuseDerivations,
         toolOutputStore,
+        resolveAsset: resolveReportAssetFromInstallation,
         services: testCatalogServices(catalog),
     }).forTurn(testTurnScope());
 }

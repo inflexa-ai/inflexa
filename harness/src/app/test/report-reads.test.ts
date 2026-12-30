@@ -19,6 +19,7 @@ import { createReportSessionStateStore } from "../../state/report-session-state.
 import { createReportVersionStore } from "../../state/report-versions.js";
 import { createReportAuthoringTools } from "../../tools/report-authoring/authoring-tools.js";
 import { sessionContext, SESSION_ANALYSIS_ID } from "../../tools/report-session/__fixtures__/session.js";
+import { resolveReportAssetFromInstallation } from "../../report-render/asset-lookup.js";
 import { createLookAtBlockTool } from "../../tools/report-session/look-at-block.js";
 import { createPreviewReportTool } from "../../tools/report-session/preview-report.js";
 import { createRecordVersionTool } from "../../tools/report-session/record-version.js";
@@ -75,6 +76,7 @@ beforeAll(async () => {
         versions: createReportVersionStore({ pool }),
         makeResolver,
         readAccess: readAccessOver(root),
+        resolveAsset: resolveReportAssetFromInstallation,
         logger,
     });
 });
@@ -291,6 +293,7 @@ describe("the recorded version of a report", () => {
             gateway: runtime.gateway,
             makeResolver,
             readAccess: readAccessOver(root),
+            resolveAsset: resolveReportAssetFromInstallation,
         });
         expect((await look.execute({ blockIds: ["all", "top"] }, sessionContext("t-bars").ctx))._unsafeUnwrap()).toMatchObject({
             outcome: "looked",

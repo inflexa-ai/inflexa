@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import * as helpers from "@inflexa-ai/harness/lib/fs-helpers.js";
 import type { ReportView } from "@inflexa-ai/harness/contracts/report-view.js";
+import { resolveReportAssetFromInstallation } from "@inflexa-ai/harness/report-render/asset-lookup.js";
 import { createReportFiles } from "@inflexa-ai/harness/report-render/export-files.js";
 import { Hono } from "hono";
 import { err, ok } from "neverthrow";
@@ -50,7 +51,7 @@ function app(): Hono {
                 if (threadId === "broken") return Promise.resolve(unreadable);
                 return Promise.resolve(ok(threadId === "t1" ? { view: RECORDED, versionId: "v1" } : null));
             },
-            ...createReportFiles(),
+            ...createReportFiles(resolveReportAssetFromInstallation),
         },
     };
     const boot: ServerBoot<Reports> = { ...idleBoot(), runtime: () => runtime };

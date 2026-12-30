@@ -12,7 +12,7 @@ import { ChartSettingsSchema, isSet, undrawnSettings } from "../contracts/view-c
 import { CHART_SETTINGS, updateWith, VIEW_CHARTS, withoutSettings, type ChartSetting, type ViewChart, type ViewChartType } from "../contracts/view.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
-import { barSlot, boxSlot, slotAxis, type DerivedChart, type EchartOption, type SeriesRows } from "./chart.js";
+import { barSlot, boxSlot, isGuideCarrier, slotAxis, type DerivedChart, type EchartOption, type SeriesRows } from "./chart.js";
 import { SIZED_SERIES_MEMBER, STEM_RENDERER } from "./chart-renderers.js";
 import { CHART_PAGE_TEXT_PX, SIZE_CHANNEL_RANGE_PX } from "./design.js";
 import { axisNameFields, categoryName, itemPlace, roundExtent, toNumber } from "./figures/common.js";
@@ -533,7 +533,7 @@ function withStyle({ option, seriesRows }: Pick<DerivedChart, "option" | "series
         const fields = { ...entry };
         if (hasGuides && hideGuides && entry.id === GUIDE_LABEL) return { ...entry, data: [] };
         // The lines of a series with no rows are a part of the figure, for example the genes of a locus plot.
-        if (hasGuides && hideGuides) fields.markLine = seriesRows[index] === undefined ? entry.markLine : undefined;
+        if (hasGuides && hideGuides) fields.markLine = seriesRows[index] === undefined && !isGuideCarrier(entry.id) ? entry.markLine : undefined;
         else if (hasGuides && text !== undefined && fields.markLine !== undefined) fields.markLine = guidesWithText(fields.markLine, text);
         if (text !== undefined && (fields.type === "bar" || parseUnknownRecord(fields.label)?.show === true))
             fields.label = { ...parseUnknownRecord(fields.label), ...text };

@@ -3,6 +3,7 @@ import { testTurnScope, createInMemoryCatalog } from "../../catalog/memory.js";
 import { singleCatalog } from "../../catalog/owner.js";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,11 +13,15 @@ import type { ConfirmAccess, ResolveReadVolume, ThreadAgentResolver, Unregistere
 
 import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
 import { createReportSessionRuntime } from "../../app/report-session-runtime.js";
+import { createReportSessionStateStore } from "../../state/report-session-state.js";
+import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
+import { diskReads } from "../../workspace/__fixtures__/read-access.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { recordingRunLauncher } from "../../__tests__/setup/run-launcher.js";
 import type { RunAuthorizer } from "../../execution/run-authorizer.js";
 import { conversationDeps, constructionSandbox, constructionWorkflows, refuseEmbedding } from "../__fixtures__/construction-core.js";
 import { createThreadStore } from "../../memory/thread-store.js";
+import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { upsertPlan } from "../../state/plans.js";
@@ -460,6 +465,104 @@ describe("the items of the session files of the composition", () => {
             expect(synced).toEqual(["notes/summary.md"]);
             const { rows } = await pool.query("SELECT path, origin, thread_id FROM cortex_outputs WHERE analysis_id = 'analysis-ledger'");
             expect(rows).toEqual([{ path: "notes/summary.md", origin: "thread", thread_id: "thread-ledger" }]);
+        } finally {
+            registrations.restore();
+            await rm(root, { recursive: true, force: true });
+            await drop();
+        }
+    });
+
+    it("passes the host resolveReportAsset through chat, report, and read paths", async () => {
+        const { pool, drop } = await withSchema("assemble-resolve-asset");
+        const root = await mkdtemp(join(tmpdir(), "assemble-asset-"));
+        const registrations = takeRegistrations();
+        try {
+            const analysisId = "analysis-asset";
+            const threadId = "thread-asset";
+            const seen: string[] = [];
+            const sentinel = "host-asset-resolver-called";
+            const resolveReportAsset = (specifier: string): string => {
+                seen.push(specifier);
+                throw new Error(sentinel);
+            };
+            const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>';
+            const svgHash = `sha256:${createHash("sha256").update(svg).digest("hex")}`;
+            await Bun.write(join(root, "de.csv"), "x,y\n1,2\n");
+            await Bun.write(join(root, "scheme.svg"), svg);
+            (await upsertAnalysis(pool, analysisId))._unsafeUnwrap();
+            (await createThreadStore(pool).createThread({ userId: "u-1", threadId, analysisId, type: "report" }))._unsafeUnwrap();
+            const store = createReportSessionStateStore({ pool });
+            (await store.writeSnapshot({ threadId, analysisId, snapshot: { artifacts: { "scheme.svg": { hash: svgHash } } } }))._unsafeUnwrap();
+            expect(
+                (
+                    await store.persistDocument({
+                        threadId,
+                        document: {
+                            title: "Report",
+                            sections: [
+                                {
+                                    kind: "section",
+                                    id: "s1",
+                                    title: "Intro",
+                                    blocks: [
+                                        {
+                                            kind: "figure",
+                                            id: "svg",
+                                            binding: { kind: "artifact-file", path: "scheme.svg", hash: svgHash },
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                        expected: null,
+                    })
+                )._unsafeUnwrap(),
+            ).toBe("persisted");
+
+            const workspaceFs = createWorkspaceFilesystem(
+                diskReads({ resolveWorkspaceRoot: () => Promise.resolve(root), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }),
+            );
+            const runtime = assembleCoreRuntime({
+                ...QUIET_LOOK,
+                mcp: { stdio: "allow" },
+                resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+                resolveReportAsset,
+                conversation: { ...conversationDeps(), pool, workspaceFs, resolveWorkspaceRoot: () => Promise.resolve(root) },
+                workflows: constructionWorkflows(),
+                sandbox: constructionSandbox(),
+                catalogs: singleCatalog(createInMemoryCatalog()),
+            });
+            const { ctx } = makeToolContext();
+            const session = { ...ctx.session, scope: { kind: "analysis" as const, analysisId, projectId: "p1", threadId } };
+
+            const convAgent = await runtime.agents.forThread("conversation")._unsafeUnwrap().forTurn(testTurnScope(analysisId));
+            const showTool = convAgent.tools.find((tool) => tool.id === "show");
+            if (showTool === undefined) throw new Error("the conversation agent has no show tool");
+            const shown = await showTool.execute(
+                { views: [{ view: { kind: "table", path: "de.csv", chart: { type: "scatter", x: "x", y: "y" } } }] },
+                { ...ctx, session },
+            );
+            const shownOut = parseUnknownRecord(shown._unsafeUnwrap());
+            expect(shownOut?.shown).toBe(false);
+            expect(typeof shownOut?.reason === "string" ? shownOut.reason : "").toContain(sentinel);
+            const afterChat = seen.length;
+            expect(afterChat).toBeGreaterThan(0);
+
+            const emptyView = { version: 1 as const, document: { title: "T", sections: [] }, values: {}, citations: {}, sources: [], markers: {} };
+            await expect(runtime.reports.html(emptyView)).rejects.toThrow(sentinel);
+            const afterHtml = seen.length;
+            expect(afterHtml).toBeGreaterThan(afterChat);
+
+            await expect(runtime.reports.docx(emptyView)).rejects.toThrow(sentinel);
+            const afterDocx = seen.length;
+            expect(afterDocx).toBeGreaterThan(afterHtml);
+
+            const reportAgent = await runtime.agents.forThread("report")._unsafeUnwrap().forTurn(testTurnScope(analysisId));
+            const lookTool = reportAgent.tools.find((tool) => tool.id === "look_at_block");
+            if (lookTool === undefined) throw new Error("the report agent has no look_at_block tool");
+            const looked = await lookTool.execute({ blockIds: ["svg"] }, { ...ctx, session });
+            expect(looked.isOk()).toBe(true);
+            expect(seen.length).toBeGreaterThan(afterDocx);
         } finally {
             registrations.restore();
             await rm(root, { recursive: true, force: true });

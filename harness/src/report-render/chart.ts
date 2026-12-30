@@ -228,6 +228,14 @@ type ResolvedChartBlock = {
     noGroup?: ReadonlyMap<string, string>;
 };
 
+/** The id of the silent series that carries reference lines and bands when a chart has multiple legend series. */
+export const GUIDE_CARRIER_ID = "guide-carrier";
+
+/** Whether a series id belongs to the silent guide carrier of a panel or a facet. */
+export function isGuideCarrier(id: unknown): boolean {
+    return typeof id === "string" && (id === GUIDE_CARRIER_ID || id.endsWith(`-${GUIDE_CARRIER_ID}`));
+}
+
 /**
  * The label position of a vertical guide band.
  *
@@ -2562,8 +2570,28 @@ function composePanel(
     const marks = markMembers(context.annotations);
     const carrier = markCarrier(emitted);
     if (Object.keys(marks).length > 0 && carrier !== undefined) {
-        const target = emitted.indexOf(carrier);
-        emitted[target] = { ...carrier, option: { ...carrier.option, ...marks } };
+        if (firstAppearance(drawnNames(emitted)).length > 1) {
+            // A separate silent scatter series keeps guide lines visible when a reader hides the first legend series without taking a bar slot.
+            const carrierId = stackPrefix === BAND_STACK_PREFIX ? GUIDE_CARRIER_ID : `${stackPrefix}${GUIDE_CARRIER_ID}`;
+            emitted.push({
+                option: {
+                    id: carrierId,
+                    type: "scatter",
+                    silent: true,
+                    legendHoverLink: false,
+                    tooltip: { show: false },
+                    data: [],
+                    ...marks,
+                },
+                carriesMarks: false,
+                muted: false,
+                empty: true,
+                auxiliary: true,
+            });
+        } else {
+            const target = emitted.indexOf(carrier);
+            emitted[target] = { ...carrier, option: { ...carrier.option, ...marks } };
+        }
     }
     return ok(emitted);
 }

@@ -701,6 +701,65 @@ describe("the export option at a column width", () => {
             outerBoundsContain: "all",
         });
     });
+
+    it("keeps rotated category labels inside the canvas on a narrow vertical chart", () => {
+        const names = ["Very_long_first_category_name_1", "Very_long_first_category_name_2", "Very_long_first_category_name_3"];
+        const option = {
+            grid: { top: "8%", bottom: "20%", left: "10%", right: "5%" },
+            xAxis: { type: "category", data: names, axisLabel: { interval: 0 } },
+            yAxis: { type: "value" },
+            series: [{ type: "bar", data: [10, 5, 3] }],
+        };
+        const exported = exportOption(option, CHART_PAGE_TEXT_PX, 600, 400);
+        expect(optionAt(exported, "grid").outerBoundsMode).toBe("same");
+        const svg = renderChartSvg(echarts, option, { ...CHART_EXPORT_SIZES.single, widthPx: 600, heightPx: 400, textPx: CHART_PAGE_TEXT_PX })._unsafeUnwrap();
+        const label = svg.split("<text").find((part) => part.includes("Very_long_first_category_name_1"));
+        const anchorX = Number(label?.split("matrix(0.707,-0.707,0.707,0.707,")[1]?.split(",")[0]);
+        expect(anchorX).toBeGreaterThan(175);
+
+        const shortWithLegend = {
+            ...option,
+            legend: { bottom: 0, data: ["S1", "S2"] },
+            series: [
+                { type: "bar", name: "S1", data: [10, 5, 3] },
+                { type: "bar", name: "S2", data: [4, 7, 2] },
+            ],
+        };
+        const shortSvg = renderChartSvg(echarts, shortWithLegend, {
+            ...CHART_EXPORT_SIZES.single,
+            widthPx: 600,
+            heightPx: 320,
+            textPx: CHART_PAGE_TEXT_PX,
+        })._unsafeUnwrap();
+        const shortLabel = shortSvg.split("<text").find((part) => part.includes("Very_long_first_category_name_1"));
+        const parts = shortLabel?.split("matrix(0.707,-0.707,0.707,0.707,")[1]?.split(")")[0]?.split(",");
+        const anchorY = Number(parts?.[1]);
+        const textWidth = echarts.format.getTextRect(names[0] ?? "", "12px Inter, Helvetica, Arial, sans-serif").width;
+        expect(Number(parts?.[0]) - textWidth * 0.707).toBeGreaterThanOrEqual(0);
+        expect(anchorY + textWidth * 0.707).toBeLessThan(300);
+
+        const crowded = {
+            ...option,
+            legend: { bottom: 0, data: Array.from({ length: 40 }, (_, i) => `Series_name_${String(i)}`) },
+        };
+        const bounded = exportOption(crowded, CHART_PAGE_TEXT_PX, 336, 320);
+        expect(optionAt(bounded, "legend").type).toBe("scroll");
+        expect(optionAt(bounded, "grid").bottom).toBeLessThanOrEqual(160);
+    });
+
+    it("scales explicit axis label and name font sizes to the export text size", () => {
+        const option = {
+            xAxis: { type: "category", data: ["A"], axisLabel: { fontSize: 15 }, nameTextStyle: { fontSize: 15 } },
+            yAxis: { type: "value", axisLabel: { fontSize: 15 }, nameTextStyle: { fontSize: 15 } },
+            series: [],
+        };
+        const exported = exportOption(option, CHART_PRINT_TEXT_PX, 336, 253);
+        const expected = (15 * CHART_PRINT_TEXT_PX) / CHART_PAGE_TEXT_PX;
+        for (const axis of [optionAt(exported, "xAxis"), optionAt(exported, "yAxis")]) {
+            expect(optionAt(axis, "axisLabel").fontSize).toBeCloseTo(expected, 5);
+            expect(optionAt(axis, "nameTextStyle").fontSize).toBeCloseTo(expected, 5);
+        }
+    });
 });
 
 /**

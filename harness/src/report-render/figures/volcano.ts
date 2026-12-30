@@ -284,6 +284,7 @@ function deriveVolcano(block: ChartBlock, rows: readonly ChartRow[], context: Fi
         ...composedSeries[place],
         ...layerFields(layer, DENSE_SIGNAL_SYMBOL_PX, DENSE_NULL_SYMBOL_PX),
     }));
+    const composedAux = composedSeries.slice(paint.layers.length);
     if (numbers !== undefined) {
         // The large path of the runtime draws one fill, and a scale gives each point its own.
         const scaled = rowsByLayer(paint, xs, finite)[0] ?? [];
@@ -312,7 +313,7 @@ function deriveVolcano(block: ChartBlock, rows: readonly ChartRow[], context: Fi
         legend: numbers === undefined ? { ...parseUnknownRecord(option.legend), data: composedNames } : { show: false },
         xAxis: { ...axisOf(option, "xAxis"), ...symmetricRange(end) },
         yAxis: { ...axisOf(option, "yAxis"), min: plot.y.min, max: plot.y.max },
-        series: [...composedLayers, ...zeroLayers, ...text.page],
+        series: [...composedLayers, ...zeroLayers, ...composedAux, ...text.page],
     };
     if (numbers !== undefined && colorColumn !== undefined) {
         const scale = continuousScale(plotted.flatMap((index) => numbers[index] ?? []));

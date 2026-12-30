@@ -7,7 +7,6 @@ import type { ModelBounds } from "../lib/svg-png.js";
 import { ownBuffer, withDrawingSlot, type HostTaskFailure } from "../lib/host-workers.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import type { DrawTask, HostTaskAnswer, SvgPngTask, ViewCardTask } from "../workspace/decode-tasks.js";
-import { resolveReportAssetFromInstallation } from "./asset-lookup.js";
 import { PICTURE_FONT_ASSETS, PICTURE_WASM_ASSET, type ResolveReportAsset } from "./assets.js";
 import { imageBox } from "./figure-image.js";
 import { FEWER_MARKS } from "./mark-limits.js";
@@ -32,7 +31,7 @@ const CARD_DEADLINE_MS = 20_000;
 /** The files of a view load while each other drawing waits, thus a file that does not arrive must end the draw. */
 const FILES_DEADLINE_MS = 30_000;
 
-export function createDrawSvg(resolveAsset: ResolveReportAsset = resolveReportAssetFromInstallation): DrawSvg {
+export function createDrawSvg(resolveAsset: ResolveReportAsset): DrawSvg {
     return async (svg, widthPx, signal) => {
         const library = pictureLibrary(resolveAsset);
         if (library.isErr()) return err(library.error);

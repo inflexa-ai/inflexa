@@ -57,7 +57,7 @@ afterAll(() => rm(root, { recursive: true, force: true }));
 
 async function pngOf(widthPx: number, rows = 3): Promise<Uint8Array<ArrayBuffer>> {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="${String(rows)}"><rect width="4" height="${String(rows)}" fill="#ff0000"/></svg>`;
-    return new Uint8Array((await createDrawSvg()(new TextEncoder().encode(svg), widthPx))._unsafeUnwrap());
+    return new Uint8Array((await createDrawSvg(resolveReportAssetFromInstallation)(new TextEncoder().encode(svg), widthPx))._unsafeUnwrap());
 }
 
 type Values = Uint8Array | Int8Array | Float32Array | Float64Array;

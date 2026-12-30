@@ -49,7 +49,7 @@ const MAF = new URL("../../../report-render/__fixtures__/tcga-laml.maf", import.
 
 beforeAll(async () => {
     root = await realpath(await mkdtemp(join(tmpdir(), "look-")));
-    const pngOf = async (widthPx: number) => (await createDrawSvg()(new TextEncoder().encode(SVG), widthPx))._unsafeUnwrap();
+    const pngOf = async (widthPx: number) => (await createDrawSvg(resolveReportAssetFromInstallation)(new TextEncoder().encode(SVG), widthPx))._unsafeUnwrap();
     await writeFiles(root, {
         "own/de.csv": "gene,x,y\nISG15,1,2\nMYC,2,3\nTP53,3,4\n",
         "own/data_mutations.txt": await readFile(MAF),

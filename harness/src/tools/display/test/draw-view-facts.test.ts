@@ -389,6 +389,23 @@ describe("a view that does not draw", () => {
         expect(drawn._unsafeUnwrapErr()).toEqual({ kind: "no_picture", reason: `the chart has more marks than a picture can hold; ${LESS}` });
     });
 
+    it("refuses a chart with an overly long name before rasterization instead of advising fewer points", async () => {
+        await writeFile(join(root, "long.csv"), csvOf([{ cat: "x".repeat(25_000), val: 1 }]));
+
+        const reason = await refusalOf(viewOf("long.csv", { type: "bar", x: "cat", y: "val" }));
+
+        expect(reason).toContain("too long for a picture");
+        expect(reason).not.toContain("more marks");
+
+        await writeFile(join(root, "amps.csv"), csvOf([{ cat: "&".repeat(4_500), val: 1 }]));
+        const ampDrawn = await drawView(tableView(viewOf("amps.csv", { type: "bar", x: "cat", y: "val" })), undefined, {
+            ...tools().files,
+            draw: createDrawView(resolveReportAssetFromInstallation),
+            signal: undefined,
+        });
+        expect(ampDrawn.isOk()).toBe(true);
+    });
+
     describe("the host reads the answer of the worker as data from outside", () => {
         const png = Buffer.from("89504e470d0a1a0a", "hex");
         const facts = { rows: { file: 1, shown: 1 }, groups: [], names: [], leftOut: [] };

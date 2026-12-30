@@ -59,6 +59,18 @@ describe("a network", () => {
             [2, 0, 0.5],
         ]);
         expect(listsOf(chart.links)).toEqual([[1, 3], [2]]);
+        expect(optionArray(graph ?? {}, "links").every((link) => link.tooltip === undefined)).toBe(true);
+    });
+
+    it("gives an unweighted edge a name-only tooltip", () => {
+        const { option } = chartOf(viewOf({ type: "network", x: "a", y: "b" }), ROWS);
+        const [graph] = seriesOf(option);
+
+        expect(optionArray(graph ?? {}, "links").every((link) => link.value === undefined)).toBe(true);
+        const links = optionArray(graph ?? {}, "links");
+        expect(links.length).toBeGreaterThan(0);
+        expect(links.every((link) => JSON.stringify(link.tooltip) === JSON.stringify({ formatter: "{b}" }))).toBe(true);
+        expect(links.every((link) => typeof link.name === "string" && link.name.includes(" > "))).toBe(true);
     });
 
     it("scenario: The colors of the nodes", () => {
