@@ -250,8 +250,8 @@ jobs:
           PART: ${{ matrix.part }}
         run: bun test --parallel=4 --no-isolate --shard="$PART" --timings=test-timings.json --path-ignore-patterns='src/tools/display/test/**'
 
-      # A drawing uses a core for up to 4 seconds of the 5 that a test has. Four of them at one
-      # time share the cores of the runner and pass the limit, thus they get two workers.
+      # A drawing uses a core for some seconds. Four of them at one time share the cores of the
+      # runner, and each one becomes slower, thus they get two workers.
       - name: Run the tests of the drawings
         if: matrix.part == 'drawings'
         run: bun test --parallel=2 --no-isolate --timings=test-timings.json src/tools/display/test/
