@@ -3,6 +3,7 @@ import { err, ok, type Result } from "neverthrow";
 
 import { canonicalText } from "./canonical.js";
 import { PROV_UNIFY_OPTIONS, type ProvDocumentModel, type ProvDocumentModelInternal } from "./document.js";
+import { filterTexts, type PhiFilter } from "./phi_filter.js";
 import { type JsonObject, jsonObject } from "./predicates.js";
 import type {
     ProvActor,
@@ -217,13 +218,15 @@ export function applyProvEvent(model: ProvDocumentModel, doc: ProvDocument, even
 export type ProvEventError = { type: "prov_apply_failed"; cause: unknown };
 
 /**
- * The delta of one event, for the `delta` of a log entry. It depends on the options of the model, the event, and `names` only.
+ * The delta of one event, for the `delta` of a log entry. It depends on the options of the model, the event, the filter, and
+ * `names` only. Two filters give one set of records and relations, thus a host can change its filter and keep its log.
  * A log refuses a retry with another delta, thus the recorder gives a model whose `mintActionId` and `now` come from the event,
  * and it gives `names` only for an event whose stored state holds them.
  */
 export function applyProvEventDelta(
     model: ProvDocumentModel,
     event: ProvEvent,
+    phiFilter: PhiFilter,
     names: Pick<ProvSubject, "name" | "slug"> = {},
 ): Result<JsonObject, ProvEventError> {
     try {
@@ -235,7 +238,7 @@ export function applyProvEventDelta(
         if (hasCoreBuilders(model) && event.type === "report_version_recorded" && event.version.replaced)
             doc.entity(model.reportVersionQName(event.version.versionId));
         applyProvEvent(model, doc, event);
-        return ok(jsonObject.parse(JSON.parse(doc.unified(PROV_UNIFY_OPTIONS).serialize("json"))));
+        return ok(filterTexts(jsonObject.parse(JSON.parse(doc.unified(PROV_UNIFY_OPTIONS).serialize("json"))), phiFilter));
     } catch (cause) {
         return err({ type: "prov_apply_failed", cause });
     }

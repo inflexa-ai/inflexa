@@ -29,8 +29,10 @@ import type {
     ProvScriptRunRef,
     ProvSessionRef,
     ProvTemplateRender,
+    Unmarked,
 } from "./types.js";
 import { canonicalText } from "./canonical.js";
+import type { Attributes, IdAttributes, RecordAttributes } from "./keys.js";
 import { shellText } from "./shell_text.js";
 
 // The tsprov-facing layer: seeding, appending to, and serializing an analysis's PROV document.
@@ -170,26 +172,41 @@ export function createProvDocumentModel(options: ProvDocumentModelOptions = {}):
  * The attributes of a call activity that wrote a rendered template script: the template, its method, the release,
  * and the settings and the overrides as JSON text. A call that wrote no rendered script has none.
  */
-function templateAttributes(render: ProvTemplateRender | undefined): Record<string, string> {
+function templateAttributes(render: ProvTemplateRender | undefined): Attributes {
     if (render === undefined) return {};
-    const attributes: Record<string, string> = {
+    return {
         "inflexa:template": render.template,
         "inflexa:templateLabel": render.label,
         "inflexa:templateSettings": JSON.stringify(render.settings),
         "inflexa:templateOverrides": JSON.stringify(render.overrides),
+        "inflexa:method": render.method?.id,
+        "inflexa:methodLabel": render.method?.label,
+        "inflexa:snapshot": render.snapshot,
+        "inflexa:environmentMatch": render.environmentMatch,
     };
-    if (render.method !== undefined) {
-        attributes["inflexa:method"] = render.method.id;
-        attributes["inflexa:methodLabel"] = render.method.label;
-    }
-    if (render.snapshot !== undefined) attributes["inflexa:snapshot"] = render.snapshot;
-    if (render.environmentMatch !== undefined) attributes["inflexa:environmentMatch"] = render.environmentMatch;
-    return attributes;
 }
 
+/**
+ * What a builder can do with a document. A {@link ProvDocument} is one. Its own methods take each key, and these take only the keys
+ * of the table, thus a builder that needs a new key must first say there what the key holds.
+ */
+type Statements = Pick<ProvDocument, "getRecord"> & {
+    entity(id: string, attributes?: RecordAttributes): unknown;
+    activity(id: string, startTime?: string, endTime?: string, attributes?: RecordAttributes): unknown;
+    agent(id: string, attributes: RecordAttributes): unknown;
+    used(activity: string, entity: string, time?: string, id?: string, attributes?: Attributes): unknown;
+    wasGeneratedBy(entity: string, activity: string, time?: string, id?: string): unknown;
+    wasInformedBy(informed: string, informant: string, id: string): unknown;
+    wasAssociatedWith(activity: string, agent: string, plan?: undefined, id?: string): unknown;
+    wasAttributedTo(entity: string, agent: string, id?: string): unknown;
+    actedOnBehalfOf(delegate: string, responsible: string, activity: undefined, id: string): unknown;
+    wasDerivedFrom(generated: string, used: string, activity: undefined, generation: undefined, usage: undefined, id: string, attributes?: Attributes): unknown;
+    specializationOf(specific: string, general: string): unknown;
+};
+
 /** The attributes of a file entity that its key gives. */
-function keyAttributes(file: ProvFileKey): Record<string, string | undefined> {
-    const attributes = { "inflexa:path": file.path, "inflexa:hash": file.hash };
+function keyAttributes(file: ProvFileKey): Attributes {
+    const attributes: Attributes = { "inflexa:path": file.path, "inflexa:hash": file.hash };
     if (file.identity === undefined) return attributes;
     const { analysisId, runId, version } = file.identity;
     return { ...attributes, "inflexa:analysisId": analysisId, "inflexa:runId": runId, "inflexa:version": version };
@@ -203,6 +220,8 @@ export const FORMS = {
     "the ranges of a read": /^(?:bytes|pages)=(?:[0-9]+-[0-9]+(?:,[0-9]+-[0-9]+)*)?$/,
     "the reason of a read that nobody can identify": /^[a-z](?:[a-z_-]{0,62}[a-z])?$/,
     "the word of the reads of a step": /^[a-z](?:[a-z_-]{0,62}[a-z])?$/,
+    "the version of a filter": /^[A-Za-z0-9._+-]{1,100}$/,
+    "a program of a command": /^[^/\p{Cc}]{1,255}$/u,
     "a folder of a run": /^\/project\/(?!\.{1,2}$)[A-Za-z0-9._-]+$/,
 } as const;
 
@@ -212,7 +231,7 @@ const wrongForm = (name: keyof typeof FORMS): Error => new Error(`${name} does n
  * In a log a wrong text is permanent, and it can be the message of an error with the name of a person in it. Thus the kernel
  * refuses the event.
  */
-function formed<Text extends string | undefined>(name: keyof typeof FORMS, text: Text): Text {
+export function formed<Text extends string | undefined>(name: keyof typeof FORMS, text: Text): Text {
     if (text !== undefined && !FORMS[name].test(text)) throw wrongForm(name);
     return text;
 }
@@ -225,7 +244,10 @@ function rangesText({ unit, spans }: ProvReadRanges): string {
 }
 
 /** The attributes of the `used` relation of a read. A file with no identity has none, as in each stored document. */
-function readAttributes({ identity, read }: ProvReadRef): Record<string, string | undefined> | undefined {
+function readAttributes({
+    identity,
+    read,
+}: ProvReadRef): IdAttributes<"inflexa:version" | "inflexa:ranges" | "inflexa:digest" | "inflexa:unidentified"> | undefined {
     if (identity === undefined) {
         if (read !== undefined) throw new Error("a read of a file with no identity has facts");
         return undefined;
@@ -274,7 +296,9 @@ function sourceField(s: string): string {
  * formal times throw on merge, and the occurrence times already live on the run/step activities.
  */
 export function buildDocumentModel(options: ProvDocumentModelOptions = {}): ProvDocumentModelInternal {
-    const digest = options.digest ?? defaultProvDigest;
+    const digestOf = options.digest ?? defaultProvDigest;
+    /** A text does not compile here, thus no name comes from one: a reader who guesses a text could find it in the name. */
+    const digest = (...parts: readonly Unmarked[]): string => digestOf(parts.join("|"));
     // `globalThis.crypto.randomUUID` exists in browsers and in Node.js — no `node:crypto` import.
     const mintActionId = options.mintActionId ?? ((): string => globalThis.crypto.randomUUID());
     const now = options.now ?? ((): Date => new Date());
@@ -285,7 +309,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     }
 
     /** Declare (re-declare) the responsible agent on `doc`, returning its QName. Re-declaration is fine — `unified()` collapses it later. */
-    function appendAgent(doc: ProvDocument, actor: ProvActor): string {
+    function appendAgent(doc: Statements, actor: ProvActor): string {
         switch (actor.kind) {
             case "user": {
                 // The replacement can give two ids one text, thus the digest of the id tells them apart. A safe id holds no
@@ -321,7 +345,8 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     function freshDocument(subject: ProvSubject): ProvDocument {
         const doc = new ProvDocument();
         doc.addNamespace(NS_PREFIX, NS_URI);
-        doc.entity(analysisQName(subject.analysisId), {
+        const statements: Statements = doc;
+        statements.entity(analysisQName(subject.analysisId), {
             "prov:type": "inflexa:Analysis",
             "inflexa:name": subject.name,
             "inflexa:slug": subject.slug,
@@ -344,7 +369,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * occurrence time, returning the analysis subject QName alongside. It mints NO activity — the
      * caller owns its own node.
      */
-    function recordPreamble(doc: ProvDocument, analysisId: string, actor: ProvActor): { analysisQn: string; agentQn: string; time: string } {
+    function recordPreamble(doc: Statements, analysisId: string, actor: ProvActor): { analysisQn: string; agentQn: string; time: string } {
         const analysisQn = analysisQName(analysisId);
         const time = now().toISOString();
         const agentQn = appendAgent(doc, actor);
@@ -363,7 +388,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * event kinds (attaching further edges to the returned QNames) with no kernel change.
      */
     function appendLifecycleAction(
-        doc: ProvDocument,
+        doc: Statements,
         analysisId: string,
         actor: ProvActor,
         activityType: string,
@@ -376,7 +401,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     }
 
     /** Append the PROV records for an analysis creation: the subject was generated by and attributed to the actor. */
-    function appendCreation(doc: ProvDocument, analysisId: string, actor: ProvActor): void {
+    function appendCreation(doc: Statements, analysisId: string, actor: ProvActor): void {
         const { analysisQn, actionQn, time, agentQn } = appendLifecycleAction(doc, analysisId, actor, "inflexa:CreateAnalysis");
         doc.wasGeneratedBy(analysisQn, actionQn, time);
         doc.wasAttributedTo(analysisQn, agentQn);
@@ -403,13 +428,13 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         const { path, hash, identity } = file;
         if (identity === undefined) {
             if (hash === undefined) throw new Error("a file has no hash and no identity");
-            return digest(`${path}|${hash}`);
+            return digest(path, hash);
         }
         return `id-${listDigest([identity.analysisId, path, formed("the version of a file", identity.version)])}`;
     }
 
     /** The digest of the RFC 8785 text of a list, with `null` for an absent member. */
-    function listDigest(members: readonly (string | undefined)[]): string {
+    function listDigest(members: readonly (Unmarked | undefined)[]): string {
         const text = canonicalText(members.map((member) => member ?? null));
         if (text === null) throw new Error("a text of a name is not well-formed Unicode");
         return digest(text);
@@ -446,7 +471,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * (activity-independent), so re-declaration across activities and durable re-execution
      * collapses under `unified()`. The caller adds the association with its own activity.
      */
-    function declareModelAgent(doc: ProvDocument, model: ProvModelId, responsibleQn: string): string {
+    function declareModelAgent(doc: Statements, model: ProvModelId, responsibleQn: string): string {
         const qn = modelAgentQName(model);
         doc.agent(qn, {
             // Both types deliberately: `prov:SoftwareAgent` places it in PROV's agent taxonomy,
@@ -466,7 +491,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * content-deterministic QName and re-emits on recovery, thus its association needs an
      * identifier to merge.
      */
-    function appendModelAgent(doc: ProvDocument, model: ProvModelId, responsibleQn: string, activityQn: string, assocIdBase: string): void {
+    function appendModelAgent(doc: Statements, model: ProvModelId, responsibleQn: string, activityQn: string, assocIdBase: string): void {
         const qn = declareModelAgent(doc, model, responsibleQn);
         doc.wasAssociatedWith(activityQn, qn, undefined, `${assocIdBase}-${agentDigest(qn)}`);
     }
@@ -475,7 +500,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * What an activity says of its models: the asked ones when another model answered, and that a model is not recorded.
      * A reply whose model nobody recorded can come from the asked model, thus it never shows that another one answered.
      */
-    function modelAttributes(models: readonly (ProvModelId | null)[], asked: readonly ProvModelId[]): Record<string, string[] | boolean | undefined> {
+    function modelAttributes(models: readonly (ProvModelId | null)[], asked: readonly ProvModelId[]): Attributes {
         const answered = models.filter((model) => model !== null);
         const isEachRecorded = answered.length === models.length;
         const hasOther =
@@ -486,15 +511,14 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         };
     }
 
-    const actAttributes = ({ model, askedModel }: ProvActModel): Record<string, string[] | boolean | undefined> =>
-        modelAttributes([model], askedModel === undefined ? [] : [askedModel]);
+    const actAttributes = ({ model, askedModel }: ProvActModel): Attributes => modelAttributes([model], askedModel === undefined ? [] : [askedModel]);
 
     /**
      * Declare the model agent and associate it with a lifecycle ACTION. The association is
      * anonymous, like the actor association `appendLifecycleAction` writes: an action takes a fresh
      * id per act, thus it is never re-emitted and an identifier would dedupe nothing.
      */
-    function appendActionModelAgent(doc: ProvDocument, model: ProvModelId, responsibleQn: string, actionQn: string): void {
+    function appendActionModelAgent(doc: Statements, model: ProvModelId, responsibleQn: string, actionQn: string): void {
         doc.wasAssociatedWith(actionQn, declareModelAgent(doc, model, responsibleQn));
     }
 
@@ -540,7 +564,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * two values agree. If a writer defect sends a different time, the omission makes the surviving
      * activity retain the first one.
      */
-    function occurrenceTime(doc: ProvDocument, activityQn: string, slot: "prov:startTime" | "prov:endTime", now: string): string | undefined {
+    function occurrenceTime(doc: Statements, activityQn: string, slot: "prov:startTime" | "prov:endTime", now: string): string | undefined {
         for (const rec of doc.getRecord(activityQn)) {
             if (rec.getAttribute(slot).length > 0) return undefined;
         }
@@ -553,7 +577,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * re-generate the analysis — `appendCreation` is the analysis's single generation, and a second
      * `wasGeneratedBy` would violate PROV generation-uniqueness.
      */
-    function appendRunStarted(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvRunRef): void {
+    function appendRunStarted(doc: Statements, analysisId: string, actor: ProvActor, run: ProvRunRef): void {
         const { analysisQn, agentQn } = recordPreamble(doc, analysisId, actor);
         const rQn = runQName(run.runId);
         // Formal start time is the ISO of the host-observed `startedAtMs`, NOT the append-time
@@ -588,7 +612,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * The edge can precede the run activity in the document. `unified()` merges the run records by
      * QName, and its explicit id lets a repeated delivery merge.
      */
-    function appendPlanApproved(doc: ProvDocument, analysisId: string, actor: ProvActor, approval: ProvPlanApprovalRef): void {
+    function appendPlanApproved(doc: Statements, analysisId: string, actor: ProvActor, approval: ProvPlanApprovalRef): void {
         const { agentQn } = recordPreamble(doc, analysisId, actor);
         const actionQn = `${NS_PREFIX}:action-${mintActionId()}`;
         const approvedAt = new Date(approval.approvedAtMs).toISOString();
@@ -612,7 +636,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * uniformly, and completion is the one builder that appends no agent- or analysis-referencing
      * record — the run's `wasAssociatedWith` and `used` edges were written at run start.
      */
-    function appendRunCompleted(doc: ProvDocument, _analysisId: string, _actor: ProvActor, outcome: ProvRunOutcome): void {
+    function appendRunCompleted(doc: Statements, _analysisId: string, _actor: ProvActor, outcome: ProvRunOutcome): void {
         const rQn = runQName(outcome.runId);
         // End time / status / duration are written DIRECTLY, with NO first-wins `occurrenceTime`
         // guard: a budget-pause that later resumes to completion re-declares this activity with a
@@ -633,7 +657,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * entity) so a file's `wasGeneratedBy` can validly reference it.
      */
     function appendStepCompleted(
-        doc: ProvDocument,
+        doc: Statements,
         analysisId: string,
         actor: ProvActor,
         outcome: ProvStepOutcome,
@@ -669,14 +693,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * edge under the SAME id `appendFileWritten` would have used for the step-level edge, so a produced
      * file ends up with exactly ONE generation record — this activity's.
      */
-    function appendCommandExecuted(
-        doc: ProvDocument,
-        analysisId: string,
-        actor: ProvActor,
-        step: ProvStepRef,
-        command: ProvCommandRef,
-        by: ProvActModel,
-    ): void {
+    function appendCommandExecuted(doc: Statements, analysisId: string, actor: ProvActor, step: ProvStepRef, command: ProvCommandRef, by: ProvActModel): void {
         const { agentQn } = recordPreamble(doc, analysisId, actor);
         const sQn = stepQName(step);
         const groupDigest = commandGroupDigest(command.outputs, command.callKey);
@@ -687,12 +704,24 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         // would corrupt the shared QName space. But dropping it silently erases that an attribution existed and was lost, so
         // the unresolvable path rides the activity as `inflexa:unresolvedScript`: deterministic from the payload,
         // metadata about the activity, not a node.
-        const { scriptPath } = command;
-        const writtenScript = command.outputs.find((output) => output.path === scriptPath);
-        // Two analyses can each have a file with the path, and the script that the command wrote is a file of one of them.
-        const isScriptRead = command.inputs.some(
-            (input) => input.path === scriptPath && (writtenScript === undefined || input.identity?.analysisId === writtenScript.identity?.analysisId),
+        const { scriptPath, programs } = command;
+        // A host with no types can give one text here, and a loop over it reads each character as a program.
+        if (programs !== undefined && programs !== "unknown") {
+            const isList = Array.isArray(programs) && programs.every((program) => typeof program === "string");
+            if (!isList) throw wrongForm("a program of a command");
+            for (const program of programs) formed("a program of a command", program);
+        }
+        // The script is one path of one analysis, in each version of it, because `scriptPath` names no version. Two analyses can each have
+        // a file with the path. Then the script is the one of this analysis, and with none of it nobody knows.
+        const makers = new Set(
+            [...command.outputs, ...command.inputs].flatMap(({ path, identity }) =>
+                path === scriptPath && identity !== undefined ? [identity.analysisId] : [],
+            ),
         );
+        const [maker] = makers.size === 1 ? makers : [analysisId];
+        const isScript = ({ path, identity }: ProvFileKey): boolean => path === scriptPath && (identity === undefined || identity.analysisId === maker);
+        const writtenScript = command.outputs.find(isScript);
+        const isScriptRead = command.inputs.some(isScript);
 
         // No formal start/end time — the only timestamp here is replay-unstable. The arguments are one
         // text and not a list, because an attribute holds a set of values: a repeated argument goes away.
@@ -702,6 +731,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "inflexa:args": command.args !== undefined && command.args.length > 0 ? shellText(command.args) : undefined,
             "inflexa:exitCode": command.exitCode,
             "inflexa:durationMs": command.durationMs,
+            "inflexa:program": programs?.length === 0 ? "none" : programs,
             "inflexa:unresolvedScript": writtenScript !== undefined || isScriptRead ? undefined : scriptPath,
             ...actAttributes(by),
         });
@@ -720,10 +750,15 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         }
 
         const usedPrefix = `${NS_PREFIX}:used-cmd-${step.runId}-${step.stepId}-${groupDigest}`;
-        for (const input of command.inputs) appendKeyedRead(doc, cmdQn, { ...input, source: input.source === "own" ? undefined : input.source }, usedPrefix);
+        for (const input of command.inputs) {
+            const source = input.source === "own" ? undefined : input.source;
+            appendKeyedRead(doc, cmdQn, { ...input, source }, usedPrefix, isScript(input) ? "script" : undefined);
+        }
         // The command read the script that it wrote, but not when an input has the path: that is the file it read, and the output
         // is a later version. A stored document has the two edges, thus a file with no identity keeps them.
-        if (writtenScript !== undefined && (writtenScript.identity === undefined || !isScriptRead)) appendKeyedRead(doc, cmdQn, writtenScript, usedPrefix);
+        if (writtenScript !== undefined && (writtenScript.identity === undefined || !isScriptRead)) {
+            appendKeyedRead(doc, cmdQn, writtenScript, usedPrefix, "script");
+        }
     }
 
     /**
@@ -734,12 +769,12 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      */
     function callDigest(call: Pick<ProvCallRef, "callKey" | "invocationId" | "threadId">, step: ProvStepRef | undefined): string {
         if (call.callKey !== undefined) return keyDigest(call.callKey);
-        return digest(step !== undefined ? `${step.runId}|${step.stepId}|${call.invocationId}` : `${call.threadId ?? ""}|${call.invocationId}`);
+        return step !== undefined ? digest(step.runId, step.stepId, call.invocationId) : digest(call.threadId ?? "", call.invocationId);
     }
 
     /** Append the activity of a file-tool call, its step, and its two agents. Returns its QName. */
     function appendCall(
-        doc: ProvDocument,
+        doc: Statements,
         type: "inflexa:FileToolWrite" | "inflexa:FileToolRead",
         agentQn: string,
         by: ProvActModel,
@@ -780,7 +815,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      *   The relation ids key on the call digest, so a durable re-emission dedupes.
      */
     function appendFileWritten(
-        doc: ProvDocument,
+        doc: Statements,
         analysisId: string,
         actor: ProvActor,
         file: ProvFileRef,
@@ -825,7 +860,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * script; and for each file it wrote, the file entity and its generation edge. The digest is the one of a session call
      * ({@link callDigest}), thus a durable re-emission dedupes.
      */
-    function appendScriptRun(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvScriptRunRef, by: ProvActModel): void {
+    function appendScriptRun(doc: Statements, analysisId: string, actor: ProvActor, run: ProvScriptRunRef, by: ProvActModel): void {
         const { analysisQn, agentQn } = recordPreamble(doc, analysisId, actor);
         const sDigest = callDigest(run, undefined);
         const sQn = `${NS_PREFIX}:script-${sDigest}`;
@@ -842,8 +877,9 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         if (by.model !== null) appendModelAgent(doc, by.model, agentQn, sQn, assocIdBase);
 
         const usedPrefix = `${NS_PREFIX}:used-script-${sDigest}`;
+        let scriptQn: string | undefined;
         if (run.script !== undefined) {
-            const scriptQn = fileQName(run.script);
+            scriptQn = fileQName(run.script);
             const suffix = fileDigest(run.script);
             doc.entity(scriptQn, {
                 "prov:type": "inflexa:File",
@@ -853,9 +889,9 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             });
             doc.wasAttributedTo(scriptQn, agentQn, `${NS_PREFIX}:attr-${suffix}-${agentDigest(agentQn)}`);
             doc.wasDerivedFrom(scriptQn, analysisQn, undefined, undefined, undefined, `${NS_PREFIX}:deriv-${suffix}`);
-            appendUsed(doc, sQn, run.script, usedPrefix);
+            appendUsed(doc, sQn, run.script, usedPrefix, "script");
         }
-        for (const read of run.reads) appendKeyedRead(doc, sQn, read, usedPrefix);
+        for (const read of run.reads) appendKeyedRead(doc, sQn, read, usedPrefix, fileQName(read) === scriptQn ? "script" : undefined);
         for (const write of run.writes) {
             const fQn = fileQName(write);
             const suffix = fileDigest(write);
@@ -873,13 +909,13 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
 
     /**
      * Declare the entity of a source and the derivation of the file from it. A download and a read of the same file write
-     * the same identifiers, thus the records of a document that holds the two merge. The id of the derivation covers its
-     * ends and its attribute, thus two derivations with one id never differ.
+     * the same identifiers, thus the records of a document that holds the two merge.
      */
-    function appendDownloadSource(doc: ProvDocument, file: ProvFileKey, source: ProvDownloadSource): void {
-        const derivationId = (sourceKey: string): string => `${NS_PREFIX}:deriv-source-${fileDigest(file)}-${digest(sourceKey)}`;
+    function appendDownloadSource(doc: Statements, file: ProvFileKey, source: ProvDownloadSource): void {
+        const derivationBase = `${NS_PREFIX}:deriv-source-${fileDigest(file)}`;
+        const derivationId = (...sourceKey: readonly Unmarked[]): string => `${derivationBase}-${digest(...sourceKey)}`;
         if (source.kind === "repository") {
-            const commitQn = `${NS_PREFIX}:commit-${digest(`${sourceField(source.host)}|${sourceField(source.repository)}|${source.commit}`)}`;
+            const commitQn = `${NS_PREFIX}:commit-${digest(sourceField(source.host), sourceField(source.repository), source.commit)}`;
             doc.entity(commitQn, {
                 "prov:type": "inflexa:RepositoryCommit",
                 "prov:label": `${source.host}/${source.repository}@${source.commit}`,
@@ -887,7 +923,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
                 "inflexa:repository": source.repository,
                 "inflexa:commit": source.commit,
             });
-            doc.wasDerivedFrom(fileQName(file), commitQn, undefined, undefined, undefined, derivationId(`${commitQn}|${source.path}`), {
+            doc.wasDerivedFrom(fileQName(file), commitQn, undefined, undefined, undefined, derivationId(commitQn, source.path), {
                 "inflexa:repositoryPath": source.path,
             });
             return;
@@ -895,8 +931,10 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         const accession = source.kind === "geo" ? sourceField(source.accession) : undefined;
         const dataset = source.kind === "dataset" ? sourceField(source.name) : undefined;
         const version = source.kind === "dataset" ? sourceField(source.version) : undefined;
-        // The digest covers each attribute, thus two entities with one identifier never differ under the last-write-wins unify.
-        const sourceQn = `${NS_PREFIX}:source-${digest(`${accession ?? ""}|${dataset ?? ""}|${version ?? ""}|${source.url}`)}`;
+        // A name that the address gives lets a reader who guesses the address find it, also when no attribute holds it. A stored
+        // document has such names, and its files have no identity.
+        const isStored = file.identity === undefined;
+        const sourceQn = `${NS_PREFIX}:source-${isStored ? digest(`${accession ?? ""}|${dataset ?? ""}|${version ?? ""}|${source.url}`) : fileDigest(file)}`;
         doc.entity(sourceQn, {
             "prov:type": "inflexa:DownloadSource",
             "prov:label": source.url,
@@ -905,7 +943,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "inflexa:dataset": dataset,
             "inflexa:version": version,
         });
-        doc.wasDerivedFrom(fileQName(file), sourceQn, undefined, undefined, undefined, derivationId(sourceQn));
+        doc.wasDerivedFrom(fileQName(file), sourceQn, undefined, undefined, undefined, isStored ? derivationId(sourceQn) : derivationBase);
     }
 
     /**
@@ -915,7 +953,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * generation edge, and its derivation from its source. The activity has no edge to a source: a walk from one file must
      * not reach the source of another file of the same call. The digest is the one of a call, thus a durable re-emission dedupes.
      */
-    function appendFilesDownloaded(doc: ProvDocument, analysisId: string, actor: ProvActor, download: ProvDownloadRef, by: ProvActModel): void {
+    function appendFilesDownloaded(doc: Statements, analysisId: string, actor: ProvActor, download: ProvDownloadRef, by: ProvActModel): void {
         const { analysisQn, agentQn } = recordPreamble(doc, analysisId, actor);
         const dDigest = callDigest(download, download.step);
         const dQn = `${NS_PREFIX}:download-${dDigest}`;
@@ -954,7 +992,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * modeling. A `source: "input"` or cross-analysis read has no `wasGeneratedBy` in this document
      * — valid PROV (an entity may exist without a recorded generation).
      */
-    function appendInputUsed(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, input: ProvUsedInputRef): void {
+    function appendInputUsed(doc: Statements, analysisId: string, actor: ProvActor, step: ProvStepRef, input: ProvUsedInputRef): void {
         // Called for its agent-declaration side effect only (the `used` edge and the input entity
         // carry no agent) — so the responsible agent is present even if this input read is the
         // first execution record recorded.
@@ -965,16 +1003,17 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     /**
      * Append the `used` edge of a read. With an identity, the id also has the facts of the read: one activity can read two
      * parts of one file, and the fold makes a set of each attribute of one relation, thus one id loses which digest belongs to
-     * which part.
+     * which part. The role is not in the id: it says what the file was for, and a read of it as data is the same read.
      */
-    function appendUsed(doc: ProvDocument, activityQn: string, input: ProvReadRef, usedPrefix: string): void {
+    function appendUsed(doc: Statements, activityQn: string, input: ProvReadRef, usedPrefix: string, role?: "script"): void {
         const id = `${usedPrefix}-${fileDigest(input)}`;
         const facts = readAttributes(input);
-        doc.used(activityQn, fileQName(input), undefined, facts === undefined ? id : `${id}-${listDigest(Object.values(facts))}`, facts);
+        if (facts === undefined) doc.used(activityQn, fileQName(input), undefined, id);
+        else doc.used(activityQn, fileQName(input), undefined, `${id}-${listDigest(Object.values(facts))}`, { ...facts, "prov:role": role });
     }
 
     /** Append the entity of a file that `activityQn` read, the `used` edge, and the source of its download. */
-    function appendRead(doc: ProvDocument, activityQn: string, input: ProvReadRef, usedPrefix: string): void {
+    function appendRead(doc: Statements, activityQn: string, input: ProvReadRef, usedPrefix: string, role?: "script"): void {
         const eQn = fileQName(input);
         if (input.identity !== undefined && input.analysisId !== undefined) throw new Error("a read of a file with an identity names a second analysis");
         doc.entity(eQn, {
@@ -983,7 +1022,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
             "inflexa:fileId": input.fileId,
             "inflexa:analysisId": input.identity?.analysisId ?? input.analysisId,
         });
-        appendUsed(doc, activityQn, input, usedPrefix);
+        appendUsed(doc, activityQn, input, usedPrefix, role);
         if (input.download !== undefined) appendDownloadSource(doc, input, input.download);
     }
 
@@ -991,13 +1030,13 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * Append a read of a command or of a script. A file with an identity is declared here, because in a log this read can be
      * the only record that names it. For each other file the edge alone stays, as in each stored document.
      */
-    function appendKeyedRead(doc: ProvDocument, activityQn: string, input: ProvReadRef, usedPrefix: string): void {
+    function appendKeyedRead(doc: Statements, activityQn: string, input: ProvReadRef, usedPrefix: string, role?: "script"): void {
         if (input.identity === undefined) appendUsed(doc, activityQn, input, usedPrefix);
-        else appendRead(doc, activityQn, input, usedPrefix);
+        else appendRead(doc, activityQn, input, usedPrefix, role);
     }
 
     /** Append the records of a file that an agent read with a file tool outside a step: the call activity, and the read. */
-    function appendFileRead(doc: ProvDocument, analysisId: string, actor: ProvActor, call: ProvCallRef, input: ProvUsedInputRef, by: ProvActModel): void {
+    function appendFileRead(doc: Statements, analysisId: string, actor: ProvActor, call: ProvCallRef, input: ProvUsedInputRef, by: ProvActModel): void {
         const { agentQn } = recordPreamble(doc, analysisId, actor);
         const cQn = appendCall(doc, "inflexa:FileToolRead", agentQn, by, call);
         appendRead(doc, cQn, input, `${NS_PREFIX}:used-call-${callDigest(call, undefined)}`);
@@ -1007,7 +1046,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * Append whether the recorded reads of a step are complete, on the activity of the step. The fact has an event of its own:
      * a step without it says nothing about its reads.
      */
-    function appendStepReads(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, reads: string): void {
+    function appendStepReads(doc: Statements, analysisId: string, actor: ProvActor, step: ProvStepRef, reads: string): void {
         recordPreamble(doc, analysisId, actor);
         doc.activity(stepQName(step), undefined, undefined, {
             "prov:type": "inflexa:Step",
@@ -1021,9 +1060,6 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     // Each act keeps the LIFECYCLE shape — one freshly minted action activity per act, stamped at
     // the model clock — because a host emits these from a live bus, one time, never from a durable
     // replay. Thus a deterministic execution-style QName would buy nothing.
-
-    /** The attribute bag a report act stamps on its action activity — the plain-record form of tsprov's attributes. */
-    type ReportActAttributes = Record<string, string | number | boolean | readonly string[] | undefined>;
 
     /** What a mapped act mints, so its arm can hang the edges that only that act wants. */
     type ReportAction = { actionQn: string; agentQn: string; time: string };
@@ -1044,7 +1080,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * MINT fall out of the ordinary path: an act whose session start never reached this document
      * declares the entity here, with no parent thread, because only the session start knows one.
      */
-    function appendReportEntity(doc: ProvDocument, threadId: string, parentThreadId?: string): string {
+    function appendReportEntity(doc: Statements, threadId: string, parentThreadId?: string): string {
         const qn = reportQName(threadId);
         doc.entity(qn, {
             "prov:type": "inflexa:Report",
@@ -1063,12 +1099,12 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * stamped already, and a second stamp is a merge hazard for no gain.
      */
     function appendReportAction(
-        doc: ProvDocument,
+        doc: Statements,
         analysisId: string,
         actor: ProvActor,
         by: ProvActModel | undefined,
         activityType: string,
-        attributes: ReportActAttributes,
+        attributes: Attributes,
     ): ReportAction {
         const { actionQn, agentQn, time } = appendLifecycleAction(doc, analysisId, actor, activityType);
         doc.activity(actionQn, undefined, undefined, by === undefined ? attributes : { ...attributes, ...actAttributes(by) });
@@ -1083,13 +1119,13 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * both find it.
      */
     function appendReportAct(
-        doc: ProvDocument,
+        doc: Statements,
         analysisId: string,
         actor: ProvActor,
         by: ProvActModel,
         activityType: string,
         threadId: string,
-        attributes: ReportActAttributes,
+        attributes: Attributes,
     ): ReportAction {
         const action = appendReportAction(doc, analysisId, actor, by, activityType, { "inflexa:threadId": threadId, ...attributes });
         doc.used(action.actionQn, appendReportEntity(doc, threadId), action.time);
@@ -1105,7 +1141,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * the session tree, but only a report session HAS an entity, thus the stamp on the action is
      * what keeps the parent of a conversation session.
      */
-    function appendSessionCreated(doc: ProvDocument, analysisId: string, actor: ProvActor, session: ProvSessionRef, by: ProvActModel | undefined): void {
+    function appendSessionCreated(doc: Statements, analysisId: string, actor: ProvActor, session: ProvSessionRef, by: ProvActModel | undefined): void {
         const { threadId, kind, parentThreadId } = session;
         const action = appendReportAction(doc, analysisId, actor, by, "inflexa:CreateSession", {
             "inflexa:threadId": threadId,
@@ -1125,7 +1161,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
 
     /** Append the records of one block act. The four acts share one payload, thus they differ only in the activity type they name. */
     function appendReportBlockAct(
-        doc: ProvDocument,
+        doc: Statements,
         analysisId: string,
         actor: ProvActor,
         block: ProvReportBlockRef,
@@ -1139,32 +1175,32 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     }
 
     /** Append the records of an added block. */
-    function appendReportBlockAdded(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void {
+    function appendReportBlockAdded(doc: Statements, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void {
         appendReportBlockAct(doc, analysisId, actor, block, by, "inflexa:AddReportBlock");
     }
 
     /** Append the records of a changed block. */
-    function appendReportBlockChanged(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void {
+    function appendReportBlockChanged(doc: Statements, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void {
         appendReportBlockAct(doc, analysisId, actor, block, by, "inflexa:ChangeReportBlock");
     }
 
     /** Append the records of a removed block. */
-    function appendReportBlockRemoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void {
+    function appendReportBlockRemoved(doc: Statements, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void {
         appendReportBlockAct(doc, analysisId, actor, block, by, "inflexa:RemoveReportBlock");
     }
 
     /** Append the records of a moved block. */
-    function appendReportBlockMoved(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void {
+    function appendReportBlockMoved(doc: Statements, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, by: ProvActModel): void {
         appendReportBlockAct(doc, analysisId, actor, block, by, "inflexa:MoveReportBlock");
     }
 
     /** Append the records of a title set on a report document. */
-    function appendReportTitleSet(doc: ProvDocument, analysisId: string, actor: ProvActor, title: ProvReportTitleRef, by: ProvActModel): void {
+    function appendReportTitleSet(doc: Statements, analysisId: string, actor: ProvActor, title: ProvReportTitleRef, by: ProvActModel): void {
         appendReportAct(doc, analysisId, actor, by, "inflexa:SetReportTitle", title.threadId, { "inflexa:title": title.title });
     }
 
     /** Append the records of a derivation a report session ran: the output, the script, and the sources it read. */
-    function appendReportDerivationRun(doc: ProvDocument, analysisId: string, actor: ProvActor, derivation: ProvReportDerivationRef, by: ProvActModel): void {
+    function appendReportDerivationRun(doc: Statements, analysisId: string, actor: ProvActor, derivation: ProvReportDerivationRef, by: ProvActModel): void {
         appendReportAct(doc, analysisId, actor, by, "inflexa:RunReportDerivation", derivation.threadId, {
             "inflexa:outputPath": derivation.outputPath,
             "inflexa:outputHash": derivation.outputHash,
@@ -1177,14 +1213,14 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     }
 
     /** Append the records of a preview: the draft document that it shows. */
-    function appendReportPreviewed(doc: ProvDocument, analysisId: string, actor: ProvActor, preview: ProvReportPreviewRef, by: ProvActModel): void {
+    function appendReportPreviewed(doc: Statements, analysisId: string, actor: ProvActor, preview: ProvReportPreviewRef, by: ProvActModel): void {
         appendReportAct(doc, analysisId, actor, by, "inflexa:PreviewReport", preview.threadId, {
             "inflexa:documentHash": preview.documentHash,
         });
     }
 
     /** Append the records of a recorded version: the act, the version entity, and its specialization of the report. */
-    function appendReportVersionRecorded(doc: ProvDocument, analysisId: string, actor: ProvActor, version: ProvReportVersionRef, by: ProvActModel): void {
+    function appendReportVersionRecorded(doc: Statements, analysisId: string, actor: ProvActor, version: ProvReportVersionRef, by: ProvActModel): void {
         const action = appendReportAct(doc, analysisId, actor, by, "inflexa:RecordReportVersion", version.threadId, {
             "inflexa:versionId": version.versionId,
             "inflexa:replaced": version.replaced,

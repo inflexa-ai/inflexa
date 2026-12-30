@@ -33,8 +33,14 @@ import type { ProvFileKey, ProvTemplateRender } from "./types.js";
 /** Why a document did not derive: the bytes do not parse or unify as a dialect document. */
 export type ProvReadError = { type: "prov_corrupt"; cause: unknown };
 
+/**
+ * The keys of the texts that the host left out of the log, for example `inflexa:command`. Without them, a node with no text says
+ * that none was there. The text of such a key can also be there, when the host changed its filter between two entries.
+ */
+type LeftOut = { leftOut?: string[] };
+
 /** The dialect entity node kinds — the five declared entity types, with a QName-prefix fallback. */
-export type LineageAnalysisNode = { kind: "analysis"; qn: string; label: string; name?: string; slug?: string };
+export type LineageAnalysisNode = { kind: "analysis"; qn: string; label: string; name?: string; slug?: string } & LeftOut;
 export type LineageInputNode = { kind: "input"; qn: string; label: string; path?: string; isDir?: boolean };
 /** The document a report session builds — the entity every act of that session reads. */
 export type LineageReportNode = { kind: "report"; qn: string; label: string; threadId?: string; parentThreadId?: string };
@@ -54,7 +60,7 @@ export type LineageFileNode = {
     fileId?: string;
     /** Present on a file that its identity names. */
     identity?: { analysisId?: string; runId?: string; version?: string };
-};
+} & LeftOut;
 
 export type LineageActivityKind = "run" | "step" | "command" | "file_tool" | "script" | "action";
 
@@ -85,7 +91,7 @@ export type LineageActivityNode = {
     planSummary?: string;
     /** The render of a template, from any template source — present on the call activity that wrote a rendered script. */
     template?: ProvTemplateRender;
-};
+} & LeftOut;
 
 export type LineageAgentKind = "system" | "user" | "model";
 
@@ -131,6 +137,13 @@ const attr = (record: ProvRecord, name: string): unknown => attrs(record, name)[
 function attrString(record: ProvRecord, name: string): string | undefined {
     const v = attr(record, name);
     return typeof v === "string" ? v : undefined;
+}
+
+/** Each text of an attribute, sorted, because a document gives them in no certain order. */
+function attrStrings(record: ProvRecord, name: string): string[] {
+    return attrs(record, name)
+        .filter((value) => typeof value === "string")
+        .sort();
 }
 
 function attrNumber(record: ProvRecord, name: string): number | undefined {
@@ -185,12 +198,14 @@ function toEntityNode(record: ProvEntity): LineageNode {
     const qn = String(record.identifier);
     const kind = entityKindOf(dialectTypes(record), qn);
     const path = attrString(record, "path");
+    const leftOut = attrStrings(record, "leftOut");
     if (kind === "analysis") {
         const name = attrString(record, "name");
         const slug = attrString(record, "slug");
         const node: LineageAnalysisNode = { kind, qn, label: name ?? localpart(qn) };
         if (name !== undefined) node.name = name;
         if (slug !== undefined) node.slug = slug;
+        if (leftOut.length > 0) node.leftOut = leftOut;
         return node;
     }
     if (kind === "input") {
@@ -234,6 +249,7 @@ function toEntityNode(record: ProvEntity): LineageNode {
             if (text !== undefined) node.identity[member] = text;
         }
     }
+    if (leftOut.length > 0) node.leftOut = leftOut;
     return node;
 }
 
@@ -286,9 +302,8 @@ function toActivityNode(record: ProvActivity): LineageActivityNode {
     const exitCode = attrNumber(record, "exitCode");
     const invocationId = attrString(record, "invocationId");
     const unresolvedScript = attrString(record, "unresolvedScript");
-    const askedModels = attrs(record, "askedModel")
-        .filter((value) => typeof value === "string")
-        .sort();
+    const askedModels = attrStrings(record, "askedModel");
+    const leftOut = attrStrings(record, "leftOut");
     const planSummary = attrString(record, "planSummary");
     const template = templateOf(record);
     const node: LineageActivityNode = { kind: "activity", qn, activity, label };
@@ -309,6 +324,7 @@ function toActivityNode(record: ProvActivity): LineageActivityNode {
     if (attrs(record, "modelRecorded").includes(false)) node.modelRecorded = false;
     if (planSummary !== undefined) node.planSummary = planSummary;
     if (template !== undefined) node.template = template;
+    if (leftOut.length > 0) node.leftOut = leftOut;
     return node;
 }
 

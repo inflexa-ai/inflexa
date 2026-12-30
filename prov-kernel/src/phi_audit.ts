@@ -3,6 +3,7 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { defaultProvDigest, FORMS } from "./document.js";
+import { formOf, type KeyForm } from "./keys.js";
 import { jsonObject } from "./predicates.js";
 import { shellElements } from "./shell_text.js";
 
@@ -149,51 +150,11 @@ const DICOM_KEYWORD_CAMEL_RE =
 const DICOM_KEYWORD_SNAKE_RE =
     /\b(?:patient_birth_date|patient_birth_time|other_patient_ids|other_patient_names|patient_birth_name|patient_address|patient_telephone_numbers|issuer_of_patient_id|accession_number|referring_physician_name|performing_physician_name|institution_address|study_instance_uid|series_instance_uid|sop_instance_uid)\b/i;
 
-/** Relation pointer attributes referencing already-declared entity/activity/agent QNames. */
-const RELATION_POINTER_ATTRS = new Set([
-    "prov:entity",
-    "prov:activity",
-    "prov:agent",
-    "prov:generatedEntity",
-    "prov:usedEntity",
-    "prov:informed",
-    "prov:informant",
-    "prov:delegate",
-    "prov:responsible",
-    "prov:specificEntity",
-    "prov:generalEntity",
-]);
-
-/** Formal metadata attributes whose fixed syntax (timestamps, types) carries no free-text PHI. */
-const SKIPPED_TEXT_ATTRS = new Set(["prov:type", "prov:startTime", "prov:endTime", "prov:time"]);
-
-/** Attributes whose values hold filesystem or artifact paths subject to the optional path allowlist. */
-const PATH_ATTRS = new Set(["inflexa:path", "inflexa:unresolvedScript", "inflexa:outputPath", "inflexa:pagePath", "inflexa:folder"]);
-
-/** The attributes whose value is a hash, or a version that a host gives. */
-const HASH_ATTRS = new Set([
-    "inflexa:hash",
-    "inflexa:outputHash",
-    "inflexa:scriptHash",
-    "inflexa:documentHash",
-    "inflexa:commit",
-    "inflexa:digest",
-    "inflexa:version",
-]);
 const LAST_HASH = /(?<![0-9a-f])[0-9a-f]{40,128}$/;
 /** The version of a file on a disk: the inode, the size, and two times in nanoseconds. A pattern of a caller for digits matches each one. */
 const DISK_VERSION = /^version:[0-9]+:[0-9]+:[0-9]+:[0-9]{19}$/;
 /** No log entry has a longer text, and in Node an expression with a group fails on a text of some MiB. */
 const MAX_RANGES = 2 ** 20;
-
-/** The arguments of a command as shell text. Its quotes and its other elements must not hide a value from a rule. */
-const ARGS_ATTR = "inflexa:args";
-
-/** The attributes that hold JSON text. Its quotes and its keys must not hide a value from a rule. */
-const JSON_ATTRS = new Set(["inflexa:templateSettings", "inflexa:templateOverrides"]);
-
-/** Report derivation source attribute holding `"<path>|<hash>"` strings. */
-const SOURCE_PATH_ATTR = "inflexa:source";
 
 /** The types of a numeric literal. tsprov 0.6.0 stored its value as a JSON number, and 0.7.0 stores it as text. */
 const NUMERIC_LITERAL_TYPES = new Set(["xsd:int", "xsd:long", "xsd:integer", "xsd:double"]);
@@ -338,10 +299,10 @@ function argumentForms(text: string): string[] {
  * The part of a value that can hold free text, or `null` when it has none. A document can come from another writer, and the host
  * gives the text before a hash. Thus the name of a hash attribute alone never hides a value.
  */
-function freeText(attrName: string, text: string): string | null {
-    if (attrName === "inflexa:folder" && (text === "none" || text === "unknown")) return null;
-    if (attrName === "inflexa:ranges" && text.length <= MAX_RANGES && FORMS["the ranges of a read"].test(text)) return null;
-    if (!HASH_ATTRS.has(attrName)) return text;
+function freeText(form: KeyForm | undefined, text: string): string | null {
+    if (form === "folder" && (text === "none" || text === "unknown")) return null;
+    if (form === "ranges" && text.length <= MAX_RANGES && FORMS["the ranges of a read"].test(text)) return null;
+    if (form !== "hash") return text;
     const rest = text.replace(LAST_HASH, "");
     return rest === "" || rest === "sha256:" || DISK_VERSION.test(text) ? null : rest;
 }
@@ -381,10 +342,10 @@ function jsonForms(text: string): string[] {
     return [...forms];
 }
 
-/** The forms of the value of an attribute. */
-function formsOf(attribute: string, text: string): string[] {
-    if (attribute === ARGS_ATTR) return argumentForms(text);
-    return JSON_ATTRS.has(attribute) ? jsonForms(text) : [text];
+/** The forms of the value of an attribute. The quotes of shell text and of JSON text, and the keys of JSON text, must not hide a value from a rule. */
+function formsOf(form: KeyForm | undefined, text: string): string[] {
+    if (form === "shell") return argumentForms(text);
+    return form === "json" ? jsonForms(text) : [text];
 }
 
 /** The different forms of the name of a person that a rule reads: the name, and the name without the digest of its id. */
@@ -507,17 +468,16 @@ export function auditProvPhi(provJson: string, options: PhiAuditOptions = {}): R
                     });
                 }
 
-                if (SKIPPED_TEXT_ATTRS.has(attrName) || RELATION_POINTER_ATTRS.has(attrName)) {
-                    continue;
-                }
+                const form = formOf(attrName);
+                if (form === "syntax" || form === "pointer") continue;
 
                 const strings = extractStrings(attrValue);
                 for (const { text: value, index } of strings) {
-                    const text = freeText(attrName, value);
+                    const text = freeText(form, value);
                     if (text === null) continue;
-                    checkTextValue(formsOf(attrName, text), section, recordId, attrName, index, customPatterns, findings);
+                    checkTextValue(formsOf(form, text), section, recordId, attrName, index, customPatterns, findings);
 
-                    if (PATH_ATTRS.has(attrName)) {
+                    if (form === "path" || form === "folder") {
                         inspectedPaths += 1;
                         if (normalizedPrefixes.length > 0 && !isPathAllowed(text, normalizedPrefixes)) {
                             findings.push({
@@ -529,7 +489,7 @@ export function auditProvPhi(provJson: string, options: PhiAuditOptions = {}): R
                                 message: "Path falls outside the caller-configured path allowlist.",
                             });
                         }
-                    } else if (attrName === SOURCE_PATH_ATTR && text.includes("|")) {
+                    } else if (form === "path|hash" && text.includes("|")) {
                         // `inflexa:source` on `RunReportDerivation` holds `"<path>|<hash>"` (on read file entities
                         // it holds a category like `"input"` without `|`).
                         const candidatePath = text.slice(0, text.indexOf("|"));

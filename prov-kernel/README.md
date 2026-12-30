@@ -83,7 +83,13 @@ for example a revoked key.
 
 ### The document of a log
 
-`applyProvEventDelta(model, event)` gives the `delta` of one event.
+`applyProvEventDelta(model, event, phiFilter)` gives the `delta` of one event. An
+entry is permanent, thus the host gives a `PhiFilter`: one rule for each key that can
+hold the name of a person. A rule answers `keep` or `leave-out`, and the entry names
+the version of the filter and the absent keys. `keepAllTexts` keeps each text, for
+example for the machine of one person. The rules are in "The filter of the texts" of
+[`SPEC.md`](SPEC.md).
+
 `divideDelta(delta)` refuses a delta that no reader can fold, and it divides a
 large one. Call it for each delta before you sign it, and put each `part` into
 the entry with its `delta`.

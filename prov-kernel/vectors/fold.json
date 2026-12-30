@@ -6555,6 +6555,3404 @@
       "document": "{\"entity\":{\"inflexa:e1\":{\"inflexa:digest\":[\"v1\",\"v2\"],\"inflexa:folder\":[\"v1\",\"v2\"],\"inflexa:ranges\":[\"v1\",\"v2\"],\"inflexa:reads\":[\"v1\",\"v2\"],\"inflexa:unidentified\":[\"v1\",\"v2\"]}},\"prefix\":{\"inflexa\":\"https://inflexa.ai/prov#\"}}",
       "sha256": "6736c6360ace525a8e323c1e12fd147899f11ebcdd3c43fc732932f1080e716a",
       "amended": []
+    },
+    {
+      "name": "the golden history with a filter that keeps each text",
+      "rule": "The document",
+      "entries": [
+        {
+          "eventId": "chat:t-chat/0",
+          "scope": "chat:t-chat",
+          "order": 0,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis",
+                "inflexa:name": "Golden Analysis",
+                "inflexa:slug": "golden-analysis",
+                "inflexa:phiFilter": "keep-all"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-0": {
+                "prov:startTime": "2023-11-14T22:18:20+00:00",
+                "prov:endTime": "2023-11-14T22:18:20+00:00",
+                "prov:type": "inflexa:CreateAnalysis"
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-0",
+                "prov:agent": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasGeneratedBy": {
+              "_:id2": {
+                "prov:entity": "inflexa:analysis-a-golden",
+                "prov:activity": "inflexa:action-chat-t-chat-0",
+                "prov:time": "2023-11-14T22:18:20+00:00"
+              }
+            },
+            "wasAttributedTo": {
+              "_:id3": {
+                "prov:entity": "inflexa:analysis-a-golden",
+                "prov:agent": "inflexa:agent-user-u-42"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/1",
+          "scope": "run:r1",
+          "order": 1,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              }
+            },
+            "activity": {
+              "inflexa:run-r1": {
+                "prov:startTime": "2023-11-14T22:13:20+00:00",
+                "prov:type": "inflexa:Run",
+                "inflexa:runId": "r1",
+                "inflexa:planSummary": "golden plan",
+                "inflexa:phiFilter": "keep-all"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-run-r1-71ngm22zaedy": {
+                "prov:activity": "inflexa:run-r1",
+                "prov:agent": "inflexa:agent-system"
+              }
+            },
+            "used": {
+              "inflexa:used-run-r1": {
+                "prov:activity": "inflexa:run-r1",
+                "prov:entity": "inflexa:analysis-a-golden"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/2",
+          "scope": "run:r1",
+          "order": 2,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:cmd-r1-s1-302d2bs8ad5ko": {
+                "prov:type": "inflexa:Command",
+                "inflexa:command": "python run.py",
+                "inflexa:args": "--seed 42 --title 'it'\\''s a run' ''",
+                "inflexa:exitCode": {
+                  "$": "0",
+                  "type": "xsd:int"
+                },
+                "inflexa:durationMs": {
+                  "$": "1200",
+                  "type": "xsd:int"
+                },
+                "inflexa:phiFilter": "keep-all"
+              }
+            },
+            "wasInformedBy": {
+              "inflexa:informed-cmd-r1-s1-302d2bs8ad5ko": {
+                "prov:informed": "inflexa:cmd-r1-s1-302d2bs8ad5ko",
+                "prov:informant": "inflexa:step-r1-s1"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-cmd-r1-s1-302d2bs8ad5ko-71ngm22zaedy": {
+                "prov:activity": "inflexa:cmd-r1-s1-302d2bs8ad5ko",
+                "prov:agent": "inflexa:agent-system"
+              },
+              "inflexa:assoc-cmd-r1-s1-302d2bs8ad5ko-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:cmd-r1-s1-302d2bs8ad5ko",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-system"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-18bvqsvo19q9p": {
+                "prov:entity": "inflexa:file-18bvqsvo19q9p",
+                "prov:activity": "inflexa:cmd-r1-s1-302d2bs8ad5ko"
+              },
+              "inflexa:gen-monvuc8rxoat": {
+                "prov:entity": "inflexa:file-monvuc8rxoat",
+                "prov:activity": "inflexa:cmd-r1-s1-302d2bs8ad5ko"
+              }
+            },
+            "used": {
+              "inflexa:used-cmd-r1-s1-302d2bs8ad5ko-2cl35k0tb4udj": {
+                "prov:activity": "inflexa:cmd-r1-s1-302d2bs8ad5ko",
+                "prov:entity": "inflexa:file-2cl35k0tb4udj"
+              },
+              "inflexa:used-cmd-r1-s1-302d2bs8ad5ko-monvuc8rxoat": {
+                "prov:activity": "inflexa:cmd-r1-s1-302d2bs8ad5ko",
+                "prov:entity": "inflexa:file-monvuc8rxoat"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/3",
+          "scope": "run:r1",
+          "order": 3,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:cmd-r1-s1-3on7qauhakeey": {
+                "prov:type": "inflexa:Command",
+                "inflexa:command": "Rscript analyze.R",
+                "inflexa:exitCode": {
+                  "$": "1",
+                  "type": "xsd:int"
+                },
+                "inflexa:unresolvedScript": "runs/r1/s1/scripts/analyze.R",
+                "inflexa:phiFilter": "keep-all"
+              }
+            },
+            "wasInformedBy": {
+              "inflexa:informed-cmd-r1-s1-3on7qauhakeey": {
+                "prov:informed": "inflexa:cmd-r1-s1-3on7qauhakeey",
+                "prov:informant": "inflexa:step-r1-s1"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-cmd-r1-s1-3on7qauhakeey-71ngm22zaedy": {
+                "prov:activity": "inflexa:cmd-r1-s1-3on7qauhakeey",
+                "prov:agent": "inflexa:agent-system"
+              },
+              "inflexa:assoc-cmd-r1-s1-3on7qauhakeey-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:cmd-r1-s1-3on7qauhakeey",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-system"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-8cpsktnfc9if": {
+                "prov:entity": "inflexa:file-8cpsktnfc9if",
+                "prov:activity": "inflexa:cmd-r1-s1-3on7qauhakeey"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/4",
+          "scope": "run:r1",
+          "order": 4,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-18bvqsvo19q9p": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "runs/r1/s1/output/result.csv",
+                "inflexa:hash": "sha256:bbb",
+                "inflexa:size": {
+                  "$": "10",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "command"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              }
+            },
+            "wasAttributedTo": {
+              "inflexa:attr-18bvqsvo19q9p-71ngm22zaedy": {
+                "prov:entity": "inflexa:file-18bvqsvo19q9p",
+                "prov:agent": "inflexa:agent-system"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-18bvqsvo19q9p": {
+                "prov:generatedEntity": "inflexa:file-18bvqsvo19q9p",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/5",
+          "scope": "run:r1",
+          "order": 5,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-2oo1fa1324nay": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "runs/r1/s1/logs/run.log",
+                "inflexa:hash": "sha256:ddd",
+                "inflexa:size": {
+                  "$": "3",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "command"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-2oo1fa1324nay": {
+                "prov:entity": "inflexa:file-2oo1fa1324nay",
+                "prov:activity": "inflexa:step-r1-s1"
+              }
+            },
+            "wasAttributedTo": {
+              "inflexa:attr-2oo1fa1324nay-71ngm22zaedy": {
+                "prov:entity": "inflexa:file-2oo1fa1324nay",
+                "prov:agent": "inflexa:agent-system"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-2oo1fa1324nay": {
+                "prov:generatedEntity": "inflexa:file-2oo1fa1324nay",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/6",
+          "scope": "run:r1",
+          "order": 6,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-c0kyjyc0bmim": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "runs/r1/s1/output/notes.md",
+                "inflexa:hash": "sha256:fff",
+                "inflexa:size": {
+                  "$": "7",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "file_tool"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:call-35vou98b3seid": {
+                "prov:type": "inflexa:FileToolWrite",
+                "inflexa:tool": "write_file",
+                "inflexa:invocationId": "call-77"
+              }
+            },
+            "wasInformedBy": {
+              "inflexa:informed-call-35vou98b3seid": {
+                "prov:informed": "inflexa:call-35vou98b3seid",
+                "prov:informant": "inflexa:step-r1-s1"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-call-35vou98b3seid-71ngm22zaedy": {
+                "prov:activity": "inflexa:call-35vou98b3seid",
+                "prov:agent": "inflexa:agent-system"
+              },
+              "inflexa:assoc-call-35vou98b3seid-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:call-35vou98b3seid",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-system"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-c0kyjyc0bmim": {
+                "prov:entity": "inflexa:file-c0kyjyc0bmim",
+                "prov:activity": "inflexa:call-35vou98b3seid"
+              }
+            },
+            "wasAttributedTo": {
+              "inflexa:attr-c0kyjyc0bmim-71ngm22zaedy": {
+                "prov:entity": "inflexa:file-c0kyjyc0bmim",
+                "prov:agent": "inflexa:agent-system"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-c0kyjyc0bmim": {
+                "prov:generatedEntity": "inflexa:file-c0kyjyc0bmim",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/7",
+          "scope": "run:r1",
+          "order": 7,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-1cwlnqmo0fdyw": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "notes/summary.md",
+                "inflexa:hash": "sha256:ggg",
+                "inflexa:size": {
+                  "$": "9",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "file_tool"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:call-1jhn1c2qpy187": {
+                "prov:type": "inflexa:FileToolWrite",
+                "inflexa:tool": "edit_file",
+                "inflexa:invocationId": "call-42",
+                "inflexa:threadId": "t-chat"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-call-1jhn1c2qpy187-71ngm22zaedy": {
+                "prov:activity": "inflexa:call-1jhn1c2qpy187",
+                "prov:agent": "inflexa:agent-system"
+              },
+              "inflexa:assoc-call-1jhn1c2qpy187-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:call-1jhn1c2qpy187",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-system"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-1cwlnqmo0fdyw": {
+                "prov:entity": "inflexa:file-1cwlnqmo0fdyw",
+                "prov:activity": "inflexa:call-1jhn1c2qpy187"
+              }
+            },
+            "wasAttributedTo": {
+              "inflexa:attr-1cwlnqmo0fdyw-71ngm22zaedy": {
+                "prov:entity": "inflexa:file-1cwlnqmo0fdyw",
+                "prov:agent": "inflexa:agent-system"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-1cwlnqmo0fdyw": {
+                "prov:generatedEntity": "inflexa:file-1cwlnqmo0fdyw",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/8",
+          "scope": "run:r1",
+          "order": 8,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-2cl35k0tb4udj": {
+                "inflexa:path": "data/inputs/counts.csv",
+                "inflexa:hash": "sha256:aaa",
+                "inflexa:source": "input",
+                "inflexa:fileId": "file-1"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              }
+            },
+            "used": {
+              "inflexa:used-input-r1-s1-2cl35k0tb4udj": {
+                "prov:activity": "inflexa:step-r1-s1",
+                "prov:entity": "inflexa:file-2cl35k0tb4udj"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/9",
+          "scope": "run:r1",
+          "order": 9,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:step-r1-s1": {
+                "prov:endTime": "2023-11-14T22:15:00.123000+00:00",
+                "prov:type": "inflexa:Step",
+                "inflexa:runId": "r1",
+                "inflexa:stepId": "s1",
+                "inflexa:status": "completed",
+                "inflexa:durationMs": {
+                  "$": "100000",
+                  "type": "xsd:int"
+                }
+              }
+            },
+            "wasInformedBy": {
+              "inflexa:informed-r1-s1": {
+                "prov:informed": "inflexa:step-r1-s1",
+                "prov:informant": "inflexa:run-r1"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-step-r1-s1-71ngm22zaedy": {
+                "prov:activity": "inflexa:step-r1-s1",
+                "prov:agent": "inflexa:agent-system"
+              },
+              "inflexa:assoc-step-r1-s1-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:step-r1-s1",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-system"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/10",
+          "scope": "run:r1",
+          "order": 10,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              }
+            },
+            "activity": {
+              "inflexa:run-r1": {
+                "prov:endTime": "2023-11-14T22:16:40+00:00",
+                "inflexa:status": "completed",
+                "inflexa:durationMs": {
+                  "$": "200000",
+                  "type": "xsd:int"
+                }
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/11",
+          "scope": "chat:t-chat",
+          "order": 11,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-11": {
+                "prov:startTime": "2023-11-14T22:18:31+00:00",
+                "prov:endTime": "2023-11-14T22:18:31+00:00",
+                "prov:type": "inflexa:CreateSession",
+                "inflexa:threadId": "t-chat",
+                "inflexa:sessionKind": "conversation"
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-11",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "_:id2": {
+                "prov:activity": "inflexa:action-chat-t-chat-11",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/12",
+          "scope": "chat:t-chat",
+          "order": 12,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:report-m4vsy1xm0cwf": {
+                "prov:type": "inflexa:Report",
+                "inflexa:threadId": "t-report",
+                "inflexa:parentThreadId": "t-chat"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-12": {
+                "prov:startTime": "2023-11-14T22:18:32+00:00",
+                "prov:endTime": "2023-11-14T22:18:32+00:00",
+                "prov:type": "inflexa:CreateSession",
+                "inflexa:threadId": "t-report",
+                "inflexa:sessionKind": "report",
+                "inflexa:parentThreadId": "t-chat"
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-12",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "_:id2": {
+                "prov:activity": "inflexa:action-chat-t-chat-12",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasGeneratedBy": {
+              "_:id3": {
+                "prov:entity": "inflexa:report-m4vsy1xm0cwf",
+                "prov:activity": "inflexa:action-chat-t-chat-12",
+                "prov:time": "2023-11-14T22:18:32+00:00"
+              }
+            },
+            "wasAttributedTo": {
+              "_:id4": {
+                "prov:entity": "inflexa:report-m4vsy1xm0cwf",
+                "prov:agent": "inflexa:agent-user-u-42"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/13",
+          "scope": "chat:t-chat",
+          "order": 13,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:report-m4vsy1xm0cwf": {
+                "prov:type": "inflexa:Report",
+                "inflexa:threadId": "t-report"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-13": {
+                "prov:startTime": "2023-11-14T22:18:33+00:00",
+                "prov:endTime": "2023-11-14T22:18:33+00:00",
+                "prov:type": "inflexa:AddReportBlock",
+                "inflexa:threadId": "t-report",
+                "inflexa:blockId": "b-1",
+                "inflexa:blockKind": "chart"
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-13",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "_:id2": {
+                "prov:activity": "inflexa:action-chat-t-chat-13",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "used": {
+              "_:id3": {
+                "prov:activity": "inflexa:action-chat-t-chat-13",
+                "prov:entity": "inflexa:report-m4vsy1xm0cwf",
+                "prov:time": "2023-11-14T22:18:33+00:00"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/14",
+          "scope": "chat:t-chat",
+          "order": 14,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:report-m4vsy1xm0cwf": {
+                "prov:type": "inflexa:Report",
+                "inflexa:threadId": "t-report"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-14": {
+                "prov:startTime": "2023-11-14T22:18:34+00:00",
+                "prov:endTime": "2023-11-14T22:18:34+00:00",
+                "prov:type": "inflexa:ChangeReportBlock",
+                "inflexa:threadId": "t-report",
+                "inflexa:blockId": "b-1",
+                "inflexa:blockKind": "chart"
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-14",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "_:id2": {
+                "prov:activity": "inflexa:action-chat-t-chat-14",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "used": {
+              "_:id3": {
+                "prov:activity": "inflexa:action-chat-t-chat-14",
+                "prov:entity": "inflexa:report-m4vsy1xm0cwf",
+                "prov:time": "2023-11-14T22:18:34+00:00"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/15",
+          "scope": "chat:t-chat",
+          "order": 15,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:report-m4vsy1xm0cwf": {
+                "prov:type": "inflexa:Report",
+                "inflexa:threadId": "t-report"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-15": {
+                "prov:startTime": "2023-11-14T22:18:35+00:00",
+                "prov:endTime": "2023-11-14T22:18:35+00:00",
+                "prov:type": "inflexa:MoveReportBlock",
+                "inflexa:threadId": "t-report",
+                "inflexa:blockId": "b-1",
+                "inflexa:blockKind": "chart"
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-15",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "_:id2": {
+                "prov:activity": "inflexa:action-chat-t-chat-15",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "used": {
+              "_:id3": {
+                "prov:activity": "inflexa:action-chat-t-chat-15",
+                "prov:entity": "inflexa:report-m4vsy1xm0cwf",
+                "prov:time": "2023-11-14T22:18:35+00:00"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/16",
+          "scope": "chat:t-chat",
+          "order": 16,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:report-m4vsy1xm0cwf": {
+                "prov:type": "inflexa:Report",
+                "inflexa:threadId": "t-report"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-16": {
+                "prov:startTime": "2023-11-14T22:18:36+00:00",
+                "prov:endTime": "2023-11-14T22:18:36+00:00",
+                "prov:type": "inflexa:RemoveReportBlock",
+                "inflexa:threadId": "t-report",
+                "inflexa:blockId": "b-1",
+                "inflexa:blockKind": "chart"
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-16",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "_:id2": {
+                "prov:activity": "inflexa:action-chat-t-chat-16",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "used": {
+              "_:id3": {
+                "prov:activity": "inflexa:action-chat-t-chat-16",
+                "prov:entity": "inflexa:report-m4vsy1xm0cwf",
+                "prov:time": "2023-11-14T22:18:36+00:00"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/17",
+          "scope": "chat:t-chat",
+          "order": 17,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:report-m4vsy1xm0cwf": {
+                "prov:type": "inflexa:Report",
+                "inflexa:threadId": "t-report"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-17": {
+                "prov:startTime": "2023-11-14T22:18:37+00:00",
+                "prov:endTime": "2023-11-14T22:18:37+00:00",
+                "prov:type": "inflexa:SetReportTitle",
+                "inflexa:threadId": "t-report",
+                "inflexa:title": "Golden Report",
+                "inflexa:phiFilter": "keep-all"
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-17",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "_:id2": {
+                "prov:activity": "inflexa:action-chat-t-chat-17",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "used": {
+              "_:id3": {
+                "prov:activity": "inflexa:action-chat-t-chat-17",
+                "prov:entity": "inflexa:report-m4vsy1xm0cwf",
+                "prov:time": "2023-11-14T22:18:37+00:00"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/18",
+          "scope": "chat:t-chat",
+          "order": 18,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:report-m4vsy1xm0cwf": {
+                "prov:type": "inflexa:Report",
+                "inflexa:threadId": "t-report"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-18": {
+                "prov:startTime": "2023-11-14T22:18:38+00:00",
+                "prov:endTime": "2023-11-14T22:18:38+00:00",
+                "prov:type": "inflexa:RunReportDerivation",
+                "inflexa:threadId": "t-report",
+                "inflexa:outputPath": "reports/t-report/tables/counts.csv",
+                "inflexa:outputHash": "sha256:111",
+                "inflexa:scriptHash": "sha256:222",
+                "inflexa:source": [
+                  "runs/r1/s1/output/result.csv|sha256:bbb",
+                  "data/inputs/counts.csv|sha256:aaa"
+                ]
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-18",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "_:id2": {
+                "prov:activity": "inflexa:action-chat-t-chat-18",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "used": {
+              "_:id3": {
+                "prov:activity": "inflexa:action-chat-t-chat-18",
+                "prov:entity": "inflexa:report-m4vsy1xm0cwf",
+                "prov:time": "2023-11-14T22:18:38+00:00"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/19",
+          "scope": "chat:t-chat",
+          "order": 19,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:report-m4vsy1xm0cwf": {
+                "prov:type": "inflexa:Report",
+                "inflexa:threadId": "t-report"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-19": {
+                "prov:startTime": "2023-11-14T22:18:39+00:00",
+                "prov:endTime": "2023-11-14T22:18:39+00:00",
+                "prov:type": "inflexa:PreviewReport",
+                "inflexa:threadId": "t-report",
+                "inflexa:documentHash": "sha256:333"
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-19",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "_:id2": {
+                "prov:activity": "inflexa:action-chat-t-chat-19",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "used": {
+              "_:id3": {
+                "prov:activity": "inflexa:action-chat-t-chat-19",
+                "prov:entity": "inflexa:report-m4vsy1xm0cwf",
+                "prov:time": "2023-11-14T22:18:39+00:00"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/20",
+          "scope": "chat:t-chat",
+          "order": 20,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:report-m4vsy1xm0cwf": {
+                "prov:type": "inflexa:Report",
+                "inflexa:threadId": "t-report"
+              },
+              "inflexa:report-version-1ebkcvsv7flfc": {
+                "prov:type": "inflexa:ReportVersion",
+                "inflexa:versionId": "v-1",
+                "inflexa:threadId": "t-report"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-20": {
+                "prov:startTime": "2023-11-14T22:18:40+00:00",
+                "prov:endTime": "2023-11-14T22:18:40+00:00",
+                "prov:type": "inflexa:RecordReportVersion",
+                "inflexa:threadId": "t-report",
+                "inflexa:versionId": "v-1",
+                "inflexa:replaced": false
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-20",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "_:id2": {
+                "prov:activity": "inflexa:action-chat-t-chat-20",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "used": {
+              "_:id3": {
+                "prov:activity": "inflexa:action-chat-t-chat-20",
+                "prov:entity": "inflexa:report-m4vsy1xm0cwf",
+                "prov:time": "2023-11-14T22:18:40+00:00"
+              }
+            },
+            "wasGeneratedBy": {
+              "_:id4": {
+                "prov:entity": "inflexa:report-version-1ebkcvsv7flfc",
+                "prov:activity": "inflexa:action-chat-t-chat-20",
+                "prov:time": "2023-11-14T22:18:40+00:00"
+              }
+            },
+            "wasAttributedTo": {
+              "_:id5": {
+                "prov:entity": "inflexa:report-version-1ebkcvsv7flfc",
+                "prov:agent": "inflexa:agent-user-u-42"
+              }
+            },
+            "specializationOf": {
+              "_:id6": {
+                "prov:specificEntity": "inflexa:report-version-1ebkcvsv7flfc",
+                "prov:generalEntity": "inflexa:report-m4vsy1xm0cwf"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/21",
+          "scope": "chat:t-chat",
+          "order": 21,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-21": {
+                "prov:startTime": "2023-11-14T22:13:19.900000+00:00",
+                "prov:endTime": "2023-11-14T22:13:19.900000+00:00",
+                "prov:type": "inflexa:ApprovePlan",
+                "inflexa:threadId": "t-chat",
+                "inflexa:planId": "pln-0000000a",
+                "inflexa:runId": "r1"
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-21",
+                "prov:agent": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasInformedBy": {
+              "inflexa:informed-approval-r1": {
+                "prov:informed": "inflexa:run-r1",
+                "prov:informant": "inflexa:action-chat-t-chat-21"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/22",
+          "scope": "chat:t-chat",
+          "order": 22,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-id-3pqktgh9zwzj3": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "/project/s1/downloads/github.com/acme/pipelines@0a1b2c3d/rnaseq/de.R",
+                "inflexa:hash": "sha256:444",
+                "inflexa:version": "version:1",
+                "inflexa:size": {
+                  "$": "30",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "download"
+              },
+              "inflexa:commit-2x5kfah4osx9o": {
+                "prov:type": "inflexa:RepositoryCommit",
+                "prov:label": "github.com/acme/pipelines@0a1b2c3d",
+                "inflexa:host": "github.com",
+                "inflexa:repository": "acme/pipelines",
+                "inflexa:commit": "0a1b2c3d"
+              },
+              "inflexa:file-id-uoqadkonwub2": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "/project/s1/downloads/GSE1/GSE1.txt.gz",
+                "inflexa:hash": "sha256:555",
+                "inflexa:version": "version:1",
+                "inflexa:size": {
+                  "$": "3000000000",
+                  "type": "xsd:long"
+                },
+                "inflexa:producer": "download"
+              },
+              "inflexa:source-id-uoqadkonwub2": {
+                "prov:type": "inflexa:DownloadSource",
+                "prov:label": "https://example.org/GSE1/GSE1.txt.gz",
+                "inflexa:url": "https://example.org/GSE1/GSE1.txt.gz",
+                "inflexa:accession": "GSE1",
+                "inflexa:phiFilter": "keep-all"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:download-3330mbngpgedj": {
+                "prov:type": "inflexa:Download",
+                "inflexa:invocationId": "call-download",
+                "inflexa:threadId": "t-chat"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-download-3330mbngpgedj-1xm0j4kat8pcu": {
+                "prov:activity": "inflexa:download-3330mbngpgedj",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "inflexa:assoc-download-3330mbngpgedj-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:download-3330mbngpgedj",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-id-3pqktgh9zwzj3-2orkxj58netce": {
+                "prov:entity": "inflexa:file-id-3pqktgh9zwzj3",
+                "prov:activity": "inflexa:download-3330mbngpgedj"
+              },
+              "inflexa:gen-id-uoqadkonwub2-2orkxj58netce": {
+                "prov:entity": "inflexa:file-id-uoqadkonwub2",
+                "prov:activity": "inflexa:download-3330mbngpgedj"
+              }
+            },
+            "wasAttributedTo": {
+              "inflexa:attr-id-3pqktgh9zwzj3-1xm0j4kat8pcu": {
+                "prov:entity": "inflexa:file-id-3pqktgh9zwzj3",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "inflexa:attr-id-uoqadkonwub2-1xm0j4kat8pcu": {
+                "prov:entity": "inflexa:file-id-uoqadkonwub2",
+                "prov:agent": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-source-id-3pqktgh9zwzj3-1kwefv85lsq6e": {
+                "prov:generatedEntity": "inflexa:file-id-3pqktgh9zwzj3",
+                "prov:usedEntity": "inflexa:commit-2x5kfah4osx9o",
+                "inflexa:repositoryPath": "rnaseq/de.R"
+              },
+              "inflexa:deriv-id-3pqktgh9zwzj3": {
+                "prov:generatedEntity": "inflexa:file-id-3pqktgh9zwzj3",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              },
+              "inflexa:deriv-source-id-uoqadkonwub2": {
+                "prov:generatedEntity": "inflexa:file-id-uoqadkonwub2",
+                "prov:usedEntity": "inflexa:source-id-uoqadkonwub2"
+              },
+              "inflexa:deriv-id-uoqadkonwub2": {
+                "prov:generatedEntity": "inflexa:file-id-uoqadkonwub2",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              }
+            }
+          }
+        }
+      ],
+      "document": "{\"actedOnBehalfOf\":{\"inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu\":{\"prov:delegate\":\"inflexa:agent-model-1j48pc6rh4s2c\",\"prov:responsible\":\"inflexa:agent-user-u-42\"},\"inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy\":{\"prov:delegate\":\"inflexa:agent-model-1j48pc6rh4s2c\",\"prov:responsible\":\"inflexa:agent-system\"}},\"activity\":{\"inflexa:action-chat-t-chat-0\":{\"prov:endTime\":\"2023-11-14T22:18:20+00:00\",\"prov:startTime\":\"2023-11-14T22:18:20+00:00\",\"prov:type\":\"inflexa:CreateAnalysis\"},\"inflexa:action-chat-t-chat-11\":{\"inflexa:sessionKind\":\"conversation\",\"inflexa:threadId\":\"t-chat\",\"prov:endTime\":\"2023-11-14T22:18:31+00:00\",\"prov:startTime\":\"2023-11-14T22:18:31+00:00\",\"prov:type\":\"inflexa:CreateSession\"},\"inflexa:action-chat-t-chat-12\":{\"inflexa:parentThreadId\":\"t-chat\",\"inflexa:sessionKind\":\"report\",\"inflexa:threadId\":\"t-report\",\"prov:endTime\":\"2023-11-14T22:18:32+00:00\",\"prov:startTime\":\"2023-11-14T22:18:32+00:00\",\"prov:type\":\"inflexa:CreateSession\"},\"inflexa:action-chat-t-chat-13\":{\"inflexa:blockId\":\"b-1\",\"inflexa:blockKind\":\"chart\",\"inflexa:threadId\":\"t-report\",\"prov:endTime\":\"2023-11-14T22:18:33+00:00\",\"prov:startTime\":\"2023-11-14T22:18:33+00:00\",\"prov:type\":\"inflexa:AddReportBlock\"},\"inflexa:action-chat-t-chat-14\":{\"inflexa:blockId\":\"b-1\",\"inflexa:blockKind\":\"chart\",\"inflexa:threadId\":\"t-report\",\"prov:endTime\":\"2023-11-14T22:18:34+00:00\",\"prov:startTime\":\"2023-11-14T22:18:34+00:00\",\"prov:type\":\"inflexa:ChangeReportBlock\"},\"inflexa:action-chat-t-chat-15\":{\"inflexa:blockId\":\"b-1\",\"inflexa:blockKind\":\"chart\",\"inflexa:threadId\":\"t-report\",\"prov:endTime\":\"2023-11-14T22:18:35+00:00\",\"prov:startTime\":\"2023-11-14T22:18:35+00:00\",\"prov:type\":\"inflexa:MoveReportBlock\"},\"inflexa:action-chat-t-chat-16\":{\"inflexa:blockId\":\"b-1\",\"inflexa:blockKind\":\"chart\",\"inflexa:threadId\":\"t-report\",\"prov:endTime\":\"2023-11-14T22:18:36+00:00\",\"prov:startTime\":\"2023-11-14T22:18:36+00:00\",\"prov:type\":\"inflexa:RemoveReportBlock\"},\"inflexa:action-chat-t-chat-17\":{\"inflexa:phiFilter\":\"keep-all\",\"inflexa:threadId\":\"t-report\",\"inflexa:title\":\"Golden Report\",\"prov:endTime\":\"2023-11-14T22:18:37+00:00\",\"prov:startTime\":\"2023-11-14T22:18:37+00:00\",\"prov:type\":\"inflexa:SetReportTitle\"},\"inflexa:action-chat-t-chat-18\":{\"inflexa:outputHash\":\"sha256:111\",\"inflexa:outputPath\":\"reports/t-report/tables/counts.csv\",\"inflexa:scriptHash\":\"sha256:222\",\"inflexa:source\":[\"runs/r1/s1/output/result.csv|sha256:bbb\",\"data/inputs/counts.csv|sha256:aaa\"],\"inflexa:threadId\":\"t-report\",\"prov:endTime\":\"2023-11-14T22:18:38+00:00\",\"prov:startTime\":\"2023-11-14T22:18:38+00:00\",\"prov:type\":\"inflexa:RunReportDerivation\"},\"inflexa:action-chat-t-chat-19\":{\"inflexa:documentHash\":\"sha256:333\",\"inflexa:threadId\":\"t-report\",\"prov:endTime\":\"2023-11-14T22:18:39+00:00\",\"prov:startTime\":\"2023-11-14T22:18:39+00:00\",\"prov:type\":\"inflexa:PreviewReport\"},\"inflexa:action-chat-t-chat-20\":{\"inflexa:replaced\":false,\"inflexa:threadId\":\"t-report\",\"inflexa:versionId\":\"v-1\",\"prov:endTime\":\"2023-11-14T22:18:40+00:00\",\"prov:startTime\":\"2023-11-14T22:18:40+00:00\",\"prov:type\":\"inflexa:RecordReportVersion\"},\"inflexa:action-chat-t-chat-21\":{\"inflexa:planId\":\"pln-0000000a\",\"inflexa:runId\":\"r1\",\"inflexa:threadId\":\"t-chat\",\"prov:endTime\":\"2023-11-14T22:13:19.900000+00:00\",\"prov:startTime\":\"2023-11-14T22:13:19.900000+00:00\",\"prov:type\":\"inflexa:ApprovePlan\"},\"inflexa:call-1jhn1c2qpy187\":{\"inflexa:invocationId\":\"call-42\",\"inflexa:threadId\":\"t-chat\",\"inflexa:tool\":\"edit_file\",\"prov:type\":\"inflexa:FileToolWrite\"},\"inflexa:call-35vou98b3seid\":{\"inflexa:invocationId\":\"call-77\",\"inflexa:tool\":\"write_file\",\"prov:type\":\"inflexa:FileToolWrite\"},\"inflexa:cmd-r1-s1-302d2bs8ad5ko\":{\"inflexa:args\":\"--seed 42 --title 'it'\\\\''s a run' ''\",\"inflexa:command\":\"python run.py\",\"inflexa:durationMs\":{\"$\":\"1200\",\"type\":\"xsd:int\"},\"inflexa:exitCode\":{\"$\":\"0\",\"type\":\"xsd:int\"},\"inflexa:phiFilter\":\"keep-all\",\"prov:type\":\"inflexa:Command\"},\"inflexa:cmd-r1-s1-3on7qauhakeey\":{\"inflexa:command\":\"Rscript analyze.R\",\"inflexa:exitCode\":{\"$\":\"1\",\"type\":\"xsd:int\"},\"inflexa:phiFilter\":\"keep-all\",\"inflexa:unresolvedScript\":\"runs/r1/s1/scripts/analyze.R\",\"prov:type\":\"inflexa:Command\"},\"inflexa:download-3330mbngpgedj\":{\"inflexa:invocationId\":\"call-download\",\"inflexa:threadId\":\"t-chat\",\"prov:type\":\"inflexa:Download\"},\"inflexa:run-r1\":{\"inflexa:durationMs\":{\"$\":\"200000\",\"type\":\"xsd:int\"},\"inflexa:phiFilter\":\"keep-all\",\"inflexa:planSummary\":\"golden plan\",\"inflexa:runId\":\"r1\",\"inflexa:status\":\"completed\",\"prov:endTime\":\"2023-11-14T22:16:40+00:00\",\"prov:startTime\":\"2023-11-14T22:13:20+00:00\",\"prov:type\":\"inflexa:Run\"},\"inflexa:step-r1-s1\":{\"inflexa:durationMs\":{\"$\":\"100000\",\"type\":\"xsd:int\"},\"inflexa:runId\":\"r1\",\"inflexa:status\":\"completed\",\"inflexa:stepId\":\"s1\",\"prov:endTime\":\"2023-11-14T22:15:00.123000+00:00\",\"prov:type\":\"inflexa:Step\"}},\"agent\":{\"inflexa:agent-model-1j48pc6rh4s2c\":{\"inflexa:model\":\"anthropic/golden-model\",\"prov:label\":\"anthropic/golden-model\",\"prov:type\":[\"prov:SoftwareAgent\",\"inflexa:Model\"]},\"inflexa:agent-system\":{\"inflexa:commit\":\"deadbeef\",\"inflexa:version\":\"1.0.0\",\"prov:label\":\"golden-host\",\"prov:type\":\"prov:SoftwareAgent\"},\"inflexa:agent-user-u-42\":{\"prov:type\":\"prov:Person\"}},\"entity\":{\"inflexa:analysis-a-golden\":{\"inflexa:name\":\"Golden Analysis\",\"inflexa:phiFilter\":\"keep-all\",\"inflexa:slug\":\"golden-analysis\",\"prov:type\":\"inflexa:Analysis\"},\"inflexa:commit-2x5kfah4osx9o\":{\"inflexa:commit\":\"0a1b2c3d\",\"inflexa:host\":\"github.com\",\"inflexa:repository\":\"acme/pipelines\",\"prov:label\":\"github.com/acme/pipelines@0a1b2c3d\",\"prov:type\":\"inflexa:RepositoryCommit\"},\"inflexa:file-18bvqsvo19q9p\":{\"inflexa:hash\":\"sha256:bbb\",\"inflexa:path\":\"runs/r1/s1/output/result.csv\",\"inflexa:producer\":\"command\",\"inflexa:size\":{\"$\":\"10\",\"type\":\"xsd:int\"},\"prov:type\":\"inflexa:File\"},\"inflexa:file-1cwlnqmo0fdyw\":{\"inflexa:hash\":\"sha256:ggg\",\"inflexa:path\":\"notes/summary.md\",\"inflexa:producer\":\"file_tool\",\"inflexa:size\":{\"$\":\"9\",\"type\":\"xsd:int\"},\"prov:type\":\"inflexa:File\"},\"inflexa:file-2cl35k0tb4udj\":{\"inflexa:fileId\":\"file-1\",\"inflexa:hash\":\"sha256:aaa\",\"inflexa:path\":\"data/inputs/counts.csv\",\"inflexa:source\":\"input\"},\"inflexa:file-2oo1fa1324nay\":{\"inflexa:hash\":\"sha256:ddd\",\"inflexa:path\":\"runs/r1/s1/logs/run.log\",\"inflexa:producer\":\"command\",\"inflexa:size\":{\"$\":\"3\",\"type\":\"xsd:int\"},\"prov:type\":\"inflexa:File\"},\"inflexa:file-c0kyjyc0bmim\":{\"inflexa:hash\":\"sha256:fff\",\"inflexa:path\":\"runs/r1/s1/output/notes.md\",\"inflexa:producer\":\"file_tool\",\"inflexa:size\":{\"$\":\"7\",\"type\":\"xsd:int\"},\"prov:type\":\"inflexa:File\"},\"inflexa:file-id-3pqktgh9zwzj3\":{\"inflexa:hash\":\"sha256:444\",\"inflexa:path\":\"/project/s1/downloads/github.com/acme/pipelines@0a1b2c3d/rnaseq/de.R\",\"inflexa:producer\":\"download\",\"inflexa:size\":{\"$\":\"30\",\"type\":\"xsd:int\"},\"inflexa:version\":\"version:1\",\"prov:type\":\"inflexa:File\"},\"inflexa:file-id-uoqadkonwub2\":{\"inflexa:hash\":\"sha256:555\",\"inflexa:path\":\"/project/s1/downloads/GSE1/GSE1.txt.gz\",\"inflexa:producer\":\"download\",\"inflexa:size\":{\"$\":\"3000000000\",\"type\":\"xsd:long\"},\"inflexa:version\":\"version:1\",\"prov:type\":\"inflexa:File\"},\"inflexa:report-m4vsy1xm0cwf\":{\"inflexa:parentThreadId\":\"t-chat\",\"inflexa:threadId\":\"t-report\",\"prov:type\":\"inflexa:Report\"},\"inflexa:report-version-1ebkcvsv7flfc\":{\"inflexa:threadId\":\"t-report\",\"inflexa:versionId\":\"v-1\",\"prov:type\":\"inflexa:ReportVersion\"},\"inflexa:source-id-uoqadkonwub2\":{\"inflexa:accession\":\"GSE1\",\"inflexa:phiFilter\":\"keep-all\",\"inflexa:url\":\"https://example.org/GSE1/GSE1.txt.gz\",\"prov:label\":\"https://example.org/GSE1/GSE1.txt.gz\",\"prov:type\":\"inflexa:DownloadSource\"}},\"prefix\":{\"inflexa\":\"https://inflexa.ai/prov#\"},\"specializationOf\":{\"_:id1\":{\"prov:generalEntity\":\"inflexa:report-m4vsy1xm0cwf\",\"prov:specificEntity\":\"inflexa:report-version-1ebkcvsv7flfc\"}},\"used\":{\"_:id2\":{\"prov:activity\":\"inflexa:action-chat-t-chat-13\",\"prov:entity\":\"inflexa:report-m4vsy1xm0cwf\",\"prov:time\":\"2023-11-14T22:18:33+00:00\"},\"_:id3\":{\"prov:activity\":\"inflexa:action-chat-t-chat-14\",\"prov:entity\":\"inflexa:report-m4vsy1xm0cwf\",\"prov:time\":\"2023-11-14T22:18:34+00:00\"},\"_:id4\":{\"prov:activity\":\"inflexa:action-chat-t-chat-15\",\"prov:entity\":\"inflexa:report-m4vsy1xm0cwf\",\"prov:time\":\"2023-11-14T22:18:35+00:00\"},\"_:id5\":{\"prov:activity\":\"inflexa:action-chat-t-chat-16\",\"prov:entity\":\"inflexa:report-m4vsy1xm0cwf\",\"prov:time\":\"2023-11-14T22:18:36+00:00\"},\"_:id6\":{\"prov:activity\":\"inflexa:action-chat-t-chat-17\",\"prov:entity\":\"inflexa:report-m4vsy1xm0cwf\",\"prov:time\":\"2023-11-14T22:18:37+00:00\"},\"_:id7\":{\"prov:activity\":\"inflexa:action-chat-t-chat-18\",\"prov:entity\":\"inflexa:report-m4vsy1xm0cwf\",\"prov:time\":\"2023-11-14T22:18:38+00:00\"},\"_:id8\":{\"prov:activity\":\"inflexa:action-chat-t-chat-19\",\"prov:entity\":\"inflexa:report-m4vsy1xm0cwf\",\"prov:time\":\"2023-11-14T22:18:39+00:00\"},\"_:id9\":{\"prov:activity\":\"inflexa:action-chat-t-chat-20\",\"prov:entity\":\"inflexa:report-m4vsy1xm0cwf\",\"prov:time\":\"2023-11-14T22:18:40+00:00\"},\"inflexa:used-cmd-r1-s1-302d2bs8ad5ko-2cl35k0tb4udj\":{\"prov:activity\":\"inflexa:cmd-r1-s1-302d2bs8ad5ko\",\"prov:entity\":\"inflexa:file-2cl35k0tb4udj\"},\"inflexa:used-cmd-r1-s1-302d2bs8ad5ko-monvuc8rxoat\":{\"prov:activity\":\"inflexa:cmd-r1-s1-302d2bs8ad5ko\",\"prov:entity\":\"inflexa:file-monvuc8rxoat\"},\"inflexa:used-input-r1-s1-2cl35k0tb4udj\":{\"prov:activity\":\"inflexa:step-r1-s1\",\"prov:entity\":\"inflexa:file-2cl35k0tb4udj\"},\"inflexa:used-run-r1\":{\"prov:activity\":\"inflexa:run-r1\",\"prov:entity\":\"inflexa:analysis-a-golden\"}},\"wasAssociatedWith\":{\"_:id10\":{\"prov:activity\":\"inflexa:action-chat-t-chat-0\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"_:id11\":{\"prov:activity\":\"inflexa:action-chat-t-chat-11\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"_:id12\":{\"prov:activity\":\"inflexa:action-chat-t-chat-11\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"_:id13\":{\"prov:activity\":\"inflexa:action-chat-t-chat-12\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"_:id14\":{\"prov:activity\":\"inflexa:action-chat-t-chat-12\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"_:id15\":{\"prov:activity\":\"inflexa:action-chat-t-chat-13\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"_:id16\":{\"prov:activity\":\"inflexa:action-chat-t-chat-13\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"_:id17\":{\"prov:activity\":\"inflexa:action-chat-t-chat-14\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"_:id18\":{\"prov:activity\":\"inflexa:action-chat-t-chat-14\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"_:id19\":{\"prov:activity\":\"inflexa:action-chat-t-chat-15\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"_:id20\":{\"prov:activity\":\"inflexa:action-chat-t-chat-15\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"_:id21\":{\"prov:activity\":\"inflexa:action-chat-t-chat-16\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"_:id22\":{\"prov:activity\":\"inflexa:action-chat-t-chat-16\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"_:id23\":{\"prov:activity\":\"inflexa:action-chat-t-chat-17\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"_:id24\":{\"prov:activity\":\"inflexa:action-chat-t-chat-17\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"_:id25\":{\"prov:activity\":\"inflexa:action-chat-t-chat-18\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"_:id26\":{\"prov:activity\":\"inflexa:action-chat-t-chat-18\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"_:id27\":{\"prov:activity\":\"inflexa:action-chat-t-chat-19\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"_:id28\":{\"prov:activity\":\"inflexa:action-chat-t-chat-19\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"_:id29\":{\"prov:activity\":\"inflexa:action-chat-t-chat-20\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"_:id30\":{\"prov:activity\":\"inflexa:action-chat-t-chat-20\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"_:id31\":{\"prov:activity\":\"inflexa:action-chat-t-chat-21\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"inflexa:assoc-call-1jhn1c2qpy187-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:call-1jhn1c2qpy187\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-call-1jhn1c2qpy187-71ngm22zaedy\":{\"prov:activity\":\"inflexa:call-1jhn1c2qpy187\",\"prov:agent\":\"inflexa:agent-system\"},\"inflexa:assoc-call-35vou98b3seid-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:call-35vou98b3seid\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-call-35vou98b3seid-71ngm22zaedy\":{\"prov:activity\":\"inflexa:call-35vou98b3seid\",\"prov:agent\":\"inflexa:agent-system\"},\"inflexa:assoc-cmd-r1-s1-302d2bs8ad5ko-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:cmd-r1-s1-302d2bs8ad5ko\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-cmd-r1-s1-302d2bs8ad5ko-71ngm22zaedy\":{\"prov:activity\":\"inflexa:cmd-r1-s1-302d2bs8ad5ko\",\"prov:agent\":\"inflexa:agent-system\"},\"inflexa:assoc-cmd-r1-s1-3on7qauhakeey-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:cmd-r1-s1-3on7qauhakeey\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-cmd-r1-s1-3on7qauhakeey-71ngm22zaedy\":{\"prov:activity\":\"inflexa:cmd-r1-s1-3on7qauhakeey\",\"prov:agent\":\"inflexa:agent-system\"},\"inflexa:assoc-download-3330mbngpgedj-1xm0j4kat8pcu\":{\"prov:activity\":\"inflexa:download-3330mbngpgedj\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"inflexa:assoc-download-3330mbngpgedj-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:download-3330mbngpgedj\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-run-r1-71ngm22zaedy\":{\"prov:activity\":\"inflexa:run-r1\",\"prov:agent\":\"inflexa:agent-system\"},\"inflexa:assoc-step-r1-s1-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:step-r1-s1\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-step-r1-s1-71ngm22zaedy\":{\"prov:activity\":\"inflexa:step-r1-s1\",\"prov:agent\":\"inflexa:agent-system\"}},\"wasAttributedTo\":{\"_:id32\":{\"prov:agent\":\"inflexa:agent-user-u-42\",\"prov:entity\":\"inflexa:analysis-a-golden\"},\"_:id33\":{\"prov:agent\":\"inflexa:agent-user-u-42\",\"prov:entity\":\"inflexa:report-m4vsy1xm0cwf\"},\"_:id34\":{\"prov:agent\":\"inflexa:agent-user-u-42\",\"prov:entity\":\"inflexa:report-version-1ebkcvsv7flfc\"},\"inflexa:attr-18bvqsvo19q9p-71ngm22zaedy\":{\"prov:agent\":\"inflexa:agent-system\",\"prov:entity\":\"inflexa:file-18bvqsvo19q9p\"},\"inflexa:attr-1cwlnqmo0fdyw-71ngm22zaedy\":{\"prov:agent\":\"inflexa:agent-system\",\"prov:entity\":\"inflexa:file-1cwlnqmo0fdyw\"},\"inflexa:attr-2oo1fa1324nay-71ngm22zaedy\":{\"prov:agent\":\"inflexa:agent-system\",\"prov:entity\":\"inflexa:file-2oo1fa1324nay\"},\"inflexa:attr-c0kyjyc0bmim-71ngm22zaedy\":{\"prov:agent\":\"inflexa:agent-system\",\"prov:entity\":\"inflexa:file-c0kyjyc0bmim\"},\"inflexa:attr-id-3pqktgh9zwzj3-1xm0j4kat8pcu\":{\"prov:agent\":\"inflexa:agent-user-u-42\",\"prov:entity\":\"inflexa:file-id-3pqktgh9zwzj3\"},\"inflexa:attr-id-uoqadkonwub2-1xm0j4kat8pcu\":{\"prov:agent\":\"inflexa:agent-user-u-42\",\"prov:entity\":\"inflexa:file-id-uoqadkonwub2\"}},\"wasDerivedFrom\":{\"inflexa:deriv-18bvqsvo19q9p\":{\"prov:generatedEntity\":\"inflexa:file-18bvqsvo19q9p\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-1cwlnqmo0fdyw\":{\"prov:generatedEntity\":\"inflexa:file-1cwlnqmo0fdyw\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-2oo1fa1324nay\":{\"prov:generatedEntity\":\"inflexa:file-2oo1fa1324nay\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-c0kyjyc0bmim\":{\"prov:generatedEntity\":\"inflexa:file-c0kyjyc0bmim\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-id-3pqktgh9zwzj3\":{\"prov:generatedEntity\":\"inflexa:file-id-3pqktgh9zwzj3\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-id-uoqadkonwub2\":{\"prov:generatedEntity\":\"inflexa:file-id-uoqadkonwub2\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-source-id-3pqktgh9zwzj3-1kwefv85lsq6e\":{\"inflexa:repositoryPath\":\"rnaseq/de.R\",\"prov:generatedEntity\":\"inflexa:file-id-3pqktgh9zwzj3\",\"prov:usedEntity\":\"inflexa:commit-2x5kfah4osx9o\"},\"inflexa:deriv-source-id-uoqadkonwub2\":{\"prov:generatedEntity\":\"inflexa:file-id-uoqadkonwub2\",\"prov:usedEntity\":\"inflexa:source-id-uoqadkonwub2\"}},\"wasGeneratedBy\":{\"_:id35\":{\"prov:activity\":\"inflexa:action-chat-t-chat-0\",\"prov:entity\":\"inflexa:analysis-a-golden\",\"prov:time\":\"2023-11-14T22:18:20+00:00\"},\"_:id36\":{\"prov:activity\":\"inflexa:action-chat-t-chat-12\",\"prov:entity\":\"inflexa:report-m4vsy1xm0cwf\",\"prov:time\":\"2023-11-14T22:18:32+00:00\"},\"_:id37\":{\"prov:activity\":\"inflexa:action-chat-t-chat-20\",\"prov:entity\":\"inflexa:report-version-1ebkcvsv7flfc\",\"prov:time\":\"2023-11-14T22:18:40+00:00\"},\"inflexa:gen-18bvqsvo19q9p\":{\"prov:activity\":\"inflexa:cmd-r1-s1-302d2bs8ad5ko\",\"prov:entity\":\"inflexa:file-18bvqsvo19q9p\"},\"inflexa:gen-1cwlnqmo0fdyw\":{\"prov:activity\":\"inflexa:call-1jhn1c2qpy187\",\"prov:entity\":\"inflexa:file-1cwlnqmo0fdyw\"},\"inflexa:gen-2oo1fa1324nay\":{\"prov:activity\":\"inflexa:step-r1-s1\",\"prov:entity\":\"inflexa:file-2oo1fa1324nay\"},\"inflexa:gen-8cpsktnfc9if\":{\"prov:activity\":\"inflexa:cmd-r1-s1-3on7qauhakeey\",\"prov:entity\":\"inflexa:file-8cpsktnfc9if\"},\"inflexa:gen-c0kyjyc0bmim\":{\"prov:activity\":\"inflexa:call-35vou98b3seid\",\"prov:entity\":\"inflexa:file-c0kyjyc0bmim\"},\"inflexa:gen-id-3pqktgh9zwzj3-2orkxj58netce\":{\"prov:activity\":\"inflexa:download-3330mbngpgedj\",\"prov:entity\":\"inflexa:file-id-3pqktgh9zwzj3\"},\"inflexa:gen-id-uoqadkonwub2-2orkxj58netce\":{\"prov:activity\":\"inflexa:download-3330mbngpgedj\",\"prov:entity\":\"inflexa:file-id-uoqadkonwub2\"},\"inflexa:gen-monvuc8rxoat\":{\"prov:activity\":\"inflexa:cmd-r1-s1-302d2bs8ad5ko\",\"prov:entity\":\"inflexa:file-monvuc8rxoat\"}},\"wasInformedBy\":{\"inflexa:informed-approval-r1\":{\"prov:informant\":\"inflexa:action-chat-t-chat-21\",\"prov:informed\":\"inflexa:run-r1\"},\"inflexa:informed-call-35vou98b3seid\":{\"prov:informant\":\"inflexa:step-r1-s1\",\"prov:informed\":\"inflexa:call-35vou98b3seid\"},\"inflexa:informed-cmd-r1-s1-302d2bs8ad5ko\":{\"prov:informant\":\"inflexa:step-r1-s1\",\"prov:informed\":\"inflexa:cmd-r1-s1-302d2bs8ad5ko\"},\"inflexa:informed-cmd-r1-s1-3on7qauhakeey\":{\"prov:informant\":\"inflexa:step-r1-s1\",\"prov:informed\":\"inflexa:cmd-r1-s1-3on7qauhakeey\"},\"inflexa:informed-r1-s1\":{\"prov:informant\":\"inflexa:run-r1\",\"prov:informed\":\"inflexa:step-r1-s1\"}}}",
+      "sha256": "8196155aa2714b6026c9b7ec91617ad9168818e261e318a06b2d134075eba34f",
+      "amended": []
+    },
+    {
+      "name": "the events that the golden history with a filter does not have",
+      "rule": "The document",
+      "entries": [
+        {
+          "eventId": "chat:t-chat/0",
+          "scope": "chat:t-chat",
+          "order": 0,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:report-m4vsy1xm0cwf": {
+                "prov:type": "inflexa:Report",
+                "inflexa:threadId": "t-report"
+              }
+            },
+            "agent": {
+              "inflexa:agent-anonymous": {
+                "prov:type": "prov:Person",
+                "prov:label": "Anonymous user"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-0": {
+                "prov:startTime": "2023-11-14T22:18:20+00:00",
+                "prov:endTime": "2023-11-14T22:18:20+00:00",
+                "prov:type": "inflexa:PreviewReport",
+                "inflexa:threadId": "t-report",
+                "inflexa:documentHash": "sha256:334"
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-0",
+                "prov:agent": "inflexa:agent-anonymous"
+              },
+              "_:id2": {
+                "prov:activity": "inflexa:action-chat-t-chat-0",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-fettyba95nl4": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-anonymous"
+              }
+            },
+            "used": {
+              "_:id3": {
+                "prov:activity": "inflexa:action-chat-t-chat-0",
+                "prov:entity": "inflexa:report-m4vsy1xm0cwf",
+                "prov:time": "2023-11-14T22:18:20+00:00"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/1",
+          "scope": "run:r1",
+          "order": 1,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:cmd-r1-s1-3gng7kheu33tg": {
+                "prov:type": "inflexa:Command",
+                "inflexa:command": "python missing.py",
+                "inflexa:exitCode": {
+                  "$": "2",
+                  "type": "xsd:int"
+                },
+                "inflexa:unresolvedScript": "runs/r1/s1/scripts/missing.py",
+                "inflexa:phiFilter": "keep-all"
+              }
+            },
+            "wasInformedBy": {
+              "inflexa:informed-cmd-r1-s1-3gng7kheu33tg": {
+                "prov:informed": "inflexa:cmd-r1-s1-3gng7kheu33tg",
+                "prov:informant": "inflexa:step-r1-s1"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-cmd-r1-s1-3gng7kheu33tg-71ngm22zaedy": {
+                "prov:activity": "inflexa:cmd-r1-s1-3gng7kheu33tg",
+                "prov:agent": "inflexa:agent-system"
+              },
+              "inflexa:assoc-cmd-r1-s1-3gng7kheu33tg-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:cmd-r1-s1-3gng7kheu33tg",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-system"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/2",
+          "scope": "run:r1",
+          "order": 2,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-3mx4ixh4sd09k": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "runs/r1/s1/scripts/deseq2.R",
+                "inflexa:hash": "sha256:777",
+                "inflexa:size": {
+                  "$": "12",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "file_tool"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:call-2jdyecrvdqpq2": {
+                "prov:type": "inflexa:FileToolWrite",
+                "inflexa:tool": "render_template",
+                "inflexa:invocationId": "call-78",
+                "inflexa:template": "tpl-deseq2-two-group@1.0.0",
+                "inflexa:templateLabel": "DESeq2, two groups",
+                "inflexa:templateSettings": "[{\"name\":\"alpha\",\"value\":0.05,\"source\":\"plan\",\"lines\":[3,9]},{\"name\":\"condition\",\"value\":\"treated\",\"source\":\"plan\"}]",
+                "inflexa:templateOverrides": "[{\"slot\":\"alpha\",\"reason\":\"a small study\"}]",
+                "inflexa:method": "deseq2",
+                "inflexa:methodLabel": "DESeq2",
+                "inflexa:snapshot": "sha256:666",
+                "inflexa:environmentMatch": "exact",
+                "inflexa:phiFilter": "keep-all"
+              }
+            },
+            "wasInformedBy": {
+              "inflexa:informed-call-2jdyecrvdqpq2": {
+                "prov:informed": "inflexa:call-2jdyecrvdqpq2",
+                "prov:informant": "inflexa:step-r1-s1"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-call-2jdyecrvdqpq2-71ngm22zaedy": {
+                "prov:activity": "inflexa:call-2jdyecrvdqpq2",
+                "prov:agent": "inflexa:agent-system"
+              },
+              "inflexa:assoc-call-2jdyecrvdqpq2-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:call-2jdyecrvdqpq2",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-system"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-3mx4ixh4sd09k": {
+                "prov:entity": "inflexa:file-3mx4ixh4sd09k",
+                "prov:activity": "inflexa:call-2jdyecrvdqpq2"
+              }
+            },
+            "wasAttributedTo": {
+              "inflexa:attr-3mx4ixh4sd09k-71ngm22zaedy": {
+                "prov:entity": "inflexa:file-3mx4ixh4sd09k",
+                "prov:agent": "inflexa:agent-system"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-3mx4ixh4sd09k": {
+                "prov:generatedEntity": "inflexa:file-3mx4ixh4sd09k",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/3",
+          "scope": "run:r1",
+          "order": 3,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-1ow6kt7j64lzk": {
+                "inflexa:path": "/project/s1/genes.gtf",
+                "inflexa:hash": "sha256:888",
+                "inflexa:source": "project",
+                "inflexa:analysisId": "a-earlier"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              }
+            },
+            "used": {
+              "inflexa:used-input-r1-s1-1ow6kt7j64lzk": {
+                "prov:activity": "inflexa:step-r1-s1",
+                "prov:entity": "inflexa:file-1ow6kt7j64lzk"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/4",
+          "scope": "chat:t-chat",
+          "order": 4,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-2l95fi27y1t2d": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "conversation-sessions/t-chat/scripts/call-script.js",
+                "inflexa:hash": "sha256:999",
+                "inflexa:size": {
+                  "$": "40",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "file_tool"
+              },
+              "inflexa:file-37vwkvk0u31hk": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "conversation-sessions/t-chat/derived/top.csv",
+                "inflexa:hash": "sha256:aa1",
+                "inflexa:size": {
+                  "$": "12",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "script"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:script-2fjwxj0d0p6jz": {
+                "prov:type": "inflexa:ScriptRun",
+                "inflexa:invocationId": "call-script",
+                "inflexa:threadId": "t-chat",
+                "inflexa:tool": [
+                  "write_derived",
+                  "read_table"
+                ],
+                "inflexa:ok": true
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-script-2fjwxj0d0p6jz-1xm0j4kat8pcu": {
+                "prov:activity": "inflexa:script-2fjwxj0d0p6jz",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "inflexa:assoc-script-2fjwxj0d0p6jz-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:script-2fjwxj0d0p6jz",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasAttributedTo": {
+              "inflexa:attr-2l95fi27y1t2d-1xm0j4kat8pcu": {
+                "prov:entity": "inflexa:file-2l95fi27y1t2d",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "inflexa:attr-37vwkvk0u31hk-1xm0j4kat8pcu": {
+                "prov:entity": "inflexa:file-37vwkvk0u31hk",
+                "prov:agent": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-2l95fi27y1t2d": {
+                "prov:generatedEntity": "inflexa:file-2l95fi27y1t2d",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              },
+              "inflexa:deriv-37vwkvk0u31hk": {
+                "prov:generatedEntity": "inflexa:file-37vwkvk0u31hk",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              }
+            },
+            "used": {
+              "inflexa:used-script-2fjwxj0d0p6jz-2l95fi27y1t2d": {
+                "prov:activity": "inflexa:script-2fjwxj0d0p6jz",
+                "prov:entity": "inflexa:file-2l95fi27y1t2d"
+              },
+              "inflexa:used-script-2fjwxj0d0p6jz-18bvqsvo19q9p": {
+                "prov:activity": "inflexa:script-2fjwxj0d0p6jz",
+                "prov:entity": "inflexa:file-18bvqsvo19q9p"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-37vwkvk0u31hk": {
+                "prov:entity": "inflexa:file-37vwkvk0u31hk",
+                "prov:activity": "inflexa:script-2fjwxj0d0p6jz"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/5",
+          "scope": "chat:t-chat",
+          "order": 5,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-id-3s0jdaaxo531y": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "/project/s1/downloads/reference.tsv",
+                "inflexa:hash": "sha256:aa2",
+                "inflexa:version": "version:1",
+                "inflexa:size": {
+                  "$": "5",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "download"
+              },
+              "inflexa:source-id-3s0jdaaxo531y": {
+                "prov:type": "inflexa:DownloadSource",
+                "prov:label": "https://example.org/reference.tsv",
+                "inflexa:url": "https://example.org/reference.tsv",
+                "inflexa:dataset": "reference",
+                "inflexa:version": "2026-01",
+                "inflexa:phiFilter": "keep-all"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:download-2wm881z351w2v": {
+                "prov:type": "inflexa:Download",
+                "inflexa:invocationId": "call-dataset",
+                "inflexa:threadId": "t-chat"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-download-2wm881z351w2v-1xm0j4kat8pcu": {
+                "prov:activity": "inflexa:download-2wm881z351w2v",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "inflexa:assoc-download-2wm881z351w2v-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:download-2wm881z351w2v",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-id-3s0jdaaxo531y-2vx9ery9nztkw": {
+                "prov:entity": "inflexa:file-id-3s0jdaaxo531y",
+                "prov:activity": "inflexa:download-2wm881z351w2v"
+              }
+            },
+            "wasAttributedTo": {
+              "inflexa:attr-id-3s0jdaaxo531y-1xm0j4kat8pcu": {
+                "prov:entity": "inflexa:file-id-3s0jdaaxo531y",
+                "prov:agent": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-source-id-3s0jdaaxo531y": {
+                "prov:generatedEntity": "inflexa:file-id-3s0jdaaxo531y",
+                "prov:usedEntity": "inflexa:source-id-3s0jdaaxo531y"
+              },
+              "inflexa:deriv-id-3s0jdaaxo531y": {
+                "prov:generatedEntity": "inflexa:file-id-3s0jdaaxo531y",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/6",
+          "scope": "chat:t-chat",
+          "order": 6,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:report-m4vsy1xm0cwf": {
+                "prov:type": "inflexa:Report",
+                "inflexa:threadId": "t-report"
+              },
+              "inflexa:report-version-xme2jf4kwqe4": {
+                "prov:type": "inflexa:ReportVersion",
+                "inflexa:versionId": "v-2",
+                "inflexa:threadId": "t-report"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-6": {
+                "prov:startTime": "2023-11-14T22:18:26+00:00",
+                "prov:endTime": "2023-11-14T22:18:26+00:00",
+                "prov:type": "inflexa:RecordReportVersion",
+                "inflexa:threadId": "t-report",
+                "inflexa:versionId": "v-2",
+                "inflexa:replaced": false
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-6",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "_:id2": {
+                "prov:activity": "inflexa:action-chat-t-chat-6",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "used": {
+              "_:id3": {
+                "prov:activity": "inflexa:action-chat-t-chat-6",
+                "prov:entity": "inflexa:report-m4vsy1xm0cwf",
+                "prov:time": "2023-11-14T22:18:26+00:00"
+              }
+            },
+            "wasGeneratedBy": {
+              "_:id4": {
+                "prov:entity": "inflexa:report-version-xme2jf4kwqe4",
+                "prov:activity": "inflexa:action-chat-t-chat-6",
+                "prov:time": "2023-11-14T22:18:26+00:00"
+              }
+            },
+            "wasAttributedTo": {
+              "_:id5": {
+                "prov:entity": "inflexa:report-version-xme2jf4kwqe4",
+                "prov:agent": "inflexa:agent-user-u-42"
+              }
+            },
+            "specializationOf": {
+              "_:id6": {
+                "prov:specificEntity": "inflexa:report-version-xme2jf4kwqe4",
+                "prov:generalEntity": "inflexa:report-m4vsy1xm0cwf"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/7",
+          "scope": "chat:t-chat",
+          "order": 7,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:report-version-xme2jf4kwqe4": {
+                "prov:type": "inflexa:ReportVersion",
+                "inflexa:versionId": "v-2",
+                "inflexa:threadId": "t-report"
+              },
+              "inflexa:report-m4vsy1xm0cwf": {
+                "prov:type": "inflexa:Report",
+                "inflexa:threadId": "t-report"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-7": {
+                "prov:startTime": "2023-11-14T22:18:27+00:00",
+                "prov:endTime": "2023-11-14T22:18:27+00:00",
+                "prov:type": "inflexa:RecordReportVersion",
+                "inflexa:threadId": "t-report",
+                "inflexa:versionId": "v-2",
+                "inflexa:replaced": true
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-7",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "_:id2": {
+                "prov:activity": "inflexa:action-chat-t-chat-7",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "used": {
+              "_:id3": {
+                "prov:activity": "inflexa:action-chat-t-chat-7",
+                "prov:entity": "inflexa:report-m4vsy1xm0cwf",
+                "prov:time": "2023-11-14T22:18:27+00:00"
+              }
+            }
+          }
+        }
+      ],
+      "document": "{\"actedOnBehalfOf\":{\"inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu\":{\"prov:delegate\":\"inflexa:agent-model-1j48pc6rh4s2c\",\"prov:responsible\":\"inflexa:agent-user-u-42\"},\"inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy\":{\"prov:delegate\":\"inflexa:agent-model-1j48pc6rh4s2c\",\"prov:responsible\":\"inflexa:agent-system\"},\"inflexa:delegation-3gu6lz5dbr6sm-fettyba95nl4\":{\"prov:delegate\":\"inflexa:agent-model-1j48pc6rh4s2c\",\"prov:responsible\":\"inflexa:agent-anonymous\"}},\"activity\":{\"inflexa:action-chat-t-chat-0\":{\"inflexa:documentHash\":\"sha256:334\",\"inflexa:threadId\":\"t-report\",\"prov:endTime\":\"2023-11-14T22:18:20+00:00\",\"prov:startTime\":\"2023-11-14T22:18:20+00:00\",\"prov:type\":\"inflexa:PreviewReport\"},\"inflexa:action-chat-t-chat-6\":{\"inflexa:replaced\":false,\"inflexa:threadId\":\"t-report\",\"inflexa:versionId\":\"v-2\",\"prov:endTime\":\"2023-11-14T22:18:26+00:00\",\"prov:startTime\":\"2023-11-14T22:18:26+00:00\",\"prov:type\":\"inflexa:RecordReportVersion\"},\"inflexa:action-chat-t-chat-7\":{\"inflexa:replaced\":true,\"inflexa:threadId\":\"t-report\",\"inflexa:versionId\":\"v-2\",\"prov:endTime\":\"2023-11-14T22:18:27+00:00\",\"prov:startTime\":\"2023-11-14T22:18:27+00:00\",\"prov:type\":\"inflexa:RecordReportVersion\"},\"inflexa:call-2jdyecrvdqpq2\":{\"inflexa:environmentMatch\":\"exact\",\"inflexa:invocationId\":\"call-78\",\"inflexa:method\":\"deseq2\",\"inflexa:methodLabel\":\"DESeq2\",\"inflexa:phiFilter\":\"keep-all\",\"inflexa:snapshot\":\"sha256:666\",\"inflexa:template\":\"tpl-deseq2-two-group@1.0.0\",\"inflexa:templateLabel\":\"DESeq2, two groups\",\"inflexa:templateOverrides\":\"[{\\\"slot\\\":\\\"alpha\\\",\\\"reason\\\":\\\"a small study\\\"}]\",\"inflexa:templateSettings\":\"[{\\\"name\\\":\\\"alpha\\\",\\\"value\\\":0.05,\\\"source\\\":\\\"plan\\\",\\\"lines\\\":[3,9]},{\\\"name\\\":\\\"condition\\\",\\\"value\\\":\\\"treated\\\",\\\"source\\\":\\\"plan\\\"}]\",\"inflexa:tool\":\"render_template\",\"prov:type\":\"inflexa:FileToolWrite\"},\"inflexa:cmd-r1-s1-3gng7kheu33tg\":{\"inflexa:command\":\"python missing.py\",\"inflexa:exitCode\":{\"$\":\"2\",\"type\":\"xsd:int\"},\"inflexa:phiFilter\":\"keep-all\",\"inflexa:unresolvedScript\":\"runs/r1/s1/scripts/missing.py\",\"prov:type\":\"inflexa:Command\"},\"inflexa:download-2wm881z351w2v\":{\"inflexa:invocationId\":\"call-dataset\",\"inflexa:threadId\":\"t-chat\",\"prov:type\":\"inflexa:Download\"},\"inflexa:script-2fjwxj0d0p6jz\":{\"inflexa:invocationId\":\"call-script\",\"inflexa:ok\":true,\"inflexa:threadId\":\"t-chat\",\"inflexa:tool\":[\"write_derived\",\"read_table\"],\"prov:type\":\"inflexa:ScriptRun\"}},\"agent\":{\"inflexa:agent-anonymous\":{\"prov:label\":\"Anonymous user\",\"prov:type\":\"prov:Person\"},\"inflexa:agent-model-1j48pc6rh4s2c\":{\"inflexa:model\":\"anthropic/golden-model\",\"prov:label\":\"anthropic/golden-model\",\"prov:type\":[\"prov:SoftwareAgent\",\"inflexa:Model\"]},\"inflexa:agent-system\":{\"inflexa:commit\":\"deadbeef\",\"inflexa:version\":\"1.0.0\",\"prov:label\":\"golden-host\",\"prov:type\":\"prov:SoftwareAgent\"},\"inflexa:agent-user-u-42\":{\"prov:type\":\"prov:Person\"}},\"entity\":{\"inflexa:analysis-a-golden\":{\"prov:type\":\"inflexa:Analysis\"},\"inflexa:file-1ow6kt7j64lzk\":{\"inflexa:analysisId\":\"a-earlier\",\"inflexa:hash\":\"sha256:888\",\"inflexa:path\":\"/project/s1/genes.gtf\",\"inflexa:source\":\"project\"},\"inflexa:file-2l95fi27y1t2d\":{\"inflexa:hash\":\"sha256:999\",\"inflexa:path\":\"conversation-sessions/t-chat/scripts/call-script.js\",\"inflexa:producer\":\"file_tool\",\"inflexa:size\":{\"$\":\"40\",\"type\":\"xsd:int\"},\"prov:type\":\"inflexa:File\"},\"inflexa:file-37vwkvk0u31hk\":{\"inflexa:hash\":\"sha256:aa1\",\"inflexa:path\":\"conversation-sessions/t-chat/derived/top.csv\",\"inflexa:producer\":\"script\",\"inflexa:size\":{\"$\":\"12\",\"type\":\"xsd:int\"},\"prov:type\":\"inflexa:File\"},\"inflexa:file-3mx4ixh4sd09k\":{\"inflexa:hash\":\"sha256:777\",\"inflexa:path\":\"runs/r1/s1/scripts/deseq2.R\",\"inflexa:producer\":\"file_tool\",\"inflexa:size\":{\"$\":\"12\",\"type\":\"xsd:int\"},\"prov:type\":\"inflexa:File\"},\"inflexa:file-id-3s0jdaaxo531y\":{\"inflexa:hash\":\"sha256:aa2\",\"inflexa:path\":\"/project/s1/downloads/reference.tsv\",\"inflexa:producer\":\"download\",\"inflexa:size\":{\"$\":\"5\",\"type\":\"xsd:int\"},\"inflexa:version\":\"version:1\",\"prov:type\":\"inflexa:File\"},\"inflexa:report-m4vsy1xm0cwf\":{\"inflexa:threadId\":\"t-report\",\"prov:type\":\"inflexa:Report\"},\"inflexa:report-version-xme2jf4kwqe4\":{\"inflexa:threadId\":\"t-report\",\"inflexa:versionId\":\"v-2\",\"prov:type\":\"inflexa:ReportVersion\"},\"inflexa:source-id-3s0jdaaxo531y\":{\"inflexa:dataset\":\"reference\",\"inflexa:phiFilter\":\"keep-all\",\"inflexa:url\":\"https://example.org/reference.tsv\",\"inflexa:version\":\"2026-01\",\"prov:label\":\"https://example.org/reference.tsv\",\"prov:type\":\"inflexa:DownloadSource\"}},\"prefix\":{\"inflexa\":\"https://inflexa.ai/prov#\"},\"specializationOf\":{\"_:id1\":{\"prov:generalEntity\":\"inflexa:report-m4vsy1xm0cwf\",\"prov:specificEntity\":\"inflexa:report-version-xme2jf4kwqe4\"}},\"used\":{\"_:id2\":{\"prov:activity\":\"inflexa:action-chat-t-chat-0\",\"prov:entity\":\"inflexa:report-m4vsy1xm0cwf\",\"prov:time\":\"2023-11-14T22:18:20+00:00\"},\"_:id3\":{\"prov:activity\":\"inflexa:action-chat-t-chat-6\",\"prov:entity\":\"inflexa:report-m4vsy1xm0cwf\",\"prov:time\":\"2023-11-14T22:18:26+00:00\"},\"_:id4\":{\"prov:activity\":\"inflexa:action-chat-t-chat-7\",\"prov:entity\":\"inflexa:report-m4vsy1xm0cwf\",\"prov:time\":\"2023-11-14T22:18:27+00:00\"},\"inflexa:used-input-r1-s1-1ow6kt7j64lzk\":{\"prov:activity\":\"inflexa:step-r1-s1\",\"prov:entity\":\"inflexa:file-1ow6kt7j64lzk\"},\"inflexa:used-script-2fjwxj0d0p6jz-18bvqsvo19q9p\":{\"prov:activity\":\"inflexa:script-2fjwxj0d0p6jz\",\"prov:entity\":\"inflexa:file-18bvqsvo19q9p\"},\"inflexa:used-script-2fjwxj0d0p6jz-2l95fi27y1t2d\":{\"prov:activity\":\"inflexa:script-2fjwxj0d0p6jz\",\"prov:entity\":\"inflexa:file-2l95fi27y1t2d\"}},\"wasAssociatedWith\":{\"_:id10\":{\"prov:activity\":\"inflexa:action-chat-t-chat-7\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"_:id5\":{\"prov:activity\":\"inflexa:action-chat-t-chat-0\",\"prov:agent\":\"inflexa:agent-anonymous\"},\"_:id6\":{\"prov:activity\":\"inflexa:action-chat-t-chat-0\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"_:id7\":{\"prov:activity\":\"inflexa:action-chat-t-chat-6\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"_:id8\":{\"prov:activity\":\"inflexa:action-chat-t-chat-6\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"_:id9\":{\"prov:activity\":\"inflexa:action-chat-t-chat-7\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-call-2jdyecrvdqpq2-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:call-2jdyecrvdqpq2\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-call-2jdyecrvdqpq2-71ngm22zaedy\":{\"prov:activity\":\"inflexa:call-2jdyecrvdqpq2\",\"prov:agent\":\"inflexa:agent-system\"},\"inflexa:assoc-cmd-r1-s1-3gng7kheu33tg-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:cmd-r1-s1-3gng7kheu33tg\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-cmd-r1-s1-3gng7kheu33tg-71ngm22zaedy\":{\"prov:activity\":\"inflexa:cmd-r1-s1-3gng7kheu33tg\",\"prov:agent\":\"inflexa:agent-system\"},\"inflexa:assoc-download-2wm881z351w2v-1xm0j4kat8pcu\":{\"prov:activity\":\"inflexa:download-2wm881z351w2v\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"inflexa:assoc-download-2wm881z351w2v-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:download-2wm881z351w2v\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-script-2fjwxj0d0p6jz-1xm0j4kat8pcu\":{\"prov:activity\":\"inflexa:script-2fjwxj0d0p6jz\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"inflexa:assoc-script-2fjwxj0d0p6jz-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:script-2fjwxj0d0p6jz\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"}},\"wasAttributedTo\":{\"_:id11\":{\"prov:agent\":\"inflexa:agent-user-u-42\",\"prov:entity\":\"inflexa:report-version-xme2jf4kwqe4\"},\"inflexa:attr-2l95fi27y1t2d-1xm0j4kat8pcu\":{\"prov:agent\":\"inflexa:agent-user-u-42\",\"prov:entity\":\"inflexa:file-2l95fi27y1t2d\"},\"inflexa:attr-37vwkvk0u31hk-1xm0j4kat8pcu\":{\"prov:agent\":\"inflexa:agent-user-u-42\",\"prov:entity\":\"inflexa:file-37vwkvk0u31hk\"},\"inflexa:attr-3mx4ixh4sd09k-71ngm22zaedy\":{\"prov:agent\":\"inflexa:agent-system\",\"prov:entity\":\"inflexa:file-3mx4ixh4sd09k\"},\"inflexa:attr-id-3s0jdaaxo531y-1xm0j4kat8pcu\":{\"prov:agent\":\"inflexa:agent-user-u-42\",\"prov:entity\":\"inflexa:file-id-3s0jdaaxo531y\"}},\"wasDerivedFrom\":{\"inflexa:deriv-2l95fi27y1t2d\":{\"prov:generatedEntity\":\"inflexa:file-2l95fi27y1t2d\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-37vwkvk0u31hk\":{\"prov:generatedEntity\":\"inflexa:file-37vwkvk0u31hk\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-3mx4ixh4sd09k\":{\"prov:generatedEntity\":\"inflexa:file-3mx4ixh4sd09k\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-id-3s0jdaaxo531y\":{\"prov:generatedEntity\":\"inflexa:file-id-3s0jdaaxo531y\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-source-id-3s0jdaaxo531y\":{\"prov:generatedEntity\":\"inflexa:file-id-3s0jdaaxo531y\",\"prov:usedEntity\":\"inflexa:source-id-3s0jdaaxo531y\"}},\"wasGeneratedBy\":{\"_:id12\":{\"prov:activity\":\"inflexa:action-chat-t-chat-6\",\"prov:entity\":\"inflexa:report-version-xme2jf4kwqe4\",\"prov:time\":\"2023-11-14T22:18:26+00:00\"},\"inflexa:gen-37vwkvk0u31hk\":{\"prov:activity\":\"inflexa:script-2fjwxj0d0p6jz\",\"prov:entity\":\"inflexa:file-37vwkvk0u31hk\"},\"inflexa:gen-3mx4ixh4sd09k\":{\"prov:activity\":\"inflexa:call-2jdyecrvdqpq2\",\"prov:entity\":\"inflexa:file-3mx4ixh4sd09k\"},\"inflexa:gen-id-3s0jdaaxo531y-2vx9ery9nztkw\":{\"prov:activity\":\"inflexa:download-2wm881z351w2v\",\"prov:entity\":\"inflexa:file-id-3s0jdaaxo531y\"}},\"wasInformedBy\":{\"inflexa:informed-call-2jdyecrvdqpq2\":{\"prov:informant\":\"inflexa:step-r1-s1\",\"prov:informed\":\"inflexa:call-2jdyecrvdqpq2\"},\"inflexa:informed-cmd-r1-s1-3gng7kheu33tg\":{\"prov:informant\":\"inflexa:step-r1-s1\",\"prov:informed\":\"inflexa:cmd-r1-s1-3gng7kheu33tg\"}}}",
+      "sha256": "02929a64ae611f6c87ff75cf74e03ff29aca98aa78b1f0c524fc6145c49639ea",
+      "amended": []
+    },
+    {
+      "name": "the events and the attributes that only a log with a filter has",
+      "rule": "The document",
+      "entries": [
+        {
+          "eventId": "run:r1/0",
+          "scope": "run:r1",
+          "order": 0,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              }
+            },
+            "activity": {
+              "inflexa:run-r1": {
+                "prov:startTime": "2023-11-14T22:13:20+00:00",
+                "prov:type": "inflexa:Run",
+                "inflexa:runId": "r1",
+                "inflexa:folder": [
+                  "/project/s1",
+                  "/project/s2"
+                ]
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-run-r1-71ngm22zaedy": {
+                "prov:activity": "inflexa:run-r1",
+                "prov:agent": "inflexa:agent-system"
+              }
+            },
+            "used": {
+              "inflexa:used-run-r1": {
+                "prov:activity": "inflexa:run-r1",
+                "prov:entity": "inflexa:analysis-a-golden"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/1",
+          "scope": "run:r1",
+          "order": 1,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-id-195grt1ds19l6": {
+                "inflexa:path": "runs/r1/s1/output/de.csv",
+                "inflexa:hash": "sha256:0000000000000000000000000000000000000000000000000000000000000b01",
+                "inflexa:analysisId": "a-golden",
+                "inflexa:runId": "r1"
+              },
+              "inflexa:file-id-2g21rfk6kvyy": {
+                "inflexa:path": "runs/r1/s1/scripts/de.R",
+                "inflexa:hash": "sha256:0000000000000000000000000000000000000000000000000000000000000b02",
+                "inflexa:analysisId": "a-golden",
+                "inflexa:runId": "r1",
+                "inflexa:version": "sha256:0000000000000000000000000000000000000000000000000000000000000b02"
+              },
+              "inflexa:file-id-mv6dgldzqth3": {
+                "inflexa:path": "/project/s1/genes.gtf",
+                "inflexa:version": "version:7",
+                "inflexa:source": "project"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:cmd-r1-s1-qy34h0fgpbi4": {
+                "prov:type": "inflexa:Command",
+                "inflexa:command": "Rscript de.R",
+                "inflexa:exitCode": {
+                  "$": "0",
+                  "type": "xsd:int"
+                },
+                "inflexa:program": [
+                  "sh",
+                  "Rscript"
+                ],
+                "inflexa:phiFilter": "keep-all"
+              }
+            },
+            "wasInformedBy": {
+              "inflexa:informed-cmd-r1-s1-qy34h0fgpbi4": {
+                "prov:informed": "inflexa:cmd-r1-s1-qy34h0fgpbi4",
+                "prov:informant": "inflexa:step-r1-s1"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-cmd-r1-s1-qy34h0fgpbi4-71ngm22zaedy": {
+                "prov:activity": "inflexa:cmd-r1-s1-qy34h0fgpbi4",
+                "prov:agent": "inflexa:agent-system"
+              },
+              "inflexa:assoc-cmd-r1-s1-qy34h0fgpbi4-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:cmd-r1-s1-qy34h0fgpbi4",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-system"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-id-195grt1ds19l6-270dxi231untl": {
+                "prov:entity": "inflexa:file-id-195grt1ds19l6",
+                "prov:activity": "inflexa:cmd-r1-s1-qy34h0fgpbi4"
+              }
+            },
+            "used": {
+              "inflexa:used-cmd-r1-s1-qy34h0fgpbi4-id-2g21rfk6kvyy-3u1mq1e7uoklt": {
+                "prov:activity": "inflexa:cmd-r1-s1-qy34h0fgpbi4",
+                "prov:entity": "inflexa:file-id-2g21rfk6kvyy",
+                "inflexa:version": "sha256:0000000000000000000000000000000000000000000000000000000000000b02",
+                "inflexa:digest": "sha256:0000000000000000000000000000000000000000000000000000000000000b02",
+                "prov:role": "script"
+              },
+              "inflexa:used-cmd-r1-s1-qy34h0fgpbi4-id-mv6dgldzqth3-3dnw0lm6icn9z": {
+                "prov:activity": "inflexa:cmd-r1-s1-qy34h0fgpbi4",
+                "prov:entity": "inflexa:file-id-mv6dgldzqth3",
+                "inflexa:version": "version:7",
+                "inflexa:digest": "none"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/2",
+          "scope": "run:r1",
+          "order": 2,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:cmd-r1-s1-17ck59v24ya6u": {
+                "prov:type": "inflexa:Command",
+                "inflexa:command": "ls",
+                "inflexa:exitCode": {
+                  "$": "0",
+                  "type": "xsd:int"
+                },
+                "inflexa:program": "unknown",
+                "inflexa:phiFilter": "keep-all"
+              }
+            },
+            "wasInformedBy": {
+              "inflexa:informed-cmd-r1-s1-17ck59v24ya6u": {
+                "prov:informed": "inflexa:cmd-r1-s1-17ck59v24ya6u",
+                "prov:informant": "inflexa:step-r1-s1"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-cmd-r1-s1-17ck59v24ya6u-71ngm22zaedy": {
+                "prov:activity": "inflexa:cmd-r1-s1-17ck59v24ya6u",
+                "prov:agent": "inflexa:agent-system"
+              },
+              "inflexa:assoc-cmd-r1-s1-17ck59v24ya6u-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:cmd-r1-s1-17ck59v24ya6u",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-system"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/3",
+          "scope": "run:r1",
+          "order": 3,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-id-195grt1ds19l6": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "runs/r1/s1/output/de.csv",
+                "inflexa:hash": "sha256:0000000000000000000000000000000000000000000000000000000000000b01",
+                "inflexa:analysisId": "a-golden",
+                "inflexa:runId": "r1",
+                "inflexa:size": {
+                  "$": "20",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "command"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              }
+            },
+            "wasAttributedTo": {
+              "inflexa:attr-id-195grt1ds19l6-71ngm22zaedy": {
+                "prov:entity": "inflexa:file-id-195grt1ds19l6",
+                "prov:agent": "inflexa:agent-system"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-id-195grt1ds19l6": {
+                "prov:generatedEntity": "inflexa:file-id-195grt1ds19l6",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/4",
+          "scope": "run:r1",
+          "order": 4,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-id-mv6dgldzqth3": {
+                "inflexa:path": "/project/s1/genes.gtf",
+                "inflexa:version": "version:7",
+                "inflexa:source": "project"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              }
+            },
+            "used": {
+              "inflexa:used-input-r1-s1-id-mv6dgldzqth3-3vewpycxpp39i": {
+                "prov:activity": "inflexa:step-r1-s1",
+                "prov:entity": "inflexa:file-id-mv6dgldzqth3",
+                "inflexa:version": "version:7",
+                "inflexa:ranges": "bytes=0-262143,524288-600000",
+                "inflexa:digest": "sha256:0000000000000000000000000000000000000000000000000000000000000b03"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/5",
+          "scope": "run:r1",
+          "order": 5,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-id-1v4mskhc0uijn": {
+                "inflexa:path": "/project/s1/samples.csv",
+                "inflexa:version": "unknown:r1/s1",
+                "inflexa:source": "project"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              }
+            },
+            "used": {
+              "inflexa:used-input-r1-s1-id-1v4mskhc0uijn-1ipodpq13ox2j": {
+                "prov:activity": "inflexa:step-r1-s1",
+                "prov:entity": "inflexa:file-id-1v4mskhc0uijn",
+                "inflexa:version": "unknown:r1/s1",
+                "inflexa:digest": "none",
+                "inflexa:unidentified": "version-changed"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/6",
+          "scope": "run:r1",
+          "order": 6,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              }
+            },
+            "activity": {
+              "inflexa:step-r1-s1": {
+                "prov:type": "inflexa:Step",
+                "inflexa:runId": "r1",
+                "inflexa:stepId": "s1",
+                "inflexa:reads": "complete"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/7",
+          "scope": "run:r1",
+          "order": 7,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              },
+              "inflexa:agent-model-15y5k4lv19yly": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "openai/golden-fallback",
+                "inflexa:model": "openai/golden-fallback"
+              }
+            },
+            "activity": {
+              "inflexa:step-r1-s1": {
+                "prov:endTime": "2023-11-14T22:15:00+00:00",
+                "prov:type": "inflexa:Step",
+                "inflexa:runId": "r1",
+                "inflexa:stepId": "s1",
+                "inflexa:status": "completed"
+              }
+            },
+            "wasInformedBy": {
+              "inflexa:informed-r1-s1": {
+                "prov:informed": "inflexa:step-r1-s1",
+                "prov:informant": "inflexa:run-r1"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-step-r1-s1-71ngm22zaedy": {
+                "prov:activity": "inflexa:step-r1-s1",
+                "prov:agent": "inflexa:agent-system"
+              },
+              "inflexa:assoc-step-r1-s1-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:step-r1-s1",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              },
+              "inflexa:assoc-step-r1-s1-f7fzk736ox4x": {
+                "prov:activity": "inflexa:step-r1-s1",
+                "prov:agent": "inflexa:agent-model-15y5k4lv19yly"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-system"
+              },
+              "inflexa:delegation-f7fzk736ox4x-71ngm22zaedy": {
+                "prov:delegate": "inflexa:agent-model-15y5k4lv19yly",
+                "prov:responsible": "inflexa:agent-system"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/8",
+          "scope": "chat:t-chat",
+          "order": 8,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              }
+            },
+            "activity": {
+              "inflexa:action-chat-t-chat-8": {
+                "prov:startTime": "2023-11-14T22:18:28+00:00",
+                "prov:endTime": "2023-11-14T22:18:28+00:00",
+                "prov:type": "inflexa:CreateSession",
+                "inflexa:threadId": "t-chat",
+                "inflexa:sessionKind": "conversation"
+              }
+            },
+            "wasAssociatedWith": {
+              "_:id1": {
+                "prov:activity": "inflexa:action-chat-t-chat-8",
+                "prov:agent": "inflexa:agent-user-u-42"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/9",
+          "scope": "chat:t-chat",
+          "order": 9,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-id-3uexf2n0ceuyr": {
+                "inflexa:path": "runs/r1/s1/output/report.pdf",
+                "inflexa:analysisId": "a-golden",
+                "inflexa:runId": "r1",
+                "inflexa:source": "artifact"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:call-1unbmtjqxtajd": {
+                "prov:startTime": "2023-11-14T22:16:50+00:00",
+                "prov:type": "inflexa:FileToolRead",
+                "inflexa:tool": "read_pdf",
+                "inflexa:invocationId": "call-1",
+                "inflexa:threadId": "t-chat"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-call-1unbmtjqxtajd-1xm0j4kat8pcu": {
+                "prov:activity": "inflexa:call-1unbmtjqxtajd",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "inflexa:assoc-call-1unbmtjqxtajd-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:call-1unbmtjqxtajd",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "used": {
+              "inflexa:used-call-1unbmtjqxtajd-id-3uexf2n0ceuyr-3xy40jw8nzul": {
+                "prov:activity": "inflexa:call-1unbmtjqxtajd",
+                "prov:entity": "inflexa:file-id-3uexf2n0ceuyr",
+                "inflexa:version": "version:8",
+                "inflexa:ranges": "pages=2-4",
+                "inflexa:digest": "none"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/10",
+          "scope": "run:r1",
+          "order": 10,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-id-r56s3o8bjupx": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "notes/summary.md",
+                "inflexa:hash": "sha256:0000000000000000000000000000000000000000000000000000000000000b04",
+                "inflexa:analysisId": "a-golden",
+                "inflexa:version": "sha256:0000000000000000000000000000000000000000000000000000000000000b04",
+                "inflexa:size": {
+                  "$": "9",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "file_tool"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:call-3pp1g2qnmml8u": {
+                "prov:startTime": "2023-11-14T22:17:00+00:00",
+                "prov:type": "inflexa:FileToolWrite",
+                "inflexa:tool": "write_file",
+                "inflexa:invocationId": "call-1",
+                "inflexa:threadId": "t-chat"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-call-3pp1g2qnmml8u-1xm0j4kat8pcu": {
+                "prov:activity": "inflexa:call-3pp1g2qnmml8u",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "inflexa:assoc-call-3pp1g2qnmml8u-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:call-3pp1g2qnmml8u",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-id-r56s3o8bjupx-3qo5cle6oqog": {
+                "prov:entity": "inflexa:file-id-r56s3o8bjupx",
+                "prov:activity": "inflexa:call-3pp1g2qnmml8u"
+              }
+            },
+            "wasAttributedTo": {
+              "inflexa:attr-id-r56s3o8bjupx-1xm0j4kat8pcu": {
+                "prov:entity": "inflexa:file-id-r56s3o8bjupx",
+                "prov:agent": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-id-r56s3o8bjupx": {
+                "prov:generatedEntity": "inflexa:file-id-r56s3o8bjupx",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/11",
+          "scope": "chat:t-chat",
+          "order": 11,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-id-173hvo8srndbw": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "conversation-sessions/t-chat/scripts/call-2.js",
+                "inflexa:hash": "sha256:0000000000000000000000000000000000000000000000000000000000000b05",
+                "inflexa:analysisId": "a-golden",
+                "inflexa:version": "sha256:0000000000000000000000000000000000000000000000000000000000000b05",
+                "inflexa:size": {
+                  "$": "40",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "file_tool"
+              },
+              "inflexa:file-id-mv6dgldzqth3": {
+                "inflexa:path": "/project/s1/genes.gtf",
+                "inflexa:version": "version:7",
+                "inflexa:source": "project"
+              },
+              "inflexa:file-id-rgv8hkucganz": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "conversation-sessions/t-chat/derived/genes.csv",
+                "inflexa:hash": "sha256:0000000000000000000000000000000000000000000000000000000000000b07",
+                "inflexa:analysisId": "a-golden",
+                "inflexa:version": "sha256:0000000000000000000000000000000000000000000000000000000000000b07",
+                "inflexa:size": {
+                  "$": "12",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "script"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:script-27fmgzs36eore": {
+                "prov:startTime": "2023-11-14T22:17:10+00:00",
+                "prov:type": "inflexa:ScriptRun",
+                "inflexa:invocationId": "call-2",
+                "inflexa:threadId": "t-chat",
+                "inflexa:tool": [
+                  "read_text",
+                  "write_derived"
+                ],
+                "inflexa:ok": true
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-script-27fmgzs36eore-1xm0j4kat8pcu": {
+                "prov:activity": "inflexa:script-27fmgzs36eore",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "inflexa:assoc-script-27fmgzs36eore-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:script-27fmgzs36eore",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasAttributedTo": {
+              "inflexa:attr-id-173hvo8srndbw-1xm0j4kat8pcu": {
+                "prov:entity": "inflexa:file-id-173hvo8srndbw",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "inflexa:attr-id-rgv8hkucganz-1xm0j4kat8pcu": {
+                "prov:entity": "inflexa:file-id-rgv8hkucganz",
+                "prov:agent": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-id-173hvo8srndbw": {
+                "prov:generatedEntity": "inflexa:file-id-173hvo8srndbw",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              },
+              "inflexa:deriv-id-rgv8hkucganz": {
+                "prov:generatedEntity": "inflexa:file-id-rgv8hkucganz",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              }
+            },
+            "used": {
+              "inflexa:used-script-27fmgzs36eore-id-173hvo8srndbw-i3x1s4qz049i": {
+                "prov:activity": "inflexa:script-27fmgzs36eore",
+                "prov:entity": "inflexa:file-id-173hvo8srndbw",
+                "inflexa:version": "sha256:0000000000000000000000000000000000000000000000000000000000000b05",
+                "inflexa:digest": "sha256:0000000000000000000000000000000000000000000000000000000000000b05",
+                "prov:role": "script"
+              },
+              "inflexa:used-script-27fmgzs36eore-id-mv6dgldzqth3-2f6k0myzv02ck": {
+                "prov:activity": "inflexa:script-27fmgzs36eore",
+                "prov:entity": "inflexa:file-id-mv6dgldzqth3",
+                "inflexa:version": "version:7",
+                "inflexa:ranges": "bytes=0-9",
+                "inflexa:digest": "sha256:0000000000000000000000000000000000000000000000000000000000000b06"
+              },
+              "inflexa:used-script-27fmgzs36eore-id-mv6dgldzqth3-10zpoez32mk96": {
+                "prov:activity": "inflexa:script-27fmgzs36eore",
+                "prov:entity": "inflexa:file-id-mv6dgldzqth3",
+                "inflexa:version": "version:7",
+                "inflexa:ranges": "bytes=20-29",
+                "inflexa:digest": "sha256:0000000000000000000000000000000000000000000000000000000000000b08"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-id-rgv8hkucganz-llldwhb8zuo9": {
+                "prov:entity": "inflexa:file-id-rgv8hkucganz",
+                "prov:activity": "inflexa:script-27fmgzs36eore"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "chat:t-chat/12",
+          "scope": "chat:t-chat",
+          "order": 12,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-id-3s0jdaaxo531y": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "/project/s1/downloads/reference.tsv",
+                "inflexa:version": "version:1",
+                "inflexa:size": {
+                  "$": "5",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "download"
+              },
+              "inflexa:source-id-3s0jdaaxo531y": {
+                "prov:type": "inflexa:DownloadSource",
+                "prov:label": "https://example.org/reference.tsv",
+                "inflexa:url": "https://example.org/reference.tsv",
+                "inflexa:phiFilter": "keep-all"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:download-3ik1jzdl15tec": {
+                "prov:startTime": "2023-11-14T22:14:10+00:00",
+                "prov:type": "inflexa:Download",
+                "inflexa:invocationId": "call-3"
+              }
+            },
+            "wasInformedBy": {
+              "inflexa:informed-download-3ik1jzdl15tec": {
+                "prov:informed": "inflexa:download-3ik1jzdl15tec",
+                "prov:informant": "inflexa:step-r1-s1"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-download-3ik1jzdl15tec-71ngm22zaedy": {
+                "prov:activity": "inflexa:download-3ik1jzdl15tec",
+                "prov:agent": "inflexa:agent-system"
+              },
+              "inflexa:assoc-download-3ik1jzdl15tec-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:download-3ik1jzdl15tec",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-system"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-id-3s0jdaaxo531y-2lrjrynxz8btv": {
+                "prov:entity": "inflexa:file-id-3s0jdaaxo531y",
+                "prov:activity": "inflexa:download-3ik1jzdl15tec"
+              }
+            },
+            "wasAttributedTo": {
+              "inflexa:attr-id-3s0jdaaxo531y-71ngm22zaedy": {
+                "prov:entity": "inflexa:file-id-3s0jdaaxo531y",
+                "prov:agent": "inflexa:agent-system"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-source-id-3s0jdaaxo531y": {
+                "prov:generatedEntity": "inflexa:file-id-3s0jdaaxo531y",
+                "prov:usedEntity": "inflexa:source-id-3s0jdaaxo531y"
+              },
+              "inflexa:deriv-id-3s0jdaaxo531y": {
+                "prov:generatedEntity": "inflexa:file-id-3s0jdaaxo531y",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/13",
+          "scope": "run:r1",
+          "order": 13,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-id-r56s3o8bjupx": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "notes/summary.md",
+                "inflexa:hash": "sha256:0000000000000000000000000000000000000000000000000000000000000b04",
+                "inflexa:analysisId": "a-golden",
+                "inflexa:version": "sha256:0000000000000000000000000000000000000000000000000000000000000b04",
+                "inflexa:size": {
+                  "$": "9",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "file_tool"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:call-2xi2gkakls1fi": {
+                "prov:startTime": "2023-11-14T22:17:20+00:00",
+                "prov:type": "inflexa:FileToolWrite",
+                "inflexa:tool": "write_file",
+                "inflexa:invocationId": "call-1",
+                "inflexa:threadId": "t-chat"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-call-2xi2gkakls1fi-1xm0j4kat8pcu": {
+                "prov:activity": "inflexa:call-2xi2gkakls1fi",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "inflexa:assoc-call-2xi2gkakls1fi-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:call-2xi2gkakls1fi",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-id-r56s3o8bjupx-8lrtbx2q3m0u": {
+                "prov:entity": "inflexa:file-id-r56s3o8bjupx",
+                "prov:activity": "inflexa:call-2xi2gkakls1fi"
+              }
+            },
+            "wasAttributedTo": {
+              "inflexa:attr-id-r56s3o8bjupx-1xm0j4kat8pcu": {
+                "prov:entity": "inflexa:file-id-r56s3o8bjupx",
+                "prov:agent": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-id-r56s3o8bjupx": {
+                "prov:generatedEntity": "inflexa:file-id-r56s3o8bjupx",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/14",
+          "scope": "run:r1",
+          "order": 14,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-id-2n89rp4z9aa4q": {
+                "inflexa:path": "/project/s1/downloads/GSE2.txt.gz",
+                "inflexa:version": "version:2",
+                "inflexa:source": "project"
+              },
+              "inflexa:source-id-2n89rp4z9aa4q": {
+                "prov:type": "inflexa:DownloadSource",
+                "prov:label": "https://example.org/GSE2.txt.gz",
+                "inflexa:url": "https://example.org/GSE2.txt.gz",
+                "inflexa:accession": "GSE2",
+                "inflexa:phiFilter": "keep-all"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              }
+            },
+            "used": {
+              "inflexa:used-input-r1-s1-id-2n89rp4z9aa4q-267jjamfcqezj": {
+                "prov:activity": "inflexa:step-r1-s1",
+                "prov:entity": "inflexa:file-id-2n89rp4z9aa4q",
+                "inflexa:version": "version:2",
+                "inflexa:digest": "none"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-source-id-2n89rp4z9aa4q": {
+                "prov:generatedEntity": "inflexa:file-id-2n89rp4z9aa4q",
+                "prov:usedEntity": "inflexa:source-id-2n89rp4z9aa4q"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/15",
+          "scope": "run:r1",
+          "order": 15,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              },
+              "inflexa:agent-model-15y5k4lv19yly": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "openai/golden-fallback",
+                "inflexa:model": "openai/golden-fallback"
+              }
+            },
+            "activity": {
+              "inflexa:step-r1-s2": {
+                "prov:endTime": "2023-11-14T22:15:10+00:00",
+                "prov:type": "inflexa:Step",
+                "inflexa:runId": "r1",
+                "inflexa:stepId": "s2",
+                "inflexa:status": "completed",
+                "inflexa:askedModel": "anthropic/golden-model",
+                "inflexa:modelRecorded": false
+              }
+            },
+            "wasInformedBy": {
+              "inflexa:informed-r1-s2": {
+                "prov:informed": "inflexa:step-r1-s2",
+                "prov:informant": "inflexa:run-r1"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-step-r1-s2-71ngm22zaedy": {
+                "prov:activity": "inflexa:step-r1-s2",
+                "prov:agent": "inflexa:agent-system"
+              },
+              "inflexa:assoc-step-r1-s2-f7fzk736ox4x": {
+                "prov:activity": "inflexa:step-r1-s2",
+                "prov:agent": "inflexa:agent-model-15y5k4lv19yly"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-f7fzk736ox4x-71ngm22zaedy": {
+                "prov:delegate": "inflexa:agent-model-15y5k4lv19yly",
+                "prov:responsible": "inflexa:agent-system"
+              }
+            }
+          }
+        }
+      ],
+      "document": "{\"actedOnBehalfOf\":{\"inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu\":{\"prov:delegate\":\"inflexa:agent-model-1j48pc6rh4s2c\",\"prov:responsible\":\"inflexa:agent-user-u-42\"},\"inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy\":{\"prov:delegate\":\"inflexa:agent-model-1j48pc6rh4s2c\",\"prov:responsible\":\"inflexa:agent-system\"},\"inflexa:delegation-f7fzk736ox4x-71ngm22zaedy\":{\"prov:delegate\":\"inflexa:agent-model-15y5k4lv19yly\",\"prov:responsible\":\"inflexa:agent-system\"}},\"activity\":{\"inflexa:action-chat-t-chat-8\":{\"inflexa:sessionKind\":\"conversation\",\"inflexa:threadId\":\"t-chat\",\"prov:endTime\":\"2023-11-14T22:18:28+00:00\",\"prov:startTime\":\"2023-11-14T22:18:28+00:00\",\"prov:type\":\"inflexa:CreateSession\"},\"inflexa:call-1unbmtjqxtajd\":{\"inflexa:invocationId\":\"call-1\",\"inflexa:threadId\":\"t-chat\",\"inflexa:tool\":\"read_pdf\",\"prov:startTime\":\"2023-11-14T22:16:50+00:00\",\"prov:type\":\"inflexa:FileToolRead\"},\"inflexa:call-2xi2gkakls1fi\":{\"inflexa:invocationId\":\"call-1\",\"inflexa:threadId\":\"t-chat\",\"inflexa:tool\":\"write_file\",\"prov:startTime\":\"2023-11-14T22:17:20+00:00\",\"prov:type\":\"inflexa:FileToolWrite\"},\"inflexa:call-3pp1g2qnmml8u\":{\"inflexa:invocationId\":\"call-1\",\"inflexa:threadId\":\"t-chat\",\"inflexa:tool\":\"write_file\",\"prov:startTime\":\"2023-11-14T22:17:00+00:00\",\"prov:type\":\"inflexa:FileToolWrite\"},\"inflexa:cmd-r1-s1-17ck59v24ya6u\":{\"inflexa:command\":\"ls\",\"inflexa:exitCode\":{\"$\":\"0\",\"type\":\"xsd:int\"},\"inflexa:phiFilter\":\"keep-all\",\"inflexa:program\":\"unknown\",\"prov:type\":\"inflexa:Command\"},\"inflexa:cmd-r1-s1-qy34h0fgpbi4\":{\"inflexa:command\":\"Rscript de.R\",\"inflexa:exitCode\":{\"$\":\"0\",\"type\":\"xsd:int\"},\"inflexa:phiFilter\":\"keep-all\",\"inflexa:program\":[\"sh\",\"Rscript\"],\"prov:type\":\"inflexa:Command\"},\"inflexa:download-3ik1jzdl15tec\":{\"inflexa:invocationId\":\"call-3\",\"prov:startTime\":\"2023-11-14T22:14:10+00:00\",\"prov:type\":\"inflexa:Download\"},\"inflexa:run-r1\":{\"inflexa:folder\":[\"/project/s1\",\"/project/s2\"],\"inflexa:runId\":\"r1\",\"prov:startTime\":\"2023-11-14T22:13:20+00:00\",\"prov:type\":\"inflexa:Run\"},\"inflexa:script-27fmgzs36eore\":{\"inflexa:invocationId\":\"call-2\",\"inflexa:ok\":true,\"inflexa:threadId\":\"t-chat\",\"inflexa:tool\":[\"read_text\",\"write_derived\"],\"prov:startTime\":\"2023-11-14T22:17:10+00:00\",\"prov:type\":\"inflexa:ScriptRun\"},\"inflexa:step-r1-s1\":{\"inflexa:reads\":\"complete\",\"inflexa:runId\":\"r1\",\"inflexa:status\":\"completed\",\"inflexa:stepId\":\"s1\",\"prov:endTime\":\"2023-11-14T22:15:00+00:00\",\"prov:type\":\"inflexa:Step\"},\"inflexa:step-r1-s2\":{\"inflexa:askedModel\":\"anthropic/golden-model\",\"inflexa:modelRecorded\":false,\"inflexa:runId\":\"r1\",\"inflexa:status\":\"completed\",\"inflexa:stepId\":\"s2\",\"prov:endTime\":\"2023-11-14T22:15:10+00:00\",\"prov:type\":\"inflexa:Step\"}},\"agent\":{\"inflexa:agent-model-15y5k4lv19yly\":{\"inflexa:model\":\"openai/golden-fallback\",\"prov:label\":\"openai/golden-fallback\",\"prov:type\":[\"prov:SoftwareAgent\",\"inflexa:Model\"]},\"inflexa:agent-model-1j48pc6rh4s2c\":{\"inflexa:model\":\"anthropic/golden-model\",\"prov:label\":\"anthropic/golden-model\",\"prov:type\":[\"prov:SoftwareAgent\",\"inflexa:Model\"]},\"inflexa:agent-system\":{\"inflexa:commit\":\"deadbeef\",\"inflexa:version\":\"1.0.0\",\"prov:label\":\"golden-host\",\"prov:type\":\"prov:SoftwareAgent\"},\"inflexa:agent-user-u-42\":{\"prov:type\":\"prov:Person\"}},\"entity\":{\"inflexa:analysis-a-golden\":{\"prov:type\":\"inflexa:Analysis\"},\"inflexa:file-id-173hvo8srndbw\":{\"inflexa:analysisId\":\"a-golden\",\"inflexa:hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b05\",\"inflexa:path\":\"conversation-sessions/t-chat/scripts/call-2.js\",\"inflexa:producer\":\"file_tool\",\"inflexa:size\":{\"$\":\"40\",\"type\":\"xsd:int\"},\"inflexa:version\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b05\",\"prov:type\":\"inflexa:File\"},\"inflexa:file-id-195grt1ds19l6\":{\"inflexa:analysisId\":\"a-golden\",\"inflexa:hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b01\",\"inflexa:path\":\"runs/r1/s1/output/de.csv\",\"inflexa:producer\":\"command\",\"inflexa:runId\":\"r1\",\"inflexa:size\":{\"$\":\"20\",\"type\":\"xsd:int\"},\"prov:type\":\"inflexa:File\"},\"inflexa:file-id-1v4mskhc0uijn\":{\"inflexa:path\":\"/project/s1/samples.csv\",\"inflexa:source\":\"project\",\"inflexa:version\":\"unknown:r1/s1\"},\"inflexa:file-id-2g21rfk6kvyy\":{\"inflexa:analysisId\":\"a-golden\",\"inflexa:hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b02\",\"inflexa:path\":\"runs/r1/s1/scripts/de.R\",\"inflexa:runId\":\"r1\",\"inflexa:version\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b02\"},\"inflexa:file-id-2n89rp4z9aa4q\":{\"inflexa:path\":\"/project/s1/downloads/GSE2.txt.gz\",\"inflexa:source\":\"project\",\"inflexa:version\":\"version:2\"},\"inflexa:file-id-3s0jdaaxo531y\":{\"inflexa:path\":\"/project/s1/downloads/reference.tsv\",\"inflexa:producer\":\"download\",\"inflexa:size\":{\"$\":\"5\",\"type\":\"xsd:int\"},\"inflexa:version\":\"version:1\",\"prov:type\":\"inflexa:File\"},\"inflexa:file-id-3uexf2n0ceuyr\":{\"inflexa:analysisId\":\"a-golden\",\"inflexa:path\":\"runs/r1/s1/output/report.pdf\",\"inflexa:runId\":\"r1\",\"inflexa:source\":\"artifact\"},\"inflexa:file-id-mv6dgldzqth3\":{\"inflexa:path\":\"/project/s1/genes.gtf\",\"inflexa:source\":\"project\",\"inflexa:version\":\"version:7\"},\"inflexa:file-id-r56s3o8bjupx\":{\"inflexa:analysisId\":\"a-golden\",\"inflexa:hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b04\",\"inflexa:path\":\"notes/summary.md\",\"inflexa:producer\":\"file_tool\",\"inflexa:size\":{\"$\":\"9\",\"type\":\"xsd:int\"},\"inflexa:version\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b04\",\"prov:type\":\"inflexa:File\"},\"inflexa:file-id-rgv8hkucganz\":{\"inflexa:analysisId\":\"a-golden\",\"inflexa:hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b07\",\"inflexa:path\":\"conversation-sessions/t-chat/derived/genes.csv\",\"inflexa:producer\":\"script\",\"inflexa:size\":{\"$\":\"12\",\"type\":\"xsd:int\"},\"inflexa:version\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b07\",\"prov:type\":\"inflexa:File\"},\"inflexa:source-id-2n89rp4z9aa4q\":{\"inflexa:accession\":\"GSE2\",\"inflexa:phiFilter\":\"keep-all\",\"inflexa:url\":\"https://example.org/GSE2.txt.gz\",\"prov:label\":\"https://example.org/GSE2.txt.gz\",\"prov:type\":\"inflexa:DownloadSource\"},\"inflexa:source-id-3s0jdaaxo531y\":{\"inflexa:phiFilter\":\"keep-all\",\"inflexa:url\":\"https://example.org/reference.tsv\",\"prov:label\":\"https://example.org/reference.tsv\",\"prov:type\":\"inflexa:DownloadSource\"}},\"prefix\":{\"inflexa\":\"https://inflexa.ai/prov#\"},\"used\":{\"inflexa:used-call-1unbmtjqxtajd-id-3uexf2n0ceuyr-3xy40jw8nzul\":{\"inflexa:digest\":\"none\",\"inflexa:ranges\":\"pages=2-4\",\"inflexa:version\":\"version:8\",\"prov:activity\":\"inflexa:call-1unbmtjqxtajd\",\"prov:entity\":\"inflexa:file-id-3uexf2n0ceuyr\"},\"inflexa:used-cmd-r1-s1-qy34h0fgpbi4-id-2g21rfk6kvyy-3u1mq1e7uoklt\":{\"inflexa:digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b02\",\"inflexa:version\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b02\",\"prov:activity\":\"inflexa:cmd-r1-s1-qy34h0fgpbi4\",\"prov:entity\":\"inflexa:file-id-2g21rfk6kvyy\",\"prov:role\":\"script\"},\"inflexa:used-cmd-r1-s1-qy34h0fgpbi4-id-mv6dgldzqth3-3dnw0lm6icn9z\":{\"inflexa:digest\":\"none\",\"inflexa:version\":\"version:7\",\"prov:activity\":\"inflexa:cmd-r1-s1-qy34h0fgpbi4\",\"prov:entity\":\"inflexa:file-id-mv6dgldzqth3\"},\"inflexa:used-input-r1-s1-id-1v4mskhc0uijn-1ipodpq13ox2j\":{\"inflexa:digest\":\"none\",\"inflexa:unidentified\":\"version-changed\",\"inflexa:version\":\"unknown:r1/s1\",\"prov:activity\":\"inflexa:step-r1-s1\",\"prov:entity\":\"inflexa:file-id-1v4mskhc0uijn\"},\"inflexa:used-input-r1-s1-id-2n89rp4z9aa4q-267jjamfcqezj\":{\"inflexa:digest\":\"none\",\"inflexa:version\":\"version:2\",\"prov:activity\":\"inflexa:step-r1-s1\",\"prov:entity\":\"inflexa:file-id-2n89rp4z9aa4q\"},\"inflexa:used-input-r1-s1-id-mv6dgldzqth3-3vewpycxpp39i\":{\"inflexa:digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b03\",\"inflexa:ranges\":\"bytes=0-262143,524288-600000\",\"inflexa:version\":\"version:7\",\"prov:activity\":\"inflexa:step-r1-s1\",\"prov:entity\":\"inflexa:file-id-mv6dgldzqth3\"},\"inflexa:used-run-r1\":{\"prov:activity\":\"inflexa:run-r1\",\"prov:entity\":\"inflexa:analysis-a-golden\"},\"inflexa:used-script-27fmgzs36eore-id-173hvo8srndbw-i3x1s4qz049i\":{\"inflexa:digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b05\",\"inflexa:version\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b05\",\"prov:activity\":\"inflexa:script-27fmgzs36eore\",\"prov:entity\":\"inflexa:file-id-173hvo8srndbw\",\"prov:role\":\"script\"},\"inflexa:used-script-27fmgzs36eore-id-mv6dgldzqth3-10zpoez32mk96\":{\"inflexa:digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b08\",\"inflexa:ranges\":\"bytes=20-29\",\"inflexa:version\":\"version:7\",\"prov:activity\":\"inflexa:script-27fmgzs36eore\",\"prov:entity\":\"inflexa:file-id-mv6dgldzqth3\"},\"inflexa:used-script-27fmgzs36eore-id-mv6dgldzqth3-2f6k0myzv02ck\":{\"inflexa:digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000b06\",\"inflexa:ranges\":\"bytes=0-9\",\"inflexa:version\":\"version:7\",\"prov:activity\":\"inflexa:script-27fmgzs36eore\",\"prov:entity\":\"inflexa:file-id-mv6dgldzqth3\"}},\"wasAssociatedWith\":{\"_:id1\":{\"prov:activity\":\"inflexa:action-chat-t-chat-8\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"inflexa:assoc-call-1unbmtjqxtajd-1xm0j4kat8pcu\":{\"prov:activity\":\"inflexa:call-1unbmtjqxtajd\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"inflexa:assoc-call-1unbmtjqxtajd-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:call-1unbmtjqxtajd\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-call-2xi2gkakls1fi-1xm0j4kat8pcu\":{\"prov:activity\":\"inflexa:call-2xi2gkakls1fi\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"inflexa:assoc-call-2xi2gkakls1fi-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:call-2xi2gkakls1fi\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-call-3pp1g2qnmml8u-1xm0j4kat8pcu\":{\"prov:activity\":\"inflexa:call-3pp1g2qnmml8u\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"inflexa:assoc-call-3pp1g2qnmml8u-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:call-3pp1g2qnmml8u\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-cmd-r1-s1-17ck59v24ya6u-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:cmd-r1-s1-17ck59v24ya6u\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-cmd-r1-s1-17ck59v24ya6u-71ngm22zaedy\":{\"prov:activity\":\"inflexa:cmd-r1-s1-17ck59v24ya6u\",\"prov:agent\":\"inflexa:agent-system\"},\"inflexa:assoc-cmd-r1-s1-qy34h0fgpbi4-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:cmd-r1-s1-qy34h0fgpbi4\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-cmd-r1-s1-qy34h0fgpbi4-71ngm22zaedy\":{\"prov:activity\":\"inflexa:cmd-r1-s1-qy34h0fgpbi4\",\"prov:agent\":\"inflexa:agent-system\"},\"inflexa:assoc-download-3ik1jzdl15tec-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:download-3ik1jzdl15tec\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-download-3ik1jzdl15tec-71ngm22zaedy\":{\"prov:activity\":\"inflexa:download-3ik1jzdl15tec\",\"prov:agent\":\"inflexa:agent-system\"},\"inflexa:assoc-run-r1-71ngm22zaedy\":{\"prov:activity\":\"inflexa:run-r1\",\"prov:agent\":\"inflexa:agent-system\"},\"inflexa:assoc-script-27fmgzs36eore-1xm0j4kat8pcu\":{\"prov:activity\":\"inflexa:script-27fmgzs36eore\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"inflexa:assoc-script-27fmgzs36eore-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:script-27fmgzs36eore\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-step-r1-s1-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:step-r1-s1\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-step-r1-s1-71ngm22zaedy\":{\"prov:activity\":\"inflexa:step-r1-s1\",\"prov:agent\":\"inflexa:agent-system\"},\"inflexa:assoc-step-r1-s1-f7fzk736ox4x\":{\"prov:activity\":\"inflexa:step-r1-s1\",\"prov:agent\":\"inflexa:agent-model-15y5k4lv19yly\"},\"inflexa:assoc-step-r1-s2-71ngm22zaedy\":{\"prov:activity\":\"inflexa:step-r1-s2\",\"prov:agent\":\"inflexa:agent-system\"},\"inflexa:assoc-step-r1-s2-f7fzk736ox4x\":{\"prov:activity\":\"inflexa:step-r1-s2\",\"prov:agent\":\"inflexa:agent-model-15y5k4lv19yly\"}},\"wasAttributedTo\":{\"inflexa:attr-id-173hvo8srndbw-1xm0j4kat8pcu\":{\"prov:agent\":\"inflexa:agent-user-u-42\",\"prov:entity\":\"inflexa:file-id-173hvo8srndbw\"},\"inflexa:attr-id-195grt1ds19l6-71ngm22zaedy\":{\"prov:agent\":\"inflexa:agent-system\",\"prov:entity\":\"inflexa:file-id-195grt1ds19l6\"},\"inflexa:attr-id-3s0jdaaxo531y-71ngm22zaedy\":{\"prov:agent\":\"inflexa:agent-system\",\"prov:entity\":\"inflexa:file-id-3s0jdaaxo531y\"},\"inflexa:attr-id-r56s3o8bjupx-1xm0j4kat8pcu\":{\"prov:agent\":\"inflexa:agent-user-u-42\",\"prov:entity\":\"inflexa:file-id-r56s3o8bjupx\"},\"inflexa:attr-id-rgv8hkucganz-1xm0j4kat8pcu\":{\"prov:agent\":\"inflexa:agent-user-u-42\",\"prov:entity\":\"inflexa:file-id-rgv8hkucganz\"}},\"wasDerivedFrom\":{\"inflexa:deriv-id-173hvo8srndbw\":{\"prov:generatedEntity\":\"inflexa:file-id-173hvo8srndbw\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-id-195grt1ds19l6\":{\"prov:generatedEntity\":\"inflexa:file-id-195grt1ds19l6\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-id-3s0jdaaxo531y\":{\"prov:generatedEntity\":\"inflexa:file-id-3s0jdaaxo531y\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-id-r56s3o8bjupx\":{\"prov:generatedEntity\":\"inflexa:file-id-r56s3o8bjupx\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-id-rgv8hkucganz\":{\"prov:generatedEntity\":\"inflexa:file-id-rgv8hkucganz\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-source-id-2n89rp4z9aa4q\":{\"prov:generatedEntity\":\"inflexa:file-id-2n89rp4z9aa4q\",\"prov:usedEntity\":\"inflexa:source-id-2n89rp4z9aa4q\"},\"inflexa:deriv-source-id-3s0jdaaxo531y\":{\"prov:generatedEntity\":\"inflexa:file-id-3s0jdaaxo531y\",\"prov:usedEntity\":\"inflexa:source-id-3s0jdaaxo531y\"}},\"wasGeneratedBy\":{\"inflexa:gen-id-195grt1ds19l6-270dxi231untl\":{\"prov:activity\":\"inflexa:cmd-r1-s1-qy34h0fgpbi4\",\"prov:entity\":\"inflexa:file-id-195grt1ds19l6\"},\"inflexa:gen-id-3s0jdaaxo531y-2lrjrynxz8btv\":{\"prov:activity\":\"inflexa:download-3ik1jzdl15tec\",\"prov:entity\":\"inflexa:file-id-3s0jdaaxo531y\"},\"inflexa:gen-id-r56s3o8bjupx-3qo5cle6oqog\":{\"prov:activity\":\"inflexa:call-3pp1g2qnmml8u\",\"prov:entity\":\"inflexa:file-id-r56s3o8bjupx\"},\"inflexa:gen-id-r56s3o8bjupx-8lrtbx2q3m0u\":{\"prov:activity\":\"inflexa:call-2xi2gkakls1fi\",\"prov:entity\":\"inflexa:file-id-r56s3o8bjupx\"},\"inflexa:gen-id-rgv8hkucganz-llldwhb8zuo9\":{\"prov:activity\":\"inflexa:script-27fmgzs36eore\",\"prov:entity\":\"inflexa:file-id-rgv8hkucganz\"}},\"wasInformedBy\":{\"inflexa:informed-cmd-r1-s1-17ck59v24ya6u\":{\"prov:informant\":\"inflexa:step-r1-s1\",\"prov:informed\":\"inflexa:cmd-r1-s1-17ck59v24ya6u\"},\"inflexa:informed-cmd-r1-s1-qy34h0fgpbi4\":{\"prov:informant\":\"inflexa:step-r1-s1\",\"prov:informed\":\"inflexa:cmd-r1-s1-qy34h0fgpbi4\"},\"inflexa:informed-download-3ik1jzdl15tec\":{\"prov:informant\":\"inflexa:step-r1-s1\",\"prov:informed\":\"inflexa:download-3ik1jzdl15tec\"},\"inflexa:informed-r1-s1\":{\"prov:informant\":\"inflexa:run-r1\",\"prov:informed\":\"inflexa:step-r1-s1\"},\"inflexa:informed-r1-s2\":{\"prov:informant\":\"inflexa:run-r1\",\"prov:informed\":\"inflexa:step-r1-s2\"}}}",
+      "sha256": "eed4f735fe9183e88c7121bc084d49bedb90a3929c8a87309cd4cf210e84068a",
+      "amended": []
+    },
+    {
+      "name": "a host that changed its filter between two entries",
+      "rule": "The document",
+      "entries": [
+        {
+          "eventId": "chat:t-chat/0",
+          "scope": "chat:t-chat",
+          "order": 0,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-id-3s0jdaaxo531y": {
+                "prov:type": "inflexa:File",
+                "inflexa:path": "/project/s1/downloads/reference.tsv",
+                "inflexa:version": "version:1",
+                "inflexa:size": {
+                  "$": "5",
+                  "type": "xsd:int"
+                },
+                "inflexa:producer": "download"
+              },
+              "inflexa:source-id-3s0jdaaxo531y": {
+                "prov:type": "inflexa:DownloadSource",
+                "prov:label": "https://example.org/reference.tsv",
+                "inflexa:url": "https://example.org/reference.tsv",
+                "inflexa:phiFilter": "keep-all"
+              }
+            },
+            "agent": {
+              "inflexa:agent-user-u-42": {
+                "prov:type": "prov:Person"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:download-3w2y9db6zmh65": {
+                "prov:type": "inflexa:Download",
+                "inflexa:invocationId": "call-1",
+                "inflexa:threadId": "t-chat"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-download-3w2y9db6zmh65-1xm0j4kat8pcu": {
+                "prov:activity": "inflexa:download-3w2y9db6zmh65",
+                "prov:agent": "inflexa:agent-user-u-42"
+              },
+              "inflexa:assoc-download-3w2y9db6zmh65-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:download-3w2y9db6zmh65",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasGeneratedBy": {
+              "inflexa:gen-id-3s0jdaaxo531y-2uuwj9u27iegi": {
+                "prov:entity": "inflexa:file-id-3s0jdaaxo531y",
+                "prov:activity": "inflexa:download-3w2y9db6zmh65"
+              }
+            },
+            "wasAttributedTo": {
+              "inflexa:attr-id-3s0jdaaxo531y-1xm0j4kat8pcu": {
+                "prov:entity": "inflexa:file-id-3s0jdaaxo531y",
+                "prov:agent": "inflexa:agent-user-u-42"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-source-id-3s0jdaaxo531y": {
+                "prov:generatedEntity": "inflexa:file-id-3s0jdaaxo531y",
+                "prov:usedEntity": "inflexa:source-id-3s0jdaaxo531y"
+              },
+              "inflexa:deriv-id-3s0jdaaxo531y": {
+                "prov:generatedEntity": "inflexa:file-id-3s0jdaaxo531y",
+                "prov:usedEntity": "inflexa:analysis-a-golden"
+              }
+            }
+          }
+        },
+        {
+          "eventId": "run:r1/0",
+          "scope": "run:r1",
+          "order": 0,
+          "delta": {
+            "prefix": {
+              "inflexa": "https://inflexa.ai/prov#"
+            },
+            "entity": {
+              "inflexa:analysis-a-golden": {
+                "prov:type": "inflexa:Analysis"
+              },
+              "inflexa:file-id-3s0jdaaxo531y": {
+                "inflexa:path": "/project/s1/downloads/reference.tsv",
+                "inflexa:version": "version:1",
+                "inflexa:source": "project"
+              },
+              "inflexa:source-id-3s0jdaaxo531y": {
+                "prov:type": "inflexa:DownloadSource",
+                "inflexa:phiFilter": "1.2.0",
+                "inflexa:leftOut": [
+                  "inflexa:url",
+                  "prov:label"
+                ]
+              }
+            },
+            "agent": {
+              "inflexa:agent-system": {
+                "prov:type": "prov:SoftwareAgent",
+                "prov:label": "golden-host",
+                "inflexa:version": "1.0.0",
+                "inflexa:commit": "deadbeef"
+              },
+              "inflexa:agent-model-1j48pc6rh4s2c": {
+                "prov:type": [
+                  "prov:SoftwareAgent",
+                  "inflexa:Model"
+                ],
+                "prov:label": "anthropic/golden-model",
+                "inflexa:model": "anthropic/golden-model"
+              }
+            },
+            "activity": {
+              "inflexa:cmd-r1-s1-2g4o2cmdylv89": {
+                "prov:type": "inflexa:Command",
+                "inflexa:exitCode": {
+                  "$": "0",
+                  "type": "xsd:int"
+                },
+                "inflexa:program": [
+                  "Rscript",
+                  "samtools"
+                ],
+                "inflexa:phiFilter": "1.2.0",
+                "inflexa:leftOut": [
+                  "inflexa:args",
+                  "inflexa:command"
+                ]
+              }
+            },
+            "wasInformedBy": {
+              "inflexa:informed-cmd-r1-s1-2g4o2cmdylv89": {
+                "prov:informed": "inflexa:cmd-r1-s1-2g4o2cmdylv89",
+                "prov:informant": "inflexa:step-r1-s1"
+              }
+            },
+            "wasAssociatedWith": {
+              "inflexa:assoc-cmd-r1-s1-2g4o2cmdylv89-71ngm22zaedy": {
+                "prov:activity": "inflexa:cmd-r1-s1-2g4o2cmdylv89",
+                "prov:agent": "inflexa:agent-system"
+              },
+              "inflexa:assoc-cmd-r1-s1-2g4o2cmdylv89-3gu6lz5dbr6sm": {
+                "prov:activity": "inflexa:cmd-r1-s1-2g4o2cmdylv89",
+                "prov:agent": "inflexa:agent-model-1j48pc6rh4s2c"
+              }
+            },
+            "actedOnBehalfOf": {
+              "inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy": {
+                "prov:delegate": "inflexa:agent-model-1j48pc6rh4s2c",
+                "prov:responsible": "inflexa:agent-system"
+              }
+            },
+            "used": {
+              "inflexa:used-cmd-r1-s1-2g4o2cmdylv89-id-3s0jdaaxo531y-ufrzm3hfzxq4": {
+                "prov:activity": "inflexa:cmd-r1-s1-2g4o2cmdylv89",
+                "prov:entity": "inflexa:file-id-3s0jdaaxo531y",
+                "inflexa:version": "version:1",
+                "inflexa:digest": "none"
+              }
+            },
+            "wasDerivedFrom": {
+              "inflexa:deriv-source-id-3s0jdaaxo531y": {
+                "prov:generatedEntity": "inflexa:file-id-3s0jdaaxo531y",
+                "prov:usedEntity": "inflexa:source-id-3s0jdaaxo531y"
+              }
+            }
+          }
+        }
+      ],
+      "document": "{\"actedOnBehalfOf\":{\"inflexa:delegation-3gu6lz5dbr6sm-1xm0j4kat8pcu\":{\"prov:delegate\":\"inflexa:agent-model-1j48pc6rh4s2c\",\"prov:responsible\":\"inflexa:agent-user-u-42\"},\"inflexa:delegation-3gu6lz5dbr6sm-71ngm22zaedy\":{\"prov:delegate\":\"inflexa:agent-model-1j48pc6rh4s2c\",\"prov:responsible\":\"inflexa:agent-system\"}},\"activity\":{\"inflexa:cmd-r1-s1-2g4o2cmdylv89\":{\"inflexa:exitCode\":{\"$\":\"0\",\"type\":\"xsd:int\"},\"inflexa:leftOut\":[\"inflexa:args\",\"inflexa:command\"],\"inflexa:phiFilter\":\"1.2.0\",\"inflexa:program\":[\"Rscript\",\"samtools\"],\"prov:type\":\"inflexa:Command\"},\"inflexa:download-3w2y9db6zmh65\":{\"inflexa:invocationId\":\"call-1\",\"inflexa:threadId\":\"t-chat\",\"prov:type\":\"inflexa:Download\"}},\"agent\":{\"inflexa:agent-model-1j48pc6rh4s2c\":{\"inflexa:model\":\"anthropic/golden-model\",\"prov:label\":\"anthropic/golden-model\",\"prov:type\":[\"prov:SoftwareAgent\",\"inflexa:Model\"]},\"inflexa:agent-system\":{\"inflexa:commit\":\"deadbeef\",\"inflexa:version\":\"1.0.0\",\"prov:label\":\"golden-host\",\"prov:type\":\"prov:SoftwareAgent\"},\"inflexa:agent-user-u-42\":{\"prov:type\":\"prov:Person\"}},\"entity\":{\"inflexa:analysis-a-golden\":{\"prov:type\":\"inflexa:Analysis\"},\"inflexa:file-id-3s0jdaaxo531y\":{\"inflexa:path\":\"/project/s1/downloads/reference.tsv\",\"inflexa:producer\":\"download\",\"inflexa:size\":{\"$\":\"5\",\"type\":\"xsd:int\"},\"inflexa:source\":\"project\",\"inflexa:version\":\"version:1\",\"prov:type\":\"inflexa:File\"},\"inflexa:source-id-3s0jdaaxo531y\":{\"inflexa:leftOut\":[\"inflexa:url\",\"prov:label\"],\"inflexa:phiFilter\":[\"1.2.0\",\"keep-all\"],\"inflexa:url\":\"https://example.org/reference.tsv\",\"prov:label\":\"https://example.org/reference.tsv\",\"prov:type\":\"inflexa:DownloadSource\"}},\"prefix\":{\"inflexa\":\"https://inflexa.ai/prov#\"},\"used\":{\"inflexa:used-cmd-r1-s1-2g4o2cmdylv89-id-3s0jdaaxo531y-ufrzm3hfzxq4\":{\"inflexa:digest\":\"none\",\"inflexa:version\":\"version:1\",\"prov:activity\":\"inflexa:cmd-r1-s1-2g4o2cmdylv89\",\"prov:entity\":\"inflexa:file-id-3s0jdaaxo531y\"}},\"wasAssociatedWith\":{\"inflexa:assoc-cmd-r1-s1-2g4o2cmdylv89-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:cmd-r1-s1-2g4o2cmdylv89\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"},\"inflexa:assoc-cmd-r1-s1-2g4o2cmdylv89-71ngm22zaedy\":{\"prov:activity\":\"inflexa:cmd-r1-s1-2g4o2cmdylv89\",\"prov:agent\":\"inflexa:agent-system\"},\"inflexa:assoc-download-3w2y9db6zmh65-1xm0j4kat8pcu\":{\"prov:activity\":\"inflexa:download-3w2y9db6zmh65\",\"prov:agent\":\"inflexa:agent-user-u-42\"},\"inflexa:assoc-download-3w2y9db6zmh65-3gu6lz5dbr6sm\":{\"prov:activity\":\"inflexa:download-3w2y9db6zmh65\",\"prov:agent\":\"inflexa:agent-model-1j48pc6rh4s2c\"}},\"wasAttributedTo\":{\"inflexa:attr-id-3s0jdaaxo531y-1xm0j4kat8pcu\":{\"prov:agent\":\"inflexa:agent-user-u-42\",\"prov:entity\":\"inflexa:file-id-3s0jdaaxo531y\"}},\"wasDerivedFrom\":{\"inflexa:deriv-id-3s0jdaaxo531y\":{\"prov:generatedEntity\":\"inflexa:file-id-3s0jdaaxo531y\",\"prov:usedEntity\":\"inflexa:analysis-a-golden\"},\"inflexa:deriv-source-id-3s0jdaaxo531y\":{\"prov:generatedEntity\":\"inflexa:file-id-3s0jdaaxo531y\",\"prov:usedEntity\":\"inflexa:source-id-3s0jdaaxo531y\"}},\"wasGeneratedBy\":{\"inflexa:gen-id-3s0jdaaxo531y-2uuwj9u27iegi\":{\"prov:activity\":\"inflexa:download-3w2y9db6zmh65\",\"prov:entity\":\"inflexa:file-id-3s0jdaaxo531y\"}},\"wasInformedBy\":{\"inflexa:informed-cmd-r1-s1-2g4o2cmdylv89\":{\"prov:informant\":\"inflexa:step-r1-s1\",\"prov:informed\":\"inflexa:cmd-r1-s1-2g4o2cmdylv89\"}}}",
+      "sha256": "4e2f7cdf7e2e289157c29c506b3cc850793f70c2b523c66d39122951c2ae26f0",
+      "amended": []
     }
   ],
   "refuse": [

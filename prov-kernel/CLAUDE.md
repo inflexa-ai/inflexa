@@ -14,6 +14,9 @@ Inflexa PROV dialect, and nothing else:
   `ProvEvent` variants of the three families — the analysis lifecycle, the
   execution, and the session and report acts — and `applyProvEvent`. The
   event-to-statements mapping determines the document bytes, thus it is format
+- the table of the keys (`src/keys.ts`), which says if a key holds a fact, a name, or
+  a text, and the filter of the texts of a log entry (`src/phi_filter.ts`). The types
+  of the statement builders and the PHI audit read the table
 - the signing primitives (`src/signing.ts`): the chain hash, Ed25519
   sign/verify, and the `ProvSigner` seam
 - the lineage read model (`src/lineage.ts`): the node/edge model derived from
@@ -118,7 +121,11 @@ These invariants are load-bearing. Read them before you change `src/`.
    because two calls can write the same bytes to one path.
 5. **Unify is last-write-wins** (`PROV_UNIFY_OPTIONS`): a resumed run or step
    supersedes its earlier terminal outcome.
-6. **Provenance is never written unsigned.** Each signing failure surfaces as
+6. **A new key needs a line in the table of the keys.** A log entry is permanent, and a
+   key with the wrong class puts the name of a person into it. If the key can hold free
+   text, its class is `text`, and its value has the type `ProvText`. No QName and no
+   relation id of a delta comes from a text.
+7. **Provenance is never written unsigned.** Each signing failure surfaces as
    a `ProvSigningError` on the err channel.
 
 ## Error handling — neverthrow

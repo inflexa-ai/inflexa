@@ -75,7 +75,7 @@ try {
   // One event through its delta and the fold.
   const event = { type: "run_started", analysisId, actor: { kind: "anonymous" }, run: { runId: "r1", startedAtMs: 0 } };
   const fold = mod.createFoldV1();
-  fold.add({ eventId: "e1", scope: "run:r1", order: 0, delta: mod.applyProvEventDelta(model, event)._unsafeUnwrap() });
+  fold.add({ eventId: "e1", scope: "run:r1", order: 0, delta: mod.applyProvEventDelta(model, event, mod.keepAllTexts)._unsafeUnwrap() });
   if (!fold.result()._unsafeUnwrap().document.includes(`"inflexa:run-r1"`)) {
     throw new Error("the fold lost the run");
   }
@@ -83,7 +83,7 @@ try {
   // The audit of a long argument. A pattern that recurses for each character passes under bun and throws under node.
   const command = { kind: "command", command: "x", args: ["/".repeat(20_000_000)], exitCode: 0, outputs: [], inputs: [] };
   const run = { type: "command_executed", analysisId, actor: { kind: "anonymous" }, model: "v/m", step: { runId: "r1", stepId: "s1" }, command };
-  const audit = mod.auditProvPhi(JSON.stringify(mod.applyProvEventDelta(model, run)._unsafeUnwrap()));
+  const audit = mod.auditProvPhi(JSON.stringify(mod.applyProvEventDelta(model, run, mod.keepAllTexts)._unsafeUnwrap()));
   if (audit.isErr() || !audit.value.passed) {
     throw new Error("the audit of a long argument failed");
   }

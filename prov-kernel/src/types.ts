@@ -6,6 +6,17 @@
  * its own event set; the kernel owns only the representation those events append.
  */
 
+declare const isText: unique symbol;
+
+/**
+ * A free text of an event, which can hold the name of a person. A plain `string` is one, thus a caller needs no cast. The mark is
+ * for the kernel: a marked text does not compile in the name of a record, or under a key that each log keeps.
+ */
+export type ProvText = string & { readonly [isText]?: true };
+
+/** A string that no type marks as a {@link ProvText}. */
+export type Unmarked = string & { readonly [isText]?: never };
+
 /**
  * The resolved responsible agent for an action — a discriminated union so the call site states
  * *which* kind it is recording, and so the document builder reads the right fields per kind.
@@ -62,8 +73,8 @@ export type ProvActModel = {
  */
 export type ProvSubject = {
     analysisId: string;
-    name?: string;
-    slug?: string;
+    name?: ProvText;
+    slug?: ProvText;
 };
 
 /**
@@ -73,7 +84,7 @@ export type ProvRunRef = {
     /** The run's identity; the deterministic run-activity QName derives from it. */
     runId: string;
     /** The plan summary for this run, when the host supplies one. */
-    planSummary?: string;
+    planSummary?: ProvText;
     /**
      * Epoch-ms the host observed the run start, read from a replay-stable clock (e.g. DBOS's
      * checkpointed `DBOS.now()`) — the same value across every durable replay, NOT a receipt
@@ -270,14 +281,24 @@ export type ProvCommandRef = {
     kind: "command";
     callKey?: ProvCallKey;
     /** The command line the sandbox executed. */
-    command: string;
+    command: ProvText;
     /** The command's argument vector, when the collector captured one. Recorded as POSIX shell text. */
-    args?: string[];
+    args?: ProvText[];
     /** The process exit code. */
     exitCode: number;
     /** Execution duration in ms, when captured — a relative span (replay-stable), NOT an observation timestamp. */
     durationMs?: number;
-    /** The script the command ran, when it read one; resolved against the group's own outputs/inputs by the builder. */
+    /**
+     * The name of each program that ran for the command, with no folder. `unknown` when the host did not see them. Absent when the
+     * recorder does not ask. The kernel refuses the event when a name has a control character, and a program in a sandbox can select
+     * its name. Thus a host gives `unknown` for a list with such a name, else the log loses the command.
+     */
+    programs?: readonly string[] | "unknown";
+    /**
+     * The path of the script that the command ran, when it read one. The builder resolves it against the outputs and the inputs of the
+     * command. A log keeps a path that it cannot resolve, and no filter reads it. Thus a word of the command line must not be here
+     * before the host knows that the command read a file at this path.
+     */
     scriptPath?: string;
     /** The files this command wrote — its generation authority; each keys a file entity. */
     outputs: ProvFileKey[];
@@ -330,9 +351,9 @@ export type ProvTemplateRender = {
     /** The snapshot digest of the release that served the render. Absent for a template source with no releases. */
     snapshot?: string;
     /** Each setting that the script reads, with its value, where the value came from, and the 1-based lines of the script that carry it. */
-    settings: { name: string; value?: string | number | boolean | string[]; source: string; lines?: number[] }[];
+    settings: { name: string; value?: ProvText | number | boolean | ProvText[]; source: string; lines?: number[] }[];
     /** Each plan value that the agent changed, with the reason. */
-    overrides: { slot: string; reason: string }[];
+    overrides: { slot: string; reason: ProvText }[];
     /** How the installed packages matched the pins of the template. Absent when the template pins no environment. */
     environmentMatch?: string;
 };
@@ -367,12 +388,12 @@ export type ProvScriptRunRef = {
  * source entity.
  */
 export type ProvDownloadSource =
-    | { kind: "url"; url: string }
+    | { kind: "url"; url: ProvText }
     /** `accession` is the record of the repository of data that publishes the URL, for example a GEO Series. */
-    | { kind: "geo"; accession: string; url: string }
+    | { kind: "geo"; accession: string; url: ProvText }
     /** `repository` is `<owner>/<repo>`, `commit` the full SHA, and `path` the path of the file in the repository. */
     | { kind: "repository"; host: string; repository: string; commit: string; path: string }
-    | { kind: "dataset"; name: string; version: string; url: string };
+    | { kind: "dataset"; name: string; version: string; url: ProvText };
 
 /**
  * One download. Recorded as a PROV **activity** that generates each file, and each file derives from its source. A file
@@ -427,7 +448,7 @@ export type ProvReportTitleRef = {
     /** The report session whose document carries the title. */
     threadId: string;
     /** The title text the act set. */
-    title: string;
+    title: ProvText;
 };
 
 /** One `(path, content hash)` input of a derivation — the evidence a verifier mounts to make the derived file again. */

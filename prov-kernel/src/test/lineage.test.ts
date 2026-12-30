@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { ProvDocument } from "@inflexa-ai/tsprov";
 import { createProvDocumentModel, defaultProvDigest, PROV_UNIFY_OPTIONS, type ProvDocumentModel } from "../document.js";
-import { applyProvEvent, type ProvEvent } from "../events.js";
+import { applyProvEvent, applyProvEventDelta, type ProvEvent } from "../events.js";
 import { computeLineage, computeReachable, deriveLineageModel, findFileEntity, type LineageEdge, type LineageEdgeKind, type LineageModel } from "../lineage.js";
+import { keepAllTexts, type PhiFilter } from "../phi_filter.js";
 import type { ProvActor, ProvCallRef, ProvCommandRef, ProvDownloadSource, ProvFileRef, ProvModelId, ProvStepRef } from "../types.js";
 import { parseProvJson, storedDocument } from "./prov-json.js";
 
@@ -1019,6 +1020,51 @@ describe("the render of a template on a call activity", () => {
 
     test("keeps the snapshot of a source that has releases", () => {
         expect(nodeOf(renderedModel({ ...render, snapshot: "sha256:71ac" }), callQn)).toHaveProperty(["template", "snapshot"], "sha256:71ac");
+    });
+
+    test("a filter that leaves the settings out is not a template with no settings", () => {
+        const event: ProvEvent = {
+            type: "file_written",
+            analysisId: "a1",
+            actor: { kind: "system", label: "host", version: "1.0.0" },
+            model: "vendor/model",
+            generation: "call",
+            call: { ...renderCall, template: render },
+            file: { path: "a.R", hash: "sha256:01", size: 1, producer: "file_tool" },
+        };
+        const phiFilter: PhiFilter = { version: "1", decide: { ...keepAllTexts.decide, "inflexa:templateSettings": () => "leave-out" } };
+        const nodesOf = (filter: PhiFilter): LineageModel["nodes"] =>
+            deriveLineageModel(JSON.stringify(applyProvEventDelta(provModel, event, filter)._unsafeUnwrap()))._unsafeUnwrap().nodes;
+        expect(nodesOf(phiFilter).find(({ kind }) => kind === "activity")).toMatchObject({
+            template: { settings: [], overrides: render.overrides },
+            leftOut: ["inflexa:templateSettings"],
+        });
+        for (const node of nodesOf(keepAllTexts)) expect(node).not.toHaveProperty("leftOut");
+    });
+
+    test("the node of an analysis and of a source say which texts are left out", () => {
+        const event: ProvEvent = {
+            type: "input_used",
+            analysisId: "a1",
+            actor: { kind: "system", label: "host", version: "1.0.0" },
+            step: { runId: "r1", stepId: "s1" },
+            input: {
+                path: "/project/p1/a.gz",
+                identity: { version: "version:1" },
+                source: "project",
+                download: { kind: "url", url: "https://example.org/a.gz" },
+            },
+        };
+        const leaveOut = (): "leave-out" => "leave-out";
+        const decide = { ...keepAllTexts.decide, "inflexa:slug": leaveOut, "inflexa:url": leaveOut, "prov:label": leaveOut };
+        const delta = applyProvEventDelta(provModel, event, { version: "1", decide }, { name: "Trial", slug: "trial" })._unsafeUnwrap();
+        const leftOut = deriveLineageModel(JSON.stringify(delta))
+            ._unsafeUnwrap()
+            .nodes.flatMap((node) => ("leftOut" in node ? [[node.kind, node.label.replace(/-id-.*/, ""), node.leftOut]] : []));
+        expect(leftOut).toEqual([
+            ["analysis", "Trial", ["inflexa:slug"]],
+            ["file", "source", ["inflexa:url", "prov:label"]],
+        ]);
     });
 
     test("gives no template on a call that rendered nothing", () => {

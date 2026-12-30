@@ -24,14 +24,14 @@ dataset, and a program is a name.
 #### Scenario: A key that the types did not find
 
 - **WHEN** the delta of an event has a key with no line in the table, or a `prov:label` on a
-  record whose type has no line
+  record with no type or with one type that has no line
 - **THEN** `applyProvEventDelta` gives `prov_apply_failed`, and the error does not have the key
 
 ### Requirement: The host decides which texts an entry keeps
 
 `applyProvEventDelta` SHALL take a filter with a version and with one rule for each key
-that holds a text. It SHALL give each text of the delta to the rule of its key. The key
-SHALL stay only when the rule gives `keep` for each value of the key. A rule that throws
+that holds a text. A key with a text SHALL stay only when the rule of the key gives `keep` for
+each value of the key, thus the kernel can stop at the first other answer. A rule that throws
 SHALL leave the text out. The filter SHALL change no value, and it SHALL have no effect on
 a fact, a name, the name of a record, or a relation. `applyProvEvent` SHALL take no
 filter. `keepAllTexts` SHALL be a filter with the version `keep-all` that keeps each text.
@@ -69,7 +69,7 @@ the version of the filter, also when the filter keeps each text. When the filter
 text out, the record SHALL also carry `inflexa:leftOut` with each absent key, sorted. A
 record with no text SHALL carry none of the two. The version SHALL have 1 to 100 characters
 of `[A-Za-z0-9._+-]`. `applyProvEventDelta` SHALL give `prov_apply_failed` for each event
-when the version has another form.
+when the version has another form, is absent, or is no text.
 
 #### Scenario: A command on a host that keeps no text
 
@@ -77,6 +77,11 @@ when the version has another form.
   each text out
 - **THEN** its record has `inflexa:leftOut` with `inflexa:args` and `inflexa:command`, and
   `inflexa:phiFilter` `1.2.0`
+
+#### Scenario: A build that does not set the version
+
+- **WHEN** the version of the filter is `undefined`
+- **THEN** `applyProvEventDelta` gives `prov_apply_failed` for each event, also for one with no text
 
 #### Scenario: A run with no summary
 
@@ -106,8 +111,11 @@ has the address in its digest.
 The `used` relation from a command to its script, and from a script run to its script, SHALL
 carry `prov:role` `script` when the script has an identity. The role SHALL have no effect on
 the id of the relation. With no identity, the relation SHALL have no role, as in each stored
-document. A script that no output and no input names SHALL stay on the command as
-`inflexa:unresolvedScript`.
+document. The script SHALL be one path of one analysis, in each version of it. When files of more
+than one analysis have the path, only the files of the analysis of the event SHALL be the script.
+When none of them is of that analysis, none of these files SHALL be the script. A file with no
+identity that has the path SHALL always be the script. When no file is the script, the path SHALL
+stay on the command as `inflexa:unresolvedScript`.
 
 #### Scenario: A command with a script and data
 
@@ -116,6 +124,21 @@ document. A script that no output and no input names SHALL stay on the command a
 - **WHEN** `applyProvEvent` maps it
 - **THEN** the relation to `de.R` has the role `script`, and the relation to `genes.csv` has
   no role
+
+#### Scenario: Two analyses have a file with the path of the script
+
+- **WHEN** a command of the analysis `a1` reads `scripts/de.R` of `a1` and of `a2`
+- **THEN** only the relation to the file of `a1` has the role
+
+#### Scenario: Only other analyses have a file with the path of the script
+
+- **WHEN** a command of the analysis `a1` reads `scripts/de.R` of `a2` and of `a3`
+- **THEN** no relation has the role, and the command has `inflexa:unresolvedScript`
+
+#### Scenario: Two versions of the script
+
+- **WHEN** a command reads two versions of `scripts/de.R` of its analysis
+- **THEN** the relation to each version has the role
 
 #### Scenario: A script that is also an input
 
@@ -126,11 +149,13 @@ document. A script that no output and no input names SHALL stay on the command a
 ### Requirement: A command names the programs that ran
 
 A command ref SHALL take optional `programs`: a list of names, or `unknown`. The command
-activity SHALL carry each different name as a value of `inflexa:program`. An empty list SHALL
+activity SHALL carry each different name as a value of `inflexa:program`, in the order of its
+first occurrence. An empty list SHALL
 give the value `none`. The words `none` and `unknown` SHALL be a status only when they are the
 only value. With no `programs`, the activity SHALL have no such attribute. A name
-SHALL have 1 to 255 characters, with no `/` and no control character, and
-`applyProvEventDelta` SHALL give `prov_apply_failed` for another one.
+SHALL have 1 to 255 Unicode code points, with no `/` and no control character, and
+`applyProvEventDelta` SHALL give `prov_apply_failed` for another one. It SHALL also do so for a
+value that is not `unknown` and not a list of texts.
 
 #### Scenario: A pipe
 

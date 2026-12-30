@@ -1,6 +1,7 @@
 import { createProvDocumentModel } from "../document.js";
 import { applyProvEventDelta, type ProvEvent } from "../events.js";
 import type { FoldEntry } from "../fold.js";
+import { keepAllTexts, type PhiFilter } from "../phi_filter.js";
 import type { ProvActor, ProvModelId } from "../types.js";
 
 /** The events of the golden document. The golden test and the tests of the fold read them. */
@@ -138,6 +139,13 @@ export const goldenEvents: ProvEvent[] = [
     },
 ];
 
+/** The golden history in a log: a recorder gives an identity to each file that has the source of its download. */
+export const goldenLogEvents: ProvEvent[] = goldenEvents.map((event) =>
+    event.type === "files_downloaded"
+        ? { ...event, download: { ...event.download, files: event.download.files.map((file) => ({ ...file, identity: { version: "version:1" } })) } }
+        : event,
+);
+
 /** The event types and the attributes that the golden document does not have. Only the corpus of the fold holds their bytes. */
 export const otherEvents: ProvEvent[] = [
     {
@@ -168,7 +176,10 @@ export const otherEvents: ProvEvent[] = [
                 label: "DESeq2, two groups",
                 method: { id: "deseq2", label: "DESeq2" },
                 snapshot: "sha256:666",
-                settings: [{ name: "alpha", value: 0.05, source: "plan", lines: [3, 9] }],
+                settings: [
+                    { name: "alpha", value: 0.05, source: "plan", lines: [3, 9] },
+                    { name: "condition", value: "treated", source: "plan" },
+                ],
                 overrides: [{ slot: "alpha", reason: "a small study" }],
                 environmentMatch: "exact",
             },
@@ -184,7 +195,6 @@ export const otherEvents: ProvEvent[] = [
             hash: "sha256:888",
             source: "project",
             analysisId: "a-earlier",
-            download: { kind: "url", url: "https://example.org/genes.gtf" },
         },
     },
     {
@@ -212,6 +222,7 @@ export const otherEvents: ProvEvent[] = [
                 {
                     path: "/project/s1/downloads/reference.tsv",
                     hash: "sha256:aa2",
+                    identity: { version: "version:1" },
                     size: 5,
                     source: { kind: "dataset", name: "reference", version: "2026-01", url: "https://example.org/reference.tsv" },
                 },
@@ -239,6 +250,7 @@ export const logEvents: ProvEvent[] = [
             callKey: callKey("1"),
             command: "Rscript de.R",
             exitCode: 0,
+            programs: ["sh", "Rscript", "sh"],
             scriptPath: "runs/r1/s1/scripts/de.R",
             outputs: [
                 { path: "runs/r1/s1/output/de.csv", hash: "sha256:0000000000000000000000000000000000000000000000000000000000000b01", identity: madeInRun },
@@ -260,7 +272,7 @@ export const logEvents: ProvEvent[] = [
         ...bySystem,
         step,
         model,
-        command: { kind: "command", callKey: callKey("2"), command: "ls", exitCode: 0, outputs: [], inputs: [] },
+        command: { kind: "command", callKey: callKey("2"), command: "ls", exitCode: 0, programs: "unknown", outputs: [], inputs: [] },
     },
     {
         type: "file_written",
@@ -413,18 +425,84 @@ export const logEvents: ProvEvent[] = [
             producer: "file_tool",
         },
     },
+    {
+        type: "input_used",
+        ...bySystem,
+        step,
+        input: {
+            path: "/project/s1/downloads/GSE2.txt.gz",
+            identity: { version: "version:2" },
+            source: "project",
+            download: { kind: "geo", accession: "GSE2", url: "https://example.org/GSE2.txt.gz" },
+        },
+    },
+    // One model answered in place of another one, and nobody recorded a third one.
+    {
+        type: "step_completed",
+        ...bySystem,
+        model: ["openai/golden-fallback", null],
+        askedModel: model,
+        outcome: { runId: "r1", stepId: "s2", status: "completed", completedAtMs: 1_700_000_110_000 },
+    },
 ];
 
 /** The entry of an event, as a recorder makes it: the action id and the clock come from the event. */
-export function entryOf(event: ProvEvent, scope: string, order: number): FoldEntry {
+export function entryOf(event: ProvEvent, scope: string, order: number, phiFilter: PhiFilter = keepAllTexts): FoldEntry {
     const eventId = `${scope}/${String(order)}`;
     const recorder = createProvDocumentModel({
         mintActionId: () => eventId.replace(/[^a-z0-9]+/g, "-"),
         now: () => new Date(1_700_000_300_000 + order * 1000),
     });
     const names = event.type === "analysis_created" ? GOLDEN_NAMES : {};
-    return { eventId, scope, order, delta: applyProvEventDelta(recorder, event, names)._unsafeUnwrap() };
+    return { eventId, scope, order, delta: applyProvEventDelta(recorder, event, phiFilter, names)._unsafeUnwrap() };
 }
+
+const leaveOut = (): "leave-out" => "leave-out";
+/** The filter of a host whose log holds no text. */
+export const keepNoText: PhiFilter = {
+    version: "1.2.0",
+    decide: {
+        "inflexa:args": leaveOut,
+        "inflexa:command": leaveOut,
+        "inflexa:name": leaveOut,
+        "inflexa:planSummary": leaveOut,
+        "inflexa:slug": leaveOut,
+        "inflexa:templateOverrides": leaveOut,
+        "inflexa:templateSettings": leaveOut,
+        "inflexa:title": leaveOut,
+        "inflexa:url": leaveOut,
+        "prov:label": leaveOut,
+    },
+};
+
+/** A file whose download passed one filter and whose read passed another one, and a command with no text. */
+export const filterEntries = (): FoldEntry[] => {
+    const file = { path: "/project/s1/downloads/reference.tsv", identity: { version: "version:1" } } as const;
+    const source = { kind: "url", url: "https://example.org/reference.tsv" } as const;
+    const downloaded: ProvEvent = {
+        type: "files_downloaded",
+        ...byUser,
+        model,
+        download: { invocationId: "call-1", callKey: callKey("a"), threadId: "t-chat", files: [{ ...file, size: 5, source }] },
+    };
+    const executed: ProvEvent = {
+        type: "command_executed",
+        ...bySystem,
+        model,
+        step,
+        command: {
+            kind: "command",
+            callKey: callKey("b"),
+            command: "Rscript",
+            args: ["de.R"],
+            exitCode: 0,
+            programs: ["Rscript", "samtools", "samtools"],
+            outputs: [],
+            inputs: [{ ...file, source: "project", download: source }],
+        },
+    };
+    return [entryOf(downloaded, "chat:t-chat", 0), entryOf(executed, "run:r1", 0, keepNoText)];
+};
 
 const RUN_EVENTS: ReadonlySet<ProvEvent["type"]> = new Set([
     "run_started",
@@ -439,6 +517,6 @@ const RUN_EVENTS: ReadonlySet<ProvEvent["type"]> = new Set([
 const entriesOf = (events: ProvEvent[]): FoldEntry[] =>
     events.map((event, order) => entryOf(event, RUN_EVENTS.has(event.type) ? "run:r1" : "chat:t-chat", order));
 
-export const goldenEntries = (): FoldEntry[] => entriesOf(goldenEvents);
+export const goldenEntries = (): FoldEntry[] => entriesOf(goldenLogEvents);
 export const otherEntries = (): FoldEntry[] => entriesOf(otherEvents);
 export const logEntries = (): FoldEntry[] => entriesOf(logEvents);

@@ -11,13 +11,14 @@ import {
     deidentifyProvDocument,
     deriveLineageModel,
     formatPhiAuditReport,
+    keepAllTexts,
     PROV_UNIFY_OPTIONS,
     verifyAttestation,
     type ProvActor,
     type ProvEvent,
     type ProvSubject,
 } from "../index.js";
-import { goldenEvents, logEvents, otherEvents } from "./golden_history.js";
+import { goldenLogEvents, logEvents, otherEvents } from "./golden_history.js";
 import { parseProvJson, relationRecords, storedDocument } from "./prov-json.js";
 
 // The golden history as the kernel 0.12.0 stored it, with an email and an input.
@@ -268,7 +269,7 @@ describe("auditProvPhi", () => {
         const seen = new Set<string>();
         const read = new Set<string>();
         const hidden = new Set<string>();
-        for (const event of [...goldenEvents, ...otherEvents, ...logEvents]) {
+        for (const event of [...goldenLogEvents, ...otherEvents, ...logEvents]) {
             let isLast = false;
             for (let place = 0; !isLast; place++) {
                 isLast = true;
@@ -282,7 +283,7 @@ describe("auditProvPhi", () => {
                     // SAFETY: the event keeps its shape, because only one of its texts has another value. An event that is wrong now
                     // is the case under test: the kernel refuses it.
                     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- no schema of the events exists (see SAFETY)
-                    const delta = applyProvEventDelta(model, JSON.parse(changed) as ProvEvent);
+                    const delta = applyProvEventDelta(model, JSON.parse(changed) as ProvEvent, keepAllTexts);
                     if (delta.isErr()) continue;
                     const { prefix: _, ...doc } = parseProvJson(JSON.stringify(delta.value));
                     for (const section of Object.keys(doc)) {
@@ -314,6 +315,11 @@ describe("auditProvPhi", () => {
         const started = performance.now();
         expect(rulesOf(withAttribute("inflexa:command", text))).toEqual([]);
         expect(performance.now() - started).toBeLessThan(2000);
+    });
+
+    test.each(["inflexa:path", "inflexa:outputPath", "inflexa:pagePath", "inflexa:unresolvedScript"])("the allowlist examines %s", (key) => {
+        const report = auditProvPhi(withAttribute(key, "private/x.csv"), { allowedPathPrefixes: ["runs"] })._unsafeUnwrap();
+        expect(report.findings.map(({ rule }) => rule)).toEqual(["path_not_allowlisted"]);
     });
 
     test("a folder is a path for the allowlist, and the words that a run gives in its place are not", () => {
