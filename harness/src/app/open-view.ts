@@ -52,8 +52,7 @@ export function referenceRecords(references: readonly TurnReference[], inboxItem
     ];
 }
 
-function viewFromPrompt(text: string, record: NonNullable<ReturnType<typeof contextRecordOf>>): ViewTurnReference | undefined {
-    const body = text.slice(text.lastIndexOf("\n") + 1);
+function viewFromPrompt(body: string, record: NonNullable<ReturnType<typeof contextRecordOf>>): ViewTurnReference | undefined {
     if (body.length > MAX_VIEW_TEXT_CHARS) return undefined;
     try {
         const parsed = safeParseJsonAs(body, z.looseObject({}));
@@ -91,9 +90,9 @@ function viewRecordForModel(
     const texts = message.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
     if (!texts.some((text) => text.includes('"chosen":'))) return message;
     const text = texts.join("\n");
-    const view = viewFromPrompt(text, record);
-    if (view === undefined || !pathsOfReference(view).every((path) => readable.has(path))) return undefined;
     const body = text.slice(text.lastIndexOf("\n") + 1);
+    const view = viewFromPrompt(body, record);
+    if (view === undefined || !pathsOfReference(view).every((path) => readable.has(path))) return undefined;
     if (body === viewText(view)) return message;
     const checked = formatOpenView(view);
     const { providerOptions } = contextRecordMessage("open-view", checked, viewMetadata(view, paths, record.inboxItemId));

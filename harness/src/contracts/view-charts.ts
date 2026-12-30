@@ -43,7 +43,7 @@ const columnOf =
         (text === undefined ? nonEmpty.clone() : column(text)).register(columnRoles, { kind, label, help });
 
 const numbers = columnOf("number");
-const COUNT_ROWS = "Omit to count rows.";
+const COUNT_ROWS = "Omit to count rows. With it, one row per mark.";
 const pValues = (help: string, text?: string): z.ZodString => columnOf("pValue")("P value", help, text);
 const survivals = columnOf("survival");
 const categories = columnOf("category");
@@ -239,7 +239,9 @@ export const VIEW_CHARTS = {
             .strictObject({
                 type: z
                     .literal("km")
-                    .describe("With `event`, one row per subject; else finished curve in `y`. Same endpoint for both. Name it in `axes.y.title` if known."),
+                    .describe(
+                        "With `event`, one row per subject; else finished curve in `y`. Take `x` and `event` from one endpoint. Name it in `axes.y.title` if known.",
+                    ),
                 x: numbers("Time", "The time since the start of the follow-up."),
                 y: survivals("Event-free probability", "Also called survival probability, S(t).", "The event-free probability, from 0 to 1.").optional(),
                 event: groups("Event", "Whether the event occurred or the follow-up ended first.").optional(),
