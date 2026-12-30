@@ -555,27 +555,35 @@ async function openChatTurn<R extends Pick<ConversationRuntime, "chatTurns">>(
         markOpened = resolve;
     });
 
-    const settled = opts
-        .runTurn({
-            chatTurns: runtime.chatTurns,
-            session: buildChatSession(analysisId, projectId, threadId),
-            signal: controller.signal,
-            analysisId,
-            threadId,
-            messageId: body.messageId,
-            userInput: body.message,
-            references: body.references,
-            onOpened: (turnId) => {
-                startTurn({ turnId, threadId, analysisId }, new Date(), controller);
-                releaseOpening();
-                markOpened(turnId);
-            },
-        })
-        // The engine gives each failure as an outcome. A throw past it gives no sign that the opening landed.
-        .catch((cause: unknown): TurnOutcome => ({ kind: "failed", opened: false, reason: describeCause(cause) }));
+    let early: string | TurnOutcome;
+    let settled: Promise<TurnOutcome>;
+    try {
+        settled = opts
+            .runTurn({
+                chatTurns: runtime.chatTurns,
+                session: buildChatSession(analysisId, projectId, threadId),
+                signal: controller.signal,
+                analysisId,
+                threadId,
+                messageId: body.messageId,
+                userInput: body.message,
+                references: body.references,
+                onOpened: (turnId) => {
+                    startTurn({ turnId, threadId, analysisId }, new Date(), controller);
+                    releaseOpening();
+                    markOpened(turnId);
+                },
+            })
+            // The engine gives each failure as an outcome. A throw past it gives no sign that the opening landed.
+            .catch((cause: unknown): TurnOutcome => ({ kind: "failed", opened: false, reason: describeCause(cause) }));
 
-    const early = await Promise.race([opened, settled]);
-    releaseProject();
+        early = await Promise.race([opened, settled]);
+    } catch (cause) {
+        releaseOpening();
+        return internalError(c, cause, "open the chat turn");
+    } finally {
+        releaseProject();
+    }
     if (typeof early !== "string") {
         releaseOpening();
         if (early.kind !== "queued") return refusalOf(c, early);

@@ -7,6 +7,7 @@ import {
     text as clackText,
 } from "@clack/prompts";
 
+import { visibleText } from "./env.ts";
 import { shutdown } from "./shutdown.ts";
 
 // CLI-boundary helpers shared by the text command actions: print-and-exit on fatal errors,
@@ -176,10 +177,11 @@ export async function promptTextOptional(message: string, opts?: { placeholder?:
  * ONLY — never from the opentui TUI.
  */
 export async function promptSecret(message: string, opts?: { validate?: (value: string) => string | undefined }): Promise<string> {
-    if (!process.stdin.isTTY) fail(`${message}: a value is required, but stdin is not interactive — pass it via configuration instead.`);
+    const shown = visibleText(message);
+    if (!process.stdin.isTTY) fail(`${shown}: a value is required, but stdin is not interactive — pass it via configuration instead.`);
     const validate = opts?.validate;
     const answer = await clackPassword({
-        message,
+        message: shown,
         validate: validate ? (v) => validate(v ?? "") : undefined,
     });
     if (isCancel(answer)) fail("Cancelled.");

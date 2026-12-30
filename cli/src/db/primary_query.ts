@@ -321,6 +321,16 @@ export function findAnalysesByRefWithAnchor(ref: IdOrName): Result<{ analysis: A
     });
 }
 
+/** The id of every analysis. */
+export function listAnalysisIds(): Result<string[], DbError> {
+    return tryQuery("listAnalysisIds", (conn) =>
+        conn
+            .query<{ id: string }, []>("SELECT id FROM analyses")
+            .all()
+            .map((row) => row.id),
+    );
+}
+
 /** Every analysis, newest first. */
 export function listAnalyses(): Result<Analysis[], DbError> {
     return tryQuery("listAnalyses", (conn) => {

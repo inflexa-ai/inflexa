@@ -1255,6 +1255,7 @@ describe("connection config writes", () => {
             protocol: "anthropic",
             auth: STORED_AUTH,
             agents: pinned,
+            requestTimeoutMs: 20 * 60_000,
         });
     });
 
@@ -1267,7 +1268,12 @@ describe("connection config writes", () => {
         recordCliproxyProvider("claude")._unsafeUnwrap();
 
         expect(readModels()).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" }, agents: { sandbox: "claude-haiku-5" } });
-        expect(resolveModelConnection()).toEqual({ mode: "cliproxy", provider: "anthropic", agents: { sandbox: "claude-haiku-5" } });
+        expect(resolveModelConnection()).toEqual({
+            mode: "cliproxy",
+            provider: "anthropic",
+            agents: { sandbox: "claude-haiku-5" },
+            requestTimeoutMs: 20 * 60_000,
+        });
     });
 
     test("a write on the same endpoint keeps a key of the saved direct block that the schema does not declare", () => {
@@ -2863,7 +2869,7 @@ esac
         expect(memory.held.size).toBe(0);
         expect(parsedJson(readFileSync(CLAUDE_CREDENTIAL, "utf8"), z.looseObject({ cloak_mode: z.string() })).cloak_mode).toBe("always");
         expect(engineCalls().filter((call) => call.startsWith("compose "))).toEqual([
-            `compose -f ${env.composeFilePath} restart ${compose.PROXY_CONTAINER_NAME}`,
+            `compose -p ${env.stackName} -f ${env.composeFilePath} restart ${compose.PROXY_CONTAINER_NAME}`,
         ]);
     });
 
@@ -3121,7 +3127,7 @@ esac
         expect(e).toEqual({
             message:
                 "The Claude login succeeded, but the proxy did not restart to load it: Failed to restart the proxy container.\n" +
-                `  ${rt.bin} compose -f ${env.composeFilePath} restart ${compose.PROXY_CONTAINER_NAME} did not end within 60000 ms. ${RESTART_REMEDY}`,
+                `  ${rt.bin} compose -p ${env.stackName} -f ${env.composeFilePath} restart ${compose.PROXY_CONTAINER_NAME} did not end within 60000 ms. ${RESTART_REMEDY}`,
             changed: true,
         });
         expect(recordOrEmpty(readConfig().models).connection).toEqual({ mode: "cliproxy", provider: "anthropic" });

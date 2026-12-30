@@ -457,6 +457,26 @@ describe("a new identity for a copy", () => {
         expect(both.sort()).toEqual(["not_a_copy", "ok"]);
         expect(listAnchors()._unsafeUnwrap()).toHaveLength(2);
     });
+
+    test("waits for the shared folder lock before replacing the marker", async () => {
+        const { lockFolder } = await import("../../project/project.ts");
+        const original = await canonicalPathAsync(tmp());
+        const copy = await canonicalPathAsync(tmp());
+        (await writeMarker(original, "A1"))._unsafeUnwrap();
+        (await writeMarker(copy, "A1"))._unsafeUnwrap();
+        insertAnchorRow("A1", original);
+
+        const release = await lockFolder(copy);
+        let settled = false;
+        const pending = giveCopyNewIdentity(copy).map((outcome) => {
+            settled = true;
+            return outcome;
+        });
+        await Promise.sleep(50);
+        expect(settled).toBe(false);
+        release();
+        expect((await pending).isOk()).toBe(true);
+    });
 });
 
 describe("the search misses of a pruned anchor", () => {

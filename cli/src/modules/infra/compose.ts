@@ -339,7 +339,8 @@ export function writeComposeFile(conn: PostgresConnection, mode: ConnectionMode)
 }
 
 function composeArgs(subcommand: string[]): string[] {
-    return ["compose", "-f", env.composeFilePath, ...subcommand];
+    // Explicit -p overrides COMPOSE_PROJECT_NAME from the caller's shell so every shell targets the same stack.
+    return ["compose", "-p", env.stackName, "-f", env.composeFilePath, ...subcommand];
 }
 
 // --- mount-source integrity ------------------------------------------------
@@ -558,7 +559,7 @@ export async function composePullInteractive(rt: ContainerRuntime): Promise<Resu
         return err({
             type: "image_pull_failed",
             image: `${PROXY_IMAGE}, ${SEARXNG_IMAGE}, ${DEFAULT_IMAGE}`,
-            message: `Failed to pull images via compose. Run \`${rt.bin} compose -f ${env.composeFilePath} pull\` manually.`,
+            message: `Failed to pull images via compose. Run \`${rt.bin} compose -p ${env.stackName} -f ${env.composeFilePath} pull\` manually.`,
         });
     }
     return ok(undefined);

@@ -28,8 +28,13 @@ export type BundleOpts = {
     readonly guiDir: string;
     /** The largest archive that the server downloads. */
     readonly maxBytes: number;
+    /** The largest unpacked size accepted before extraction. Defaults to {@link DEFAULT_MAX_EXTRACTED_BYTES}. */
+    readonly maxExtractedBytes?: number;
     readonly timeoutMs: number;
 };
+
+/** Default unpacked size limit for a downloaded bundle archive. */
+const DEFAULT_MAX_EXTRACTED_BYTES = 512 * 1024 * 1024;
 
 /** The production {@link BundleOpts}. The bundle of Inflexa Pro is a few MiB, thus 256 MiB stops only a fault. */
 export const DEFAULT_BUNDLE_OPTS: BundleOpts = {
@@ -92,7 +97,7 @@ export async function installBundle(
     };
 
     const installed = await download(offer, archivePath, opts, onProgress)
-        .andThen(() => extract(archivePath, stagePath))
+        .andThen(() => extract(archivePath, stagePath, opts.maxExtractedBytes ?? DEFAULT_MAX_EXTRACTED_BYTES))
         .andThen(() =>
             ResultAsync.fromPromise(
                 (async () => {
@@ -178,16 +183,48 @@ function writeFailed(path: string, cause: unknown): BundleError {
     return { type: "write_failed", message: `Cannot write the bundle of Inflexa Pro to ${path}: ${describeCause(cause)}` };
 }
 
+function isGzip(bytes: Uint8Array): boolean {
+    return bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+}
+
+/** Reject an archive whose decompressed tar stream exceeds `maxBytes` without buffering the stream. */
+async function checkExtractedSize(bytes: Uint8Array<ArrayBuffer>, maxBytes: number): Promise<Result<void, BundleError>> {
+    if (!isGzip(bytes)) {
+        if (bytes.byteLength > maxBytes) {
+            return err({ type: "too_large", message: `The unpacked bundle of Inflexa Pro is larger than ${maxBytes} bytes.` });
+        }
+        return ok(undefined);
+    }
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    const reader = stream.getReader();
+    let total = 0;
+    try {
+        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+            total += chunk.value.byteLength;
+            if (total > maxBytes) {
+                await reader.cancel().catch(() => undefined);
+                return err({ type: "too_large", message: `The unpacked bundle of Inflexa Pro is larger than ${maxBytes} bytes.` });
+            }
+        }
+        return ok(undefined);
+    } catch (cause) {
+        return err({ type: "extract_failed", message: `The bundle of Inflexa Pro does not extract: ${describeCause(cause)}` });
+    }
+}
+
 /**
  * Extract the archive into `stagePath` with `Bun.Archive`, which writes each entry inside the target: it refuses an
  * absolute path, removes each `..` part, skips a symbolic link whose target leaves the folder, and skips each hard
  * link (Bun 1.4; a test pins each of these). The archive needs
- * its bytes in memory, which the download limit bounds. The root of the bundle must hold `index.html` as a file.
+ * its bytes in memory, which the download limit bounds, and its unpacked size is checked before extraction. The root
+ * of the bundle must hold `index.html` as a file.
  */
-function extract(archivePath: string, stagePath: string): ResultAsync<void, BundleError> {
+function extract(archivePath: string, stagePath: string, maxExtractedBytes: number): ResultAsync<void, BundleError> {
     return ResultAsync.fromPromise(
         (async (): Promise<Result<void, BundleError>> => {
             const bytes = await Bun.file(archivePath).bytes();
+            const sizeCheck = await checkExtractedSize(bytes, maxExtractedBytes);
+            if (sizeCheck.isErr()) return err(sizeCheck.error);
             await new Bun.Archive(bytes).extract(stagePath);
             const index = join(stagePath, "index.html");
             if (!existsSync(index) || !lstatSync(index).isFile()) {

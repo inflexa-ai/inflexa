@@ -47,6 +47,17 @@ export type AttentionThread = ThreadSummary & {
     analysisName: string;
 };
 
+/** A plan in a chat of the person that waits for an approval. */
+export type AttentionWaitingPlan = {
+    planId: string;
+    analysisId: string;
+    analysisName: string;
+    threadId: string;
+    createdAt: string;
+    /** The trimmed title of the plan, or `null` when the plan has none. */
+    title: string | null;
+};
+
 /** The body of `GET /api/v1/attention`. */
 export type Attention = {
     /** Each open ask, the oldest first. */
@@ -57,4 +68,6 @@ export type Attention = {
     unseenRuns: AttentionUnseenRun[];
     /** The conversation threads that changed last, the newest first. */
     recentThreads: AttentionThread[];
+    /** The plans that wait for an approval, the newest first. */
+    waitingPlans: AttentionWaitingPlan[];
 };

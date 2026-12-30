@@ -848,8 +848,9 @@ export async function mcpInstall(registryName: string, flags: McpInstallFlags, o
     }
     const inputs: Record<string, string> = Object.fromEntries((flags.input ?? []).map((text) => keyValue("--input", text)));
     for (const input of install.inputs) {
-        if (input.secret && inputs[input.name] === undefined && process.stdin.isTTY)
+        if (input.secret && inputs[input.name] === undefined && process.stdin.isTTY) {
             inputs[input.name] = await promptSecret(`${input.name}${input.description === undefined ? "" : ` (${input.description})`}`);
+        }
     }
     const name = flags.as ?? registryName.slice(registryName.lastIndexOf("/") + 1).toLowerCase();
     const added = (

@@ -163,6 +163,51 @@ describe("readBody", () => {
         expect((await errorBody(response)).error).toBe("invalid_json");
     });
 
+    test("validation error details stay bounded even when a request has many invalid elements", async () => {
+        const listSchema = z.object({ items: z.array(z.string()) });
+        const app = new Hono();
+        app.post("/", async (c) => {
+            const parsed = await readBody(c, listSchema);
+            return parsed.match(
+                (v) => c.json(v),
+                (res) => res,
+            );
+        });
+        const response = await app.request("/", post(JSON.stringify({ items: Array.from({ length: 50_000 }, () => 1) })));
+        expect(response.status).toBe(400);
+        const raw = await response.text();
+        expect(raw.length).toBeLessThan(16 * 1024);
+        const detailsSchema = z.object({
+            error: z.string(),
+            details: z.object({ formErrors: z.array(z.string()), fieldErrors: z.record(z.string(), z.array(z.string())) }),
+        });
+        const body = JSON.parseWith(raw, detailsSchema);
+        expect(body?.error).toBe("validation_error");
+        expect(Array.isArray(body?.details.formErrors)).toBe(true);
+        expect(body?.details.fieldErrors.items?.length ?? 0).toBeGreaterThan(0);
+    });
+
+    test("validation error details handle reserved object keys safely", async () => {
+        const recordSchema = z.record(z.string(), z.string());
+        const app = new Hono();
+        app.post("/", async (c) => {
+            const parsed = await readBody(c, recordSchema);
+            return parsed.match(
+                (v) => c.json(v),
+                (res) => res,
+            );
+        });
+        const response = await app.request("/", post('{"constructor":1,"toString":2}'));
+        expect(response.status).toBe(400);
+        const body = JSON.parseWith(
+            await response.text(),
+            z.object({ error: z.string(), details: z.object({ fieldErrors: z.record(z.string(), z.array(z.string())) }) }),
+        );
+        expect(body?.error).toBe("validation_error");
+        expect(body?.details.fieldErrors.constructor?.length ?? 0).toBeGreaterThan(0);
+        expect(body?.details.fieldErrors.toString?.length ?? 0).toBeGreaterThan(0);
+    });
+
     test("over a real listener, a chunked body and a `Content-Length` body above the limit get the JSON 413, and a body at the limit gets 200", async () => {
         const route = bodyRoute();
         const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: route.app.fetch });

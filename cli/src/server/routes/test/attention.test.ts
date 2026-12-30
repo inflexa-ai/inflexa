@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
 import { Hono } from "hono";
 import { err, errAsync, ok, okAsync } from "neverthrow";
-import type { AskGateway, EndedRunSummary, PendingAsk, Pool, RunProgressSummary, Thread } from "@inflexa-ai/harness";
+import type { AskGateway, EndedRunSummary, PendingAsk, Pool, RunProgressSummary, Thread, WaitingPlanPage } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { z } from "zod";
 
@@ -30,6 +30,16 @@ const attentionBody = z.looseObject({
     activeRuns: z.array(z.looseObject({ runId: z.string() })),
     unseenRuns: z.array(z.looseObject({ runId: z.string() })),
     recentThreads: z.array(z.looseObject({ id: z.string(), analysisName: z.string(), runningTurnId: z.string().nullable(), pendingAsks: z.number() })),
+    waitingPlans: z.array(
+        z.object({
+            planId: z.string(),
+            analysisId: z.string(),
+            analysisName: z.string(),
+            threadId: z.string(),
+            createdAt: z.string(),
+            title: z.string().nullable(),
+        }),
+    ),
 });
 
 /** The pool of the booted runtime of a route test. The reads are fakes that ignore it, thus a stand-in that rejects each query is enough. */
@@ -114,6 +124,7 @@ type Fixture = {
     progress: RunProgressSummary[];
     ended: EndedRunSummary[];
     threads: Thread[];
+    waitingPlans: WaitingPlanPage["plans"];
 };
 
 type Calls = {
@@ -122,10 +133,11 @@ type Calls = {
     progress: string[][];
     ended: { since: string; limit: number }[];
     threads: { limit: number; type?: string }[];
+    waitingPlans: { analysisIds: readonly string[]; userId: string; limit: number }[];
 };
 
 function emptyFixture(): Fixture {
-    return { pending: [], live: [], progress: [], ended: [], threads: [] };
+    return { pending: [], live: [], progress: [], ended: [], threads: [], waitingPlans: [] };
 }
 
 /** The route over fakes of the Postgres reads. The fake ledger of ended runs applies `since` and the limit, as the read does. */
@@ -134,7 +146,7 @@ function appOver(
     over: Partial<AttentionRouteOpts<Querier>> = {},
     runOpts?: Partial<RunRoutesOpts<Handle>>,
 ): { app: Hono<ServerEnv>; calls: Calls } {
-    const calls: Calls = { asks: 0, live: 0, progress: [], ended: [], threads: [] };
+    const calls: Calls = { asks: 0, live: 0, progress: [], ended: [], threads: [], waitingPlans: [] };
     const gateway = gatewayOf(() => {
         calls.asks += 1;
         return Promise.resolve(fixture.pending);
@@ -162,6 +174,10 @@ function appOver(
             return okAsync(fixture.threads.slice(0, input.limit));
         },
         liveTurns: () => okAsync([]),
+        waitingPlans: (_pool, input) => {
+            calls.waitingPlans.push(input);
+            return okAsync({ plans: fixture.waitingPlans.slice(0, input.limit), nextCursor: null });
+        },
         ...over,
     };
     const boot = readyBoot(gateway);
@@ -257,6 +273,24 @@ describe("GET /api/v1/attention", () => {
         ]);
         expect(body.unseenRuns).toEqual([]);
         expect(body.recentThreads).toEqual([]);
+        expect(body.waitingPlans).toEqual([]);
+    });
+
+    test("waiting plans include their analysis name, drop unknown analyses, and query with the local user", async () => {
+        const a1 = seedAnalysis("trial");
+        const fixture = emptyFixture();
+        fixture.waitingPlans = [
+            { planId: "pln-11111111", analysisId: a1, threadId: "t1", createdAt: "2026-10-06T10:00:00.000Z", title: "Run DE" },
+            { planId: "pln-22222222", analysisId: "missing-analysis", threadId: "t2", createdAt: "2026-10-06T09:00:00.000Z", title: null },
+        ];
+        const { app, calls } = appOver(fixture);
+
+        const body = await attentionOf(app);
+
+        expect(calls.waitingPlans).toEqual([{ analysisIds: [a1], userId: "local", limit: 200 }]);
+        expect(body.waitingPlans).toEqual([
+            { planId: "pln-11111111", analysisId: a1, analysisName: "trial", threadId: "t1", createdAt: "2026-10-06T10:00:00.000Z", title: "Run DE" },
+        ]);
     });
 
     test("a live run carries the open ask of its run agent, from one read of the asks of the live runs", async () => {
@@ -534,6 +568,8 @@ describe("GET /api/v1/attention", () => {
             { runProgress: () => errAsync(failure) },
             { endedRuns: () => errAsync(failure) },
             { recentThreads: () => errAsync(failure) },
+            { waitingPlans: () => errAsync(failure) },
+            { allAnalysisIds: () => err<string[], DbError>({ type: "query_failed", op: "test", cause: "down" }) },
             { analysisNames: () => err<Map<string, string>, DbError>({ type: "query_failed", op: "test", cause: "down" }) },
             { seenBaseline: () => err<number | null, DbError>({ type: "query_failed", op: "test", cause: "down" }) },
             { seenRunIds: () => err<Set<string>, DbError>({ type: "query_failed", op: "test", cause: "down" }) },
@@ -560,8 +596,12 @@ describe("GET /api/v1/attention", () => {
     });
 
     test("the count of each read is the same for 1 analysis and for 20 analyses", async () => {
-        const reads = { names: 0, baseline: 0, seenIds: 0 };
+        const reads = { names: 0, baseline: 0, seenIds: 0, analysisIds: 0 };
         const countedOver: Partial<AttentionRouteOpts<Querier>> = {
+            allAnalysisIds: () => {
+                reads.analysisIds += 1;
+                return DEFAULT_ATTENTION_ROUTE_OPTS.allAnalysisIds();
+            },
             analysisNames: (ids) => {
                 reads.names += 1;
                 return DEFAULT_ATTENTION_ROUTE_OPTS.analysisNames(ids);
@@ -584,6 +624,13 @@ describe("GET /api/v1/attention", () => {
                 fixture.progress.push(progress(`r-${count}-${i}`, id));
                 fixture.ended.push(ended(`e-${count}-${i}`, id, "2026-10-06T09:00:00.000Z"));
                 fixture.threads.push(conversationThread({ threadId: `t-${count}-${i}`, analysisId: id }));
+                fixture.waitingPlans.push({
+                    planId: `pln-${String(i).padStart(8, "0")}`,
+                    analysisId: id,
+                    threadId: `t-${i}`,
+                    createdAt: "2026-10-06T10:00:00.000Z",
+                    title: null,
+                });
             }
             return fixture;
         }
@@ -593,6 +640,7 @@ describe("GET /api/v1/attention", () => {
             progress: calls.progress.length,
             ended: calls.ended.length,
             threads: calls.threads.length,
+            waitingPlans: calls.waitingPlans.length,
         });
 
         const single = appOver(fixtureOf(1), countedOver);
@@ -601,14 +649,16 @@ describe("GET /api/v1/attention", () => {
         reads.names = 0;
         reads.baseline = 0;
         reads.seenIds = 0;
+        reads.analysisIds = 0;
         const many = appOver(fixtureOf(20), countedOver);
         const body = await attentionOf(many.app);
 
         expect(body.asks).toHaveLength(20);
         expect(body.recentThreads).toHaveLength(10);
+        expect(body.waitingPlans).toHaveLength(20);
         expect(summarize(many.calls)).toEqual(summarize(single.calls));
-        expect(summarize(many.calls)).toEqual({ asks: 1, live: 1, progress: 1, ended: 1, threads: 1 });
+        expect(summarize(many.calls)).toEqual({ asks: 1, live: 1, progress: 1, ended: 1, threads: 1, waitingPlans: 1 });
         expect(reads).toEqual(singleReads);
-        expect(reads).toEqual({ names: 1, baseline: 1, seenIds: 1 });
+        expect(reads).toEqual({ names: 1, baseline: 1, seenIds: 1, analysisIds: 1 });
     });
 });

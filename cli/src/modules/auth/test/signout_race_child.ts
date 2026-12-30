@@ -15,7 +15,8 @@
  * does not depend on the time. Auth0 is a fake: a refresh answers `AT-next` and `RT-next`, and a revocation answers
  * 200. The process prints one JSON line.
  */
-import { existsSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
 
 import "../../../extensions/index.ts";
 import { env } from "../../../lib/env.ts";
@@ -91,6 +92,6 @@ console.log(
         revoked,
         signInStored: existsSync(env.authPath),
         lockStored: existsSync(env.authPath + ".lock"),
-        tmpStored: existsSync(env.authPath + ".tmp"),
+        tmpStored: readdirSync(dirname(env.authPath)).some((name) => name.startsWith(`${basename(env.authPath)}.`) && name.endsWith(".tmp")),
     }),
 );

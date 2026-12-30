@@ -705,9 +705,8 @@ export function agentProviderConfig(args: {
 }): AiSdkProviderConfig {
     const { connection, apiKey, fetch } = args;
     const { model, effort } = args.selection;
-    // The request bounds the harness enforces and advertises: the per-attempt idle guard and the retry
-    // limit. The helper spreads a field only when it is present, so an absent config field yields an
-    // absent provider field, and the harness then keeps its own default.
+    // The request bounds the harness enforces and advertises: the per-attempt silence bound (20 minutes
+    // by default) and the optional retry limit.
     const requestBounds = pickRequestBounds(connection);
     const fallbacks = connection.fallbacks === undefined ? {} : { fallbacks: connection.fallbacks };
     // `imageToolResults` is a fact about the endpoint, thus each arm states its own value. The proxy

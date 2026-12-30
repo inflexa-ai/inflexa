@@ -2,6 +2,7 @@ import {
     createThreadStore,
     queryRunProgressByRuns,
     queryRunsEndedSince,
+    queryWaitingPlans,
     type AskGateway,
     type DbError as PgError,
     type EndedRunSummary,
@@ -10,15 +11,16 @@ import {
     type ReadPool,
     type RunProgressSummary,
     type Thread,
+    type WaitingPlanPage,
     type WorkSurface,
 } from "@inflexa-ai/harness";
 import { Hono } from "hono";
 import { okAsync, Result, ResultAsync } from "neverthrow";
 
-import type { Attention, AttentionActiveRun, AttentionAsk, AttentionThread, AttentionUnseenRun } from "../../api/attention.ts";
+import type { Attention, AttentionActiveRun, AttentionAsk, AttentionThread, AttentionUnseenRun, AttentionWaitingPlan } from "../../api/attention.ts";
 import { MAX_PER_PAGE } from "../../api/common.ts";
 import type { DbError } from "../../db/errors.ts";
-import { getRunSeenBaseline, listAnalysisNames, listSeenRunIds } from "../../db/primary_query.ts";
+import { getRunSeenBaseline, listAnalysisIds, listAnalysisNames, listSeenRunIds } from "../../db/primary_query.ts";
 import { getLogger } from "../../lib/log.ts";
 import type { RunAskView } from "../../api/runs.ts";
 import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
@@ -26,6 +28,7 @@ import type { ServerBoot } from "../boot.ts";
 import { listLiveRunIds, listLiveTurns, type LiveTurn } from "../durable_work.ts";
 import { internalError, parseCount, requireRuntime, type ServerEnv } from "../http.ts";
 import { readThreadAttention, runningTurnsOf, threadActivityOf, toThreadSummary } from "./conversation.ts";
+import { VIEWER } from "./evidence.ts";
 import { isTerminalRunStatus } from "./runs.ts";
 
 /** The count of `recentThreads` when the request names none. */
@@ -64,6 +67,10 @@ export type AttentionRouteOpts<P = ReadPool> = {
     readonly liveTurns: (pool: P, threadIds: readonly string[]) => ResultAsync<LiveTurn[], unknown>;
     /** The open ask of the run agent of each run of the list, by run id, in one read. It rejects on a failure. */
     readonly runAsks: (runs: AttentionRuntime["runs"], runIds: readonly string[]) => Promise<ReadonlyMap<string, RunAskView>>;
+    /** The id of each analysis stored locally. */
+    readonly allAnalysisIds: () => Result<string[], DbError>;
+    /** The plans of the local user that wait for approval in the given analyses, newest first. */
+    readonly waitingPlans: (pool: P, input: { analysisIds: readonly string[]; userId: string; limit: number }) => ResultAsync<WaitingPlanPage, unknown>;
 };
 
 /** The production {@link AttentionRouteOpts}. */
@@ -78,6 +85,8 @@ export const DEFAULT_ATTENTION_ROUTE_OPTS: AttentionRouteOpts = {
     analysisNames: listAnalysisNames,
     liveTurns: listLiveTurns,
     runAsks: async (runs, runIds) => new Map((await runs.openAsksOfRuns(runIds)).map(({ runId, ...ask }) => [runId, ask] as const)),
+    allAnalysisIds: listAnalysisIds,
+    waitingPlans: (pool, input) => queryWaitingPlans(pool, input),
 };
 
 /**
@@ -101,16 +110,23 @@ export function attentionRoutes<P>(boot: ServerBoot<AttentionRuntime<P>>, opts: 
         const since = seenSinceOf(baseline.value);
         if (since === null) getLogger("server").warn("the seen baseline is absent, thus the unseen runs read is empty");
 
-        // The four reads start together. The progress read waits for the live run ids.
+        const analysisIds = opts.allAnalysisIds();
+        if (analysisIds.isErr()) return internalError(c, analysisIds.error, "read the analysis ids");
+
+        // The five reads start together. The progress read waits for the live run ids.
         const asks = ResultAsync.fromPromise(opts.pendingAsks(runtime), (cause) => cause);
         const live = opts
             .liveRunIds(pool, MAX_PER_PAGE)
             .andThen((ids) => (ids.length === 0 ? okAsync<RunProgressSummary[], unknown>([]) : opts.runProgress(pool, ids)));
         const ended = since === null ? okAsync<EndedRunSummary[], unknown>([]) : opts.endedRuns(pool, { since, limit: MAX_PER_PAGE });
         const threads = opts.recentThreads(pool, { limit, type: "conversation" });
-        const read = Result.combine(await Promise.all([asks, live, ended, threads]));
+        const plans =
+            analysisIds.value.length === 0
+                ? okAsync<WaitingPlanPage, unknown>({ plans: [], nextCursor: null })
+                : opts.waitingPlans(pool, { analysisIds: analysisIds.value, userId: VIEWER.userId, limit: MAX_PER_PAGE });
+        const read = Result.combine(await Promise.all([asks, live, ended, threads, plans]));
         if (read.isErr()) return internalError(c, read.error, "read the attention lists");
-        const [pending, progress, endedRuns, recent] = read.value;
+        const [pending, progress, endedRuns, recent, waitingPlanPage] = read.value;
 
         const seen = opts.seenRunIds(endedRuns.map((entry) => entry.runId));
         if (seen.isErr()) return internalError(c, seen.error, "read the seen marks");
@@ -123,6 +139,7 @@ export function attentionRoutes<P>(boot: ServerBoot<AttentionRuntime<P>>, opts: 
             ...running.map((entry) => entry.analysisId),
             ...unseen.map((entry) => entry.analysisId),
             ...recent.map((thread) => thread.analysisId),
+            ...waitingPlanPage.plans.map((plan) => plan.analysisId),
         ]);
         if (names.isErr()) return internalError(c, names.error, "read the analysis names");
 
@@ -192,6 +209,11 @@ export function attentionRoutes<P>(boot: ServerBoot<AttentionRuntime<P>>, opts: 
                 const analysisName = names.value.get(thread.analysisId);
                 if (analysisName === undefined) return [];
                 return [{ ...toThreadSummary(thread, activityOf(thread.threadId)), analysisName }];
+            }),
+            waitingPlans: waitingPlanPage.plans.flatMap((plan): AttentionWaitingPlan[] => {
+                const analysisName = names.value.get(plan.analysisId);
+                if (analysisName === undefined) return [];
+                return [{ ...plan, analysisName }];
             }),
         };
         return c.json<Attention>(body);

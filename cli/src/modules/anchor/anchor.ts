@@ -12,6 +12,7 @@ import { canonicalPathAsync, markerPath } from "../../lib/paths.ts";
 import { withinDeadline } from "../../lib/timer.ts";
 import { findMarkerUpwards, readMarker, readMarkerStrict, replaceMarker, writeMarker, writeNewMarker, type MarkerError } from "./marker.ts";
 import { missingDriveAt } from "./missing_drive.ts";
+import { lockFolder } from "../project/project.ts";
 
 /** Bridge a marker-layer failure into the db-layer error type so callers that return `Result<T, DbError>` can propagate it without widening their error union. */
 function markerToDbError(op: string, e: MarkerError, kind: "query_failed" | "mutation_failed" = "query_failed"): DbError {
@@ -439,21 +440,18 @@ export type NewIdentityOutcome = { anchorId: string; previousAnchorId: string; p
  */
 export function giveCopyNewIdentity(path: string): ResultAsync<NewIdentityOutcome, NewIdentityError> {
     return new ResultAsync(
-        canonicalPathAsync(path).then((dir) => {
-            // One at a time for each folder: two clients that both see the copy would each mint an id, and the
-            // second marker would orphan the row of the first. The second runs after the first, and it finds no copy.
-            const run = (identityRuns.get(dir) ?? Promise.resolve()).then(() => newIdentity(dir));
-            identityRuns.set(dir, run);
-            void run.finally(() => {
-                if (identityRuns.get(dir) === run) identityRuns.delete(dir);
-            });
-            return run;
-        }),
+        (async () => {
+            const dir = await canonicalPathAsync(path);
+            // Share the folder lock with analysis creation so neither mutates the identity under the other.
+            const releaseFolder = await lockFolder(dir);
+            try {
+                return await newIdentity(dir);
+            } finally {
+                releaseFolder();
+            }
+        })(),
     );
 }
-
-/** The new identity that runs for each canonical folder, the tail of its queue. */
-const identityRuns = new Map<string, Promise<Result<NewIdentityOutcome, NewIdentityError>>>();
 
 async function newIdentity(dir: string): Promise<Result<NewIdentityOutcome, NewIdentityError>> {
     const marker = await readMarker(dir);

@@ -679,7 +679,7 @@ settings files or offer detected helpers.
 
 ### Requirement: The connection accepts a request timeout and a retry count
 
-Both arms of `models.connection` MUST accept optional `requestTimeoutMs` and `maxRetries` fields. `requestTimeoutMs` accepts only a positive integer. `maxRetries` accepts only a non-negative integer, and zero means no retries. Boot MUST carry the values into the harness provider configuration for every per-model provider over the connection. An absent field MUST keep the current behavior.
+Both arms of `models.connection` MUST accept optional `requestTimeoutMs` and `maxRetries` fields. `requestTimeoutMs` accepts only a positive integer and applies per attempt. `maxRetries` accepts only a non-negative integer, and zero means no retries. Boot MUST carry the values into the harness provider configuration for every per-model provider over the connection. An absent `requestTimeoutMs` MUST default to 1200000 ms (20 minutes) per attempt. An absent `maxRetries` MUST keep the harness default.
 
 #### Scenario: A configured timeout reaches the provider
 
@@ -702,11 +702,11 @@ Both arms of `models.connection` MUST accept optional `requestTimeoutMs` and `ma
 - **THEN** the config resolution reports no config error, and each harness provider config that boot
   builds carries `maxRetries: 0`
 
-#### Scenario: An absent field changes nothing
+#### Scenario: An absent timeout uses the 20-minute default
 
-- **WHEN** the connection carries neither field
-- **THEN** the provider config carries neither field
-- **AND** boot behavior is identical to the behavior before this change
+- **WHEN** the connection carries neither `requestTimeoutMs` nor `maxRetries`
+- **THEN** the resolved connection and each harness provider config carry `requestTimeoutMs: 1200000`
+- **AND** neither carries `maxRetries`, so the harness keeps its default retry count
 
 #### Scenario: An invalid value fails closed
 

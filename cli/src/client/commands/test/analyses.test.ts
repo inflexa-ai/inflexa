@@ -256,6 +256,22 @@ describe("inflexa analysis set-project (e2e)", () => {
         expect(result.stderr).toContain("missing required argument 'project'");
         expect(await projectOf("rna")).toBe(before);
     });
+
+    test("scenario: a shared analysis name is refused with candidate ids and moves neither analysis", async () => {
+        const first = await seed(tmp(), "dup");
+        const second = await seed(tmp(), "dup");
+        const target = (await createProject({ name: "Target" }, server.clientOpts))._unsafeUnwrap();
+
+        const result = await runCliAsync(["analysis", "set-project", "dup", "Target"], { env: server.childEnv });
+
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toContain("ambiguous");
+        expect(result.stderr).toContain(first.id);
+        expect(result.stderr).toContain(second.id);
+        const page = (await fetchAnalyses({ page: 0, perPage: 10 }, server.clientOpts))._unsafeUnwrap();
+        expect(page.analyses.find((a) => a.id === first.id)?.projectId).not.toBe(target.id);
+        expect(page.analyses.find((a) => a.id === second.id)?.projectId).not.toBe(target.id);
+    });
 });
 
 /** The project id of the analysis named `name`, read through the server. */
