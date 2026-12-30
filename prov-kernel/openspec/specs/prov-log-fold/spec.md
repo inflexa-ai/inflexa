@@ -164,7 +164,7 @@ The fold SHALL accept the entries one at a time, and it SHALL keep no entry. Its
 
 ### Requirement: The delta of one event depends on the event only
 
-`applyProvEventDelta` SHALL give the delta of one event as a JSON object. It SHALL depend on the options of the model, the event, and the names of the analysis that the caller gives, and on no earlier event. A `report_version_recorded` with `replaced` true SHALL give no generation, no attribution, and no specialization of the version, because an earlier entry holds them. An event that the kernel cannot apply SHALL give an error value.
+`applyProvEventDelta` SHALL give the delta of one event as a JSON object. It SHALL depend on the options of the model, the event, the filter of the host, and the names of the analysis that the caller gives, and on no earlier event. A `report_version_recorded` with `replaced` true SHALL give no generation, no attribution, and no specialization of the version, because an earlier entry holds them. An event that the kernel cannot apply SHALL give an error value.
 
 #### Scenario: Two recorders write one event
 
@@ -185,6 +185,11 @@ The fold SHALL accept the entries one at a time, and it SHALL keep no entry. Its
 
 - **WHEN** a `file_written` with the generation `step` has no step
 - **THEN** the result is the error `prov_apply_failed`
+
+#### Scenario: A host changes its filter
+
+- **WHEN** one event passes two filters
+- **THEN** the two deltas have the same records and the same relations, and they differ only in the texts, `inflexa:leftOut`, and `inflexa:phiFilter`
 
 ### Requirement: A large delta divides by whole records
 
