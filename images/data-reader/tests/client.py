@@ -37,7 +37,9 @@ class Reader:
         with socket.create_server(("127.0.0.1", 0)) as free:
             self.port = free.getsockname()[1]
         settings = {"GRANT_KEYS_URL": keys_url, "ORIGINS": ORIGIN, "PORT": str(self.port), "CLOUD_SECRET": "secret-of-the-service", **more}
-        self.process = subprocess.Popen([sys.executable, "-m", module], env={**os.environ, **settings}, stdout=subprocess.PIPE, text=True)
+        # Only a test sets the time of a read: a value of the shell would change what the tests of the deadline prove.
+        inherited = {name: value for name, value in os.environ.items() if name != "READ_SECONDS"}
+        self.process = subprocess.Popen([sys.executable, "-m", module], env={**inherited, **settings}, stdout=subprocess.PIPE, text=True)
         self.lines: list[dict[str, Any]] = []
         self._more = threading.Condition()
         threading.Thread(target=self._listen, daemon=True).start()

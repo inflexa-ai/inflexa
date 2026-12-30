@@ -139,7 +139,8 @@ if __name__ == "__main__":
 
     service._PROCESSES.set_forkserver_preload(["data_reader.warm", "tests.hostile_reader"])
     machine = int(os.environ.get("MACHINE_MEMORY", 16 << 30))
-    vars(service).update(read_file=hostile_reader.read_file, READ_SECONDS=1.5, machine_memory=lambda: machine)
+    seconds = float(os.environ.get("READ_SECONDS", 1.5))
+    vars(service).update(read_file=hostile_reader.read_file, READ_SECONDS=seconds, machine_memory=lambda: machine)
     vars(room).update(PLACE_SECONDS=0.3)
     vars(grant).update(KEYS_SECONDS=1)
     __main__.main()
