@@ -157,9 +157,53 @@ The harness MUST take the auth of an HTTP server from its config: an `OAuthClien
 - **WHEN** an agent calls a tool of the server
 - **THEN** the request carries that token, and the harness holds no refresh token
 
+### Requirement: A host supplies current HTTP headers
+
+An HTTP configuration MAY supply `readHeaders` in place of static headers, with or without an auth provider. The host MUST keep the `readHeaders` function reference and the `auth` object reference stable across catalog reads for the same authorization, and replace `auth` on a new sign-in. The harness MUST await `readHeaders` before each HTTP request to the MCP endpoint and MUST NOT send those headers to OAuth discovery or token endpoints. The harness follows only same-origin redirects for an MCP endpoint, and rejects an HTTP to HTTPS redirect so the server is absent with a fixed reason that directs the user to configure the final HTTPS address. If the read rejects, the harness MUST send no request and MUST retire existing connections of that header source (except on `HostOutage`). `SignInRequired` MUST become a sign-in need, a `HostFailure` MUST pass through, and any other rejection MUST mark only that server absent with fixed text and keep the agent's other tools. The transport MUST own its protocol headers (`accept`, `content-type`, `last-event-id`, and `mcp-*`). An MCP session MUST use the same configured headers for its handshake and each later request. When the configured headers change, the harness MUST retire the source's prior connections and open a new connection.
+
+#### Scenario: An agent holds a tool when a credential changes
+
+- **GIVEN** a tool with a connection whose header source reads the current credentials
+- **WHEN** the credential changes, and later the host rejects the read with `SignInRequired`
+- **THEN** each request uses the current headers on a session matching those headers, prior connections of that source are retired, and no request goes to the server after `SignInRequired`
+
+#### Scenario: A header changes between acquisition and the request
+
+- **GIVEN** a header source that returns different headers when read at acquisition and before the HTTP request
+- **WHEN** the harness starts the request
+- **THEN** the harness rejects the request with a `HostOutage` and sends no request to the server
+
+### Requirement: HTTP credential errors and server errors do not disclose values
+
+For an HTTP server, the reason, tool result, and log of a failed request MUST carry only fixed harness text and at most the HTTP or protocol status code. Raw SDK error messages, response bodies, stacks, and causes MUST NOT appear in them. Logs MAY carry the error class name. A JSON-RPC `ProtocolError` from an answering server MUST return a non-retryable error with at most the numeric code and keep the connection open. On an `isError: true` tool result from an HTTP server, known configured header values and sent `authorization` values of at least 4 characters MUST be replaced with `[redacted]` longest-first; arbitrary server result content is owned by the server. An invalid configured header or token MUST leave only that server absent with the fixed reason `The MCP header configuration is invalid.` and keep the agent's other tools. A bare HTTP 401 on a header credential MUST leave the server absent with the fixed reason `the server refused the configured credential`, MUST NOT retry, and MUST NOT request a sign-in. OAuth servers keep sign-in handling for refused authorization and close the connection when sign-in is required.
+
+#### Scenario: A server has an invalid header or token
+
+- **GIVEN** an agent that attaches one HTTP server with an invalid header or token and one healthy HTTP server
+- **WHEN** the agent is built
+- **THEN** the invalid server is absent and named with the fixed reason, no credential value appears in logs, results, or the prompt, and the agent keeps the tools of the healthy server
+
+#### Scenario: A header server answers HTTP 401
+
+- **GIVEN** an HTTP server configured with headers or `readHeaders` that answers HTTP 401
+- **WHEN** the agent connects or calls a tool
+- **THEN** the server is absent or the call returns a non-retryable error with the fixed reason `the server refused the configured credential` and no sign-in need
+
+#### Scenario: An HTTP server answers with an error body
+
+- **GIVEN** an HTTP server that answers an error status with a body containing the request credential
+- **WHEN** the agent connects or calls a tool
+- **THEN** the reason, tool result, and log contain only the fixed harness text and the HTTP status code, and do not contain the credential
+
+#### Scenario: An HTTP server answers with a JSON-RPC error or `isError` result
+
+- **GIVEN** an HTTP server that answers `tools/call` with a `ProtocolError` or an `isError: true` result containing the configured credential
+- **WHEN** the agent calls the tool
+- **THEN** the `ProtocolError` returns a non-retryable error with only its numeric code and keeps the connection open, and the `isError: true` text replaces the configured credential with `[redacted]`
+
 ### Requirement: The harness keeps a bounded pool of connections for each owner
 
-The harness MUST key each connection on the URL or the command of the server, its headers or env, and the credential owner. A person in two organizations is two owners. A connection of one owner MUST NOT serve the call of a different owner. The pool MUST have a fixed size and evict the least recently used idle connection. The harness MUST close each connection at shutdown. The pool MUST give the last start failure of each server of one owner (`failuresOf(owner)`), and of each owner (`allFailures()`).
+The harness MUST key each connection on the server configuration and the credential owner. The key of an HTTP connection MUST also include the identity of its auth provider and header source when present, and a hash of its configured headers. A person in two organizations is two owners. A connection of one owner MUST NOT serve the call of a different owner. After `close()`, the pool MUST refuse new acquisitions for each transport. The pool MUST evict the least recently used idle connection when it exceeds its size limit. The harness MUST close each connection at shutdown. The pool MUST give the last start failure of each server of one owner (`failuresOf(owner)`), and of each owner (`allFailures()`).
 
 #### Scenario: A config change
 
@@ -178,6 +222,12 @@ The harness MUST key each connection on the URL or the command of the server, it
 - **GIVEN** a person in `org-1` and in `org-2`, and one server URL that each organization connects with its own token
 - **WHEN** the chat agent of the person calls a tool of the server in an analysis of `org-1`, and then in an analysis of `org-2`
 - **THEN** each call carries the token of the organization of its analysis, and a start failure in `org-1` is not in `failuresOf` of the person in `org-2`
+
+#### Scenario: Two runs of one analysis have different authorization
+
+- **GIVEN** the same analysis and MCP server with separate auth providers for each run
+- **WHEN** the first run ends and the second run uses the server
+- **THEN** the second run uses its own auth provider and connection
 
 #### Scenario: A full pool
 
