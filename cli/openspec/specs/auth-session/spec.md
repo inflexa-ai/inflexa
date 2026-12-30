@@ -180,7 +180,7 @@ The session layer SHALL expose revocation via `POST https://{INFLEXA_AUTH0_DOMAI
 
 ### Requirement: Sign-out under the refresh lock
 
-The deletion of the stored sign-in SHALL hold the same cross-process lock as the refresh, from the load of the stored tokens through the revocation to the deletion of `auth.json`. Thus a refresh that is in progress ends before the sign-out reads the refresh token, and a refresh that waits finds no sign-in. A sign-out that finds no stored sign-in SHALL take no lock. A sign-out that cannot take the lock SHALL keep `auth.json` and SHALL report a typed failure.
+The deletion of the stored sign-in SHALL hold the same cross-process lock as the refresh, from the load of the stored tokens through the revocation to the deletion of `auth.json` and any leftover auth temp files. Thus a refresh that is in progress ends before the sign-out reads the refresh token, and a refresh that waits finds no sign-in. A sign-out that finds no stored sign-in and no leftover auth temp file SHALL take no lock. A sign-out that cannot take the lock SHALL keep `auth.json` and SHALL report a typed failure.
 
 #### Scenario: A refresh ends after a sign-out starts
 
@@ -194,7 +194,7 @@ The deletion of the stored sign-in SHALL hold the same cross-process lock as the
 
 #### Scenario: No stored sign-in
 
-- **WHEN** a sign-out runs and `auth.json` does not exist
+- **WHEN** a sign-out runs and neither `auth.json` nor any leftover auth temp file exists
 - **THEN** it takes no lock, makes no file or folder, and reports that no sign-in was stored
 
 #### Scenario: The lock is not free

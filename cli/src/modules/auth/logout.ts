@@ -47,7 +47,14 @@ export async function deleteStoredSignIn(): Promise<Result<SignOutOutcome, SignO
 
     const warnings: string[] = [];
     // No file and no leftover temp file needs no lock (and makes no config folder).
-    const signIn = loadStoredSignIn() === "absent" && !hasAuthTempFiles() ? "absent" : await revokeAndDelete(warnings, failures);
+    const probe = loadStoredSignIn() === "absent" ? hasAuthTempFiles() : ok(true);
+    let signIn: SignOutOutcome["signIn"];
+    if (probe.isErr()) {
+        failures.push(describeAuthError(probe.error));
+        signIn = "kept";
+    } else {
+        signIn = probe.value ? await revokeAndDelete(warnings, failures) : "absent";
+    }
     const outcome: SignOutOutcome = { keyDeleted, signIn, warnings };
     return failures.length > 0 ? err({ failures, outcome }) : ok(outcome);
 }
@@ -61,10 +68,14 @@ function loadStoredSignIn(): StoredAuth | "absent" | "unreadable" {
 
 /** Load, revoke, and delete the stored sign-in under the refresh lock. A revocation that failed goes to `warnings`, and a file that stayed goes to `failures`. */
 async function revokeAndDelete(warnings: string[], failures: string[]): Promise<SignOutOutcome["signIn"]> {
-    const locked = await withRefreshLock(async (): Promise<SignOutOutcome["signIn"]> => {
+    const locked = await withRefreshLock(async (lock): Promise<SignOutOutcome["signIn"]> => {
         const loaded = loadStoredSignIn();
         if (loaded === "absent") {
-            sweepAuthTempFiles(true);
+            const swept = sweepAuthTempFiles(lock);
+            if (swept.isErr()) {
+                failures.push(describeAuthError(swept.error));
+                return "kept";
+            }
             return "absent";
         }
         if (loaded !== "unreadable") {
@@ -76,7 +87,7 @@ async function revokeAndDelete(warnings: string[], failures: string[]): Promise<
                 if (revoked.isErr()) warnings.push(describeAuthError(revoked.error));
             }
         }
-        const removed = deleteAuth(true);
+        const removed = deleteAuth(lock);
         if (removed.isErr()) {
             failures.push(describeAuthError(removed.error));
             return "kept";
