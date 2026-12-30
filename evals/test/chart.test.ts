@@ -9,7 +9,7 @@ import { makeToolContext } from "@inflexa-ai/harness/tools/__fixtures__/tool-con
 
 import { conversationAgent, withScriptedTools, type ScriptedResult, type ToolScripts, type WrittenFiles } from "../lib/agent.js";
 import { trialOf, type Trial } from "../lib/case.js";
-import { CLAIMS_AN_OPEN_VIEW, keepsOpenView, looksAt, opensView, SAYS_IT_IS_OPEN, showsChart, showsView, showsWrittenBars } from "../lib/chart.js";
+import { CLAIMS_AN_OPEN_VIEW, keepsOpenView, looksAt, opensView, SAYS_IT_IS_OPEN, seesChart, showsChart, showsView, showsWrittenBars, titlesY } from "../lib/chart.js";
 import { analysisScope } from "../lib/project.js";
 
 const TABLE = "/analysis-001/runs/r1/de.csv";
@@ -48,6 +48,30 @@ describe("a scripted call of `look` and `show`", () => {
         expect(opensView(TABLE, { chart: { group: "process" }, filters: [OF_PERSON] })(trial).pass).toBe(true);
         expect(opensView(TABLE, { chart: { group: "arm" } })(trial).pass).toBe(false);
         expect(keepsOpenView(TABLE)(trial).pass).toBe(false);
+    });
+
+    test("the title of a chart counts only in the view that has the file, the form, and the columns", async () => {
+        const chart = { type: "km", x: "months", event: "status", eventIs: ["1"] };
+        const axes = { y: { title: "Overall survival" } };
+        const grade = titlesY("km", "overall survival", { source: { path: TABLE }, chart });
+        const passes = async (...views: object[]) =>
+            grade((await called("show", { views: views.map((view) => ({ view: { kind: "table", path: TABLE, form: "chart", chart, axes, ...view } })) })).trial)
+                .pass;
+
+        expect(await passes({})).toBe(true);
+        expect(await passes({ path: "runs/r1/other.csv" })).toBe(false);
+        expect(await passes({ form: "table" })).toBe(false);
+        expect(await passes({ axes: {} })).toBe(false);
+        expect(await passes({ axes: {} }, { chart: { ...chart, x: "weeks" } })).toBe(false);
+    });
+
+    test("the person gets no chart of a view in the form of a table, and `look` draws it", async () => {
+        const view = (form: object) => ({ kind: "table", path: TABLE, chart: VOLCANO, ...form });
+        const shown = async (form: object) => showsChart(VOLCANO, { source: { path: TABLE } })((await show(view(form))).trial).pass;
+
+        expect(await Promise.all([{}, { form: "chart" }, { form: "both" }, { form: "table" }].map(shown))).toEqual([true, true, true, false]);
+        expect(seesChart(VOLCANO)((await show(view({ form: "table" }))).trial).pass).toBe(false);
+        expect(seesChart(VOLCANO)((await called("look", { view: view({ form: "table" }) })).trial).pass).toBe(true);
     });
 
     test("a new list of filters with no filter of the person loses it", async () => {
