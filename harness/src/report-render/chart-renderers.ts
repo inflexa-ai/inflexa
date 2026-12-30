@@ -274,7 +274,7 @@ export function cellGlyphRenderer(params: RenderParams, api: RenderApi): Rendere
  * the opacity of the head.
  *
  * The limits of a view can leave a part of it outside of the plot. A clip of the series would cut a head on the edge
- * in half, thus a stem beside the plot does not draw, and a stem past the top draws to the edge with no head.
+ * in half, thus a stem beside the plot does not draw, and a stem past an edge draws to the edge with no head. A count under 0 goes down.
  */
 export function stemRenderer(params: RenderParams, api: RenderApi): RenderedElement {
     const { ink, guide } = paintOf(params);
@@ -282,10 +282,12 @@ export function stemRenderer(params: RenderParams, api: RenderApi): RenderedElem
     const x = api.value(0);
     const [across, floor] = api.coord([x, 0]);
     const [, head] = api.coord([x, api.value(1)]);
-    const isBeside = across < plot.left - ROUNDING_PX || across > plot.right + ROUNDING_PX || head > plot.bottom + ROUNDING_PX;
+    const [top, bottom] = [plot.top - ROUNDING_PX, plot.bottom + ROUNDING_PX];
+    const isBeside = across < plot.left - ROUNDING_PX || across > plot.right + ROUNDING_PX || Math.max(floor, head) < top || Math.min(floor, head) > bottom;
     if (isBeside) return { type: "group", children: [] };
-    const stem = segment(across, Math.min(floor, plot.bottom), across, Math.max(head, plot.top), guide, 1);
-    if (head < plot.top - ROUNDING_PX) return { type: "group", children: [stem] };
+    const inPlot = (y: number): number => Math.min(Math.max(y, plot.top), plot.bottom);
+    const stem = segment(across, inPlot(floor), across, inPlot(head), guide, 1);
+    if (head < top || head > bottom) return { type: "group", children: [stem] };
     return {
         type: "group",
         children: [

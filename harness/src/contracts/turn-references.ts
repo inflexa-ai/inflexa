@@ -289,14 +289,14 @@ export function visibleJson(value: unknown): string {
 const MembersSchema = z.looseObject({});
 const EmptySchema = z.strictObject({});
 
-/** The value with no member that is null or false, or that `isLeftOut` names. */
+/** The value with no member that is null or false, or that `isLeftOut` names. An entry of `chosen` keeps its null, because it says that a person emptied the role. */
 function withoutMembers(value: unknown, isLeftOut: (member: unknown) => boolean): unknown {
     if (Array.isArray(value)) return value.map((item) => withoutMembers(item, isLeftOut));
     const members = MembersSchema.safeParse(value);
     if (!members.success) return value;
     return Object.fromEntries(
         Object.entries(members.data).flatMap(([key, member]) => {
-            const kept = withoutMembers(member, isLeftOut);
+            const kept = key === "chosen" ? member : withoutMembers(member, isLeftOut);
             return kept === undefined || kept === null || kept === false || isLeftOut(kept) ? [] : [[key, kept]];
         }),
     );

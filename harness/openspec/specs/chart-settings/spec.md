@@ -58,12 +58,20 @@ A view that nobody gave a title MUST hold no member for it, thus an app of an ea
 
 The view of a table MUST be able to hold for a role that the person or the app set its column. The agent MUST read it and MUST NOT set it. A view with no such member MUST open as before.
 
-The agent sends a whole chart. Thus, when the person set the column of a role, the record of the open view MUST tell the agent to give the same column in a new chart, also of another type, and to keep a role empty that the person emptied. It MUST say that only a request of the person changes it. A record with no choice of the person MUST NOT hold this rule.
+The agent sends a whole chart. Thus, when a person set the column of a role, the record of the open view MUST tell the agent to give the same column in a new chart, also of another type that has the role, and to keep a role empty that a person emptied. It MUST say that only a request of the person changes it. A record with no such choice MUST NOT hold this rule.
+
+A shared link and a card of another person hold a choice too. Thus the record MUST NOT say that the person of the message made it, and it MUST say that the choices belong to the chart of the table, because a view in the form of a table keeps them and shows no chart. When a column of a choice is not safe, the whole choice MUST go, because an entry with no column says that a person emptied the role.
 
 #### Scenario: Who set a column
 
 - **WHEN** a view holds that the person set `x`
 - **THEN** the agent reads it with the open view, and the schema of its call has no such member
+
+#### Scenario: A column of a choice that is not safe
+
+- **GIVEN** a view with a choice whose column holds a credential, and a role that a person emptied
+- **WHEN** the harness gives the view to the model
+- **THEN** the first choice is gone, and the second one has a null column
 
 #### Scenario: Another chart over a choice of the person
 
