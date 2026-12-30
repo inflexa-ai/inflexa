@@ -7,7 +7,7 @@ An app draws the open plot with the builder of the harness, thus the person and 
 
 ### Requirement: The plot of the app is the chart of the agent
 
-The harness MUST export a function that makes the chart of a view from the typed columns of its table and the size of the chart in pixels, with the labels of its axes, in a module that a browser can load. It MUST apply the filters of the view. Its facts MUST be equal to the facts that `look` gives for the same view and file, but a chart of another size can have no place for a name that the picture has, and the reverse. A view that `look` refuses for its columns, its values, its limits, or its filters MUST give the same reason.
+The harness MUST export a function that makes the chart of a view from the typed columns of its table and the size of the chart in pixels, with the labels of its axes, in a module that a browser can load. It MUST apply the filters of the view. Its facts MUST be equal to the facts that `look` gives for the same view and file, but a chart of another size can have no place for a name that the picture has, and the reverse. A view that `look` refuses for invalid columns, values, filters, or a shared input limit MUST give the same reason.
 
 #### Scenario: A volcano plot with a filter
 
@@ -92,6 +92,30 @@ For each layer whose items are rows, the result MUST give the place in the file 
 - **WHEN** the app reads the row of each point of the line
 - **THEN** each point gives the row with its x value and its y value
 
+### Requirement: Each count mark finds its source rows
+
+Each mark of a chart that counts filtered rows MUST give the places of all its contributing rows in ascending order.
+
+#### Scenario: Count mark after a filter
+
+- **GIVEN** repeated rows for a mark and a filter that skips an earlier row
+- **WHEN** the workbench reads the row list of the count mark
+- **THEN** it gets the original file position of each contributing row
+
+#### Scenario: A person presses a count mark
+
+- **WHEN** a person presses a bar, a slice, or a cell that counts rows
+- **THEN** the selection uses the category in `values` and the second category in `group` when present
+
+#### Scenario: A person presses a count stem
+
+- **WHEN** a person presses a counted lollipop stem
+- **THEN** the selection uses a range for a numeric Position column or the original values for a text Position column, with the optional Color group
+- **AND** if the stem combines color aliases at one original position, the selection uses the original colors as `values` and the position as `group`
+- **AND** if one rule cannot select exactly the source rows, the mark still gives its source rows and has no press rule
+- **AND** an area selection for a numeric Position column uses the position axis
+- **AND** a text Position column gives no area selection
+
 ### Requirement: A layer of points is one list of numbers
 
 A layer whose points have only a place and a name MUST be one flat list of numbers, and the runtime MUST draw it as one path from 2,000 points. A layer whose points have their own colors or sizes MUST keep them.
@@ -134,7 +158,7 @@ A layer of 2,000 points or more MUST draw as one path in the picture of the agen
 
 ### Requirement: Parts, slices, polygons, and lollipops find their rows
 
-Each part of a stacked or a normalized bar, each slice of a pie, and each polygon of a radar MUST give the list of the places of its rows. Each head of a lollipop and each variant of a locus plot MUST give its place. A row with no number, a slice of 0, and a part of a bar whose total is 0 MUST be in no mark.
+Each part of a stacked or a normalized bar, each slice of a pie, and each polygon of a radar MUST give the list of the places of its rows. Each lollipop head with a supplied value and each variant of a locus plot MUST give its place. A row with no number, a slice of 0, and a part of a bar whose total is 0 MUST be in no mark.
 
 #### Scenario: The rows of the parts of a stacked bar
 
@@ -154,7 +178,7 @@ Each part of a stacked or a normalized bar, each slice of a pie, and each polygo
 
 #### Scenario: The row of the head of a lollipop
 
-- **GIVEN** a lollipop, which draws its largest count first
+- **GIVEN** a lollipop with a supplied Value, which draws its largest value first
 - **WHEN** the app reads the row of a head
 - **THEN** it gets the place of the mutation of this head
 

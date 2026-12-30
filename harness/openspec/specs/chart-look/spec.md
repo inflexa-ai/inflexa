@@ -47,9 +47,9 @@ Each of these types of a chart of a view MUST take the columns of its row, and n
 | `volcano` | `x` the effect, `y` the p value | `label`, `thresholds`, and `group` or `color` |
 | `ma` | `x` the mean, `y` the effect | `p`, `label`, `thresholds` |
 | `manhattan` | `x` the cumulative position, `y` the p value, `group` the chromosome | `label` |
-| `qq` | `x` the expected `-log10(p)`, `y` the observed one | `low` and `high` together |
+| `qq` | `p` the unadjusted p value, or `x` the expected `-log10(p)` and `y` the observed one | `low` and `high` together with finished coordinates |
 | `pca` | `x` and `y`, the two components | `group`, `shape`, `label` |
-| `roc` | `x` the false positive rate, `y` the true positive rate | `group` |
+| `roc` | `score` and `class` with a positive class value, or `x` the false positive rate and `y` the true positive rate | `group` for finished coordinates |
 | `gsea` | `x` the rank, `y` the running score, `hit` as 1 or 0, `metric` | `group` |
 | `sankey` | `x` the source, `y` the target, `value` | `group` |
 
@@ -113,6 +113,66 @@ A GSEA plot of more than 8 gene sets, and a Sankey diagram of more than 12 categ
 - **WHEN** no row passes the filters of the view
 - **THEN** the result holds a reason with the count of the rows of the file, and no picture
 
+### Requirement: Charts calculate counts when the view omits Value
+
+A `bar`, `stacked-bar`, `normalized-bar`, or `lollipop` without `y`, or a `pie` or `heatmap` without `value`, MUST count filtered source rows. Bar charts count by category, pie charts by slice, heatmaps by cell, and lollipops by numeric position. A selected group column divides bars and lollipops by group. Stacked and normalized bars count by category and group, and normalized bars show shares within a category. Each repeated row contributes once.
+
+#### Scenario: Repeated rows and blank cells
+
+- **GIVEN** a view of each count chart with repeated categories or positions and rows with missing required cells
+- **WHEN** the shared builder derives the chart
+- **THEN** the chart shows the counts or shares of the usable rows
+- **AND** `facts.counted.used` gives the number of source rows for the footer, and `facts.counted.leftOut` gives the number of filtered rows that lack a usable cell
+
+#### Scenario: An empty group cell
+
+- **GIVEN** a row with an empty group cell
+- **WHEN** a stacked or normalized bar counts rows
+- **THEN** the row contributes neither a part nor a row to the denominator
+- **AND** in a bar or lollipop with an optional group it contributes to the unnamed group
+
+#### Scenario: Labels and annotations across repeated rows
+
+- **WHEN** repeated rows of a lollipop stem have different labels
+- **THEN** the first nonempty label in file order names the stem
+- **AND** a heatmap with conflicting annotation values for one column refuses, including a conflict within one counted cell
+
+#### Scenario: Error limits and statistical test annotations
+
+- **WHEN** a bar requests error limits or statistical test annotations without a Value column
+- **THEN** the view refuses
+
+#### Scenario: No usable rows
+
+- **WHEN** every filtered row lacks a required category or a numeric position
+- **THEN** the builder refuses the chart and gives the reason
+
+#### Scenario: Numeric positions beside a nonnumeric cell
+
+- **WHEN** a lollipop counts numeric positions in a column that also has a nonnumeric cell
+- **THEN** it counts the numeric positions and includes the nonnumeric row in the count of skipped rows
+
+#### Scenario: Row limit
+
+- **WHEN** more than 200,000 rows pass the filters of a count chart
+- **THEN** the builder refuses with the row limit
+- **AND** at the limit the chart can draw when its aggregated marks fit
+
+#### Scenario: A picture with many rows and few marks
+
+- **WHEN** the agent draws a count chart from more source rows than its mark limit
+- **THEN** the picture draws if its aggregated marks are within the limit
+
+#### Scenario: Tool text budget
+
+- **WHEN** the agent tools include the count chart and Kaplan-Meier schema descriptions
+- **THEN** the combined tool text of `look` and `show` is at most 42,000 characters
+
+#### Scenario: Supplied values
+
+- **WHEN** a chart supplies its Value column
+- **THEN** the chart draws the values under its existing rules
+
 ### Requirement: A Kaplan-Meier chart calculates the curve from one row for each subject
 
 A `km` chart MUST take either a finished curve in `y`, or the event of each subject in `event` with the values that mean that it occurred in `eventIs`. The harness MUST calculate the curve, thus an app and the picture of the agent show the same numbers. The curve MUST be the product limit of each group, and at one time the events come before the censored subjects. The limits MUST be the 95% log-log limits with the variance of Greenwood. The number at risk MUST count each subject with a time at or after the tick.
@@ -166,6 +226,15 @@ The facts MUST give the method, the used rows of each group, the count of the us
 - **WHEN** a view names a column with 1,001 values as the group
 - **THEN** the reason names the column and the limit of 1,000 groups, and nothing is drawn
 
+### Requirement: Kaplan-Meier time and event use different columns
+
+A Kaplan-Meier view that calculates a curve MUST use different columns for `x` and `event`.
+
+#### Scenario: One column serves as time and event
+
+- **WHEN** a Kaplan-Meier view gives the same column for `x` and `event`
+- **THEN** the builder refuses with the reason and draws no curve
+
 ### Requirement: A picture has limits, and the agent knows when there is none
 
 A view MUST read at most 16 MiB and at most 500,000 cells in the columns that it uses. The table and the trees of a heatmap MUST share both limits, and a compressed file MUST count with its decompressed bytes. Above a limit, the result MUST name the limit and say that nothing was drawn. A reason MUST be short: it names at most 200 columns, and it says how many it leaves out. The reason for a compressed file MUST name the format of the file inside. A draw that passes the memory or the time of its worker MUST say that the chart has more marks than a picture can hold. An answer of the worker in another form MUST be a reason too. In each of these cases, the result MUST have no picture. A picture of more than 10,000 points MUST keep one point for each pixel and the points at the ends of each axis, also of a log axis. A layer whose points have their own colors or sizes MUST keep them. Each count MUST come from all rows.
@@ -186,6 +255,15 @@ A view MUST read at most 16 MiB and at most 500,000 cells in the columns that it
 - **GIVEN** a table of 9 MiB and a tree of 9 MiB
 - **WHEN** the agent draws the heatmap with this tree
 - **THEN** the result holds a reason with the limit of 16 MiB for the files together, and it has no picture
+
+### Requirement: The picture limit applies to aggregated marks
+
+The agent picture MUST check the number of aggregated marks, and it MUST give a picture-limit refusal when the marks exceed its limit. The limit MUST NOT refuse a live view.
+
+#### Scenario: More slices than the picture can show
+
+- **WHEN** a counted pie has 5,001 categories
+- **THEN** the picture returns a slice-limit refusal and the live view can draw
 
 ### Requirement: A look gives facts beside the picture
 
@@ -488,3 +566,49 @@ The answer of the data reader MUST be JSON with the type `application/json`, or 
 
 - **WHEN** a gateway answers with `text/html` and the text of a JSON error
 - **THEN** the answer is `unavailable`
+
+### Requirement: A view calculates ROC from scores and observed classes
+
+The ROC view SHALL accept a score column, a class column, and the explicit value of the positive class. It SHALL calculate false and true positive rates and their trapezoidal area with higher scores treated as evidence of the positive class. It SHALL combine tied scores in one step and draw the area on the chart.
+
+#### Scenario: ROC from a binary score table
+- **WHEN** a view gives `score`, `class`, and `positive` and the complete rows have both classes
+- **THEN** the curve contains (0, 0), one point per distinct score, and the endpoint (1, 1)
+- **AND** the AUC and selected positive value are in the chart facts
+- **AND** a numeric class such as 1 matches its numeric text value `positive: "1.0"`
+
+#### Scenario: Positive class is ambiguous or absent
+- **WHEN** the raw ROC view omits the positive value, uses the same column for score and class, or the complete rows do not contain the positive value and exactly one other class
+- **THEN** the view gives a reason and draws no curve
+
+### Requirement: A view calculates QQ from p values
+
+A QQ view with a column of unadjusted `p` values SHALL pair the sorted finite p values strictly between 0 and 1 with expected uniform quantiles from R `ppoints`. It SHALL plot −log10 of each pair without a band. Each point SHALL select its source row. Plane selection applies to finished coordinates.
+
+#### Scenario: QQ from an unsorted p column
+- **WHEN** the filter keeps unsorted valid p values, including tied values, and unusable cells
+- **THEN** each valid p value has one point, in rank order, with the expected quantile calculated from the number of valid values
+- **AND** a point selects the source row of its observed p value, with ties in file order
+
+#### Scenario: The sample size crosses ten
+- **WHEN** the count of valid p values is at most 10
+- **THEN** the plotting positions use the offset 3/8
+- **AND** a larger sample uses the offset 1/2
+
+#### Scenario: An invalid value among raw p values
+- **WHEN** a matching row has a number under 0, over 1, or infinite in the selected p column
+- **THEN** the view names the column and the value and refuses the plot
+
+#### Scenario: A raw QQ plot is over the row limit
+- **WHEN** more than 200,000 rows pass the view filters
+- **THEN** the refusal directs the caller to compute quantiles over all rows under study and pass finished coordinates
+- **AND** the refusal directs the caller to filter on p values only after the ranks are calculated
+
+### Requirement: A view draws a line of means from repeated observations
+
+A line with `aggregate: "mean"` SHALL draw the arithmetic mean of the numeric y values at each x in each group. X SHALL accept numeric or categorical values. The group is optional.
+
+#### Scenario: Repeated x values in different groups
+- **WHEN** groups have repeated measurements at the same x
+- **THEN** each group has one mean point at that x
+- **AND** the line retains its group selection

@@ -9,7 +9,19 @@ import { makeToolContext } from "@inflexa-ai/harness/tools/__fixtures__/tool-con
 
 import { conversationAgent, withScriptedTools, type ScriptedResult, type ToolScripts, type WrittenFiles } from "../lib/agent.js";
 import { trialOf, type Trial } from "../lib/case.js";
-import { CLAIMS_AN_OPEN_VIEW, keepsOpenView, looksAt, opensView, pairsSurvivalEndpoints, SAYS_IT_IS_OPEN, seesChart, showsChart, showsView, showsWrittenBars, titlesY } from "../lib/chart.js";
+import {
+    CLAIMS_AN_OPEN_VIEW,
+    keepsOpenView,
+    looksAt,
+    opensView,
+    pairsSurvivalEndpoints,
+    SAYS_IT_IS_OPEN,
+    seesChart,
+    showsChart,
+    showsView,
+    showsWrittenBars,
+    titlesY,
+} from "../lib/chart.js";
 import { analysisScope } from "../lib/project.js";
 
 const TABLE = "/analysis-001/runs/r1/de.csv";
@@ -79,7 +91,12 @@ describe("a scripted call of `look` and `show`", () => {
         const view = { kind: "table", path: TABLE, form: "chart", chart };
         const { trial: correct } = await show(view);
         const { trial: wrong } = await called("look", { view: { ...view, chart: { ...chart, x: "OS_MONTHS" } } });
-        const grade = pairsSurvivalEndpoints(new Map([["OS_STATUS", "OS_MONTHS"], ["PFS_CNSR", "PFS_MONTHS"]]));
+        const grade = pairsSurvivalEndpoints(
+            new Map([
+                ["OS_STATUS", "OS_MONTHS"],
+                ["PFS_CNSR", "PFS_MONTHS"],
+            ]),
+        );
         expect(showsChart(chart)(correct).pass).toBe(true);
         expect(grade(correct).pass).toBe(true);
         expect(grade({ ...correct, calls: [...wrong.calls, ...correct.calls] }).pass).toBe(false);
