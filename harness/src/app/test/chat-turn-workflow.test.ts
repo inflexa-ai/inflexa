@@ -930,6 +930,153 @@ describe("a chat turn as a workflow", () => {
         expect(rows.findIndex((row) => compactionMarkerOf(row.message) !== undefined)).toBeLessThan(rows.findIndex((row) => row.turn !== undefined));
     }, 30_000);
 
+    /** The messages of a client that read each frame of the turns, and the messages of a client that reloads the thread. */
+    async function liveAndStored(threadId: string, turnIds: readonly string[]) {
+        const shownOf = (messages: readonly ChatMessage[]) => messages.map(({ id, role, parts }) => ({ id, role, parts }));
+        let live: ChatMessage[] = [];
+        for (const turnId of turnIds) {
+            let assistantId = `reply-${turnId}`;
+            for await (const { offset: _offset, ...frame } of turns.read(turnId)) ({ messages: live, assistantId } = applyChatFrame(live, frame, assistantId));
+        }
+        const rows = (await createThreadHistory(rig.pool).loadAll(threadId))._unsafeUnwrap().flat();
+        return { live: shownOf(live), stored: shownOf(storedMessagesToChat(rows)) };
+    }
+
+    /** What a person reads of a message: its text, or the name of each other part. */
+    const linesOf = (messages: readonly Pick<ChatMessage, "parts">[]): string[] =>
+        messages.map((message) => message.parts.map((part) => (part.type === "text" ? part.text : part.type)).join(" | "));
+
+    /** The end of a turn. It comes after the end of its stream, and the thread is free only then. */
+    const endOf = (turnId: string): Promise<unknown> => DBOS.retrieveWorkflow(turnId).getResult();
+
+    /** Run the turns of one thread in order. The observer model has the log of one pass, thus a second pass fails its turn. */
+    async function runCompactingTurns(script: readonly ScriptStep[], inputs: readonly string[], drive: (turnId: string) => Promise<unknown>) {
+        credentialAfterRestart = makeLocalAuth();
+        compactionRules = { hardCap: 1_000 };
+        const observerModel = scriptedModel([reply([text("- [high] The user asked questions.")]), reply([text('{"preferences":[],"entries":[]}')])]);
+        observer = observerModel.provider;
+        provider = scriptedModel([...script]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const turnIds: string[] = [];
+        try {
+            for (const input of inputs) {
+                const turnId = await startTurn(threadId, input);
+                turnIds.push(turnId);
+                await drive(turnId);
+            }
+        } finally {
+            compactionRules = undefined;
+            observer = scriptedModel([]).provider;
+        }
+        expect(observerModel.calls).toHaveLength(2);
+        return liveAndStored(threadId, turnIds);
+    }
+
+    it("shows each message one time and one divider after a pass at the start of a turn, live and after a reload", async () => {
+        const { live, stored } = await runCompactingTurns(
+            [
+                reply([text("First answer.")]),
+                reply([text("Second answer.")], "stop", { inputTokens: 5_000 }),
+                reply([text("Third answer.")]),
+                reply([text("Fourth answer.")]),
+            ],
+            ["one", "two", "three", "four"],
+            endOf,
+        );
+
+        expect(linesOf(stored)).toEqual([
+            "one",
+            "First answer.",
+            "two",
+            "Second answer.",
+            "data-compaction",
+            "three",
+            "Third answer.",
+            "four",
+            "Fourth answer.",
+        ]);
+        expect(live).toEqual(stored);
+    }, 30_000);
+
+    it("shows each message one time and one divider after a pass during a turn, live and after a reload", async () => {
+        const { live, stored } = await runCompactingTurns(
+            [
+                reply([text("I echo."), toolCall("c1", "echo", { text: "a" })], "tool-calls", { inputTokens: 5_000 }),
+                reply([text("First answer.")]),
+                reply([text("Second answer.")]),
+            ],
+            ["one", "two"],
+            endOf,
+        );
+
+        expect(linesOf(stored)).toEqual(["one", "I echo. | tool-call", "data-compaction", "First answer.", "two", "Second answer."]);
+        expect(live).toEqual(stored);
+    }, 30_000);
+
+    it("shows each message one time and one divider when a turn that started with a pass recovers after a crash", async () => {
+        parkedWrite = false;
+        let turnsRun = 0;
+        const { live, stored } = await runCompactingTurns(
+            [
+                reply([text("First answer.")], "stop", { inputTokens: 5_000 }),
+                callTools(toolCall("c1", "crash_after", {})),
+                reply([text("Second answer.")]),
+                reply([text("Third answer.")]),
+            ],
+            ["one", "two", "three"],
+            async (turnId) => {
+                turnsRun += 1;
+                if (turnsRun !== 2) return endOf(turnId);
+                await waitUntil(() => parkedWrite);
+                const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended: executionLeft(turnId) });
+                return handle.getResult();
+            },
+        );
+
+        expect(linesOf(stored)).toEqual(["one", "First answer.", "data-compaction", "two", "tool-call | Second answer.", "three", "Third answer."]);
+        expect(live).toEqual(stored);
+    }, 30_000);
+
+    it("shows each message one time and one divider when a turn that compacted between two requests recovers after a crash", async () => {
+        parkedWrite = false;
+        const { live, stored } = await runCompactingTurns(
+            [
+                reply([text("I echo."), toolCall("c1", "echo", { text: "a" })], "tool-calls", { inputTokens: 5_000 }),
+                callTools(toolCall("c2", "crash_after", {})),
+                reply([text("First answer.")]),
+            ],
+            ["one"],
+            async (turnId) => {
+                await waitUntil(() => parkedWrite);
+                const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended: executionLeft(turnId) });
+                return handle.getResult();
+            },
+        );
+
+        expect(linesOf(stored)).toEqual(["one", "I echo. | tool-call", "data-compaction", "tool-call | First answer."]);
+        expect(live).toEqual(stored);
+    }, 30_000);
+
+    it("names the origin of a wake turn on the reply that follows a pass at its start", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        compactionRules = { hardCap: 1_000 };
+        observer = scriptedModel([reply([text("- [high] The user asked a question.")]), reply([text('{"preferences":[],"entries":[]}')])]).provider;
+        provider = scriptedModel([reply([text("First answer.")], "stop", { inputTokens: 5_000 }), reply([text("The result is in.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        try {
+            await endOf(await startTurn(threadId));
+            (await putItem(rig.pool, doneItemOf(threadId, "after-pass")))._unsafeUnwrap();
+            await turns.background.wake(threadId);
+            const turnId = wakeTurnIdOf("call.done:after-pass");
+            const frames = await readAll(turnId);
+            const replyId = (await transcriptOf(threadId)).at(-1)?.id;
+            expect(frames.find((frame) => frame.type === "message-start" && frame.messageId === replyId)).toMatchObject({ origin: "notification" });
+        } finally {
+            compactionRules = undefined;
+            observer = scriptedModel([]).provider;
+        }
+    }, 30_000);
+
     it("scenario: a failed observer request pauses the turn — the retry gives the log, and the turn continues", async () => {
         compactionRules = { hardCap: 1_000 };
         const observerModel = scriptedModel(

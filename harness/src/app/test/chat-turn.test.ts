@@ -91,6 +91,46 @@ function turnParams(threadId: string, overrides: Partial<InProcessTurnParams> = 
 }
 const ANALYSIS_B = "analysis-b";
 
+/** The pool of the test, whose first insert of a message that `fails` selects does not land. */
+function poolFailingOnce(fails: (values: readonly unknown[]) => boolean): { readonly pool: typeof pool; readonly failed: () => boolean } {
+    let failed = false;
+    const failingOnce = new Proxy(pool, {
+        get(target, prop, receiver) {
+            if (prop !== "connect") {
+                const value: unknown = Reflect.get(target, prop, receiver);
+                if (typeof value === "function") {
+                    const fn: CallableFunction = value;
+                    return fn.bind(target);
+                }
+                return value;
+            }
+            return async () => {
+                const client = await target.connect();
+                return new Proxy(client, {
+                    get(inner, key, innerReceiver) {
+                        if (key === "query") {
+                            return (sql: string, values?: unknown[]) => {
+                                if (!failed && sql.includes("INSERT INTO messages") && fails(values ?? [])) {
+                                    failed = true;
+                                    return Promise.reject(new Error("simulated insert failure"));
+                                }
+                                return inner.query(sql, values);
+                            };
+                        }
+                        const value: unknown = Reflect.get(inner, key, innerReceiver);
+                        if (typeof value === "function") {
+                            const fn: CallableFunction = value;
+                            return fn.bind(inner);
+                        }
+                        return value;
+                    },
+                });
+            };
+        },
+    });
+    return { pool: failingOnce, failed: () => failed };
+}
+
 /** An observer that the turns of these tests never call: its script has no reply, thus a call fails the turn. */
 const NO_OBSERVER: ObserverModel = { provider: scriptedModel([]).provider, model: "small-test" };
 
@@ -1514,47 +1554,13 @@ describe("the run of a chat turn", () => {
     });
 
     it("stores a round that failed to land with the next round, in order", async () => {
-        let failed = false;
-        const failingOnce = new Proxy(pool, {
-            get(target, prop, receiver) {
-                if (prop !== "connect") {
-                    const value: unknown = Reflect.get(target, prop, receiver);
-                    if (typeof value === "function") {
-                        const fn: CallableFunction = value;
-                        return fn.bind(target);
-                    }
-                    return value;
-                }
-                return async () => {
-                    const client = await target.connect();
-                    return new Proxy(client, {
-                        get(inner, key, innerReceiver) {
-                            if (key === "query") {
-                                return (sql: string, values?: unknown[]) => {
-                                    // The first row of the first round takes seq 3, after the three rows of the opening.
-                                    if (!failed && sql.includes("INSERT INTO messages") && values?.[1] === 3) {
-                                        failed = true;
-                                        return Promise.reject(new Error("simulated insert failure"));
-                                    }
-                                    return inner.query(sql, values);
-                                };
-                            }
-                            const value: unknown = Reflect.get(inner, key, innerReceiver);
-                            if (typeof value === "function") {
-                                const fn: CallableFunction = value;
-                                return fn.bind(inner);
-                            }
-                            return value;
-                        },
-                    });
-                };
-            },
-        });
+        // The first row of the first round takes seq 3, after the three rows of the opening.
+        const failingOnce = poolFailingOnce((values) => values[1] === 3);
         const model = scriptedModel([echoCall("tu-1"), echoCall("tu-2"), reply([text("done")])]);
 
-        const result = await runInProcessTurn({ ...depsFor(resolverFor(agentWith([echoTool()])), model), pool: failingOnce }, params());
+        const result = await runInProcessTurn({ ...depsFor(resolverFor(agentWith([echoTool()])), model), pool: failingOnce.pool }, params());
 
-        expect(failed).toBe(true);
+        expect(failingOnce.failed()).toBe(true);
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "done" }, opened: true });
         expect("storeError" in result).toBe(false);
         const rows = await storedRows();
@@ -1936,6 +1942,21 @@ describe("the compaction of a chat turn", () => {
         expect(rows.flatMap((row) => (row.author === undefined ? [] : [[row.seq, row.author]]))).toEqual([[presentAt(rows, 5).seq, "dr.chen@lab.example"]]);
         const replay = storedMessagesToChat(rows);
         expect(replay.map((message) => message.role)).toEqual(["system", "user", "assistant"]);
+    });
+
+    it("shows a turn-start compaction as failed when its marker does not land, and stores the turn", async () => {
+        await storeMeasuredTurn(OVER);
+        const forwarded: TurnEvent[] = [];
+        const failing = poolFailingOnce((values) => JSON.stringify(values).includes("[Observation Log]"));
+
+        await runInProcessTurn(
+            { ...depsFor(scriptedModel([answer("done")]), observing(LOG)), pool: failing.pool },
+            params({ emit: (event) => void forwarded.push(event) }),
+        );
+
+        const statuses = forwarded.flatMap((event) => (event.type === "data-compaction" ? [parseUnknownRecord(event.data)?.status] : []));
+        expect(statuses).toEqual(["running", "done", "failed"]);
+        expect(storedMessagesToChat(await storedRows()).map((message) => message.role)).toEqual(["user", "assistant"]);
     });
 
     it("keeps the marker of a turn-start pass at a retract of that turn, and the next turn starts from it", async () => {

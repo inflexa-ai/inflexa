@@ -641,30 +641,35 @@ describe("applyChatFrame", () => {
         expect(presentAt(messages, 0).parts).toHaveLength(2);
     });
 
-    test("a settled compaction replaces its running emission in place", () => {
-        const { messages } = applyMany(
-            [],
-            [
-                { type: "text-delta", text: "before", source: SOURCE },
-                { type: "data-compaction", id: "c-1", status: "running", tokensBefore: 152_000 },
-                { type: "data-compaction", id: "c-1", status: "done", tokensBefore: 152_000, tokensAfter: 18_000, durationMs: 12_400 },
-            ],
-        );
-        expect(presentAt(messages, 0).parts).toEqual([
-            { type: "text", text: "before" },
-            { type: "data-compaction", id: "c-1", status: "done", tokensBefore: 152_000, tokensAfter: 18_000, durationMs: 12_400 },
-        ]);
-    });
+    describe("a compaction", () => {
+        const running = { type: "data-compaction", id: "c-1", status: "running", tokensBefore: 152_000 } as const;
+        const settled = { ...running, status: "done", durationMs: 12_400 } as const;
+        const failed = { ...running, status: "failed", durationMs: 12_400 } as const;
+        const said = (id: string, role: ChatMessage["role"]): ChatMessage => ({ id, role, parts: [{ type: "text", text: id }] });
 
-    test("a compaction does not reconcile with an ask that shares its id", () => {
-        const { messages } = applyMany(
-            [],
-            [
-                { type: "data-ask", id: "same", title: "Run", command: "ls", status: "pending" },
-                { type: "data-compaction", id: "same", status: "running", tokensBefore: 1 },
-            ],
-        );
-        expect(presentAt(messages, 0).parts).toHaveLength(2);
+        test("shows as one divider message with the id of the pass, after the reply that it interrupts", () => {
+            const started = applyMany([], [{ type: "text-delta", text: "before", source: SOURCE }, running]).messages;
+            expect(presentAt(started, 1)).toEqual({ id: "c-1", role: "system", parts: [running] });
+            const { messages } = applyMany(started, [settled]);
+            expect(messages.map((message) => message.role)).toEqual(["assistant", "system"]);
+            expect(presentAt(messages, 0).parts).toEqual([{ type: "text", text: "before" }]);
+            expect(presentAt(messages, 1)).toEqual({ id: "c-1", role: "system", parts: [settled] });
+        });
+
+        test("at the start of a turn shows before each message that opened the turn", () => {
+            const before = [said("u1", "user"), said("a1", "assistant"), said("u2", "user"), said("u3", "user")];
+            const { messages } = applyMany(before, [
+                { ...running, trigger: "turn-start" },
+                { ...settled, trigger: "turn-start" },
+            ]);
+            expect(messages.map((message) => message.id)).toEqual(["u1", "a1", "c-1", "u2", "u3"]);
+        });
+
+        test("that failed shows in the reply, because the stored thread holds no divider for it", () => {
+            const { messages } = applyMany([], [{ type: "text-delta", text: "before", source: SOURCE }, running, failed]);
+            expect(messages.map((message) => message.role)).toEqual(["assistant"]);
+            expect(presentAt(messages, 0).parts).toEqual([{ type: "text", text: "before" }, failed]);
+        });
     });
 
     test("a data part the registry does not mark reconciling always appends", () => {

@@ -1054,11 +1054,12 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
             });
         }
     }
+    const assistantOrigin = woken && !byPerson ? "notification" : undefined;
     await writer.write({
         type: "message-start",
         messageId: recorder.assistantMessageId(),
         role: "assistant",
-        origin: woken && !byPerson ? "notification" : undefined,
+        origin: assistantOrigin,
         source: rootSource,
     });
 
@@ -1077,7 +1078,8 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         recorder,
         durably: (name, write) => DBOS.runStep(write, { name }),
         groupKey: (index) => `${input.turnId}:${index}`,
-        announce: (messageId) => writer.write({ type: "message-start", messageId, role: "assistant", source: rootSource }),
+        announce: (messageId, first) =>
+            writer.write({ type: "message-start", messageId, role: "assistant", origin: first ? assistantOrigin : undefined, source: rootSource }),
         modelMiddleware: [
             credentialGuard(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId })),
             memoryOrgGuard({ session: liveAgentSession }),
