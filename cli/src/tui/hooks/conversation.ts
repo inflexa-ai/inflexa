@@ -514,6 +514,7 @@ export function noteAskFeedback(askId: string, feedback: string): void {
  *     model call that a recovery ran again, and the sub-agent routing above drops the frame of a sub-agent;
  *   - `tool-started`/`tool-finished` also open and close the call in `openTools`: the start stamp gives
  *     the fallback duration;
+ *   - a `data-compaction` applies nothing, because the transcript shows no compaction;
  *   - a `data-tool-progress` sets the activity line of its call, and never lands in the message;
  *   - a data frame is checked with `checkChatPart` at receipt: an invalid part of a known type is
  *     dropped with a warning, and a part of a type that this build does not know passes unchanged;
@@ -605,6 +606,9 @@ export function applyServerFrame(frame: ChatFrame): void {
         }
         case "data-file-region":
             // The part is transient: a reload does not give it, thus it never lands in the message.
+            return;
+        case "data-compaction":
+            // The transcript shows no compaction, and an assistant message opened for it would stay empty.
             return;
         default:
             return readChatTail(frame, applyDataFrame);

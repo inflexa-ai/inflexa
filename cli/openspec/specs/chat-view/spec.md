@@ -205,32 +205,23 @@ content.
 - **WHEN** the transcript loads an ordinary user message
 - **THEN** it renders with the user marker exactly as before
 
-### Requirement: The compaction part maps live and on reload
+### Requirement: The transcript shows no compaction
 
-The conversation store MUST keep the harness `data-compaction` part as the harness gives it, in the live path and in the reload path.
+A compaction runs behind the conversation, thus the transcript MUST show nothing of it. The live path MUST apply no `data-compaction` frame, thus no assistant message opens for it.
 
-Live, `applyChatFrame` of the harness appends the first emission of an id to the assistant message of the turn. A later emission with the same id MUST replace the status and the figures of that part in place. It MUST NOT append a second part.
+After a reload, the harness gives each stored marker as a `system` message with one `data-compaction` part at its final status. The store MUST mount that message with no change, and it renders nothing. It is not a turn, and it is not retractable.
 
-After a reload, the harness gives each stored marker as a `system` message with one `data-compaction` part at its final status. The store MUST mount that message with no change, and it renders as an event entry. The event entry is not a turn, and it is not retractable.
-
-The message renderer MUST read the fields of the harness part directly. A part with a status that the harness schema does not know never reaches the store: the live path drops it at receipt, and the replay reads only parts that the harness checked when it stored them.
-
-#### Scenario: Live emissions update one part
+#### Scenario: A live compaction opens no message
 
 - **GIVEN** a turn whose root loop compacts
 - **WHEN** the harness emits the part with `running`, and then with `done` under the same id
-- **THEN** the assistant message of the turn holds one compaction part, with the status `done` and the figures of the second emission
+- **THEN** the store holds no compaction part and no empty assistant message
 
-#### Scenario: A reload gives the divider as an event entry
+#### Scenario: A reload mounts the divider
 
 - **GIVEN** a stored turn whose compaction ended with a summary marker
 - **WHEN** the thread reloads from pg
 - **THEN** the transcript holds a `system` message with one compaction part at the status `done`, between the two assistant messages of the turn
-
-#### Scenario: A malformed status is a terminal failure
-
-- **WHEN** the harness emits a `data-compaction` part whose status the harness schema does not know
-- **THEN** the live path drops the part at receipt, and no compaction line waits for a terminal status
 
 #### Scenario: The part is not a tagged mention
 
