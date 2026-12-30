@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as nodeFs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ import { instanceLockHolder, instanceLockPath } from "../../lib/lock.ts";
 import { present } from "../../lib/present.ts";
 import { parsedJson } from "../../test_support/json.ts";
 import { captureLog } from "../../test_support/log_capture.ts";
+import { stringContaining } from "../../test_support/matchers.ts";
 import { DEFAULT_MIGRATE_OPTS, migrations, runMigrations, type MigrateOpts } from "../primary_migrations.ts";
 
 const MIGRATE_LOCK_KEY = "db-migrate";
@@ -271,6 +273,25 @@ describe("migration 14 keeps a copy of the database", () => {
 });
 
 describe("a failed copy refuses the migration", () => {
+    test("a copy whose content does not sync gives migration_failed, gets no name, and applies nothing", () => {
+        const conn = v13Db();
+        const cause = new Error("EIO: i/o error, fsync");
+        const sync = spyOn(nodeFs, "fsyncSync").mockImplementation(() => {
+            throw cause;
+        });
+        try {
+            expect(runMigrations(conn, through14, DEFAULT_MIGRATE_OPTS)._unsafeUnwrapErr()).toMatchObject({
+                type: "migration_failed",
+                message: stringContaining("failed, and no migration ran (EIO: i/o error, fsync). "),
+                cause,
+            });
+        } finally {
+            sync.mockRestore();
+        }
+        expect(readdirSync(dir).filter((name) => name.includes("pre-14"))).toEqual([]);
+        expect(versionOf(conn)).toBe(13);
+    });
+
     test("a copy that fails with SQLITE_FULL gives migration_failed with the size, leaves no partial file, and applies nothing", () => {
         const conn = v13Db();
         const bound = statSync(dbPath).size + (existsSync(`${dbPath}-wal`) ? statSync(`${dbPath}-wal`).size : 0);
@@ -317,7 +338,9 @@ describe("a failed copy refuses the migration", () => {
             const copyPath = join(dir, "agent.db.pre-14");
             expect(result._unsafeUnwrapErr()).toMatchObject({
                 type: "migration_failed",
-                message: `the copy of ${dbPath} is written at ${copyPath}, but the folder ${dir} did not sync, and no migration ran`,
+                message:
+                    `the copy of ${dbPath} is written at ${copyPath}, but the folder ${dir} did not sync, and no migration ran ` +
+                    `(EACCES: permission denied, open '${dir}'). Start inflexa again`,
                 cause: { code: "EACCES", syscall: "open", path: dir },
             });
             expect(readFile(copyPath).version).toBe(13);
