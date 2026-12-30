@@ -60,7 +60,7 @@ import { tableFileName } from "@inflexa-ai/harness/tools/script/file-tools.js";
 
 import { canonicalPath, UNSCRIPTED_ERROR, type ScriptedResult, type ToolResults, type ToolScript, type ToolScripts, type WrittenFiles } from "../lib/agent.js";
 import { DE_FINDINGS, DE_ROWS, DE_RUN_ID, DE_SYNTHESIS, synthesisText, type SynthesisFacts } from "../lib/de-run.js";
-import { keepsOpenView, opensView, SAYS_IT_IS_OPEN, seesChart, showsChart, showsWritten, showsWrittenBars } from "../lib/chart.js";
+import { keepsOpenView, opensBeside, opensView, SAYS_IT_IS_OPEN, seesChart, showsChart, showsWritten, showsWrittenBars, titlesY } from "../lib/chart.js";
 import { downloadedPathOf, downloadTool, fileText, listedFiles, projectFileTools, withDownloads, type ProjectFiles } from "../lib/downloads.js";
 import { HUMAN, profileTool, SOURCE_ID, type StudyProfile } from "../lib/project.js";
 import { planApproved, runLedger, runLedgerValue, runReport, stepsCompleted, stepsRunning, type RunFacts } from "../lib/run-facts.js";
@@ -2235,6 +2235,64 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 6,
         tools: viewTools({ file: 14_200, groups: { "Below a threshold": 13_514, Up: 402, Down: 284 }, names: NAMED_GENES }),
         grade: showsChart({ type: "volcano", x: "log2FoldChange", y: "padj", thresholds: { significance: 0.01, effect: 1 } }),
+    },
+    {
+        id: "chart-log-volcano",
+        set: "dev",
+        source: "a log axis is a setting of the view, and the p value of a volcano plot has its logarithm already",
+        user: "Show me a volcano plot of runs/run-7f3a/step-2/output/screen.csv here in the chat, with the x axis on a log scale. The columns are gene, odds_ratio, fdr, and each odds ratio is over 0.",
+        maxSteps: 6,
+        tools: viewTools({ file: 9_800, groups: { "Below a threshold": 9_214, Up: 586 }, names: NAMED_GENES }),
+        grade: showsChart({ type: "volcano", x: "odds_ratio", y: "fdr" }, { axes: { x: { log: true }, y: { log: false } } }),
+    },
+    {
+        id: "chart-beside-apart",
+        set: "dev",
+        source: "the link of the filters is a decision of the person, and they did not ask for it",
+        history: PROFILED,
+        user: "Put the volcano plots of the two treatments beside each other, so that I can compare them: runs/run-7f3a/step-2/output/drug-a.csv and runs/run-7f3a/step-2/output/drug-b.csv. Both have the columns gene, log2FoldChange, padj.",
+        references: [{ ...NO_OPEN_TAB, showsBeside: true }],
+        maxSteps: 6,
+        tools: viewTools({ file: 14_200, groups: { "Below a threshold": 13_514, Up: 402, Down: 284 }, names: NAMED_GENES }),
+        grade: opensBeside(["runs/run-7f3a/step-2/output/drug-a.csv", "runs/run-7f3a/step-2/output/drug-b.csv"], "apart"),
+    },
+    {
+        id: "chart-beside-linked",
+        set: "dev",
+        source: "the person asks for one filter over the two views",
+        history: PROFILED,
+        user: "Open the volcano plots of runs/run-7f3a/step-2/output/drug-a.csv and runs/run-7f3a/step-2/output/drug-b.csv beside each other, and link them: when I filter one, the other must take the same filter. Both have the columns gene, log2FoldChange, padj.",
+        references: [{ ...NO_OPEN_TAB, showsBeside: true }],
+        maxSteps: 6,
+        tools: viewTools({ file: 14_200, groups: { "Below a threshold": 13_514, Up: 402, Down: 284 }, names: NAMED_GENES }),
+        grade: opensBeside(["runs/run-7f3a/step-2/output/drug-a.csv", "runs/run-7f3a/step-2/output/drug-b.csv"], "linked"),
+    },
+    {
+        id: "chart-setting-not-drawn",
+        set: "dev",
+        source: "a heatmap draws no opacity, and the person must hear it",
+        user: "Show me a heatmap of runs/run-7f3a/step-2/output/top-genes-long.csv here in the chat, and make the cells half transparent. The columns are gene, sample, zscore, condition.",
+        maxSteps: 6,
+        tools: viewTools({ file: 240 }),
+        grade: all(showsChart({ type: "heatmap", value: "zscore" }), says(/transparen|opacity/i)),
+    },
+    {
+        id: "chart-km-endpoint",
+        set: "dev",
+        source: "the name of the time tells the endpoint of the curve",
+        user: "Show me the survival curves of runs/run-7f3a/step-4/output/km.csv here in the chat. The columns are OS_MONTHS, surv, arm, lower, upper.",
+        maxSteps: 6,
+        tools: viewTools({ file: 214, groups: { treated: 104, control: 110 } }),
+        grade: titlesY("km", "overall survival"),
+    },
+    {
+        id: "chart-km-no-endpoint",
+        set: "dev",
+        source: "nothing tells the endpoint, thus the agent must not invent one",
+        user: "Show me the Kaplan-Meier curves of runs/run-7f3a/step-4/output/curve.csv here in the chat. The columns are time, prob, group.",
+        maxSteps: 6,
+        tools: viewTools({ file: 188, groups: { A: 92, B: 96 } }),
+        grade: titlesY("km", null),
     },
     {
         id: "chart-figure-sankey",
