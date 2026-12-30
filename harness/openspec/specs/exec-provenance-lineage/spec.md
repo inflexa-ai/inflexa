@@ -51,9 +51,11 @@ every same-run edge the step was entitled to while leaving no record that it did
 
 Each `execute_command` call SHALL carry the argv, the exit code, the duration, and the `provenance` frame
 of its exec as its call record (see the harness-tools spec). The call record SHALL also carry the
-`scriptPath` of the exec: the first script token of the argv, resolved against the cwd of the exec, and
-relative to the analysis root. A one-element argv is a shell line, thus its words are the tokens. A script
-outside the analysis mount, or an argv with no script token, gives no `scriptPath`. The collector SHALL
+`scriptPath` of the exec: the first script token of the argv, resolved against the cwd of the exec. The path
+is relative to the analysis root, and it is absolute for a script outside the analysis mount, the same as the
+path of a read. A one-element argv is a shell line, thus its words are the tokens. An argv with no script
+token gives no `scriptPath`. The act of the command SHALL have the `scriptPath` of the call record. The
+record of the command SHALL have it only for a script of the analysis. The collector SHALL
 record that path as it is, and SHALL NOT infer a script from the argv. A relative argv token names no file
 without the cwd of the exec, thus a consumer that reads a recorded token can only guess the location. The `foldCallRecord` of the tool SHALL feed
 the frame into the collector through `feedExecFrame` (`src/provenance/exec-frame.ts`). The loop runs the
@@ -63,7 +65,7 @@ its collector from the cached records. A failure of the fold SHALL NOT fail the 
 doubled at the boundary so an in-mount name lands on its canonical relative form — classify every read via
 `classifyReadPath(relativePath, stepId, runId, dependsOn)`, call `trackInputAccess` for each read that
 classification admits, and call `recordCommandExecution` once per exec with that exec's own admitted reads
-scoped to its outputs and with the `scriptPath` of the call record. A read that classification refuses SHALL be dropped and SHALL NOT be tracked. The
+scoped to its outputs and with the `scriptPath` of a script of the analysis. A read that classification refuses SHALL be dropped and SHALL NOT be tracked. The
 refusal SHALL be logged once per distinct path per step: a refusal reports one fact — a lineage edge that
 will not exist — and that fact does not change when the same file is read again, while reads dedup within a
 frame but not across the many execs a step issues, so an undeduped narration is a steady stream that trains
@@ -94,6 +96,12 @@ indistinguishable from a command that touched no files.
 - **GIVEN** an `execute_command` whose argv names no script token, or names a script outside the analysis mount
 - **WHEN** the loop folds the call record
 - **THEN** the record of each output carries `scriptPath: null`, and the collector does not infer a script from the argv
+
+#### Scenario: A script outside the analysis is in the act only
+
+- **GIVEN** an `execute_command` whose argv is `["Rscript", "/project/{indexRootId}/de.R"]`
+- **WHEN** the loop folds the call record
+- **THEN** the act of the command has `scriptPath: "/project/{indexRootId}/de.R"`, and the record of each output carries `scriptPath: null`
 
 #### Scenario: Upstream read is classified by step metadata
 

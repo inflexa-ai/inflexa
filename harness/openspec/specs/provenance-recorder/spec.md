@@ -7,7 +7,7 @@ Defines how one fact of the harness becomes one entry of the provenance log of a
 
 ### Requirement: A fact has one permanent name
 
-The harness MUST give each fact an `eventId` that depends only on the values that identify the fact. The same fact gives the same `eventId` in each process and at each time. Two different facts of one analysis MUST NOT have one `eventId`, whatever text their ids and paths hold.
+The harness MUST give each fact an `eventId` that depends only on the values that identify the fact. The same fact gives the same `eventId` in each process and at each time. Two different facts of one analysis MUST NOT have one `eventId`, whatever text their ids and paths hold. A free text and the address of a download MUST NOT be a part of an `eventId`, because a reader who guesses the text can compute the name. The name of a download MUST have the position of its request in the call, because two requests can place one version of one file.
 
 #### Scenario: A fact comes again
 
@@ -34,6 +34,16 @@ The harness MUST give each fact an `eventId` that depends only on the values tha
 - **WHEN** a step received two ranges of one version of a file
 - **THEN** it is one fact, whose read holds the two ranges
 
+#### Scenario: Two downloads of one call
+
+- **WHEN** one call downloads two files from two addresses, in two requests
+- **THEN** the two facts have two `eventId`s, and no `eventId` depends on an address
+
+#### Scenario: Two requests for one file
+
+- **WHEN** two requests of one call place one version of one file, for example from `x.csv?download=1` and `x.csv?preview=1`
+- **THEN** they are two facts with two `eventId`s
+
 #### Scenario: A text with a separator, or a long text
 
 - **WHEN** a path, a step id, or a call id holds a quote, a `|`, a `/`, or 300 characters
@@ -59,7 +69,7 @@ The delta MUST have each time from the fact, and no time of the recorder. A fact
 
 ### Requirement: A fact that cannot become an entry is a gap
 
-The harness MUST give a `gap` with the `eventId`, the `scope`, and a reason when a fact can have no entry. A failure of the host or of the kernel MUST NOT throw.
+The harness MUST give a `gap` with the `eventId`, the `scope`, and a reason when a fact can have no entry. A failure of the host, of the kernel, or of a text of the fact MUST NOT throw. A text with half of a surrogate pair MUST get U+FFFD in its place, and it MUST NOT cost the fact. An id or a path with half of a surrogate pair MUST give a gap, because two of them can become one.
 
 #### Scenario: The run id is not a UUID
 
@@ -75,6 +85,16 @@ The harness MUST give a `gap` with the `eventId`, the `scope`, and a reason when
 
 - **WHEN** a stop cut a call with files before its record, or the process of a turn was gone at its stop
 - **THEN** the result is a gap with the reason `interrupted`
+
+#### Scenario: A text with half of a character
+
+- **WHEN** a command line, a title, a summary, a setting, or an address of a download has half of a surrogate pair
+- **THEN** the fact is an entry, with each filter
+
+#### Scenario: A text that gives an error
+
+- **WHEN** the removal of the secrets of a text throws
+- **THEN** the result is a gap with the `eventId` of the fact and the reason `refused`, and the act goes on
 
 ### Requirement: A file has one name
 
@@ -312,7 +332,7 @@ When the log refuses one entry for a defect of that entry, the recorder MUST sen
 
 ### Requirement: A host turns the recorder on
 
-The recorder MUST run only when the host gives the log, the signer, and the actors. It MUST start after the start of the durable engine and send what an earlier process left. At a stop, it MUST stop after the work that reports facts and before the database connections close. It MUST send the rest for 5 seconds at most, and what is left waits for the next start. After that limit it MUST NOT send an entry to the log and MUST NOT start another signature.
+The recorder MUST run only when the host gives the log, the signer, the actors, and the filter of the texts. It MUST start after the start of the durable engine and send what an earlier process left. At a stop, it MUST stop after the work that reports facts and before the database connections close. It MUST send the rest for 5 seconds at most, and what is left waits for the next start. After that limit it MUST NOT send an entry to the log and MUST NOT start another signature.
 
 #### Scenario: A host with no log
 
@@ -471,7 +491,7 @@ The launch of an approved plan MUST keep the approval in the transaction that st
 #### Scenario: A summary that no log takes
 
 - **WHEN** the summary of the plan is not well-formed Unicode
-- **THEN** the log has a gap for the start of the run, and the run goes on to its end
+- **THEN** the log has the start of the run, whose summary has U+FFFD in the place of the half, and the run goes on to its end
 
 ### Requirement: The writer that ends a run keeps its end
 
@@ -665,7 +685,7 @@ For a step whose registration succeeded, the harness MUST keep one fact for each
 
 ### Requirement: A text in the log has no secret of a listed form
 
-A free text of an entry MUST have no secret of a listed form. The free texts are the words of a command, the settings and the reasons of a template, the plan summary of a run, and the title of a report. The count of the words of a command line MUST stay. An entry MUST NOT have the environment of a command.
+A free text of an entry MUST have no secret of a listed form. The free texts are the words of a command, the settings and the reasons of a template, the plan summary of a run, the title of a report, and the address of a download. The count of the words of a command line MUST stay. An entry MUST NOT have the environment of a command.
 
 The secret words are the ones of the shown tool calls (`tool-call-values`): a name matches when it ends with the word, whatever its case, its `_`, and its `-`. The forms are:
 
@@ -719,6 +739,11 @@ More text than the secret goes. A secret in another form stays.
 
 - **WHEN** a text has only names such as `max_tokens`, a comparison, or an address with a port
 - **THEN** the entry has the text with no change
+
+#### Scenario: A secret in the address of a download
+
+- **WHEN** the address of a download has a password in its query, or a token in its path, and a fact names the download or a read of its file
+- **THEN** the entry has the address up to the place of the secret, and then the marker
 
 ### Requirement: A command names the version of the step that it read
 
@@ -1015,3 +1040,80 @@ The last fact of a step MUST say `complete` or the first of these reasons that i
 
 - **WHEN** the record of the host is complete, and the machine of the step stays after its release
 - **THEN** the word is `end-missing`, and not `complete`
+
+### Requirement: The host decides which texts its log keeps
+
+A host with a log MUST give a filter with a version and one rule for each key of a document that can hold a text. The harness MUST apply the filter to each entry before it stores the fact. The harness MUST hold no rule about the texts. A text that no rule keeps MUST be in no part of the stored fact: no value, no name of a record, no `eventId`, and no `scope`. The address of a download is under two keys, and the rule of each key decides alone. Thus an address that only one rule keeps MUST stay under the key of that rule. A rule MUST get a text with no secret of a listed form. The harness MUST NOT start with a filter whose version does not have the form of the kernel. A change of the filter MUST change only the facts that the harness stores after it.
+
+#### Scenario: A host that keeps no text
+
+- **WHEN** the filter leaves out each text, and a fact has a command line, a title, a summary, a setting, or an address of a download
+- **THEN** the stored fact has none of these texts, and its entry names the absent keys and the version of the filter
+- **AND** it has the paths, the versions, the step, and the exit code
+
+#### Scenario: A host that keeps each text
+
+- **WHEN** the filter keeps each text
+- **THEN** the stored fact has each text with no secret of a listed form, and the version of the filter
+
+#### Scenario: Two rules disagree about an address
+
+- **WHEN** the rule of `inflexa:url` leaves an address out, and the rule of `prov:label` keeps it
+- **THEN** the source has the address as its label, and it names only `inflexa:url` as absent
+
+#### Scenario: A fact with another text
+
+- **WHEN** two facts differ only in their texts
+- **THEN** they have one `eventId`, one `scope`, and the same names of records
+
+#### Scenario: A new filter
+
+- **WHEN** a fact is stored, and a later version of the host with another filter reports the same fact
+- **THEN** the first content stays, and the report is no error
+
+#### Scenario: A build with no version
+
+- **WHEN** the version of the filter is empty or has a space
+- **THEN** the harness does not start
+
+### Requirement: A command names its script at each place that the log can name
+
+The fact of a command MUST name the script of the command when the first word of the command line that ends like a script is the path of a file, and a hook reports that the command read that file. A word ends like a script when it ends with `.py`, `.R`, `.r`, `.sh`, `.js`, `.ts`, or `.ipynb`. This MUST be true for a file of the own step, of another step, of another analysis, and of the project. The script MUST have the path of the name of its read. A file that the log cannot name MUST NOT be a script. When the script is of another analysis, and the command also read or wrote a file of a different analysis with the same path, no file MUST be the script, and the entry MUST have the path that the capture gave.
+
+The harness divides a shell line at its blanks and reads nothing else of it. Thus it has limits until the sandbox reports the programs and their arguments (inflexa#1407), for example:
+
+- A path in quotes, a path with a `;` behind it, and a relative path behind a `cd` name no script.
+- A line with an earlier word that ends like a script, for example `. /opt/env.sh && Rscript de.R`, does not name the later one.
+- A line that only reads a script, for example `cat de.R`, names it as its script.
+
+The fact MUST say that the programs of the command are not known until the sandbox reports them. The provenance record for the artifact registry MUST name only a script of its own analysis.
+
+#### Scenario: A script of the project
+
+- **WHEN** a command runs `Rscript /project/{indexRootId}/de.R` and reads a table of the project
+- **THEN** the link from the command to `de.R` has the role `script`, and the link to the table has none
+
+#### Scenario: A script of another analysis
+
+- **WHEN** a command runs a script that a step of another analysis made
+- **THEN** the link to the script has the role `script`, with the name that the other analysis gave it
+
+#### Scenario: Two analyses with one path
+
+- **WHEN** a command runs `data/de.R` of another analysis, and it also reads or writes `data/de.R` of its own analysis, or reads the one of a third analysis
+- **THEN** no link has the role `script`, and the entry has the path of the script as unresolved, with the id of the other analysis
+
+#### Scenario: A script outside the project
+
+- **WHEN** a command runs `/usr/lib/x.py`
+- **THEN** its fact names no script
+
+#### Scenario: A word that is no script
+
+- **WHEN** a word of the command line is the path of a script, and no hook reports a read of it
+- **THEN** the fact names no script
+
+#### Scenario: A path in quotes
+
+- **WHEN** a command is the shell line `Rscript "/project/{indexRootId}/de.R"`
+- **THEN** the fact names no script
