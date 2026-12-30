@@ -5,6 +5,7 @@ import type { Pool } from "pg";
 
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { planRecording, workOf } from "../../__tests__/setup/plan-work.js";
+import type { Querier } from "../db.js";
 import { completeEmpty } from "../__fixtures__/index-root-profiles.js";
 import { seedStepItem } from "../__fixtures__/items.js";
 import {
@@ -329,6 +330,148 @@ describe("the order of the locks of the end of a replace", () => {
         }
 
         expect((await deleted)._unsafeUnwrap()).toBe(2);
+    });
+});
+
+describe("the ends of two profiles whose drives list the same files", () => {
+    it("write their words one after the other, and none of them fails", async () => {
+        for (const root of ["src1", "src2"]) await list(root, listed("a", "k1"), listed("b", "k2"));
+        await replace("src1", [fileNote("k1", "old"), fileNote("k2", "old")]);
+        const [first, second] = [await begin(pool), await begin(pool)];
+        let other: ReturnType<typeof replaceProfileNotes> | undefined;
+        // The first replace stops after its write of the new words, until the second one ended or waits for it.
+        const stops: Querier = {
+            query: async (...args) => {
+                const answer = await first.client.query(...args);
+                const text = typeof args[0] === "string" ? args[0] : args[0].text;
+                if (text.startsWith("INSERT INTO cortex_file_notes") && other === undefined) {
+                    other = replaceProfileNotes(second.client, "src2", [[fileNote("k1", "of src2")]]);
+                    await Promise.race([other.unwrapOr(null), blockedBehind(pool, first.pid, 1)]);
+                }
+                return answer;
+            },
+        };
+        try {
+            const done = await replaceProfileNotes(stops, "src1", [[fileNote("k2", "of src1")]]);
+            await first.client.query(done.isOk() ? "COMMIT" : "ROLLBACK");
+            const otherDone = await other;
+            await second.client.query(otherDone?.isOk() === true ? "COMMIT" : "ROLLBACK");
+
+            expect([done.isOk(), otherDone?.isOk()]).toEqual([true, true]);
+        } finally {
+            first.client.release();
+            second.client.release();
+        }
+    });
+});
+
+describe("the end of a profile and a step that write words on the same keys", () => {
+    it("write one after the other, and none of them fails", async () => {
+        const at = (name: string): string => `runs/r1/s1/output/${name}.csv`;
+        for (const [name, key] of [
+            ["a", "k1"],
+            ["b", "k9"],
+        ] as const) {
+            await seedStepItem(pool, ANALYSIS.analysisId, at(name));
+            await pool.query("UPDATE cortex_outputs SET file_key = $2 WHERE path = $1", [at(name), key]);
+        }
+        await list("src1", listed("a", "k1"), listed("b", "k9"));
+        await replace("src1", [fileNote("k9", "old")]);
+        const { client, pid } = await begin(pool);
+        let step: ReturnType<typeof upsertStepNotes> | undefined;
+        // The replace stops after its first statement on the words, until the step ended or waits for it.
+        const stops: Querier = {
+            query: async (...args) => {
+                const answer = await client.query(...args);
+                const text = typeof args[0] === "string" ? args[0] : args[0].text;
+                if (text.includes("cortex_file_notes") && step === undefined) {
+                    step = upsertStepNotes(pool, ANALYSIS, [stepNote(at("a"), "of the step"), stepNote(at("b"), "of the step")]);
+                    await Promise.race([step.unwrapOr(null), blockedBehind(pool, pid, 1)]);
+                }
+                return answer;
+            },
+        };
+        try {
+            const done = await replaceProfileNotes(stops, "src1", [[fileNote("k1", "new")]]);
+            await client.query(done.isOk() ? "COMMIT" : "ROLLBACK");
+            const stepDone = await step;
+
+            expect([done.isOk(), stepDone?.isOk()]).toEqual([true, true]);
+        } finally {
+            client.release();
+        }
+    });
+
+    it("write one after the other also when the profile of a third writer ended in between", async () => {
+        const at = (name: string): string => `runs/r1/s1/output/${name}.csv`;
+        for (const [name, key] of [
+            ["a", "k1"],
+            ["b", "k9"],
+        ] as const) {
+            await seedStepItem(pool, ANALYSIS.analysisId, at(name));
+            await pool.query("UPDATE cortex_outputs SET file_key = $2 WHERE path = $1", [at(name), key]);
+        }
+        for (const root of ["src1", "src2"]) await list(root, listed("a", "k1"), listed("b", "k9"));
+        const [first, second] = [await begin(pool), await begin(pool)];
+        let step: ReturnType<typeof upsertStepNotes> | undefined;
+        // After its first statement on the words, the replace stops until the other profile committed and the step waits for the replace.
+        const stops: Querier = {
+            query: async (...args) => {
+                const answer = await first.client.query(...args);
+                const text = typeof args[0] === "string" ? args[0] : args[0].text;
+                if (text.includes("cortex_file_notes") && step === undefined) {
+                    await second.client.query("COMMIT");
+                    step = upsertStepNotes(pool, ANALYSIS, [stepNote(at("a"), "of the step"), stepNote(at("b"), "of the step")]);
+                    await Promise.race([step.unwrapOr(null), blockedBehind(pool, first.pid, 1)]);
+                }
+                return answer;
+            },
+        };
+        try {
+            (await replaceProfileNotes(second.client, "src2", [[fileNote("k1", "of src2")]]))._unsafeUnwrap();
+            const done = await replaceProfileNotes(stops, "src1", [[fileNote("k9", "new")]]);
+            await first.client.query(done.isOk() ? "COMMIT" : "ROLLBACK");
+            const stepDone = await step;
+
+            expect([done.isOk(), stepDone?.isOk()]).toEqual([true, true]);
+            const { rows } = await pool.query("SELECT file_key, words FROM cortex_file_notes ORDER BY file_key");
+            expect(rows).toEqual([
+                { file_key: "k1", words: "of the step" },
+                { file_key: "k9", words: "of the step" },
+            ]);
+        } finally {
+            first.client.release();
+            second.client.release();
+        }
+    });
+});
+
+describe("a replace of the notes", () => {
+    it("brings back no words that went while it waited", async () => {
+        await list("src1", listed("a", "k1"), listed("b", "k9"));
+        await replace("src1", [fileNote("k9", "old")]);
+        const { client, pid } = await begin(pool);
+        let running: Promise<string> | undefined;
+        try {
+            await client.query("DELETE FROM cortex_file_notes WHERE file_key = 'k9'");
+            running = replace("src1", [fileNote("k1", "new")]);
+            running.catch(() => undefined);
+            await blockedBehind(pool, pid, 1);
+        } finally {
+            await client.query("COMMIT");
+            client.release();
+        }
+        await running;
+
+        expect((await pool.query("SELECT file_key, words FROM cortex_file_notes")).rows).toEqual([{ file_key: "k1", words: "new" }]);
+    });
+
+    it("takes the last note of a key that two pages hold", async () => {
+        await list("src1", listed("a", "k1"));
+
+        (await replaceProfileNotes(pool, "src1", [[fileNote("k1", "first")], [fileNote("k1", "last")]]))._unsafeUnwrap();
+
+        expect((await pool.query("SELECT file_key, words FROM cortex_file_notes")).rows).toEqual([{ file_key: "k1", words: "last" }]);
     });
 });
 

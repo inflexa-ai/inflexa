@@ -5,7 +5,7 @@
  * one. A variation has a note too, because a person asks for "the visits" and not for a file.
  */
 
-import { ok, type Result, type ResultAsync } from "neverthrow";
+import { type Result, type ResultAsync } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
 import type { DataProfileItem, DataProfileResult, DataProfileVariation, DataProfileVariationPlace } from "../contracts/data-profile.js";
@@ -16,7 +16,7 @@ import { freeKey, slugify } from "../lib/slug.js";
 import { embeddedText, embedNotes, noteText, type NoteToEmbed } from "../notes/embed-notes.js";
 import type { EmbeddingProvider } from "../providers/types.js";
 import type { Querier } from "../state/db.js";
-import { updateIndexRootFacts, type FactsHolder } from "../state/index-root-profiles.js";
+import { updateIndexRootFacts, type FactsHolder, type NotesLanding } from "../state/index-root-profiles.js";
 import {
     hasUnembeddedNote,
     queryEmbeddedDigests,
@@ -24,6 +24,7 @@ import {
     readProfileWords,
     replaceProfileNotes,
     setListedGroups,
+    type NoteWrite,
     type ProfileNote,
 } from "../state/file-notes.js";
 import { isItemPath } from "../state/file-rows.js";
@@ -245,16 +246,22 @@ export async function withKeysOfNotedFiles(args: {
     return { result: { ...result, items }, madeKeys, isWhole: missing.every((path) => absent.has(path)) };
 }
 
+/** The words on files before the notes on groups, and the words in the byte order of their keys. */
+function byLockOrder({ note: a }: NoteToEmbed<ProfileNote>, { note: b }: NoteToEmbed<ProfileNote>): number {
+    if (a.target === "item" && b.target === "item") return Buffer.compare(Buffer.from(a.fileKey), Buffer.from(b.fileKey));
+    return Number(b.target === "item") - Number(a.target === "item");
+}
+
 /**
- * Replace the notes of the profile of one index root, and write the columns that the harness read and the group of each item.
- * Best-effort: a failure goes to the log and never fails the profile. After a failure, the notes of the earlier profile
- * stay next to those that landed, until the next profile of the index root deletes them. A replace that failed writes no
- * group.
+ * Prepare the notes of the profile of one index root, and give their {@link NotesLanding}: the replace of the notes and the
+ * group of each file, for the transaction of the end. The keys that the host made, the columns that the harness read, and
+ * the vectors come before it, thus no lock is held during a read of a file or a request to the embedding provider. A
+ * failure of a key or of the columns goes to the log and never fails the profile.
  *
- * Only a text that the store has no vector of goes to the embedding provider. Gives `true` when each part landed and the
- * store holds a vector for each text.
+ * Only a text that the store has no vector of goes to the embedding provider. The landing gives `true` when each part
+ * landed and the store holds a vector for each text.
  */
-export async function writeProfileNotes(args: {
+export async function prepareProfileNotes(args: {
     readonly pool: Querier;
     readonly embedding: EmbeddingProvider;
     readonly readAccess: ReadAccess;
@@ -268,7 +275,7 @@ export async function writeProfileNotes(args: {
     /** The caller stopped during a read of Parquet, thus a read here could stop the process again. */
     readonly skipParquet?: boolean;
     readonly logger: Logger;
-}): Promise<boolean> {
+}): Promise<NotesLanding> {
     const { pool, embedding, readAccess, indexRootId, session, profile, keepsOlder, outputFolders, skipParquet = false, logger } = args;
     const root = canonicalRootOf(indexRootId);
     const lost: string[] = [];
@@ -294,28 +301,32 @@ export async function writeProfileNotes(args: {
     });
     (await writeListedKeys(pool, indexRootId, madeKeys)).match(ignore, failed("keys"));
     (await writeListedColumns(pool, indexRootId, [...columns.values()])).match(ignore, failed("columns"));
-    // With no digests, each note would go to the embedding provider again. The next attempt writes the notes.
-    const digests = notes.length === 0 ? ok(new Map<string, string>()) : await queryEmbeddedDigests(pool, indexRootId);
-    if (digests.isErr()) {
-        failed("digests")(digests.error);
-        return false;
-    }
-    const pages = embedNotes({ embedding, logger }, session, notes, digests.value);
-    const generation = (await replaceProfileNotes(pool, indexRootId, pages, { keepsOlder, outputFolders })).match(
-        ({ written, refused, deleted, generation }) => {
-            logger.info("the notes of the profile landed", { written, refused, deleted });
-            return generation;
-        },
-        (error) => {
-            failed("notes")(error);
-            return undefined;
-        },
-    );
-    if (generation === undefined) return false;
-    (await setListedGroups(pool, indexRootId, groups, generation)).match(ignore, failed("groups"));
-    const unembedded = await hasUnembeddedNote(pool, indexRootId, generation);
-    if (unembedded.isErr()) failed("embeddings")(unembedded.error);
-    return lost.length === 0 && unembedded.isOk() && !unembedded.value;
+    // With no digests, each text goes to the provider again. That costs less than the work of the model, which the end can still store.
+    const digests =
+        notes.length === 0
+            ? new Map<string, string>()
+            : (await queryEmbeddedDigests(pool, indexRootId)).match(
+                  (stored) => stored,
+                  (error) => {
+                      logger.warn("the digests of the stored notes did not read, thus each note gets a new vector", {
+                          reason: describeDbError(error),
+                          ...logger.errorFields(error.cause),
+                      });
+                      return new Map<string, string>();
+                  },
+              );
+    // One transaction locks the words of all pages, thus their order over the pages is the lock order of `unlisted-keys.ts`.
+    const pages: NoteWrite<ProfileNote>[][] = [];
+    for await (const page of embedNotes({ embedding, logger }, session, [...notes].sort(byLockOrder), digests)) pages.push(page);
+    return (client) =>
+        replaceProfileNotes(client, indexRootId, pages, { keepsOlder, outputFolders }).andThen(({ written, refused, deleted, generation }) =>
+            setListedGroups(client, indexRootId, groups, generation)
+                .andThen(() => hasUnembeddedNote(client, indexRootId, generation))
+                .map((unembedded) => {
+                    logger.info("the notes of the profile landed", { written, refused, deleted });
+                    return lost.length === 0 && !unembedded;
+                }),
+        );
 }
 
 /**

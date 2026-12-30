@@ -347,7 +347,7 @@ A trigger SHALL authorize the profile, and SHALL make sure that the view of the 
 
 ### Requirement: The end of a profile is one transaction
 
-The end of a profile SHALL change the row only when the row is `running` under the workflow of that profile. One transaction SHALL write the result or the failure. When the request flag is set, the same transaction SHALL clear it, set the row to `running` for the next attempt, and enqueue that attempt with the run session and the priority of this one. Otherwise the profile SHALL revoke its run session. The id of the next attempt SHALL be a function of the id of the attempt before it, thus an end that runs again after a crash starts no second attempt.
+The end of a profile SHALL change the row only when the row is `running` under the workflow of that profile. One transaction SHALL write the result or the failure. The notes of the profile and the group of each file SHALL be in the transaction of the result, thus a reader gets the words of one profile with the rights of that same profile. No request to a model or to the embedding provider SHALL run inside the transaction. When the request flag is set, the same transaction SHALL clear it, set the row to `running` for the next attempt, and enqueue that attempt with the run session and the priority of this one. Otherwise the profile SHALL revoke its run session. The id of the next attempt SHALL be a function of the id of the attempt before it, thus an end that runs again after a crash starts no second attempt.
 
 #### Scenario: An upload during a profile gives one more attempt
 
@@ -365,6 +365,18 @@ The end of a profile SHALL change the row only when the row is `running` under t
 - **GIVEN** a profile with a set flag, whose host stops after the commit of the end and before DBOS records the step
 - **WHEN** the workflow recovers
 - **THEN** one next attempt exists, and its run session is not revoked
+
+#### Scenario: The store refuses the notes of a profile
+
+- **GIVEN** a completed profile of `src1`, and a next profile with new words
+- **WHEN** the store refuses the notes of the next profile at its end
+- **THEN** the profile is `failed`, and the result, the notes, and the group of each file are those of the earlier profile
+
+#### Scenario: A reader at each moment of a profile
+
+- **GIVEN** an open index root with a file that a protected index root of the view lists too
+- **WHEN** a profile gives the group of the file new words, and a person reads the profile and searches at any moment
+- **THEN** the person gets no words of the group, neither the earlier nor the new ones
 
 #### Scenario: A profile that lost its row
 
@@ -618,7 +630,7 @@ The store SHALL keep a digest of the embedded text of each note of a profile. A 
 
 ### Requirement: A failed embedding of a completed profile is repaired at the next attempt
 
-When a note of a completed profile has no embedding because its request failed, or when the notes did not land, the attempt SHALL NOT count as a success. A note that the store refuses, for example for a file with no item, SHALL NOT count. The profile SHALL be `completed`. The next attempt SHALL embed the failed notes only, with no model call, also when the agent described no file.
+When a note of a completed profile has no embedding because its request failed, the attempt SHALL NOT count as a success. A note that the store refuses, for example for a file with no item, SHALL NOT count. The profile SHALL be `completed`. The next attempt SHALL embed the failed notes only, with no model call, also when the agent described no file.
 
 #### Scenario: The embedding provider refused one note
 

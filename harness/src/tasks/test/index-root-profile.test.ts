@@ -88,6 +88,7 @@ type Case = {
     readonly leases: FakeLeases;
     readonly workspaceFs?: WorkspaceFilesystem;
     readonly runLauncher?: RunLauncher;
+    readonly pool?: Querier & Connectable;
     readonly pauseRetryDelaysMs?: readonly number[];
 };
 const cases = new Map<string, Case>();
@@ -173,6 +174,29 @@ function watchedPool(look: (statement: string) => void): Connectable {
                     return client.query<R>(config, values);
                 },
                 release: () => client.release(),
+            };
+        },
+    };
+}
+
+/** The pool, with `look` after each statement, also of a transaction. A statement goes on when the look ended. */
+function lookedAtPool(look: (statement: string) => Promise<void>): Querier & Connectable {
+    const textOf = (config: string | QueryConfig): string => (typeof config === "string" ? config : config.text);
+    return {
+        query: async <R extends QueryResultRow>(config: string | QueryConfig, values?: unknown[]) => {
+            const answer = await pool.query<R>(config, values);
+            await look(textOf(config));
+            return answer;
+        },
+        connect: async () => {
+            const client = await pool.connect();
+            return {
+                query: async <R extends QueryResultRow>(config: string | QueryConfig, values?: unknown[]) => {
+                    const answer = await client.query<R>(config, values);
+                    await look(textOf(config));
+                    return answer;
+                },
+                release: (destroy?: boolean) => client.release(destroy),
             };
         },
     };
@@ -438,6 +462,23 @@ function caseOf(indexRootId: string, script: readonly ScriptStep[]): { readonly 
     const leases = fakeLeases(leaseOverClient(makeFakeSandboxClient(), MACHINE, { held: false }));
     cases.set(indexRootId, { provider: model.provider, leases });
     return { calls: model.calls, leases };
+}
+
+/** How many tries the end of a profile gets while the database is away. */
+const END_TRIES = 4;
+
+/** A launcher whose database is away while `isAway` holds for the count of the tries and the time since the first one. */
+function launcherAway(isAway: (tries: number, ms: number) => boolean): RunLauncher {
+    const away = { type: "mutation_failed", op: "test.end", cause: Object.assign(new Error("away"), { code: "57P01", severity: "FATAL" }) } as const;
+    let tries = 0;
+    let firstAt: number | undefined;
+    return {
+        launchWith: (...args) => {
+            tries += 1;
+            firstAt ??= Date.now();
+            return isAway(tries, Date.now() - firstAt) ? errAsync(away) : triggerDeps.runLauncher.launchWith(...args);
+        },
+    };
 }
 
 function presentCase(indexRootId: string): Case {
@@ -877,6 +918,110 @@ describe("the profile of a source", () => {
         await DBOS.retrieveWorkflow(workflowId).getResult();
         expect(await stepsOf()).toEqual(recorded);
         expect(await rowOf(indexRootId)).toEqual(quiet);
+    }, 30_000);
+
+    it.each([
+        ["for two seconds: the profile completes with one work of the model", (_tries: number, ms: number) => ms < 2_000, "completed", 0],
+        ["at each try: the profile fails, and the next trigger asks the model again", (tries: number) => tries <= END_TRIES, "failed", 1],
+    ] as const)(
+        "The database is away at the end of a profile %s",
+        async (_name, isAway, status, worksAfter) => {
+            const indexRootId = await newSource(READS);
+            const script = async () => [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])];
+            const run = caseOf(indexRootId, [...(await script()), ...(await script())]);
+            cases.set(indexRootId, { ...presentCase(indexRootId), runLauncher: launcherAway(isAway) });
+
+            expect(await profiled(indexRootId)).toMatchObject({ status });
+            const calls = run.calls.length;
+            expect(calls).toBeGreaterThan(0);
+
+            expect(await profiled(indexRootId)).toMatchObject({ status: "completed", error: null });
+            expect(run.calls.length > calls ? 1 : 0).toBe(worksAfter);
+        },
+        40_000,
+    );
+
+    it.each([
+        ["that did not land: the profile completes with one work of the model", false],
+        ["that landed: the profile stays completed", true],
+    ] as const)(
+        "No answer comes to the commit of the end of a profile %s",
+        async (_name, landed) => {
+            const indexRootId = await newSource(READS);
+            const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
+            const launcher = triggerDeps.runLauncher;
+            let tries = 0;
+            const runLauncher: RunLauncher = {
+                launchWith: (...args) => {
+                    tries += 1;
+                    if (tries > 1) return launcher.launchWith(...args);
+                    const lost = errAsync({ type: "mutation_failed", op: "test.end:commit", cause: new Error("Connection terminated unexpectedly") } as const);
+                    return landed ? launcher.launchWith(...args).andThen(() => lost) : lost;
+                },
+            };
+            cases.set(indexRootId, { ...presentCase(indexRootId), runLauncher });
+
+            expect(await profiled(indexRootId)).toMatchObject({ status: "completed", error: null });
+            const calls = run.calls.length;
+            expect(await profiled(indexRootId)).toMatchObject({ status: "completed", error: null });
+            expect(run.calls.length).toBe(calls);
+        },
+        40_000,
+    );
+
+    it("A restart after the database was away at the end of a profile: the next trigger asks the model again", async () => {
+        const indexRootId = await newSource(READS);
+        const script = async () => [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])];
+        const run = caseOf(indexRootId, [...(await script()), ...(await script())]);
+        cases.set(indexRootId, { ...presentCase(indexRootId), runLauncher: launcherAway((tries) => tries <= END_TRIES) });
+        const { workflowId } = await profiled(indexRootId);
+        // The crash comes after the record of the end that failed, and before the record of the failure.
+        await rig.pool.query("UPDATE dbos.workflow_status SET status = 'CANCELLED', output = NULL, error = NULL WHERE workflow_uuid = $1", [workflowId]);
+        const { rowCount } = await rig.pool.query(
+            `DELETE FROM dbos.operation_outputs WHERE workflow_uuid = $1
+               AND function_id > (SELECT min(function_id) FROM dbos.operation_outputs WHERE workflow_uuid = $1 AND function_name = 'index-root-profile.settle')`,
+            [workflowId],
+        );
+        expect(rowCount).toBeGreaterThan(0);
+        await pool.query("UPDATE cortex_index_root_profiles SET status = 'running', completed_at = NULL WHERE index_root_id = $1", [indexRootId]);
+
+        await DBOS.resumeWorkflow(workflowId ?? "");
+        await DBOS.retrieveWorkflow(workflowId ?? "").getResult();
+
+        expect(await rowOf(indexRootId)).toMatchObject({ status: "failed" });
+        const calls = run.calls.length;
+        expect(await profiled(indexRootId)).toMatchObject({ status: "completed", error: null });
+        expect(run.calls.length).toBeGreaterThan(calls);
+    }, 30_000);
+
+    it("A restart continues a profile of an earlier release that stopped after the write of its notes: the same steps, and no model", async () => {
+        const indexRootId = await newSource(READS);
+        const run = caseOf(indexRootId, [submission(indexRootId, await setIdOf(indexRootId, "raw/")), reply([text("done")])]);
+        const { row: completed } = await day(indexRootId, run.calls);
+        const workflowId = completed.workflowId ?? "";
+        const stepsOf = async (): Promise<unknown> => (await DBOS.listWorkflowSteps(workflowId))?.map(({ functionID, name }) => [functionID, name]);
+        const recorded = await stepsOf();
+        const words = await profileWordsOf(pool, indexRootId);
+        const calls = run.calls.length;
+        // The notes and the groups are there, the row still runs with no result, and no end is recorded.
+        await rig.pool.query("UPDATE dbos.workflow_status SET status = 'CANCELLED', output = NULL WHERE workflow_uuid = $1", [workflowId]);
+        const { rowCount } = await rig.pool.query(
+            `DELETE FROM dbos.operation_outputs WHERE workflow_uuid = $1
+               AND function_id >= (SELECT function_id FROM dbos.operation_outputs WHERE workflow_uuid = $1 AND function_name = 'index-root-profile.settle')`,
+            [workflowId],
+        );
+        expect(rowCount).toBeGreaterThan(0);
+        await pool.query("UPDATE cortex_index_root_profiles SET status = 'running', result = NULL, completed_at = NULL WHERE index_root_id = $1", [
+            indexRootId,
+        ]);
+
+        await DBOS.resumeWorkflow(workflowId);
+
+        await DBOS.retrieveWorkflow(workflowId).getResult();
+        expect(await stepsOf()).toEqual(recorded);
+        expect(await rowOf(indexRootId)).toMatchObject({ status: "completed", result: { items: completed.result?.items } });
+        expect(await profileWordsOf(pool, indexRootId)).toEqual(words);
+        expect(run.calls).toHaveLength(calls);
     }, 30_000);
 
     it("A restart continues a profile of an earlier release that asks the model about files that its agent left out", async () => {
@@ -2142,9 +2287,13 @@ describe("the words of a drive after a file left into a protected drive", () => 
     }
 
     /** The accepted submission over the two groups and the sheet, with the ids of the files of now. */
-    async function wordsStep(indexRootId: string, workspaceFs: WorkspaceFilesystem, words: typeof OLD): Promise<ScriptStep> {
+    async function wordsStep(indexRootId: string, workspaceFs: WorkspaceFilesystem, words: typeof OLD, nameOfReads = "reads"): Promise<ScriptStep> {
         const setNote = async (name: "reads" | "tables", fragment: string, kind: string) => ({
-            target: { kind: "group", name, members: [{ kind: "set", setId: (await setOf(indexRootId, fragment, workspaceFs)).id }] },
+            target: {
+                kind: "group",
+                name: name === "reads" ? nameOfReads : name,
+                members: [{ kind: "set", setId: (await setOf(indexRootId, fragment, workspaceFs)).id }],
+            },
             description: words[name],
             kind,
         });
@@ -2272,6 +2421,68 @@ describe("the words of a drive after a file left into a protected drive", () => 
             expect(await needsProfile(first)).toBe(false);
         }, 60_000);
     }
+
+    it("keeps the words of a protected group shut through a whole profile", async () => {
+        const family = rig.nextWorkflowId("fam-");
+        const [first, left, both] = [rig.nextWorkflowId("src-first-"), rig.nextWorkflowId("src-left-"), rig.nextWorkflowId("src-both-")];
+        for (const id of [first, left, both]) held.add(id);
+        for (const id of [left, both]) protectedRoots.add(id);
+        const files: Files = { ...numbered("raw", 4, "fastq"), ...numbered("tables", 3, "csv"), "meta/samples.csv": SHEET };
+        const firstFs = drive(files, family);
+        show(first, firstFs, [await wordsStep(first, firstFs, OLD), reply([text("done")])]);
+        expect((await profile(first)).status).toBe("completed");
+        const { "raw/x4.fastq": moved = "", ...stays } = files;
+        show(both, drive({ "in/raw/x3.fastq": files["raw/x3.fastq"] ?? "" }, family), []);
+        show(left, drive({ "in/raw/x4.fastq": moved }, family), []);
+        const nextFs = drive(stays, family);
+        const run = show(first, nextFs, [await wordsStep(first, nextFs, NEW, "runs"), reply([text("done")])]);
+        for (const id of [both, left, first]) await refresh(id);
+
+        /** The words of the reads that a reader of a project with `first` and `both` gets, in the stored profile and in a search. */
+        const open = async (): Promise<string[]> => {
+            const viewRoots = [first, both].map((id) => ({ indexRootId: id, protected: id === both }));
+            const row = (await readBoundedIndexRootProfiles(pool, [first], 1, viewRoots))._unsafeUnwrap();
+            const { hits } = (
+                await searchFiles(pool, {
+                    vector: null,
+                    words: searchWordsOf("reads")._unsafeUnwrap(),
+                    phrase: needleOf("reads"),
+                    reach: {
+                        ownAnalysisId: null,
+                        analysisIds: [],
+                        indexRootIds: [first, both],
+                        outputs: [],
+                        namesOnly: { analysisIds: [], indexRootIds: [both] },
+                    },
+                    limit: 50,
+                })
+            )._unsafeUnwrap();
+            const readable = { profile: JSON.stringify(row), search: JSON.stringify(hits) };
+            return Object.entries(readable).flatMap(([where, all]) =>
+                [OLD.reads, NEW.reads].filter((words) => all.includes(words)).map((words) => `${where}: ${words}`),
+            );
+        };
+        expect(await open()).toEqual([]);
+        const opened: string[] = [];
+        let looks = 0;
+        const look = async (statement: string): Promise<void> => {
+            looks += 1;
+            for (const words of await open()) opened.push(`${words} after ${statement.trim().slice(0, 60)}`);
+        };
+        const launcher = triggerDeps.runLauncher;
+        const runLauncher: RunLauncher = {
+            launchWith: (...args) => ResultAsync.fromSafePromise(look("each statement before the end")).andThen(() => launcher.launchWith(...args)),
+        };
+        cases.set(first, { ...presentCase(first), pool: lookedAtPool(look), runLauncher });
+
+        expect(await profile(first)).toMatchObject({ status: "completed", error: null });
+
+        expect(run.calls.length).toBeGreaterThan(0);
+        expect(looks).toBeGreaterThan(10);
+        expect(opened).toEqual([]);
+        expect(await open()).toEqual([]);
+        expect((await seen(first, [first])).summary).toBe(NEW.summary);
+    }, 60_000);
 
     it("A file leaves a folder that the agent called a dataset: the model does not get the old words of the folder", async () => {
         const family = rig.nextWorkflowId("fam-");

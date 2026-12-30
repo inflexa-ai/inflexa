@@ -24,7 +24,7 @@ import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import type { LaunchOptions, LaunchQueue, RunLauncher } from "../execution/run-launcher.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { createNoopLogger } from "../lib/console-logger.js";
-import { isUncertainCommit, tryMutation, tryQuery, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
+import { canPassLater, isUncertainCommit, tryMutation, tryQuery, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
 import { passGate, type GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { elapsedSinceIso, recordRunCompleted } from "../lib/metrics.js";
@@ -39,9 +39,18 @@ import {
     setIndexRootProtected,
     type IndexRootProfileEnd,
     type IndexRootProfileEnding,
+    type NotesLanding,
 } from "../state/index-root-profiles.js";
 import { resolveProjectViewOf, type ProjectIndexRoot, type ResolveProjectView, type ViewSession } from "../workspace/project-view.js";
-import { DATA_PROFILE_AGENT_ID, DATA_PROFILE_STEP_LITERAL, profileRevoke, runProfileBody, type DataProfileDeps } from "./data-profile.js";
+import {
+    DATA_PROFILE_AGENT_ID,
+    DATA_PROFILE_STEP_LITERAL,
+    isProfileEndNotStored,
+    profileEndNotStored,
+    profileRevoke,
+    runProfileBody,
+    type DataProfileDeps,
+} from "./data-profile.js";
 
 /** The name of the workflow of an index root profile. */
 export const INDEX_ROOT_PROFILE_WORKFLOW = "index-root-profile";
@@ -113,7 +122,14 @@ export async function runIndexRootProfileBody(input: IndexRootProfileWorkflowInp
     const workflowId = DBOS.workflowID;
     if (workflowId === undefined) throw new Error("the profile of an index root runs inside its workflow, because its row names the workflow");
     const logger = (deps.logger ?? createNoopLogger()).named("index-root-profile").with({ indexRootId });
-    await runProfileBody({ indexRootId, runSession, workflowId, deps, logger, settle: (end) => settleProfile(input, workflowId, end, deps, logger) });
+    await runProfileBody({
+        indexRootId,
+        runSession,
+        workflowId,
+        deps,
+        logger,
+        settle: (end, land) => settleProfile(input, workflowId, end, land, deps, logger),
+    });
 }
 
 /**
@@ -124,24 +140,26 @@ async function settleProfile(
     input: IndexRootProfileWorkflowInput,
     workflowId: string,
     end: IndexRootProfileEnding,
+    land: NotesLanding | undefined,
     deps: IndexRootProfileBodyDeps,
     logger: Logger,
 ): Promise<void> {
     const { indexRootId, runSession } = input;
     const nextWorkflowId = nextIndexRootProfileWorkflowId(indexRootId, workflowId);
+    let tries = 0;
     const continued = await DBOS.runStep(
         async () => {
             const written: { end: IndexRootProfileEnd } = { end: { kind: "lost" } };
-            unwrapOrThrow(
-                await deps.runLauncher.launchWith(deps.workflow, launchOptionsOf(deps.queue, nextWorkflowId, input), (client) =>
-                    endIndexRootProfile(client, indexRootId, workflowId, end, nextWorkflowId).map((ended) => {
-                        written.end = ended;
-                        return ended.kind === "next" ? input : null;
-                    }),
-                ),
+            const stored = await deps.runLauncher.launchWith(deps.workflow, launchOptionsOf(deps.queue, nextWorkflowId, input), (client) =>
+                endIndexRootProfile(client, indexRootId, workflowId, end, nextWorkflowId, land).map((ended) => {
+                    written.end = ended;
+                    return ended.kind === "next" ? input : null;
+                }),
             );
+            if (stored.isErr() && canPassLater(stored.error)) throw profileEndNotStored(stored.error);
+            unwrapOrThrow(stored);
             if (written.end.kind === "lost") {
-                // A crash after the commit runs this step again, and the row then belongs to the attempt that the step started.
+                // After a crash or a lost answer of the commit this step runs again, and the row then belongs to the attempt that it started.
                 logger.warn("the row is not running under this attempt", { write: end.status });
                 return (await DBOS.getWorkflowStatus(nextWorkflowId)) !== null;
             }
@@ -149,7 +167,8 @@ async function settleProfile(
                 recordRunCompleted({ workflow: "data_profile", status: end.status, durationMs: elapsedSinceIso(written.end.startedAt) });
             return written.end.kind === "next";
         },
-        { name: "index-root-profile.settle" },
+        // With `false` at the last try the body gets the error of the step, and not the one of DBOS for the retries.
+        { name: "index-root-profile.settle", ...END_RETRY, shouldRetry: (error) => isProfileEndNotStored(error) && ++tries < END_RETRY.maxAttempts },
     );
     if (continued) {
         logger.info("the next attempt of the profile holds the run session", { nextWorkflowId });
@@ -157,6 +176,9 @@ async function settleProfile(
     }
     await profileRevoke(deps, runSession, logger)(end.status === "failed" ? "data-profile-failed" : "data-profile-completed");
 }
+
+/** The result can hold the paid work of a model, thus the tries outlast a short outage of the database. */
+const END_RETRY = { retriesAllowed: true, maxAttempts: 4, intervalSeconds: 1, backoffRate: 2 } as const;
 
 /** The partition is the organization, thus one organization holds at most one place of a server. */
 function launchOptionsOf(queue: LaunchQueue, workflowId: string, { runSession, priority }: IndexRootProfileWorkflowInput): LaunchOptions {
