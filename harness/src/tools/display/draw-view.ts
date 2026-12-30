@@ -26,6 +26,7 @@ import { archiveKindOf, gzipEntryName } from "../script/archive.js";
 import { READS_AT_ONCE } from "../script/data-reader-tool.js";
 import { readTableFile, scriptTableFormat, TABLE_CELL_BUDGET, TABLE_READ_CAP_BYTES, tableRefusal } from "../script/file-tools.js";
 import type { AskAlterations } from "./ask-alterations.js";
+import { isScientificTable, type AskTable } from "./ask-table.js";
 
 /** The largest markup that each client shows. */
 const MARKUP_MAX_BYTES = 1024 * 1024;
@@ -135,6 +136,7 @@ export async function drawView(
         readonly signal: AbortSignal | undefined;
         /** Absent: the host has no data reader. */
         readonly ask?: AskAlterations;
+        readonly askTable?: AskTable;
     },
     besideChars = 0,
 ): Promise<Result<DrawnView, DrawRefusal>> {
@@ -145,11 +147,15 @@ export async function drawView(
     const read = (path: string, maxBytes: number, tooLarge: string): Promise<Result<ViewFile, string>> =>
         readTableFile({ workspaceFs: deps.workspaceFs, session: deps.session, path, maxBytes, tooLarge });
 
+    const science = isScientificTable(view.source.path);
+    let readTable: Awaited<ReturnType<AskTable>> | undefined;
     const readFiles = async (): Promise<Result<ViewCardTask["files"], string>> => {
-        const table = await read(view.source.path, TABLE_READ_CAP_BYTES, TOO_LARGE);
+        if (science && deps.askTable === undefined) return err("this installation has no data reader");
+        readTable = science ? await deps.askTable?.(view) : undefined;
+        const table = readTable === undefined ? await read(view.source.path, TABLE_READ_CAP_BYTES, TOO_LARGE) : readTable.map(({ table }) => table);
         if (table.isErr()) return err(table.error);
         const files: { x?: ViewFile; y?: ViewFile } = {};
-        let rest = TABLE_READ_CAP_BYTES - table.value.bytes.byteLength;
+        let rest = TABLE_READ_CAP_BYTES - ("rows" in table.value ? table.value.byteLength : table.value.bytes.byteLength);
         for (const axis of ["x", "y"] as const) {
             const tree = trees?.[axis];
             if (tree === undefined) continue;
@@ -166,6 +172,16 @@ export async function drawView(
     };
 
     const drawn = await drawFrom(view, title, readFiles, deps, besideChars);
+    if (science) {
+        const source = readTable?.unwrapOr(undefined);
+        return source === undefined
+            ? drawn
+            : drawn.map((one) => ({
+                  ...one,
+                  facts: source.readSample === undefined ? one.facts : { ...one.facts, readSample: source.readSample },
+                  counted: source.files,
+              }));
+    }
     if (drawn.isOk() || deps.ask === undefined || chart.type !== "oncoprint" || !(await isForReader(view.source.path, drawn.error, deps))) return drawn;
     const free = await countedDraws.acquire(deps.signal);
     if (free === undefined) return drawn;

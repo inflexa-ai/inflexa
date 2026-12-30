@@ -16,6 +16,7 @@ import type { DataReaderToolOpts } from "../script/data-reader-tool.js";
 import { isSlidePhoto, SLIDE_PHOTO } from "../lib/slide-photo.js";
 import { hasRegions } from "../workspace/file-regions.js";
 import { askAlterations } from "./ask-alterations.js";
+import { askTable } from "./ask-table.js";
 import { CalledViewSchema, calledView, lostRight } from "./called-view.js";
 import { drawPicture, isPicturePath, LOOK_BOUNDS } from "./draw-picture.js";
 import { drawReaderFile, type DrawnReaderFile } from "./draw-reader-file.js";
@@ -100,7 +101,8 @@ export function createLookTool({
             };
             if (view.kind === "table") {
                 const ask = askDataReader && askAlterations({ readAccess, askDataReader }, ctx, readerOpts);
-                const drawn = await drawView(view, undefined, { workspaceFs, session, draw, signal, ask });
+                const table = askDataReader && askTable({ readAccess, askDataReader }, ctx, readerOpts);
+                const drawn = await drawView(view, undefined, { workspaceFs, session, draw, signal, ask, askTable: table });
                 return answer(
                     drawn.map(({ facts, png }) => ({ output: { outcome: "looked" as const, facts }, png })).mapErr(({ reason }) => reason),
                     drawn.unwrapOr(undefined)?.counted,

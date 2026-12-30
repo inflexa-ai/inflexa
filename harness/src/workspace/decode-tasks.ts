@@ -74,8 +74,13 @@ export type ViewFile = Pick<TableTask, "path" | "bytes" | "archive" | "format">;
 /** The most decompressed bytes and the most cells of the used columns, over all files of a view. */
 export type ViewBudget = { readonly bytes: number; readonly cells: number };
 
-/** The card of a view from its file, the files of its trees, and the file of its tests, or from the counts of a large table. The rows stay in the worker. */
-export type ViewCardTask = { readonly kind: "view-card"; readonly files: ViewFiles<ViewFile> | CountedTable; readonly budget: ViewBudget } & ViewCardInput;
+type ReadViewTable = ViewFileRows & { readonly byteLength: number };
+
+export type ViewCardTask = {
+    readonly kind: "view-card";
+    readonly files: (Omit<ViewFiles<ViewFile>, "table"> & { readonly table: ViewFile | ReadViewTable }) | CountedTable;
+    readonly budget: ViewBudget;
+} & ViewCardInput;
 
 /** The count of the rows of each region of a table. The rows stay in the worker, and at most `cellBudget` cells load. */
 export type RegionCountTask = {
@@ -192,8 +197,15 @@ async function viewFileRows({ files, view, budget }: ViewCardTask): Promise<View
     };
 
     // Only a map of cells draws its groups in the order of the file.
-    const table = await rowsOf(files.table, viewColumns(view), view.chart.type === "embedding" ? view.chart.group : undefined);
+    const input = files.table;
+    if ("rows" in input) {
+        bytes = input.byteLength;
+        cells = input.rows.length * input.columns.length;
+    }
+    const table = "rows" in input ? input : await rowsOf(input, viewColumns(view), view.chart.type === "embedding" ? view.chart.group : undefined);
     if ("kind" in table) return table;
+    if (bytes > budget.bytes) return { kind: "over_bytes" };
+    if (cells > budget.cells) return { kind: "over_cells", cells };
     const parts = chartParts(view.chart);
     const trees: { x?: ViewFileRows; y?: ViewFileRows } = {};
     for (const axis of ["x", "y"] as const) {
