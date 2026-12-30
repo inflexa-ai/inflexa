@@ -3,6 +3,7 @@
 ## 1. The database
 
 - [x] 1.1 Add the migration with the seven tables, their constraints, and their triggers. Verify with `src/db/test/prov_log_schema.test.ts`: the six log tables refuse an update, a delete, and a replacement through each unique key. The leaves and the hashes refuse a hole. The table of the documents permits a replacement, and the delete of an analysis deletes its document
+- [x] 1.4 Add the erase to the triggers and to `appendProvLog`. Verify with `src/db/test/prov_log_schema.test.ts`: each row that an erase removes or keeps, each refusal with no `redact`, a log with an older log beside it, and the delete of an analysis before its erase
 - [x] 1.2 Add `flushCommits` and `PRAGMA checkpoint_fullfsync`. Verify with `src/db/test/util.test.ts`: a WAL file that does not open, a database with no WAL, a database file that is a link, and the values of the PRAGMAs. Verify the full flush of macOS, its barrier, and the path of its library with `src/lib/test/fs.test.ts`
 - [x] 1.3 Add the reads and the writes of the log. Verify that the typecheck passes and that the plan of each read uses an index
 
