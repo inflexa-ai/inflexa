@@ -152,7 +152,7 @@ describe("recordStoredFiles", () => {
 });
 
 describe("the listed row of a stored output", () => {
-    it("deletes no left file of a key whose file gets no listed row, because its path is too long there", async () => {
+    it("keeps the left file of each key in the folder of an analysis, also of a file whose path is too long there", async () => {
         const path = `runs/r1/de/output/${"x".repeat(1000)}.csv`;
         await seed(output(path));
         await pool.query("INSERT INTO cortex_left_files (index_root_id, file_key, any_group) VALUES ('src1', 'k1', false), ('src1', 'k2', false)");
@@ -160,7 +160,7 @@ describe("the listed row of a stored output", () => {
 
         await record(stored(path, "k1"), stored(CSV, "k2"));
 
-        expect(await rowsOf("SELECT file_key FROM cortex_left_files")).toEqual([{ file_key: "k1" }]);
+        expect(await rowsOf("SELECT file_key FROM cortex_left_files ORDER BY file_key")).toEqual([{ file_key: "k1" }, { file_key: "k2" }]);
     });
 
     it("gives a listed file the shape and the facts of the dataset that the output is", async () => {

@@ -9,12 +9,15 @@ import type { Pool } from "pg";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { searchedText } from "../../__tests__/setup/search-query.js";
 import { presentFirst } from "../../lib/present.js";
+import type { Querier } from "../db.js";
 import { searchFiles } from "../file-search.js";
 import { deleteIndexRootProfiles } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
 import { deleteListedFiles, upsertListedFiles, writeListedKeys, type ListedFile } from "../listed-files.js";
+import { recordStoredFiles } from "../outputs.js";
 import { eraseGoneKeys, readKeysToAsk } from "../unlisted-keys.js";
 import { queryShutParts, type AskedItem, type ViewRoot } from "../word-rights.js";
+import { begin, blockedBehind } from "./__fixtures__/locks.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -41,18 +44,20 @@ type Files = readonly string[] | Readonly<Record<string, string | null>>;
 // The one other member of `Files` is a record, which is no array.
 const isPaths = (files: Files): files is readonly string[] => Array.isArray(files);
 
+const listedFile = (path: string, fileKey: string | null): ListedFile => ({
+    kind: "file",
+    path,
+    sizeBytes: 1,
+    format: null,
+    columns: null,
+    version: "v",
+    modifiedAt: "2026-12-01T00:00:00.000Z",
+    fileKey,
+});
+
 async function list(indexRootId: string, files: Files, group: string | null = null, folders: readonly string[] = []): Promise<void> {
     const entries: [string, string | null][] = isPaths(files) ? files.map((path) => [path, path]) : Object.entries(files);
-    const listed: ListedFile[] = entries.map(([path, fileKey]) => ({
-        kind: "file",
-        path,
-        sizeBytes: 1,
-        format: null,
-        columns: null,
-        version: "v",
-        modifiedAt: "2026-12-01T00:00:00.000Z",
-        fileKey,
-    }));
+    const listed = entries.map(([path, fileKey]) => listedFile(path, fileKey));
     (await upsertListedFiles(pool, indexRootId, listed, folders))._unsafeUnwrap();
     if (group !== null) {
         await pool.query("UPDATE cortex_listed_files SET group_key = $3 WHERE index_root_id = $1 AND path = ANY($2::text[])", [
@@ -267,15 +272,6 @@ describe("the record of a file that left", () => {
         expect(await leftRows()).toEqual([left("a.csv", "g"), left("b.csv", "g")]);
     });
 
-    it("is not written for a file in the folder of a known analysis", async () => {
-        await list("src", ["out/a1/x.csv", "out/a1/y.csv"]);
-
-        await list("src", { "out/a1/y.csv": "new" }, null, ["out/a1"]);
-        await unlist("src", ["out/a1/x.csv", "a.csv"], ["out/a1"]);
-
-        expect(await leftRows()).toEqual([left("a.csv", "g")]);
-    });
-
     // The first save of the facts sets the groups before it writes the result.
     it("is written for a file that names a group, also with no stored result", async () => {
         await list("clinic", ["c.csv", "d.csv"], "g");
@@ -312,6 +308,89 @@ describe("the record of a file that left", () => {
         expect((await eraseGoneKeys(pool, "src", ["a.csv"]))._unsafeUnwrap()).toBe(1);
 
         expect(await leftRows()).toEqual([left("b.csv", "g")]);
+    });
+});
+
+describe("the words of a drive and a file in the folder of an analysis", () => {
+    const FOLDERS = ["out/a1"];
+    const IN_FOLDER = "out/a1/x.csv";
+
+    /** The analysis `a1` holds a saved output with the key. */
+    async function saveOutput(fileKey: string): Promise<void> {
+        await pool.query(
+            `INSERT INTO cortex_outputs (analysis_id, path, origin, shape, size_bytes, hash, thread_id, file_key, stored_version)
+             VALUES ('a1', $1, 'thread', 'file', 1, 'h', 't1', $1, 'v')`,
+            [fileKey],
+        );
+    }
+
+    /** One look at `src` that finds the file `k` at the path `to` and no longer at `from`. */
+    async function moveInSrc(from: string, to: string): Promise<void> {
+        await list("src", { [to]: "k" }, null, FOLDERS);
+        await unlist("src", [from], FOLDERS);
+    }
+
+    it.each([
+        ["of a group", "group/reads", [true, ["group/reads"]]],
+        ["of no group", null, [true, ["group/reads", "group/tables"]]],
+    ] as const)("stay shut for a protected file %s of a person", async (_name, group, shut) => {
+        await list("src", { "a.csv": "k" }, group);
+        await moveInSrc("a.csv", IN_FOLDER);
+
+        await unlist("src", [IN_FOLDER], FOLDERS);
+        await list("clinic", ["k"]);
+
+        expect(await shutOfSrc()).toEqual([shut[0], [...shut[1]]]);
+    });
+
+    it("stay shut for a protected file of a person, whatever its place holds now", async () => {
+        await list("src", { "a.csv": "k" }, "group/reads");
+        await moveInSrc("a.csv", IN_FOLDER);
+
+        await list("src", { [IN_FOLDER]: "new" }, null, FOLDERS);
+        await list("clinic", ["k"]);
+
+        expect(await shutOfSrc()).toEqual([true, ["group/reads"]]);
+    });
+
+    it.each([
+        ["of a group", "group/reads"],
+        ["of no group", null],
+    ])("stay shut for a protected output %s that they can speak about", async (_name, group) => {
+        await saveOutput("k");
+        await list("src", { "a.csv": "k" }, group);
+        await moveInSrc("a.csv", IN_FOLDER);
+
+        await unlist("src", [IN_FOLDER], FOLDERS);
+        await list("clinic", ["k"]);
+
+        expect((await shutOfSrc())[0]).toBe(true);
+    });
+
+    it("stay shut for a protected output that they can speak about, whatever its stored copy is", async () => {
+        await saveOutput("k");
+        await list("src", { "a.csv": "k" }, "group/reads");
+        await moveInSrc("a.csv", IN_FOLDER);
+        const place = { analysisId: "a1", indexRootId: "src", folder: "out/a1" };
+        (await recordStoredFiles(pool, place, [{ path: "k", version: "v2", sizeBytes: 1, fileKey: "k" }]))._unsafeUnwrap();
+
+        await unlist("src", [IN_FOLDER, "out/a1/k"], FOLDERS);
+        await list("clinic", ["k"]);
+
+        expect((await shutOfSrc())[0]).toBe(true);
+    });
+
+    it("stay open for an output that they never speak about", async () => {
+        await saveOutput("k");
+        await saveOutput("k2");
+        await list("src", { [IN_FOLDER]: "k", "out/a1/y.csv": "k2" }, null, FOLDERS);
+
+        await list("src", { "out/a1/y.csv": "new" }, null, FOLDERS);
+        await unlist("src", [IN_FOLDER], FOLDERS);
+        await list("clinic", ["k", "k2"]);
+
+        expect(await leftRows()).toEqual([]);
+        expect(await shutOfSrc()).toEqual([false, []]);
     });
 });
 
@@ -399,6 +478,56 @@ describe("a write of left files that meets another transaction", () => {
             lockedLeft("r2", "a"),
             async () => (await deleteIndexRootProfiles(pool, ["r1", "r2"]))._unsafeUnwrap(),
             () => pool.query(`${lockedLeft("r1", "z")} NOWAIT`),
+        );
+
+        expect(await leftRows()).toEqual([]);
+    });
+});
+
+describe("the writers of one listing", () => {
+    type Write = (q: Querier, path: string) => Promise<unknown>;
+    const deletes: Write = async (q, path) => (await deleteListedFiles(q, "src", [path], []))._unsafeUnwrap();
+    const givesAnotherKey: Write = async (q, path) => (await upsertListedFiles(q, "src", [listedFile(path, `new-${path}`)]))._unsafeUnwrap();
+
+    /** Run `first` in an open transaction, start `second`, and commit when `second` ends or waits for `first`. */
+    async function together(first: (q: Querier) => Promise<unknown>, second: (q: Querier) => Promise<unknown>): Promise<void> {
+        const { client, pid } = await begin(pool);
+        let running: Promise<unknown> | undefined;
+        try {
+            await first(client);
+            running = second(pool);
+            await Promise.race([running, blockedBehind(pool, pid, 1)]);
+        } finally {
+            await client.query("COMMIT");
+            client.release();
+            await running;
+        }
+    }
+
+    it.each([
+        ["two deletes", deletes, deletes],
+        ["two new keys", givesAnotherKey, givesAnotherKey],
+        ["a delete and a new key", deletes, givesAnotherKey],
+        ["a new key and a delete", givesAnotherKey, deletes],
+    ])("keep the words of a protected file shut: %s", async (_name, first, second) => {
+        await list("src", { "a.csv": "k", "b.csv": "k" }, "group/reads");
+
+        await together(
+            (q) => first(q, "a.csv"),
+            (q) => second(q, "b.csv"),
+        );
+        await list("clinic", ["k"]);
+
+        expect(await leftRows()).toEqual([left("k", "group/reads")]);
+        expect(await shutOfSrc()).toEqual([true, ["group/reads"]]);
+    });
+
+    it("write no left file for a key that the index root still lists", async () => {
+        await list("src", { "a.csv": "k", "b.csv": "k", "c.csv": "k" }, "group/reads");
+
+        await together(
+            (q) => deletes(q, "a.csv"),
+            (q) => deletes(q, "b.csv"),
         );
 
         expect(await leftRows()).toEqual([]);

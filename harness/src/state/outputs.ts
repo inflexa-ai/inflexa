@@ -293,7 +293,8 @@ function ofNewDataset(column: string): string {
  * - `targets` are the rows of the listing. A dataset that is listed keeps its facts, and gets only the key of a dataset
  *   entry, not that of a file. A listed file of another version and no key loses its key. A listed row of a file whose
  *   output is a dataset now takes the shape and the facts of the output.
- * - Only a key that gets a listed row loses its left file: a path too long below the folder gets none.
+ * - With `$4` `''`, the written rows are outside of the output folders, and the key of each one loses its left file.
+ *   With a folder, each row is in it, and no left file goes. A path too long below the folder gets no row.
  * - `listed` locks the rows in the order of the paths, and it gives the key that each row had before it, also a key that
  *   another write committed after the snapshot. Such a key that no written row has is kept.
  */
@@ -340,7 +341,7 @@ const RECORD_STORED_PAGE = `WITH input AS (
     ${moveWordsSql("matched", "listed")},
     held_left AS (
         SELECT file_key FROM cortex_left_files
-        WHERE index_root_id = $2 AND file_key = ANY(ARRAY(SELECT file_key FROM listed)) AND (SELECT count(*) FROM moved) >= 0
+        WHERE index_root_id = $2 AND file_key = ANY(ARRAY(SELECT file_key FROM listed WHERE $4 = '')) AND (SELECT count(*) FROM moved) >= 0
         ORDER BY file_key COLLATE "C" FOR UPDATE),
     relisted AS (
         DELETE FROM cortex_left_files
