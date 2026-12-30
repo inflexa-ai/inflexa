@@ -12,7 +12,7 @@ import { deriveChartOption } from "../../../report-render/chart.js";
 import { type DrawView } from "../../../report-render/picture.js";
 import { drawView } from "../draw-view.js";
 import { FIGURE_CASES } from "../__fixtures__/figures.js";
-import { tableView, csvOf, viewOf, heatmapRows, HEATMAP, drawingFolder } from "./drawings.js";
+import { tableView, csvOf, viewOf, heatmapRows, GENE_ROWS, HEATMAP, VOLCANO, drawingFolder } from "./drawings.js";
 
 const { root, tools, refusalOf, drawnCard, writeCase } = drawingFolder();
 
@@ -137,21 +137,6 @@ describe("the chart of a view", () => {
         expect(markup).not.toContain('onload="');
     });
 });
-
-const VOLCANO = { type: "volcano", x: "effect", y: "padj", label: "gene" } as const;
-const GENE_ROWS = [
-    { gene: "UP1", effect: 3, padj: 0.001 },
-    { gene: "UP2", effect: 2, padj: 0.01 },
-    { gene: "UP3", effect: 4, padj: 0.0001 },
-    { gene: "DOWN1", effect: -3, padj: 0.002 },
-    { gene: "DOWN2", effect: -2, padj: 0.02 },
-    { gene: "FLAT1", effect: 0.1, padj: 0.9 },
-    { gene: "FLAT2", effect: 0.2, padj: 0.8 },
-    { gene: "FLAT3", effect: 3, padj: 0.7 },
-    { gene: "FLAT4", effect: -0.1, padj: 0.001 },
-    { gene: "FLAT5", effect: 0, padj: 1 },
-    { gene: "MITO", effect: 5, padj: 0.0001 },
-];
 
 describe("the formats of a file", () => {
     const tsv = csvOf(GENE_ROWS).replaceAll(",", "\t");
