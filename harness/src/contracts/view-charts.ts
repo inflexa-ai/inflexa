@@ -43,6 +43,7 @@ const columnOf =
         (text === undefined ? nonEmpty.clone() : column(text)).register(columnRoles, { kind, label, help });
 
 const numbers = columnOf("number");
+const COUNT_ROWS = "Omit to count rows.";
 const pValues = (help: string, text?: string): z.ZodString => columnOf("pValue")("P value", help, text);
 const survivals = columnOf("survival");
 const categories = columnOf("category");
@@ -97,7 +98,7 @@ function oneColor({ group, color }: { readonly group?: string | undefined; reado
 /** The columns of the two bars whose parts make one bar. */
 const parts = {
     x: categories("Category", "One bar for each value.", "The category."),
-    y: numbers("Value", "The height of the segment, as a count or as a share.", "The value of the part."),
+    y: numbers("Value", "The value of each part. Leave empty to count rows.", COUNT_ROWS).optional(),
     group: groups("Color", "One segment of the bar for each value."),
 };
 
@@ -202,10 +203,10 @@ type ChartRow = {
 export const VIEW_CHARTS = {
     heatmap: {
         chart: z.strictObject({
-            type: z.literal("heatmap").describe("One row for each cell of the matrix."),
+            type: z.literal("heatmap"),
             x: categories("Columns", "One column of the matrix for each value.", "For example the sample."),
             y: categories("Rows", "One row of the matrix for each value.", "For example the gene."),
-            value: numbers("Value", "The number that sets the color of the cell."),
+            value: numbers("Value", "The color of the cell. Leave empty to count rows.", COUNT_ROWS).optional(),
             tracks: z
                 .array(categories("Annotation", "A strip of colors along the columns."))
                 .min(1)
@@ -236,7 +237,7 @@ export const VIEW_CHARTS = {
                 type: z
                     .literal("km")
                     .describe(
-                        "One row for each subject with `event`, and the chart calculates the curve. Or a finished curve in `y`, one row for each time of each arm. Name the endpoint in `axes.y.title` when the data or the person tells it.",
+                        "Calculate from one row per subject with `event`, or draw a finished curve in `y`. Use time and event from one endpoint. Set `axes.y.title` when the endpoint is known.",
                     ),
                 x: numbers("Time", "The time since the start of the follow-up."),
                 y: survivals("Event-free probability", "Also called survival probability, S(t).", "The event-free probability, from 0 to 1.").optional(),
@@ -514,11 +515,13 @@ export const VIEW_CHARTS = {
     bar: {
         chart: z
             .strictObject({
-                type: z
-                    .literal("bar")
-                    .describe("One row for each bar, or one row for each observation: each bar is then the mean of its rows, with the standard deviation."),
+                type: z.literal("bar"),
                 x: categories("Category", "One bar for each value.", "The category."),
-                y: numbers("Value", "The height of the bar, and repeated rows give their mean.", "The value."),
+                y: numbers(
+                    "Value",
+                    "Repeated rows give the mean and standard deviation. Leave empty to count rows.",
+                    "Omit to count rows. Repeated values give their mean and standard deviation.",
+                ).optional(),
                 group: groups("Color", "One bar for each value, side by side in each category.", "A split of each category.").optional(),
                 low: numbers("Lower limit", "The lower end of the error bar.", "The lower end of the error bar, with `high`.").optional(),
                 high: numbers("Upper limit", "The upper end of the error bar.").optional(),
@@ -526,12 +529,14 @@ export const VIEW_CHARTS = {
                 orientation: z
                     .enum(CHART_ORIENTATIONS)
                     .optional()
-                    .describe(
-                        "`horizontal` for long names of the categories, for example gene sets: vertical bars cut them. It takes one row for each bar. `x` stays the category, and `y` the value.",
-                    ),
+                    .describe("`horizontal` fits long category names. For a supplied value, use one row per bar."),
             })
             .refine(bothLimits, LONE_LIMIT)
             .refine(categoryHasGroup, LONE_CATEGORY)
+            .refine(({ y, low, tests }) => y !== undefined || (low === undefined && tests === undefined), {
+                message: "`low`, `high`, and `tests` need a Value column.",
+                path: ["y"],
+            })
             .refine(({ orientation, tests }) => orientation !== "horizontal" || tests === undefined, {
                 message: "`tests` draw over vertical bars only.",
                 path: ["orientation"],
@@ -577,9 +582,9 @@ export const VIEW_CHARTS = {
     },
     pie: {
         chart: z.strictObject({
-            type: z.literal("pie").describe("One row for each slice."),
+            type: z.literal("pie"),
             group: categories("Category", "One slice for each value."),
-            value: numbers("Value", "The size of the slice, as a count or as a share."),
+            value: numbers("Value", "The size of the slice. Leave empty to count rows.", COUNT_ROWS).optional(),
             donut: z.boolean().optional(),
         }),
         settings: ["look.textSize"],
@@ -597,7 +602,7 @@ export const VIEW_CHARTS = {
     },
     "stacked-bar": {
         chart: z.strictObject({
-            type: z.literal("stacked-bar").describe("One row for each part of each bar."),
+            type: z.literal("stacked-bar"),
             ...parts,
         }),
         settings: [...titles, ...limits.y, "look.opacity", "look.hiddenGroups", "look.hideGrid", "look.textSize"],
@@ -630,9 +635,9 @@ export const VIEW_CHARTS = {
     },
     lollipop: {
         chart: z.strictObject({
-            type: z.literal("lollipop").describe("One row for each mutation of one protein."),
+            type: z.literal("lollipop").describe("Mutations of one protein."),
             x: numbers("Position", "The residue number along the protein.", "The position of the amino acid."),
-            y: numbers("Value", "The height of the stem, for example a count.", "The count."),
+            y: numbers("Value", "The height of the stem. Leave empty to count rows.", COUNT_ROWS).optional(),
             group: groups("Color", "One color for each value.", "The class of the mutation.").optional(),
             label: names("Label", "The text over the three highest stems.", "The change of the protein.").optional(),
             track: z

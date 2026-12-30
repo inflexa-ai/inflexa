@@ -41,6 +41,7 @@ import {
     columnPresent,
     continuousScale,
     orderQuickCategories,
+    SERIES_ROWS_MEMBER,
     toNumber,
     transformColumn,
     valueAxisTitle,
@@ -197,21 +198,25 @@ function deriveHeatmap(block: ChartBlock, rows: readonly ChartRow[], context: Fi
         );
     }
 
-    const cells = new Map<string, number | null>();
+    const cells = new Map<string, number>();
     for (const [index, row] of rows.entries()) {
         const key = pairKey(row[x.value], row[y.value]);
         if (cells.has(key)) {
             return err(chartProblem(block.id, `The heatmap holds the pair (${String(row[x.value])}, ${String(row[y.value])}) more than one time.`));
         }
-        cells.set(key, values[index] ?? null);
+        cells.set(key, index);
     }
     const data: (number | null)[][] = [];
     const finite: number[] = [];
+    const source = context.file?.heatmapSource;
+    const rowsOfCell: Uint32Array[] | undefined = source === undefined ? undefined : [];
     for (let xi = 0; xi < xCategories.length; xi++) {
         for (let yi = 0; yi < yCategories.length; yi++) {
-            const value = cells.get(pairKey(xCategories[xi], yCategories[yi])) ?? null;
+            const index = cells.get(pairKey(xCategories[xi], yCategories[yi]));
+            const value = index === undefined ? null : (values[index] ?? null);
             data.push([xi, yi, value]);
             if (value !== null) finite.push(value);
+            rowsOfCell?.push(index === undefined ? new Uint32Array() : Uint32Array.of(index));
         }
     }
 
@@ -244,7 +249,12 @@ function deriveHeatmap(block: ChartBlock, rows: readonly ChartRow[], context: Fi
         type: "continuous",
         ...colorScale(continuousScale(finite), valueAxisTitle(context.labels, valueName), valueName, declaredForColumn(context.meanings, valueColumn.value)),
     };
-    const matrix: EchartOption = { type: "heatmap", itemStyle: { borderColor: "#ffffff", borderWidth: HEATMAP_CELL_GAP_PX }, data };
+    const matrix: EchartOption = {
+        type: "heatmap",
+        itemStyle: { borderColor: "#ffffff", borderWidth: HEATMAP_CELL_GAP_PX },
+        data,
+        [SERIES_ROWS_MEMBER]: rowsOfCell,
+    };
 
     const tracks = encoding.tracks ?? [];
     const band = underBand(xTexts, hidden);
@@ -266,7 +276,7 @@ function deriveHeatmap(block: ChartBlock, rows: readonly ChartRow[], context: Fi
             ),
         );
     }
-    const strips = trackStrips(block, rows, context, x.value, xCategories, tracks);
+    const strips = trackStrips(block, source ?? rows, context, x.value, xCategories, tracks);
     if (strips.isErr()) return err(strips.error);
 
     const titles = strips.value.map((strip) => strip.title);

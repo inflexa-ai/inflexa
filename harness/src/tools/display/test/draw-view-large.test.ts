@@ -15,6 +15,15 @@ const { root, tools, refusalOf, drawnCard } = drawingFolder();
 const GROUND = '<rect width="100%" height="100%" fill="#ffffff"/>';
 
 describe("a view has a bounded draw", () => {
+    it("draws a counted pie with more rows than the slice limit", async () => {
+        const path = "counted-pie.csv";
+        const count = 5_001;
+        await writeFile(join(root, path), csvOf(Array.from({ length: count }, () => ({ category: "A" }))));
+
+        const { facts } = await drawnCard(viewOf(path, { type: "pie", group: "category" }));
+        expect(facts.counted).toEqual({ used: count, leftOut: 0 });
+    });
+
     it.each([
         ["a swimmer plot", { type: "swimmer", y: "pair", low: "from", high: "to" }, 400, "the picture prints only some of the 200 names"],
         ["a forest plot", { type: "forest", y: "name", x: "value", low: "low", high: "high" }, 200, "the picture prints only some of the 200 names"],

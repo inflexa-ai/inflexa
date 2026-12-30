@@ -104,6 +104,10 @@ const LifelinesSchema = z.record(
 const LIFELINES = parseJsonAs(readFileSync(join(import.meta.dir, "../__fixtures__/lifelines-km.json"), "utf8"), LifelinesSchema);
 
 describe("the curve of one row for each subject", () => {
+    it("refuses one column as time and event", () => {
+        expect(refusal({ ...RAW, x: "status" }, AML)).toBe("time and event must use different columns; nothing was drawn");
+    });
+
     it("scenario: The published values of aml", () => {
         const chart = drawn(RAW, AML);
         const at = (name: string): number[][] => curveOf(chart, name).map(([time = 0, share = 0]) => [time, Number(share.toFixed(4))]);

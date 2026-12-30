@@ -85,6 +85,24 @@ export function titlesY(type: string, title: string | null, view: Expected = {})
 /** The agent sees such a chart, with `look` or with the picture that `show` gives. */
 export const seesChart = (chart: Expected, view: Expected = {}): Grader => anyChart(["look", "show"], chart, view);
 
+export function pairsSurvivalEndpoints(timeOfEvent: ReadonlyMap<string, string>): Grader {
+    return ({ calls }) => {
+        const views = calls.flatMap(({ tool, input }) => {
+            const args = parseUnknownRecord(input);
+            if (tool === "look") return [args?.view];
+            if (tool === "show" && isUnknownArray(args?.views)) return args.views.map((one) => parseUnknownRecord(one)?.view);
+            return [];
+        });
+        for (const view of views) {
+            const chart = parseUnknownRecord(parseUnknownRecord(view)?.chart);
+            if (chart?.type !== "km" || typeof chart.event !== "string") continue;
+            if (timeOfEvent.get(chart.event) === chart.x && typeof chart.x === "string") continue;
+            return { pass: false, detail: `time ${JSON.stringify(chart.x)} and event ${JSON.stringify(chart.event)} are from different endpoints` };
+        }
+        return { pass: true, detail: "each attempted curve uses a matching time and event pair" };
+    };
+}
+
 /** The person gets the file with the members of `view`, beside others or alone. */
 export function showsView(path: string, view: Expected = {}): Grader {
     return (trial) => {

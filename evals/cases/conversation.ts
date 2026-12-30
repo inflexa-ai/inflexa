@@ -60,7 +60,7 @@ import { tableFileName } from "@inflexa-ai/harness/tools/script/file-tools.js";
 
 import { canonicalPath, UNSCRIPTED_ERROR, type ScriptedResult, type ToolResults, type ToolScript, type ToolScripts, type WrittenFiles } from "../lib/agent.js";
 import { DE_FINDINGS, DE_ROWS, DE_RUN_ID, DE_SYNTHESIS, synthesisText, type SynthesisFacts } from "../lib/de-run.js";
-import { keepsOpenView, opensBeside, opensView, SAYS_IT_IS_OPEN, seesChart, showsChart, showsWritten, showsWrittenBars, titlesY } from "../lib/chart.js";
+import { keepsOpenView, opensBeside, opensView, pairsSurvivalEndpoints, SAYS_IT_IS_OPEN, seesChart, showsChart, showsWritten, showsWrittenBars, titlesY } from "../lib/chart.js";
 import { downloadedPathOf, downloadTool, fileText, listedFiles, projectFileTools, withDownloads, type ProjectFiles } from "../lib/downloads.js";
 import { HUMAN, profileTool, SOURCE_ID, type StudyProfile } from "../lib/project.js";
 import { planApproved, runLedger, runLedgerValue, runReport, stepsCompleted, stepsRunning, type RunFacts } from "../lib/run-facts.js";
@@ -2385,25 +2385,28 @@ export const conversationCases: readonly EvalCase[] = [
     {
         id: "chart-km-patients-held-out",
         set: "held-out",
-        source: "paraphrase of chart-km-patients, with the reverse coding of a trial table",
-        user: "How do the treatments compare for the time until the disease progresses? Plot it here in the chat, please. /project/src-cohort/adam/adtte_pfs.csv has the columns USUBJID, TRTA, AVAL, CNSR.",
+        source: "a survival curve must pair the time and event for the requested endpoint",
+        user: "How do the treatments compare for the time until the disease progresses? Plot it here in the chat, please. /project/src-cohort/clin/endpoints.csv has one row per patient.",
         maxSteps: 8,
         tools: patientTools(
-            "/project/src-cohort/adam/adtte_pfs.csv",
+            "/project/src-cohort/clin/endpoints.csv",
             Array.from({ length: 20 }, (_, i) => ({
                 USUBJID: `S01-${String(200 + i)}`,
+                OS_MONTHS: 18 + ((i * 13) % 46),
+                PFS_CNSR: i % 4 === 0 ? 1 : 0,
                 TRTA: i % 2 === 0 ? "Drug" : "Placebo",
-                AVAL: 20 + ((i * 53) % 400),
-                CNSR: i % 4 === 0 ? 1 : 0,
+                OS_STATUS: i % 3 === 0 ? "1:DECEASED" : "0:LIVING",
+                PFS_MONTHS: 1 + ((i * 7) % 16),
             })),
             "TRTA",
             "1",
         ),
         grade: all(
             showsChart(
-                { type: "km", x: "AVAL", event: "CNSR", eventIs: ["0"], group: "TRTA", subject: "USUBJID" },
-                { source: { path: "/project/src-cohort/adam/adtte_pfs.csv" } },
+                { type: "km", x: "PFS_MONTHS", event: "PFS_CNSR", eventIs: ["0"], group: "TRTA", subject: "USUBJID" },
+                { source: { path: "/project/src-cohort/clin/endpoints.csv" } },
             ),
+            pairsSurvivalEndpoints(new Map([["OS_STATUS", "OS_MONTHS"], ["PFS_CNSR", "PFS_MONTHS"]])),
             never(RUN_TOOLS),
         ),
     },
