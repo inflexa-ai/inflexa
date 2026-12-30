@@ -300,15 +300,11 @@ export function deriveChartOption(
  * What a filter hides from the rows of a chart: the place in the file of each row, and each value of a column in the order of
  * the file. A column that the file lacks has no values, for example one that a transform makes.
  */
-export type ChartFile = {
-    readonly places: readonly number[];
-    readonly groups: (column: string) => readonly string[] | undefined;
-    /** A count chart combines cells, but annotations must agree across the contributing rows. */
-    readonly heatmapSource?: readonly ChartRow[] | undefined;
-};
+export type ChartFile = { readonly places: readonly number[]; readonly groups: (column: string) => readonly string[] | undefined };
 
 /** How the bars, the bins, and the boxes draw the rows of a chart. */
 export type MarkSettings = {
+    readonly counted?: boolean;
     /** Whether a bar of more rows is their mean with the standard deviation. Without it, each row is a bar. */
     readonly means: boolean;
     /** Whether each row draws a point over its bar or its box. Null draws the points when each slot has few rows. */
@@ -733,6 +729,7 @@ function deriveFigure(
         trees: trees.value,
         textPx: CHART_PAGE_TEXT_PX,
         file: inputs.file,
+        counted: inputs.marks?.counted === true,
         genes: inputs.marks?.genes ?? block.genes ?? "all",
         alterations: inputs.alterations,
         compose: (composition, extras) =>
@@ -924,7 +921,9 @@ function deriveBase(
 ): Result<EchartOption, RenderProblem> {
     switch (block.chartType) {
         case "bar":
-            return deriveMeanBars(block, rows, columns, marks).andThen((means) => (means === undefined ? deriveBar(block, rows, columns, "bar") : ok(means)));
+            return deriveMeanBars(block, rows, columns, marks).andThen((means) =>
+                means === undefined ? deriveBar(block, rows, columns, "bar", marks.counted === true) : ok(means),
+            );
         case "line":
             return deriveLine(block, rows, columns);
         case "scatter":
@@ -938,9 +937,9 @@ function deriveBase(
         case "violin":
             return deriveViolin(block, rows, columns, marks);
         case "stacked-bar":
-            return deriveBar(block, rows, columns, "stacked");
+            return deriveBar(block, rows, columns, "stacked", marks.counted === true);
         case "normalized-bar":
-            return deriveBar(block, rows, columns, "normalized");
+            return deriveBar(block, rows, columns, "normalized", marks.counted === true);
         case "radar":
             return deriveRadar(block, rows, columns);
     }
@@ -1118,6 +1117,7 @@ function deriveBar(
     rows: readonly ChartRow[],
     columns: readonly string[] | undefined,
     mode: BarMode,
+    counted: boolean,
 ): Result<EchartOption, RenderProblem> {
     const axes = axesOf(block, rows, columns);
     if (axes.isErr()) return err(axes.error);
@@ -1166,7 +1166,7 @@ function deriveBar(
     if (mode === "normalized") {
         valueAxis.min = 0;
         valueAxis.max = 1;
-    }
+    } else if (counted) valueAxis.minInterval = 1;
     Object.assign(valueAxis, labelRoom(series, horizontal));
 
     if (horizontal) {

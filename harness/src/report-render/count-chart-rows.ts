@@ -45,7 +45,6 @@ type ChartCounts = {
     readonly value: CountRoles["value"];
     readonly column: string;
     readonly noGroup: string | undefined;
-    readonly heatmapSource: readonly ChartRow[] | undefined;
     readonly facts: NonNullable<ViewFacts["counted"]>;
 };
 
@@ -73,7 +72,6 @@ export function countChartRows(chart: ViewChart, { columns }: ViewTable, shown: 
     const byFirst = new Map<Cell, Map<Cell | undefined, CountedMark>>();
     const classes = new Set<string>();
     const unnamed: ChartRow[] = [];
-    const heatmapSource: ChartRow[] | undefined = chart.type === "heatmap" ? [] : undefined;
     let used = 0;
     for (const [place, index] of shown.entries()) {
         const value = cell(first, index);
@@ -107,14 +105,16 @@ export function countChartRows(chart: ViewChart, { columns }: ViewTable, shown: 
         if (label !== undefined && name !== undefined && mark.row[label] === undefined) mark.row[label] = name;
         mark.places.push(place);
 
-        if (tracks.length > 0) {
-            const annotation: ChartRow = nullProtoRecord();
-            annotation[first] = a;
-            for (const track of tracks) {
-                const value = cell(track, index);
-                if (value !== undefined) annotation[track] = value;
+        for (const track of tracks) {
+            const value = cell(track, index);
+            if (value === undefined) continue;
+            const previous = mark.row[track];
+            if (previous !== undefined && previous !== value) {
+                return err(
+                    `The track column "${shortText(track, 80)}" holds two values for the x category "${shortText(String(a), 80)}". A track holds one value for each x category.`,
+                );
             }
-            heatmapSource?.push(annotation);
+            mark.row[track] = value;
         }
     }
     if (used === 0) return err("no row has the categories or position needed for the count; nothing was drawn");
@@ -132,7 +132,6 @@ export function countChartRows(chart: ViewChart, { columns }: ViewTable, shown: 
         value: roles.value,
         column,
         noGroup,
-        heatmapSource,
         facts: { used, leftOut: shown.length - used },
     });
 }

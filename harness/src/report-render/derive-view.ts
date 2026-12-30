@@ -19,7 +19,6 @@ import { kmEstimate, type KmEstimate } from "./km-estimate.js";
 import { deriveChart, LARGE_SCATTER_THRESHOLD, type Cell, type ChartRow, type DerivedChart, type EchartOption, type MarkSettings } from "./chart.js";
 import { SCATTER_CROWD_ROWS } from "./design.js";
 import { toNumber, type ChartGroup } from "./figures/common.js";
-import { tooManyMarks } from "./mark-limits.js";
 import { groupTests } from "./p-brackets.js";
 import type { RenderTrack } from "./types.js";
 import { MAX_FACT_GROUPS, MAX_FACT_NAMES, shortText, type ViewFacts } from "./view-facts.js";
@@ -44,7 +43,12 @@ export type CountedTable = { readonly alterations: Alterations };
 const NO_ROWS: ViewTables = { table: viewTable([], [], true), trees: {} };
 
 /** `shown` is the place in the file of each row of the chart. */
-export type DerivedView = DerivedChart & Pick<LookedChart, "seriesGroups"> & { readonly shown: readonly number[]; readonly facts: ViewFacts };
+export type DerivedView = DerivedChart &
+    Pick<LookedChart, "seriesGroups"> & {
+        readonly shown: readonly number[];
+        readonly facts: ViewFacts;
+        readonly countedMarks?: number | undefined;
+    };
 
 /** A bin of a chart of the page is about 3 pixels wide at this count. One far value can ask for many more. */
 const MAX_VIEW_BINS = 200;
@@ -71,6 +75,7 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
 
     const marks: MarkSettings = {
         means: aggregated === undefined,
+        counted: aggregated !== undefined,
         samples: aggregated === undefined ? view.look.samples : false,
         arrangement: chartParts(view.chart).arrangement ?? "stacked",
         donut: chartParts(view.chart).donut ?? false,
@@ -82,7 +87,7 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
         trees: { x: renderTable(trees.x), y: renderTable(trees.y) },
         track: renderTable(track),
         alterations,
-        file: { places: shown.value, groups: (column: string) => fileGroups(table, column), heatmapSource: aggregated?.heatmapSource },
+        file: { places: shown.value, groups: (column: string) => fileGroups(table, column) },
     };
     const estimate = view.chart.type === "km" && view.chart.event !== undefined ? kmEstimate(view.chart, table, shown.value) : undefined;
     if (estimate?.isErr() === true) return err(estimate.error);
@@ -118,10 +123,6 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
     );
     if (looked.isErr()) return err(looked.error);
     const { option, seriesRows, seriesGroups, names, leftOut, offLogAxis } = looked.value;
-    if (aggregated !== undefined) {
-        const limit = tooManyMarks(view.chart.type, option, aggregated.rows.length, new Set(seriesGroups.filter((group) => group !== undefined)).size);
-        if (limit !== undefined) return err(limit);
-    }
     const { groups, cut } = derived.value;
     const facts: ViewFacts = {
         rows: counted,
@@ -136,7 +137,15 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
         counted: aggregated?.facts,
         estimate: estimated?.facts,
     };
-    return ok({ ...derived.value, option: paintedOnce(option, view, seriesRows), seriesRows, seriesGroups, shown: shown.value, facts });
+    return ok({
+        ...derived.value,
+        option: paintedOnce(option, view, seriesRows),
+        seriesRows,
+        seriesGroups,
+        shown: shown.value,
+        facts,
+        countedMarks: aggregated?.rows.length,
+    });
 }
 
 /**

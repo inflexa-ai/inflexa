@@ -24,6 +24,21 @@ describe("a view has a bounded draw", () => {
         expect(facts.counted).toEqual({ used: count, leftOut: 0 });
     });
 
+    it("reports a picture limit when a counted pie has too many slices", async () => {
+        const path = "counted-slices.csv";
+        await writeFile(join(root, path), csvOf(Array.from({ length: 5_001 }, (_, index) => ({ category: `C${index}` }))));
+
+        const result = await drawView(tableView(viewOf(path, { type: "pie", group: "category" })), undefined, {
+            ...tools().files,
+            draw: createDrawView(resolveReportAssetFromInstallation),
+            signal: undefined,
+        });
+        expect(result._unsafeUnwrapErr()).toEqual({
+            kind: "no_picture",
+            reason: `the pie has 5,001 slices, and a picture shows at most 5,000; ${LESS}`,
+        });
+    });
+
     it.each([
         ["a swimmer plot", { type: "swimmer", y: "pair", low: "from", high: "to" }, 400, "the picture prints only some of the 200 names"],
         ["a forest plot", { type: "forest", y: "name", x: "value", low: "low", high: "high" }, 200, "the picture prints only some of the 200 names"],

@@ -6,7 +6,7 @@ import { deriveView } from "../derive-view.js";
 import { ViewFactsSchema } from "../view-facts.js";
 import { viewTable, type ChartView, type ViewTable } from "../view-rows.js";
 import { workbenchChart, type WorkbenchChart } from "../workbench-chart.js";
-import { optionList, optionNumber, seriesOf } from "./options.js";
+import { optionAt, optionList, optionNumber, seriesOf } from "./options.js";
 
 function viewOf(chart: object, members: object = {}): ChartView {
     const view = FileViewSchema.parse({ kind: "table", source: { path: "observations.csv" }, chart, ...members });
@@ -150,4 +150,46 @@ it("uses the supplied Value column even when a count chart could draw", () => {
 
 it("a count bar refuses error limits without a Value column", () => {
     expect(() => viewOf({ type: "bar", x: "category", low: "low", high: "high" })).toThrow("need a Value column");
+    const tests = { dataPath: "comparisons.csv", first: "a", second: "b", p: "p" };
+    expect(() => viewOf({ type: "bar", x: "category", tests })).toThrow("need a Value column");
+});
+
+it("sorts horizontal count bars, hides a group, and draws whole count ticks", () => {
+    const view = viewOf(
+        { type: "bar", x: "category", group: "group", orientation: "horizontal" },
+        {
+            ...FILTER,
+            table: { sort: [{ column: "category", descending: true }] },
+            look: { hiddenGroups: ["Y"] },
+        },
+    );
+    const drawn = deriveView(view, { table: OBSERVATIONS, trees: {} })._unsafeUnwrap();
+    expect(optionAt(drawn.option, "xAxis").minInterval).toBe(1);
+    expect(optionAt(drawn.option, "yAxis").data).toEqual(["B", "A"]);
+    for (const [index, group] of drawn.seriesGroups.entries()) {
+        if (group === "Y") expect(drawn.seriesRows[index]).toHaveLength(0);
+    }
+    expect(drawn.seriesGroups).toContain("Y");
+});
+
+it("labels the stem of any selected contributing row", () => {
+    const view = viewOf(
+        { type: "lollipop", x: "position", group: "group", label: "label" },
+        {
+            ...FILTER,
+            labels: { points: [{ row: 7, name: "later" }] },
+        },
+    );
+    const drawn = deriveView(view, { table: OBSERVATIONS, trees: {} })._unsafeUnwrap();
+    expect(drawn.facts.names).toContain("later");
+});
+
+it("the live pie can draw more slices than the picture limit", () => {
+    const table = viewTable(
+        ["category"],
+        Array.from({ length: 5_001 }, (_, index) => ({ category: `C${index}` })),
+        true,
+    );
+    const drawn = workbenchChart(viewOf({ type: "pie", group: "category" }), { table, trees: {} }, { widthPx: 700, heightPx: 450 })._unsafeUnwrap();
+    expect(drawn.rows[0]).toHaveLength(5_001);
 });
