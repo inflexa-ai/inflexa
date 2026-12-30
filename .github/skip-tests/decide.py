@@ -6,7 +6,6 @@ Every doubt and every error gives `tested=false`, thus the tests run.
 
 import json
 import os
-import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -22,18 +21,6 @@ MAX_PAGES = 10
 # but the tests run on its merge with main, which can have other content.
 AT_HEAD_STEP = "Tests run on the tree of the head commit"
 
-MANIFEST = r"(?:cli|harness|prov-kernel)/package\.json"
-# The four spaces select the top-level field. A line of any other form (another
-# file, another field, a new mode) makes the commit more than a version change.
-VERSION_DIFF_LINE = re.compile(
-    rf"diff --git a/{MANIFEST} b/{MANIFEST}"
-    r"|index [0-9a-f]+\.\.[0-9a-f]+ 100644"
-    rf"|--- a/{MANIFEST}"
-    rf"|\+\+\+ b/{MANIFEST}"
-    r"|@@ .*"
-    r'|[-+]    "version": "[^"]*",'
-)
-
 
 def git(*args, cwd=None):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
@@ -46,13 +33,6 @@ def github_api(path):
 
 def tree_of(commit, cwd=None):
     return git("rev-parse", "--verify", f"{commit}^{{tree}}", cwd=cwd).strip()
-
-
-def changes_only_versions(cwd=None):
-    diff = git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
-               "--src-prefix=a/", "--dst-prefix=b/", "-U0", "HEAD^", "HEAD", cwd=cwd)
-    lines = diff.splitlines()
-    return bool(lines) and all(VERSION_DIFF_LINE.fullmatch(line) for line in lines)
 
 
 def ran_the_tests(jobs):
@@ -72,14 +52,14 @@ def ran_the_tests(jobs):
     )
 
 
-def find_real_run(trees, repo, api, now):
+def find_real_run(tree, repo, api, now):
     since = (now - MAX_AGE).strftime("%Y-%m-%dT%H:%M:%SZ")
     for page in range(1, MAX_PAGES + 1):
         runs = api(f"repos/{repo}/actions/workflows/{WORKFLOW}/runs"
                    f"?status=success&created=%3E%3D{since}&per_page={PAGE_SIZE}&page={page}")["workflow_runs"]
         for run in runs:
             # `head_commit` is null when GitHub no longer has the commit.
-            if (run["head_commit"] or {}).get("tree_id") not in trees:
+            if (run["head_commit"] or {}).get("tree_id") != tree:
                 continue
             if ran_the_tests(api(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")):
                 return run["html_url"]
@@ -88,23 +68,17 @@ def find_real_run(trees, repo, api, now):
     return None
 
 
-def decide(repo, on_main, api=github_api, now=None, cwd=None):
+def decide(repo, api=github_api, now=None, cwd=None):
     """The URL of the run that tested this content, or None if the tests must run."""
     try:
-        trees = {tree_of("HEAD", cwd)}
-        if on_main and changes_only_versions(cwd):
-            trees.add(tree_of("HEAD^", cwd))
-        return find_real_run(trees, repo, api, now or datetime.now(timezone.utc))
+        return find_real_run(tree_of("HEAD", cwd), repo, api, now or datetime.now(timezone.utc))
     except Exception as error:
         print(f"::warning::cannot look for an earlier run, thus the tests run: {error!r}")
         return None
 
 
 def main():
-    url = decide(
-        repo=os.environ["GITHUB_REPOSITORY"],
-        on_main=os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["GITHUB_REF"] == "refs/heads/main",
-    )
+    url = decide(os.environ["GITHUB_REPOSITORY"])
     print(f"already tested: {url}" if url else "no earlier run tested this content")
     at_head = tree_of("HEAD") == tree_of(os.environ["HEAD_SHA"])
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

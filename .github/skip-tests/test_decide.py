@@ -7,7 +7,7 @@ from pathlib import Path
 
 import decide
 
-MANIFEST = '{\n    "name": "h",\n    "version": "%s",\n    "type": "%s"\n}\n'
+MANIFEST = '{\n    "name": "h",\n    "version": "%s",\n    "type": "module"\n}\n'
 JOB_NAMES = ["tested before", "test (cli)", "test (harness, part 1)", "test (harness)"]
 
 
@@ -27,7 +27,7 @@ class Decide(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.repo = Path(folder.name)
         self.git("init", "-q")
-        self.commit({"harness/package.json": MANIFEST % ("1.0.0", "module")})
+        self.commit({"harness/package.json": MANIFEST % "1.0.0"})
         self.commit({"a.txt": "a\n"})
 
     def git(self, *args):
@@ -45,7 +45,7 @@ class Decide(unittest.TestCase):
     def tree(self, commit="HEAD"):
         return decide.tree_of(commit, self.repo)
 
-    def decide(self, runs, on_main=True):
+    def decide(self, runs):
         """`runs` holds a (tree, jobs) pair for each successful run, newest first."""
 
         def api(path):
@@ -59,13 +59,13 @@ class Decide(unittest.TestCase):
 
         log = io.StringIO()
         with contextlib.redirect_stdout(log):
-            url = decide.decide("o/r", on_main, api=api, cwd=self.repo)
+            url = decide.decide("o/r", api=api, cwd=self.repo)
         # An error also gives None, thus a test must not pass because of one.
         self.assertEqual(log.getvalue(), "")
         return url
 
     def test_same_tree(self):
-        self.assertEqual(self.decide([(self.tree(), REAL)], on_main=False), "run/0")
+        self.assertEqual(self.decide([(self.tree(), REAL)]), "run/0")
 
     def test_same_tree_on_a_later_page(self):
         runs = [("other", REAL)] * decide.PAGE_SIZE + [(self.tree(), REAL)]
@@ -74,30 +74,8 @@ class Decide(unittest.TestCase):
     def test_other_tree(self):
         self.assertIsNone(self.decide([("other", REAL)]))
 
-    def test_version_only_commit_uses_the_parent(self):
-        self.commit({"harness/package.json": MANIFEST % ("1.1.0", "module")})
-        self.assertEqual(self.decide([(self.tree("HEAD^"), REAL)]), "run/0")
-
-    def test_version_only_commit_outside_main_does_not_use_the_parent(self):
-        self.commit({"harness/package.json": MANIFEST % ("1.1.0", "module")})
-        self.assertIsNone(self.decide([(self.tree("HEAD^"), REAL)], on_main=False))
-
-    def test_version_plus_another_line(self):
-        self.commit({"harness/package.json": MANIFEST % ("1.1.0", "commonjs")})
-        self.assertIsNone(self.decide([(self.tree("HEAD^"), REAL)]))
-
-    def test_version_plus_another_file(self):
-        self.commit({"harness/package.json": MANIFEST % ("1.1.0", "module"), "a.txt": "b\n"})
-        self.assertIsNone(self.decide([(self.tree("HEAD^"), REAL)]))
-
-    def test_version_plus_a_new_mode(self):
-        (self.repo / "harness/package.json").chmod(0o755)
-        self.commit({"harness/package.json": MANIFEST % ("1.1.0", "module")})
-        self.assertIsNone(self.decide([(self.tree("HEAD^"), REAL)]))
-
-    def test_version_of_another_manifest(self):
-        self.commit({"other/package.json": MANIFEST % ("1.0.0", "module")})
-        self.commit({"other/package.json": MANIFEST % ("1.1.0", "module")})
+    def test_version_only_commit_runs_its_tests(self):
+        self.commit({"harness/package.json": MANIFEST % "1.1.0"})
         self.assertIsNone(self.decide([(self.tree("HEAD^"), REAL)]))
 
     def test_api_error(self):
@@ -106,7 +84,7 @@ class Decide(unittest.TestCase):
 
         log = io.StringIO()
         with contextlib.redirect_stdout(log):
-            self.assertIsNone(decide.decide("o/r", True, api=api, cwd=self.repo))
+            self.assertIsNone(decide.decide("o/r", api=api, cwd=self.repo))
         self.assertIn("CalledProcessError", log.getvalue())
 
     def test_only_a_skipped_run(self):
