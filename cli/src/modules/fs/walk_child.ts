@@ -1,6 +1,6 @@
-import type { Dirent } from "node:fs";
-import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { constants as fsConstants, type Dirent } from "node:fs";
+import { open, readdir, readlink, realpath } from "node:fs/promises";
+import { join, sep } from "node:path";
 
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 
@@ -31,6 +31,59 @@ const TAG_SCOPE_READ = 2;
 const TAG_END = 3;
 
 const ENTRY_HEADER_BYTES = 8;
+
+/** Darwin's `O_NOFOLLOW_ANY`: rejects a symlink at any segment of the path. */
+const O_NOFOLLOW_ANY = 0x20000000;
+
+const DIR_NO_SYMLINK_FLAG = process.platform === "darwin" ? O_NOFOLLOW_ANY : process.platform === "win32" ? 0 : fsConstants.O_NOFOLLOW;
+
+function withinScope(scope: string, candidate: string): boolean {
+    const a = process.platform === "win32" ? scope.toLowerCase() : scope;
+    const b = process.platform === "win32" ? candidate.toLowerCase() : candidate;
+    const prefix = a.endsWith(sep) ? a : a + sep;
+    return b === a || b.startsWith(prefix);
+}
+
+/**
+ * Open and verify a folder during a confined search (`opts.expectId` set). On Linux it enumerates through
+ * `/proc/self/fd/<fd>`. On macOS `O_NOFOLLOW_ANY` refuses symlinks along the path and a second open checks
+ * device and inode. On Windows it checks `realpath` stays inside the scope and compares `bigint` device and
+ * inode across two opens.
+ */
+async function readConfinedFolder(scope: string, path: string, expectId: string | undefined, read: ReadEntries): Promise<readonly SearchDirent[]> {
+    const flags = fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | DIR_NO_SYMLINK_FLAG;
+    const handle = await open(path, flags);
+    try {
+        const stats = await handle.stat({ bigint: true });
+        if (!stats.isDirectory()) throw Object.assign(new Error("The path is not a folder."), { code: "ENOTDIR" });
+        if (expectId !== undefined && `${stats.dev}:${stats.ino}` !== expectId) {
+            throw Object.assign(new Error("The path is not the folder that the server opened."), { code: "EACCES" });
+        }
+        if (process.platform === "linux") {
+            const through = `/proc/self/fd/${handle.fd}`;
+            const real = await readlink(through);
+            if (!withinScope(scope, real)) throw Object.assign(new Error("The path is not inside the scope."), { code: "EACCES" });
+            return await read(through);
+        }
+        if (process.platform === "win32") {
+            const real = await realpath(path);
+            if (!withinScope(scope, real)) throw Object.assign(new Error("The path is not inside the scope."), { code: "EACCES" });
+        }
+        const dirents = await read(path);
+        const againHandle = await open(path, flags);
+        try {
+            const again = await againHandle.stat({ bigint: true });
+            if (!again.isDirectory() || again.dev !== stats.dev || again.ino !== stats.ino) {
+                throw Object.assign(new Error("The path is not the folder that the server opened."), { code: "EACCES" });
+            }
+        } finally {
+            await againHandle.close();
+        }
+        return dirents;
+    } finally {
+        await handle.close();
+    }
+}
 
 /** The size of one buffer of records. One write for each full buffer keeps the cost of a pipe write off each entry. */
 const RECORD_BUFFER_BYTES = 1 << 20;
@@ -66,6 +119,8 @@ export type WalkOpts = {
     readonly maxDepth: number;
     /** The count of folder reads in flight. */
     readonly width: number;
+    /** When present, the scope directory must match this `${dev}:${ino}` identity before reading. */
+    readonly expectId?: string;
 };
 
 /** Hands one buffer of records to the reader. A failure, for example `EPIPE` when the server is gone, must reject, never throw. */
@@ -226,6 +281,32 @@ export function walkToRecords(scope: string, opts: WalkOpts, read: ReadEntries, 
         void tail.then(() => done.resolve(writeFailure === null ? ok(undefined) : err(writeFailure)));
     }
 
+    function failScope(cause: unknown): void {
+        if (halted()) return;
+        encoder.scopeError(cause);
+        scopeFailed = true;
+    }
+
+    function readScope(folder: number, path: string, depth: number): void {
+        inFlight += 1;
+        const readNext = opts.expectId !== undefined ? readConfinedFolder(scope, path, folder === 0 ? opts.expectId : undefined, read) : read(path);
+        readNext.then(
+            (dirents) => {
+                inFlight -= 1;
+                if (!halted()) {
+                    emit(folder, path, depth, dirents);
+                    if (folder === 0) encoder.marker(TAG_SCOPE_READ);
+                }
+                pump();
+            },
+            (cause: unknown) => {
+                inFlight -= 1;
+                if (folder === 0) failScope(cause);
+                pump();
+            },
+        );
+    }
+
     function pump(): void {
         if (finished) return;
         while (!halted() && inFlight < opts.width && pendingWrites < MAX_PENDING_WRITES && stackIds.length > 0) {
@@ -233,25 +314,7 @@ export function walkToRecords(scope: string, opts: WalkOpts, read: ReadEntries, 
             const folder = present(stackIds.pop(), "the folder index at the top of the walk stack");
             const path = present(stackPaths.pop(), "the path at the top of the walk stack");
             const depth = present(stackDepths.pop(), "the depth at the top of the walk stack");
-            inFlight += 1;
-            read(path).then(
-                (dirents) => {
-                    inFlight -= 1;
-                    if (!halted()) {
-                        emit(folder, path, depth, dirents);
-                        if (folder === 0) encoder.marker(TAG_SCOPE_READ);
-                    }
-                    pump();
-                },
-                (cause: unknown) => {
-                    inFlight -= 1;
-                    if (folder === 0 && !halted()) {
-                        encoder.scopeError(cause);
-                        scopeFailed = true;
-                    }
-                    pump();
-                },
-            );
+            readScope(folder, path, depth);
         }
         // A failed write ends the walk at once: nobody reads the records, and a read that never settles must not hold the
         // exit of the child.
@@ -398,7 +461,7 @@ export function decodeRecords(sink: RecordSink): (chunk: Uint8Array) => Result<b
 }
 
 /** The flags of `inflexa server walk`, as commander gives them. */
-export type WalkCommandFlags = { hidden?: boolean; depth?: string; width?: string };
+export type WalkCommandFlags = { hidden?: boolean; depth?: string; width?: string; expectId?: string };
 
 /** How often the child looks for its parent. */
 const PARENT_CHECK_MS = 1000;
@@ -438,9 +501,14 @@ export async function runWalkCommand(scope: string, flags: WalkCommandFlags, def
     );
     // `Bun.write` and not a `FileSink`: after a write to a closed pipe, a `FileSink` rejects one promise and then drops
     // each later write in silence, thus the walk would not see the end of its reader. `Bun.write` rejects each time.
-    const written = await walkToRecords(scope, { hidden: flags.hidden === true, maxDepth, width }, readFolderEntries, async (bytes) => {
-        await Bun.write(Bun.stdout, bytes);
-    });
+    const written = await walkToRecords(
+        scope,
+        { hidden: flags.hidden === true, maxDepth, width, expectId: flags.expectId },
+        readFolderEntries,
+        async (bytes) => {
+            await Bun.write(Bun.stdout, bytes);
+        },
+    );
     process.exit(written.isOk() ? 0 : 1);
 }
 

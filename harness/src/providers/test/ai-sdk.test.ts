@@ -810,6 +810,20 @@ describe("computeRetryDelayMs", () => {
         Object.setPrototypeOf(wrapper, null);
         expect(computeRetryDelayMs(wrapper, 8_000, () => 0.1)).toBe(1_200);
     });
+
+    it("reads retry-after headers from a Headers instance on SDK errors and their causes", () => {
+        const direct = Object.assign(new Error("Too Many Requests"), { status: 429, headers: new Headers({ "retry-after": "3" }) });
+        expect(computeRetryDelayMs(direct, 8_000, () => 0.1)).toBe(3_000);
+
+        const ms = Object.assign(new Error("Too Many Requests"), { status: 429, headers: new Headers({ "retry-after-ms": "1750" }) });
+        const wrapped = new Error("wrapped", { cause: ms });
+        expect(computeRetryDelayMs(wrapped, 8_000, () => 0.1)).toBe(1_750);
+
+        // An outer response's retry headers govern even when a nested cause carries retry-after-ms.
+        const nested = Object.assign(new Error("inner"), { headers: new Headers({ "retry-after-ms": "125" }) });
+        const outer = Object.assign(new Error("outer", { cause: nested }), { headers: new Headers({ "retry-after": "2" }) });
+        expect(computeRetryDelayMs(outer, 8_000, () => 0.1)).toBe(2_000);
+    });
 });
 
 describe("the retry envelope", () => {

@@ -113,7 +113,8 @@ function isBelow(relative: string): boolean {
 }
 
 function within(realRoot: string, realPath: string): boolean {
-    return realPath === realRoot || realPath.startsWith(realRoot === sep ? sep : realRoot + sep);
+    const prefix = realRoot.endsWith(sep) ? realRoot : realRoot + sep;
+    return realPath === realRoot || realPath.startsWith(prefix);
 }
 
 /** {@link within} for the paths of win32, which compare with no regard to case. */
@@ -335,7 +336,7 @@ export function listBelow(
             if (first.value.kind !== "ok") return ok(first.value);
             const { handle, realPath } = first.value;
             try {
-                const stats = await handle.stat();
+                const stats = await handle.stat({ bigint: true });
                 if (!stats.isDirectory()) return ok(NOT_FOUND);
                 if (rule === "linux") {
                     const through = pathThrough({ handle, realPath }, rule);
@@ -344,14 +345,14 @@ export function listBelow(
                 }
                 const dirents = await readdir(realPath, { withFileTypes: true });
                 const listed = await partOf(realPath, dirents, part);
-                if (rule === "realpath" || rule === "win32") return ok({ kind: "ok", value: listed });
+                if (rule === "realpath") return ok({ kind: "ok", value: listed });
                 const second = await openConfined(root, relative, rule, descriptorPath, "list");
                 if (second.isErr()) return err(second.error);
                 if (second.value.kind !== "ok") return ok(OUT_OF_SCOPE);
                 const secondHandle = second.value.handle;
-                let again: Stats;
+                let again: BigIntStats;
                 try {
-                    again = await secondHandle.stat();
+                    again = await secondHandle.stat({ bigint: true });
                 } finally {
                     await secondHandle.close();
                 }

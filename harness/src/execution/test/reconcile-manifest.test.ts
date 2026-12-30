@@ -811,4 +811,78 @@ describe("a file-tool write that a command run reports again", () => {
             await rm(sessionPath, { recursive: true, force: true });
         }
     });
+
+    test.each([
+        { op: "stat", failTimes: 1 },
+        { op: "stat", failTimes: 10 },
+        { op: "hash", failTimes: 1 },
+        { op: "hash", failTimes: 10 },
+        { op: "realpath", failTimes: 1 },
+        { op: "realpath", failTimes: 10 },
+    ] as const)("handles $op ESTALE when failing $failTimes time(s)", async ({ op, failTimes }) => {
+        const fsPromises = await import("node:fs/promises");
+        const fsHelpers = await import("../../lib/fs-helpers.js");
+        const { mock } = await import("bun:test");
+        const sessionPath = await mkdtemp(join(tmpdir(), "cortex-reconcile-"));
+        const root = join(sessionPath, RID);
+        const upstreamRel = "runs/run-001/qc/output/qc.csv";
+        const realStat = fsPromises.stat;
+        const realRealpath = fsPromises.realpath;
+        const realHash = fsHelpers.computeSha256File;
+        let attempts = 0;
+        const staleError = () => Object.assign(new Error("stale"), { code: "ESTALE" });
+        __clearInputHashCacheForTest();
+        try {
+            await mkdir(join(root, "runs/run-001/qc/output"), { recursive: true });
+            await writeFile(join(root, upstreamRel), "gene,count\nTP53,42\n");
+            const expectedHash = await realHash(join(root, upstreamRel));
+            const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001", dependsOn: ["qc"] });
+            feedExecFrame({
+                callId: "c1",
+                by: { model: "test-model" },
+                collector,
+                mountRoot: `/${RID}`,
+                command: ["python3", "scripts/de.py"],
+                exitCode: 0,
+                durationMs: 100,
+                provenance: {
+                    disabled: false,
+                    reads: [{ path: `/${RID}/${upstreamRel}`, layers: ["python"] }],
+                    writes: [],
+                    deletes: [],
+                },
+            });
+            if (op === "stat") {
+                await mock.module("node:fs/promises", () => ({
+                    ...fsPromises,
+                    stat: (p: Parameters<typeof realStat>[0], o?: Parameters<typeof realStat>[1]) =>
+                        String(p).endsWith(upstreamRel) && attempts++ < failTimes ? Promise.reject(staleError()) : realStat(p, o),
+                }));
+            } else if (op === "realpath") {
+                await mock.module("node:fs/promises", () => ({
+                    ...fsPromises,
+                    realpath: (p: Parameters<typeof realRealpath>[0], o?: Parameters<typeof realRealpath>[1]) =>
+                        String(p).endsWith(upstreamRel) && attempts++ < failTimes ? Promise.reject(staleError()) : realRealpath(p, o),
+                }));
+            } else {
+                await mock.module("../../lib/fs-helpers.js", () => ({
+                    ...fsHelpers,
+                    computeSha256File: (p: string) => (p.endsWith(upstreamRel) && attempts++ < failTimes ? Promise.reject(staleError()) : realHash(p)),
+                }));
+            }
+            if (failTimes === 1) {
+                await reconcileDeRun(root, [], collector);
+                expect(attempts).toBe(2);
+                expect(collector.getTrackedInputs().map((ref) => [ref.path, ref.hash])).toEqual([[`/${RID}/${upstreamRel}`, expectedHash]]);
+            } else {
+                await expect(reconcileDeRun(root, [], collector)).rejects.toThrow("could not be read again");
+                expect(attempts).toBe(3);
+                expect(collector.getTrackedInputs().map((ref) => ref.path)).toEqual([`/${RID}/${upstreamRel}`]);
+            }
+        } finally {
+            await mock.module("node:fs/promises", () => ({ ...fsPromises, stat: realStat, realpath: realRealpath }));
+            await mock.module("../../lib/fs-helpers.js", () => ({ ...fsHelpers, computeSha256File: realHash }));
+            await rm(sessionPath, { recursive: true, force: true });
+        }
+    });
 });

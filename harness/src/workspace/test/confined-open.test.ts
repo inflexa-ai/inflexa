@@ -177,6 +177,18 @@ describe("the win32 rule proves the final path of the descriptor", () => {
         expect(await readWith("work/d/x.csv", undefined)).toEqual({ kind: "ok", value: "inside" });
         expect(await readWith("work/swapped/x.csv", undefined)).toEqual({ kind: "out_of_scope" });
     });
+
+    it("refuses a directory listing when the second open proves a path outside the root", async () => {
+        const inside = join(await realpath(root), "work", "d");
+        const outside = join(base, "outside");
+        let calls = 0;
+        const listed = await listBelow(root, "work/d", WHOLE, "win32", () => {
+            calls += 1;
+            return Promise.resolve(calls === 1 ? inside : outside);
+        });
+        expect(calls).toBe(2);
+        expect(listed._unsafeUnwrap()).toEqual({ kind: "out_of_scope" });
+    });
 });
 
 describe("the final path of a win32 handle", () => {

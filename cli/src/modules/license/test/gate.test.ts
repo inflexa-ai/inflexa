@@ -24,7 +24,15 @@ import {
     type ManualTimer,
 } from "../../../test_support/license.ts";
 import { awaitOk } from "../../../test_support/result.ts";
-import { createLicenseGate, OFFLINE_LIMIT_MS, type GateState, type LicenseGate, type StartedDeviceFlow, type TokenOutcome } from "../gate.ts";
+import {
+    createLicenseGate,
+    OFFLINE_LIMIT_MS,
+    type DeleteSignInError,
+    type GateState,
+    type LicenseGate,
+    type StartedDeviceFlow,
+    type TokenOutcome,
+} from "../gate.ts";
 import { readLicenseRecord, saveLicenseKey, writeLicenseRecord } from "../store.ts";
 
 const START = Date.parse("2026-12-01T10:00:00.000Z");
@@ -1405,7 +1413,7 @@ describe("the progress of the bundle download", () => {
     test("a switch whose delete ends after an activation served the GUI also ends the browser sessions", async () => {
         const removal = Promise.withResolvers<undefined>();
         const world = makeWorld({
-            signIn: { ...withEmail(signedInAs("at"), DANA), deleteSignIn: () => removal.promise.then((): Result<void, string> => ok(undefined)) },
+            signIn: { ...withEmail(signedInAs("at"), DANA), deleteSignIn: () => removal.promise.then((): Result<void, DeleteSignInError> => ok(undefined)) },
             script: { license: () => json({ licensed: false }) },
         });
         world.sessions = true;
@@ -1424,7 +1432,7 @@ describe("the progress of the bundle download", () => {
         const removal = Promise.withResolvers<undefined>();
         const held = Promise.withResolvers<Response>();
         const world = makeWorld({
-            signIn: { ...withEmail(signedInAs("at"), DANA), deleteSignIn: () => removal.promise.then((): Result<void, string> => ok(undefined)) },
+            signIn: { ...withEmail(signedInAs("at"), DANA), deleteSignIn: () => removal.promise.then((): Result<void, DeleteSignInError> => ok(undefined)) },
             script: { license: () => json({ licensed: false }) },
         });
         world.sessions = true;
@@ -1447,7 +1455,7 @@ describe("the progress of the bundle download", () => {
         const removal = Promise.withResolvers<undefined>();
         const held = heldArchive(10, {});
         const world = makeWorld({
-            signIn: { ...withEmail(signedInAs("at"), DANA), deleteSignIn: () => removal.promise.then((): Result<void, string> => ok(undefined)) },
+            signIn: { ...withEmail(signedInAs("at"), DANA), deleteSignIn: () => removal.promise.then((): Result<void, DeleteSignInError> => ok(undefined)) },
             script: { license: () => json({ licensed: false }), archive: held.answer },
         });
         world.sessions = true;
@@ -1658,7 +1666,7 @@ describe("the sign-out", () => {
             signIn: fakeSignIn(
                 () => ({ kind: "token", token: "fresh" }),
                 () => ok(saving.flow),
-                () => deleting.promise.then((): Result<void, string> => ok(undefined)),
+                () => deleting.promise.then((): Result<void, DeleteSignInError> => ok(undefined)),
             ),
         });
         await world.gate.signIn();
@@ -1740,7 +1748,7 @@ describe("the sign-out", () => {
             signIn: fakeSignIn(
                 () => ({ kind: "token", token: "at" }),
                 undefined,
-                () => err("Could not delete the license key: EACCES"),
+                () => err({ message: "Could not delete the license key: EACCES", signInGone: false }),
             ),
         });
         await world.gate.activate();
@@ -1762,7 +1770,10 @@ describe("the sign-out", () => {
             signIn: fakeSignIn(
                 () => ({ kind: "none", notice: null }),
                 () => ok(present(flows[world.signIn.flowCalls() - 1]).flow),
-                () => deleting.promise.then((): Result<void, string> => err("Could not delete the license key: EACCES")),
+                () =>
+                    deleting.promise.then((): Result<void, DeleteSignInError> =>
+                        err({ message: "Could not delete the license key: EACCES", signInGone: false }),
+                    ),
             ),
         });
         await world.gate.signIn();
@@ -1783,14 +1794,16 @@ describe("the sign-out", () => {
 
     /** A delete of the sign-in for each sign-out, in order, whose answer the test gives: `null` deletes, a message fails. */
     function heldDeletes(count: number): {
-        readonly remove: (deleteCalls: () => number) => () => Promise<Result<void, string>>;
+        readonly remove: (deleteCalls: () => number) => () => Promise<Result<void, DeleteSignInError>>;
         answer(index: number, failure: string | null): void;
     } {
         const answers = Array.from({ length: count }, () => Promise.withResolvers<string | null>());
         return {
             // `ok`/`err` stay in return position, where the must-use rule sees the Result consumed.
             remove: (deleteCalls) => () =>
-                present(answers[deleteCalls() - 1]).promise.then((failure): Result<void, string> => (failure === null ? ok(undefined) : err(failure))),
+                present(answers[deleteCalls() - 1]).promise.then((failure): Result<void, DeleteSignInError> =>
+                    failure === null ? ok(undefined) : err({ message: failure, signInGone: false }),
+                ),
             answer: (index, failure) => present(answers[index]).resolve(failure),
         };
     }
@@ -1914,7 +1927,7 @@ describe("the sign-out", () => {
             signIn: fakeSignIn(
                 () => (existsSync(env.authPath) ? { kind: "token", token: "fresh" } : { kind: "none", notice: null }),
                 () => ok(saving.flow),
-                () => err("Could not delete the license key: EACCES"),
+                () => err({ message: "Could not delete the license key: EACCES", signInGone: false }),
             ),
         });
         await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
@@ -1932,7 +1945,7 @@ describe("the sign-out", () => {
     });
 
     /** A sign-in whose device flow starts when the test releases it, and stores {@link CONFIRMED} at the confirmation. */
-    function heldStartWorld(remove?: () => Promise<Result<void, string>>): {
+    function heldStartWorld(remove?: () => Promise<Result<void, DeleteSignInError>>): {
         readonly world: World;
         readonly saving: ReturnType<typeof savingFlow>;
         readonly release: () => void;

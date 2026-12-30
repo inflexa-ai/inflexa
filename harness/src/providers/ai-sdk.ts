@@ -412,18 +412,26 @@ function isAbortError(value: unknown): boolean {
     return errorNameOf(value) === "AbortError";
 }
 
-/**
- * Locate an `APICallError` on the throwable itself or one hop down its `cause`.
- * A wire failure the SDK raises is an `APICallError` directly; once rewrapped it
- * sits on the wrapper's `cause`, which is as deep as a `Retry-After` header is
- * ever carried.
- */
-function apiCallErrorOf(error: unknown): APICallError | undefined {
-    if (APICallError.isInstance(error)) return error;
+/** Read one response header from an `APICallError` record or a Fetch `Headers` instance. */
+function retryHeaderFrom(error: unknown, name: string): string | undefined {
+    if (APICallError.isInstance(error)) return headerValue(error.responseHeaders, name);
+    if (error === null || typeof error !== "object" || !("headers" in error)) return undefined;
+    const headers: unknown = error.headers;
+    return headers instanceof Headers ? (headers.get(name) ?? undefined) : undefined;
+}
+
+/** Whether `error` carries its own response headers object. */
+function hasRetryHeaders(error: unknown): boolean {
+    if (APICallError.isInstance(error)) return error.responseHeaders !== undefined;
+    if (error === null || typeof error !== "object" || !("headers" in error)) return false;
+    return error.headers instanceof Headers;
+}
+
+/** Select one response carrying retry headers: the outer error first, else one hop down `cause`. */
+function retryHeaderSource(error: unknown): unknown {
+    if (hasRetryHeaders(error)) return error;
     if (error === null || typeof error !== "object" || !("cause" in error)) return undefined;
-    const cause: unknown = error.cause;
-    if (APICallError.isInstance(cause)) return cause;
-    return undefined;
+    return hasRetryHeaders(error.cause) ? error.cause : undefined;
 }
 
 /** Case-insensitive header lookup; `name` must already be lowercase. */
@@ -453,14 +461,13 @@ function finiteNumber(value: string): number | undefined {
  * envelope does not honor a wait longer than its own ceiling verbatim.
  */
 function serverNamedDelayMs(error: unknown): number | undefined {
-    const headers = apiCallErrorOf(error)?.responseHeaders;
-    if (headers === undefined) return undefined;
-
+    const source = retryHeaderSource(error);
+    if (source === undefined) return undefined;
     let ms: number | undefined;
-    const retryAfterMs = headerValue(headers, "retry-after-ms");
+    const retryAfterMs = retryHeaderFrom(source, "retry-after-ms");
     if (retryAfterMs !== undefined) ms = finiteNumber(retryAfterMs);
     if (ms === undefined) {
-        const retryAfter = headerValue(headers, "retry-after");
+        const retryAfter = retryHeaderFrom(source, "retry-after");
         if (retryAfter !== undefined) {
             const seconds = finiteNumber(retryAfter);
             if (seconds !== undefined) {

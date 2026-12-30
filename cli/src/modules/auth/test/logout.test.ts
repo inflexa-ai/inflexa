@@ -222,6 +222,24 @@ describe("inflexa auth logout with a sign-in that does not go", () => {
         expect(out.exitCode).toBe(1);
         expect(existsSync(env.authPath + ".lock")).toBe(false);
     });
+
+    test("a stale temp file that fails to sweep after auth.json is deleted still reports the sign-in deleted", async () => {
+        const { spyOn } = await import("bun:test");
+        const { err } = await import("neverthrow");
+        const authMod = await import("../auth.ts");
+        const { deleteStoredSignIn } = await import("../logout.ts");
+        writeStoredSignIn();
+        const spy = spyOn(authMod, "sweepAuthTempFiles").mockImplementationOnce(() => err({ type: "token_write_failed", cause: new Error("EACCES") }));
+        try {
+            const result = await deleteStoredSignIn();
+            expect(existsSync(env.authPath)).toBe(false);
+            const error = result._unsafeUnwrapErr();
+            expect(error.outcome.signIn).toBe("deleted");
+            expect(error.failures.length).toBeGreaterThan(0);
+        } finally {
+            spy.mockRestore();
+        }
+    });
 });
 
 describe("inflexa auth logout with a lock that cannot be made", () => {

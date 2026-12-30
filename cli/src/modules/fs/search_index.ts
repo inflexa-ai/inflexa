@@ -77,7 +77,14 @@ export type WalkSpawner = (scope: string, opts: WalkOpts) => Result<WalkChild, W
 export function spawnWalkChildWith(env: Record<string, string | undefined> | undefined): WalkSpawner {
     const childEnv = walkChildEnv(env);
     return (scope, opts) => {
-        const flags = [...(opts.hidden ? ["--hidden"] : []), "--depth", String(opts.maxDepth), "--width", String(opts.width)];
+        const flags = [
+            ...(opts.hidden ? ["--hidden"] : []),
+            "--depth",
+            String(opts.maxDepth),
+            "--width",
+            String(opts.width),
+            ...(opts.expectId !== undefined ? ["--expect-id", opts.expectId] : []),
+        ];
         const spawn = Result.fromThrowable(
             () => Bun.spawn({ cmd: selfInvocation([...WALK_COMMAND, scope, ...flags]), env: childEnv, stdin: "ignore", stdout: "pipe", stderr: "ignore" }),
             (cause): WalkSpawnError => ({ type: "spawn_failed", cause }),
@@ -512,6 +519,7 @@ function createWalk(
     key: string,
     scope: string,
     hidden: boolean,
+    folderId: string | undefined,
     limits: SearchLimits,
     now: () => number,
     spawnWalk: WalkSpawner,
@@ -588,7 +596,7 @@ function createWalk(
         cached.hasStarted = true;
         cached.startedAt = now();
         started.resolve(undefined);
-        const spawned = spawnWalk(scope, { hidden, maxDepth: limits.maxDepth, width: limits.width });
+        const spawned = spawnWalk(scope, { hidden, maxDepth: limits.maxDepth, width: limits.width, expectId: folderId });
         if (spawned.isErr()) {
             cached.error = spawned.error;
             cached.stopped = true;
@@ -689,7 +697,13 @@ export type SearchIndexCache = {
      * during the walk answers at once. A failed read of the scope gives its {@link FolderReadError} and removes the index,
      * and so does a failed start of the child, with its {@link WalkSpawnError}.
      */
-    readonly search: (canonical: string, hidden: boolean, query: string, limit: number) => ResultAsync<SearchResult, FolderReadError | WalkSpawnError>;
+    readonly search: (
+        canonical: string,
+        hidden: boolean,
+        query: string,
+        limit: number,
+        folderId?: string,
+    ) => ResultAsync<SearchResult, FolderReadError | WalkSpawnError>;
     /** Clear the TTL timer, empty the queue of walks, kill each child, and drop each index. */
     readonly stop: () => void;
 };
@@ -793,14 +807,20 @@ export function createSearchIndexCache(
         return { hits, truncated: cached.truncated || !cached.ended };
     }
 
-    function search(canonical: string, hidden: boolean, query: string, limit: number): ResultAsync<SearchResult, FolderReadError | WalkSpawnError> {
+    function search(
+        canonical: string,
+        hidden: boolean,
+        query: string,
+        limit: number,
+        folderId?: string,
+    ): ResultAsync<SearchResult, FolderReadError | WalkSpawnError> {
         sweep();
-        const key = `${canonical}\0${String(hidden)}`;
+        const key = `${canonical}\0${folderId ?? ""}\0${String(hidden)}`;
         const at = now();
         let cached = indexes.get(key);
         if (cached === undefined) {
             makeRoom();
-            cached = createWalk(key, canonical, hidden, limits, now, spawnWalk, total, release, onEnd);
+            cached = createWalk(key, canonical, hidden, folderId, limits, now, spawnWalk, total, release, onEnd);
             indexes.set(key, cached);
             queue.push(cached);
             startWalks();

@@ -671,4 +671,15 @@ describe("the cache", () => {
         expect(result.truncated).toBe(false);
         expect(names(result)).toEqual(["a/b/c.csv"]);
     });
+
+    test("keeps separate cache entries when folderId differs for the same path", async () => {
+        const children: FakeChild[] = [];
+        const cache = cacheWith({}, streamSpawner(new Uint8Array([2, 3]), children));
+        const first = await cache.search(root, false, "a", 10, "1:10");
+        const second = await cache.search(root, false, "a", 10, "1:20");
+        expect(first.isOk()).toBe(true);
+        expect(second.isOk()).toBe(true);
+        expect(children.length).toBe(2);
+        expect(children.map((child) => child.opts.expectId)).toEqual(["1:10", "1:20"]);
+    });
 });

@@ -598,13 +598,14 @@ export function buildProgram(): Command {
             .argument("<scope>", "The folder to walk")
             .option("--hidden", "Include the entries whose name starts with a dot")
             .option("--depth <n>", "Enter a folder only when its level below the scope is below this value")
-            .option("--width <n>", "How many folder reads to keep in flight"),
+            .option("--width <n>", "How many folder reads to keep in flight")
+            .option("--expect-id <dev:ino>", "Walk only when the scope directory matches this device and inode"),
         "standalone",
         {
             kind: "blocked",
             reason: "`inflexa server walk` is started only by the local server, and it streams a binary protocol on stdout. " + "It is not available to you.",
         },
-        async (scope: string, options: { hidden?: boolean; depth?: string; width?: string }) => {
+        async (scope: string, options: { hidden?: boolean; depth?: string; width?: string; expectId?: string }) => {
             const [{ runWalkCommand }, { DEFAULT_SEARCH_LIMITS }] = await Promise.all([
                 import("../modules/fs/walk_child.ts"),
                 import("../modules/fs/search_index.ts"),

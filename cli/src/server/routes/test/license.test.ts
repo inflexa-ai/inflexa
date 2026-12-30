@@ -493,7 +493,7 @@ describe("POST /api/v1/license/sign-out", () => {
             fakeSignIn(
                 () => ({ kind: "token", token: "at" }),
                 undefined,
-                () => err("Could not delete the license key: EACCES"),
+                () => err({ message: "Could not delete the license key: EACCES", signInGone: false }),
             ),
         );
         const before = gate.state();
@@ -531,6 +531,26 @@ describe("POST /api/v1/license/sign-out", () => {
             expect(ended()).toBe(0);
         },
     );
+
+    test("a failed temp sweep after auth.json is deleted still answers 500, moves the gate to signed_out, and ends each session", async () => {
+        const { spyOn } = await import("bun:test");
+        const authMod = await import("../../../modules/auth/auth.ts");
+        writeAuthFile(env.authPath, { accessToken: "at", refreshToken: "rt", idToken: "it", expiresAt: new Date(START + DAY).toISOString() });
+        const { gate, ended } = await readyGate({
+            ...fakeSignIn(() => ({ kind: "token", token: "at" })),
+            deleteSignIn: DEFAULT_LICENSE_GATE_OPTS.signIn.deleteSignIn,
+        });
+        const spy = spyOn(authMod, "sweepAuthTempFiles").mockImplementationOnce(() => err({ type: "token_write_failed", cause: new Error("EACCES") }));
+        try {
+            const response = await licenseRoutes(gate).request("/sign-out", { method: "POST" });
+            expect(response.status).toBe(500);
+        } finally {
+            spy.mockRestore();
+        }
+        expect(existsSync(env.authPath)).toBe(false);
+        expect(gate.state()).toEqual({ state: "signed_out", notice: null });
+        expect(ended()).toBe(1);
+    });
 
     test("a sign-out that succeeds answers 200 with the state `signed_out`, and ends each session", async () => {
         const signIn = fakeSignIn(() => ({ kind: "token", token: "at" }));
@@ -659,7 +679,7 @@ describe("POST /api/v1/license/switch-account", () => {
     });
 
     test("a failed delete: 500 internal_error, the state stays unlicensed, and the browser session stays", async () => {
-        const signIn = { ...signedInWithFlow(), deleteSignIn: () => Promise.resolve(err("Cannot delete the sign-in file.")) };
+        const signIn = { ...signedInWithFlow(), deleteSignIn: () => Promise.resolve(err({ message: "Cannot delete the sign-in file.", signInGone: false })) };
         const app = appWith({ http: bundleNexus(archive, () => json({ licensed: false })), signIn });
         const browser = await browserOf(app);
         expect((await postCheck(app, browser)).status).toBe(202);

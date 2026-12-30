@@ -400,3 +400,64 @@ describe("the list of a folder of an analysis", () => {
         expect(await listed(runs, "a1", swapping)).toMatchObject({ status: 403, error: "forbidden" });
     });
 });
+
+describe("the search of a folder of an analysis", () => {
+    const searchBody = z.object({ hits: z.array(z.object({ entry: z.object({ name: z.string() }) })) });
+
+    async function searched(path: string, analysisId: string | null = "a1", routes = app): Promise<unknown> {
+        const response = await routes.request(`/search?path=${encodeURIComponent(path)}&q=${analysisId === null ? "" : `&analysisId=${analysisId}`}`);
+        if (response.status === 200) return searchBody.parse(await jsonBody(response)).hits.map(({ entry }) => entry.name);
+        const { error, details } = await errorBody(response);
+        return { status: response.status, error, details };
+    }
+
+    test("a link of an agent that leads outside the project is refused, and so is a folder below it", async () => {
+        mkdirSync(join(outside, "sub"));
+        for (const folder of [join(workspace, "runs"), downloads]) {
+            symlinkSync(outside, join(folder, "away"));
+            expect({ folder, answer: await searched(join(folder, "away")) }).toEqual({ folder, answer: refusal });
+            expect({ folder, answer: await searched(join(folder, "away", "sub")) }).toEqual({ folder, answer: refusal });
+        }
+    });
+
+    test("a search of a path with no analysis still follows a link", async () => {
+        symlinkSync(outside, join(workspace, "away"));
+        expect(await searched(join(workspace, "away"), null)).toEqual(["table.csv"]);
+    });
+
+    test("a search of an analysis refuses a folder that changes during the search", async () => {
+        const runs = join(workspace, "runs");
+        const swapping = fsRoutes(idleBoot(), {
+            ...DEFAULT_FS_ROUTE_OPTS,
+            acquireLock: () => ({ acquired: true }),
+            entryDetails: (...args) => {
+                rmSync(runs, { recursive: true });
+                symlinkSync(outside, runs);
+                return DEFAULT_FS_ROUTE_OPTS.entryDetails(...args);
+            },
+        });
+        expect(await searched(runs, "a1", swapping)).toMatchObject({ status: 403, error: "forbidden" });
+    });
+
+    test("a search of an analysis does not expose the target of an agent link leading outside the project", async () => {
+        symlinkSync(outside, join(workspace, "runs", "away"));
+        const response = await app.request(`/search?path=${encodeURIComponent(join(workspace, "runs"))}&q=away&analysisId=a1`);
+        expect(response.status).toBe(200);
+        const body = z
+            .object({
+                hits: z.array(
+                    z.object({
+                        entry: z.object({
+                            name: z.string(),
+                            link: z.object({ target: z.string().nullable(), targetKind: z.string().nullable() }).nullable(),
+                            itemCount: z.number().nullable(),
+                        }),
+                    }),
+                ),
+            })
+            .parse(await jsonBody(response));
+        const hit = body.hits.find((one) => one.entry.name === "away");
+        expect(hit?.entry.link).toEqual({ target: null, targetKind: null });
+        expect(hit?.entry.itemCount).toBeNull();
+    });
+});

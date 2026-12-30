@@ -90,7 +90,7 @@ async function revokeAndDelete(warnings: string[], failures: string[]): Promise<
         const removed = deleteAuth(lock);
         if (removed.isErr()) {
             failures.push(describeAuthError(removed.error));
-            return "kept";
+            return loadStoredSignIn() === "absent" ? "deleted" : "kept";
         }
         return "deleted";
     });
