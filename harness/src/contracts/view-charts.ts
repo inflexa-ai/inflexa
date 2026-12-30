@@ -64,7 +64,7 @@ const testTable = z
         dataPath: column("A file of a step of a run, with one row for each test."),
         first: column("The first group: a value of `x`, or a value of `group` when the test has a `category`."),
         second: column("The second group."),
-        p: column("Adjusted when the run adjusted it."),
+        p: column("The p value, adjusted when the run adjusted it."),
         category: column("The value of `x` in which the test compares two values of `group`.").optional(),
     })
     .optional()
