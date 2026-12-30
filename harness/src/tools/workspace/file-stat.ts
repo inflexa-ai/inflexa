@@ -10,10 +10,9 @@ import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
-import { describeSource } from "../../downloads/source.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { Querier } from "../../state/db.js";
-import { downloadsOf, projectFileOf } from "./download-sources.js";
+import { downloadFactsOf, projectFileOf } from "./download-sources.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { withAnalysisId, type FromAnalysis } from "../../workspace/read-access.js";
 
@@ -49,14 +48,14 @@ export function createFileStatTool(fs: WorkspaceFilesystem, pool: Querier, worki
             const result = unwrapOrThrow(await fs.stat({ session: ctx.session, path, workingDir }));
             switch (result.kind) {
                 case "ok": {
-                    const [download] = await downloadsOf(pool, [result.type === "file" ? projectFileOf(result.target, result.version) : undefined]);
+                    const [download] = await downloadFactsOf(pool, [result.type === "file" ? projectFileOf(result.target, result.version) : undefined]);
                     return ok({
                         status: "ok" as const,
                         path,
                         type: result.type,
                         size: result.size,
-                        source: download && describeSource(download.source),
-                        reason: download?.reason ?? undefined,
+                        source: download?.source,
+                        reason: download?.reason,
                         fromAnalysis: result.target?.fromAnalysis,
                     });
                 }

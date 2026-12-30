@@ -12,6 +12,7 @@ import { ITEM_PAGE_ROWS, type AnalysisOwner, type ItemFacts } from "../file-rows
 import {
     countArtifactsByRuns,
     deleteSessionOutputs,
+    getAnalysisProject,
     knownAnalyses,
     pathsOfRuns,
     queryAnalysisArtifacts,
@@ -1074,6 +1075,18 @@ describe("output facts and ownership", () => {
             before.rows,
         );
         expect((await setAnalysisProject(pool, "move-a", "p2"))._unsafeUnwrap()).toBe(true);
+    });
+
+    it("gives null for an analysis with no record, then its project after the first record and after a move", async () => {
+        (await setAnalysisProject(pool, "project-of-other", "p9"))._unsafeUnwrap();
+        expect((await getAnalysisProject(pool, "project-of-a"))._unsafeUnwrap()).toBeNull();
+
+        (await setAnalysisProject(pool, "project-of-a", "p1"))._unsafeUnwrap();
+        expect((await getAnalysisProject(pool, "project-of-a"))._unsafeUnwrap()).toBe("p1");
+
+        (await setAnalysisProject(pool, "project-of-a", "p2"))._unsafeUnwrap();
+        expect((await getAnalysisProject(pool, "project-of-a"))._unsafeUnwrap()).toBe("p2");
+        expect((await getAnalysisProject(pool, "project-of-other"))._unsafeUnwrap()).toBe("p9");
     });
 });
 

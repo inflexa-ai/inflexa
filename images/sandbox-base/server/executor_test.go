@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -315,5 +317,51 @@ func TestExecCompletion_OmitsResourceUsageWhenNothingSpawned(t *testing.T) {
 	body := waitForCompletion(t, exe, "usage-2", 30*time.Second).body
 	if strings.Contains(string(body), `"usage"`) {
 		t.Fatalf("a failed spawn reported a usage frame: %s", body)
+	}
+}
+
+func TestCapturePipe_KeepsOutputAfterLongLine(t *testing.T) {
+	longLine := strings.Repeat("a", 1024*1024+128)
+	input := longLine + "\nmarker-after-long-line\n"
+	builder := &capturingBuilder{}
+	ring := newStderrRingBuffer()
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	wg.Add(1)
+	capturePipe(io.NopCloser(strings.NewReader(input)), "stderr", "tr-1", "ex-1", 1, builder, ring, &mu, &wg)
+	wg.Wait()
+
+	if !strings.Contains(builder.String(), "marker-after-long-line") {
+		t.Fatalf("output after long line was lost: totalBytes=%d", builder.totalBytes())
+	}
+	if got, want := builder.String(), input; got != want {
+		t.Fatalf("builder content mismatch: got len=%d want len=%d", len(got), len(want))
+	}
+	if !strings.Contains(ring.tail(), "marker-after-long-line") {
+		t.Fatalf("stderr ring buffer did not receive line after long line: %q", ring.tail())
+	}
+}
+
+func TestCapturePipe_PreservesRawBytesForCRLFAndUnterminatedLine(t *testing.T) {
+	input := "first\r\nsecond"
+	builder := &capturingBuilder{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	wg.Add(1)
+	capturePipe(io.NopCloser(strings.NewReader(input)), "stdout", "tr-2", "ex-2", 1, builder, nil, &mu, &wg)
+	wg.Wait()
+
+	if got := builder.String(); got != input {
+		t.Fatalf("builder.String() = %q, want %q", got, input)
+	}
+}
+
+func TestProvenancePayload_UsesTruncatedNotDisabled(t *testing.T) {
+	b, err := json.Marshal(&provenancePayload{Disabled: false, Truncated: true})
+	if err != nil {
+		t.Fatalf("marshal provenancePayload: %v", err)
+	}
+	if got, want := string(b), `{"truncated":true}`; got != want {
+		t.Fatalf("payload JSON = %s, want %s", got, want)
 	}
 }

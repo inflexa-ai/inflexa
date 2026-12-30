@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { okAsync } from "neverthrow";
 
 import type { AgentSession } from "../../auth/types.js";
 import { detectSets } from "../detect-sets.js";
@@ -193,5 +194,33 @@ describe("scanInputTree", () => {
         const { fs } = memoryWorkspace({ "in/cells": GZIP, "in/cells/zarr.json": '{"zarr_format":3}' });
         const scan = await scanInputTree({ session: SESSION, fs, root: "in" });
         expect(scan.files.map(({ path, format, wrapper }) => [path, format, wrapper])).toEqual([["in/cells", "zarr", undefined]]);
+    });
+
+    it("stops scanning empty pages with advancing cursors and marks the manifest incomplete", async () => {
+        const { fs: base } = memoryWorkspace({});
+        let calls = 0;
+        const fs = {
+            ...base,
+            list: () => {
+                calls += 1;
+                if (calls > 250) {
+                    throw new Error("unbounded scan kept requesting empty pages");
+                }
+                return okAsync({
+                    kind: "ok" as const,
+                    target: { kind: "ok" as const, root: { kind: "own" as const }, relative: "", canonical: "/a1" },
+                    entries: [],
+                    nextCursor: `page-${calls}`,
+                });
+            },
+        };
+        const scan = await scanInputTree({ session: SESSION, fs, root: "data/inputs" });
+
+        expect(calls).toBe(200);
+        expect(scan.files).toEqual([]);
+        expect(scan.manifest.truncated).toBe(true);
+        expect(scan.manifest.scanLimit).toBe(200);
+        expect(scan.manifest.scanLimitKind).toBe("pages");
+        expect(renderInputScanManifest(scan.manifest)).toContain("200-page ceiling");
     });
 });

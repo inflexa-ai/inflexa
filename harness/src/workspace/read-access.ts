@@ -559,9 +559,12 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
             held.wanted.set(decided.relative, [...(held.wanted.get(decided.relative) ?? []), index]);
             folders.set(canonical, held);
         }
+        const MAX_FIND_PAGES = 200;
         const findIn = async (folder: ReadTarget, wanted: Map<string, number[]>): Promise<Result<void, FsError>> => {
             let cursor: string | null = null;
+            let pages = 0;
             do {
+                pages += 1;
                 const listed: Result<FolderPage | Refused, FsError> = await pageOf(session, {
                     root: folder.root,
                     path: folder.relative,
@@ -588,7 +591,10 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
                     wanted.delete(path);
                 }
                 cursor = page.nextCursor;
-            } while (cursor !== null && wanted.size > 0);
+            } while (cursor !== null && wanted.size > 0 && pages < MAX_FIND_PAGES);
+            if (cursor !== null && wanted.size > 0) {
+                return err({ type: "read_failed", op: "hostFiles.find", cause: new Error(`too many listing pages in ${folder.canonical}`) });
+            }
             return ok(undefined);
         };
         const found = await allWithConcurrency(
@@ -786,12 +792,17 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         return outcomes;
     }
 
+    /** Most pages one listing call reads when a host returns empty or sparse pages with an advancing cursor. */
+    const MAX_LIST_PAGES = 10;
+
     async function listDecided(session: AgentSession, path: string, folder: ReadTarget, options: ListOptions): Promise<Result<ListOutcome, FsError>> {
         const { recursive = false, limit = MAX_LIST_PAGE } = options;
         const nameOf = (relative: string): string => (folder.relative === "" ? relative : relative.slice(folder.relative.length + 1));
         const entries: AccessEntry[] = [];
         let cursor = options.cursor ?? null;
+        let pages = 0;
         do {
+            pages += 1;
             const query = { root: folder.root, path: folder.relative, recursive, cursor, pageSize: Math.min(MAX_LIST_PAGE, limit - entries.length) };
             const listed: Result<FolderPage | Refused, FsError> = await pageOf(session, query);
             if (listed.isErr()) return err(listed.error);
@@ -803,7 +814,7 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
             }
             for (const below of page.folders) if (!isPrivate(below)) entries.push({ type: "directory", name: nameOf(below) });
             cursor = page.nextCursor;
-        } while (cursor !== null && entries.length < limit);
+        } while (cursor !== null && entries.length < limit && pages < MAX_LIST_PAGES);
         // A storage has no empty folder, thus a folder with no entry is not there. A root is always there.
         if (entries.length === 0 && cursor === null && (options.cursor ?? null) === null && folder.relative !== "") return ok({ kind: "not_found" });
         entries.sort((a, b) => (a.name < b.name ? -1 : 1));

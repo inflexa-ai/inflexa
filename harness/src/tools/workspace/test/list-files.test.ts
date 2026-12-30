@@ -164,10 +164,16 @@ describe("list_files", () => {
         const stated = (await createFileStatTool(workspaceFs, pool).execute({ path: "/project/src1/raw/x.fa.gz" }, ctx))._unsafeUnwrap();
 
         if (listed.status !== "ok") throw new Error(listed.status);
-        expect(listed.entries.map((entry) => ({ name: entry.name, source: entry.type === "file" ? entry.source : undefined }))).toEqual([
-            { name: "a.fastq", source: undefined },
-            { name: "x.fa.gz", source: url },
+        expect(
+            listed.entries.map((entry) => ({
+                name: entry.name,
+                source: entry.type === "file" ? entry.source : undefined,
+                reason: entry.type === "file" ? entry.reason : undefined,
+            })),
+        ).toEqual([
+            { name: "a.fastq", source: undefined, reason: undefined },
+            { name: "x.fa.gz", source: url, reason: "A reference" },
         ]);
-        expect(stated).toMatchObject({ status: "ok", source: url });
+        expect(stated).toMatchObject({ status: "ok", source: url, reason: "A reference" });
     });
 });

@@ -15,6 +15,8 @@ import type { ChatProvider } from "../../../providers/types.js";
 import { callTools, reply, scriptedModel, text, toolCall } from "../../../testing.js";
 import { defineTool } from "../../define-tool.js";
 import { createAskGateway } from "../gateway.js";
+import { parseJsonAs } from "../../../lib/parse-json.js";
+import { stepUuid } from "../../workspace/edit-file.js";
 import { sendAskAnswer, workflowApproval } from "../workflow-approval.js";
 
 if (DBOS.isInitialized()) {
@@ -175,6 +177,178 @@ describe("the approval of a step workflow", () => {
             expect(rows).toEqual([{ status: "resolved" }]);
         } finally {
             await rig.pool.query("DELETE FROM cortex_user_grants WHERE user_id = 'user-1'");
+        }
+    });
+
+    it("denies a mismatched stored ask when the ask row already exists after recovery", async () => {
+        downloads = 0;
+        provider = scriptedModel([callTools(toolCall("d1", "download", {})), reply([text("Denied.")])]).provider;
+        const workflowId = `step-${rig.nextWorkflowId()}`;
+        const askId = stepUuid(`${workflowId}:ask:d1`);
+        const gateway = createAskGateway({ pool: rig.pool });
+        await gateway.raise(
+            askId,
+            { title: "Original title", command: "original command", detail: "original detail" },
+            { analysisId: ANALYSIS, orgId: "org-1", userId: "user-1", workflowId },
+        );
+
+        const ended = await (await DBOS.startWorkflow(stepWorkflow, { workflowID: workflowId })()).getResult();
+
+        expect(downloads).toBe(0);
+        expect(ended.results).toMatchObject([{ type: "execution-denied" }]);
+        expect(await eventsOf(workflowId)).toEqual([]);
+        const { rows } = await rig.pool.query<{ status: string }>("SELECT status FROM cortex_asks WHERE id = $1", [askId]);
+        expect(rows).toEqual([{ status: "aborted" }]);
+    });
+
+    it("asks again when a provider reuses the same tool call id and command after a once approval", async () => {
+        downloads = 0;
+        provider = scriptedModel([
+            callTools(toolCall("same-id", "download", {})),
+            callTools(toolCall("same-id", "download", {})),
+            reply([text("Both done.")]),
+        ]).provider;
+        const workflowId = `step-${rig.nextWorkflowId()}`;
+        const gateway = createAskGateway({ pool: rig.pool });
+
+        const handle = await DBOS.startWorkflow(stepWorkflow, { workflowID: workflowId })();
+        const firstAsk = await pendingAskOf(workflowId);
+        expect(await sendAskAnswer(gateway, firstAsk, { kind: "once" })).toBe("applied");
+        const secondAsk = await pendingAskOf(workflowId);
+        expect(secondAsk).not.toBe(firstAsk);
+        expect(await sendAskAnswer(gateway, secondAsk, { kind: "once" })).toBe("applied");
+        const ended = await handle.getResult();
+
+        expect(downloads).toBe(2);
+        expect(ended.finishReason).toBe("stop");
+    });
+
+    it("does not collide when a provider sends calls a, a, and a:2 with once approvals", async () => {
+        downloads = 0;
+        provider = scriptedModel([
+            callTools(toolCall("a", "download", {})),
+            callTools(toolCall("a", "download", {})),
+            callTools(toolCall("a:2", "download", {})),
+            reply([text("All three done.")]),
+        ]).provider;
+        const workflowId = `step-${rig.nextWorkflowId()}`;
+        const gateway = createAskGateway({ pool: rig.pool });
+
+        const handle = await DBOS.startWorkflow(stepWorkflow, { workflowID: workflowId })();
+        const asked: string[] = [];
+        for (let i = 0; i < 3; i += 1) {
+            const id = await pendingAskOf(workflowId);
+            asked.push(id);
+            expect(await sendAskAnswer(gateway, id, { kind: "once" })).toBe("applied");
+        }
+        const ended = await handle.getResult();
+
+        expect(new Set(asked).size).toBe(3);
+        expect(downloads).toBe(3);
+        expect(ended.finishReason).toBe("stop");
+    });
+
+    it("denies a stored resolved row with a null reply instead of defaulting to always", async () => {
+        downloads = 0;
+        provider = scriptedModel([callTools(toolCall("d1", "download", {})), reply([text("Denied.")])]).provider;
+        const workflowId = `step-${rig.nextWorkflowId()}`;
+        const askId = stepUuid(`${workflowId}:ask:d1`);
+        const gateway = createAskGateway({ pool: rig.pool });
+        await gateway.raise(
+            askId,
+            { title: "Download", command: "https://ftp.example.org/a.fa", grantKey: "download-ref:ftp.example.org", grantScope: "user" },
+            { analysisId: ANALYSIS, orgId: "org-1", userId: "user-1", workflowId },
+        );
+        await rig.pool.query("UPDATE cortex_asks SET status = 'resolved', reply = NULL WHERE id = $1", [askId]);
+
+        const ended = await (await DBOS.startWorkflow(stepWorkflow, { workflowID: workflowId })()).getResult();
+
+        expect(downloads).toBe(0);
+        expect(ended.results).toMatchObject([{ type: "execution-denied" }]);
+    });
+
+    it("denies a reused call id with a different command after a once approval", async () => {
+        downloads = 0;
+        provider = scriptedModel([
+            callTools(toolCall("reused-id", "download", {})),
+            callTools(toolCall("reused-id", "download", {})),
+            reply([text("Done.")]),
+        ]).provider;
+        const workflowId = `step-${rig.nextWorkflowId()}`;
+        const askId = stepUuid(`${workflowId}:ask:reused-id`);
+        const gateway = createAskGateway({ pool: rig.pool });
+        // Pre-seed a resolved `once` row with a different command for the first use of the call id.
+        await gateway.raise(
+            askId,
+            { title: "Download", command: "https://ftp.example.org/other.fa", grantKey: "download-ref:ftp.example.org", grantScope: "user" },
+            { analysisId: ANALYSIS, orgId: "org-1", userId: "user-1", workflowId },
+        );
+        expect(await gateway.answer(askId, { kind: "once" })).toBe("applied");
+
+        const handle = await DBOS.startWorkflow(stepWorkflow, { workflowID: workflowId })();
+        const secondAsk = await pendingAskOf(workflowId);
+        expect(secondAsk).not.toBe(askId);
+        expect(await sendAskAnswer(gateway, secondAsk, { kind: "reject", feedback: "denied" })).toBe("applied");
+        const ended = await handle.getResult();
+
+        expect(downloads).toBe(0);
+        expect(ended.results).toMatchObject([{ type: "execution-denied" }, { type: "execution-denied" }]);
+    });
+
+    it("emits the recorded once reply when a matching ask was answered before recovery", async () => {
+        downloads = 0;
+        provider = scriptedModel([callTools(toolCall("d1", "download", {})), reply([text("Downloaded.")])]).provider;
+        const workflowId = `step-${rig.nextWorkflowId()}`;
+        const askId = stepUuid(`${workflowId}:ask:d1`);
+        const gateway = createAskGateway({ pool: rig.pool });
+        await gateway.raise(
+            askId,
+            { title: "Download", command: "https://ftp.example.org/a.fa", grantKey: "download-ref:ftp.example.org", grantScope: "user" },
+            { analysisId: ANALYSIS, orgId: "org-1", userId: "user-1", workflowId },
+        );
+        expect(await gateway.answer(askId, { kind: "once" })).toBe("applied");
+
+        const ended = await (await DBOS.startWorkflow(stepWorkflow, { workflowID: workflowId })()).getResult();
+
+        expect(downloads).toBe(1);
+        expect(ended.finishReason).toBe("stop");
+        const parts = (await eventsOf(workflowId)).filter((event) => z.object({ type: z.literal("data-ask") }).safeParse(event).success);
+        expect(parts).toMatchObject([{ id: askId, status: "resolved", reply: "once", title: "Download", command: "https://ftp.example.org/a.fa" }]);
+    });
+
+    it("replays an earlier checkpointed string outcome for the ask step", async () => {
+        for (const recorded of ["granted", "pending"] as const) {
+            downloads = 0;
+            provider = scriptedModel([callTools(toolCall("d1", "download", {})), reply([text("Done.")])]).provider;
+            const workflowId = `step-replay-${recorded}-${rig.nextWorkflowId()}`;
+            // Seed the workflow row and the step's earlier string output, then resume from DBOS checkpoint.
+            const handle = await DBOS.startWorkflow(stepWorkflow, { workflowID: workflowId })();
+            const askId = await pendingAskOf(workflowId);
+            await sendAskAnswer(createAskGateway({ pool: rig.pool }), askId, { kind: "once" });
+            await handle.getResult();
+            const askRow = await rig.pool.query<{ function_id: number; output: string }>(
+                `SELECT function_id, output FROM dbos.operation_outputs WHERE workflow_uuid = $1 AND function_name = 'test-step.ask'`,
+                [workflowId],
+            );
+            const ask = askRow.rows[0];
+            if (ask === undefined) throw new Error("test-step.ask checkpoint not found");
+            const checkpoint = parseJsonAs(ask.output, z.looseObject({ json: z.looseObject({}) }));
+            await rig.pool.query(`UPDATE dbos.operation_outputs SET output = $1 WHERE workflow_uuid = $2 AND function_id = $3`, [
+                JSON.stringify({ ...checkpoint, json: recorded }),
+                workflowId,
+                ask.function_id,
+            ]);
+            await rig.pool.query(`DELETE FROM dbos.operation_outputs WHERE workflow_uuid = $1 AND function_id > $2`, [workflowId, ask.function_id]);
+            // Reset status to PENDING so DBOS.resumeWorkflow replays the earlier recorded string output.
+            await rig.pool.query(`UPDATE dbos.workflow_status SET status = 'PENDING', output = NULL WHERE workflow_uuid = $1`, [workflowId]);
+            if (recorded === "pending") {
+                await rig.pool.query(`UPDATE dbos.notifications SET consumed = false WHERE destination_uuid = $1 AND topic = $2`, [workflowId, `ask:${askId}`]);
+            }
+            provider = scriptedModel([reply([text("Done.")])]).provider;
+
+            const resumed = await DBOS.resumeWorkflow(workflowId);
+            const ended = z.object({ finishReason: z.string() }).parse(await resumed.getResult());
+            expect(ended.finishReason).toBe("stop");
         }
     });
 });

@@ -10,8 +10,8 @@ import { z } from "zod";
 import type { AskPart } from "../../contracts/chat-parts.js";
 import type { ApprovalDecision, LoopOptions } from "../../loop/run-loop.js";
 import { stepUuid } from "../workspace/edit-file.js";
-import type { AskReply } from "./contract.js";
-import { askPartOf, type AskGateway, type AskScope } from "./gateway.js";
+import type { AskReply, AskRequest } from "./contract.js";
+import { askPartOf, type AskGateway, type AskRaiseOutcome, type AskScope } from "./gateway.js";
 import type { AnswerOutcome } from "./queries.js";
 
 /** A chat turn waits half an hour for the answer of an ask, and then the ask expires. */
@@ -58,15 +58,69 @@ export type WorkflowApprovalOpts = {
 /** The approver of a loop that runs in the body of a workflow. */
 export function workflowApproval(opts: WorkflowApprovalOpts): NonNullable<LoopOptions["approve"]> {
     const { gateway, emitPart, signal } = opts;
+    const seenCallIds = new Map<string, number>();
     return async (request, call): Promise<ApprovalDecision> => {
-        const id = stepUuid(`${opts.workflowId}:ask:${call.toolCallId}`);
+        const seen = (seenCallIds.get(call.toolCallId) ?? 0) + 1;
+        seenCallIds.set(call.toolCallId, seen);
+        const id = stepUuid(seen === 1 ? `${opts.workflowId}:ask:${call.toolCallId}` : `${opts.workflowId}:ask-repeat:${seen}:${call.toolCallId}`);
         const scope: AskScope = { ...opts.scopeNow(), workflowId: opts.workflowId };
-        const raised = await DBOS.runStep(() => gateway.raise(id, request, scope), { name: `${opts.stepPrefix}.ask` });
-        if (raised === "granted") {
-            await emitPart(askPartOf(id, request, "resolved", "always"));
-            return { kind: "approved" };
+        // Earlier releases checkpointed this step as "granted" | "pending"; accept both shapes on replay.
+        const raised: AskRaiseOutcome | "pending" | "granted" = await DBOS.runStep(() => gateway.raise(id, request, scope), {
+            name: `${opts.stepPrefix}.ask`,
+        });
+        const outcome: AskRaiseOutcome =
+            typeof raised === "string"
+                ? {
+                      kind: raised === "granted" ? "resolved" : "pending",
+                      ask: {
+                          status: raised === "granted" ? "resolved" : "pending",
+                          reply: raised === "granted" ? { kind: "always" } : null,
+                          analysisId: scope.analysisId,
+                          userId: scope.userId,
+                          orgId: scope.orgId,
+                          workflowId: scope.workflowId ?? null,
+                          title: request.title,
+                          command: request.command,
+                          detail: request.detail ?? null,
+                          grantKey: request.grantKey ?? request.command,
+                          grantScope: request.grantScope ?? "analysis",
+                      },
+                  }
+                : raised;
+        const shown: AskRequest = {
+            ...request,
+            title: outcome.ask.title,
+            command: outcome.ask.command,
+            detail: outcome.ask.detail ?? undefined,
+        };
+        switch (outcome.kind) {
+            case "mismatch":
+                if (outcome.ask.status === "pending" && outcome.ask.workflowId === opts.workflowId) {
+                    await DBOS.runStep(() => gateway.abort(id), { name: `${opts.stepPrefix}.ask-mismatch-abort` });
+                }
+                return { kind: "denied", feedback: "Approval request did not match the stored ask for this call id." };
+            case "resolved": {
+                const replyKind = outcome.ask.reply?.kind;
+                if (replyKind !== "once" && replyKind !== "always") {
+                    return { kind: "denied", feedback: "Stored approval had no valid approval reply." };
+                }
+                await emitPart(askPartOf(id, shown, "resolved", replyKind));
+                return { kind: "approved" };
+            }
+            case "rejected": {
+                await emitPart(askPartOf(id, shown, "rejected", "reject"));
+                return { kind: "denied", feedback: outcome.ask.reply?.kind === "reject" ? outcome.ask.reply.feedback : undefined };
+            }
+            case "aborted":
+                await emitPart(askPartOf(id, shown, "aborted"));
+                throw signal?.reason ?? new DOMException("The work stopped.", "AbortError");
+            case "expired":
+                await emitPart(askPartOf(id, shown, "expired"));
+                return { kind: "denied", feedback: "The approval expired unanswered." };
+            case "pending":
+                break;
         }
-        await emitPart(askPartOf(id, request, "pending"));
+        await emitPart(askPartOf(id, shown, "pending"));
 
         const stopped =
             signal === undefined
@@ -89,20 +143,20 @@ export function workflowApproval(opts: WorkflowApprovalOpts): NonNullable<LoopOp
         }
         if (answered === "stopped") {
             await DBOS.runStep(() => gateway.abort(id), { name: `${opts.stepPrefix}.ask-abort` });
-            await emitPart(askPartOf(id, request, "aborted"));
+            await emitPart(askPartOf(id, shown, "aborted"));
             throw signal?.reason ?? new DOMException("The work stopped.", "AbortError");
         }
         const reply = AskReplySchema.safeParse(answered);
         if (!reply.success) {
             await DBOS.runStep(() => gateway.expire(id), { name: `${opts.stepPrefix}.ask-expire` });
-            await emitPart(askPartOf(id, request, "expired"));
+            await emitPart(askPartOf(id, shown, "expired"));
             return { kind: "denied", feedback: "The approval expired unanswered." };
         }
         if (reply.data.kind === "reject") {
-            await emitPart(askPartOf(id, request, "rejected", "reject"));
+            await emitPart(askPartOf(id, shown, "rejected", "reject"));
             return { kind: "denied", feedback: reply.data.feedback };
         }
-        await emitPart(askPartOf(id, request, "resolved", reply.data.kind));
+        await emitPart(askPartOf(id, shown, "resolved", reply.data.kind));
         return { kind: "approved" };
     };
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -23,6 +25,8 @@ const (
 	provenanceBufSize = 65536
 	// Time to wait for late-arriving datagrams after process exit
 	provenanceDrainTimeout = 200 * time.Millisecond
+	// Most bytes read from the R provenance log so a sparse or growing file cannot hold exec completion open.
+	maxRlogBytes = 16 * 1024 * 1024
 )
 
 // Paths to provenance hook files in the container image.
@@ -66,8 +70,9 @@ type ProvenanceTracker struct {
 	wg       sync.WaitGroup
 
 	// Collected operations: op → (path → set of layers)
-	mu  sync.Mutex
-	ops map[string]map[string]map[string]bool // op → path → layers
+	mu         sync.Mutex
+	ops        map[string]map[string]map[string]bool // op → path → layers
+	incomplete bool
 
 	// Presence probe for read reports. Left nil outside tests, where the
 	// watch-dir cases inject one to stay off the real filesystem.
@@ -136,9 +141,10 @@ func (pt *ProvenanceTracker) Start() error {
 
 // provenanceResult holds the three operation arrays.
 type provenanceResult struct {
-	Reads   []ProvenanceEntry
-	Writes  []ProvenanceEntry
-	Deletes []ProvenanceEntry
+	Reads      []ProvenanceEntry
+	Writes     []ProvenanceEntry
+	Deletes    []ProvenanceEntry
+	Incomplete bool
 }
 
 // Stop drains remaining messages, reads the R log file, and cleans up.
@@ -191,9 +197,10 @@ func (pt *ProvenanceTracker) Stop() provenanceResult {
 	}
 
 	return provenanceResult{
-		Reads:   buildList(pt.ops["read"]),
-		Writes:  buildList(pt.ops["write"]),
-		Deletes: buildList(pt.ops["delete"]),
+		Reads:      buildList(pt.ops["read"]),
+		Writes:     buildList(pt.ops["write"]),
+		Deletes:    buildList(pt.ops["delete"]),
+		Incomplete: pt.incomplete,
 	}
 }
 
@@ -266,19 +273,20 @@ func (pt *ProvenanceTracker) readLoop() {
 	}
 }
 
-func (pt *ProvenanceTracker) parseDatagram(data []byte) {
+func (pt *ProvenanceTracker) parseDatagram(data []byte) bool {
 	var dg provenanceDatagram
 	if err := json.Unmarshal(data, &dg); err != nil {
-		return
+		return false
 	}
 	if dg.Path == "" || dg.Layer == "" {
-		return
+		return false
 	}
 	op := dg.Op
 	if op == "" {
 		op = "read" // backward compat: no op field = read
 	}
 	pt.recordOp(op, dg.Path, dg.Layer)
+	return true
 }
 
 // underWatchDir reports whether a cleaned absolute path lies within one of the
@@ -368,22 +376,76 @@ func (pt *ProvenanceTracker) exists(path string) bool {
 // ── R log file reader ──────────────────────────────────────────
 
 func (pt *ProvenanceTracker) readRlog() {
-	f, err := os.Open(pt.rlogPath)
+	// O_NONBLOCK prevents opening a replaced FIFO from hanging; O_NOFOLLOW rejects symlinks.
+	f, err := os.OpenFile(pt.rlogPath, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return // No R provenance log — R wasn't used
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("[provenance] skipping R provenance log %q: %v", pt.rlogPath, err)
+			pt.mu.Lock()
+			pt.incomplete = true
+			pt.mu.Unlock()
+		}
+		return
 	}
 	defer func() {
 		// SAFETY: the file is open only for a read, thus a close loses no data.
 		_ = f.Close()
 	}()
 
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+	info, err := f.Stat()
+	if err != nil {
+		log.Printf("[provenance] cannot stat R provenance log %q: %v", pt.rlogPath, err)
+		pt.mu.Lock()
+		pt.incomplete = true
+		pt.mu.Unlock()
+		return
+	}
+	if !info.Mode().IsRegular() {
+		log.Printf("[provenance] skipping non-regular R provenance log %q (mode %s)", pt.rlogPath, info.Mode())
+		pt.mu.Lock()
+		pt.incomplete = true
+		pt.mu.Unlock()
+		return
+	}
+
+	limited := &io.LimitedReader{R: f, N: maxRlogBytes + 1}
+	reader := bufio.NewReaderSize(limited, provenanceBufSize)
+	malformed := 0
+	overlong := 0
+	for {
+		line, isPrefix, err := reader.ReadLine()
+		if isPrefix {
+			overlong++
+			for isPrefix && err == nil {
+				_, isPrefix, err = reader.ReadLine()
+			}
+		} else if len(line) > 0 {
+			trimmed := strings.TrimSpace(string(line))
+			if trimmed != "" && !pt.parseDatagram([]byte(trimmed)) {
+				malformed++
+			}
 		}
-		pt.parseDatagram([]byte(line))
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				log.Printf("[provenance] read error in R provenance log %q: %v", pt.rlogPath, err)
+				pt.mu.Lock()
+				pt.incomplete = true
+				pt.mu.Unlock()
+			}
+			break
+		}
+	}
+	if overlong > 0 || malformed > 0 {
+		log.Printf("[provenance] skipped %d overlong and %d malformed lines in R provenance log %q", overlong, malformed, pt.rlogPath)
+		pt.mu.Lock()
+		pt.incomplete = true
+		pt.mu.Unlock()
+	}
+	if limited.N == 0 {
+		log.Printf("[provenance] R provenance log %q exceeded %d bytes; marking incomplete", pt.rlogPath, maxRlogBytes)
+		pt.mu.Lock()
+		pt.incomplete = true
+		pt.mu.Unlock()
 	}
 }
 

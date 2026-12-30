@@ -95,6 +95,7 @@ import { assembleMessages, loadHistoryView, memoryOrgGuard, reauthorizeMemoryCar
 import { canonicalTurnReferences, parseStoredTurnReferences, sanitizeTurnReferences } from "./turn-references.js";
 import { analysisScopeOf, type AuthContext, type Identity, type RequestSession } from "../auth/types.js";
 import { followScopeProject } from "./analysis-project.js";
+import { getAnalysisProject } from "../state/outputs.js";
 import { HostOutage, hostFailureOf } from "../catalog/sign-in.js";
 
 /** The name of the turn workflow. */
@@ -556,14 +557,26 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             }
             return;
         }
-        // A wake turn takes its scope from the thread. A thread that no person opened since the project became a part of
-        // the scope has no project, thus its items wait for the next turn of a person.
-        const projectId = thread.value.projectId;
+        // A wake turn takes its scope from the current analysis project when recorded, falling back to the thread project.
+        // A thread with no project holds its items until the next turn of a person.
+        let projectId = thread.value.projectId;
         if (projectId === null) {
             logger.warn("the items of a thread with no project wait for the next turn of a person", { threadId, turnId });
             await releaseThread(deps.pool, threadId, turnId, "always").unwrapOr(undefined);
             return;
         }
+        const currentProject = await getAnalysisProject(deps.pool, thread.value.analysisId);
+        if (currentProject.isErr()) {
+            logger.warn("the current project of an analysis could not be read for a wake turn", {
+                threadId,
+                turnId,
+                analysisId: thread.value.analysisId,
+                op: currentProject.error.op,
+            });
+            await releaseThread(deps.pool, threadId, turnId, "always").unwrapOr(undefined);
+            return;
+        }
+        if (currentProject.value !== null) projectId = currentProject.value;
         // The turn takes its items in the order of the take, thus the first of them names the origin of the turn.
         const opener = await firstItemKind(deps.pool, threadId);
         if (opener.isErr()) logger.warn("the first item of a wake turn could not be read", { threadId, turnId, op: opener.error.op });
@@ -631,7 +644,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             }
             const agent = deps.agents.forThread(threadType);
             if (agent.isErr()) return { kind: "agent_unresolved", threadType };
-            // A wake turn of the thread builds its scope from the project of the last open of a person.
+            // Record the project on the thread as a fallback when no analysis project row exists yet.
             const recorded = await recordThreadProject(deps.pool, request.threadId, projectId);
             if (recorded.isErr()) return { kind: "prepare_failed", cause: recorded.error };
             await followScopeProject(deps.pool, scope, logger);

@@ -302,7 +302,17 @@ export type {
 // `CoreRuntime.chatTurns`, and expires the orphans of a dead process with the
 // boot-time `sweepExpired`.
 export { createAskGateway } from "./tools/approval/gateway.js";
-export type { AskGateway, AskGatewayDeps, AskScope, AskScopeOfRow, AnswerOutcome, PendingAsk, PendingByAnalysesInput } from "./tools/approval/gateway.js";
+export type {
+    AskGateway,
+    AskGatewayDeps,
+    AskRaiseOutcome,
+    AskScope,
+    AskScopeOfRow,
+    AnswerOutcome,
+    PendingAsk,
+    PendingByAnalysesInput,
+    StoredAsk,
+} from "./tools/approval/gateway.js";
 export type { AskRequest, AskReply } from "./tools/approval/contract.js";
 
 // Agent loop. No embedder drives the loop: a host runs a chat turn, and the

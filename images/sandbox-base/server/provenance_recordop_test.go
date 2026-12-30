@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // The watch dir as provenanceWatchDirs builds it: absolute, trailing slash.
@@ -250,5 +255,103 @@ func TestRecordOp_KeepsReadsUnderEachWatchedRootOfTheProjectView(t *testing.T) {
 	}
 	if got[files[3]] {
 		t.Fatalf("a read under %s must not reach the frame: the prefix of %s must not match it", other, sibling)
+	}
+}
+
+func TestReadRlog_SkipsNonRegularFiles(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "r.log")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	pt := newTestTracker()
+	pt.rlogPath = fifo
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pt.readRlog()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("readRlog blocked on a non-regular file")
+	}
+
+	target := filepath.Join(dir, "real.log")
+	if err := os.WriteFile(target, []byte(`{"op":"read","layer":"r","p":"`+testWatchDir+`a.csv"}`+"\n"), 0o600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	link := filepath.Join(dir, "link.log")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	ptLink := newTestTracker()
+	ptLink.rlogPath = link
+	ptLink.readRlog()
+	if got := recordedPaths(ptLink, "read"); len(got) != 0 {
+		t.Fatalf("readRlog followed a symlink: got %v", got)
+	}
+
+	ptDir := newTestTracker()
+	ptDir.rlogPath = dir
+	ptDir.readRlog()
+
+	longLog := filepath.Join(dir, "long.log")
+	content := strings.Repeat("x", provenanceBufSize+256) + "\n" + `{"op":"read","layer":"r","p":"` + testWatchDir + `after-long.csv"}` + "\n"
+	if err := os.WriteFile(longLog, []byte(content), 0o600); err != nil {
+		t.Fatalf("write long log: %v", err)
+	}
+	ptLong := newTestTracker()
+	ptLong.rlogPath = longLog
+	ptLong.readRlog()
+	got := recordedPaths(ptLong, "read")
+	want := testWatchDir + "after-long.csv"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("readRlog did not continue past overlong line: want [%s], got %v", want, got)
+	}
+	if !ptLong.incomplete {
+		t.Fatal("readRlog did not mark provenance incomplete after skipping overlong line")
+	}
+
+	malformedLog := filepath.Join(dir, "malformed.log")
+	if err := os.WriteFile(malformedLog, []byte("bad-1\nbad-2\nbad-3\nbad-4\nbad-5\n"), 0o600); err != nil {
+		t.Fatalf("write malformed log: %v", err)
+	}
+	var logBuf bytes.Buffer
+	prevOut := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(prevOut)
+	ptBad := newTestTracker()
+	ptBad.rlogPath = malformedLog
+	ptBad.readRlog()
+	if !ptBad.incomplete {
+		t.Fatal("readRlog did not mark provenance incomplete after skipping malformed lines")
+	}
+	if got := strings.Count(logBuf.String(), "\n"); got != 1 {
+		t.Fatalf("expected 1 summary log line for 5 malformed lines, got %d: %q", got, logBuf.String())
+	}
+	if !strings.Contains(logBuf.String(), "0 overlong and 5 malformed lines") {
+		t.Fatalf("summary log line missing expected counts: %q", logBuf.String())
+	}
+
+	sparseLog := filepath.Join(dir, "sparse.log")
+	sf, err := os.Create(sparseLog)
+	if err != nil {
+		t.Fatalf("create sparse log: %v", err)
+	}
+	if err := sf.Truncate(maxRlogBytes + 1024); err != nil {
+		if closeErr := sf.Close(); closeErr != nil {
+			t.Errorf("close sparse log: %v", closeErr)
+		}
+		t.Fatalf("truncate sparse log: %v", err)
+	}
+	if err := sf.Close(); err != nil {
+		t.Fatalf("close sparse log: %v", err)
+	}
+	ptSparse := newTestTracker()
+	ptSparse.rlogPath = sparseLog
+	ptSparse.readRlog()
+	if !ptSparse.incomplete {
+		t.Fatal("readRlog did not mark provenance incomplete after hitting maxRlogBytes")
 	}
 }

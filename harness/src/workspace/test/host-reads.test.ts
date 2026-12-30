@@ -336,6 +336,40 @@ describe("a page of a host that breaks the port", () => {
         expect((await fs.list({ session, path: "raw" }))._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "hostFiles.list" });
         expect((await fs.stat({ session, path: "raw/a.csv" }))._unsafeUnwrapErr()).toMatchObject({ type: "read_failed", op: "hostFiles.list" });
     });
+
+    it("stops after a bounded count of empty pages with advancing cursors and keeps the cursor", async () => {
+        const { host } = memoryHost({});
+        let pages = 0;
+        const fs = over({
+            ...host,
+            list: () => {
+                pages += 1;
+                if (pages > 20) return errAsync({ type: "read_failed", op: "test.pages", cause: new Error("unbounded empty page loop") });
+                return okAsync({ kind: "ok", files: [], folders: [], nextCursor: `page-${pages}` });
+            },
+        });
+        const listed = (await fs.list({ session, path: "raw" }))._unsafeUnwrap();
+        expect(pages).toBe(10);
+        expect(listed).toMatchObject({ kind: "ok", entries: [], nextCursor: "page-10" });
+    });
+
+    it("fails lookup with read_failed when empty pages exceed the page bound", async () => {
+        const { host } = memoryHost({});
+        let pages = 0;
+        const fs = over({
+            ...host,
+            list: () => {
+                pages += 1;
+                if (pages > 250) return errAsync({ type: "read_failed", op: "test.pages", cause: new Error("unbounded findIn loop") });
+                return okAsync({ kind: "ok", files: [], folders: [], nextCursor: `page-${pages}` });
+            },
+        });
+        expect((await fs.stat({ session, path: "raw/missing.csv" }))._unsafeUnwrapErr()).toMatchObject({
+            type: "read_failed",
+            op: "hostFiles.find",
+        });
+        expect(pages).toBe(200);
+    });
 });
 
 describe("a search of a folder", () => {

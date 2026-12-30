@@ -9,8 +9,8 @@
  * seam boundary.
  */
 
-import { okAsync, type ResultAsync } from "neverthrow";
-import type { Pool } from "pg";
+import { err, ok, okAsync, type ResultAsync } from "neverthrow";
+import type { Pool, QueryConfig } from "pg";
 import { z } from "zod";
 
 import type { Querier } from "../../state/db.js";
@@ -20,6 +20,59 @@ import type { AskReply } from "./contract.js";
 
 /** The ask ledger's status machine — one `pending` state, four terminal ones. */
 export type AskStatus = "pending" | "resolved" | "rejected" | "aborted" | "expired";
+
+export type StoredAsk = {
+    readonly status: AskStatus;
+    readonly reply: AskReply | null;
+    readonly analysisId: string;
+    readonly userId: string | null;
+    readonly orgId: string | null;
+    readonly workflowId: string | null;
+    readonly title: string;
+    readonly command: string;
+    readonly detail: string | null;
+    readonly grantKey: string | null;
+    readonly grantScope: "analysis" | "user" | null;
+};
+
+const AskReplySchema = z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("once") }),
+    z.object({ kind: z.literal("always") }),
+    z.object({ kind: z.literal("reject"), feedback: z.string().optional() }),
+]);
+
+const StoredAskRowSchema = z.object({
+    status: z.enum(["pending", "resolved", "rejected", "aborted", "expired"]),
+    reply: AskReplySchema.nullable(),
+    analysis_id: z.string(),
+    user_id: z.string().nullable(),
+    org_id: z.string().nullable(),
+    workflow_id: z.string().nullable(),
+    title: z.string(),
+    command: z.string(),
+    detail: z.string().nullable(),
+    grant_key: z.string().nullable(),
+    grant_scope: z.enum(["analysis", "user"]).nullable(),
+});
+
+const STORED_ASK_COLUMNS = "status, reply, analysis_id, user_id, org_id, workflow_id, title, command, detail, grant_key, grant_scope";
+
+function storedAskOf(row: unknown): StoredAsk {
+    const parsed = StoredAskRowSchema.parse(row);
+    return {
+        status: parsed.status,
+        reply: parsed.reply,
+        analysisId: parsed.analysis_id,
+        userId: parsed.user_id,
+        orgId: parsed.org_id,
+        workflowId: parsed.workflow_id,
+        title: parsed.title,
+        command: parsed.command,
+        detail: parsed.detail,
+        grantKey: parsed.grant_key,
+        grantScope: parsed.grant_scope,
+    };
+}
 
 /** The discriminated outcome of an out-of-band `answer` against a ledger row. */
 export type AnswerOutcome = "applied" | "not_found" | "already_terminal";
@@ -104,33 +157,32 @@ export type AskRow = {
 };
 
 /** Insert a fresh `pending` ask before its decision is awaited. */
-export function insertPendingAsk(querier: Querier, row: AskRow): ResultAsync<void, DbError> {
-    return tryMutation("asks.insertPending", async () => {
-        await querier.query({
-            text: withThreadSignalSql(
-                `INSERT INTO cortex_asks
+export function insertPendingAsk(querier: Querier, row: AskRow): ResultAsync<StoredAsk, DbError> {
+    return insertAsk(querier, row.id, "asks.insertPending", {
+        text: withThreadSignalSql(
+            `INSERT INTO cortex_asks
                   (id, analysis_id, user_id, org_id, thread_id, run_id, step_id, title, command, detail, grant_key, grant_scope, workflow_id, status, created_at)
                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'pending', $14)
                   ON CONFLICT (id) DO NOTHING`,
-                "ask",
-            ),
-            values: [
-                row.id,
-                row.analysisId,
-                row.userId,
-                row.orgId,
-                row.threadId,
-                row.runId,
-                row.stepId,
-                row.title,
-                row.command,
-                row.detail,
-                row.grantKey ?? row.command,
-                row.grantScope,
-                row.workflowId,
-                row.createdAt,
-            ],
-        });
+            "ask",
+            STORED_ASK_COLUMNS,
+        ),
+        values: [
+            row.id,
+            row.analysisId,
+            row.userId,
+            row.orgId,
+            row.threadId,
+            row.runId,
+            row.stepId,
+            row.title,
+            row.command,
+            row.detail,
+            row.grantKey ?? row.command,
+            row.grantScope,
+            row.workflowId,
+            row.createdAt,
+        ],
     });
 }
 
@@ -139,32 +191,54 @@ export function insertPendingAsk(querier: Querier, row: AskRow): ResultAsync<voi
  * short-circuited: no prompt was shown, but the ledger stays a complete audit of
  * every approval-gated action. The recorded reply is `{ kind: "always" }`.
  */
-export function insertGrantedAsk(querier: Querier, row: AskRow, resolvedAt: string): ResultAsync<void, DbError> {
-    return tryMutation("asks.insertGranted", async () => {
-        await querier.query({
-            text: `INSERT INTO cortex_asks
+export function insertGrantedAsk(querier: Querier, row: AskRow, resolvedAt: string): ResultAsync<StoredAsk, DbError> {
+    return insertAsk(querier, row.id, "asks.insertGranted", {
+        text: `INSERT INTO cortex_asks
               (id, analysis_id, user_id, org_id, thread_id, run_id, step_id, title, command, detail, grant_key, grant_scope, workflow_id, status, reply, created_at, resolved_at)
               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'resolved', $14::jsonb, $15, $16)
-              ON CONFLICT (id) DO NOTHING`,
-            values: [
-                row.id,
-                row.analysisId,
-                row.userId,
-                row.orgId,
-                row.threadId,
-                row.runId,
-                row.stepId,
-                row.title,
-                row.command,
-                row.detail,
-                row.grantKey ?? row.command,
-                row.grantScope,
-                row.workflowId,
-                JSON.stringify({ kind: "always" }),
-                row.createdAt,
-                resolvedAt,
-            ],
-        });
+              ON CONFLICT (id) DO NOTHING RETURNING ${STORED_ASK_COLUMNS}`,
+        values: [
+            row.id,
+            row.analysisId,
+            row.userId,
+            row.orgId,
+            row.threadId,
+            row.runId,
+            row.stepId,
+            row.title,
+            row.command,
+            row.detail,
+            row.grantKey ?? row.command,
+            row.grantScope,
+            row.workflowId,
+            JSON.stringify({ kind: "always" }),
+            row.createdAt,
+            resolvedAt,
+        ],
+    });
+}
+
+function insertAsk(querier: Querier, id: string, op: string, query: QueryConfig): ResultAsync<StoredAsk, DbError> {
+    return tryMutation(op, async () => {
+        const { rows } = await querier.query(query);
+        const row = rows[0];
+        return row === undefined ? null : storedAskOf(row);
+    }).andThen((inserted) => {
+        if (inserted !== null) return okAsync(inserted);
+        // READ COMMITTED gives this statement a new snapshot that can see the insert that won the conflict.
+        return selectAsk(querier, id).andThen((stored) =>
+            stored === null
+                ? err<StoredAsk, DbError>({ type: "query_failed", op: "asks.selectAsk", cause: new Error("The conflicting ask is absent") })
+                : ok(stored),
+        );
+    });
+}
+
+export function selectAsk(querier: Querier, id: string): ResultAsync<StoredAsk | null, DbError> {
+    return tryQuery("asks.selectAsk", async () => {
+        const { rows } = await querier.query({ text: `SELECT ${STORED_ASK_COLUMNS} FROM cortex_asks WHERE id = $1`, values: [id] });
+        const row = rows[0];
+        return row === undefined ? null : storedAskOf(row);
     });
 }
 

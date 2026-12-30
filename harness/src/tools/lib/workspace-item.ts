@@ -9,6 +9,9 @@ import type { ToolError } from "../define-tool.js";
 /** The most files that a read takes, one more than the limit of an item, thus the import pipeline refuses the item. */
 const ITEM_FILE_CAP = 65;
 
+/** Most listing calls while collecting sparse pages for one item. */
+const MAX_ITEM_LIST_PAGES = 200;
+
 /** The most bytes that the read of one file takes, one more than the limit of a file. */
 const ITEM_BYTE_CAP = 512 * 1024 + 1;
 
@@ -19,10 +22,22 @@ function trimSlashes(path: string): string {
 }
 
 async function readDirectory(fs: WorkspaceFilesystem, session: AgentSession, root: string): Promise<Result<ImportFiles, ToolError>> {
-    const listed = await fs.list({ session, path: root, recursive: true, limit: ITEM_FILE_CAP });
-    if (listed.isErr()) return err({ error: `The workspace did not list ${root}.`, retryable: true });
-    if (listed.value.kind !== "ok") return err({ error: `The path ${root} is not a directory of this analysis.`, retryable: false });
-    const entries = listed.value.entries.flatMap((entry) => (entry.type === "file" ? [entry] : []));
+    const entries = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+        pages += 1;
+        const listed = await fs.list({ session, path: root, recursive: true, cursor, limit: ITEM_FILE_CAP - entries.length });
+        if (listed.isErr()) return err({ error: `The workspace did not list ${root}.`, retryable: true });
+        if (listed.value.kind !== "ok") return err({ error: `The path ${root} is not a directory of this analysis.`, retryable: false });
+        for (const entry of listed.value.entries) {
+            if (entry.type === "file") entries.push(entry);
+        }
+        cursor = listed.value.nextCursor;
+    } while (cursor !== null && entries.length < ITEM_FILE_CAP && pages < MAX_ITEM_LIST_PAGES);
+    if (cursor !== null && entries.length < ITEM_FILE_CAP) {
+        return err({ error: `The workspace did not finish listing ${root}.`, retryable: true });
+    }
     const read = await fs.readAccess.firstBytes(
         session,
         entries.map(({ file }) => file),

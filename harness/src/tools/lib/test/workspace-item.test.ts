@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { okAsync } from "neverthrow";
+
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { readWorkspaceItem } from "../workspace-item.js";
@@ -67,5 +69,41 @@ describe("readWorkspaceItem", () => {
         const { fs } = await workspace();
         const files = await readWorkspaceItem(fs, session, "skill", "../other/skill");
         expect(files._unsafeUnwrapErr()).toEqual({ error: "The path ../other/skill is not a directory of this analysis.", retryable: false });
+    });
+
+    it("continues across sparse pages and fails if a cursor remains at the page bound", async () => {
+        const { root, fs: base } = await workspace();
+        await mkdir(join(root, "qc"), { recursive: true });
+        await writeFile(join(root, "qc", "SKILL.md"), SKILL_MD);
+        const first = (await base.list({ session, path: "qc", recursive: true }))._unsafeUnwrap();
+        if (first.kind !== "ok") throw new Error(first.kind);
+
+        let page = 0;
+        const sparseFs = {
+            ...base,
+            list: () => {
+                page += 1;
+                if (page <= 11) {
+                    return okAsync({ kind: "ok" as const, target: first.target, entries: [], nextCursor: `p-${page}` });
+                }
+                return okAsync({ kind: "ok" as const, target: first.target, entries: first.entries, nextCursor: null });
+            },
+        };
+        const files = (await readWorkspaceItem(sparseFs, session, "skill", "qc"))._unsafeUnwrap();
+        expect(text(files)).toEqual({ "SKILL.md": SKILL_MD });
+        expect(page).toBe(12);
+
+        let endless = 0;
+        const endlessFs = {
+            ...base,
+            list: () => {
+                endless += 1;
+                return okAsync({ kind: "ok" as const, target: first.target, entries: [], nextCursor: `e-${endless}` });
+            },
+        };
+        expect((await readWorkspaceItem(endlessFs, session, "skill", "qc"))._unsafeUnwrapErr()).toEqual({
+            error: "The workspace did not finish listing qc.",
+            retryable: true,
+        });
     });
 });
