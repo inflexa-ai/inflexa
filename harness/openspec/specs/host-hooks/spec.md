@@ -109,6 +109,7 @@ the table gives no value, the `ok` of the hook MUST carry `void`.
 | `RunCharge.close` | notice | none |
 | `ArtifactRegistry.register` | gate | `ExternalRegistrationResult` |
 | `ArtifactRegistry.versionsRead` | gate | `readonly VersionRead[]` |
+| `ArtifactRegistry.readsOf` | gate | `ReadsRecord` |
 | `ArtifactRegistry.resultsOf` | gate | `StepResults` |
 | `ArtifactRegistry.sync` | notice | none |
 | `UsageRecorder.record` | notice | none |
