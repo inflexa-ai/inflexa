@@ -95,6 +95,7 @@ import { giveAChatToAPersonWhoWroteInIt } from "./20261228110000_give_a_chat_to_
 import { keepTheProvenanceEvents } from "./20261228120000_keep_the_provenance_events.js";
 import { rememberThePurgedAnalyses } from "./20261229120000_remember_the_purged_analyses.js";
 import { askAboutTheFilesThatLeft } from "./20261230090000_ask_about_the_files_that_left.js";
+import { dropTheUnusedLiveBackgroundCallsIndex } from "./20261231090000_drop_the_unused_live_background_calls_index.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -196,5 +197,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261228120000_keep_the_provenance_events": keepTheProvenanceEvents,
         "20261229120000_remember_the_purged_analyses": rememberThePurgedAnalyses,
         "20261230090000_ask_about_the_files_that_left": askAboutTheFilesThatLeft,
+        "20261231090000_drop_the_unused_live_background_calls_index": dropTheUnusedLiveBackgroundCallsIndex,
     };
 }

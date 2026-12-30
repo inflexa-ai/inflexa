@@ -126,6 +126,56 @@ describe("sanitizeTurnReferences", () => {
         ]);
     });
 
+    it("keeps display fields free of credentials after character normalization", () => {
+        const result = sanitizeTurnReferences([
+            {
+                kind: "file",
+                path: "/a1/de.csv",
+                label: "key AKIA\u0007IOSFODNN7EXAMPLE",
+                selection: { scope: "token sk-ant-\u0000api03-123456789012345678901234" },
+            },
+        ])._unsafeUnwrap();
+        expect(result).toEqual([
+            {
+                kind: "file",
+                path: "/a1/de.csv",
+                label: "key [REDACTED: AWS Access Key]",
+                selection: { scope: "token [REDACTED: Anthropic API Key]" },
+            },
+        ]);
+    });
+
+    it("keeps display fields and quotes free of credentials across normalization", () => {
+        const result = sanitizeTurnReferences([
+            {
+                kind: "file",
+                path: "/a1/de.csv",
+                label: "x\u0007AKIAIOSFODNN7EXAMPLE",
+                selection: { scope: "x\u0000sk-ant-api03-123456789012345678901234" },
+            },
+            {
+                kind: "quote",
+                reportId: "report-1",
+                blockId: "t1",
+                text: "e\u0301AKIAIOSFODNN7EXAMPLE",
+            },
+        ])._unsafeUnwrap();
+        expect(result).toEqual([
+            {
+                kind: "file",
+                path: "/a1/de.csv",
+                label: "x[REDACTED: AWS Access Key]",
+                selection: { scope: "x[REDACTED: Anthropic API Key]" },
+            },
+            {
+                kind: "quote",
+                reportId: "report-1",
+                blockId: "t1",
+                text: "\u00e9[REDACTED: AWS Access Key]",
+            },
+        ]);
+    });
+
     it("rejects display labels that expand past MAX_REFERENCE_TEXT_CHARS after secret redaction", () => {
         const shortSecret = "AKIA1234567890ABCDEF"; // 20 chars -> "[REDACTED: AWS Access Key]" (26 chars, +6)
         const label = `${"a".repeat(MAX_REFERENCE_TEXT_CHARS - shortSecret.length - 1)} ${shortSecret}`;

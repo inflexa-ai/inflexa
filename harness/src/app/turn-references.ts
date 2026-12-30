@@ -83,7 +83,7 @@ function sanitizeQuoteText(quoted: string, index: number): Result<string, string
     const value = quoted.replaceAll("\r\n", "\n");
     if (hasLoneSurrogate(value)) return err(`reference [${index}].text contains an unpaired UTF-16 surrogate`);
     if (hasQuoteControlChar(value)) return err(`reference [${index}].text must not contain control characters other than line breaks and tabs`);
-    const text = redactSecrets(value).normalize("NFC");
+    const text = redactSecrets(redactSecrets(value).normalize("NFC"));
     if (text.trim().length === 0) return err(`reference [${index}].text is empty after sanitization`);
     if (text.length > MAX_QUOTE_TEXT_CHARS) return err(`reference [${index}].text exceeds ${MAX_QUOTE_TEXT_CHARS} characters after sanitization`);
     return ok(text);
@@ -153,7 +153,7 @@ function sanitizeDisplayField(value: string, fieldName: string): Result<string, 
     if (hasLoneSurrogate(value)) {
         return err(`reference ${fieldName} contains an unpaired UTF-16 surrogate`);
     }
-    const collapsed = collapseSingleLine(normalizeUnicode(redactSecrets(value)));
+    const collapsed = collapseSingleLine(redactSecrets(normalizeUnicode(redactSecrets(value))));
     if (collapsed.length === 0) {
         return err(`reference ${fieldName} is empty after sanitization`);
     }

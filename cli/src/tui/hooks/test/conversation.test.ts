@@ -1004,6 +1004,18 @@ describe("the thread stream drives the adapter", () => {
         expect(part?.type === "text" ? part.text : undefined).toBe("top-level ");
     });
 
+    test("keeps a finished tool call successful when tool-started replays before the turn ends", async () => {
+        const server = fakeServer(done(), (emit) => {
+            void emit({ type: "tool-started", source: ROOT, toolUseId: "tu-1", name: "read_file" });
+            void emit({ type: "tool-finished", source: ROOT, toolUseId: "tu-1", name: "read_file", outcome: "ok", durationMs: 12 });
+            void emit({ type: "tool-started", source: ROOT, toolUseId: "tu-1", name: "read_file" });
+        });
+        await run(server, "?");
+        expect(messages[1]?.parts.filter(isToolCall)).toEqual([
+            { type: "tool-call", toolCallId: "tu-1", toolName: "read_file", outcome: "ok", durationMs: 12 },
+        ]);
+    });
+
     test("aborted flushes what streamed, returns to idle, and sets no error", async () => {
         const server = fakeServer({ status: "aborted", opened: true }, (emit) => {
             void emit({ type: "text-delta", text: "partial answer" });
