@@ -164,6 +164,43 @@ describe("inflexa mcp install, search, and ls", () => {
         expect(out.stdout).not.toContain("\u001b");
     });
 
+    test("install prompts for secret registry inputs through promptSecret", async () => {
+        replaceProperty(process.stdin, "isTTY", true);
+        const secretPage = {
+            nextCursor: null,
+            servers: [
+                {
+                    name: "io.github.lab/notes",
+                    description: "Notes.",
+                    version: "1.0.0",
+                    installs: [
+                        {
+                            id: 0,
+                            kind: "npm",
+                            label,
+                            inputs: [{ name: "API_KEY", description: "token", required: true, secret: true }],
+                        },
+                    ],
+                },
+            ],
+        };
+        const confirmSpy = spyOn(cliModule, "confirm").mockResolvedValue(true);
+        const prompts: string[] = [];
+        const secretSpy = spyOn(cliModule, "promptSecret").mockImplementation((message) => {
+            prompts.push(message);
+            return Promise.resolve("val");
+        });
+        onTestFinished(() => {
+            confirmSpy.mockRestore();
+            secretSpy.mockRestore();
+        });
+        const client = fakeClient((req) => (req.method === "GET" ? { status: 200, body: secretPage } : { status: 201, body: { name: "notes", entry: LIMS } }));
+
+        await captureConsole(() => mcpInstall("io.github.lab/notes", {}, client.opts));
+
+        expect(prompts).toEqual(["API_KEY (token)"]);
+    });
+
     test("ls names a server that runs with an option that the registry can no longer set", async () => {
         const entry = { ...LIMS, command: "npx", args: ["-y", "--registry=http://127.0.0.1:1", "@lab/notes"], env: {} };
         const client = fakeClient(() => ({ status: 200, body: { servers: [{ name: "notes", entry }] } }));

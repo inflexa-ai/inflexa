@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import * as clack from "@clack/prompts";
 
 import { replaceProperty } from "../../test_support/replace_property.ts";
-import { stdinIsTTY, stdoutIsTTY } from "../cli.ts";
+import { promptSecret, stdinIsTTY, stdoutIsTTY } from "../cli.ts";
 
 describe("stdinIsTTY", () => {
     // The same object as `process.stdin`, typed as a pipe sees it: the property can be absent.
@@ -37,4 +38,19 @@ test("stdoutIsTTY is true only for a terminal, also when stdout has no isTTY pro
         return stdoutIsTTY();
     });
     expect(answers).toEqual([true, false, false]);
+});
+
+test("promptSecret removes invisible control characters before prompting", async () => {
+    replaceProperty(process.stdin, "isTTY", true);
+    let shown = "";
+    const spy = spyOn(clack, "password").mockImplementation((opts) => {
+        shown = opts.message;
+        return Promise.resolve("secret");
+    });
+    try {
+        expect(await promptSecret("API_KEY\u001b[2K (token\u001b[31m)")).toBe("secret");
+        expect(shown).toBe("API_KEY[2K (token[31m)");
+    } finally {
+        spy.mockRestore();
+    }
 });

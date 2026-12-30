@@ -42,7 +42,7 @@ import type { RunChatTurnArgs, TurnOutcome } from "../../../modules/harness/turn
 import { conversationThread, FIXTURE_ANALYSIS_ID, reportThread } from "../../../test_support/threads.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import type { ServerBoot } from "../../boot.ts";
-import { __resetTurnsForTest, findTurn, hasRunningTurn, refuseNewTurns, startTurn } from "../../turns.ts";
+import { __resetTurnsForTest, findTurn, hasRunningTurn, refuseNewTurns, runningTurnCount, startTurn, whenNoRunningTurns } from "../../turns.ts";
 import {
     conversationRoutes,
     credentialRemedy,
@@ -899,6 +899,30 @@ describe("POST {T}/chat", () => {
         expect(await response.json()).toEqual({ error: "not_found", message: "Analysis not found." });
         expect(turns).toBe(0);
         expect(hasRunningTurn(A)).toBe(false);
+    });
+
+    test("a synchronous failure while opening a turn releases the project lock and the opening hold", async () => {
+        let calls = 0;
+        const routes = routesWith({
+            runTurn: () => {
+                calls += 1;
+                if (calls === 1) throw new Error("boom before turn promise");
+                return Promise.resolve({ kind: "queued", turnId: "turn-2", itemId: "m-2" });
+            },
+        });
+
+        const first = await sendTo(routes);
+        expect(first.status).toBe(500);
+        expect(runningTurnCount()).toBe(0);
+        await whenNoRunningTurns();
+
+        const releaseProject = await Promise.race([lockProjects(["p1"]), Promise.sleep(500).then(() => null)]);
+        expect(releaseProject).not.toBeNull();
+        releaseProject?.();
+
+        const second = await sendTo(routes);
+        expect(second.status).toBe(202);
+        expect(calls).toBe(2);
     });
     test("a server that stops refuses a new turn with 503 `draining`, and starts no turn", async () => {
         let turns = 0;

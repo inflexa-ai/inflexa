@@ -73,6 +73,29 @@ describe("Response.prototype.jsonWith", () => {
     test("returns null when the body fails the schema", async () => {
         expect(await new Response('{"a":"not-a-number"}').jsonWith(schema)).toBeNull();
     });
+
+    test("returns null and stops reading when a response exceeds the byte limit", async () => {
+        let pulls = 0;
+        let cancelled = false;
+        const padding = "x".repeat(64 * 1024);
+        const large = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                if (pulls === 0) controller.enqueue(new TextEncoder().encode('{"a":1,"p":"'));
+                pulls += 1;
+                if (pulls <= 10) controller.enqueue(new TextEncoder().encode(padding));
+                else {
+                    controller.enqueue(new TextEncoder().encode('"}'));
+                    controller.close();
+                }
+            },
+            cancel() {
+                cancelled = true;
+            },
+        });
+        expect(await new Response(large).jsonWith(schema, 128 * 1024)).toBeNull();
+        expect(cancelled).toBe(true);
+        expect(pulls).toBeLessThanOrEqual(5);
+    });
 });
 
 describe("Date.relativeAge", () => {

@@ -373,6 +373,15 @@ describe("installBundle", () => {
         expect(cancelled).toBe(true);
         expect(readdirSync(guiDir)).toEqual([]);
     });
+
+    test("the unpacked byte limit stops extraction of an archive that expands past the bound", async () => {
+        const payload = new Uint8Array(2 * 1024 * 1024);
+        const bytes = await new Bun.Archive({ "index.html": "<html></html>", "big.bin": payload }, { compress: "gzip" }).bytes();
+        expect(bytes.byteLength).toBeLessThan(256 * 1024);
+        const error = (await installBundle(offerOf("v1.2.3", sha256Of(bytes)), { ...opts(bucket(bytes)), maxExtractedBytes: 1024 * 1024 }))._unsafeUnwrapErr();
+        expect(error.type).toBe("too_large");
+        expect(readdirSync(guiDir)).toEqual([]);
+    });
 });
 
 describe("the extract of a hostile archive", () => {

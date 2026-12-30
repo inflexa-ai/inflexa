@@ -1031,7 +1031,7 @@ When the server has a licensed bundle, `GET /gui/<path>` MUST serve the file at 
 
 ### Requirement: The bundle responses carry the cache rule and the policy of the page
 
-A file of the bundle under `/gui/assets/` has a hash in its name. It MUST get `Cache-Control: public, max-age=31536000, immutable`. Each other file and `index.html` MUST get `Cache-Control: no-cache`. `index.html` MUST get a `Content-Security-Policy` whose `default-src` is `'self'`, thus the page loads content of its own origin only. The policy MUST also permit each inline script of `index.html` by its SHA-256.
+A file of the bundle under `/gui/assets/` has a hash in its name. It MUST get `Cache-Control: public, max-age=31536000, immutable`. Each other file and `index.html` MUST get `Cache-Control: no-cache`. `index.html`, and every bundle file that is neither `html-frame.html` nor a sandboxed active document type, MUST get a `Content-Security-Policy` whose `default-src` is `'self'`, thus the page and its worker scripts load content of their own origin only. The policy MUST also permit each inline script of `index.html` by its SHA-256. Each CSP lookup MUST capture its cache entry before reading `index.html`, so a bundle swap cannot store the policy of one bundle under another root.
 
 The `script-src` of the policy MUST hold `'wasm-unsafe-eval'`, because the page highlights code with a WebAssembly module. This source lets the page compile WebAssembly. It does not let the page run a text as JavaScript. The policy MUST NOT hold `'unsafe-eval'`.
 
@@ -1040,7 +1040,7 @@ The policy MUST add only the sources that the app uses: `'unsafe-inline'` for st
 #### Scenario: A hashed asset
 
 - **WHEN** a browser requests `/gui/assets/index-a1b2.js`
-- **THEN** the response has `Cache-Control: public, max-age=31536000, immutable`
+- **THEN** the response has `Cache-Control: public, max-age=31536000, immutable` and the `Content-Security-Policy` of the bundle that served it
 
 #### Scenario: The page
 
@@ -2567,7 +2567,7 @@ A Postgres read that fails MUST NOT fail the list. This includes the `askGateway
 
 ### Requirement: The attention read gives the work that waits for the person
 
-`GET /api/v1/attention` MUST give four lists over each analysis: `asks`, `activeRuns`, `unseenRuns`, and `recentThreads`. The route reads Postgres, thus it MUST answer 503 `unavailable` until the phase is `ready`.
+`GET /api/v1/attention` MUST give five lists over each analysis: `asks`, `activeRuns`, `unseenRuns`, `recentThreads`, and `waitingPlans`. The route reads Postgres, thus it MUST answer 503 `unavailable` until the phase is `ready`.
 
 The lists MUST hold these items:
 
@@ -2575,8 +2575,9 @@ The lists MUST hold these items:
 - `activeRuns`: each run with a live workflow, by the liveness rule of the busy gate, the newest start first. An item carries `runId`, `analysisId`, `analysisName`, `threadId`, `planTitle`, `doneSteps`, `totalSteps`, and `startedAt`, and `ask` when the run agent of the run has an open ask. `planTitle` and `threadId` are `null` when the run has none. One read MUST give the asks of all the runs of the list. A run whose progress read gives a terminal status ended between the two reads, and the list MUST leave it out.
 - `unseenRuns`: each run that has no seen mark, among the newest 200 terminal runs that ended at or after the seen baseline, the newest end first. An unseen run that is older than these 200 runs is absent. An item carries `runId`, `analysisId`, `analysisName`, `status`, and `completedAt`.
 - `recentThreads`: the newest live conversation threads, the newest update first. An item carries the fields of a thread on the wire and `analysisName`.
+- `waitingPlans`: each plan of the local user that waits for an approval, the newest first, at most 200 items. An item carries `planId`, `analysisId`, `analysisName`, `threadId`, `createdAt`, and `title`. `title` is `null` when the plan has none.
 
-`activeRuns` and `unseenRuns` MUST each hold at most 200 items. The `limit` query value sets the count of `recentThreads`. A value that is not a positive integer selects 10. A value above 200 selects 200.
+`activeRuns`, `unseenRuns`, and `waitingPlans` MUST each hold at most 200 items. The `limit` query value sets the count of `recentThreads`. A value that is not a positive integer selects 10. A value above 200 selects 200.
 
 Each item MUST name an analysis that has a SQLite row, and `analysisName` is the name of that row. The read MUST leave out an item whose analysis has no row, because no `{A}` route can open it. When the seen baseline is absent, `unseenRuns` MUST be empty.
 
@@ -2587,9 +2588,10 @@ The count of the reads of one request MUST NOT depend on the count of analyses o
 - one progress read of those runs, and none when no run is live
 - one read of the newest 200 runs that ended at or after the seen baseline, and none when the seen baseline is absent. The read gets no list of seen marks.
 - one read of the newest threads
+- one read of the waiting plans of the local user across all local analysis ids, and none when no analysis exists
 - one read of the live turns of the threads of the asks and of the newest threads
 
-The SQLite reads are the read of the seen baseline, the read of the seen marks of the ended runs of that read, and the read of the names of the analyses. Each sends a fixed count of statements. The count of the seen marks MUST NOT change the size of a read. A failed read MUST give 500 `internal_error`, and the failure MUST go to the log.
+The SQLite reads are the read of the seen baseline, the read of all local analysis ids, the read of the seen marks of the ended runs of that read, and the read of the names of the analyses. Each sends a fixed count of statements. The count of the seen marks MUST NOT change the size of a read. A failed read MUST give 500 `internal_error`, and the failure MUST go to the log.
 
 #### Scenario: An ask and a run of two analyses
 

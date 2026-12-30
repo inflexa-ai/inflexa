@@ -92,6 +92,7 @@ describe("resolveModelConnection — defaults", () => {
             mode: "cliproxy",
             provider: "anthropic",
             agents: {},
+            requestTimeoutMs: 20 * 60_000,
         });
     });
 
@@ -101,6 +102,7 @@ describe("resolveModelConnection — defaults", () => {
             mode: "cliproxy",
             provider: "anthropic",
             agents: {},
+            requestTimeoutMs: 20 * 60_000,
         });
     });
 
@@ -110,6 +112,7 @@ describe("resolveModelConnection — defaults", () => {
             mode: "cliproxy",
             provider: "anthropic",
             agents: {},
+            requestTimeoutMs: 20 * 60_000,
         });
     });
 
@@ -119,6 +122,7 @@ describe("resolveModelConnection — defaults", () => {
             mode: "cliproxy",
             provider: "openai",
             agents: {},
+            requestTimeoutMs: 20 * 60_000,
         });
     });
 });
@@ -134,6 +138,7 @@ describe("resolveModelConnection — direct protocol implication", () => {
             baseURL: "https://gw.example/v1",
             protocol: "anthropic",
             agents: {},
+            requestTimeoutMs: 20 * 60_000,
         });
     });
 
@@ -151,6 +156,7 @@ describe("resolveModelConnection — direct protocol implication", () => {
             baseURL: "https://api.deepseek.com/v1",
             protocol: "openai-compatible",
             agents: {},
+            requestTimeoutMs: 20 * 60_000,
         });
     });
 
@@ -204,6 +210,7 @@ describe("resolveModelConnection — direct protocol implication", () => {
             baseURL: "https://gw.example/v1",
             protocol: "openai-compatible",
             agents: {},
+            requestTimeoutMs: 20 * 60_000,
         });
     });
 });
@@ -224,6 +231,7 @@ describe("resolveModelConnection — agent overrides ride through", () => {
                 conversation: "claude-opus-4-8",
                 sandbox: "claude-sonnet-4-5",
             },
+            requestTimeoutMs: 20 * 60_000,
         });
     });
 
@@ -236,6 +244,7 @@ describe("resolveModelConnection — agent overrides ride through", () => {
             mode: "cliproxy",
             provider: "anthropic",
             agents: { sandbox: "claude-sonnet-4-5" },
+            requestTimeoutMs: 20 * 60_000,
         });
     });
 
@@ -245,6 +254,7 @@ describe("resolveModelConnection — agent overrides ride through", () => {
             mode: "cliproxy",
             provider: "anthropic",
             agents: { conversation: "claude-opus-4-8" },
+            requestTimeoutMs: 20 * 60_000,
         });
     });
 
@@ -269,6 +279,7 @@ describe("resolveModelConnection — agent overrides ride through", () => {
                 conversation: "deepseek-chat",
                 sandbox: "deepseek-reasoner",
             },
+            requestTimeoutMs: 20 * 60_000,
         });
     });
 
@@ -302,6 +313,7 @@ describe("resolveModelConnection — direct-mode auth (credential source) round-
             protocol: "anthropic",
             auth: { kind: "env", var: "ANTHROPIC_AUTH_TOKEN", scheme: "bearer" },
             agents: {},
+            requestTimeoutMs: 20 * 60_000,
         });
     });
 
@@ -333,6 +345,7 @@ describe("resolveModelConnection — direct-mode auth (credential source) round-
                 ttlMs: 300000,
             },
             agents: {},
+            requestTimeoutMs: 20 * 60_000,
         });
     });
 
@@ -516,7 +529,7 @@ describe("resolveModelConnection — request timeout and retry count", () => {
         expect(resolved.configError).toBeUndefined();
     });
 
-    test("an absent requestTimeoutMs and maxRetries resolve to a connection without them", () => {
+    test("an absent requestTimeoutMs resolves to the 20-minute default and an absent maxRetries stays unset", () => {
         writeConfigWithModels({
             connection: {
                 mode: "direct",
@@ -525,7 +538,7 @@ describe("resolveModelConnection — request timeout and retry count", () => {
             },
         });
         const resolved = resolveModelConnection();
-        expect(resolved.requestTimeoutMs).toBeUndefined();
+        expect(resolved.requestTimeoutMs).toBe(20 * 60_000);
         expect(resolved.maxRetries).toBeUndefined();
         expect(resolved.configError).toBeUndefined();
     });
@@ -559,7 +572,7 @@ describe("resolveModelConnection — request timeout and retry count", () => {
         }
     });
 
-    test("an absent requestTimeoutMs and maxRetries leave no key on either arm", () => {
+    test("an absent requestTimeoutMs uses the default on both arms and an absent maxRetries leaves no key", () => {
         writeConfigWithModels({ connection: { mode: "cliproxy", provider: "anthropic" } });
         const cliproxy = resolveModelConnection();
         writeConfigWithModels({
@@ -572,16 +585,16 @@ describe("resolveModelConnection — request timeout and retry count", () => {
         const direct = resolveModelConnection();
 
         for (const resolved of [cliproxy, direct]) {
-            expect(Object.hasOwn(resolved, "requestTimeoutMs")).toBe(false);
+            expect(resolved.requestTimeoutMs).toBe(20 * 60_000);
             expect(Object.hasOwn(resolved, "maxRetries")).toBe(false);
         }
     });
 
-    test("pickRequestBounds gives a key only for a field that is set", () => {
+    test("pickRequestBounds defaults requestTimeoutMs and keeps maxRetries only when set", () => {
         const none = pickRequestBounds({});
         const both = pickRequestBounds({ requestTimeoutMs: 5, maxRetries: 0 });
 
-        expect(Object.hasOwn(none, "requestTimeoutMs")).toBe(false);
+        expect(none.requestTimeoutMs).toBe(20 * 60_000);
         expect(Object.hasOwn(none, "maxRetries")).toBe(false);
         expect(Object.hasOwn(both, "requestTimeoutMs")).toBe(true);
         expect(Object.hasOwn(both, "maxRetries")).toBe(true);
@@ -716,6 +729,7 @@ describe("a config file with a role that does not exist", () => {
             mode: "cliproxy",
             provider: "anthropic",
             maxRetries: 4,
+            requestTimeoutMs: 20 * 60_000,
             agents: { conversation: "claude-opus-5-5", sandbox: "claude-sonnet-5-5" },
         });
         expect(resolveAgentEfforts()).toEqual({ conversation: "high", sandbox: "low", observer: "low" });

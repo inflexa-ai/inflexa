@@ -1375,7 +1375,7 @@ describe("the compose file of a data root that another stack owns", () => {
             expect(down.ok).toBe(true);
             const calls = engineCalls();
             expect(calls).toHaveLength(1);
-            expect(calls[0]).toContain(`compose -f ${down.composePath} down`);
+            expect(calls[0]).toContain(`compose -p inflexa-b -f ${down.composePath} down`);
         });
     }
 
@@ -1507,7 +1507,7 @@ describe("the compose file of a data root that another stack owns", () => {
         expect(out.exitCode).toBe(0);
         expect(out.configWritten).toBe(true);
         expect(out.stdout).toContain("saving it as the container runtime");
-        expect(engineCalls()).toEqual(["info", "rm --force inflexa-b-reader", `compose -f ${out.path} down`]);
+        expect(engineCalls()).toEqual(["info", "rm --force inflexa-b-reader", `compose -p inflexa-b -f ${out.path} down`]);
     });
 
     test("inflexa down --delete-data with a compose file of no recognized name line prints the refusal, exits 1, and neither asks nor calls compose (scenario: A compose file with no recognized name line is refused)", async () => {

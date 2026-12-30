@@ -35,6 +35,11 @@ export const DEFAULT_FILE_ROUTE_OPTS: FileRouteOpts = { open, chunkBytes: 64 * 1
 /** The types that a browser runs as a document with script. They get `Content-Security-Policy: sandbox`. */
 const SANDBOXED_TYPES: ReadonlySet<string> = new Set(["text/html", "application/xhtml+xml", "image/svg+xml", "application/xml", "text/xml"]);
 
+/** Whether the response type of `name` is an active document type served under `Content-Security-Policy: sandbox`. */
+export function isSandboxedFileName(name: string): boolean {
+    return SANDBOXED_TYPES.has((contentTypeOf(name).split(";", 1)[0] ?? "").trim().toLowerCase());
+}
+
 /**
  * The hono types plus the protein structure formats, which hono does not know. A text format gets a `text/` type,
  * thus a client reads it as text under `nosniff`. The structure entries come last, thus they win over a later hono entry.
@@ -200,7 +205,7 @@ export async function serveHandle(c: Context<ServerEnv>, opts: FileRouteOpts, ha
     headers.set("Content-Type", type);
     headers.set("X-Content-Type-Options", "nosniff");
     headers.set("Accept-Ranges", "bytes");
-    if (SANDBOXED_TYPES.has((type.split(";", 1)[0] ?? "").trim().toLowerCase())) headers.set("Content-Security-Policy", "sandbox");
+    if (isSandboxedFileName(name)) headers.set("Content-Security-Policy", "sandbox");
     if (response.download) headers.set("Content-Disposition", attachment(name));
     for (const [header, value] of Object.entries(response.headers)) headers.set(header, value);
 

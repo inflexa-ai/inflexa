@@ -118,7 +118,7 @@ export type ReadBodyOpts = {
 /**
  * The JSON body of the request, validated by `schema`. The error channel holds the response to send: 413
  * `body_too_large` for a body above the limit, 400 `invalid_json` for a body that is not JSON, and 400
- * `validation_error` with the zod `flattenError` output in `details` for a body that `schema` refuses.
+ * `validation_error` with bounded `{ formErrors, fieldErrors }` in `details` for a body that `schema` refuses.
  */
 export async function readBody<T>(c: Context, schema: ZodType<T>, opts: ReadBodyOpts = {}): Promise<Result<T, Response>> {
     const maxBytes = opts.maxBytes ?? MAX_BODY_BYTES;
@@ -136,7 +136,38 @@ export async function readBody<T>(c: Context, schema: ZodType<T>, opts: ReadBody
     if (parsed.isOk()) return ok(parsed.value);
     if (parsed.error.type === "malformed") return err(apiError(c, "invalid_json", "The body is not JSON."));
     const refused = parsed.error.error;
-    return err(apiError(c, "validation_error", opts.messageOf?.(refused) ?? "A field of the body is not correct.", z.flattenError(refused)));
+    return err(apiError(c, "validation_error", opts.messageOf?.(refused) ?? "A field of the body is not correct.", boundedValidationDetails(refused)));
+}
+
+const MAX_VALIDATION_FIELDS = 20;
+const MAX_VALIDATION_ERRORS_PER_FIELD = 3;
+const MAX_VALIDATION_MESSAGE_CHARS = 256;
+
+function clipMessage(message: string): string {
+    return message.length > MAX_VALIDATION_MESSAGE_CHARS ? `${message.slice(0, MAX_VALIDATION_MESSAGE_CHARS)}…` : message;
+}
+
+/** Bound validation error details so a request with many invalid elements cannot expand into a huge error response. */
+function boundedValidationDetails(error: z.ZodError): { formErrors: string[]; fieldErrors: Record<string, string[]> } {
+    const formErrors: string[] = [];
+    // Use a Map so external keys such as `constructor` or `toString` never hit Object.prototype.
+    const fields = new Map<string, string[]>();
+    for (const issue of error.issues) {
+        const key = issue.path[0];
+        if (key === undefined) {
+            if (formErrors.length < MAX_VALIDATION_ERRORS_PER_FIELD) formErrors.push(clipMessage(issue.message));
+            continue;
+        }
+        const field = String(key);
+        const existing = fields.get(field);
+        if (existing === undefined) {
+            if (fields.size >= MAX_VALIDATION_FIELDS) continue;
+            fields.set(field, [clipMessage(issue.message)]);
+            continue;
+        }
+        if (existing.length < MAX_VALIDATION_ERRORS_PER_FIELD) existing.push(clipMessage(issue.message));
+    }
+    return { formErrors, fieldErrors: Object.fromEntries(fields) };
 }
 
 /**

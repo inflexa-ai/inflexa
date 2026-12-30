@@ -258,7 +258,7 @@ export async function resolveSingleAnalysisOrFail(
  * The analysis that `ref` names, by id or by name, or exit. A name that more analyses share fails with each
  * candidate: its id, its name, its local creation time, and its last known folder, so the user recognizes
  * the one they mean and runs the command again with its exact id. The failure is deterministic, never a
- * prompt, because the callers (the `prov` commands) are headless-first.
+ * prompt, because the callers (such as `prov` commands and `analysis set-project`) are headless-first.
  */
 export async function requireAnalysisByRef(ref: IdOrName, resolve: { touch?: boolean } = {}, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<AnalysisView> {
     const ctx = (await resolveAnalysisContext({ cwd: process.cwd(), ref, touch: resolve.touch }, opts)).match((v) => v, failClient);
@@ -365,7 +365,7 @@ export async function analysisOpen(ref: IdOrName, opts: ClientOpts = DEFAULT_CLI
 
 /** `inflexa analysis set-project <analysis> <project>` — move an analysis into another project. */
 export async function analysisSetProject(analysisRef: IdOrName, projectRef: IdOrName, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
-    const analysis = await analysisByRefOrFail(analysisRef, opts);
+    const analysis = await requireAnalysisByRef(analysisRef, {}, opts);
     // One request: the server resolves the project before it writes, thus an unknown project changes nothing.
     const updated = (await updateAnalysis(analysis.id, { project: projectRef }, opts)).match((v) => v, failClient);
     console.log(`Set the project of "${analysis.name}" to "${updated.project.name}".`);

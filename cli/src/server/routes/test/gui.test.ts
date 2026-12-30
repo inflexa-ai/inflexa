@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -660,12 +660,65 @@ describe("the hashed assets of the previous bundle", () => {
         return new Hono<ServerEnv>().route("/gui/", guiRoutes(gate));
     }
 
-    test("an open tab of the previous bundle gets its hashed asset with the immutable cache rule", async () => {
+    test("an open tab of the previous bundle gets its hashed asset with the immutable cache rule and the CSP of its bundle", async () => {
         const app = await updatedApp();
         const response = await app.request("/gui/assets/route-old1.js");
         expect(response.status).toBe(200);
         expect(await response.text()).toBe("old route");
         expect(response.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+        expect(response.headers.get("Content-Security-Policy")).toBe(
+            `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' ${cspSource(THEME_SCRIPT)}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        );
+    });
+
+    test("a bundle swap while reading index.html for its CSP keeps each bundle policy on its own root", async () => {
+        const v1Script = "window.__v=1";
+        const v2Script = "window.__v=2";
+        const v1Root = join(base, "gui", "v1.0.0");
+        const v2Root = join(base, "gui", "v2.0.0");
+        await new Bun.Archive({ "index.html": `<!doctype html><script>${v1Script}</script>` }).extract(v1Root);
+        await new Bun.Archive({ "index.html": `<!doctype html><script>${v2Script}</script>` }).extract(v2Root);
+        let activeRoot = v1Root;
+        const gate: Pick<LicenseGate, "state" | "activate"> = {
+            state: () => ({ state: "ready", version: activeRoot === v1Root ? "v1.0.0" : "v2.0.0", root: activeRoot }),
+            activate: () => Promise.resolve(),
+        };
+        const app = new Hono<ServerEnv>().route("/gui/", guiRoutes(gate));
+        const firstEntered = Promise.withResolvers<undefined>();
+        const releaseFirst = Promise.withResolvers<undefined>();
+        let seen = 0;
+        const textSpy = spyOn(Response.prototype, "text").mockImplementation(async function (this: Response) {
+            seen += 1;
+            if (seen === 1) {
+                firstEntered.resolve(undefined);
+                await releaseFirst.promise;
+            }
+            return new TextDecoder().decode(await this.arrayBuffer());
+        });
+        try {
+            const firstReq = app.request("/gui/");
+            await firstEntered.promise;
+            activeRoot = v2Root;
+            const secondRes = await app.request("/gui/");
+            releaseFirst.resolve(undefined);
+            const firstRes = await firstReq;
+            const laterRes = await app.request("/gui/");
+            expect(firstRes.headers.get("Content-Security-Policy")).toContain(cspSource(v1Script));
+            expect(secondRes.headers.get("Content-Security-Policy")).toContain(cspSource(v2Script));
+            expect(laterRes.headers.get("Content-Security-Policy")).toContain(cspSource(v2Script));
+            expect(laterRes.headers.get("Content-Security-Policy")).not.toContain(cspSource(v1Script));
+        } finally {
+            textSpy.mockRestore();
+        }
+    });
+
+    test("a script outside assets/ also gets the site CSP", async () => {
+        const app = await readyApp();
+        await Bun.write(join(bundleRoot(), "standalone-worker.js"), "self.postMessage('ok');");
+        const page = await app.request("/gui/");
+        const worker = await app.request("/gui/standalone-worker.js");
+        expect(worker.status).toBe(200);
+        expect(worker.headers.get("Content-Security-Policy")).toBe(page.headers.get("Content-Security-Policy"));
     });
 
     test("the served bundle wins, and its page is the page of the new bundle", async () => {
@@ -731,14 +784,20 @@ describe("the bundle of Inflexa Pro at /gui/", () => {
         }
     });
 
-    test("a hashed asset: the content type, nosniff, and `Cache-Control: public, max-age=31536000, immutable`", async () => {
+    test("a hashed asset: the content type, nosniff, `Cache-Control: public, max-age=31536000, immutable`, and the site CSP on scripts", async () => {
         const app = await readyApp();
+        const page = await app.request("/gui/");
+        const siteCsp = page.headers.get("Content-Security-Policy");
         const script = await app.request("/gui/assets/index-a1b2.js");
         expect(script.status).toBe(200);
         expect(await script.text()).toBe(BUNDLE["assets/index-a1b2.js"]);
         expect(script.headers.get("Content-Type")).toBe("text/javascript; charset=utf-8");
         expect(script.headers.get("X-Content-Type-Options")).toBe("nosniff");
         expect(script.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+        expect(script.headers.get("Content-Security-Policy")).toBe(siteCsp);
+        const unchanged = await app.request("/gui/assets/index-a1b2.js", { headers: { "If-None-Match": script.headers.get("ETag") ?? "" } });
+        expect(unchanged.status).toBe(304);
+        expect(unchanged.headers.get("Content-Security-Policy")).toBe(siteCsp);
         const style = await app.request("/gui/assets/index-a1b2.css");
         expect(style.headers.get("Content-Type")).toStartWith("text/css");
         expect(style.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");

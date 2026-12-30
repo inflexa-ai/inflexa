@@ -1,11 +1,11 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { randomUUIDv7 } from "bun";
 import { err, ok, okAsync, Result, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { formatIecBytes, readPrefix } from "../../lib/bytes.ts";
-import { bakedEnv, env } from "../../lib/env.ts";
+import { bakedEnv, env, visibleText } from "../../lib/env.ts";
 import { isProcessAlive, ownProcessIdentity, readLockFile, reclaimDeadLock } from "../../lib/lock.ts";
 import { errnoCode } from "../../lib/fs.ts";
 import { describeCause } from "../../lib/cause.ts";
@@ -232,17 +232,26 @@ export function loadAuth(): Result<StoredAuth, AuthError> {
  * taken (a reclaim that judged it dead, or a hand that removed the file) is refused, and the sign-in stays as the new
  * holder left it. The refused write gives `refresh_failed`. The check and the rename are two system calls with no
  * await between them, thus the window is one read and one rename; a different process can still act inside it,
- * because no file operation joins the two.
+ * because no file operation joins the two. Each write uses its own private temp file so a pre-existing file at a
+ * fixed name cannot weaken permissions or collide across writers.
  */
 export function saveAuth(auth: StoredAuth, owner?: RefreshLock): Result<void, AuthError> {
-    const tmpPath = env.authPath + ".tmp";
+    const tmpPath = `${env.authPath}.${randomUUIDv7()}.tmp`;
     const writeFailed = (cause: unknown): AuthError => ({ type: "token_write_failed", cause });
+    const cleanup = (e: AuthError): AuthError => {
+        try {
+            rmSync(tmpPath, { force: true });
+        } catch {
+            // Leave the original error intact if temp cleanup fails.
+        }
+        return e;
+    };
     return Result.fromThrowable(() => {
         mkdirSync(dirname(env.authPath), { recursive: true });
         // Write-then-rename keeps the update atomic: with refresh token
         // rotation, a partially written file would strand a dead token
         // and force a re-login.
-        writeFileSync(tmpPath, JSON.stringify(auth, null, 4) + "\n", { mode: 0o600 });
+        writeFileSync(tmpPath, JSON.stringify(auth, null, 4) + "\n", { mode: 0o600, flag: "wx" });
     }, writeFailed)()
         .andThen(() => (owner === undefined ? ok(true) : holdsRefreshLock(owner).mapErr(writeFailed)))
         .andThen((held): Result<void, AuthError> => {
@@ -251,15 +260,48 @@ export function saveAuth(auth: StoredAuth, owner?: RefreshLock): Result<void, Au
             return Result.fromThrowable(() => rmSync(tmpPath, { force: true }), writeFailed)().andThen((): Result<void, AuthError> =>
                 err({ type: "refresh_failed", detail: "a different inflexa process took over the lock of the session while this refresh waited for Auth0" }),
             );
-        });
+        })
+        .mapErr(cleanup);
 }
 
 export function deleteAuth(): Result<void, AuthError> {
     return Result.fromThrowable(
-        // force: a missing file is fine — logout is idempotent.
-        () => rmSync(env.authPath, { force: true }),
+        () => {
+            const dir = dirname(env.authPath);
+            const name = basename(env.authPath);
+            const legacy = `${name}.tmp`;
+            const cutoff = Date.now() - LOCK_STALE_MS;
+            const entries = Result.fromThrowable(
+                () => readdirSync(dir),
+                () => [],
+            )().unwrapOr([]);
+            for (const entry of entries) {
+                if (entry === legacy || (entry.startsWith(`${name}.`) && entry.endsWith(".tmp"))) {
+                    const candidate = join(dir, entry);
+                    const stats = Result.fromThrowable(
+                        () => statSync(candidate),
+                        () => null,
+                    )().unwrapOr(null);
+                    // Skip young temp files so a concurrent login save (which holds no refresh lock) keeps its rename target.
+                    if (stats !== null && stats.isFile() && stats.mtimeMs < cutoff) rmSync(candidate, { force: true });
+                }
+            }
+            // force: a missing file is fine — logout is idempotent.
+            rmSync(env.authPath, { force: true });
+        },
         (cause): AuthError => ({ type: "token_write_failed", cause }),
     )();
+}
+
+function trustedVerificationUri(uri: string, domain: string): string | null {
+    try {
+        const expectedHost = new URL(`https://${domain}`).host;
+        const parsed = new URL(uri);
+        if (parsed.protocol !== "https:" || parsed.host !== expectedHost || parsed.username !== "" || parsed.password !== "") return null;
+        return parsed.href;
+    } catch {
+        return null;
+    }
 }
 
 export async function requestDeviceCode(config: Auth0Config): Promise<Result<DeviceCodeResponse, AuthError>> {
@@ -279,11 +321,15 @@ export async function requestDeviceCode(config: Auth0Config): Promise<Result<Dev
     if (wire === null) {
         return err({ type: "device_code_request_failed", detail: `unexpected response (HTTP ${status})` });
     }
+    const verificationUriComplete = trustedVerificationUri(wire.verification_uri_complete, config.domain);
+    if (verificationUriComplete === null) {
+        return err({ type: "device_code_request_failed", detail: "unexpected verification URL host or scheme" });
+    }
 
     return ok({
         deviceCode: wire.device_code,
-        userCode: wire.user_code,
-        verificationUriComplete: wire.verification_uri_complete,
+        userCode: visibleText(wire.user_code),
+        verificationUriComplete,
         expiresIn: wire.expires_in,
         interval: wire.interval,
     });

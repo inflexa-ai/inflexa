@@ -404,7 +404,7 @@ export type ResolvedModelConnection =
           readonly mode: "cliproxy";
           readonly provider: string;
           readonly agents: AgentModelOverrides;
-          /** The per-attempt idle bound (ms) the harness provider enforces and advertises. Absent means no guard. */
+          /** The per-attempt idle bound (ms) the harness provider enforces and advertises. */
           readonly requestTimeoutMs?: number;
           /** The retry limit of the harness envelope. Absent means the harness keeps its default of 10. */
           readonly maxRetries?: number;
@@ -429,7 +429,7 @@ export type ResolvedModelConnection =
           /** The openai-compatible endpoint takes a tool message of parts, thus a tool picture reaches the model. */
           readonly supportsMultiPartToolContent?: boolean;
           readonly agents: AgentModelOverrides;
-          /** The per-attempt idle bound (ms) the harness provider enforces and advertises. Absent means no guard. */
+          /** The per-attempt idle bound (ms) the harness provider enforces and advertises. */
           readonly requestTimeoutMs?: number;
           /** The retry limit of the harness envelope. Absent means the harness keeps its default of 10. */
           readonly maxRetries?: number;
@@ -452,28 +452,33 @@ export type ModelConnectionIdentity = {
     readonly mode: ResolvedModelConnection["mode"];
 };
 
+/** The default per-attempt silence bound (20 minutes) for model replies. */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 20 * 60_000;
+
 /**
- * The zero-config connection: cliproxy mode, provider `anthropic`, no agent overrides — the default an
- * install without a `models` block boots on, with every role resolving to the
- * one auto-resolved model.
+ * The zero-config connection: cliproxy mode, provider `anthropic`, no agent overrides, and the default
+ * model silence timeout — the default an install without a `models` block boots on, with every role
+ * resolving to the one auto-resolved model.
  */
 const DEFAULT_MODEL_CONNECTION: ResolvedModelConnection = {
     mode: "cliproxy",
     provider: "anthropic",
     agents: {},
+    requestTimeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
 };
 
 /**
- * Pick the optional request bounds from a connection. An absent field spreads nothing, so the result
- * omits it, and the consumer keeps the current provider behavior. The resolver and boot both spread the
- * result into their provider config, thus the two sites share one rule.
+ * Pick the request bounds from a connection. An absent `requestTimeoutMs` uses
+ * {@link DEFAULT_REQUEST_TIMEOUT_MS}. An absent `maxRetries` spreads nothing, so the consumer keeps
+ * the harness default. The resolver and boot both spread the result into their provider config.
  */
 export function pickRequestBounds(connection: { requestTimeoutMs?: number; maxRetries?: number }): {
-    requestTimeoutMs?: number;
+    requestTimeoutMs: number;
     maxRetries?: number;
 } {
-    const bounds: { requestTimeoutMs?: number; maxRetries?: number } = {};
-    if (connection.requestTimeoutMs !== undefined) bounds.requestTimeoutMs = connection.requestTimeoutMs;
+    const bounds: { requestTimeoutMs: number; maxRetries?: number } = {
+        requestTimeoutMs: connection.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+    };
     if (connection.maxRetries !== undefined) bounds.maxRetries = connection.maxRetries;
     return bounds;
 }
@@ -504,8 +509,7 @@ export function resolveModelConnection(): ResolvedModelConnection {
     const agents: AgentModelOverrides = parsed.data.agents ?? {};
     const connection = parsed.data.connection;
     if (connection === undefined) return { ...DEFAULT_MODEL_CONNECTION, agents };
-    // The request timeout and the retry count ride through in both modes: an absent field spreads
-    // nothing, so the resolved connection omits it and boot keeps the current provider behavior.
+    // requestTimeoutMs defaults to 20 minutes when unset; an absent maxRetries leaves the harness default.
     const requestBounds = pickRequestBounds(connection);
     const fallbacks = connection.fallbacks === undefined ? {} : { fallbacks: connection.fallbacks };
     if (connection.mode === "cliproxy") {

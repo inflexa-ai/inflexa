@@ -498,4 +498,68 @@ describe("bounded Auth0 answers", () => {
         expect(error).toEqual({ type: "token_poll_failed", detail: "the answer of Auth0 is larger than 64.0 KiB (HTTP 200)" });
         expect(polls).toBe(5);
     });
+
+    test("a device code answer rejects untrusted verification URLs and returns normalized values", async () => {
+        for (const bad of [
+            "https://other.example/activate?user_code=ABCD",
+            "http://tenant.auth0.test/activate?user_code=ABCD",
+            "https://tenant.auth0.test:8443/activate?user_code=ABCD",
+            "https://user:pass@tenant.auth0.test/activate?user_code=ABCD",
+        ]) {
+            answerWith(() =>
+                Response.json({
+                    device_code: "dc",
+                    user_code: "ABCD",
+                    verification_uri_complete: bad,
+                    expires_in: 900,
+                    interval: 5,
+                }),
+            );
+            expect((await requestDeviceCode(CONFIG))._unsafeUnwrapErr().type).toBe("device_code_request_failed");
+        }
+        answerWith(() =>
+            Response.json({
+                device_code: "dc",
+                user_code: "AB\u001b[2KCD",
+                verification_uri_complete: "https://tenant.auth0.test/activate\u001b[2K?user_code=ABCD",
+                expires_in: 900,
+                interval: 5,
+            }),
+        );
+        const device = (await requestDeviceCode(CONFIG))._unsafeUnwrap();
+        expect(device.userCode).toBe("AB[2KCD");
+        expect(device.verificationUriComplete).not.toContain("\u001b");
+    });
+
+    test("saveAuth uses a fresh private temp file and deleteAuth sweeps stale temp files", async () => {
+        const { chmodSync, existsSync, statSync, utimesSync } = await import("node:fs");
+        const { env } = await import("../../../lib/env.ts");
+        const { deleteAuth, saveAuth } = await import("../auth.ts");
+        const staleTmp = env.authPath + ".tmp";
+        const staleUuidTmp = env.authPath + ".01900000-0000-7000-8000-000000000000.tmp";
+        const freshUuidTmp = env.authPath + ".01900000-0000-7000-8000-000000000001.tmp";
+        const oldTime = new Date(Date.now() - 60_000);
+        mkdirSync(dirname(env.authPath), { recursive: true });
+        writeFileSync(staleTmp, "stale", { mode: 0o644 });
+        chmodSync(staleTmp, 0o644);
+        utimesSync(staleTmp, oldTime, oldTime);
+        writeFileSync(staleUuidTmp, "stale-uuid", { mode: 0o600 });
+        utimesSync(staleUuidTmp, oldTime, oldTime);
+        writeFileSync(freshUuidTmp, "fresh-uuid", { mode: 0o600 });
+        try {
+            saveAuth(storedAuth())._unsafeUnwrap();
+            expect(statSync(env.authPath).mode & 0o777).toBe(0o600);
+            expect(statSync(staleTmp).mode & 0o777).toBe(0o644);
+            deleteAuth()._unsafeUnwrap();
+            expect(existsSync(env.authPath)).toBe(false);
+            expect(existsSync(staleTmp)).toBe(false);
+            expect(existsSync(staleUuidTmp)).toBe(false);
+            expect(existsSync(freshUuidTmp)).toBe(true);
+        } finally {
+            rmSync(staleTmp, { force: true });
+            rmSync(staleUuidTmp, { force: true });
+            rmSync(freshUuidTmp, { force: true });
+            rmSync(env.authPath, { force: true });
+        }
+    });
 });

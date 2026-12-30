@@ -9,7 +9,7 @@ import { canonicalPathAsync } from "../../lib/paths.ts";
 import { classifyRealPath, type ReadRoot } from "../../modules/analysis/boundary.ts";
 import type { LicenseGate } from "../../modules/license/gate.ts";
 import { apiError, isSafeId, pathSegments, type ServerEnv } from "../http.ts";
-import { DEFAULT_FILE_ROUTE_OPTS, serveFile, unreadable, type FileRouteOpts } from "./files.ts";
+import { DEFAULT_FILE_ROUTE_OPTS, isSandboxedFileName, serveFile, unreadable, type FileRouteOpts } from "./files.ts";
 
 /** The folder of the bundle whose files have a hash in their name. Vite writes them there. */
 const HASHED_DIR = "assets";
@@ -568,11 +568,28 @@ function noFile(c: Context<ServerEnv>): Response {
  */
 export function guiRoutes(gate: Pick<LicenseGate, "state" | "activate">, opts: FileRouteOpts = DEFAULT_FILE_ROUTE_OPTS): Hono<ServerEnv> {
     const routes = new Hono<ServerEnv>();
-    let page: { readonly root: string; readonly readRoot: ReadRoot; csp: string | null } | null = null;
+    let page: { readonly root: string; readonly readRoot: ReadRoot } | null = null;
+    const cspCache = new Map<string, { csp: string | null }>();
 
     async function pageOf(root: string): Promise<NonNullable<typeof page>> {
-        if (page?.root !== root) page = { root, readRoot: { text: root, canonical: await canonicalPathAsync(root) }, csp: null };
+        if (page?.root !== root) page = { root, readRoot: { text: root, canonical: await canonicalPathAsync(root) } };
         return page;
+    }
+
+    async function cspOf(root: string, keepRoots: readonly (string | undefined)[]): Promise<string> {
+        for (const cachedRoot of cspCache.keys()) {
+            if (cachedRoot !== root && !keepRoots.includes(cachedRoot)) cspCache.delete(cachedRoot);
+        }
+        // Capture the entry before the await so a root swap during pageCsp never stores old hashes on the new root.
+        let entry = cspCache.get(root);
+        if (entry === undefined) {
+            entry = { csp: null };
+            cspCache.set(root, entry);
+        }
+        if (entry.csp !== null) return entry.csp;
+        const { csp, complete } = await pageCsp(join(root, "index.html"));
+        if (complete) entry.csp = csp;
+        return csp;
     }
 
     routes.get("/*", async (c) => {
@@ -587,10 +604,10 @@ export function guiRoutes(gate: Pick<LicenseGate, "state" | "activate">, opts: F
         if (segments === null) return noFile(c);
         const current = await pageOf(state.root);
         const { readRoot } = current;
+        const keepRoots = [state.root, state.previousRoot];
         const serveIndex = async (): Promise<Response> => {
             const indexPath = join(state.root, "index.html");
-            const { csp, complete } = current.csp === null ? await pageCsp(indexPath) : { csp: current.csp, complete: true };
-            if (complete) current.csp = csp;
+            const csp = await cspOf(state.root, keepRoots);
             return serveFile(c, opts, [readRoot], indexPath, "index.html", {
                 download: false,
                 headers: { "Content-Security-Policy": csp },
@@ -618,9 +635,18 @@ export function guiRoutes(gate: Pick<LicenseGate, "state" | "activate">, opts: F
                         () => false,
                     );
                     if (isDir) return hashed ? noFile(c) : serveIndex();
-                    return serveFile(c, opts, [bundleRoot], target, path[path.length - 1] ?? "", {
+                    const name = path[path.length - 1] ?? "";
+                    const cspHeaders: Readonly<Record<string, string>> = isSandboxedFileName(name)
+                        ? {}
+                        : { "Content-Security-Policy": await cspOf(bundleRoot.text, keepRoots) };
+                    const headers: Readonly<Record<string, string>> = isHtmlFrame
+                        ? HTML_FRAME_HEADERS
+                        : hashed
+                          ? { ...IMMUTABLE_HEADERS, ...cspHeaders }
+                          : cspHeaders;
+                    return serveFile(c, opts, [bundleRoot], target, name, {
                         download: false,
-                        headers: hashed ? IMMUTABLE_HEADERS : isHtmlFrame ? HTML_FRAME_HEADERS : {},
+                        headers,
                         notAFile: noFile,
                     });
                 }
