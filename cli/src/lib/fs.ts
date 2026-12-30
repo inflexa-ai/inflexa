@@ -37,6 +37,12 @@ function platformFlag(flag: number | undefined): number {
  */
 export const READ_NO_FOLLOW_FLAGS = constants.O_RDONLY | platformFlag(constants.O_NOFOLLOW) | platformFlag(constants.O_NONBLOCK);
 
+/**
+ * The flags of an open for a read that follows a top-level symbolic link (user-supplied path) while never waiting on a FIFO.
+ * Windows has no such flag, thus the caller must examine the type of the open file there.
+ */
+export const READ_NONBLOCK_FLAGS = constants.O_RDONLY | platformFlag(constants.O_NONBLOCK);
+
 /** Read a UTF-8 text file, wrapping `readFileSync` throws into `Result`. */
 export function readFileResult(path: string, op: string): Result<string, FsError> {
     try {

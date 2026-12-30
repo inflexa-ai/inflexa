@@ -3,7 +3,7 @@ import "./extensions/index.ts";
 
 import { CommanderError } from "commander";
 
-import { cli } from "./cli/index.ts";
+import { cli, isOfflineCommand } from "./cli/index.ts";
 import { releaseHeldInstanceLocks } from "./lib/lock.ts";
 import { initProvenanceRecording, flushProvenanceAsync } from "./modules/prov/prov.ts";
 import { initBusLogging } from "./lib/bus.ts";
@@ -33,7 +33,9 @@ const config = readConfigResult().match(
     (c) => c,
     (e) => fail(describeConfigReadError(e)),
 );
-if (initOtel(config.telemetry)) {
+const argv = process.argv.slice(2);
+const offline = isOfflineCommand(cli, argv);
+if (!offline && initOtel(config.telemetry)) {
     addLogStream(createOtelLogStream());
 }
 initBusLogging();
@@ -89,7 +91,7 @@ getLogger("main").info({ argv: process.argv.slice(2) }, "cli start");
 // exits through its own shutdown() and asks its own question (tui/app.launch.tsx).
 // A child that the CLI starts for itself is skipped: nobody reads its output, thus a read there only sends one request
 // for each child.
-const updateRead = isSelfStartedChild(process.argv.slice(2)) ? Promise.resolve(null) : pendingUpdate();
+const updateRead = isSelfStartedChild(argv) || offline ? Promise.resolve(null) : pendingUpdate();
 
 try {
     await cli.parseAsync();

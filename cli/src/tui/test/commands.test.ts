@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUIDv7 } from "bun";
 import { err, errAsync, ok, okAsync } from "neverthrow";
 import { z } from "zod";
+
+import { __setReleaseTrustJsonForTest } from "../../modules/prov/verify_file.ts";
 
 import { GLYPHS } from "../../lib/design_system.ts";
 import { __setClipboardWriterForTest } from "../../lib/clipboard.ts";
@@ -15,12 +21,15 @@ import {
     modelStatusLines,
     openAnalysis,
     pathsToProbe,
+    verifyExportedProvenance,
     type AnalysisDeleteOpts,
     type CommandId,
     type SessionOpts,
 } from "../commands.tsx";
 import type { PausedWork, ResumedWork } from "../../api/paused_work.ts";
 import { buildAnalysis, buildWorkspace } from "../../test_support/builders.ts";
+import { logServiceFixture, writeBundleDir } from "../../test_support/bundle_dir.ts";
+import { writeLegacyExport } from "../../test_support/legacy_export.ts";
 import { sessionOptsDouble, sessionScopeDouble } from "../../test_support/session_doubles.ts";
 import { asStr256 } from "../../lib/types.ts";
 import { DEFAULT_CLIENT_OPTS, type ClientOpts } from "../../client/api.ts";
@@ -278,6 +287,108 @@ describe("palette provenance export", () => {
         expect(await exportProvenanceToFile(ANALYSIS, "provn", answering(200, { path: "/w/provenance.provn" }, seen))).toBe(true);
         expect(seen).toEqual([{ url: "http://server.test/api/v1/analyses/a1/provenance/export", body: { format: "prov-n" } }]);
         expect(currentNotice()).toEqual({ kind: "info", text: "Wrote provn provenance to /w/provenance.provn" });
+    });
+});
+
+describe("palette provenance export verification", () => {
+    const ANALYSIS = buildAnalysis();
+    const tempDirs: string[] = [];
+    let shown: string[] | null = null;
+    const showVerdict = (lines: string[]): void => {
+        shown = lines;
+    };
+
+    beforeEach(() => {
+        shown = null;
+        __resetNoticesForTest();
+    });
+    afterEach(() => {
+        __setReleaseTrustJsonForTest(null);
+        __resetNoticesForTest();
+        for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    });
+
+    function makeTempDir(): string {
+        const dir = join(tmpdir(), `tui-verify-export-${randomUUIDv7()}`);
+        mkdirSync(dir, { recursive: true });
+        tempDirs.push(dir);
+        return dir;
+    }
+
+    function resolvingTo(entry: { path: string | null; degraded: boolean }): ClientOpts {
+        return {
+            discover: () => okAsync({ baseUrl: "http://server.test", token: "t" }),
+            fetch: () =>
+                Promise.resolve(
+                    new Response(JSON.stringify({ entries: [entry] }), {
+                        status: 200,
+                        headers: { "Content-Type": "application/json" },
+                    }),
+                ),
+        };
+    }
+
+    test("missing exported provenance.json warns the user to export first, and unresolved path displays error", async () => {
+        await verifyExportedProvenance(ANALYSIS, showVerdict, resolvingTo({ path: "/tmp/provenance.json", degraded: true }));
+        expect(currentNotice()).toEqual({ kind: "warn", text: "No exported provenance.json found. Export provenance first." });
+
+        await verifyExportedProvenance(ANALYSIS, showVerdict, resolvingTo({ path: null, degraded: false }));
+        expect(currentNotice()).toEqual({ kind: "error", text: "Could not resolve this analysis's output directory." });
+
+        const failingClient: ClientOpts = {
+            discover: () => okAsync({ baseUrl: "http://server.test", token: "t" }),
+            fetch: () => Promise.resolve(new Response('{"error":"internal_error","message":"down"}', { status: 500 })),
+        };
+        await verifyExportedProvenance(ANALYSIS, showVerdict, failingClient);
+        expect(currentNotice()).toEqual({ kind: "error", text: "Could not resolve this analysis's output directory." });
+    });
+
+    test("missing .sig.json sidecar displays a warning notice", async () => {
+        const dir = makeTempDir();
+        const provPath = join(dir, "provenance.json");
+        writeFileSync(provPath, '{"entity":{}}');
+        await verifyExportedProvenance(ANALYSIS, showVerdict, resolvingTo({ path: provPath, degraded: false }));
+        expect(currentNotice()).toEqual({ kind: "warn", text: "No .sig.json attestation found. The export may be unsigned." });
+    });
+
+    test("valid legacy .sig.json shows the honest legacy verdict", async () => {
+        const dir = makeTempDir();
+        const { provPath } = await writeLegacyExport(dir);
+        await verifyExportedProvenance(ANALYSIS, showVerdict, resolvingTo({ path: provPath, degraded: false }));
+        expect(shown?.[0]).toStartWith("Cannot confirm. Integrity only, legacy format, key not bound.");
+        expect(shown?.join("\n")).not.toContain("Trust:");
+    });
+
+    test("tampered legacy export and damaged .sig.json show their reasons", async () => {
+        const dir = makeTempDir();
+        const { provPath, sigPath } = await writeLegacyExport(dir);
+        writeFileSync(provPath, '{"entity":{"tampered":true}}');
+        await verifyExportedProvenance(ANALYSIS, showVerdict, resolvingTo({ path: provPath, degraded: false }));
+        expect(shown?.join("\n")).toContain("LEGACY_DIFFERS");
+
+        writeFileSync(sigPath, "{not valid json");
+        await verifyExportedProvenance(ANALYSIS, showVerdict, resolvingTo({ path: provPath, degraded: false }));
+        expect(shown?.join("\n")).toContain("FILE_UNREADABLE");
+    });
+
+    test("proof bundle reports no-trust as warn, shows a confirmed bundle after its trust source, and reports a corrupt ZIP as error", async () => {
+        const dir = makeTempDir();
+        const bundleDir = join(dir, "bundle");
+        writeBundleDir(bundleDir, logServiceFixture.files);
+
+        await verifyExportedProvenance(ANALYSIS, showVerdict, resolvingTo({ path: bundleDir, degraded: false }));
+        expect(currentNotice()).toEqual({ kind: "warn", text: "Cannot confirm. This release has no trust file yet." });
+
+        __setReleaseTrustJsonForTest(JSON.stringify(logServiceFixture.trust));
+        await verifyExportedProvenance(ANALYSIS, showVerdict, resolvingTo({ path: bundleDir, degraded: false }));
+        expect(shown?.slice(0, 2)).toEqual(["Trust: of this release.", "Confirmed. No receipt was compared."]);
+        expect(shown?.at(-1)).toStartWith("Limit: without a receipt");
+
+        const badZip = join(dir, "corrupt.zip");
+        writeFileSync(badZip, "PK\u0003\u0004 not a zip");
+        await verifyExportedProvenance(ANALYSIS, showVerdict, resolvingTo({ path: badZip, degraded: false }));
+        expect(currentNotice()?.kind).toBe("error");
+        expect(currentNotice()?.text).toContain("Could not read bundle archive");
     });
 });
 

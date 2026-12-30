@@ -75,8 +75,8 @@ function sourceSelector(pattern: RegExp): string {
 // The allow lists are the pure code of the client, from the boundary inventory: the harness
 // contracts (`toChatFrame`, `applyChatFrame`, `checkChatPart`, the chat and part types), the pure
 // profile view (`profileCaveats`, `profileDimensions`), `planToDag`, and the part readers of
-// `chat_printer.ts`. The one allowed module that does I/O is `prov/verify_file.ts`: it reads only an
-// exported provenance file and its attestation on the machine of the client. A test file is in
+// `chat_printer.ts`. The one allowed module that does I/O is `prov/verify_file.ts`: it reads only
+// the export, the trust file, and the receipts that the person names on the machine of the client. A test file is in
 // scope: a TUI test drives the client, not the server state.
 const clientBoundaryBans = [
     {

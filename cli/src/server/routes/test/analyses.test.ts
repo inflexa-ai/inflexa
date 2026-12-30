@@ -1631,7 +1631,9 @@ describe("DELETE {A} — the ordered delete", () => {
             expect(target.steps).toEqual(["flush", "purge", "delete-row", "remove-farm"]);
             expect(getAnalysis(target.analysis.id)._unsafeUnwrap()).toBeNull();
             expect(readFileSync(exportPath, "utf8")).toBe(HISTORY);
-            expect(await verifyExportFile(exportPath)).toMatchObject({ status: "valid" });
+            const verified = (await verifyExportFile(exportPath))._unsafeUnwrap();
+            expect(verified.kind).toBe("legacy");
+            if (verified.kind === "legacy") expect(verified.verdict.results.bytes.reasons.map((r) => r.code)).toEqual(["LEGACY_FORMAT"]);
             target.plugIn();
             expect(readdirSync(target.folder)).toEqual(["result.csv"]);
         });
@@ -1647,7 +1649,9 @@ describe("DELETE {A} — the ordered delete", () => {
                 export: "written",
                 exportPath,
             });
-            expect(await verifyExportFile(exportPath)).toMatchObject({ status: "valid" });
+            const verified = (await verifyExportFile(exportPath))._unsafeUnwrap();
+            expect(verified.kind).toBe("legacy");
+            if (verified.kind === "legacy") expect(verified.verdict.results.bytes.reasons.map((r) => r.code)).toEqual(["LEGACY_FORMAT"]);
             expect(statSync(dirname(exportPath)).mode & 0o777).toBe(0o700);
         });
 
