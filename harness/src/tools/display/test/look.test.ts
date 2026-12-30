@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +17,9 @@ import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolResultImages } from "../../define-tool.js";
 import { messageWith, NO_REGIONS, projectFiles, writeFiles } from "../__fixtures__/open-view.js";
 import { createLookTool } from "../look.js";
+
+// The product stops a drawing after 50 s, thus a slow machine must not fail a drawing that the product permits.
+setDefaultTimeout(60_000);
 
 let root: string;
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#ff0000"/></svg>';

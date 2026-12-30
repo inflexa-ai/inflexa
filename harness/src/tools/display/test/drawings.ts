@@ -1,4 +1,4 @@
-import { afterAll, expect } from "bun:test";
+import { afterAll, expect, setDefaultTimeout } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -112,6 +112,8 @@ export function drawingFolder(): {
     readonly drawnCard: (view: ViewText, title?: string, messages?: readonly ModelMessage[]) => Promise<Drawn>;
     readonly writeCase: (figure: FigureCase) => Promise<void>;
 } {
+    // The product stops a drawing after 50 s, thus a slow machine must not fail a drawing that the product permits.
+    setDefaultTimeout(60_000);
     const root = mkdtempSync(join(tmpdir(), "draw-view-"));
     afterAll(async () => {
         await rm(root, { recursive: true, force: true });
