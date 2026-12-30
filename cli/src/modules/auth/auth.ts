@@ -230,46 +230,58 @@ function isAuthTempName(entry: string, name: string): boolean {
     return entry === `${name}.tmp` || (entry.startsWith(`${name}.`) && entry.endsWith(".tmp"));
 }
 
-/** True when the auth folder holds any leftover auth temp file. Missing or unreadable folders return false. */
-export function hasAuthTempFiles(): boolean {
+/** Whether the auth folder holds any leftover auth temp file. A missing folder returns `false`. */
+export function hasAuthTempFiles(): Result<boolean, AuthError> {
     const dir = dirname(env.authPath);
     const name = basename(env.authPath);
-    const entries = Result.fromThrowable(
-        () => readdirSync(dir),
-        () => [],
-    )().unwrapOr([]);
-    return entries.some((entry) => isAuthTempName(entry, name));
+    try {
+        return ok(readdirSync(dir).some((entry) => isAuthTempName(entry, name)));
+    } catch (cause) {
+        if (errnoCode(cause) === "ENOENT") return ok(false);
+        return err({ type: "token_write_failed", cause });
+    }
 }
 
 /**
- * Best-effort sweep of leftover auth temp files. Holding the refresh lock excludes any live refresh writer, so
- * refresh temp files go at any age; login and legacy temp files only go once older than {@link LOCK_STALE_MS}.
+ * Sweep leftover auth temp files. Only a verified live refresh lock removes refresh temp files at any age; login and
+ * legacy temp files only go once older than {@link LOCK_STALE_MS}. Every matching file is attempted so one bad entry
+ * never stops cleanup of the rest; the first non-ENOENT error is returned.
  */
-export function sweepAuthTempFiles(holdingRefreshLock: boolean): void {
+export function sweepAuthTempFiles(owner?: RefreshLock): Result<void, AuthError> {
     const dir = dirname(env.authPath);
     const name = basename(env.authPath);
     const refreshPrefix = `${name}.refresh.`;
     const cutoff = Date.now() - LOCK_STALE_MS;
-    const entries = Result.fromThrowable(
-        () => readdirSync(dir),
-        () => [],
-    )().unwrapOr([]);
+    const ownsRefreshLock = owner !== undefined && holdsRefreshLock(owner).unwrapOr(false);
+    let entries: string[];
+    try {
+        entries = readdirSync(dir);
+    } catch (cause) {
+        if (errnoCode(cause) === "ENOENT") return ok(undefined);
+        return err({ type: "token_write_failed", cause });
+    }
+    let firstFailure: unknown = undefined;
     for (const entry of entries) {
         if (!isAuthTempName(entry, name)) continue;
         const candidate = join(dir, entry);
-        const isOwnedRefresh = holdingRefreshLock && entry.startsWith(refreshPrefix);
+        const isOwnedRefresh = ownsRefreshLock && entry.startsWith(refreshPrefix);
         if (!isOwnedRefresh) {
-            const stats = Result.fromThrowable(
-                () => statSync(candidate),
-                () => null,
-            )().unwrapOr(null);
-            if (stats === null || !stats.isFile() || stats.mtimeMs >= cutoff) continue;
+            try {
+                const stats = statSync(candidate);
+                if (!stats.isFile() || stats.mtimeMs >= cutoff) continue;
+            } catch (cause) {
+                if (errnoCode(cause) === "ENOENT") continue;
+                firstFailure ??= cause;
+                continue;
+            }
         }
-        Result.fromThrowable(
-            () => rmSync(candidate, { force: true }),
-            () => undefined,
-        )().unwrapOr(undefined);
+        try {
+            rmSync(candidate, { force: true });
+        } catch (cause) {
+            if (errnoCode(cause) !== "ENOENT") firstFailure ??= cause;
+        }
     }
+    return firstFailure === undefined ? ok(undefined) : err({ type: "token_write_failed", cause: firstFailure });
 }
 
 /**
@@ -295,7 +307,6 @@ export function saveAuth(auth: StoredAuth, owner?: RefreshLock): Result<void, Au
     };
     return Result.fromThrowable(() => {
         mkdirSync(dirname(env.authPath), { recursive: true });
-        sweepAuthTempFiles(owner !== undefined);
         // Write-then-rename keeps the update atomic: with refresh token
         // rotation, a partially written file would strand a dead token
         // and force a re-login.
@@ -309,18 +320,24 @@ export function saveAuth(auth: StoredAuth, owner?: RefreshLock): Result<void, Au
                 err({ type: "refresh_failed", detail: "a different inflexa process took over the lock of the session while this refresh waited for Auth0" }),
             );
         })
+        .map(() => {
+            // A leftover temp file does not invalidate the newly renamed auth.json; sign-out reports any file that stays.
+            sweepAuthTempFiles(owner).match(
+                () => undefined,
+                () => undefined,
+            );
+        })
         .mapErr(cleanup);
 }
 
-export function deleteAuth(holdingRefreshLock = false): Result<void, AuthError> {
+export function deleteAuth(owner?: RefreshLock): Result<void, AuthError> {
     const removed = Result.fromThrowable(
         // force: a missing file is fine — logout is idempotent.
         () => rmSync(env.authPath, { force: true }),
         (cause): AuthError => ({ type: "token_write_failed", cause }),
     )();
     if (removed.isErr()) return removed;
-    sweepAuthTempFiles(holdingRefreshLock);
-    return ok(undefined);
+    return sweepAuthTempFiles(owner);
 }
 
 function trustedVerificationUri(uri: string, domain: string): string | null {
@@ -536,8 +553,8 @@ function refreshLockPath(): string {
 /**
  * Acquires an exclusive advisory lock by atomically creating the lock file
  * (`wx` = O_EXCL). On contention, a lock whose holder process is gone is
- * reclaimed; otherwise we spin until it frees up or the wait budget elapses. Each caller locks only after loadAuth found auth.json or
- * could not read it, thus a missing parent folder is an `io_failed`, not a wait.
+ * reclaimed; otherwise we spin until it frees up or the wait budget elapses. Each caller locks only after loadAuth found auth.json,
+ * could not read it, or found a leftover auth temp file, thus a missing parent folder is an `io_failed`, not a wait.
  * The record is the identity of this process plus a fresh token, unique for each
  * acquisition, also for two in one process; the save and the release compare it
  * to confirm we still own the lock.

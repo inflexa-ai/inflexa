@@ -538,7 +538,7 @@ describe("bounded Auth0 answers", () => {
     test("saveAuth uses a fresh private temp file and deleteAuth sweeps stale temp files", async () => {
         const { chmodSync, existsSync, statSync, utimesSync } = await import("node:fs");
         const { env } = await import("../../../lib/env.ts");
-        const { deleteAuth, saveAuth } = await import("../auth.ts");
+        const { deleteAuth, saveAuth, withRefreshLock } = await import("../auth.ts");
         const staleTmp = env.authPath + ".tmp";
         const staleLoginTmp = env.authPath + ".login.01900000-0000-7000-8000-000000000000.tmp";
         const freshLoginTmp = env.authPath + ".login.01900000-0000-7000-8000-000000000001.tmp";
@@ -559,8 +559,12 @@ describe("bounded Auth0 answers", () => {
             expect(existsSync(staleLoginTmp)).toBe(false);
             expect(existsSync(freshLoginTmp)).toBe(true);
             expect(existsSync(freshRefreshTmp)).toBe(true);
-            deleteAuth(true)._unsafeUnwrap();
+            // Without a verified held lock, even a young refresh temp file stays.
+            deleteAuth({ record: "stale-lock" })._unsafeUnwrap();
             expect(existsSync(env.authPath)).toBe(false);
+            expect(existsSync(freshRefreshTmp)).toBe(true);
+            // With the real held lock, the refresh temp file goes while the young login temp file stays.
+            (await withRefreshLock((lock) => Promise.resolve(deleteAuth(lock))))._unsafeUnwrap()._unsafeUnwrap();
             expect(existsSync(freshRefreshTmp)).toBe(false);
             expect(existsSync(freshLoginTmp)).toBe(true);
         } finally {
@@ -569,6 +573,29 @@ describe("bounded Auth0 answers", () => {
             rmSync(freshLoginTmp, { force: true });
             rmSync(freshRefreshTmp, { force: true });
             rmSync(env.authPath, { force: true });
+        }
+    });
+
+    test("deleteAuth reports token_write_failed when a stale temp file cannot be deleted", async () => {
+        const { chmodSync, existsSync, utimesSync } = await import("node:fs");
+        const { env } = await import("../../../lib/env.ts");
+        const { deleteAuth } = await import("../auth.ts");
+        const dir = dirname(env.authPath);
+        const staleTmp = `${env.authPath}.login.01900000-0000-7000-8000-000000000099.tmp`;
+        const oldTime = new Date(Date.now() - 60_000);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(staleTmp, "locked", { mode: 0o600 });
+        utimesSync(staleTmp, oldTime, oldTime);
+        chmodSync(dir, 0o555);
+        try {
+            const result = deleteAuth();
+            if (process.getuid?.() !== 0) {
+                expect(result._unsafeUnwrapErr().type).toBe("token_write_failed");
+                expect(existsSync(staleTmp)).toBe(true);
+            }
+        } finally {
+            chmodSync(dir, 0o755);
+            rmSync(staleTmp, { force: true });
         }
     });
 });
