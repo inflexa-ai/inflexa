@@ -611,6 +611,22 @@ The run stream MUST deliver the parts of the harness run-event reader, and it MU
 - **WHEN** a client cancels a run that a second client streams
 - **THEN** the second client gets a `data-run-failed` part with the reason `canceled`, and the stream closes
 
+### Requirement: The chat API carries the view contract of the harness
+
+The local chat API MUST use the view contract of the harness for message references and card parts. The API version stays the same.
+
+#### Scenario: A message describes compared views
+
+- **GIVEN** a client sends a view reference with a second side and matched columns
+- **WHEN** the server accepts the message at `POST {T}/chat`
+- **THEN** the turn gets the comparison, the Kaplan–Meier roles `event`, `eventIs`, and `subject`, and the `chosen` roles, including an explicit null column
+
+#### Scenario: A card opens a second file view
+
+- **GIVEN** the harness emits a card with a `beside` view
+- **WHEN** a client reads `GET {T}/stream`
+- **THEN** the card frame carries the second view and its link setting
+
 ### Requirement: A message gets a 202 answer and no stream
 
 `POST {T}/chat` with `{messageId, message}` MUST give the message to the chat turns of the harness. The client makes the message id. The answer MUST be 202 with `{messageId, turnId, disposition}`, and it MUST carry no frame. The disposition is `started` when the message opened a turn. It is `queued` when the message went into the inbox of the turn that runs.
