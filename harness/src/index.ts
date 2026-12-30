@@ -172,6 +172,8 @@ export type {
     ArtifactRegistrationInput,
     ArtifactSyncInput,
     ExternalRegistrationResult,
+    ReadsRecord,
+    ReceivedFile,
     StepQuestion,
     StepResult,
     StepResults,

@@ -112,7 +112,7 @@ describe("WorkspaceMutator provenance recording", () => {
         const path = `${folder}/work/x.csv`;
         const now = await lookAtFiles([path]);
         expect(now[path]).toStartWith("file:");
-        expect(presentAt(collector.getActs(), 0).looks?.[path]).toBe(now[path]);
+        expect(collector.getActs()).toMatchObject([{ kind: "tool_write", looks: { [path]: now[path] } }]);
     });
 
     test("out_of_scope and out_of_prefix writes record nothing", async () => {

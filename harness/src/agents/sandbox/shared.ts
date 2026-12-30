@@ -295,6 +295,7 @@ export function createSandboxAgent(deps: SandboxAgentDeps, spec: SandboxAgentSpe
                       workspaceFs: deps.workspaceFs,
                       pool: deps.pool,
                       workingDir: toSandboxPath(deps.step.workspaceRoot, deps.step.analysisId, deps.step.allowedWritePrefix),
+                      lineage: readLineage,
                   }),
               ]
             : []),

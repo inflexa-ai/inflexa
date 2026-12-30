@@ -5,14 +5,15 @@
 
 import { posix } from "node:path";
 
-import type { ProvFileIdentity, ProvFileVersion, ProvReadFacts, ProvReadRanges } from "@inflexa-ai/prov-kernel";
+import type { ProvFileIdentity, ProvFileVersion, ProvReadFacts } from "@inflexa-ai/prov-kernel";
 import { z } from "zod";
 
 import type { DownloadSource } from "../downloads/source.js";
 import { CONVERSATION_SESSIONS_ROOT } from "../lib/session-dirs.js";
 import { isUuid } from "../lib/uuid.js";
-import { isSafeId, REPORT_SESSIONS_ROOT, RUNS_ROOT } from "../workspace/paths.js";
-import type { ProjectView } from "../workspace/project-view.js";
+import { PATH_MAX_BYTES } from "../state/file-rows.js";
+import { isPrivate, isSafeId, REPORT_SESSIONS_ROOT, RUNS_ROOT } from "../workspace/paths.js";
+import type { PlacedAnalysis } from "../workspace/project-view.js";
 import { parseReadPath } from "../workspace/read-access.js";
 
 /** The form of each hash of the harness. Uppercase hex is not one, because two spellings of one hash are two names. */
@@ -25,63 +26,98 @@ export type WrittenFile = NamedFile & { readonly hash: Sha256; readonly size: nu
 export type DownloadedFile = NamedFile & { readonly size: number; readonly source: DownloadSource };
 export type FileRead = NamedFile & { readonly read: ProvReadFacts; readonly download?: DownloadSource };
 
-/** A path in the tree of an analysis, or the canonical `/project/...` path of a file of the project. */
-export type FilePlace = { readonly analysisId?: string; readonly path: string };
+/** A path in the tree of an analysis, or the canonical `/project/...` path of a file of the project. `isRecord`: it is in the records of the harness. */
+export type FilePlace = { readonly analysisId?: string; readonly path: string; readonly isRecord?: boolean };
 
 /** The run that made a file, from its path in the tree of its analysis. */
 function runOf(path: string): string | undefined {
-    const [root, runId, ...rest] = path.split("/");
-    return root === RUNS_ROOT && runId !== undefined && isUuid(runId) && rest.length > 0 ? runId : undefined;
+    const [root, runId, file] = path.split("/", 3);
+    return root === RUNS_ROOT && runId !== undefined && isUuid(runId) && file !== undefined ? runId : undefined;
 }
 
-/** Whether a path is in a folder of the harness. `reports/` is a usual name for a folder of a person. */
+/** Whether a path with these first segments is in a folder of the harness. `reports/` is a usual name for a folder of a person. */
+function isHarnessStart(root?: string, id?: string, file?: string): boolean {
+    if (id === undefined || file === undefined) return false;
+    return root === RUNS_ROOT ? isUuid(id) : (root === REPORT_SESSIONS_ROOT || root === CONVERSATION_SESSIONS_ROOT) && isSafeId(id);
+}
+
 function isOfHarness(path: string): boolean {
-    const [root, session, ...rest] = path.split("/");
-    const isOfSession = (root === REPORT_SESSIONS_ROOT || root === CONVERSATION_SESSIONS_ROOT) && session !== undefined && isSafeId(session) && rest.length > 0;
-    return isOfSession || runOf(path) !== undefined;
+    return isHarnessStart(...path.split("/", 3));
 }
 
 /**
- * The place of a path that a session of `analysisId` read. A relative path starts at the root of the analysis. `null` for a
- * path in no analysis and in no source folder, for example `/usr/lib/x.py`: the id of an analysis in a log is a UUID. The
- * view must name each analysis whose output folder holds the path, because the list of the siblings has a limit.
+ * Each folder of an index root that can be the output folder of an analysis with the file at `path`, a path below the index root. No view names a folder with a longer path than an item can have. Thus a path of many thousand folders, which a
+ * program in the sandbox can report, gives only some.
  */
-export function placeOf(path: string, analysisId: string, view: Pick<ProjectView, "output" | "siblings">): FilePlace | null {
-    const canonical = posix.resolve("/", analysisId, path);
-    const parsed = parseReadPath(canonical);
-    switch (parsed.kind) {
-        case "tree":
-            return isUuid(parsed.id) && parsed.rest !== "" ? { analysisId: parsed.id, path: parsed.rest } : null;
-        case "index_root":
-            if (parsed.rest === "") return null;
-            return makerOf(parsed.indexRootId, parsed.rest, [{ analysisId, output: view.output }, ...view.siblings]) ?? { path: canonical };
-        case "relative":
-        case "project_root":
-        case "refused":
-            return null;
-        default: {
-            const exhaustive: never = parsed;
-            return exhaustive;
-        }
+export function possibleOutputFolders(path: string): string[] {
+    const segments = path.split("/");
+    const folders: string[] = [];
+    let length = -1;
+    for (let count = 0; count < segments.length && length <= PATH_MAX_BYTES; count++) {
+        if (isHarnessStart(segments[count], segments[count + 1], segments[count + 2])) folders.push(path.slice(0, Math.max(length, 0)));
+        length += (segments[count] ?? "").length + 1;
     }
+    return folders;
 }
 
-/** The analysis whose output folder holds a file of an index root. The inner one of two folders wins, and two analyses with one folder give none. */
-function makerOf(
-    indexRootId: string,
-    path: string,
-    analyses: readonly Pick<ProjectView["siblings"][number], "analysisId" | "output">[],
-): FilePlace | undefined {
-    const holders = analyses.flatMap(({ analysisId, output }) => {
-        if (output === null || output.indexRootId !== indexRootId) return [];
-        const folder = output.folder === "" ? "" : `${output.folder}/`;
-        return path.startsWith(folder) ? [{ analysisId, folder }] : [];
-    });
-    const longest = Math.max(...holders.map(({ folder }) => folder.length));
-    const [holder, other] = holders.filter(({ folder }) => folder.length === longest);
-    if (holder === undefined || other !== undefined) return undefined;
-    const own = path.slice(longest);
-    return isOfHarness(own) ? { analysisId: holder.analysisId, path: own } : undefined;
+/**
+ * Gives the place of each path that a session of `analysisId` read. A relative path starts at the root of the analysis. `null` for a
+ * path in no analysis and in no source folder, for example `/usr/lib/x.py`: the id of an analysis in a log is a UUID.
+ * `analyses` must name each analysis whose output folder holds the path, also the own one: the siblings of a view have a limit.
+ */
+export function placesOf(analysisId: string, analyses: readonly PlacedAnalysis[]): (path: string) => FilePlace | null {
+    const makerOf = makersOf(analyses);
+    return (path) => {
+        const canonical = posix.resolve("/", analysisId, path);
+        const parsed = parseReadPath(canonical);
+        switch (parsed.kind) {
+            case "tree":
+                return isUuid(parsed.id) && parsed.rest !== ""
+                    ? { analysisId: parsed.id, path: parsed.rest, isRecord: isPrivate(parsed.rest) || undefined }
+                    : null;
+            case "index_root": {
+                if (parsed.rest === "") return null;
+                const made = makerOf(parsed.indexRootId, parsed.rest);
+                if (made !== undefined && isOfHarness(made.path)) return made;
+                return { path: canonical, isRecord: isPrivate(parsed.rest) || (made !== undefined && isPrivate(made.path)) || undefined };
+            }
+            case "relative":
+            case "project_root":
+            case "refused":
+                return null;
+            default: {
+                const exhaustive: never = parsed;
+                return exhaustive;
+            }
+        }
+    };
+}
+
+/**
+ * Gives the analysis whose output folder holds a file of an index root, and the path of the file below the folder. The inner one of
+ * two folders wins, and two analyses with one folder give none.
+ */
+function makersOf(
+    analyses: readonly PlacedAnalysis[],
+): (indexRootId: string, path: string) => { readonly analysisId: string; readonly path: string } | undefined {
+    const byRoot = new Map<string, Map<string, string | null>>();
+    for (const { analysisId, output } of analyses) {
+        if (output === null) continue;
+        const folders = byRoot.get(output.indexRootId) ?? new Map<string, string | null>();
+        folders.set(output.folder, folders.has(output.folder) ? null : analysisId);
+        byRoot.set(output.indexRootId, folders);
+    }
+    // A look at each length and not at each folder: a project can have thousands of analyses, and a step can read many thousand files.
+    const lengths = new Map([...byRoot].map(([id, folders]) => [id, [...new Set([...folders.keys()].map(({ length }) => length))].sort((a, b) => b - a)]));
+    return (indexRootId, path) => {
+        for (const length of lengths.get(indexRootId) ?? []) {
+            if (length > 0 && path.charAt(length) !== "/") continue;
+            const analysisId = byRoot.get(indexRootId)?.get(path.slice(0, length));
+            if (analysisId === undefined) continue;
+            return analysisId === null ? undefined : { analysisId, path: path.slice(length === 0 ? 0 : length + 1) };
+        }
+        return undefined;
+    };
 }
 
 /** The harness knows the bytes of a file with no version and of one with its own hash, thus the run in the path made them. */
@@ -96,8 +132,6 @@ function named({ analysisId, path }: FilePlace, version: ProvFileVersion | undef
 /** What a reader received. `version` is the opaque text of the host, and `null` when the host gave none. No other value changes a name. */
 export type Received = {
     readonly version: string | null;
-    readonly ranges?: ProvReadRanges;
-    readonly digest?: string;
     readonly download?: DownloadSource;
 };
 
@@ -119,17 +153,14 @@ type ItemOfFile = {
     /** The path of the item. */
     readonly item: string;
     readonly hash: string | null;
-    readonly sizeBytes: number;
+    readonly sizeBytes: number | null;
 };
 type ReadBytes =
     /** A read of a file that another step, another call, or a person left. */
     | {
           readonly kind: "read";
-          /**
-           * The written item of the place, from before the read. `none`: the place has no item, and it is in no step, or its step ended
-           * before the read. `not-ended`: nobody can show that the step ended, thus it can write the file again.
-           */
-          readonly item: ItemOfFile | "none" | "not-ended";
+          /** The written item that speaks for the bytes of the read. `null`: the place has none, or its step can write the file again. */
+          readonly item: ItemOfFile | null;
           /** `null` when the host gave no size. */
           readonly size: number | null;
           readonly received: Received;
@@ -159,12 +190,11 @@ export function fileOf(place: FilePlace, bytes: Bytes): WrittenFile | Downloaded
         case "read": {
             const { item, size, received, reader } = bytes;
             // The item of a dataset has the size of its folder, thus a member has nothing to compare.
-            const written = typeof item === "string" ? undefined : item;
-            const isMember = written !== undefined && written.item !== place.path;
-            const isReplaced = written !== undefined && !isMember && size !== null && size !== written.sizeBytes;
-            const hash = isMember ? undefined : Sha256Schema.safeParse(written?.hash).data;
-            const isLast = item !== "not-ended" && !isReplaced;
-            if (isLast && (hash !== undefined || runOf(place.path) !== undefined)) return { ...ownFile(place, hash, isLast), ...factsOf(received) };
+            const isMember = item !== null && item.item !== place.path;
+            const isReplaced = item !== null && !isMember && size !== null && item.sizeBytes !== null && size !== item.sizeBytes;
+            const hash = isMember ? undefined : Sha256Schema.safeParse(item?.hash).data;
+            const isNamed = item !== null && !isReplaced && (hash !== undefined || runOf(place.path) !== undefined);
+            if (isNamed) return { ...ownFile(place, hash, true), ...factsOf(received) };
             if (received.version === null) return fileOf(place, { kind: "unidentified", reason: "no-version", received, reader });
             return { ...named(place, `version:${received.version}`), ...factsOf(received) };
         }
@@ -180,8 +210,8 @@ function ownFile(place: FilePlace, hash: Sha256 | undefined, isLast: boolean): N
     return named(place, isLast && runOf(place.path) !== undefined ? undefined : hash, hash);
 }
 
-function factsOf({ version, ranges, digest, download }: Received, unidentified?: string): Pick<FileRead, "read" | "download"> {
-    return { read: { version: version === null ? undefined : `version:${version}`, ranges, digest, unidentified }, download };
+function factsOf({ version, download }: Received, unidentified?: string): Pick<FileRead, "read" | "download"> {
+    return { read: { version: version === null ? undefined : `version:${version}`, unidentified }, download };
 }
 
 /** What a file is to its reader. Its name decides it, thus one file never has two sources in a document. */

@@ -6,7 +6,7 @@ import { ResultAsync } from "neverthrow";
 
 import type { Logger } from "../lib/logger.js";
 import { unwrapOrThrow } from "../lib/result.js";
-import type { CommandAct, FileUse, StepAct } from "../provenance/collector.js";
+import type { CommandAct, FileUse, StepAct, ToolWriteAct } from "../provenance/collector.js";
 import { callKeyOf } from "../provenance/event-id.js";
 import type { ProvFact } from "../provenance/event-map.js";
 import { fileOf, type FileRead, type NamedFile, type Received, type Sha256, Sha256Schema, type WrittenFile } from "../provenance/file-name.js";
@@ -14,6 +14,7 @@ import type { ProvFactKeeper } from "../provenance/recorder.js";
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
 import type { FileLook, FileLooks, LookAtFiles } from "../workspace/file-looks.js";
 import { runStepDir } from "../workspace/paths.js";
+import { nameReads, type StepReads, type StepReadsArgs, type StepReadsDeps } from "./step-reads.js";
 
 type StepPlace = { readonly analysisId: string; readonly runId: string; readonly stepId: string };
 
@@ -22,6 +23,8 @@ const NO_VERSION: Received = { version: null };
 
 /** The layers that see the open of a file for a read. `inotify` also reports the open of a write, and R opens a file for the two through `file()`. */
 const READ_LAYERS: ReadonlySet<string> = new Set(["preload", "python"]);
+
+const NO_FILES = { reads: [], writes: [] } as const;
 
 const keyOf = (path: string, what: string): string => `${path}\0${what}`;
 const isFile = (look: FileLook | undefined): look is `file:${string}` => look !== undefined && look !== "folder" && look !== "gone";
@@ -32,14 +35,20 @@ const isOfCommand = (layers: readonly string[]): boolean => layers.some((layer) 
 
 /**
  * The facts of what a step made, in the order of its acts. `results` are the files that have an item, each with the hash of its bytes,
- * and their paths are relative to the folder of the step. `lastLooks` is what was at them after the hashes. An input of a command is a
- * file of its own step.
+ * and their paths are relative to the folder of the step. `lastLooks` is what was at them after the hashes. `outside` has the names of
+ * the files that are not in the folder of the step. A file of the own step that a read tool read is no input of the step.
  *
  * Each claim needs a proof: that a command read no file, which bytes it read, and that it made a file. Two equal looks at one path show
  * that nobody changed the file between them. The silence of a capture shows nothing, because it misses changes, and a program of an
  * earlier command can write at each time. With no proof, the fact says that nobody knows.
  */
-export function stepFacts(step: StepPlace, acts: readonly StepAct[], results: readonly ArtifactManifestEntry[], lastLooks: FileLooks): ProvFact[] {
+export function stepFacts(
+    step: StepPlace,
+    acts: readonly StepAct[],
+    results: readonly ArtifactManifestEntry[],
+    lastLooks: FileLooks,
+    outside: StepReads,
+): ProvFact[] {
     const { analysisId, runId, stepId } = step;
     const stepDir = `${runStepDir(runId, stepId)}/`;
     const lastOf = new Map(
@@ -52,7 +61,7 @@ export function stepFacts(step: StepPlace, acts: readonly StepAct[], results: re
     const hashOf = new Map<string, Sha256>();
     for (const [path, { hash, look }] of lastOf) if (isFile(look)) hashOf.set(keyOf(path, look), hash);
     /** The first call that wrote some bytes at a path is their writer, because a fact has the name of its file. */
-    const toolOf = new Map<string, StepAct>();
+    const toolOf = new Map<string, ToolWriteAct>();
     for (const act of acts) {
         if (act.kind !== "tool_write") continue;
         const hash = Sha256Schema.parse(act.hash);
@@ -127,8 +136,9 @@ export function stepFacts(step: StepPlace, acts: readonly StepAct[], results: re
     const ofCommands = new Set<string>();
     const commandFacts = (act: CommandAct, index: number): ProvFact[] => {
         const { callId, by, command, args, exitCode, durationMs, files, looks } = act;
-        const writes = new Map((files?.writes ?? []).flatMap(({ path, layers }) => (path.startsWith(stepDir) ? [[path, layers]] : [])));
-        const reads = (files?.reads ?? []).filter(({ path }) => path.startsWith(stepDir));
+        const known = typeof files === "string" ? NO_FILES : files;
+        const writes = new Map(known.writes.flatMap(({ path, layers }) => (path.startsWith(stepDir) ? [[path, layers]] : [])));
+        const reads = known.reads.filter(({ path }) => path.startsWith(stepDir));
         const ownWrites = [...writes].flatMap(([path, layers]) => (isOfCommand(layers) ? [path] : []));
         for (const path of writes.keys()) writtenAt.set(path, index);
         for (const path of ownWrites) {
@@ -138,9 +148,11 @@ export function stepFacts(step: StepPlace, acts: readonly StepAct[], results: re
             if (isFile(look) && lastSeen.get(path)?.look === look) doubtful.add(keyOf(path, look));
         }
         // The path of the script is a word of the command line, thus a guess: `echo 1 > a.py` runs no script, and a URL can hold a password.
-        const script = files?.reads.some((read) => read.path === act.scriptPath && isReadByHook(read)) === true ? act.scriptPath : undefined;
-        const inputs = reads.flatMap((read) => readOf(read, act, writes, script));
-        const watched = new Set([...reads, ...(files?.writes ?? [])].flatMap(({ path, layers }) => (layers.includes("inotify") ? [path] : [])));
+        const script = known.reads.some((read) => read.path === act.scriptPath && isReadByHook(read)) ? act.scriptPath : undefined;
+        const inputs = known.reads.flatMap((read) =>
+            read.path.startsWith(stepDir) ? readOf(read, act, writes, script) : (outside.inputs.get(read.path) ?? []),
+        );
+        const watched = new Set([...reads, ...known.writes].flatMap(({ path, layers }) => (layers.includes("inotify") ? [path] : [])));
         const outputs = ownWrites.flatMap((path) => {
             const last = lastOf.get(path);
             if (last === undefined || !isFile(last.look) || last.look !== looks?.[path]) return [];
@@ -177,6 +189,7 @@ export function stepFacts(step: StepPlace, acts: readonly StepAct[], results: re
 
     const facts = acts.flatMap((act, index): ProvFact[] => {
         if (act.kind === "command") return commandFacts(act, index);
+        if (act.kind === "tool_read") return [];
         const { callId, by, tool, template, path, size, looks } = act;
         const hash = Sha256Schema.parse(act.hash);
         see(index, [path], looks);
@@ -187,6 +200,7 @@ export function stepFacts(step: StepPlace, acts: readonly StepAct[], results: re
     return [
         ...facts,
         ...byNobody.map(([path, { hash, size }]): ProvFact => ({ type: "step_file_written", ...step, file: written(path, hash, size), by: "step" })),
+        ...outside.files.map((file): ProvFact => ({ type: "step_file_read", ...step, file })),
     ];
 }
 
@@ -195,26 +209,35 @@ function nameOf({ path, hash, identity }: WrittenFile): NamedFile {
 }
 
 /**
- * Keep the facts of a step whose registration succeeded. An error of the recorder says that the harness stops, thus the step must not
- * end. A defect of the facts must not cost the step its results: then the log has only the end of the step.
+ * Keep the facts of a step whose registration succeeded, and then `step_reads`. A second execution can get other answers, thus it
+ * keeps nothing when the log has this word. An error of the recorder says that the harness stops, thus the step must not end. A defect
+ * of the facts must not cost the step its results: then the log says that it has no facts of the step.
  */
 export async function keepStepFacts(
-    { recorder, lookAtFiles, logger }: { readonly recorder?: ProvFactKeeper; readonly lookAtFiles?: LookAtFiles; readonly logger: Logger },
-    step: StepPlace,
-    acts: readonly StepAct[],
-    results: readonly ArtifactManifestEntry[],
+    deps: Omit<StepReadsDeps, "logger"> & { readonly recorder?: ProvFactKeeper; readonly lookAtFiles?: LookAtFiles; readonly logger: Logger },
+    { results, ...args }: StepReadsArgs & { readonly results: readonly ArtifactManifestEntry[] },
 ): Promise<void> {
+    const { recorder, lookAtFiles, logger } = deps;
     if (recorder === undefined) return;
+    const { acts } = args;
+    const { resourceId: analysisId, runId, stepId } = args.step;
+    const step = { analysisId, runId, stepId };
+
     const named = new Set(
-        acts.flatMap((act) => (act.kind === "tool_write" ? [act.path] : (act.files?.writes ?? []).concat(act.files?.reads ?? []).map(({ path }) => path))),
+        acts.flatMap((act) => {
+            if (act.kind !== "command") return [act.path];
+            return typeof act.files === "string" ? [] : [...act.files.writes, ...act.files.reads].map(({ path }) => path);
+        }),
     );
-    const stepDir = runStepDir(step.runId, step.stepId);
+    const stepDir = runStepDir(runId, stepId);
     const lookedAt = results.map(({ path }) => `${stepDir}/${path}`).filter((path) => named.has(path));
-    const made = async (): Promise<ProvFact[]> => stepFacts(step, acts, results, (await lookAtFiles?.(lookedAt)) ?? {});
-    const facts = await ResultAsync.fromPromise(made(), (cause) => cause);
-    if (facts.isErr()) {
-        logger.error("the provenance log gets no file and no command of a step, because its facts cannot be made", logger.errorFields(facts.error));
-        return;
-    }
-    unwrapOrThrow(await recorder.record(facts.value));
+    const make = async (): Promise<{ facts: ProvFact[]; reads: string }> => {
+        const lastLooks = (await lookAtFiles?.(lookedAt)) ?? {};
+        const outside = await nameReads(deps, args);
+        return { facts: stepFacts(step, acts, results, lastLooks, outside), reads: outside.record };
+    };
+    const made = await ResultAsync.fromPromise(make(), (cause) => cause);
+    if (made.isErr()) logger.error("the facts of a step cannot be made, thus the provenance log only says that it has none", logger.errorFields(made.error));
+    const { facts, reads } = made.unwrapOr({ facts: [], reads: "no-facts" });
+    unwrapOrThrow(await recorder.recordOnce(facts, { type: "step_reads", ...step, reads }));
 }

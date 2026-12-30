@@ -1,6 +1,6 @@
 import { buildInflatingPdf, buildPdf } from "../../../lib/test/pdf-fixture.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,7 @@ import { okAsync } from "neverthrow";
 import { computeSha256 } from "../../../lib/fs-helpers.js";
 import type { ActSession, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
+import { diskVersionOf } from "../../../workspace/confined-open.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { conversationSessionDir } from "../../../workspace/paths.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
@@ -43,6 +44,8 @@ function ctx(invocationId = "call-1"): ToolContext {
         session: makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } }),
     };
 }
+
+const versionOf = (path: string): string => diskVersionOf(statSync(join(root, path), { bigint: true }));
 
 function tool(id: string): Tool {
     const found = tools.get(id);
@@ -94,7 +97,16 @@ describe("read_pdf", () => {
                 { page: 3, text: "Page 3 body text" },
             ],
         });
-        expect(readToolCallRecord(result)).toEqual({ reads: [{ path: "data/inputs/f1/paper.pdf", hash: computeSha256(bytes), size: bytes.length }] });
+        expect(readToolCallRecord(result)).toEqual({
+            reads: [
+                {
+                    path: "data/inputs/f1/paper.pdf",
+                    hash: computeSha256(bytes),
+                    size: bytes.length,
+                    read: { version: versionOf("data/inputs/f1/paper.pdf"), size: bytes.length },
+                },
+            ],
+        });
     });
 
     test("a read past the memory limit fails the call with the limit, and the next read runs", async () => {
@@ -160,7 +172,16 @@ describe("read_table", () => {
             ],
         });
         const bytes = readFileSync(join(root, "runs/r1/s1/output/de.csv"));
-        expect(readToolCallRecord(result)).toEqual({ reads: [{ path: "runs/r1/s1/output/de.csv", hash: computeSha256(bytes), size: bytes.length }] });
+        expect(readToolCallRecord(result)).toEqual({
+            reads: [
+                {
+                    path: "runs/r1/s1/output/de.csv",
+                    hash: computeSha256(bytes),
+                    size: bytes.length,
+                    read: { version: versionOf("runs/r1/s1/output/de.csv"), size: bytes.length },
+                },
+            ],
+        });
     });
 
     test("names a read of a project file by the version of the host, thus the script chains to the download of the file", async () => {
@@ -180,7 +201,9 @@ describe("read_table", () => {
 
         const result = (await readTable?.execute({ path: "/project/s1/raw/counts.csv" }, ctx()))?._unsafeUnwrap();
 
-        expect(readToolCallRecord(result)).toEqual({ reads: [{ path: "/project/s1/raw/counts.csv", hash: "version:v7", size: table.length }] });
+        expect(readToolCallRecord(result)).toEqual({
+            reads: [{ path: "/project/s1/raw/counts.csv", hash: "version:v7", size: table.length, read: { version: "v7", size: table.length } }],
+        });
     });
 
     test("keeps only the named columns, and names the columns when one is missing", async () => {
@@ -329,7 +352,16 @@ describe("a compressed file", () => {
             ],
         });
         const zip = readFileSync(join(root, "runs/r1/s1/output/GSE1.zip"));
-        expect(readToolCallRecord(table)).toEqual({ reads: [{ path: "runs/r1/s1/output/GSE1.zip", hash: computeSha256(zip), size: zip.length }] });
+        expect(readToolCallRecord(table)).toEqual({
+            reads: [
+                {
+                    path: "runs/r1/s1/output/GSE1.zip",
+                    hash: computeSha256(zip),
+                    size: zip.length,
+                    read: { version: versionOf("runs/r1/s1/output/GSE1.zip"), size: zip.length },
+                },
+            ],
+        });
     });
 
     test("read_pdf reads a PDF inside it", async () => {

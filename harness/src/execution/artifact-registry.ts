@@ -15,6 +15,7 @@
  *     externally; the items are the only record.
  */
 
+import type { ProvReadRanges } from "@inflexa-ai/prov-kernel";
 import type { ResultAsync } from "neverthrow";
 
 import type { ArtifactManifestEntry } from "../schemas/artifact-manifest.js";
@@ -102,6 +103,27 @@ export type VersionRead =
     /** The host cannot say which version the step read. `now` is the version of the file now, when the host knows it. */
     | { readonly kind: "unknown"; readonly now?: VersionOfFile };
 
+/** One file of an index root as a step received it. */
+export type ReceivedFile = VersionOfFile & {
+    readonly indexRootId: string;
+    /** Below the index root. */
+    readonly path: string;
+    /** The parts that the step received, when it did not receive the whole file. With more than 10,000 spans, the log does not say the parts. */
+    readonly ranges?: ProvReadRanges;
+    /**
+     * The digest of the bytes that the step received: `{scheme}:{hex}`. The host selects the scheme, a name of lowercase letters, digits,
+     * and single hyphens. The value has 64 to 128 lowercase hex digits. The log says `none` for a digest of another form.
+     */
+    readonly digest?: string;
+};
+
+/** What the host recorded of the reads of a step. */
+export type ReadsRecord =
+    /** `isEndMissing`: the record has no end, thus the last reads can be absent. */
+    | { readonly kind: "known"; readonly files: readonly ReceivedFile[]; readonly isEndMissing: boolean }
+    /** The host has no correct record. `reason` is one word of `a-z`, `_`, and `-`, which goes into the provenance log. */
+    | { readonly kind: "refused"; readonly reason: string };
+
 /** A result of a step. The paths are below the folder of the step. */
 export type StepResult = {
     readonly path: string;
@@ -127,6 +149,11 @@ export type ArtifactRegistry = {
      * `/{analysisId}/...`. The list has no bound. A capture also names an open that failed.
      */
     versionsRead(step: StepQuestion, paths: readonly string[], session: AgentSession): ResultAsync<readonly VersionRead[], GateFailure>;
+    /**
+     * The files of the index roots that the machine of the step received. The harness asks after it released the machine, and only for
+     * the provenance log. Absent on a host that keeps no record: then the log says so for each step.
+     */
+    readsOf?(step: ArtifactSyncInput, session: AgentSession): ResultAsync<ReadsRecord, GateFailure>;
     /**
      * Register one step's artifacts with the external provenance system.
      * Implementations MUST NOT touch the items — that

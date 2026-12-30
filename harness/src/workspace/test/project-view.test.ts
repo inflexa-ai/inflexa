@@ -153,6 +153,11 @@ describe("checkProjectView", () => {
         });
         expect(checkProjectView(listPast, SCOPE_A, { analysisIds: ["x50"] }, createCapturingLogger()).isOk()).toBe(true);
 
+        const folders = (count: number) => ids(count).map((folder) => ({ indexRootId: "ir1", folder }));
+        expect(checkProjectView(listPast, SCOPE_A, { analysisIds: [], outputFolders: folders(1) }, createCapturingLogger()).isOk()).toBe(true);
+        const past = checkProjectView(EMPTY_PROJECT_VIEW, SCOPE_A, { analysisIds: ids(26), outputFolders: folders(25) }, createCapturingLogger());
+        expect(past._unsafeUnwrapErr().kind).toBe("invalid");
+
         expect(checkProjectView(EMPTY_PROJECT_VIEW, SCOPE_A, { analysisIds: ids(51) }, createCapturingLogger())._unsafeUnwrapErr().kind).toBe("invalid");
     });
 

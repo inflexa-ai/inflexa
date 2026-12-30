@@ -4,7 +4,7 @@
  * in pages of at most {@link ITEM_PAGE_ROWS} rows.
  */
 
-import { okAsync, type ResultAsync } from "neverthrow";
+import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 
 import type { FolderShape } from "../input-scan/datasets.js";
 import type { DbError } from "../lib/db-result.js";
@@ -19,6 +19,9 @@ export type AnalysisOwner = { readonly kind: "analysis"; readonly analysisId: st
 export type WriteOwner = AnalysisOwner | { readonly kind: "index_root"; readonly indexRootId: string };
 
 export type DatasetKind = "zarr" | "10x" | "indexed" | "dicom";
+
+/** Whether a row of the shape stands for a file at its path. The path of a folder dataset is a folder. */
+export const IS_FILE_SHAPE: Readonly<Record<"file" | DatasetKind, boolean>> = { file: true, indexed: true, zarr: false, "10x": false, dicom: false };
 
 export type ItemShape = { readonly kind: "file" } | ({ readonly kind: "dataset"; readonly members: number } & (FolderShape | { readonly dataset: "indexed" }));
 
@@ -36,7 +39,7 @@ export type Written = { readonly written: number; readonly refused: number };
 export const ITEM_PAGE_ROWS = 1000;
 
 /** The most bytes of a path, below the limit of a B-tree entry of the key. */
-const PATH_MAX_BYTES = 1024;
+export const PATH_MAX_BYTES = 1024;
 
 // oxlint-disable-next-line no-control-regex, eslint-js/no-restricted-syntax -- matching control characters is the intent: the class is the class of the check, with NUL and a lone surrogate added, and no builtin tests a set of code points.
 const REFUSED_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c\ufeff\\\p{Cs}]/u;
@@ -75,9 +78,24 @@ export function pagesOf<T>(items: readonly T[]): T[][] {
     return pages;
 }
 
-/** Run `run` for each page of `items` in order, stop at the first error, and give the answers in that order. */
-export function eachPage<T, R>(items: readonly T[], run: (page: T[]) => ResultAsync<R, DbError>): ResultAsync<R[], DbError> {
-    return pagesOf(items).reduce<ResultAsync<R[], DbError>>((done, page) => done.andThen((all) => run(page).map((one) => [...all, one])), okAsync([]));
+/**
+ * Run `run` for each page of `items` in order, stop at the first error, and give the answers in that order. After an abort
+ * no further page starts, and `until.op` fails with the reason of the abort. The page that runs goes on to its end.
+ */
+export function eachPage<T, R>(
+    items: readonly T[],
+    run: (page: T[]) => ResultAsync<R, DbError>,
+    until?: { readonly op: string; readonly signal: AbortSignal | undefined },
+): ResultAsync<R[], DbError> {
+    return pagesOf(items).reduce<ResultAsync<R[], DbError>>(
+        (done, page) =>
+            done.andThen((all) =>
+                until?.signal?.aborted === true
+                    ? errAsync<R[], DbError>({ type: "query_failed", op: until.op, cause: until.signal.reason })
+                    : run(page).map((one) => [...all, one]),
+            ),
+        okAsync([]),
+    );
 }
 
 export function sumOf(counts: readonly number[]): number {

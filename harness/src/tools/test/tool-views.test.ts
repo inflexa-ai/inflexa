@@ -21,7 +21,7 @@ const ANALYSIS = "analysis-001";
 
 const fakeFs: WorkspaceFilesystem = {
     readAccess: refusingReadAccess,
-    readFile: ({ path }) => okAsync({ kind: "ok", content: Buffer.from("hello"), truncated: false, target: ownTarget(path), version: "1" }),
+    readFile: ({ path }) => okAsync({ kind: "ok", content: Buffer.from("hello"), truncated: false, target: ownTarget(path), version: "1", size: 5 }),
     list() {
         throw new Error("not used");
     },

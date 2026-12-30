@@ -1,22 +1,29 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-import { errAsync, okAsync } from "neverthrow";
+import { errAsync, ResultAsync } from "neverthrow";
+import type { Pool } from "pg";
 import { z } from "zod";
 
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
+import { withSchema } from "../../__tests__/setup/postgres.js";
+import { asKept, keepingRecorder, keptFacts } from "../../__tests__/setup/prov-facts.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
-import { ProvenanceCollector } from "../../provenance/collector.js";
+import { ProvenanceCollector, type StepAct } from "../../provenance/collector.js";
 import { callKeyOf } from "../../provenance/event-id.js";
 import { entryOf, type ProvActors, type ProvFact } from "../../provenance/event-map.js";
 import { feedExecFrame } from "../../provenance/exec-frame.js";
-import { type Sha256, Sha256Schema } from "../../provenance/file-name.js";
+import { type FileRead, type Sha256, Sha256Schema } from "../../provenance/file-name.js";
+import type { ProvFactKeeper } from "../../provenance/recorder.js";
 import type { TemplateRender } from "../../provenance/types.js";
+import { makeSession } from "../../providers/__fixtures__/session.js";
 import { ProvenanceFrameSchema, type ProvenanceFrame } from "../../sandbox/types.js";
 import type { ArtifactManifestEntry } from "../../schemas/artifact-manifest.js";
-import type { FileLook, FileLooks } from "../../workspace/file-looks.js";
+import type { FileLook, FileLooks, LookAtFiles } from "../../workspace/file-looks.js";
+import type { ArtifactRegistry } from "../artifact-registry.js";
 import { keepStepFacts, stepFacts } from "../step-facts.js";
+import type { StepReads } from "../step-reads.js";
 
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
 const R = "11111111-0000-4000-8000-000000000001";
@@ -32,6 +39,10 @@ const ACTORS: ProvActors = {
     starterOf: (id) => ({ kind: "user", id }),
     providerOf: () => undefined,
 };
+
+const NO_READS: StepReads = { inputs: new Map(), files: [], record: "complete" };
+const madeFacts = (step: typeof place, acts: readonly StepAct[], results: readonly ArtifactManifestEntry[], lastLooks: FileLooks): ProvFact[] =>
+    stepFacts(step, acts, results, lastLooks, NO_READS);
 
 const TEMPLATE: TemplateRender = { template: "tpl@1", label: "DE", settings: [], overrides: [] };
 
@@ -117,7 +128,7 @@ function newStep() {
         facts: ({ hosts, ignored = [], looks }: { readonly hosts?: Contents; readonly ignored?: Paths; readonly looks?: "none" } = {}) => {
             put(hosts);
             const results = [...disk].flatMap(([path, { content }]): [string, string][] => (ignored.includes(path) ? [] : [[path, content]]));
-            return stepFacts(place, collector.getActs(), resultsOf(Object.fromEntries(results)), looks === "none" ? {} : looksAt([...disk.keys()]));
+            return madeFacts(place, collector.getActs(), resultsOf(Object.fromEntries(results)), looks === "none" ? {} : looksAt([...disk.keys()]));
         },
     };
     return step;
@@ -189,7 +200,7 @@ function recordedFacts(name: string, script?: string): { readonly facts: ProvFac
             feedExecFrame({ collector, mountRoot: `/${A}`, command: [line], callId, by, scriptPath, exitCode, durationMs: 1, provenance, looks: act.looks });
         }
     }
-    return { facts: stepFacts(place, collector.getActs(), resultsOf(results), looks), textOf };
+    return { facts: madeFacts(place, collector.getActs(), resultsOf(results), looks), textOf };
 }
 
 /** The facts of a recorded history in short lines. A read with no known bytes has its reason. */
@@ -735,7 +746,7 @@ test("no history of two folders gives a wrong maker or a wrong read, and no read
             feedExecFrame({ collector, mountRoot: `/${A}`, command: ["x"], callId, by, exitCode: 0, durationMs: 1, provenance, looks: looksAt(named) });
         }
         const results = Object.fromEntries([...disk].flatMap(([folder, file]) => (file === undefined ? [] : [[`${folder}/x`, file.bytes]])));
-        const facts = stepFacts(place, collector.getActs(), resultsOf(results), looksAt(Object.keys(results)));
+        const facts = madeFacts(place, collector.getActs(), resultsOf(results), looksAt(Object.keys(results)));
         const nameOfFile = ({ path, hash }: { path: string; hash?: string }): string =>
             `${path.slice(dir.length)}=${hash === hashes.A ? "A" : hash === hashes.B ? "B" : "?"}`;
         const say = (what: string): number => wrong.push({ what, isWatched, history: history.map((act) => Object.values(act).join(" ")).join("; ") });
@@ -934,7 +945,7 @@ test("no history of a file gives a wrong fact, whatever the capture leaves out",
         }
 
         const last = disk;
-        const facts = stepFacts(place, collector.getActs(), resultsOf(last === undefined ? {} : { "f/x": last }), looks());
+        const facts = madeFacts(place, collector.getActs(), resultsOf(last === undefined ? {} : { "f/x": last }), looks());
         const say = (what: string): number => wrong.push({ what, history: JSON.stringify(history) });
         const isNamed = ({ hash, identity }: { hash?: string; identity: { version?: string } }): boolean =>
             identity.version === (last !== undefined && hash === hashes[last] ? undefined : hash);
@@ -962,45 +973,126 @@ test("no history of a file gives a wrong fact, whatever the capture leaves out",
     expect(wrong.slice(0, 5)).toEqual([]);
 }, 60_000);
 
-test("the step does not end when the harness stops before its facts are kept (scenario: The harness stops before the facts of a step are kept)", async () => {
-    const error = { type: "connection_failed", op: "test", cause: new Error("the recorder stops") } as const;
-    const stopped = () => errAsync(error);
+describe("keeping the facts of a step", () => {
+    let pool: Pool;
+    let drop: () => Promise<void>;
+    beforeAll(async () => {
+        ({ pool, drop } = await withSchema("step_facts_kept"));
+    });
+    afterEach(async () => {
+        await pool.query("TRUNCATE cortex_prov_events");
+    });
+    afterAll(async () => {
+        await drop();
+    });
 
-    const kept = keepStepFacts({ recorder: { record: stopped, recordIn: stopped }, logger: createCapturingLogger() }, place, [], resultsOf({ "x.csv": "1" }));
-
-    await expect(kept).rejects.toMatchObject({ name: "ResultError", value: error });
-});
-
-test("the last look covers a file that a command only read", async () => {
-    const collector = new ProvenanceCollector({ stepId: S, runId: R });
-    const provenance = { disabled: false, reads: [entry("x.csv", BOTH)], writes: [], deletes: [] };
-    const looks = { [`${dir}x.csv`]: "file:1" } as const;
-    for (const callId of ["c0", "c1"])
-        feedExecFrame({ collector, mountRoot: `/${A}`, command: ["ls"], callId, by, exitCode: 0, durationMs: 1, provenance, looks });
-    const recorded: ProvFact[] = [];
-    const record = (facts: readonly ProvFact[]) => {
-        recorded.push(...facts);
-        return okAsync(undefined);
+    const unused = (): never => {
+        throw new Error("the step has no file outside its own folder");
     };
-    const lookAtFiles = (paths: readonly string[]) => Promise.resolve(Object.fromEntries(paths.map((path) => [path, "file:1" as const])));
-    const recorder = { record, recordIn: (_client: unknown, facts: readonly ProvFact[]) => record(facts) };
+    const COUNTS = "/project/s1/counts.csv";
 
-    await keepStepFacts({ recorder, lookAtFiles, logger: createCapturingLogger() }, place, collector.getActs(), resultsOf({ "x.csv": "1" }));
+    async function keep(
+        acts: readonly StepAct[],
+        results: readonly ArtifactManifestEntry[],
+        {
+            lookAtFiles,
+            versionsRead = unused,
+            ...over
+        }: { readonly lookAtFiles?: LookAtFiles; readonly versionsRead?: ArtifactRegistry["versionsRead"] } & Partial<ProvFactKeeper> = {},
+    ) {
+        const logger = createCapturingLogger();
+        await keepStepFacts(
+            {
+                recorder: { ...keepingRecorder(pool), ...over },
+                lookAtFiles,
+                logger,
+                registry: { versionsRead },
+                readAccess: { outputsIn: unused },
+                leases: { hasLiveSandbox: () => Promise.resolve(false) },
+                pool,
+            },
+            {
+                step: { resourceId: A, runId: R, stepId: S, startedAtFsMs: 0 },
+                session: makeSession({ scope: { kind: "analysis", analysisId: A, projectId: "p1" } }),
+                view: {
+                    project: { indexRoots: [{ indexRootId: "s1", name: "s1", root: { hostPath: "/s1" }, protected: false }] },
+                    output: null,
+                    outputsProtected: false,
+                    siblings: [],
+                },
+                acts,
+                leaseKey: "w1",
+                results,
+            },
+        );
+        return { kept: await keptFacts(pool, A), levels: logger.records.map(({ level }) => level) };
+    }
 
-    expect(commandsOf(recorded).map(({ reads }) => reads)).toEqual([[unknownTo("x.csv", "c0")], ["x.csv@output"]]);
-});
+    test("the step does not end when the harness stops before its facts are kept (scenario: The harness stops before the facts of a step are kept)", async () => {
+        const error = { type: "connection_failed", op: "test", cause: new Error("the recorder stops") } as const;
 
-test("a defect of the facts is one error, and the step goes on with no fact (scenario: A defect of the facts)", async () => {
-    const logger = createCapturingLogger();
-    const recorded: (readonly ProvFact[])[] = [];
-    const record = (facts: readonly ProvFact[]) => {
-        recorded.push(facts);
-        return okAsync(undefined);
-    };
-    const results = resultsOf({ "x.csv": "1" }).map((result) => ({ ...result, hash: "md5:0a" }));
+        const kept = keep([], resultsOf({ "x.csv": "1" }), { recordOnce: () => errAsync(error) });
 
-    await keepStepFacts({ recorder: { record, recordIn: (_client, facts) => record(facts) }, logger }, place, [], results);
+        await expect(kept).rejects.toMatchObject({ name: "ResultError", value: error });
+    });
 
-    expect(recorded).toEqual([]);
-    expect(logger.records.map(({ level }) => level)).toEqual(["error"]);
+    test("the last look covers a file that a command only read, and the last fact says if the reads are complete", async () => {
+        const collector = new ProvenanceCollector({ stepId: S, runId: R });
+        const provenance = { disabled: false, reads: [entry("x.csv", BOTH)], writes: [], deletes: [] };
+        const looks = { [`${dir}x.csv`]: "file:1" } as const;
+        for (const callId of ["c0", "c1"])
+            feedExecFrame({ collector, mountRoot: `/${A}`, command: ["ls"], callId, by, exitCode: 0, durationMs: 1, provenance, looks });
+        const lookAtFiles: LookAtFiles = (paths) => Promise.resolve(Object.fromEntries(paths.map((path) => [path, "file:1" as const])));
+        const [acts, results] = [collector.getActs(), resultsOf({ "x.csv": "1" })];
+
+        const { kept } = await keep(acts, results, { lookAtFiles });
+
+        const facts = madeFacts(place, acts, results, { [`${dir}x.csv`]: "file:1" });
+        expect(commandsOf(facts).map(({ reads }) => reads)).toEqual([[unknownTo("x.csv", "c0")], ["x.csv@output"]]);
+        expect(kept).toEqual(asKept([...facts, { type: "step_reads", ...place, reads: "no-host-record" }]));
+    });
+
+    test("a defect of the facts is one error, and the log says that it has no facts of the step (scenario: A defect of the facts)", async () => {
+        const { kept, levels } = await keep(
+            [],
+            resultsOf({ "x.csv": "1" }).map((result) => ({ ...result, hash: "md5:0a" })),
+        );
+
+        expect(kept).toEqual(asKept([{ type: "step_reads", ...place, reads: "no-facts" }]));
+        expect(levels).toEqual(["error"]);
+    });
+
+    test("a step whose reads are in the log keeps nothing again (scenario: A crash after the registration)", async () => {
+        const cut: ProvFact = { type: "step_reads", ...place, reads: "cut" };
+        (await keepingRecorder(pool).record([cut]))._unsafeUnwrap();
+
+        expect((await keep([], resultsOf({ "x.csv": "1" }))).kept).toEqual(asKept([cut]));
+    });
+
+    test("two executions at one time leave the facts of one of them (scenario: Two executions of one step at one time)", async () => {
+        const collector = new ProvenanceCollector({ stepId: S, runId: R });
+        const provenance = { disabled: false, reads: [{ path: COUNTS, layers: HOOK }], writes: [], deletes: [] };
+        feedExecFrame({ collector, mountRoot: `/${A}`, command: ["ls"], callId: "c0", by, exitCode: 0, durationMs: 1, provenance, looks: {} });
+        const bothAsk = Promise.withResolvers<undefined>();
+        let asked = 0;
+        const versionsRead: ArtifactRegistry["versionsRead"] = (_step, paths) => {
+            const version = `v${String(++asked)}`;
+            if (asked === 2) bothAsk.resolve(undefined);
+            return ResultAsync.fromSafePromise(bothAsk.promise).map(() => paths.map(() => ({ kind: "version", version, size: 5 })));
+        };
+
+        await Promise.all([1, 2].map(() => keep(collector.getActs(), [], { versionsRead })));
+
+        const listOf = (version: string) => {
+            const file: FileRead = { path: COUNTS, identity: { version: `version:${version}` }, read: { version: `version:${version}` } };
+            const [command] = madeFacts(place, collector.getActs(), [], {});
+            if (command?.type !== "command_executed") throw new Error("the first fact is the command");
+            return asKept([
+                { ...command, inputs: [file] },
+                { type: "step_file_read", ...place, file },
+                { type: "step_reads", ...place, reads: "no-host-record" },
+            ]);
+        };
+        expect([listOf("v1"), listOf("v2")]).toContainEqual(await keptFacts(pool, A));
+    });
 });

@@ -52,28 +52,21 @@ const projectPath = "/project/root-1/counts.csv";
 const written = fileOf({ analysisId, path: outputPath }, { kind: "written", hash: sha("0a"), size: 1234, isLast: true });
 const script = fileOf({ analysisId, path: scriptPath }, { kind: "written", hash: sha("0b"), size: 77, isLast: true });
 const note = fileOf({ analysisId, path: notePath }, { kind: "written", hash: sha("0c"), size: 55, isLast: true });
-const projectRead = fileOf(
-    { path: projectPath },
-    {
-        kind: "read",
-        item: "none",
-        size: 9,
-        received: {
-            version: "v7",
-            ranges: {
-                unit: "bytes",
-                spans: [
-                    [0, 41],
-                    [700, 799],
-                ],
-            },
-            digest: sha("0d"),
-        },
-        reader: "reader",
-    },
-);
-const outputRead = { kind: "read", item: "none", size: null, received: { version: "v9" }, reader: "reader" } as const;
-const artifactRead = fileOf({ analysisId: other, path: outputPath }, outputRead);
+const readOfProject = fileOf({ path: projectPath }, { kind: "read", item: null, size: 9, received: { version: "v7" }, reader: "reader" });
+const ranges = {
+    unit: "bytes",
+    spans: [
+        [0, 41],
+        [700, 799],
+    ],
+} as const;
+const projectRead = { ...readOfProject, read: { ...readOfProject.read, ranges, digest: sha("0d") } };
+const readOfOutput = (maker: string, path: string) =>
+    fileOf(
+        { analysisId: maker, path },
+        { kind: "read", item: { item: path, hash: null, sizeBytes: null }, size: null, received: { version: "v9" }, reader: "reader" },
+    );
+const artifactRead = readOfOutput(other, outputPath);
 const scriptRead = fileOf({ analysisId, path: scriptPath }, { kind: "own", hash: sha("0b"), isLast: true, received: { version: "v3" } });
 const unidentified = { kind: "unidentified", reason: "version-changed", received: { version: "v7" }, reader: "reader" } as const;
 const unknownRead = fileOf({ path: projectPath }, unidentified);
@@ -499,7 +492,7 @@ describe("the content of an entry", () => {
 
     test("an input of a command from the folder of its own step is `own`, which no entity says, and each other one has a source", () => {
         const { fact } = golden.command_executed[0];
-        const otherStep = fileOf({ analysisId, path: `runs/${R}/qc-2/output/x.csv` }, outputRead);
+        const otherStep = readOfOutput(analysisId, `runs/${R}/qc-2/output/x.csv`);
         const delta = deltaOf(entryOf({ ...fact, outputs: [], inputs: [projectRead, scriptRead, artifactRead, otherStep] }, accounts));
         const files = recordsOf(delta, "entity").filter(([id]) => id.startsWith("inflexa:file-"));
 

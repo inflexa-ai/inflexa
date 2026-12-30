@@ -156,7 +156,7 @@ describe("a read of a file of the project", () => {
             const path = "/project/s1/a.csv";
             const target = { kind: "ok", root: { kind: "index_root", indexRootId: "s1" }, relative: "a.csv", canonical: path } as const;
 
-            const track = (lineage: WorkspaceReadLineage): void => lineage.track([lineage.readOf({ target, version: "v2" }, null)]);
+            const track = (lineage: WorkspaceReadLineage): void => lineage.track([lineage.readOf({ target, version: "v2", size: 9 }, null)]);
 
             const before = await attest({ answers: { [path]: answer }, tools: track });
             const after = await attest({ answers: { [path]: answer }, laterTools: track });
@@ -279,7 +279,7 @@ describe("a read of an output of an analysis that the disk of the step does not 
     it("keeps its path when a tool read a part of it and the registry does not have it", async () => {
         const target = { kind: "ok", root: { kind: "sibling", analysisId: "B" }, relative: "imports/a.csv", canonical: "/B/imports/a.csv" } as const;
 
-        const { inputs } = await attest({ tools: (lineage) => lineage.track([lineage.readOf({ target, version: "1" }, null)]) });
+        const { inputs } = await attest({ tools: (lineage) => lineage.track([lineage.readOf({ target, version: "1", size: 9 }, null)]) });
 
         expect(inputs).toEqual([{ path: "/B/imports/a.csv", hash: UNKNOWN_HASH, size: undefined, download: undefined }]);
     });

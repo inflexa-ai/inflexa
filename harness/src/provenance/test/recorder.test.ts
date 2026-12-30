@@ -55,7 +55,8 @@ const actors: ProvActors = {
     starterOf: (id) => ({ kind: "user", id }),
     providerOf: () => undefined,
 };
-const times: ProvRecorderTimes = { tickMs: 5, passMs: 60_000, answerMs: 200, stopMs: 5_000, retryMs: [1, 4], quietMs: 60_000 };
+const { lockMs } = DEFAULT_PROV_RECORDER_TIMES;
+const times: ProvRecorderTimes = { tickMs: 5, passMs: 60_000, answerMs: 200, stopMs: 5_000, retryMs: [1, 4], lockMs, quietMs: 60_000 };
 
 const started = (over: { analysisId?: string; runId?: string; atMs?: number; planSummary?: string } = {}): ProvFact => ({
     type: "run_started",
@@ -245,6 +246,28 @@ describe("a kept fact", () => {
         expect(await leavesOf()).toEqual([`0 ${idOf(started())}`, `1 ${idOf(reads("s1"))}`, `2 ${idOf(ended)}`]);
     });
 
+    test("a running recorder that looks at the table before the commit of a fact still sends it with no wait for the next pass", async () => {
+        const slowCommit: Database = {
+            query: (statement, values) => pool.query(statement, values),
+            connect: async () => {
+                const client = await pool.connect();
+                return sessionWith(client, {
+                    query: async (statement, values) => {
+                        // Ten rounds of the loop.
+                        if (statement === "COMMIT") await Bun.sleep(10 * times.tickMs);
+                        return client.query(statement, values);
+                    },
+                });
+            },
+        };
+        const recorder = recorderOf({ database: slowCommit, times: { passMs: Infinity } });
+        recorder.start();
+        (await recorder.record([started()]))._unsafeUnwrap();
+        (await recorder.recordOnce([ended], reads("s1")))._unsafeUnwrap();
+        while (log.size() < 3) await Bun.sleep(2);
+        expect(await leavesOf()).toEqual([`0 ${idOf(started())}`, `1 ${idOf(ended)}`, `2 ${idOf(reads("s1"))}`]);
+    }, 5_000);
+
     test("the digest of the host names the records", async () => {
         (await recorderOf({ digest: () => "0123456789ab" }).record([started()]))._unsafeUnwrap();
         await sendAll();
@@ -260,9 +283,177 @@ describe("a long list of facts", () => {
 
         const { rows } = await pool.query<{ event_id: string }>("SELECT event_id FROM cortex_prov_events ORDER BY seq");
         expect(rows.map(({ event_id }) => event_id)).toEqual(facts.map(idOf));
-        // Each page is a transaction of its own.
+        // Each page has a savepoint of its own.
         const pages = await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM cortex_prov_events GROUP BY xmin::text ORDER BY min(seq)");
         expect(pages.rows.map(({ n }) => n)).toEqual([500, 300, 1, 401]);
+    });
+
+    const listOf = (text: string): ProvFact[] => Array.from({ length: 1_201 }, (_, index) => reads(`s${String(index)}`, text));
+
+    test("The harness stops between two pages: none of them is kept, and the next process keeps its own list (scenario: The harness stops between two pages)", async () => {
+        const recorder = recorderOf({ database: failing(new Error("away"), Infinity, 1), times: { retryMs: [60_000, 60_000] } });
+        const recorded = recorder.record(listOf("first"));
+        while (logger.records.length === 0) await Bun.sleep(1);
+        await recorder.stop();
+        expect((await recorded).isErr()).toBe(true);
+        expect(await waitingRows()).toBe(0);
+
+        (await recorderOf().record(listOf("second")))._unsafeUnwrap();
+        const { rows } = await pool.query<{ texts: string[] }>(
+            `SELECT array_agg(DISTINCT substring(delta::text FROM 'first|second')) AS texts FROM cortex_prov_events`,
+        );
+        expect(rows).toEqual([{ texts: ["second"] }]);
+        expect(await waitingRows()).toBe(1_201);
+    });
+
+    test("The database goes away between two pages and comes back: each fact is there one time, in its order", async () => {
+        (await recorderOf({ database: failing(new Error("away"), 1, 1) }).record(listOf("x")))._unsafeUnwrap();
+        const { rows } = await pool.query<{ event_id: string }>("SELECT event_id FROM cortex_prov_events ORDER BY seq");
+        expect(rows.map(({ event_id }) => event_id)).toEqual(listOf("x").map(idOf));
+    });
+
+    test("the transaction has a limit for the silence of the harness and one for a wait for a name, and the session keeps none", async () => {
+        const limitsOf = async (q: Querier): Promise<unknown[]> =>
+            (await q.query("SELECT current_setting('idle_in_transaction_session_timeout') AS silence, current_setting('lock_timeout') AS wait")).rows;
+        const limits: unknown[] = [];
+        const watched: Database = {
+            query: (statement, values) => pool.query(statement, values),
+            connect: async () => {
+                const client = await pool.connect();
+                return sessionWith(client, {
+                    query: async (statement, values) => {
+                        const answer = await client.query(statement, values);
+                        if (JSON.stringify(statement).includes("INSERT INTO cortex_prov_events")) limits.push(...(await limitsOf(client)));
+                        return answer;
+                    },
+                });
+            },
+        };
+        (await recorderOf({ database: watched }).record([ended]))._unsafeUnwrap();
+        expect(limits).toEqual([{ silence: "1min", wait: "10s" }]);
+        expect(await limitsOf(pool)).toEqual([{ silence: "0", wait: "0" }]);
+    });
+});
+
+describe("the facts of a unit that can run again", () => {
+    const keptIds = async (): Promise<string[]> => {
+        const { rows } = await pool.query<{ event_id: string }>("SELECT event_id FROM cortex_prov_events ORDER BY seq");
+        return rows.map(({ event_id }) => event_id);
+    };
+
+    test("the first execution keeps its list, and a later one with other facts keeps none (scenario: A crash after the registration)", async () => {
+        (await recorderOf().recordOnce([started()], reads("s1")))._unsafeUnwrap();
+        (await recorderOf().recordOnce([started({ runId: B }), ended], reads("s1", "cut")))._unsafeUnwrap();
+
+        expect(await keptIds()).toEqual([started(), reads("s1")].map(idOf));
+    });
+
+    test("a fact that another unit kept before is no second execution", async () => {
+        (await recorderOf().record([started()]))._unsafeUnwrap();
+        (await recorderOf().recordOnce([started(), ended], reads("s1")))._unsafeUnwrap();
+
+        expect(await keptIds()).toEqual([started(), ended, reads("s1")].map(idOf));
+    });
+
+    test.each([
+        ["commits", [reads("s1", "cut")]],
+        ["rolls back", [started(), reads("s1")]],
+    ] as const)("the last fact is in an open transaction that %s (scenario: The end of the run and the facts of a step at one time)", async (end, facts) => {
+        const cut = await pool.connect();
+        await cut.query("BEGIN");
+        (await recorderOf().recordIn(cut, [reads("s1", "cut")]))._unsafeUnwrap();
+        const recorded = recorderOf().recordOnce([started()], reads("s1"));
+        for (let waiting = 0; waiting === 0; await Bun.sleep(1))
+            waiting = (await pool.query("SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'transactionid'")).rows.length;
+        await cut.query(end === "commits" ? "COMMIT" : "ROLLBACK");
+        cut.release();
+
+        (await recorded)._unsafeUnwrap();
+        expect(await keptIds()).toEqual(facts.map(idOf));
+    });
+
+    test.each([
+        ["commits", [reads("s1", "cut")]],
+        ["rolls back", [started(), reads("s1")]],
+    ] as const)(
+        "the last fact is in a transaction that stays open longer than the limit and then %s: a warning for each try, and one list (scenario: The end of the run and the facts of a step at one time)",
+        async (end, facts) => {
+            const waits = (): string[] => logger.records.filter(({ level }) => level === "warn").map(({ fields }) => JSON.stringify(fields));
+            const holder = await pool.connect();
+            await holder.query("BEGIN");
+            (await recorderOf().recordIn(holder, [reads("s1", "cut")]))._unsafeUnwrap();
+            const recorded = recorderOf({ times: { lockMs: 20 } }).recordOnce([started()], reads("s1"));
+            // With no limit no warning comes, thus the deadline lets the test fail with its own message.
+            for (const deadline = performance.now() + 5_000; waits().length < 2 && performance.now() < deadline;) await Bun.sleep(1);
+            const seen = waits().slice(0, 2);
+            await holder.query(end === "commits" ? "COMMIT" : "ROLLBACK");
+            holder.release();
+
+            (await recorded)._unsafeUnwrap();
+            expect(seen).toHaveLength(2);
+            for (const warning of seen) expect(warning).toContain("lock timeout");
+            expect(await keptIds()).toEqual(facts.map(idOf));
+            expect(errorsOf()).toEqual([]);
+        },
+    );
+
+    test("the database goes away before the last fact and comes back: the list is there one time", async () => {
+        (await recorderOf({ database: failing(new Error("away"), 1, 1) }).recordOnce([started()], reads("s1")))._unsafeUnwrap();
+
+        expect(await keptIds()).toEqual([started(), reads("s1")].map(idOf));
+    });
+
+    test("two lists in other orders wait for each other: the server ends one, and the log has one of the lists (scenario: Two executions of one step at one time)", async () => {
+        const pageOfSteps = (name: string): ProvFact[] => Array.from({ length: 500 }, (_, index) => reads(`${name}${String(index)}`));
+        const [first, second] = [pageOfSteps("a"), pageOfSteps("b")];
+        const lists = [
+            [...first, ...second.slice(0, 1)],
+            [...second, ...first.slice(0, 1)],
+        ];
+        const bothWrote = Promise.withResolvers<undefined>();
+        let firstPages = 0;
+        const executions = lists.map((list) => {
+            let inserts = 0;
+            const paused: Database = {
+                query: (statement, values) => pool.query(statement, values),
+                connect: async () => {
+                    const client = await pool.connect();
+                    return sessionWith(client, {
+                        query: async (statement, values) => {
+                            const answer = await client.query(statement, values);
+                            if (JSON.stringify(statement).includes("INSERT INTO cortex_prov_events") && ++inserts === 1) {
+                                if (++firstPages === lists.length) bothWrote.resolve(undefined);
+                                await bothWrote.promise;
+                            }
+                            return answer;
+                        },
+                    });
+                },
+            };
+            return recorderOf({ database: paused }).recordOnce(list, ended);
+        });
+        for (const execution of await Promise.all(executions)) execution._unsafeUnwrap();
+
+        expect(lists.map((list) => [...list, ended].map(idOf))).toContainEqual(await keptIds());
+        const warnings = logger.records.filter(({ level }) => level === "warn").map(({ fields }) => JSON.stringify(fields));
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain("deadlock detected");
+    });
+
+    test("the table refuses the content of the last fact: the list stays, and the last fact is a gap", async () => {
+        await pool.query("ALTER TABLE cortex_prov_events ADD CONSTRAINT refuse CHECK (delta NOT LIKE '%poison%') NOT VALID");
+        (await recorderOf().recordOnce([started()], reads("s1", "poison")))._unsafeUnwrap();
+        await sendAll();
+
+        expect(await leavesOf()).toEqual([`0 ${idOf(started())}`, `[1] ${idOf(reads("s1"))} gap refused`]);
+    });
+
+    test("the table refuses each form of the last fact: no fact stands without it, and one error names it", async () => {
+        await pool.query("ALTER TABLE cortex_prov_events ADD CONSTRAINT refuse CHECK (event_id NOT LIKE '%/reads') NOT VALID");
+        (await recorderOf().recordOnce([started()], reads("s1")))._unsafeUnwrap();
+
+        expect(await keptIds()).toEqual([]);
+        expect(errorsOf()).toEqual([idOf(reads("s1"))]);
     });
 });
 
@@ -314,11 +505,13 @@ describe("a defect of a fact", () => {
     });
 });
 
-/** A database whose first inserts fail. The session still answers. */
-function failing(error: Error, count: number): Database {
-    let left = count;
+/** A database whose first inserts fail, after the first `passed` ones. The session still answers. */
+function failing(error: Error, count: number, passed = 0): Database {
+    let inserts = 0;
     return databaseWith((statement) => {
-        if (statement.includes("INSERT INTO cortex_prov_events") && left-- > 0) throw error;
+        if (!statement.includes("INSERT INTO cortex_prov_events")) return;
+        inserts += 1;
+        if (inserts > passed && inserts <= passed + count) throw error;
     });
 }
 const sqlError = (code: string): Error => Object.assign(new Error(code), { code, severity: "ERROR" });
@@ -508,7 +701,7 @@ describe("a wait", () => {
         (await recorderOf({ database: failing(new Error("Query read timeout"), 1) }).record([ended]))._unsafeUnwrap();
         expect(closed.splice(0)).toEqual([false, true, false]);
         (await recorderOf({ database: failing(sqlError("23514"), 1) }).record([reads("s1")]))._unsafeUnwrap();
-        expect(closed).toEqual([false, false]);
+        expect(closed).toEqual([false]);
         expect(await waitingRows()).toBe(3);
     });
 
@@ -939,7 +1132,7 @@ describe("the log", () => {
 const longOutput = (index: number) =>
     fileOf(
         { analysisId: A, path: `runs/${R}/s1/output/${"x".repeat(200)}/${String(index)}.csv` },
-        { kind: "read", item: "none", size: null, received: { version: "v" }, reader: "r" },
+        { kind: "read", item: null, size: null, received: { version: "v" }, reader: "r" },
     );
 const large: ProvFact = {
     type: "command_executed",

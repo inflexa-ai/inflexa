@@ -229,7 +229,8 @@ export function updateStepExecution(pool: Querier, runId: string, stepId: string
 
     const isTerminal = update.status !== "running";
     if (isTerminal) {
-        push("completed_at", new Date().toISOString());
+        // The clock of the database, as for `started_at`: a process with another clock must not change which step ended first.
+        sets.push(`completed_at = ${DB_CLOCK_ISO}`);
         push("duration_ms", update.durationMs ?? null);
         push("error", update.error ?? null);
     }
@@ -329,6 +330,9 @@ export function endOpenStepsOfRun(
     return withTransaction(pool, "stepExecutions.endOpenStepsOfRun", (client) => lockRun(client, run).andThen(() => endOpenSteps(client, run.runId, end)));
 }
 
+/** The statuses of a step that ended, as a list of SQL. */
+export const ENDED_STEP_STATUSES = "'completed', 'failed', 'blocked', 'skipped', 'canceled'";
+
 /** The ended steps and the plan steps of each run, by run id, in one read. The reserved synthesis row is no step. */
 export function countEndedStepsByRuns(pool: StepRowQuerier, runIds: readonly string[]): ResultAsync<Map<string, { ended: number; total: number }>, DbError> {
     return tryQuery("stepExecutions.countEndedStepsByRuns", async () => {
@@ -336,7 +340,7 @@ export function countEndedStepsByRuns(pool: StepRowQuerier, runIds: readonly str
         if (runIds.length === 0) return counts;
         const result = await pool.query({
             text: `SELECT run_id,
-                          count(*) FILTER (WHERE status IN ('completed', 'failed', 'blocked', 'skipped', 'canceled'))::int AS ended,
+                          count(*) FILTER (WHERE status IN (${ENDED_STEP_STATUSES}))::int AS ended,
                           count(*)::int AS total
                      FROM cortex_step_executions
                     WHERE run_id = ANY($1::text[]) AND step_id <> 'synthesis'

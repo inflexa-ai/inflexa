@@ -257,7 +257,8 @@ describe("a cancel of a run whose row names no person", () => {
         const kept = await keptFacts(rig.pool, analysisId);
         expect(kept.map(({ gap }) => gap)).toEqual(["no-person", null, null, null]);
         expect([kept.at(0)?.eventId, kept.at(-1)?.eventId]).toEqual([`run:${runId}/started`, `run:${runId}/end:external`]);
-        expect(kept).toEqual(await expectedFacts(runId));
+        const [, ...afterStart] = (await runEndFacts(rig.pool, runId, silentLogger))._unsafeUnwrap();
+        expect(kept.slice(1)).toEqual(asKept(afterStart));
     });
 });
 

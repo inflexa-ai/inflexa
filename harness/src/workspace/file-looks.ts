@@ -8,7 +8,7 @@ import { diskVersionOf, openBelow } from "./confined-open.js";
 /** `gone`: no file and no folder is at the path. */
 export type FileLook = `file:${string}` | "folder" | "gone";
 
-/** The looks by path. A path that gave no answer is absent: the disk was too slow, a link is on the way, or the path has too many folders. */
+/** The looks by path. A path that gave no answer is absent: the disk was too slow, a link is on the way, the path has too many folders, or the list is too long. */
 export type FileLooks = Readonly<Record<string, FileLook>>;
 
 /** Look at each of these paths that is below the folder of the step. The paths are relative to the root of the analysis. */
@@ -18,6 +18,9 @@ const LOOK_WIDTH = 32;
 
 /** Each folder on the way to a path is a look. A program in the sandbox can report a path of 64 KB, and one with 32,000 folders blocks the process for seconds. */
 const DEPTH_LIMIT = 100;
+
+/** The characters of all paths of one call. The looks go into the record of the call, and a program in the sandbox can report a list of 64 MiB, whose folders are 50 times as long. */
+const SIZE_LIMIT = 16 * 1024 * 1024;
 
 /** A command waits for its look. */
 export const LOOK_LIMIT_MS = 10_000;
@@ -68,12 +71,20 @@ type LookOpts = {
     readonly limitMs?: number;
 };
 
-/** The paths below `folder`, each one with the folders that lead to it. A path with more than {@link DEPTH_LIMIT} names below `folder` gets no look. */
+/**
+ * The paths below `folder`, each one with the folders that lead to it. A path with more than {@link DEPTH_LIMIT} names below `folder` gets
+ * no look, and neither does a path behind the {@link SIZE_LIMIT}.
+ */
 function withFolders(paths: readonly string[], folder: string): Set<string> {
     const all = new Set<string>();
+    let size = 0;
     for (const path of paths) {
+        if (size > SIZE_LIMIT) break;
         if (!path.startsWith(`${folder}/`) || path.slice(folder.length + 1).split("/").length > DEPTH_LIMIT) continue;
-        for (let at = path; at !== folder && !all.has(at); at = posix.dirname(at)) all.add(at);
+        for (let at = path; at !== folder && !all.has(at); at = posix.dirname(at)) {
+            all.add(at);
+            size += at.length;
+        }
         all.add(folder);
     }
     return all;

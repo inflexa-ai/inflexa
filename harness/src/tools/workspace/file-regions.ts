@@ -27,14 +27,15 @@ import { passGate, type GateFailure } from "../../lib/hooks.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { REGION_UNITS } from "../../prompts/region-units.js";
 import { ROW_NAME_CHARS, type RegionCount } from "../../report-render/view-rows.js";
+import type { WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
 import type { Querier } from "../../state/db.js";
 import { listFileRegions, makeFileRegion, type RegionFile } from "../../state/file-regions.js";
 import type { AskDataReader } from "../../workspace/data-reader.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { ListOutcome, ReadableFile, ReadAccess } from "../../workspace/read-access.js";
 import { callRegionId, durableCallKey } from "../analysis-invocation.js";
-import { defineTool, type Tool, type ToolContext, type ToolError } from "../define-tool.js";
-import { countRegionRows } from "../script/file-tools.js";
+import { defineTool, withToolCallRecord, type Tool, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
+import { countRegionRows, readEffect, type FileOfRead, type ScriptFileEffect } from "../script/file-tools.js";
 import { checkCellGroups, type CellGroupsCheck } from "../script/measure-rows.js";
 
 /**
@@ -124,12 +125,12 @@ async function countsOf(
     workspaceFs: RegionFs,
     { path, places, mostNames }: { readonly path: string; readonly places: readonly TableRegionPlace[]; readonly mostNames: number },
     ctx: ToolContext,
-): Promise<Today[]> {
-    if (places.length === 0) return [];
+): Promise<{ readonly counts: Today[]; readonly file?: FileOfRead }> {
+    if (places.length === 0) return { counts: [] };
     const counted = await countRegionRows({ workspaceFs, session: ctx.session, path, places, mostNames, signal: ctx.signal });
     return counted.match(
-        (counts): Today[] => counts,
-        (detail) => places.map(() => ({ status: "not_read", detail })),
+        (read): { readonly counts: Today[]; readonly file?: FileOfRead } => read,
+        (detail) => ({ counts: places.map(() => ({ status: "not_read", detail })) }),
     );
 }
 
@@ -163,9 +164,9 @@ function shortPlace(place: FileRegion["place"]): ShownPlace {
     }
 }
 
-type ReadOutput =
-    | { status: "ok"; path: string; regions: AgentRegion[]; units: Partial<Record<RegionPlace["kind"], string>> }
-    | { status: "not_found" | "out_of_scope"; path: string };
+type RegionsOutput = { status: "ok"; path: string; regions: AgentRegion[]; units: Partial<Record<RegionPlace["kind"], string>> };
+/** The call record names the table whose rows a region counts. */
+type ReadOutput = RegionsOutput | WithToolCallRecord<RegionsOutput, ScriptFileEffect> | { status: "not_found" | "out_of_scope"; path: string };
 
 const ReadFileRegionsInputSchema = z.object({
     path: pathInput,
@@ -176,7 +177,10 @@ export function createReadFileRegionsTool(deps: {
     readonly workspaceFs: RegionFs;
     readonly pool: Querier;
     readonly workingDir?: string;
+    /** Records the table whose rows a region counts in the lineage of a step. */
+    readonly lineage?: WorkspaceReadLineage;
 }): Tool<z.infer<typeof ReadFileRegionsInputSchema>, ReadOutput> {
+    const { lineage } = deps;
     return defineTool({
         id: "read_file_regions",
         concurrent: true,
@@ -195,6 +199,7 @@ export function createReadFileRegionsTool(deps: {
         inputSchema: ReadFileRegionsInputSchema,
         view: { input: (input) => input, error: true },
         describeCall: ({ path }) => path,
+        foldCallRecord: lineage === undefined ? undefined : ({ reads = [] }: ScriptFileEffect) => lineage.track(reads),
         execute: async ({ path, region: only }, ctx): Promise<Result<ReadOutput, ToolError>> => {
             const target = await targetOf(deps.workspaceFs.readAccess, ctx.session, path, deps.workingDir);
             if (target.status !== "ok") return ok(target);
@@ -204,13 +209,16 @@ export function createReadFileRegionsTool(deps: {
             const wanted = only === undefined ? listed : listed.filter(({ id }) => id === only);
             const mostNames = only === undefined ? LISTED_NAMES : MAX_REGION_NAMES;
             const places = wanted.flatMap(({ place }) => (place.kind === "table" ? [place] : []));
-            const counts = await countsOf(deps.workspaceFs, { path: target.file.target.canonical, places, mostNames }, ctx);
+            const { counts, file: table } = await countsOf(deps.workspaceFs, { path: target.file.target.canonical, places, mostNames }, ctx);
             const regions = wanted.map(({ id, name, place, byAgent }): AgentRegion => {
                 const today = place.kind === "table" ? counts[places.indexOf(place)] : undefined;
                 return { id, name, byAgent, ...(only === undefined ? shortPlace : wholePlace)(place), today };
             });
             const units = Object.fromEntries(regions.flatMap(({ place: { kind } }) => (kind === "unknown" ? [] : [[kind, REGION_UNITS[kind]]])));
-            return ok({ status: "ok", path: target.path, regions, units });
+            const output: RegionsOutput = { status: "ok", path: target.path, regions, units };
+            if (table === undefined) return ok(output);
+            const { root, relative, canonical } = target.file.target;
+            return ok(withToolCallRecord(output, readEffect(root.kind === "own" ? relative : canonical, table)));
         },
     });
 }
@@ -288,7 +296,9 @@ export function createDrawFileRegionTool(deps: {
             const target = await targetOf(deps.workspaceFs.readAccess, ctx.session, path, undefined);
             if (target.status !== "ok") return ok(target);
             const places = place.kind === "table" ? [place] : [];
-            const [rows] = await countsOf(deps.workspaceFs, { path: target.file.target.canonical, places, mostNames: LISTED_NAMES }, ctx);
+            const {
+                counts: [rows],
+            } = await countsOf(deps.workspaceFs, { path: target.file.target.canonical, places, mostNames: LISTED_NAMES }, ctx);
             const checked = place.kind === "cell_groups" ? await checkGroups(place, target, ctx) : undefined;
             if (checked !== undefined && checked.isErr()) return err({ ...checked.error, error: `the region was not drawn: ${checked.error.error}` });
             const groups = checked?.value;

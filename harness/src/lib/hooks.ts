@@ -90,6 +90,7 @@ export type GateName =
     | "RunCharge.open"
     | "ArtifactRegistry.register"
     | "ArtifactRegistry.versionsRead"
+    | "ArtifactRegistry.readsOf"
     | "ArtifactRegistry.resultsOf"
     | "resolveRequestHeaders"
     | "resolveSandboxLabels"

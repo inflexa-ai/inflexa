@@ -1046,12 +1046,18 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                     const { notStored, ...files } = registration.value;
                     registeredFiles = files;
                     const keptFiles = files.entries.flatMap((entry) => (entry.kind === "file" ? [entry.file] : entry.members));
-                    const { analysisId, runId, stepId } = input;
+                    const { analysisId: resourceId, runId, stepId } = input;
+                    const { pool, provRecorder: recorder, artifactRegistry: registry, workspaceFs, leases } = deps;
                     await keepStepFacts(
-                        { recorder: deps.provRecorder, lookAtFiles, logger },
-                        { analysisId, runId, stepId },
-                        lineageCollector.getActs(),
-                        keptFiles,
+                        { recorder, lookAtFiles, registry, readAccess: workspaceFs.readAccess, leases, pool, logger },
+                        {
+                            step: { resourceId, runId, stepId, startedAtFsMs },
+                            session,
+                            view: startView,
+                            acts: lineageCollector.getActs(),
+                            leaseKey: childWorkflowId,
+                            results: keptFiles,
+                        },
                     );
                     const kept = new Set(keptFiles.map(({ path }) => path));
                     return { kind: "registered", notStored, dropped: registrationManifest.flatMap(({ path }) => (kept.has(path) ? [] : [path])) };

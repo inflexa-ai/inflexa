@@ -167,5 +167,6 @@ export const refusingReadAccess: ReadAccess = {
     firstBytes: (_session, files) => Promise.resolve(files.map(() => ({ kind: "out_of_scope" }) as const)),
     fileKeysOf: (_session, paths) => okAsync(paths.map(() => ({ status: "out_of_scope" }) as const)),
     view: () => okAsync(EMPTY_PROJECT_VIEW),
+    outputsIn: () => okAsync([]),
     reader: () => okAsync({ view: EMPTY_PROJECT_VIEW, decide: (paths) => okAsync(paths.map(() => ({ kind: "out_of_scope" }) as const)) }),
 };

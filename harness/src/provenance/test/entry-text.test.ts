@@ -107,6 +107,9 @@ const forms: readonly Form[] = [
     { name: "an option in the value of a variable", start: 'FLAGS="--password ', end: ' --host db"' },
     { name: "an option with its value on the next line", start: "mysql --password \\\n  ", end: " --host db" },
     { name: "a user", start: "curl -u ana:", end: " https://h.org/x.csv" },
+    { name: "a user behind joined options", start: "curl -sSfu ana:", end: " https://h.org/x.csv" },
+    { name: "a user behind the option of a next request", start: "curl -:u ana:", end: " https://h.org/x.csv" },
+    { name: "a user that is joined to joined options", start: "curl -kuana:", end: " https://h.org/x.csv" },
     { name: "a user in quotes", start: "curl -u ", open: '"ana:', close: '"', end: " https://h.org/x.csv", values: inQuotes },
     { name: "a user of a domain", start: "curl --ntlm -u ", open: "'CORP\\ana:", close: "'", end: " https://h.org/x.csv", values: inQuotes },
     { name: "a user with a blank", start: "curl -u ", open: '"ana smith:', close: '"', end: " https://h.org/x.csv", values: inQuotes },
@@ -123,6 +126,27 @@ const forms: readonly Form[] = [
     { name: "a user in a list over lines", start: 'run([\n  "curl",\n  "-u",\n  ', open: '"ana smith:', close: '"', end: ",\n])", values: inQuotes },
     { name: "a user in a list", start: 'run(["curl", "-u", ', open: '"ana:', close: '"', end: ', "https://h.org/x.csv"])', values: inQuotes },
     { name: "a user in the value of a variable", start: 'FLAGS="-u ana:', end: ' -v"' },
+    { name: "the user of a proxy", start: "curl -U ana:", end: " https://h.org/x.csv" },
+    { name: "the user of a proxy behind joined options", start: "curl -sSfU ana:", end: " https://h.org/x.csv" },
+    { name: "the user of a proxy in quotes", start: "curl -U ", open: '"ana:', close: '"', end: " https://h.org/x.csv", values: inQuotes },
+    { name: "the user of a proxy with a blank", start: "curl --proxy-user ", open: '"ana smith:', close: '"', end: " https://h.org/x.csv", values: inQuotes },
+    { name: "the password of a certificate", start: "curl --cert c.pem:", end: " https://h.org/x.csv" },
+    {
+        name: "the password of a certificate for a proxy",
+        start: "curl --proxy-cert=",
+        open: "'my c.pem:",
+        close: "'",
+        end: " https://h.org/x",
+        values: inQuotes,
+    },
+    { name: "a shared secret of an option", start: "curl --httpsig-key ", open: '"', close: '"', end: " https://h.org/x.csv", values: inQuotes },
+    ...["-x ", "-sx", "--proxy ", '--proxy="', "--preproxy ", "--socks5-hostname '"].map((option) => ({
+        name: `the password of the address of a proxy behind ${option}`,
+        start: `curl ${option}ana:`,
+        close: "@p.org:8080",
+        end: `${option.at(-1) === "=" || option.endsWith(" ") || option.endsWith("x") ? "" : (option.at(-1) ?? "")} https://h.org/x.csv`,
+        values: [TAIL, `ab,${TAIL}`, `ab:${TAIL}`],
+    })),
     { name: "a parameter of a URL", start: "curl https://h.org/run?token=", end: " -o x.csv" },
     {
         name: "a password of a URL",
@@ -180,9 +204,11 @@ describe("a line keeps the text before its first secret, and nothing behind it (
         const quotes = ["", '"', "'", "`"];
         const joints = [" ", "  ", ", ", ",", ",\n    ", "\n    ", " \\\n  "];
         const users = ["ana", "ana smith", "CORP\\ana", "ana@h.org", "$(cat https://h.org/u)"];
-        const joined = quotes.flatMap((quote) => ["-u", "--user="].map((option) => ({ start: quote + option, quote })));
+        const joined = quotes.flatMap((quote) => ["-u", "-su", "--user="].map((option) => ({ start: quote + option, quote })));
         const apart = quotes.flatMap((first) =>
-            ["-u", "--user"].flatMap((option) => joints.flatMap((joint) => quotes.map((quote) => ({ start: first + option + first + joint + quote, quote })))),
+            ["-u", "-su", "--user"].flatMap((option) =>
+                joints.flatMap((joint) => quotes.map((quote) => ({ start: first + option + first + joint + quote, quote }))),
+            ),
         );
         const items = ["-u", "--user"].flatMap((option) => quotes.map((quote) => ({ start: `${option}\n  - ${quote}`, quote })));
         const leaks: string[] = [];
@@ -230,9 +256,14 @@ describe("a command keeps the count of its words, and only the word with a secre
         ["a joined header", (value) => ["curl", `-HX-Api-Key: ${value}`, "u"], ["curl", `-HX-Api-Key:${MARKER}`, "u"]],
         ["a header of an option", (value) => ["wget", `--header=X-Api-Key: ${value}`, "u"], ["wget", `--header=X-Api-Key:${MARKER}`, "u"]],
         ["the word after -u", (value) => ["curl", "-u", `ana:${value}`, "u"], ["curl", "-u", `ana:${MARKER}`, "u"]],
+        ["the word after joined options", (value) => ["curl", "-sSfu", `ana b:${value}`, "u"], ["curl", "-sSfu", `ana b:${MARKER}`, "u"]],
+        ["a user that is joined to joined options", (value) => ["curl", `-kuana b:${value}`, "u"], ["curl", `-kuana b:${MARKER}`, "u"]],
         ["the word after --user", (value) => ["curl", "--user", `CORP\\ana b:${value}`, "u"], ["curl", "--user", `CORP\\ana b:${MARKER}`, "u"]],
         ["a joined user", (value) => ["curl", `-uana b:${value}`, "u"], ["curl", `-uana b:${MARKER}`, "u"]],
         ["a joined user of a long option", (value) => ["curl", `--user=CORP\\ana b:${value}`, "u"], ["curl", `--user=CORP\\ana b:${MARKER}`, "u"]],
+        ["the word after -U", (value) => ["curl", "-U", `ana b:${value}`, "u"], ["curl", "-U", `ana b:${MARKER}`, "u"]],
+        ["a joined user of a proxy", (value) => ["curl", `-sUana b:${value}`, "u"], ["curl", `-sUana b:${MARKER}`, "u"]],
+        ["the word after --cert", (value) => ["curl", "--cert", `my c.pem:${value}`, "u"], ["curl", "--cert", `my c.pem:${MARKER}`, "u"]],
         ["a password of a URL", () => ["curl", `https://ana:${TAIL}@h.org/x`, "u"], ["curl", `https://ana:${MARKER}`, "u"]],
         ["a key", () => ["x", key, "u"], ["x", MARKER, "u"]],
         ["a key as the user", () => ["curl", "-u", `${key}:`, "u"], ["curl", "-u", MARKER, "u"]],
@@ -244,12 +275,58 @@ describe("a command keeps the count of its words, and only the word with a secre
         for (const value of anywhere) expect(entryCommandLine(argvOf(value))).toEqual(shown);
     });
 
-    test.each([[["db", "--password", "--host", "db", "--max-tokens", "5"]], [["grep", "password", "a.txt"]], [["tool", "-v", "5432:5432", "--name", "ana b"]]])(
-        "a command with no secret does not change: %j",
-        (argv) => {
-            expect(entryCommandLine(argv)).toEqual(argv);
-        },
-    );
+    test("each option of curl with no value can stand before the user", () => {
+        for (const letter of "012346aBfgGhiIjJklLMnNOpqRsSvVZ#") {
+            expect(entryCommandLine(["curl", `-${letter}u`, `ana b:${TAIL}`])).toEqual(["curl", `-${letter}u`, `ana b:${MARKER}`]);
+            expect(entryText(`curl -s${letter}uana:${TAIL} https://h.org`)).toBe(`curl -s${letter}uana:${MARKER}`);
+        }
+    });
+
+    // Each option of https://curl.se/docs/manpage.html (8.x) whose value can hold a credential. `-E` and `-b` are no forms: the spec names them.
+    test.each<[string, string, string]>([
+        ...["-u", "--user", "-U", "--proxy-user"].map((option): [string, string, string] => [option, "ana:", ""]),
+        ...["--cert", "--proxy-cert"].map((option): [string, string, string] => [option, "c.pem:", ""]),
+        ...["-x", "--proxy", "--proxy1.0", "--preproxy", "--socks4", "--socks4a", "--socks5", "--socks5-hostname"].flatMap(
+            (option): [string, string, string][] => [
+                [option, "ana:", "@p.org:8080"],
+                [option, "http://ana:", "@p.org:8080"],
+            ],
+        ),
+        ...["--pass", "--proxy-pass", "--tlspassword", "--proxy-tlspassword", "--oauth2-bearer", "--httpsig-key"].map((option): [string, string, string] => [
+            option,
+            "",
+            "",
+        ]),
+        ["--cookie", "sid=", ""],
+        ...["-H", "--header", "--proxy-header"].map((option): [string, string, string] => [option, "Authorization: Basic ", ""]),
+    ])("%s of curl keeps no part of its secret (%s)", (option, lead, end) => {
+        const value = `${lead}${TAIL}${end}`;
+        const spellings = [[option, value], ...(option.startsWith("--") ? [[`${option}=${value}`]] : [[option + value], [`-sS${option.slice(1)}`, value]])];
+        for (const spelling of spellings) {
+            const argv = ["curl", ...spelling, "https://h.org/x.csv"];
+            const shown = entryCommandLine(argv);
+            expect({ shown, isCut: !shown.join(" ").includes(TAIL) }).toEqual({ shown, isCut: true });
+            expect([shown.length, shown[0], shown.at(-1)]).toEqual([argv.length, "curl", argv.at(-1)]);
+            for (const text of [argv.join(" "), `curl ${spelling.map((word) => `"${word}"`).join(" ")} x`, JSON.stringify(argv)]) {
+                const line = entryText(text);
+                expect({ line, isCut: !line.includes(TAIL) && line.includes("curl") }).toEqual({ line, isCut: true });
+            }
+        }
+    });
+
+    test.each([
+        [["curl", "-Ku", "a:b"]],
+        [["curl", "-x", "p.org:8080", "--cert", "c.pem", "--proxy", "http://p.org:8080", "https://h.org:8080/x"]],
+        [["bowtie2", "-x", "idx", "-U", "reads.fq", "--rg", "SM:s1"]],
+        [["grep", "-E", "chr1:100", "a@b"]],
+        [["samtools", "view", "-b", "in.bam", "chr1:100-200"]],
+        [["db", "--password", "--host", "db", "--max-tokens", "5"]],
+        [["grep", "password", "a.txt"]],
+        [["tool", "-v", "5432:5432", "--name", "ana b"]],
+        [["curl", "--user-agent", "Mozilla: 5", "--user-agent=Mozilla x: y"]],
+    ])("a command with no secret does not change: %j", (argv) => {
+        expect(entryCommandLine(argv)).toEqual(argv);
+    });
 });
 
 test.each([
@@ -262,10 +339,16 @@ test.each([
     "mysql --password --host db",
     "mysql --password  --host db",
     "docker pull h.org/gpu-utils:1.2",
+    "tool -Xmu a:b -output c:d --cpu 1:2",
     `curl -u "$NCBI_USER" https://h.org/x.csv -o "a b.csv"`,
     `wget -u "$NCBI_USER" http://h.org/x.csv ftp://h.org/y.csv`,
     "x<-5; y<-x; key<-y",
     "The token was used, and the password is known.",
+    'bowtie2 -x "$idx" -U "$reads" --rg-id s1 --rg SM:s1 -S out.sam && echo "ana@h.org"',
+    "samtools view -U out.bam -b in.bam chr1:100-200",
+    "hisat2 -x idx -U reads.fq 2> log; ssh ana@h.org ls",
+    "grep -E 'chr1:100' a.bed",
+    "curl -x p.org:8080 --cert c.pem --proxy http://p.org:8080 https://h.org:8080/x",
     "sort -u a.txt | awk -F: '{print $1}'; git push -u origin main",
     "wget http://h.org:8080/x.csv; ssh ana@h.org ls",
     "",
@@ -311,6 +394,8 @@ test("a setting with the name of a secret loses its value, and each other text o
 
 test("a long text costs a time that does not grow with the square of its length", () => {
     const size = 200_000;
+    /** For each text. A limit on their sum would fail when the list grows. */
+    const LIMIT_MS = 3_000;
     const units = [
         "a",
         "a\\",
@@ -330,19 +415,32 @@ test("a long text costs a time that does not grow with the square of its length"
         "-a ,",
         '-u"',
         '-u""""',
+        "-ssssssssss",
+        ",-ssssssssssu",
         '"',
         ",",
         "a<-",
         "-u https:",
+        "-U a:",
+        ',-U"',
+        ",-x",
+        "-x a:b",
+        "-x,,,,,,,,",
+        ",-ssssssssssx",
+        "--proxy-cert ",
     ];
-    const used = process.cpuUsage();
-    // The engine gives up on a scan that is too long, and then a secret behind it stays.
-    const leaks = units.flatMap((unit) =>
-        [`-u ana:${TAIL}`, `password=${TAIL}`, `https://ana:${TAIL}@h.org`].filter((secret) =>
-            entryText(`${unit.repeat(size / unit.length)}\n${secret}`).includes(TAIL),
-        ),
+    const secrets = [`-u ana:${TAIL}`, `-U ana:${TAIL}`, `-x ana:${TAIL}@h.org`, `password=${TAIL}`, `https://ana:${TAIL}@h.org`];
+    const wrong = units.flatMap((unit) =>
+        secrets.flatMap((secret) => {
+            const text = `${unit.repeat(size / unit.length)}\n${secret}`;
+            const start = process.cpuUsage();
+            const shown = entryText(text);
+            const { user, system } = process.cpuUsage(start);
+            const ms = (user + system) / 1000;
+            // The engine gives up on a scan that is too long, and then a secret behind it stays.
+            const isLeak = shown.includes(TAIL);
+            return isLeak || ms > LIMIT_MS ? [{ unit, secret, isLeak, ms }] : [];
+        }),
     );
-    const { user, system } = process.cpuUsage(used);
-    expect(leaks).toEqual([]);
-    expect((user + system) / 1000).toBeLessThan(10_000);
+    expect(wrong).toEqual([]);
 }, 60_000);

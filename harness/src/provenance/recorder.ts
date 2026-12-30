@@ -81,8 +81,8 @@ export type ProvenanceLogOpts = {
 
 export type ProvRecorder = {
     /**
-     * Keep the facts of a unit of work, in this order. The unit must wait for it before it counts as done. An `err` says that
-     * the harness stopped first, thus the unit is not done.
+     * Keep the facts of a unit of work in one transaction, in this order. The unit must wait for it before it counts as done.
+     * An `err` says that the harness stopped first, thus none of them is kept and the unit is not done.
      */
     readonly record: (facts: readonly ProvFact[]) => ResultAsync<void, DbError>;
     /**
@@ -90,13 +90,19 @@ export type ProvRecorder = {
      * the facts that another writer can also have in the order of their ids, else two transactions can wait for each other.
      */
     readonly recordIn: (client: TransactionQuerier, facts: readonly ProvFact[]) => ResultAsync<void, DbError>;
+    /**
+     * Keep the facts and then `last`, as `record` does. When the table has the name of `last` already, none of them is kept,
+     * because another execution of the unit kept its own facts, also one at the same time. When the table refuses `last` in each
+     * form, none of them is kept either.
+     */
+    readonly recordOnce: (facts: readonly ProvFact[], last: ProvFact) => ResultAsync<void, DbError>;
     readonly start: () => void;
     /** Send the rest for a short time, then end. What is left waits for the next start. */
     readonly stop: () => Promise<void>;
 };
 
-/** What a unit of work gets of the recorder. The two work before the start too. */
-export type ProvFactKeeper = Pick<ProvRecorder, "record" | "recordIn">;
+/** What a unit of work gets of the recorder. It works before the start too. */
+export type ProvFactKeeper = Pick<ProvRecorder, "record" | "recordIn" | "recordOnce">;
 
 export type ProvRecorderTimes = {
     /** How often the loop looks for the facts of this process. */
@@ -107,6 +113,8 @@ export type ProvRecorderTimes = {
     readonly stopMs: number;
     /** The first wait for a database that is away, and the longest one. */
     readonly retryMs: readonly [first: number, longest: number];
+    /** How long a statement waits for another transaction, for example one that has the name of a fact, before the next try. */
+    readonly lockMs: number;
     /** How long no row of an analysis ends before the recorder makes a snapshot. */
     readonly quietMs: number;
 };
@@ -117,6 +125,7 @@ export const DEFAULT_PROV_RECORDER_TIMES: ProvRecorderTimes = {
     answerMs: 30_000,
     stopMs: 5_000,
     retryMs: [250, 5_000],
+    lockMs: 10_000,
     quietMs: 5 * 60_000,
 };
 
@@ -146,20 +155,6 @@ function* pagesOf<T>(items: Iterable<T>, sizeOf: (item: T) => number, limit: Pag
     }
     if (page.length > 0) yield page;
 }
-
-/**
- * The refusal of the rows, or an `err` when a later try can pass. A server that ends a session gives an error that looks like a
- * refusal, and only its severity says so, in the language of the server. Thus the session must answer the statement `after`.
- */
-function refusalOf(session: TransactionQuerier, error: DbError, after: string): ResultAsync<DbError, DbError> {
-    if (canPassLater(error)) return errAsync(error);
-    return tryMutation("provRecorder.afterRefusal", () => session.query(after))
-        .map(() => error)
-        .mapErr(() => error);
-}
-
-/** Try to insert rows. `ok` holds the reason why the table refused them, and `err` says that the rows are not kept and no later try can run. */
-type Insert = (rows: readonly ProvEventRow[]) => ResultAsync<DbError | undefined, DbError>;
 
 const DeltaSchema = z.looseObject({});
 
@@ -215,93 +210,121 @@ export function createProvRecorder(deps: {
     }
 
     /** The first content of an `eventId` stays, thus a second one shows only here. A restart that reports its facts again is no error. */
-    function insertInto(q: Querier, rows: readonly ProvEventRow[]): ResultAsync<undefined, DbError> {
+    function insertInto(q: Querier, rows: readonly ProvEventRow[]): ResultAsync<number, DbError> {
         return insertProvEvents(q, rows).map((added) => {
             if (added < rows.length) logger.debug("the table has some of the facts already", { facts: rows.length, added, firstEventId: rows[0]?.eventId });
-            return undefined;
+            return added;
         });
     }
 
-    function insertIn(client: TransactionQuerier): Insert {
+    /**
+     * Try to insert rows. `ok` holds the count of the new ones, or the reason why the table refused them. After an `err` the
+     * transaction is aborted, thus nothing commits without a fact that a later try can keep.
+     */
+    function insertIn(client: TransactionQuerier, rows: readonly ProvEventRow[]): ResultAsync<number | DbError, DbError> {
         const run = (text: string): ResultAsync<undefined, DbError> => tryMutation("provRecorder.savepoint", () => client.query(text)).map(() => undefined);
-        return (rows) =>
-            run("SAVEPOINT prov_events").andThen(() =>
-                insertInto(client, rows)
-                    .andThen(() => run("RELEASE SAVEPOINT prov_events"))
-                    // After an `err` the transaction stays aborted, thus the act cannot commit without a fact that a later try can keep.
-                    .orElse((error) => refusalOf(client, error, "ROLLBACK TO SAVEPOINT prov_events; RELEASE SAVEPOINT prov_events")),
-            );
+        return run("SAVEPOINT prov_events").andThen(() =>
+            insertInto(client, rows)
+                .andThen((added) => run("RELEASE SAVEPOINT prov_events").map((): number | DbError => added))
+                .orElse((error) => {
+                    if (canPassLater(error)) return errAsync(error);
+                    // A server that ends a session gives an error that looks like a refusal, and only its severity says so, in the
+                    // language of the server. Thus the session must answer one more statement.
+                    return run("ROLLBACK TO SAVEPOINT prov_events; RELEASE SAVEPOINT prov_events")
+                        .map(() => error)
+                        .mapErr(() => error);
+                }),
+        );
     }
 
-    /** One try on a session of its own. An error of the login says nothing about the rows, thus it is an `err`. */
-    async function insertOnce(rows: readonly ProvEventRow[]): Promise<Result<DbError | undefined, DbError>> {
+    /**
+     * One try in a transaction of its own. An end of the session rolls it back, thus an `err` keeps nothing. The server ends a
+     * session that is silent for a minute, because a host that is lost here would keep the names of its facts locked. A wait
+     * for a lock is no silence, thus it has a limit of its own, and each try that ends there gives a warning.
+     */
+    async function attempt(facts: readonly ProvFact[], last?: ProvFact): Promise<Result<void, DbError>> {
         const session = await tryMutation("provRecorder.connect", () => pool.connect());
         if (session.isErr()) return err(session.error);
+        const client = session.value;
+        const run = (text: string): ResultAsync<unknown, DbError> => tryMutation("provRecorder.transaction", () => client.query(text));
+        const analysisIds = new Set<string>();
         let destroy = true;
         try {
-            const inserted = await insertInto(session.value, rows).orElse((error) => refusalOf(session.value, error, "SELECT 1"));
-            destroy = inserted.isErr();
-            return inserted;
+            const kept = await run(
+                `BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL idle_in_transaction_session_timeout = '60s'; SET LOCAL lock_timeout = ${String(times.lockMs)}`,
+            )
+                .andThen(() => new ResultAsync(keepFacts(client, facts, analysisIds)))
+                // The insert of `last` waits for each other execution that has its name, thus only one of them adds the row.
+                .andThen(() => (last === undefined ? ok(1) : new ResultAsync(keepFacts(client, [last], analysisIds))))
+                .andThen((added) => run(added === 0 ? "ROLLBACK" : "COMMIT"));
+            destroy = kept.isErr();
+            // Only after the commit, because a look at the table before it finds no fact, and the next one comes with the next pass.
+            if (kept.isOk()) for (const analysisId of analysisIds) fresh.add(analysisId);
+            return kept.map(() => undefined);
         } finally {
-            session.value.release(destroy);
+            client.release(destroy);
         }
     }
 
-    const insertOrWait: Insert = (rows) =>
-        new ResultAsync(
+    /** Try until the database answers, or until the recorder stops. */
+    function untilDone<T>(attempt: () => PromiseLike<Result<T, DbError>>): ResultAsync<T, DbError> {
+        return new ResultAsync(
             (async () => {
                 for (let wait = times.retryMs[0]; ; wait = Math.min(wait * 2, times.retryMs[1])) {
-                    const inserted = await insertOnce(rows);
-                    if (inserted.isOk()) return inserted;
-                    if (stopping.signal.aborted) return err(inserted.error);
-                    logger.warn("the database does not keep the facts yet, thus the work waits", {
-                        facts: rows.length,
-                        ...logger.errorFields(inserted.error.cause),
-                    });
+                    const done = await attempt();
+                    if (done.isOk() || stopping.signal.aborted) return done;
+                    logger.warn("the database does not keep the facts yet, thus the work waits", logger.errorFields(done.error.cause));
                     await timerSleep(wait, undefined, { signal: stopping.signal }).catch(() => undefined);
                 }
             })(),
         );
-
-    /** Keep the rows, and let a refused row cost only itself: a list goes row by row, and a row alone goes again as a gap. */
-    async function keep(insert: Insert, page: readonly ProvEventRow[]): Promise<Result<void, DbError>> {
-        const inserted = await insert(page);
-        if (inserted.isErr()) return err(inserted.error);
-        if (inserted.value === undefined) return ok(undefined);
-        for (const row of page) {
-            const kept = await keepAlone(insert, row, inserted.value);
-            if (kept.isErr()) return kept;
-        }
-        return ok(undefined);
     }
 
-    async function keepAlone(insert: Insert, row: ProvEventRow, refusal: DbError): Promise<Result<void, DbError>> {
+    /**
+     * Keep the rows, and give the count of the new ones. A refused row costs only itself: a list goes row by row, and a row alone
+     * goes again as a gap.
+     */
+    async function keep(client: TransactionQuerier, page: readonly ProvEventRow[]): Promise<Result<number, DbError>> {
+        const inserted = await insertIn(client, page);
+        if (inserted.isErr()) return err(inserted.error);
+        if (typeof inserted.value === "number") return ok(inserted.value);
+        let added = 0;
+        for (const row of page) {
+            const kept = await keepAlone(client, row, inserted.value);
+            if (kept.isErr()) return kept;
+            added += kept.value;
+        }
+        return ok(added);
+    }
+
+    async function keepAlone(client: TransactionQuerier, row: ProvEventRow, refusal: DbError): Promise<Result<number, DbError>> {
         const { analysisId, eventId } = row;
         const tries = row.gap === null ? [row, { ...row, delta: null, gap: "refused" }] : [row];
         let last = refusal;
         for (const tried of tries) {
-            const inserted = await insert([tried]);
+            const inserted = await insertIn(client, [tried]);
             if (inserted.isErr()) return err(inserted.error);
-            if (inserted.value === undefined) {
+            if (typeof inserted.value === "number") {
                 if (tried !== row)
                     logger.error("the database refused the content of a fact, thus it is a gap", { analysisId, eventId, ...logger.errorFields(last.cause) });
-                return ok(undefined);
+                return ok(inserted.value);
             }
             last = inserted.value;
         }
         logger.error("a fact is lost, because the database refused its row", { analysisId, eventId, ...logger.errorFields(last.cause) });
-        return ok(undefined);
+        return ok(0);
     }
 
-    async function keepFacts(insert: Insert, facts: readonly ProvFact[]): Promise<Result<void, DbError>> {
-        const analysisIds = new Set<string>();
+    /** Keep the facts, and give the count of the new ones. Their analyses go into `analysisIds`. */
+    async function keepFacts(client: TransactionQuerier, facts: readonly ProvFact[], analysisIds: Set<string>): Promise<Result<number, DbError>> {
+        let added = 0;
         for (const page of pagesOf(rowsOf(facts), ({ delta }) => Buffer.byteLength(delta ?? ""), INSERT_PAGE)) {
-            const kept = await keep(insert, page);
+            const kept = await keep(client, page);
             if (kept.isErr()) return kept;
+            added += kept.value;
             for (const { analysisId } of page) analysisIds.add(analysisId);
         }
-        for (const analysisId of analysisIds) fresh.add(analysisId);
-        return ok(undefined);
+        return ok(added);
     }
 
     /** The answer of the host. No answer in time is a `retry`, and after the end nobody asks the host. */
@@ -525,8 +548,9 @@ export function createProvRecorder(deps: {
     }
 
     return {
-        record: (facts) => new ResultAsync(keepFacts(insertOrWait, facts)),
-        recordIn: (client, facts) => new ResultAsync(keepFacts(insertIn(client), facts)),
+        record: (facts) => untilDone(() => attempt(facts)),
+        recordIn: (client, facts) => new ResultAsync(keepFacts(client, facts, fresh)).map(() => undefined),
+        recordOnce: (facts, last) => untilDone(() => attempt(facts, last)),
         start: () => {
             running = loop();
         },

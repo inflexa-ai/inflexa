@@ -141,6 +141,8 @@ async function teardown(sandboxId: string): Promise<void> {
         backend.failedTeardowns -= 1;
         throw new Error("the backend does not answer");
     }
+    // A removal is only a request, and the backend lists a machine until it is gone.
+    if (backend.lingering.has(sandboxId)) return;
     // A teardown of a machine that is gone does nothing.
     if (backend.machines.delete(sandboxId)) backend.torn.push(sandboxId);
 }
@@ -490,7 +492,8 @@ describe("a lease", () => {
     }, 60_000);
 
     it("a release ends when the machine does not go within the limit", async () => {
-        const run = start(rig.nextWorkflowId("an-"), async (lease) => {
+        const analysisId = rig.nextWorkflowId("an-");
+        const run = start(analysisId, async (lease) => {
             await lease.acquire(SMALL);
             backend.lingering.add(presentAt(backend.spawned, 0).sandboxId);
             await lease.release();
@@ -500,6 +503,8 @@ describe("a lease", () => {
         expect(await run.result).toBe("released");
         const { sandboxId } = presentAt(backend.spawned, 0);
         expect(logs.records.filter(({ level, fields }) => level === "warn" && fields.sandboxId === sandboxId)).toHaveLength(1);
+        // The provenance log asks this, because the release does not say it.
+        expect(await leases.hasLiveSandbox({ analysisId, leaseKey: run.caseId })).toBe(true);
     }, 60_000);
 
     it("writes a lease of a source scope with its source and its root, and a release removes its records from that root", async () => {

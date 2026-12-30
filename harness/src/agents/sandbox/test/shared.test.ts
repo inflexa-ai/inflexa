@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { zipSync } from "fflate";
 
 import { SOULExecutionCore, SOULIdentity, SOULConversationalPrompt } from "../../../prompts/SOUL.js";
 import { sandboxOrientCorePrompt, sandboxOrientCorePromptFor, sandboxAnalysisStepStandardsPrompt } from "../../../prompts/sandbox-standards.js";
@@ -23,9 +25,11 @@ import { SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS } from "../types.js";
 import type { CitationResolver } from "../../../citations/types.js";
 import { presentFind, presentLast } from "../../../lib/present.js";
 import { computeSha256 } from "../../../lib/fs-helpers.js";
+import { buildPdf } from "../../../lib/test/pdf-fixture.js";
 import { ProvenanceCollector } from "../../../provenance/collector.js";
 import { feedExecFrame } from "../../../provenance/exec-frame.js";
 import { readToolCallRecord } from "../../../tools/define-tool.js";
+import { diskVersionOf } from "../../../workspace/confined-open.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { UNUSED_DOWNLOADS } from "../../../downloads/__fixtures__/unused.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
@@ -534,6 +538,62 @@ describe("createSandboxAgent — the lineage of the workspace reads", () => {
     function inputs(collector: ProvenanceCollector): { path: string; hash: string; source: string; stepId?: string }[] {
         return collector.getTrackedInputs().map((ref) => ({ path: ref.path, hash: ref.hash, source: ref.source, stepId: ref.stepId }));
     }
+
+    it("each tool that reads a file gives the log the version of the host and the size of the whole file", async () => {
+        const { def, collector } = setup();
+        writeFileSync(join(root, "data/inputs/f1/paper.pdf"), buildPdf(1));
+        writeFileSync(join(root, "data/inputs/f1/all.zip"), zipSync({ "counts.csv": Buffer.from(COUNTS) }));
+        const calls = [
+            ...[{ headLines: 1 }, { tailLines: 1 }, {}].map((input) => ({ id: "read_file", path: "data/inputs/f1/meta.csv", input })),
+            { id: "grep", path: "data/inputs/f1/counts.csv", input: { pattern: "TP53" } },
+            { id: "read_table", path: "data/inputs/f1/counts.csv" },
+            { id: "read_pdf", path: "data/inputs/f1/paper.pdf" },
+            { id: "list_archive", path: "data/inputs/f1/all.zip" },
+        ];
+        const scriptTools = def.scriptTools ?? [];
+        for (const { id, path, input } of calls) await call({ ...def, tools: [...def.tools, ...scriptTools] }, id, { path: `/analysis-001/${path}`, ...input });
+
+        expect(collector.getActs()).toEqual(
+            calls.map(({ path }) => {
+                const stats = statSync(join(root, path), { bigint: true });
+                return { kind: "tool_read", path, version: diskVersionOf(stats), size: Number(stats.size) };
+            }),
+        );
+    });
+
+    it("each tool of a sandbox agent says if it gives the content of a file, and each one that does has a record of its reads", () => {
+        // A tool that opens a file on the host and is in no list here is a read that the provenance log never has.
+        const givesContent = ["read_file", "grep", "read_file_regions", "read_table", "read_pdf", "list_archive"];
+        const givesNone = [
+            // These act on the lease, the environment, or the files of the own step.
+            ...["acquire_sandbox", "release_sandbox", "execute_command", "write_file", "edit_file", "run_template", "link_packages", "list_available_packages"],
+            // These give a list, a stored word, or a text of the conversation.
+            ...["list_files", "file_stat", "workspace_search", "inspect_data_profile", "read_tool_output", "skill_read", "skill_search"],
+            // The download has a fact of its own.
+            ...["download", "submit_file_metadata"],
+        ];
+        const base = makeFakeSandboxAgentDeps();
+        const unused = () => Promise.reject(new Error("no test calls it"));
+        const collector = new ProvenanceCollector({ stepId: "step-001", runId: "run-001", dependsOn: [] });
+        const { tools, scriptTools = [] } = createSandboxAgent(
+            {
+                ...base,
+                lineageCollector: collector,
+                step: { ...base.step, template: { ref: "tpl-x@1.0.0" } },
+                templateSource: { contract: unused, render: unused },
+                embedding: { dimensions: 3, embed: () => okAsync([]) },
+                downloads: UNUSED_DOWNLOADS,
+                extendAnalysisFarm: () => okAsync([]),
+                toolOutputStore: { put: () => okAsync(undefined), get: () => okAsync(null) },
+                fileMetadata: createFileMetadataCell(),
+            },
+            bare,
+        );
+
+        const made = [...tools, ...scriptTools];
+        expect(new Set(made.map(({ id }) => id))).toEqual(new Set([...givesContent, ...givesNone]));
+        for (const tool of made) if (givesContent.includes(tool.id)) expect([tool.id, tool.foldCallRecord !== undefined]).toEqual([tool.id, true]);
+    });
 
     it("a whole-file read_file of a data file records an analysis input with the hash of the bytes that it read", async () => {
         const { def, collector } = setup();

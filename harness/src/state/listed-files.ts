@@ -21,13 +21,18 @@
 
 import type { ResultAsync } from "neverthrow";
 
+import { indexedPathsOf } from "../input-scan/companions.js";
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import { presentAt } from "../lib/present.js";
 import type { Querier } from "./db.js";
+import type { ProjectFile } from "./downloads.js";
 import {
     cleanColumns,
     eachPage,
     factsRecord,
+    IS_FILE_SHAPE,
     isFileKey,
+    isItemPath,
     ITEM_PAGE_ROWS,
     keyOrNull,
     outsideFoldersSql,
@@ -146,6 +151,37 @@ export function readListedPage(q: Querier, indexRootId: string, after: string | 
             values: [indexRootId, after ?? "", ITEM_PAGE_ROWS],
         });
         return rows.map((row) => ({ path: row.path, version: row.version, sizeBytes: Number(row.size), fileKey: row.file_key, ...shapeOf(row) }));
+    });
+}
+
+/**
+ * The files of the list that their index root lists, in the order of the list. A folder dataset is none. A data file and
+ * its index files are one row, `indexed`, at the path of the data file, thus that row also shows an index file. It does
+ * not tell which index files it holds, thus it shows each one that the data file can have. After an abort of `signal` no
+ * further page starts.
+ */
+export function queryListedFilePaths(q: Querier, files: readonly ProjectFile[], signal?: AbortSignal): ResultAsync<ProjectFile[], DbError> {
+    const op = "listedFiles.queryPaths";
+    const places = files.flatMap((file) => [file.path, ...indexedPathsOf(file.path)].filter(isItemPath).map((path) => ({ file, path })));
+    const ask = (page: typeof places): ResultAsync<ProjectFile[], DbError> =>
+        tryQuery(op, async () => {
+            const { rows } = await q.query<{ n: number; shape: ShapeColumns["shape"] }>({
+                // The `LIMIT` keeps one read of the key for each place: with no statistics, a join reads the whole table.
+                text: `SELECT k.n::int AS n, f.shape
+                       FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS k(index_root_id, path, n)
+                       CROSS JOIN LATERAL (SELECT shape FROM cortex_listed_files f
+                                           WHERE f.index_root_id = k.index_root_id AND f.path = k.path LIMIT 1) AS f`,
+                values: [page.map(({ file }) => file.indexRootId), page.map(({ path }) => path)],
+            });
+            return rows.flatMap(({ n, shape }) => {
+                const { file, path } = presentAt(page, n - 1, "the place of the listed row");
+                const isShown = path === file.path ? IS_FILE_SHAPE[shape] : shape === "indexed";
+                return isShown ? [file] : [];
+            });
+        });
+    return eachPage(places, ask, { op, signal }).map((pages) => {
+        const shown = new Set(pages.flat());
+        return files.filter((file) => shown.has(file));
     });
 }
 

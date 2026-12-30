@@ -39,9 +39,12 @@ type NoBytes =
     /** The file changes now: it changed again after a new listing. */
     | { readonly kind: "changed" };
 
-/** `target` names the root of the read, its canonical path, and the marker of a file of another analysis. `version` is the version of the read bytes. */
+/**
+ * `target` names the root of the read, its canonical path, and the marker of a file of another analysis. `version` is the version of the read bytes.
+ * `size` is the size of the whole file, also when `content` is a window of its lines.
+ */
 export type ReadFileResult =
-    | { readonly kind: "ok"; readonly content: Buffer; readonly truncated: false; readonly target: ReadTarget; readonly version: string }
+    | { readonly kind: "ok"; readonly content: Buffer; readonly truncated: false; readonly target: ReadTarget; readonly version: string; readonly size: number }
     | { readonly kind: "truncated"; readonly content: Buffer; readonly totalSize: number; readonly target: ReadTarget; readonly version: string }
     | NoBytes;
 
@@ -108,7 +111,7 @@ export function createWorkspaceFilesystem(deps: ReadAccessDeps): WorkspaceFilesy
 // ── Helpers ───────────────────────────────────────────────────────────────
 
 type FileContent =
-    | { readonly kind: "ok"; readonly content: Buffer; readonly truncated: false }
+    | { readonly kind: "ok"; readonly content: Buffer; readonly truncated: false; readonly size: number }
     | { readonly kind: "truncated"; readonly content: Buffer; readonly totalSize: number };
 
 type LineWindow = { readonly maxBytes?: number; readonly headLines?: number; readonly tailLines?: number };
@@ -123,7 +126,7 @@ async function contentOf(open: OpenFile, { maxBytes, headLines, tailLines }: Lin
     if (headLines !== undefined) return headOf(open, headLines, Math.min(size, maxBytes ?? size));
     if (tailLines !== undefined) return tailOf(open, tailLines, Math.min(size, maxBytes ?? size));
     if (maxBytes !== undefined && size > maxBytes) return { kind: "truncated", content: await open.bytes(0, maxBytes), totalSize: size };
-    return { kind: "ok", content: await open.bytes(0, size), truncated: false };
+    return { kind: "ok", content: await open.bytes(0, size), truncated: false, size };
 }
 
 function countNewlines(bytes: Uint8Array): number {
@@ -149,7 +152,7 @@ async function headOf(open: OpenFile, headLines: number, cap: number): Promise<F
     // The text after the last line end is a line only at the end of the file.
     const complete = whole && lines.at(-1) !== "" ? lines : lines.slice(0, -1);
     const content = Buffer.from(complete.slice(0, headLines).join("\n"));
-    return ends >= headLines || whole ? { kind: "ok", content, truncated: false } : { kind: "truncated", content, totalSize: size };
+    return ends >= headLines || whole ? { kind: "ok", content, truncated: false, size } : { kind: "truncated", content, totalSize: size };
 }
 
 /** The last lines, from at most `cap` bytes at the end. */
@@ -168,5 +171,7 @@ async function tailOf(open: OpenFile, tailLines: number, cap: number): Promise<F
     const complete = bytes.length < size ? lines.slice(1) : lines;
     const sliced = complete.length > tailLines ? complete.slice(-tailLines) : complete;
     const content = Buffer.from(sliced.join("\n"));
-    return sliced.length >= tailLines || bytes.length === size ? { kind: "ok", content, truncated: false } : { kind: "truncated", content, totalSize: size };
+    return sliced.length >= tailLines || bytes.length === size
+        ? { kind: "ok", content, truncated: false, size }
+        : { kind: "truncated", content, totalSize: size };
 }
