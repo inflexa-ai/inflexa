@@ -25,7 +25,7 @@ import type { ProjectView } from "../workspace/project-view.js";
 import { below, parseReadPath, toIndexRootFilePath, type BatchOutcome, type ReadableFile, type ReadAccess } from "../workspace/read-access.js";
 import { passGate, type GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
-import { allWithConcurrency } from "../lib/async-utils.js";
+import { allWithConcurrency, sleep } from "../lib/async-utils.js";
 import { classifyWithinRoot, computeSha256, computeSha256File, computeSha256Handle, hasValidContentHash } from "../lib/fs-helpers.js";
 import { recordArtifactReconcileDropped, recordLineageInputDropped } from "../lib/metrics.js";
 import { errnoOf } from "../lib/fs-result.js";
@@ -198,7 +198,18 @@ export async function attestInputs(
         // symlink at `hostPath` turns an in-tree string into an out-of-tree
         // target that `stat`/`computeSha256File` would follow. An `absent`
         // verdict (a dangling link) falls through to the stat below.
-        if ((await classifyWithinRoot(resourceRoot, hostPath)) === "escaped") {
+        let within: Awaited<ReturnType<typeof classifyWithinRoot>>;
+        try {
+            within = await retryStaleHandle(() => classifyWithinRoot(resourceRoot, hostPath));
+        } catch (err) {
+            if (errnoOf(err) !== "ESTALE") throw err;
+            statFailure = {
+                cause: new Error(`the input ${ref.path} could not be read again after a stale network file handle`, { cause: err }),
+                fields: { ...attestation, hostPath, throwSite: "input-realpath", ...logger.errorFields(err) },
+            };
+            break;
+        }
+        if (within === "escaped") {
             logger.warn("dropping out-of-tree input from lineage", { ...attestation, hostPath, boundSite: "realpath" });
             recordLineageInputDropped({ agentId, reason: "symlink-escape" });
             collector.dropInput(ref);
@@ -207,13 +218,15 @@ export async function attestInputs(
 
         let info;
         try {
-            info = await stat(hostPath);
+            info = await retryStaleHandle(() => stat(hostPath));
         } catch (err) {
             if (errnoOf(err) === "ENOENT") {
                 beyond.push({ ref, attestation: { ...attestation, hostPath } });
                 continue;
             }
-            statFailure = { cause: err, fields: { ...attestation, hostPath, throwSite: "input-stat", ...logger.errorFields(err) } };
+            const cause =
+                errnoOf(err) === "ESTALE" ? new Error(`the input ${ref.path} could not be read again after a stale network file handle`, { cause: err }) : err;
+            statFailure = { cause, fields: { ...attestation, hostPath, throwSite: "input-stat", ...logger.errorFields(err) } };
             break;
         }
         if (!info.isFile()) {
@@ -243,7 +256,7 @@ export async function attestInputs(
             const pending =
                 inFlight.get(key) ??
                 queue.add(async () => {
-                    const hash = await computeSha256File(hostPath);
+                    const hash = await retryStaleHandle(() => computeSha256File(hostPath));
                     rememberInputHash(key, hash);
                     return hash;
                 });
@@ -258,8 +271,12 @@ export async function attestInputs(
                 beyond.push({ ref, attestation: { ...attestation, hostPath } });
                 continue;
             }
+            const cause: unknown =
+                errnoOf(settled.reason) === "ESTALE"
+                    ? new Error(`the input ${ref.path} could not be read again after a stale network file handle`, { cause: settled.reason })
+                    : settled.reason;
             logger.error("cannot attest input — hash failed", { ...attestation, hostPath, throwSite: "input-hash", ...logger.errorFields(settled.reason) });
-            throw settled.reason;
+            throw cause;
         }
         ref.hash = settled.value;
         ref.size = info.size;
@@ -412,6 +429,20 @@ async function attestAnalysisReads(reads: readonly AnalysisRead[], { pool, readA
         const { read } = presentAt(toRead, index, "the read of the hash");
         if (outcome.kind === "ok" && outcome.file.version === read.version) attest(read.ref, outcome.value, read.size);
         else recordUnknownVersion(read, step, logger, outcome.kind === "ok" ? "changed" : outcome.kind, read.size);
+    }
+}
+
+const ESTALE_RETRY_DELAYS_MS = [20, 60] as const;
+
+async function retryStaleHandle<T>(read: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt += 1) {
+        try {
+            return await read();
+        } catch (cause) {
+            const delay = ESTALE_RETRY_DELAYS_MS[attempt];
+            if (errnoOf(cause) !== "ESTALE" || delay === undefined) throw cause;
+            await sleep(delay);
+        }
     }
 }
 

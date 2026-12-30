@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { err, ok, type Result } from "neverthrow";
 
 import { env } from "../lib/env.ts";
-import type { LicenseGateOpts, SignInOpts, StartedDeviceFlow, TokenOutcome } from "../modules/license/gate.ts";
+import type { DeleteSignInError, LicenseGateOpts, SignInOpts, StartedDeviceFlow, TokenOutcome } from "../modules/license/gate.ts";
 import { installId, writeLicenseRecord } from "../modules/license/store.ts";
 
 /** The origin of the fake Nexus. */
@@ -100,7 +100,7 @@ export type FakeSignIn = SignInOpts & {
 export function fakeSignIn(
     token: () => TokenOutcome = () => ({ kind: "none", notice: null }),
     flow: () => Result<StartedDeviceFlow, string> | Promise<Result<StartedDeviceFlow, string>> = () => err("This test has no device flow."),
-    remove: () => Result<void, string> | Promise<Result<void, string>> = () => ok(undefined),
+    remove: () => Result<void, DeleteSignInError> | Promise<Result<void, DeleteSignInError>> = () => ok(undefined),
 ): FakeSignIn {
     let tokenCalls = 0;
     let flowCalls = 0;
@@ -146,7 +146,13 @@ export function testGateOpts(opts: {
             cliVersion: opts.cliVersion ?? TEST_CLI_VERSION,
             timeoutMs: 5_000,
         },
-        bundle: { fetch: opts.http.fetch, guiDir: opts.guiDir, maxBytes: opts.maxBytes ?? 1024 * 1024, timeoutMs: 5_000 },
+        bundle: {
+            fetch: opts.http.fetch,
+            guiDir: opts.guiDir,
+            maxBytes: opts.maxBytes ?? 1024 * 1024,
+            maxExtractedBytes: 512 * 1024 * 1024,
+            timeoutMs: 5_000,
+        },
         signIn: opts.signIn ?? fakeSignIn(),
         every: opts.every ?? manualTimer().every,
     };

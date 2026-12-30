@@ -32,7 +32,7 @@ afterEach(() => {
 });
 
 function opts(http: FakeHttp, maxBytes = 1024 * 1024): BundleOpts {
-    return { fetch: http.fetch, guiDir, maxBytes, timeoutMs: 5_000 };
+    return { fetch: http.fetch, guiDir, maxBytes, maxExtractedBytes: 512 * 1024 * 1024, timeoutMs: 5_000 };
 }
 
 /** A bucket that serves `bytes` at each URL. */

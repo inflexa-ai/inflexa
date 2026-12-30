@@ -60,12 +60,12 @@ test("a folder that cannot be reached asks a second question, and only its answe
         await deleteAnalysisWith(ws, ANALYSIS, "archive", opts);
         await settleFrame(setup, 20);
         expect(flatFrame(setup.captureCharFrame())).toContain("cannotbereachednow.");
-        expect(folders).toEqual([undefined]);
+        expect(folders).toStrictEqual([undefined]);
 
         // "cancel" is the active choice, thus an accidental enter deletes nothing.
         setup.mockInput.pressEnter();
         await settleFrame(setup, 20);
-        expect(folders).toEqual([undefined]);
+        expect(folders).toStrictEqual([undefined]);
 
         await deleteAnalysisWith(ws, ANALYSIS, "archive", opts);
         await settleFrame(setup, 20);

@@ -12,6 +12,7 @@ const path = require("node:path");
 
 function resolveBinary() {
   if (process.env.INFLEXA_BIN_PATH) return process.env.INFLEXA_BIN_PATH;
+  if (isMuslLinux()) return null;
   const binName = process.platform === "win32" ? "inflexa.exe" : "inflexa";
   // TODO(extend): pick a -musl platform package on musl libc once those
   // binaries ship (inflexa-ai/inflexa#107).
@@ -26,8 +27,27 @@ function resolveBinary() {
   return fs.existsSync(fallback) ? fallback : null;
 }
 
+function isMuslLinux() {
+  if (process.platform !== "linux") return false;
+  try {
+    const report = process.report?.getReport?.();
+    return Boolean(report && report.header && !report.header.glibcVersionRuntime);
+  } catch {
+    return false;
+  }
+}
+
 const bin = resolveBinary();
 if (!bin) {
+  if (isMuslLinux()) {
+    console.error(
+      [
+        `inflexa: musl Linux (for example Alpine) is not yet supported on ${process.platform}-${process.arch}.`,
+        "Prebuilt binaries currently target glibc Linux, macOS, and Windows (https://github.com/inflexa-ai/inflexa/issues/107).",
+      ].join("\n"),
+    );
+    process.exit(1);
+  }
   console.error(
     [
       `inflexa: no binary available for ${process.platform}-${process.arch}.`,

@@ -64,14 +64,17 @@ export type StartedDeviceFlow = {
     finish(keep: () => boolean): Promise<Result<void, string>>;
 };
 
+/** The failure of {@link SignInOpts.deleteSignIn}, including whether the sign-in file is already gone. */
+export type DeleteSignInError = { readonly message: string; readonly signInGone: boolean };
+
 /** The sign-in of the user. The composition root gives the Auth0 device flow, and this module does not import it. */
 export type SignInOpts = {
     readonly accessToken: () => Promise<TokenOutcome>;
     readonly startDeviceFlow: () => Promise<Result<StartedDeviceFlow, string>>;
     /** The email of the stored sign-in, or `null` when it names none. */
     readonly email: () => string | null;
-    /** Delete the stored sign-in and the license key. The error is the message of each file that stayed. */
-    readonly deleteSignIn: () => Promise<Result<void, string>>;
+    /** Delete the stored sign-in and the license key. The error reports each file that stayed and whether the sign-in file is gone. */
+    readonly deleteSignIn: () => Promise<Result<void, DeleteSignInError>>;
 };
 
 /** What the gate reads and calls. Tests replace each one. */
@@ -466,8 +469,8 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
         const deleted = await opts.signIn.deleteSignIn().finally(() => {
             signOutsRunning -= 1;
         });
-        // A delete that failed is no sign-out: a flow that runs keeps its right to store the sign-in.
-        if (deleted.isErr()) return deleted;
+        // A delete that left the sign-in file is no sign-out: a flow that runs keeps its right to store the sign-in.
+        if (deleted.isErr() && !deleted.error.signInGone) return err(deleted.error.message);
         signOutsDone += 1;
         // An activation that runs asked with the deleted credentials. It goes again after its current question,
         // reads no credential, and settles at `signed_out`.
@@ -477,7 +480,7 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
         const served = run !== null || servedCount !== servedBefore;
         state = { state: "signed_out", notice: null };
         if (endBrowserSessions || served) sessions.endSessions();
-        return ok(undefined);
+        return deleted.isErr() ? err(deleted.error.message) : ok(undefined);
     }
 
     /** Run a sign-out in the order of the others: a sign-in that starts during it waits for its end. */

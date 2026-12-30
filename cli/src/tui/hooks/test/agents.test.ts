@@ -11,6 +11,6 @@ describe("the reporter of a report", () => {
                 '<from agent="planner-2" kind="progress" generation="1">\nworks\n</from>',
                 "plain text",
             ].map(reporterOf),
-        ).toEqual(["planner-2", "planner-1", undefined, undefined]);
+        ).toStrictEqual(["planner-2", "planner-1", undefined, undefined]);
     });
 });

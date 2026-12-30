@@ -29,6 +29,7 @@ const result = await installBundle(
         },
         guiDir: process.argv[2] ?? "",
         maxBytes: 64 * 1024 * 1024,
+        maxExtractedBytes: 128 * 1024 * 1024,
         timeoutMs: 60_000,
     },
     (event) => {

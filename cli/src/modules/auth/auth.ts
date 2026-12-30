@@ -252,15 +252,23 @@ export function sweepAuthTempFiles(owner?: RefreshLock): Result<void, AuthError>
     const name = basename(env.authPath);
     const refreshPrefix = `${name}.refresh.`;
     const cutoff = Date.now() - LOCK_STALE_MS;
-    const ownsRefreshLock = owner !== undefined && holdsRefreshLock(owner).unwrapOr(false);
+    let firstFailure: unknown = undefined;
+    const ownsRefreshLock = (() => {
+        if (owner === undefined) return false;
+        const held = holdsRefreshLock(owner);
+        if (held.isOk()) return held.value;
+        firstFailure = held.error;
+        return false;
+    })();
     let entries: string[];
     try {
         entries = readdirSync(dir);
     } catch (cause) {
-        if (errnoCode(cause) === "ENOENT") return ok(undefined);
+        if (errnoCode(cause) === "ENOENT") {
+            return firstFailure === undefined ? ok(undefined) : err({ type: "token_write_failed", cause: firstFailure });
+        }
         return err({ type: "token_write_failed", cause });
     }
-    let firstFailure: unknown = undefined;
     for (const entry of entries) {
         if (!isAuthTempName(entry, name)) continue;
         const candidate = join(dir, entry);
@@ -321,7 +329,7 @@ export function saveAuth(auth: StoredAuth, owner?: RefreshLock): Result<void, Au
             );
         })
         .map(() => {
-            // A leftover temp file does not invalidate the newly renamed auth.json; sign-out reports any file that stays.
+            // A leftover temp file does not invalidate the newly renamed auth.json; sign-out sweeps stale temp files and reports failures.
             sweepAuthTempFiles(owner).match(
                 () => undefined,
                 () => undefined,

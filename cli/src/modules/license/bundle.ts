@@ -28,8 +28,8 @@ export type BundleOpts = {
     readonly guiDir: string;
     /** The largest archive that the server downloads. */
     readonly maxBytes: number;
-    /** The largest unpacked size accepted before extraction. Defaults to {@link DEFAULT_MAX_EXTRACTED_BYTES}. */
-    readonly maxExtractedBytes?: number;
+    /** The largest unpacked size accepted before extraction. */
+    readonly maxExtractedBytes: number;
     readonly timeoutMs: number;
 };
 
@@ -41,6 +41,7 @@ export const DEFAULT_BUNDLE_OPTS: BundleOpts = {
     fetch: (url, init) => fetch(url, init),
     guiDir: env.guiDir,
     maxBytes: 256 * 1024 * 1024,
+    maxExtractedBytes: DEFAULT_MAX_EXTRACTED_BYTES,
     timeoutMs: 10 * 60_000,
 };
 
@@ -97,7 +98,7 @@ export async function installBundle(
     };
 
     const installed = await download(offer, archivePath, opts, onProgress)
-        .andThen(() => extract(archivePath, stagePath, opts.maxExtractedBytes ?? DEFAULT_MAX_EXTRACTED_BYTES))
+        .andThen(() => extract(archivePath, stagePath, opts.maxExtractedBytes))
         .andThen(() =>
             ResultAsync.fromPromise(
                 (async () => {

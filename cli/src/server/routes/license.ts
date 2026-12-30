@@ -15,7 +15,7 @@ import {
 import { deleteStoredSignIn } from "../../modules/auth/logout.ts";
 import { currentUserEmail } from "../../modules/auth/whoami.ts";
 import { DEFAULT_BUNDLE_OPTS } from "../../modules/license/bundle.ts";
-import type { GateState, LicenseGate, LicenseGateOpts, StartedDeviceFlow, TokenOutcome } from "../../modules/license/gate.ts";
+import type { DeleteSignInError, GateState, LicenseGate, LicenseGateOpts, StartedDeviceFlow, TokenOutcome } from "../../modules/license/gate.ts";
 import { DEFAULT_NEXUS_OPTS } from "../../modules/license/nexus.ts";
 import { isLicenseKeyText, MAX_LICENSE_KEY_LENGTH } from "../../modules/license/store.ts";
 import { getLogger } from "../../lib/log.ts";
@@ -70,12 +70,12 @@ function signInNotice(error: AuthError): string {
 }
 
 /** The file part of a sign-out: the delete of `inflexa auth logout`. A revocation that did not happen is a log line. */
-async function deleteSignIn(): Promise<Result<void, string>> {
+async function deleteSignIn(): Promise<Result<void, DeleteSignInError>> {
     return (await deleteStoredSignIn())
         .map((outcome) => {
             for (const warning of outcome.warnings) getLogger("license").warn(warning);
         })
-        .mapErr((error) => error.failures.join(" "));
+        .mapErr((error): DeleteSignInError => ({ message: error.failures.join(" "), signInGone: error.outcome.signIn !== "kept" }));
 }
 
 /** The device flow of `inflexa auth login`, which stores the sign-in in the same file. */

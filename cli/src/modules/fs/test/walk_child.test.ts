@@ -342,4 +342,23 @@ describe("inflexa server walk", () => {
         expect(code).toBe(1);
         expect(events).toEqual([]);
     });
+
+    test("emits a scope error when the scope identity does not match expectId", async () => {
+        writeFileSync(join(root, "a.csv"), "x");
+        const { events } = await decodeWithScopeError(root, { ...OPTS, expectId: "0:0" });
+        expect(events).toEqual(["error EACCES"]);
+    });
 });
+
+async function decodeWithScopeError(scope: string, opts: WalkOpts): Promise<{ events: string[] }> {
+    const chunks = await walkBytes(scope, opts);
+    const events: string[] = [];
+    const push = decodeRecords({
+        entry: () => true,
+        scopeError: (code) => events.push(`error ${code}`),
+        scopeRead: () => events.push("read"),
+        end: () => events.push("end"),
+    });
+    for (const chunk of chunks) expect(push(chunk).isOk()).toBe(true);
+    return { events };
+}

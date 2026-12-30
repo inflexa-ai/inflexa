@@ -598,4 +598,24 @@ describe("bounded Auth0 answers", () => {
             rmSync(staleTmp, { force: true });
         }
     });
+
+    test("sweepAuthTempFiles reports a read error from holdsRefreshLock instead of swallowing it", async () => {
+        const { chmodSync, existsSync } = await import("node:fs");
+        const { env } = await import("../../../lib/env.ts");
+        const { sweepAuthTempFiles } = await import("../auth.ts");
+        const lockPath = `${env.authPath}.lock`;
+        const refreshTmp = `${env.authPath}.refresh.01900000-0000-7000-8000-000000000098.tmp`;
+        mkdirSync(dirname(env.authPath), { recursive: true });
+        mkdirSync(lockPath, { recursive: true });
+        writeFileSync(refreshTmp, "fresh-refresh", { mode: 0o600 });
+        try {
+            const result = sweepAuthTempFiles({ record: "held" });
+            expect(result._unsafeUnwrapErr().type).toBe("token_write_failed");
+            expect(existsSync(refreshTmp)).toBe(true);
+        } finally {
+            chmodSync(dirname(env.authPath), 0o755);
+            rmSync(lockPath, { recursive: true, force: true });
+            rmSync(refreshTmp, { force: true });
+        }
+    });
 });

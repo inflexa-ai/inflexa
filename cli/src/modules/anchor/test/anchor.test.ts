@@ -103,7 +103,7 @@ describe("resolveAnchor", () => {
         // The folder of A1 now sits at a known anchor folder, which only the search reads.
         (await writeMarker(known, "A1"))._unsafeUnwrap();
         const remembered = (await resolveAnchor("A1", { searchRoots: [elsewhere] }))._unsafeUnwrap();
-        expect([remembered?.path, remembered?.notFound]).toEqual([null, undefined]);
+        expect([remembered?.path, remembered?.notFound]).toStrictEqual([null, undefined]);
         // A resolve from different roots searches a different set of folders.
         expect((await resolveAnchor("A1", { searchRoots: [tmp()] }))._unsafeUnwrap()?.path).toBe(await canonicalPathAsync(known));
     });

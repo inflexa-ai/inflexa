@@ -229,6 +229,8 @@ type ListContext = {
     readonly hidden: boolean;
     /** The paths of the request that are an item of the Local files of the project of the analysis, or inside a folder item. */
     readonly places: ReadonlyMap<string, SourcePlace>;
+    /** The analysis id when a route lists or searches for an analysis, used to avoid following agent links outside the project. */
+    readonly analysisId?: string;
 };
 
 /** The places of `entries` in the Local files of the project of an analysis. An analysis that is gone has none. */
@@ -239,6 +241,27 @@ function sourcePlacesOfAnalysis(analysisId: string, entries: readonly HostEntry[
 }
 
 async function entryView(entry: FolderEntry, list: ListContext, opts: FsRouteOpts): Promise<Omit<FolderEntryView, keyof LedgerFacts>> {
+    if (list.analysisId !== undefined && entry.kind === "symlink") {
+        const checked = await analysisPathOf(list.analysisId, entry.path);
+        if (checked.isErr() || checked.value?.type === "outside_project") {
+            return {
+                name: entry.name,
+                path: entry.path,
+                type: entry.kind,
+                kind: null,
+                language: null,
+                link: { target: null, broken: false, targetKind: null },
+                size: null,
+                modifiedAt: null,
+                mode: null,
+                readable: null,
+                writable: null,
+                hidden: entry.hidden,
+                itemCount: null,
+                isSource: list.places.has(entry.path),
+            };
+        }
+    }
     const details = await opts.entryDetails(entry, list.identity);
     const isFolder = entry.kind === "folder" || details.link?.targetKind === "folder";
     const itemCount = isFolder
@@ -385,7 +408,7 @@ async function enrichEntries(
         }
     }
 
-    const list: ListContext = { identity, hidden, places };
+    const list: ListContext = { identity, hidden, places, analysisId };
     const queue = new PQueue({ concurrency: ENTRY_READ_WIDTH });
     const [views, originOf, datasetOf] = await Promise.all([
         Promise.all(entries.map((entry) => queue.add(() => entryView(entry, list, opts)))),
@@ -631,11 +654,16 @@ export async function replacedFolder(c: Context<ServerEnv>, realPath: string, op
  * link that an agent can write must not lead outside the project ({@link openTarget}), and the response goes out only when the
  * real path is still the opened folder after the read.
  */
-async function withFolder(c: Context<ServerEnv>, opts: FsRouteOpts, path: string, respond: (canonical: string) => Promise<Response>): Promise<Response> {
+async function withFolder(
+    c: Context<ServerEnv>,
+    opts: FsRouteOpts,
+    path: string,
+    respond: (canonical: string, folderId: string | undefined) => Promise<Response>,
+): Promise<Response> {
     const analysisId = filterValue(c.req.query("analysisId"));
     if (analysisId === undefined) {
         const canonical = await ResultAsync.fromPromise(realpath(path), (cause) => readError(path, cause));
-        return canonical.isErr() ? readErrorResponse(c, canonical.error) : respond(canonical.value);
+        return canonical.isErr() ? readErrorResponse(c, canonical.error) : respond(canonical.value, undefined);
     }
     const notAFolder = (): Response => readErrorResponse(c, { type: "not_folder", path, cause: null });
     const opened = await openTarget(c, opts, path, { analysisId, root: null }, notAFolder);
@@ -653,7 +681,7 @@ async function withFolder(c: Context<ServerEnv>, opts: FsRouteOpts, path: string
         // that moved during the read.
         const before = await replacedFolder(c, canonical.value, stats.value);
         if (before !== null) return before;
-        const response = await respond(canonical.value);
+        const response = await respond(canonical.value, `${stats.value.dev}:${stats.value.ino}`);
         const after = await replacedFolder(c, canonical.value, stats.value);
         return after ?? response;
     } finally {
@@ -907,7 +935,7 @@ async function analysisPlaces(
               )
             : [];
 
-    const list: ListContext = { identity, hidden: false, places };
+    const list: ListContext = { identity, hidden: false, places, analysisId };
     const [views, originOf, datasetOf, runPlaces] = await Promise.all([
         Promise.all(entries.map((entry) => queue.add(() => entryView(entry, list, opts)))),
         origins,
@@ -1090,29 +1118,28 @@ export function fsRoutes(boot: ServerBoot<PoolRuntime>, opts: FsRouteOpts = DEFA
         const limit = parseCount(c.req.query("limit"), SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT);
         // A walk on a slow mount can run for longer than 10 s before its first answer.
         holdConnection(c);
-        // The cache keys an index on the canonical scope, thus two paths to one folder share one walk.
-        const canonical = await ResultAsync.fromPromise(realpath(path.value), (cause) => readError(path.value, cause));
-        if (canonical.isErr()) return readErrorResponse(c, canonical.error);
-        const found = await searchCache.search(canonical.value, hidden.value, query, limit);
-        if (found.isErr())
-            return found.error.type === "spawn_failed"
-                ? internalError(c, found.error.cause, "start the walk of the search")
-                : readErrorResponse(c, found.error);
+        return withFolder(c, opts, path.value, async (canonical, folderId) => {
+            const found = await searchCache.search(canonical, hidden.value, query, limit, folderId);
+            if (found.isErr())
+                return found.error.type === "spawn_failed"
+                    ? internalError(c, found.error.cause, "start the walk of the search")
+                    : readErrorResponse(c, found.error);
 
-        const { hits, truncated } = found.value;
-        const views = await enrichEntries(
-            c,
-            boot,
-            opts,
-            identity,
-            hits.map((hit) => hit.entry),
-            hidden.value,
-        );
-        if (views.isErr()) return views.error;
-        // `enrichEntries` gives one view for each entry, in the order of the entries, thus index `k` holds a view.
-        const items = hits.map((hit, k): FsSearchHit => ({ entry: present(views.value[k], "the view of a search hit"), subpath: hit.subpath }));
-        const body: FsSearch = { hits: items, truncated };
-        return c.json(body);
+            const { hits, truncated } = found.value;
+            const views = await enrichEntries(
+                c,
+                boot,
+                opts,
+                identity,
+                hits.map((hit) => hit.entry),
+                hidden.value,
+            );
+            if (views.isErr()) return views.error;
+            // `enrichEntries` gives one view for each entry, in the order of the entries, thus index `k` holds a view.
+            const items = hits.map((hit, k): FsSearchHit => ({ entry: present(views.value[k], "the view of a search hit"), subpath: hit.subpath }));
+            const body: FsSearch = { hits: items, truncated };
+            return c.json(body);
+        });
     });
 
     routes.get("/read", async (c) => {

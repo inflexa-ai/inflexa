@@ -257,7 +257,7 @@ describe("createLocalEmbeddingProvider (sidecar lifecycle)", () => {
         const custom = createLocalEmbeddingProvider({ modelPath: "/model.gguf" });
 
         expect([builtin.dimensions, builtin.minSimilarity]).toEqual([384, 0.62]);
-        expect([custom.dimensions, custom.minSimilarity]).toEqual([384, undefined]);
+        expect([custom.dimensions, custom.minSimilarity]).toStrictEqual([384, undefined]);
     });
 
     test("empty input resolves to ok([]) without launching the sidecar", async () => {

@@ -52,7 +52,7 @@ async function stopInfraStack(): Promise<void> {
     console.log("  infra: stopping the container stack before deleting its files…");
     // Best-effort: ignore the exit code. `compose down` on an already-stopped or absent stack is a no-op,
     // and any failure here must not block the file deletion the user explicitly asked for.
-    await capture(rt, ["compose", "-f", env.composeFilePath, "down"]);
+    await capture(rt, ["compose", "-p", env.stackName, "-f", env.composeFilePath, "down"]);
 }
 
 // Repo artifacts are just another target (`repo`), so `all` needs no special case.
