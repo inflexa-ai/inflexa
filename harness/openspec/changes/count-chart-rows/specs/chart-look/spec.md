@@ -34,6 +34,11 @@ A `bar`, `stacked-bar`, `normalized-bar`, or `lollipop` without `y`, or a `pie` 
 - **WHEN** every filtered row lacks a required category or a numeric position
 - **THEN** the builder refuses the chart and gives the reason
 
+#### Scenario: A text Position column
+
+- **WHEN** a lollipop that counts rows uses a typed text Position column
+- **THEN** the builder refuses the chart and asks for a numeric Position column
+
 #### Scenario: Row limit
 
 - **WHEN** more than 200,000 rows pass the filters of a count chart

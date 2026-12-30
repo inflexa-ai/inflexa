@@ -12,5 +12,6 @@ Count from filtered rows in the shared builder. Keep the rendering rules for a s
 - A count stem keeps its first nonempty label in file order. A count heatmap validates annotation values across the contributing source rows.
 - A blank required group cell in a stacked or normalized bar contributes neither a part nor a row to the denominator. A blank optional group cell has its own mark.
 - Map each rendered mark to its contributing filtered rows. Give the calculation totals separately from the table row totals.
-- Use the workbench input limit of 200,000 filtered rows. Apply the chart mark limits to the aggregated data.
+- Limit the shared count builder to 200,000 filtered rows. Apply the picture's mark limits after aggregation.
+- Build press rules from the source cells of count marks. Use a numeric Position column for counted stems so the workbench can select positions by range.
 - Refuse an identical Kaplan-Meier time and event column. Check matching endpoints and patient identifiers in the assistant evals.

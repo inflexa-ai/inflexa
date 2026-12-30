@@ -195,8 +195,7 @@ type ChartRow = {
     readonly chart: z.ZodType;
     readonly settings: readonly ChartSetting[];
     readonly selection: ChartSelection;
-    /** The selection when the view omits Value and the mark represents a count. */
-    readonly countSelection?: ChartSelection;
+    readonly countArea?: ChartSelection["area"];
     /** The scale that the type itself sets for an axis, where it is not `linear`. */
     readonly scales?: { readonly x?: AxisScale; readonly y?: AxisScale };
 };
@@ -531,7 +530,7 @@ export const VIEW_CHARTS = {
                 orientation: z
                     .enum(CHART_ORIENTATIONS)
                     .optional()
-                    .describe("`horizontal` fits long categories. Use `x` for Category and `y` for Value, with one supplied value per bar."),
+                    .describe("`horizontal` fits long categories. Use `x` for Category. If supplied, `y` takes one value per bar."),
             })
             .refine(bothLimits, LONE_LIMIT)
             .refine(categoryHasGroup, LONE_CATEGORY)
@@ -591,7 +590,6 @@ export const VIEW_CHARTS = {
         }),
         settings: ["look.textSize"],
         selection: { press: "row" },
-        countSelection: { press: { values: "group" } },
     },
     radar: {
         chart: z.strictObject({
@@ -610,7 +608,6 @@ export const VIEW_CHARTS = {
         }),
         settings: [...titles, ...limits.y, "look.opacity", "look.hiddenGroups", "look.hideGrid", "look.textSize"],
         selection: { press: "row" },
-        countSelection: { press: { values: "x", group: "group" } },
     },
     "normalized-bar": {
         chart: z.strictObject({
@@ -619,7 +616,6 @@ export const VIEW_CHARTS = {
         }),
         settings: [...titles, ...limits.y, "look.opacity", "look.hiddenGroups", "look.hideGrid", "look.textSize"],
         selection: { press: "row" },
-        countSelection: { press: { values: "x", group: "group" } },
     },
     oncoprint: {
         chart: z.strictObject({
@@ -652,8 +648,7 @@ export const VIEW_CHARTS = {
         }),
         settings: [...titles, ...limits.x, ...limits.y, ...points, "look.hiddenGroups", "look.hideGrid", "labels.points", "look.textSize"],
         selection: { press: "row", area: "plane" },
-        // A stem that combines padded colors selects their original values, with the position as its group.
-        countSelection: { press: { range: "x", group: "group" }, area: "x" },
+        countArea: "x",
     },
     locuszoom: {
         chart: z.strictObject({

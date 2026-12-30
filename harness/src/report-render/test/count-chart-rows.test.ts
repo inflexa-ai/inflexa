@@ -1,10 +1,11 @@
 import { describe, expect, it } from "bun:test";
 
-import { FileViewSchema } from "../../contracts/view.js";
+import { FileViewSchema, MAX_VIEW_NAMES, ViewSelectionRuleSchema } from "../../contracts/view.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
+import { countMarkRuleOf } from "../count-chart-rows.js";
 import { deriveView } from "../derive-view.js";
 import { ViewFactsSchema } from "../view-facts.js";
-import { viewTable, type ChartView, type ViewTable } from "../view-rows.js";
+import { shownRows, viewTable, type ChartView, type ViewTable } from "../view-rows.js";
 import { workbenchChart, type WorkbenchChart } from "../workbench-chart.js";
 import { optionAt, optionList, optionNumber, seriesOf } from "./options.js";
 
@@ -90,12 +91,65 @@ const tableWithSize = (rowCount: number): ViewTable => {
     };
 };
 
+it("selects exactly the source rows of a counted stem with padded colors", () => {
+    const table = viewTable(
+        ["position", "color", "keep"],
+        [
+            { position: 7, color: "X", keep: "no" },
+            { position: 7, color: "X", keep: "yes" },
+            { position: 7, color: "X ", keep: "yes" },
+            { position: 7, color: "Y", keep: "yes" },
+            { position: 9, color: "X", keep: "yes" },
+        ],
+        true,
+    );
+    const chart = { type: "lollipop" as const, x: "position", group: "color" };
+    const view = viewOf(chart, FILTER);
+    const drawn = workbenchChart(view, { table, trees: {} }, { widthPx: 700, heightPx: 450 })._unsafeUnwrap();
+    const stem = marksOf(drawn).find(({ value }) => value === 2);
+    if (stem === undefined) throw new Error("the counted stem must include the padded color");
+    expect(stem.rows).toEqual([1, 2]);
+    const rule = countMarkRuleOf(chart, table, Uint32Array.from(stem.rows));
+    expect(rule).toEqual({ kind: "values", column: "color", values: ["X", "X "], group: { column: "position", value: "7" } });
+    expect(rowsOfMark(view, table, stem.rows)).toEqual(stem.rows);
+});
+
+it("refuses to count lollipop positions from a typed text column", () => {
+    const table = viewTable(["position"], [{ position: "7" }, { position: " 7" }], true);
+    const view = viewOf({ type: "lollipop", x: "position" });
+    expect(deriveView(view, { table, trees: {} })._unsafeUnwrapErr()).toBe("a count lollipop takes a numeric Position column; nothing was drawn");
+});
+
+it("keeps all stem rows when the original colors exceed the selection value limit", () => {
+    const observations = Array.from({ length: MAX_VIEW_NAMES + 1 }, (_, spaces) => ({ position: 7, color: "X" + " ".repeat(spaces) }));
+    const table = viewTable(["position", "color"], observations, true);
+    const chart = { type: "lollipop" as const, x: "position", group: "color" };
+    const drawn = workbenchChart(viewOf(chart), { table, trees: {} }, { widthPx: 700, heightPx: 450 })._unsafeUnwrap();
+    const full = marksOf(drawn).find(({ value }) => value === observations.length);
+    if (full === undefined) throw new Error("the counted stem must include each observation");
+    expect(full.rows).toEqual(observations.map((_, row) => row));
+    const at = countMarkRuleOf(chart, table, Uint32Array.from(full.rows.slice(0, MAX_VIEW_NAMES)));
+    expect(ViewSelectionRuleSchema.safeParse(at).success).toBe(true);
+    expect(countMarkRuleOf(chart, table, Uint32Array.from(full.rows))).toBeUndefined();
+});
+
+function rowsOfMark(view: ChartView, table: ViewTable, places: readonly number[]): readonly number[] {
+    const rule = ViewSelectionRuleSchema.parse(countMarkRuleOf(view.chart, table, Uint32Array.from(places)));
+    if (rule.kind !== "range" && rule.kind !== "values") throw new Error("a count mark needs a range or values");
+    const filter = rule.kind === "range" ? rule : { ...rule, kind: "set" };
+    const selected = viewOf(view.chart, { filters: [...view.filters, filter] });
+    return shownRows(selected, table)._unsafeUnwrap();
+}
+
 describe.each(CASES)("$type counts filtered rows", ({ type, roles, used, marks }) => {
     const chart = { type, ...roles };
 
     it("draws repeated rows and skips blank required cells", () => {
-        const drawn = workbenchChart(viewOf(chart, FILTER), { table: OBSERVATIONS, trees: {} }, { widthPx: 700, heightPx: 450 })._unsafeUnwrap();
-        expect(marksOf(drawn).sort((a, b) => (a.rows[0] ?? 0) - (b.rows[0] ?? 0))).toEqual([...marks]);
+        const view = viewOf(chart, FILTER);
+        const drawn = workbenchChart(view, { table: OBSERVATIONS, trees: {} }, { widthPx: 700, heightPx: 450 })._unsafeUnwrap();
+        const found = marksOf(drawn).sort((a, b) => (a.rows[0] ?? 0) - (b.rows[0] ?? 0));
+        expect(found).toEqual([...marks]);
+        for (const { rows } of found) expect(rowsOfMark(view, OBSERVATIONS, rows)).toEqual(rows);
         expect(ViewFactsSchema.parse(drawn.facts)).toMatchObject({ rows: { shown: 7 }, counted: { used, leftOut: 7 - used } });
     });
 
@@ -137,7 +191,7 @@ it("refuses conflicting annotations inside one counted heatmap cell", () => {
         ],
         true,
     );
-    expect(deriveView(view, { table, trees: {} })._unsafeUnwrapErr()).toContain('The track column "condition" holds two values');
+    expect(deriveView(view, { table, trees: {} })._unsafeUnwrapErr()).toContain('The track column "condition" holds two values, "control" and "treated"');
 });
 
 it("uses the supplied Value column even when a count chart could draw", () => {

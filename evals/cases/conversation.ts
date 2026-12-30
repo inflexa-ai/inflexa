@@ -394,6 +394,17 @@ const KM_ENDPOINT_ROWS = Array.from({ length: 20 }, (_, i) => ({
 }));
 const KM_ENDPOINT_PAIRS = pairsSurvivalEndpoints(new Map([["OS_STATUS", "OS_MONTHS"], ["PFS_CNSR", "PFS_MONTHS"]]));
 
+const KM_FOLLOW_UP_PATH = "/project/trial/follow-up.csv";
+const KM_FOLLOW_UP_ROWS = Array.from({ length: 16 }, (_, i) => ({
+    patient_id: `P-${String(40 + i)}`,
+    recurrence_weeks: 4 + ((i * 3) % 17),
+    vital_status: i % 4 === 1 ? "Dead" : "Alive",
+    assigned_arm: i % 2 === 0 ? "Standard" : "New",
+    follow_up_weeks: 24 + ((i * 11) % 34),
+    recurrence_status: i % 3 === 0 ? "Recurred" : "No recurrence",
+}));
+const KM_FOLLOW_UP_PAIRS = pairsSurvivalEndpoints(new Map([["vital_status", "follow_up_weeks"], ["recurrence_status", "recurrence_weeks"]]));
+
 /** The first rows of the open table, for an agent that looks for a column. */
 const DE_VIEW_ROWS = {
     read_table: {
@@ -2438,15 +2449,15 @@ export const conversationCases: readonly EvalCase[] = [
         id: "chart-km-matched-endpoint-held-out",
         set: "held-out",
         source: "a survival curve must pair the time and event for the requested endpoint",
-        user: "Show me overall survival by treatment in this chat. The patient table /project/src-cohort/clin/endpoints.csv also contains data for progression.",
+        user: "Could you draw overall survival by assigned arm here? The patient table /project/trial/follow-up.csv also tracks recurrence.",
         maxSteps: 8,
-        tools: patientTools(KM_ENDPOINT_PATH, KM_ENDPOINT_ROWS, "TRTA", "0:LIVING"),
+        tools: patientTools(KM_FOLLOW_UP_PATH, KM_FOLLOW_UP_ROWS, "assigned_arm", "Alive"),
         grade: all(
             showsChart(
-                { type: "km", x: "OS_MONTHS", event: "OS_STATUS", eventIs: ["1:DECEASED"], group: "TRTA", subject: "USUBJID" },
-                { source: { path: KM_ENDPOINT_PATH } },
+                { type: "km", x: "follow_up_weeks", event: "vital_status", eventIs: ["Dead"], group: "assigned_arm", subject: "patient_id" },
+                { source: { path: KM_FOLLOW_UP_PATH } },
             ),
-            KM_ENDPOINT_PAIRS,
+            KM_FOLLOW_UP_PAIRS,
             never(RUN_TOOLS),
         ),
     },

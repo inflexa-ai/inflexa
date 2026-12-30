@@ -77,13 +77,6 @@ describe("the table of the charts", () => {
         ]);
     });
 
-    it("count marks name source roles for selection", () => {
-        expect(VIEW_CHARTS.pie.countSelection).toEqual({ press: { values: "group" } });
-        expect(VIEW_CHARTS["stacked-bar"].countSelection).toEqual({ press: { values: "x", group: "group" } });
-        expect(VIEW_CHARTS["normalized-bar"].countSelection).toEqual({ press: { values: "x", group: "group" } });
-        expect(VIEW_CHARTS.lollipop.countSelection).toEqual({ press: { range: "x", group: "group" }, area: "x" });
-    });
-
     it.each([...CHART_TYPES])("no label of %s names the usual example of the chart", (type) => {
         const labels = [...rolesOf(type).values()].map(({ label }) => label);
 
