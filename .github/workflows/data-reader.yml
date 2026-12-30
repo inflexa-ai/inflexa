@@ -23,8 +23,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: check (data-reader)
+  image:
+    name: lint and image (data-reader)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -33,8 +33,50 @@ jobs:
       - name: Lint and types
         run: images/data-reader/dev.sh lint
 
-      - name: Test
-        run: images/data-reader/dev.sh test
-
       - name: Image
         run: images/data-reader/dev.sh image
+
+  test:
+    name: test (data-reader, part ${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      # Each file that pytest takes runs in exactly one part, also a new one: the part is its place in the sorted list.
+      - name: Test
+        env:
+          PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
+        run: |
+          set -euo pipefail
+          all=$(cd images/data-reader && find tests -name 'test_*.py' -o -name '*_test.py' | LC_ALL=C sort)
+          mine=$(awk -v part="$PART" -v parts="$PARTS" 'NR % parts == part - 1' <<< "$all")
+          [ -n "$mine" ]
+          mapfile -t files <<< "$mine"
+          images/data-reader/dev.sh test "${files[@]}"
+
+  # `always()` is necessary: without it, a red job skips this one, and a skipped check reads as passed.
+  # The result of a matrix can be `success` while GitHub canceled a part that no runner took
+  # (github.com/orgs/community/discussions/211624). Thus this job counts the jobs that passed.
+  check:
+    name: check (data-reader)
+    needs: [image, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Require each job to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name == "lint and image (data-reader)" or (.name | startswith("test (data-reader, part "))) | select(.conclusion == "success")] | length')
+          echo "$passed of 3 jobs passed"
+          [ "$passed" -eq 3 ]
