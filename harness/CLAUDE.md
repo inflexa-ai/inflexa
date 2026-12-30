@@ -867,6 +867,11 @@ no container never meets the reaper guard, and each unit test is such a file.
 - It keeps one container under `--isolate` and `--parallel`.
 - It matches CI, which sets `CORTEX_TEST_PG_URL` to one service container.
 
+CI runs the suite in four parts, each with
+`bun test --parallel=4 --no-isolate --shard=<part>/4 --timings=test-timings.json`. The
+fastest full run on your machine is
+`bun run test:full --parallel=4 --no-isolate --timings=test-timings.json`.
+
 To use a dedicated Postgres that already runs, export `CORTEX_TEST_PG_URL` at it.
 
 A harness module receives its `Pool` as an injected construction dep

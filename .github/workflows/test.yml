@@ -184,8 +184,8 @@ jobs:
 
     # Shared pgvector Postgres for the DB/DBOS suites. The test setup picks it
     # up via `CORTEX_TEST_PG_URL` (src/__tests__/setup/postgres.ts) and skips
-    # testcontainers entirely — one server serves every test file, and DBOS
-    # reuses the same database (its tables live in a `dbos` schema). This is
+    # testcontainers entirely — one server serves every test file, and each
+    # worker and each test has a database of its own on it. This is
     # what lets the harness job run the full suite instead of a grep-selected
     # subset.
     services:
@@ -196,9 +196,13 @@ jobs:
           POSTGRES_USER: cortex
           POSTGRES_PASSWORD: cortex
           POSTGRES_DB: cortex
+          # Each test clones a database, and nobody needs the data after the run. Thus the server
+          # never waits for a disk.
+          POSTGRES_INITDB_ARGS: -c fsync=off -c synchronous_commit=off -c full_page_writes=off
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql
           --health-cmd="pg_isready -U cortex -d cortex"
           --health-interval=2s
           --health-timeout=3s
@@ -231,10 +235,12 @@ jobs:
       # Bun cuts the sorted list of test files into parts of equal time, thus each
       # file runs in exactly one part. A file that test-timings.json does not name
       # counts with the median time. An old number makes the parts uneven, but it
-      # never drops a file. To write the numbers again, remove the file, then run
+      # never drops a file. A drawing keeps a core busy for seconds, thus there are no
+      # more workers than cores: with six, the drawings passed the limit of a test. To
+      # write the numbers again, remove the file, then run
       # `bun run test:full --timings=test-timings.json --update-timings`.
       - name: Run tests
-        run: bun test --shard=${{ matrix.part }}/${{ strategy.job-total }} --timings=test-timings.json
+        run: bun test --parallel=4 --no-isolate --shard=${{ matrix.part }}/${{ strategy.job-total }} --timings=test-timings.json
 
       # The input-scan container decoder is a Python file, and
       # bun:test cannot reach it. Pinned into a venv put on PATH, so `test:python`
