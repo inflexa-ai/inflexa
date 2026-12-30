@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 
 import type { DbError } from "../lib/db-result.js";
-import { DEFAULT_MAILBOX_SLICE_MS } from "../runtime/mailbox.js";
+import { DEFAULT_MAILBOX_POLL_MS, DEFAULT_MAILBOX_SLICE_MS } from "../runtime/mailbox.js";
 import type { Querier } from "../state/db.js";
 import {
     clearInPlaceWait,
@@ -55,12 +55,17 @@ export type WaitTimes = {
     readonly inPlacePollMs: number;
     /** The slice of the wait of a consumer for a method of its lease. */
     readonly mailboxSliceMs: number;
+    readonly mailboxPollMs: number;
+    /** The poll of a consumer that waits for its grant. */
+    readonly grantPollMs: number;
 };
 
 export const DEFAULT_WAIT_TIMES: WaitTimes = {
     outageDelayMs: (attempt) => outageDelayMs(attempt),
     inPlacePollMs: IN_PLACE_POLL_MS,
     mailboxSliceMs: DEFAULT_MAILBOX_SLICE_MS,
+    mailboxPollMs: DEFAULT_MAILBOX_POLL_MS,
+    grantPollMs: 1_000,
 };
 
 /** The work that the row names. */

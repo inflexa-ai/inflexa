@@ -378,6 +378,9 @@ function gate(): { readonly opened: Promise<void>; readonly open: () => void } {
 const SMALL = { cpu: 1, memoryGb: 2 };
 const LARGER = { cpu: 2, memoryGb: 2 };
 
+/** A consumer that waits for its grant looks many times in this time. */
+const GRANT_LOOKS_MS = 10 * SHORT_WAIT_TIMES.grantPollMs;
+
 /** Write the next request of the key of a lease, as its consumer does. */
 async function requestAgain(lease: LeaseRecord): Promise<void> {
     if (lease.analysisId === undefined) throw new Error("the lease of an index root has no analysis");
@@ -633,7 +636,7 @@ describe("the budget", () => {
             return outcome;
         });
         const waiting = await until(async () => leaseOf(waiter.caseId), "the request of the waiter");
-        await sleep(1_500);
+        await sleep(GRANT_LOOKS_MS);
         expect((await leaseRow(waiting.leaseId))?.state).toBe("requested");
 
         await DBOS.send(holder.caseId, "go", "go");
@@ -1132,7 +1135,7 @@ describe("the machine of a lease", () => {
             return outcome;
         });
         await until(async () => leaseOf(third.caseId), "the request of the third lease");
-        await sleep(1_500);
+        await sleep(GRANT_LOOKS_MS);
         expect((await leaseRow(idleLease.leaseId))?.state).toBe("requested");
 
         await DBOS.send(holder.caseId, "go", "go");
@@ -1581,6 +1584,7 @@ describe("a crash in a method", () => {
             await lease.release();
         });
         await until(async () => ((await leaseOf(run.caseId))?.machine === undefined ? undefined : true), "the machine of the lease");
+        // The server measures the idle period, thus no clock of the test can pass it.
         await sleep(1_100);
 
         await crashIn("health", "tick", `${analysisId}:${run.caseId}`, sweep);
