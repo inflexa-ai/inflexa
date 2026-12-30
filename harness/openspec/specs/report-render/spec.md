@@ -606,7 +606,7 @@ The figure MUST refuse each of these faults, and the problem names the cause:
 The figure computes these summaries from the rows of one group:
 
 - The number at risk at a tick: the `risk` value of the first row at or after the tick. Past the last row of the group, the count is 0.
-- The median: the time of the first row whose survival is 0.5 or less. A curve that stays above 0.5 has no median and no drop line.
+- The median: the first time under 0.5. A curve that is flat at 0.5, within the tolerance of `quantile.survfit` in R, has the middle of its flat part, which ends at the next drop or at the last time of the curve. A curve that stays above 0.5 has no median and no drop line.
 
 #### Scenario: Each group draws a step line from 1
 - **WHEN** the caller derives a `km` chart whose first row of a group sits at time 5

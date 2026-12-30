@@ -14,6 +14,7 @@ import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import type { Alterations } from "./alterations.js";
 import { onePathLayers } from "./chart-export.js";
+import { kmEstimate, type KmEstimate } from "./km-estimate.js";
 import { deriveChart, LARGE_SCATTER_THRESHOLD, type Cell, type ChartRow, type DerivedChart, type EchartOption, type MarkSettings } from "./chart.js";
 import { SCATTER_CROWD_ROWS } from "./design.js";
 import { toNumber, type ChartGroup } from "./figures/common.js";
@@ -21,7 +22,7 @@ import { groupTests } from "./p-brackets.js";
 import type { RenderTrack } from "./types.js";
 import { MAX_FACT_GROUPS, MAX_FACT_NAMES, shortText, type ViewFacts } from "./view-facts.js";
 import { drawSettings, groupHider, isInPlot, type ChartSize, type LookedChart } from "./view-look.js";
-import { cellOf, chartColumns, chartParts, chartRows, shownRows, viewTable, type ChartView, type ViewTable } from "./view-rows.js";
+import { allRows, cellOf, chartColumns, chartParts, chartRows, shownRows, viewTable, type ChartView, type ViewTable } from "./view-rows.js";
 
 /**
  * The tables of a view: its own, the ones of the trees of a heatmap, and the one of the tests of a bar chart or a box
@@ -78,18 +79,26 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
         alterations,
         file: { places: shown.value, groups: (column: string) => fileGroups(table, column) },
     };
-    const rows = chartRows(table, shown.value);
-    const derived = deriveChart(rankBars(view, table, blockOf(view), rows), rows, chartColumns(view.chart), inputs);
+    const estimate = view.chart.type === "km" && view.chart.event !== undefined ? kmEstimate(view.chart, table, shown.value) : undefined;
+    if (estimate?.isErr() === true) return err(estimate.error);
+    const estimated = estimate?._unsafeUnwrap();
+    const rows = estimated?.rows ?? chartRows(table, shown.value);
+    const derived =
+        estimated === undefined
+            ? deriveChart(rankBars(view, table, blockOf(view), rows), rows, chartColumns(view.chart), inputs)
+            : deriveChart(estimatedBlock(view, estimated), rows, undefined, inputs);
     if (derived.isErr()) return err(derived.error.detail);
     const texts = textFault(view, table);
     if (texts !== undefined) return err(texts);
-    const looked = drawSettings(derived.value, { view, table, shown: shown.value, tests: tests.value, size });
+    // The name of the rows with no group is a name of the chart, and no value of the column.
+    const statedGroups = derived.value.statedGroups.map((name) => (name !== undefined && name === estimated?.noGroup ? null : name));
+    const looked = drawSettings({ ...derived.value, statedGroups }, { view, table, shown: shown.value, tests: tests.value, size });
     if (looked.isErr()) return err(looked.error);
     const { option, seriesRows, seriesGroups, names, leftOut, offLogAxis } = looked.value;
     const { groups, cut } = derived.value;
     const facts: ViewFacts = {
         rows: counted,
-        groups: [...(groups ?? groupsOf(view, table, shown.value))]
+        groups: [...(estimated?.groups ?? groups ?? groupsOf(view, table, shown.value))]
             .sort((a, b) => b.rows - a.rows)
             .slice(0, MAX_FACT_GROUPS)
             .map(({ name, rows }) => ({ name: shortText(name), rows })),
@@ -97,6 +106,7 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
         cut,
         leftOut,
         offLogAxis: offLogAxis === 0 ? undefined : offLogAxis,
+        estimate: estimated?.facts,
     };
     return ok({ ...derived.value, option: paintedOnce(option, view, seriesRows), seriesRows, seriesGroups, shown: shown.value, facts });
 }
@@ -160,6 +170,13 @@ function markFault(view: ChartView, table: ViewTable, shown: readonly number[]):
 }
 
 type ViewBlock = ChartBlock & { readonly chartType: string };
+
+/** The block of a calculated curve. Its columns are no columns of the file, and only its time has the name of one. */
+function estimatedBlock(view: ChartView, { time, encoding }: KmEstimate): ViewBlock {
+    const block = blockOf(view);
+    const label = view.columnNames.find(({ column }) => column === time)?.name ?? time;
+    return { ...block, binding: { ...block.binding, columnLabels: { time: label } }, encoding };
+}
 
 function blockOf({ chart, source, columnNames }: ChartView): ViewBlock {
     const { type, trees, thresholds, encoding, track, orientation } = chartParts(chart);
@@ -245,8 +262,6 @@ function renderTable(table: ViewTable | undefined): RenderTrack | undefined {
         columns: [...table.columns.keys()],
     };
 }
-
-const allRows = ({ rowCount }: ViewTable): number[] => Array.from({ length: rowCount }, (_, index) => index);
 
 /** The rows of each value of the group column. A chart with no such column has no groups. */
 function groupsOf({ chart }: ChartView, { columns }: ViewTable, shown: readonly number[]): ChartGroup[] {

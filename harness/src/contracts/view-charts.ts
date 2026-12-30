@@ -63,7 +63,7 @@ const testTable = z
     .strictObject({
         dataPath: column("A file of a step of a run, with one row for each test."),
         first: column("The first group: a value of `x`, or a value of `group` when the test has a `category`."),
-        second: column("The second group."),
+        second: column(),
         p: column("The p value, adjusted when the run adjusted it."),
         category: column("The value of `x` in which the test compares two values of `group`.").optional(),
     })
@@ -233,20 +233,50 @@ export const VIEW_CHARTS = {
     km: {
         chart: z
             .strictObject({
-                type: z.literal("km").describe("One row for each time of each arm."),
-                x: numbers("Time", "The time since the start of the follow-up.", "The time."),
-                y: survivals(
-                    "Event-free probability",
-                    "Also called survival probability, S(t).",
-                    "The event-free probability, from 0 to 1. The title of this axis names the endpoint, when the data or the person tells it.",
-                ),
-                group: groups("Group", "One curve for each value.", "The arm.").optional(),
-                low: numbers("Lower limit", "The lower end of the interval around the curve.", "The lower confidence limit, with `high`.").optional(),
+                type: z
+                    .literal("km")
+                    .describe(
+                        "One row for each subject with `event`, and the chart calculates the curve. Or a finished curve in `y`, one row for each time of each arm. Name the endpoint in `axes.y.title` when the data or the person tells it.",
+                    ),
+                x: numbers("Time", "The time since the start of the follow-up."),
+                y: survivals("Event-free probability", "Also called survival probability, S(t).", "The event-free probability, from 0 to 1.").optional(),
+                event: groups("Event", "Whether the event occurred or the follow-up ended first.").optional(),
+                eventIs: z
+                    .array(nonEmpty)
+                    .min(1)
+                    .max(MAX_FILTER_ITEMS)
+                    .optional()
+                    .describe(
+                        "Read the values of `event` first. These mean that it occurred, for example `1:DECEASED`, or 0 of a `CNSR`. The others are censored.",
+                    ),
+                subject: categories(
+                    "Subject",
+                    "The identifier of the subject, which occurs one time.",
+                    "The patient. Name it when the table has one, because repeated rows give a wrong curve.",
+                ).optional(),
+                group: groups("Group", "One curve for each value.").optional(),
+                low: numbers("Lower limit", "The lower end of the interval around the curve.").optional(),
                 high: numbers("Upper limit", "The upper end of the interval around the curve.").optional(),
-                censor: numbers("Censored", "The number censored at this time.", "The count censored at the time.").optional(),
-                risk: numbers("Number at risk", "The number still followed at this time.", "The number at risk, for the risk table.").optional(),
+                censor: numbers("Censored", "The number censored at this time.", "The censored count.").optional(),
+                risk: numbers("Number at risk", "The number still followed at this time.").optional(),
             })
-            .refine(bothLimits, LONE_LIMIT),
+            .refine(bothLimits, LONE_LIMIT)
+            .refine(({ y, event }) => (y === undefined) !== (event === undefined), {
+                message: "Give `event` for one row for each subject, or `y` for a finished curve, and not both.",
+                path: ["event"],
+            })
+            .refine(({ event, eventIs }) => (event === undefined) === (eventIs === undefined), {
+                message: "Give `event` and `eventIs` together.",
+                path: ["eventIs"],
+            })
+            .refine(({ event, subject }) => event !== undefined || subject === undefined, {
+                message: "`subject` is only for `event`, because a finished curve has no row for each subject.",
+                path: ["subject"],
+            })
+            .refine(({ event, low, high, censor, risk }) => event === undefined || [low, high, censor, risk].every((one) => one === undefined), {
+                message: "`low`, `high`, `censor`, and `risk` are only for `y`, because the chart calculates them from `event`.",
+                path: ["event"],
+            }),
         settings: [...titles, "look.textSize"],
         selection: { press: { values: "group" } },
     },
@@ -280,7 +310,7 @@ export const VIEW_CHARTS = {
             x: places("X", "The horizontal axis, numeric or categorical.", "A category or a number, for example the gene ratio."),
             size: numbers("Size", "The area of the dot.").optional(),
             color: numbers("Color", "A continuous color scale.", "A number.").optional(),
-            label: names("Label", "The text of the dot on hover.", "The name of the dot.").optional(),
+            label: names("Label", "The text of the dot on hover.").optional(),
         }),
         settings: [...titles, ...limits.x, "axes.x.log", ...points, "look.hideGrid", "look.textSize"],
         selection: { press: "row" },
@@ -297,11 +327,7 @@ export const VIEW_CHARTS = {
                     "One color for each value, in place of the direction of the effect.",
                     "The color of a category, in place of the colors of the change.",
                 ).optional(),
-                color: numbers(
-                    "Color scale",
-                    "A continuous color scale, in place of the color of a category.",
-                    "A number that colors the points, in place of `group`.",
-                ).optional(),
+                color: numbers("Color scale", "A continuous color scale, in place of the color of a category.", "A number, in place of `group`.").optional(),
                 thresholds: z
                     .strictObject({ significance, effect: z.number().min(0) })
                     .optional()
@@ -331,7 +357,7 @@ export const VIEW_CHARTS = {
             x: numbers("Mean signal", "The mean over all samples, not log-transformed.", "The mean, not its logarithm."),
             y: numbers("Effect size", "The signed effect, for example a log2 fold change.", "The effect."),
             p: pValues("Raw or adjusted, and the cut-off sets the color.", "The p value, which gives the colors.").optional(),
-            label: names("Label", "The text of the point on hover.", "The name of the gene, on hover.").optional(),
+            label: names("Label", "The text of the point on hover.", "On hover.").optional(),
             thresholds: z.strictObject({ significance }).optional().describe("The cut of the colors. The default is 0.1."),
         }),
         settings: [
@@ -439,7 +465,7 @@ export const VIEW_CHARTS = {
                 .describe("One row for each flow, for example of patients between two visits. A name is one node, thus put the stage into it."),
             x: categories("Source", "The node where the flow starts.", "The source."),
             y: categories("Target", "The node where the flow ends.", "The target."),
-            value: numbers("Value", "The width of the flow.", "The size."),
+            value: numbers("Value", "The width of the flow."),
             group: groups("Color", "One color for each value.", "The color of the flow.").optional(),
         }),
         settings: ["look.textSize"],
@@ -452,13 +478,9 @@ export const VIEW_CHARTS = {
                 x: places("X", "The horizontal axis, numeric or categorical."),
                 y: places("Y", "The vertical axis, numeric or categorical."),
                 group: groups("Color", "One color for each value.", "The color of a category.").optional(),
-                color: numbers(
-                    "Color scale",
-                    "A continuous color scale, in place of the color of a category.",
-                    "A number that colors the points, in place of `group`.",
-                ).optional(),
+                color: numbers("Color scale", "A continuous color scale, in place of the color of a category.", "A number, in place of `group`.").optional(),
                 size: numbers("Size", "The area of the point.", "A number.").optional(),
-                label: names("Label", "The text beside a point.", "The name of the point.").optional(),
+                label: names("Label", "The text beside a point.").optional(),
             })
             .refine(oneColor, TWO_COLORS),
         settings: [
@@ -483,11 +505,7 @@ export const VIEW_CHARTS = {
                 x: numbers("X dimension", "The coordinate on the horizontal axis."),
                 y: numbers("Y dimension", "The coordinate on the vertical axis."),
                 group: groups("Color", "One color for each value.", "The cluster or the cell type.").optional(),
-                color: numbers(
-                    "Color scale",
-                    "A continuous color scale, in place of the color of a category.",
-                    "A number that colors the cells, in place of `group`.",
-                ).optional(),
+                color: numbers("Color scale", "A continuous color scale, in place of the color of a category.", "A number, in place of `group`.").optional(),
             })
             .refine(oneColor, TWO_COLORS),
         settings: [...titles, ...limits.x, ...limits.y, "camera", ...points, "look.hiddenGroups", "labels.points", "look.textSize"],
@@ -631,7 +649,7 @@ export const VIEW_CHARTS = {
             x: numbers("Position", "The position on the chromosome in base pairs.", "The position in base pairs."),
             y: pValues("Raw or adjusted, and the axis shows its -log10.", "The p value itself."),
             color: numbers("LD (r²)", "The r² with the lead variant, from 0 to 1.", "The r² with the lead variant."),
-            label: names("Label", "The text beside a point.", "The name of the variant.").optional(),
+            label: names("Label", "The text beside a point.").optional(),
             metric: numbers("Recombination rate", "The line on the second axis, in cM per Mb.", "The recombination rate.").optional(),
             group: groups("Chromosome", "One value for the whole region.", "The chromosome, one for all rows.").optional(),
             track: z.strictObject(track).optional().describe("The table of the genes."),

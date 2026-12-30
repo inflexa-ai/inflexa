@@ -111,8 +111,9 @@ export function chartParts(chart: ViewChart): ChartParts {
         donut: undefined,
         genes: undefined,
         orientation: undefined,
+        eventIs: undefined,
     };
-    const { type, trees, thresholds, arrangement, tests, track, donut, genes, orientation, ...encoding } = { ...absent, ...chart };
+    const { type, trees, thresholds, arrangement, tests, track, donut, genes, orientation, eventIs: _eventIs, ...encoding } = { ...absent, ...chart };
     return { type, trees, thresholds, arrangement, tests, track, donut, genes, orientation, encoding };
 }
 
@@ -256,7 +257,7 @@ function textTest({ test, value }: Extract<ViewFilter, { kind: "text" }>, values
 }
 
 /** A value of a set is a text in the view, thus a column of numbers compares the number that the text writes. */
-function setTest(column: ViewColumn, wanted: readonly string[]): Passes {
+export function setTest(column: ViewColumn, wanted: readonly string[]): Passes {
     if (column.kind === "text") {
         const texts = new Set(wanted);
         return (index) => {
@@ -383,10 +384,15 @@ function ruleTest(rule: TableRegionPlace["rule"], table: ViewTable): Result<Pass
     }
 }
 
+export const allRows = ({ rowCount }: ViewTable): number[] => Array.from({ length: rowCount }, (_, index) => index);
+
 /** The names that no picked row holds. A column of numbers holds the number that a name writes. */
-function missingFrom(names: readonly string[], column: ViewColumn, rows: readonly number[]): string[] {
-    const held = new Set(rows.map((row) => cellOf(column, row)));
-    return names.filter((name) => !held.has(column.kind === "number" ? numberIn(name) : name));
+export function missingFrom(names: readonly string[], column: ViewColumn, rows: readonly number[]): string[] {
+    const held = new Set(rows.flatMap((row) => cellOf(column, row) ?? []));
+    return names.filter((name) => {
+        const cell = column.kind === "number" ? numberIn(name) : name;
+        return cell === undefined || !held.has(cell);
+    });
 }
 
 function readColumn(table: ViewTable, name: string): ViewColumn {

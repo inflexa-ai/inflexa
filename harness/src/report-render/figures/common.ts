@@ -202,7 +202,7 @@ export function firstAppearance<T>(values: readonly T[]): T[] {
 }
 
 /** A name for the rows with no category that no category of the list has, thus the two never share one place on an axis. */
-function noGroupName(categories: readonly (Cell | undefined)[]): string {
+export function noGroupName(categories: readonly (Cell | undefined)[]): string {
     // A legend shows the text of `categoryName`, and it joins two series with one text.
     const taken = new Set(categories.flatMap((category) => [String(category), categoryName(category)]));
     let name = NO_GROUP_NAME;

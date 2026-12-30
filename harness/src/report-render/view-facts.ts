@@ -26,13 +26,22 @@ export function shortText(text: string, limit = MAX_NAME_CHARS): string {
 export const count = z.int().min(0);
 const name = z.string().max(MAX_NAME_CHARS);
 
-/** What the agent reads beside the picture. `leftOut` names what the view sets and the picture does not show, `cut` says what of the table is past the limit of the picture, and `offLogAxis` counts the points at 0 or less, which have no place on a log axis of the view. */
+/** What the agent reads beside the picture. `leftOut` names what the view sets and the picture does not show, `cut` says what of the table is past the limit of the picture, `offLogAxis` counts the points at 0 or less, which have no place on a log axis of the view, and `estimate` says how the chart calculated a curve: the rows that it used and left out, `subjects` only when a column proves one row for each, and the values that it read as censored. */
 export const ViewFactsSchema = z.object({
     rows: z.object({ file: count, shown: count }),
     groups: z.array(z.object({ name, rows: count })).max(MAX_FACT_GROUPS),
     names: z.array(name).max(MAX_FACT_NAMES),
     cut: z.string().optional(),
     offLogAxis: count.optional(),
+    estimate: z
+        .object({
+            method: z.string().max(MAX_NAME_CHARS),
+            used: count,
+            leftOut: count,
+            unit: z.enum(["subjects", "rows"]),
+            censored: z.array(name).max(MAX_FACT_GROUPS),
+        })
+        .optional(),
     leftOut: z
         .array(z.enum(LEFT_OUT))
         .max(LEFT_OUT.length)

@@ -176,6 +176,9 @@ export const GUIDE_LINE_WIDTH_PX = 1;
 /** The category of the rows that hold none. An app compares a category with it, for example to translate it. */
 export const NO_GROUP_NAME = "No group";
 
+/** Each group is one series or more, with its entry in the legend. Measured in the memory of a decode worker, as the marks of `mark-limits.ts`. */
+export const MOST_GROUPS = 1_000;
+
 /** The one focus color of a chart. It is the first hue of the palette, thus a focus reads as the lead series. */
 export const FOCUS_CHART_COLOR = CHART_PALETTE[0];
 

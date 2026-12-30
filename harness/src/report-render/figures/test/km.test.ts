@@ -13,7 +13,7 @@ import { deriveChartOption, deriveChart, type ChartInputs, type ChartRow, type E
 import { CHART_BODY_MAX_PX, CHART_BODY_PX, CHART_PALETTE } from "../../design.js";
 import { FIGURE_MODULES } from "../index.js";
 import { KM_FIGURE } from "../km.js";
-import { optionArray, optionAt, optionMaybe, optionNumberRows, optionOf, seriesOf } from "../../test/options.js";
+import { optionArray, optionAt, optionMaybe, optionNumberRows, optionOf, optionPairRows, seriesOf } from "../../test/options.js";
 
 const HASH = `sha256:${"a".repeat(64)}`;
 
@@ -261,7 +261,7 @@ describe("the km figure", () => {
 
         expect(refusal(kmBlock({ x: "time", y: "status", group: "arm" }), events)).toBe(
             'The km figure reads an event-free probability, which never rises over the time of a group. The "status" column rises from 0 to 1 at the time 3 of the group "A". ' +
-                "A column of events is no curve, thus calculate the curve first.",
+                "A column of events is no curve: a view takes it as `event`, and a report needs the calculated curve.",
         );
         // Each group has its own curve, and a sum of products can rise by an error of the computer.
         const curves = [
@@ -284,6 +284,28 @@ describe("the km figure", () => {
             [4, 0.8],
             [4, 0.6],
             [9, 0.5],
+        ]);
+    });
+
+    it.each([
+        ["exactly 0.5", 0.5, [0.2], 7],
+        // The product of 19/20, 18/19, and so on to 10/11 in the numbers of the computer.
+        ["0.5 with the error of a product", 0.5000000000000001, [0.2], 7],
+        ["0.5 with a censored row in its flat part", 0.5, [0.5, 0.2], 8],
+        ["0.5 to its end", 0.5, [0.5], 6.5],
+        ["under 0.5", 0.4999, [0.2], 5],
+    ] as const)("takes the median as R does for a curve of %s", (_name, half, after, median) => {
+        const shares = [0.8, half, ...after];
+        const times = [2, 5, ...(after.length === 2 ? [8, 11] : shares[2] === 0.5 ? [8] : [9])];
+        const option = derive(
+            kmBlock({ x: "time", y: "surv" }),
+            shares.map((surv, index) => ({ time: times[index] ?? 0, surv })),
+        );
+
+        const lines = seriesOf(option).flatMap((series) => optionPairRows(optionMaybe(series, "markLine")?.data ?? []));
+        expect(lines.map(([, end]) => end.coord)).toEqual([
+            [median, 0.5],
+            [median, 0],
         ]);
     });
 

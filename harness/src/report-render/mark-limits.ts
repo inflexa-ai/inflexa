@@ -5,6 +5,7 @@ import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { INTERVAL_RENDERER } from "./chart-renderers.js";
 import type { EchartOption } from "./chart.js";
+import { MOST_GROUPS } from "./design.js";
 import { seriesOf } from "./figures/dense.js";
 import { MOST_SIDE } from "./matrix-image.js";
 
@@ -32,13 +33,10 @@ const MARK_LIMITS: Partial<Record<ViewChartType, { readonly chart: string; reado
 /** An error bar draws three lines. */
 const ERROR_BARS = { chart: "bar chart", marks: "bars with an error bar", most: 10_000 };
 
-/** Each group is one series or more, with its entry in the legend. Measured as the marks. */
-const MOST_GROUPS = 1_000;
-
 /** The sentence for a chart with more marks than its picture holds, or `undefined`. `rows` and `groups` are the counts of the rows and of the groups that the chart draws. */
 export function tooManyMarks(type: ViewChartType, option: EchartOption, rows: number, groups: number): string | undefined {
     // A group whose values are all empty draws no row, and its series is still there.
-    const series = Math.max(groups, new Set(seriesOf(option).map(({ name }) => name)).size);
+    const series = Math.max(groups, new Set(seriesOf(option).flatMap(({ name }) => name ?? [])).size);
     if (series > MOST_GROUPS) return sentence("chart", series, "groups", MOST_GROUPS);
     const side = type === "heatmap" ? longestAxis(option) : 0;
     if (side > MOST_SIDE) return sentence("heatmap", side, "rows or columns", MOST_SIDE);
