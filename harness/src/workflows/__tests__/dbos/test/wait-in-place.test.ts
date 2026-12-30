@@ -12,6 +12,7 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import type { PoolClient, QueryConfig, QueryResultRow } from "pg";
 
 import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
+import { SHORT_WAIT_TIMES } from "../../../../__tests__/setup/wait-times.js";
 import { createWork } from "../../../../app/work.js";
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
 import { runOutside } from "../../../../background/promote.js";
@@ -43,6 +44,13 @@ type HostCase = {
     broken?: Error;
     reads: number;
     readonly showWaitAfterMs: number;
+    readonly outageDelayMs: number;
+    /** The end of the last delay after an outage. */
+    dueMs: number;
+    /** The looks at the row, one count for each read that waits. */
+    readonly looks: number[];
+    /** Resolves when no read of the step waits any more, also after a stop, which the handle does not tell. */
+    readonly settled: ReturnType<typeof Promise.withResolvers<undefined>>;
     /** One for each read that the step runs side by side, each with its own pause, as a run starts its steps. */
     readonly starts: readonly ReturnType<typeof Promise.withResolvers<undefined>>[];
     /** Runs before a statement of the wait. A test fails or delays the statement here. `lose`: it runs, and its answer is lost. */
@@ -50,6 +58,8 @@ type HostCase = {
     readonly stop: AbortController;
     /** The executions of the body. */
     executions: number;
+    /** Resolves when the first execution built its agent. */
+    readonly built: ReturnType<typeof Promise.withResolvers<undefined>>;
     /** Ends the first execution of a body that a second one replays. */
     readonly replayed: ReturnType<typeof Promise.withResolvers<undefined>>;
 };
@@ -67,21 +77,22 @@ function statementOf(query: string | QueryConfig): Statement | undefined {
 function hostOf(workId: string): { host: HostCase; pauseOf: () => WorkPause; read: () => Promise<string> } {
     const host = cases.get(workId);
     if (host === undefined) throw new Error(`no case for ${workId}`);
-    const pool: Querier & Connectable = {
+    const poolOf = (reader: number): Querier & Connectable => ({
         connect: () => rig.pool.connect(),
         query: async <R extends QueryResultRow>(query: string | QueryConfig, values?: unknown[]) => {
             const statement = statementOf(query);
+            if (statement === "read") host.looks[reader] = (host.looks[reader] ?? 0) + 1;
             const fate = statement === undefined ? undefined : await host.before(statement);
             const answer = await rig.pool.query<R>(query, values);
             if (fate === "lose") throw new Error("the connection ended before the answer");
             return answer;
         },
-    };
+    });
     return {
         host,
         pauseOf: () =>
             workPause({
-                pool,
+                pool: poolOf(host.looks.push(0) - 1),
                 workId,
                 workKind: "turn",
                 waiter: { kind: "turn" },
@@ -89,6 +100,13 @@ function hostOf(workId: string): { host: HostCase; pauseOf: () => WorkPause; rea
                 userId: "u-1",
                 emit: () => Promise.resolve(),
                 showWaitAfterMs: host.showWaitAfterMs,
+                waitTimes: {
+                    ...SHORT_WAIT_TIMES,
+                    outageDelayMs: () => {
+                        host.dueMs = Date.now() + host.outageDelayMs;
+                        return host.outageDelayMs;
+                    },
+                },
             }),
         read: () => {
             host.reads += 1;
@@ -102,13 +120,21 @@ const readsHost = DBOS.registerWorkflow(
     async (workId: string): Promise<string[]> => {
         const { host, pauseOf, read } = hostOf(workId);
         return await DBOS.runStep(
-            () =>
-                Promise.all(
-                    host.starts.map(async (start) => {
-                        await start.promise;
-                        return await readWhenHostAnswers(pauseOf(), read);
-                    }),
-                ),
+            () => {
+                const reads = host.starts.map(async (start) => {
+                    await start.promise;
+                    const pause = pauseOf();
+                    const reader = host.looks.length - 1;
+                    try {
+                        return await readWhenHostAnswers(pause, read);
+                    } finally {
+                        // No test waits for a look of a read that ended.
+                        host.looks[reader] = Infinity;
+                    }
+                });
+                void Promise.allSettled(reads).then(() => host.settled.resolve(undefined));
+                return Promise.all(reads);
+            },
             { name: "read-host" },
         );
     },
@@ -122,7 +148,10 @@ const buildsAgent = DBOS.registerWorkflow(
         const first = host.executions === 1;
         await host.starts[0]?.promise;
         const agent = await buildPausing({ pause: pauseOf(), signal: host.stop.signal, build: async () => ({ agent: await read() }) });
-        if (first) await host.replayed.promise;
+        if (first) {
+            host.built.resolve(undefined);
+            await host.replayed.promise;
+        }
         return [agent];
     },
     { name: "wait-in-place-builds-agent" },
@@ -147,17 +176,22 @@ async function leftRow(record: Parameters<typeof recordInPlaceWait>[1]): Promise
 }
 
 /** Start the workflow. It waits for `begin`, thus a test can first leave the row of an earlier process. */
-async function start(options: { down?: boolean; showWaitAfterMs?: number; width?: number; body?: typeof readsHost } = {}) {
-    const { down = true, showWaitAfterMs = 0, width = 1, body = readsHost } = options;
+async function start(options: { down?: boolean; showWaitAfterMs?: number; outageDelayMs?: number; width?: number; body?: typeof readsHost } = {}) {
+    const { down = true, showWaitAfterMs = 0, outageDelayMs = 2_000, width = 1, body = readsHost } = options;
     const workId = `in-place-${randomUUID()}`;
     const host: HostCase = {
         down,
         reads: 0,
         showWaitAfterMs,
+        outageDelayMs,
+        dueMs: 0,
+        looks: [],
+        settled: Promise.withResolvers<undefined>(),
         starts: Array.from({ length: width }, () => Promise.withResolvers<undefined>()),
         before: () => undefined,
         stop: new AbortController(),
         executions: 0,
+        built: Promise.withResolvers<undefined>(),
         replayed: Promise.withResolvers<undefined>(),
     };
     cases.set(workId, host);
@@ -192,11 +226,24 @@ async function start(options: { down?: boolean; showWaitAfterMs?: number; width?
         topic,
         pausedAt: new Date(Date.now() - 600_000).toISOString(),
     });
-    return { workId, host, handle, begin, row, work, until, recordOf };
+    /** Resolves after two more looks of each wait. A wait acts on a look before its next one, thus it acted on the state of now. */
+    const looked = async (): Promise<void> => {
+        while (host.looks.length === 0) await sleep(5);
+        const enough = host.looks.map((looks) => looks + 3);
+        while (!enough.every((looks, reader) => (host.looks[reader] ?? 0) >= looks)) await sleep(5);
+        if (host.looks.some((looks, reader) => looks === Infinity && enough[reader] !== Infinity))
+            throw new Error("a read ended, and the test expects that it waits");
+    };
+    /** Resolves when the time of the next attempt is over, and each wait looked again. */
+    const passedDue = async (): Promise<void> => {
+        await sleep(Math.max(0, host.dueMs - Date.now()));
+        await looked();
+    };
+    return { workId, host, handle, begin, row, work, until, recordOf, looked, passedDue };
 }
 
-/** Longer than one interval of the reads of the wait. */
-const TWO_LOOKS_MS = 5_000;
+/** The delay of a test that waits until the time of an attempt is over. */
+const SHORT_DELAY = { outageDelayMs: 500 };
 
 describe.concurrent("a wait in place", () => {
     it("shows in the list of the work as retrying, and is gone when the host answers", async () => {
@@ -216,9 +263,9 @@ describe.concurrent("a wait in place", () => {
     });
 
     it("shows nothing in the quiet time", async () => {
-        const { host, handle, begin, row } = await start({ showWaitAfterMs: 60_000 });
+        const { host, handle, begin, row, looked } = await start({ showWaitAfterMs: 60_000 });
         begin();
-        await sleep(3_000);
+        await looked();
         expect(host.reads).toBe(1);
         expect(await row()).toBeUndefined();
         host.down = false;
@@ -226,17 +273,17 @@ describe.concurrent("a wait in place", () => {
     });
 
     it("shows at the end of the quiet time of its first read, also when a second read starts to wait", async () => {
-        const { host, handle, until } = await start({ showWaitAfterMs: 3_000, width: 2 });
+        const { host, handle, until, looked } = await start({ showWaitAfterMs: 700, width: 2 });
         const [first, second] = host.starts;
         first?.resolve(undefined);
-        await sleep(1_500);
+        await looked();
         expect(host.reads).toBe(1);
         const secondStarts = Date.now();
         second?.resolve(undefined);
 
         const pausedAt = Date.parse((await until("retrying")).pausedAt);
         expect(pausedAt).toBeLessThan(secondStarts);
-        expect(Date.now() - pausedAt).toBeGreaterThanOrEqual(3_000);
+        expect(Date.now() - pausedAt).toBeGreaterThanOrEqual(700);
         host.down = false;
         await handle.getResult();
     });
@@ -260,11 +307,11 @@ describe.concurrent("a wait in place", () => {
     });
 
     it("keeps the row of a recorded pause of its workflow", async () => {
-        const { host, handle, begin, row, recordOf } = await start();
+        const { host, handle, begin, row, recordOf, looked } = await start();
         unwrapOrThrow(await recordPause(rig.pool, { ...recordOf("paused", "in-place:replaced"), topic: pauseTopic("recorded") }));
         const recorded = await row();
         begin();
-        await sleep(3_000);
+        await looked();
         expect(await row()).toEqual(recorded);
         host.down = false;
         expect(await handle.getResult()).toEqual(["answer 2"]);
@@ -272,7 +319,7 @@ describe.concurrent("a wait in place", () => {
     });
 
     it("keeps the row of a read that starts to wait while the row of an earlier read goes away", async () => {
-        const { host, handle, row, until } = await start({ width: 2 });
+        const { host, handle, row, until, looked } = await start({ width: 2 });
         const [first, second] = host.starts;
         first?.resolve(undefined);
         const { topic } = await until("retrying");
@@ -281,12 +328,13 @@ describe.concurrent("a wait in place", () => {
             host.before = () => undefined;
             host.down = true;
             second?.resolve(undefined);
-            await sleep(3_000);
+            // The second read must not look before the delete ends. This is the time that a look out of turn gets.
+            await sleep(500);
         };
         host.down = false;
         // The second read shows with its own topic, and the row stays.
         while (((await row())?.topic ?? topic) === topic) await sleep(50);
-        await sleep(500);
+        await looked();
         expect(await row()).toMatchObject({ state: "retrying" });
 
         host.down = false;
@@ -297,7 +345,7 @@ describe.concurrent("a wait in place", () => {
 
 describe.concurrent("the control of a wait in place", () => {
     it("tries again at once in each read of the workflow when a person resumes the work", async () => {
-        const { workId, host, handle, begin, work, until } = await start({ width: 2 });
+        const { workId, host, handle, begin, work, until } = await start({ width: 2, outageDelayMs: 10_000 });
         begin();
         const { retryAt } = await until("retrying");
         host.down = false;
@@ -309,14 +357,14 @@ describe.concurrent("the control of a wait in place", () => {
     });
 
     it.each([1, 2])("makes no attempt while a person holds the work, and goes on after the resume (reads side by side: %d)", async (width) => {
-        const { workId, host, handle, begin, row, work, until } = await start({ width });
+        const { workId, host, handle, begin, row, work, until, passedDue } = await start({ width, ...SHORT_DELAY });
         begin();
         await until("retrying");
         expect(await work.hold(session, workId)).toEqual({ kind: "held", workflows: 1 });
         expect((await until("paused")).retryAt).toBeUndefined();
         const { reads } = host;
         host.down = false;
-        await sleep(6_000);
+        await passedDue();
         expect(host.reads).toBe(reads);
 
         await work.resume(session, workId);
@@ -326,17 +374,20 @@ describe.concurrent("the control of a wait in place", () => {
     });
 
     it("stays held when the late write of a second read lands after the hold", async () => {
-        const { workId, host, handle, begin, row, work, until } = await start({ width: 2 });
+        const { workId, host, handle, begin, row, work, until, passedDue } = await start({ width: 2, ...SHORT_DELAY });
+        const held = Promise.withResolvers<undefined>();
         host.before = async (statement) => {
             if (statement !== "write") return;
             host.before = () => undefined;
-            await sleep(5_000);
+            // The second read must not look before this write ends. If it looks, a person can hold the work, and this write is late.
+            await Promise.race([held.promise, sleep(1_000)]);
         };
         begin();
         await until("retrying");
         await work.hold(session, workId);
         await until("paused");
-        await sleep(6_000);
+        held.resolve(undefined);
+        await passedDue();
         expect(await row()).toMatchObject({ state: "paused" });
 
         host.down = false;
@@ -367,10 +418,10 @@ describe.concurrent("the control of a wait in place", () => {
     });
 
     it("stays held after a restart, also when the host answers, and reads the host only after the resume", async () => {
-        const { workId, host, handle, begin, row, work, recordOf } = await start({ down: false });
+        const { workId, host, handle, begin, row, work, recordOf, looked } = await start({ down: false });
         await leftRow(recordOf("paused", `in-place:${randomUUID()}`));
         begin();
-        await sleep(TWO_LOOKS_MS);
+        await looked();
         expect(await row()).toMatchObject({ state: "paused" });
         expect(host.reads).toBe(0);
 
@@ -380,7 +431,7 @@ describe.concurrent("the control of a wait in place", () => {
     });
 
     it("stays held after a restart when the first read of its row fails", async () => {
-        const { workId, host, handle, begin, row, work, recordOf } = await start({ down: false });
+        const { workId, host, handle, begin, row, work, recordOf, looked } = await start({ down: false });
         await leftRow(recordOf("paused", `in-place:${randomUUID()}`));
         host.before = (statement) => {
             if (statement !== "read") return;
@@ -388,7 +439,7 @@ describe.concurrent("the control of a wait in place", () => {
             throw new Error("the database restarts");
         };
         begin();
-        await sleep(TWO_LOOKS_MS);
+        await looked();
         expect(host.reads).toBe(0);
         expect(await row()).toMatchObject({ state: "paused" });
 
@@ -418,28 +469,28 @@ describe.concurrent("the control of a wait in place", () => {
         };
         await work.resume(session, workId);
         await expect(handle.getResult()).rejects.toThrow("cancelled");
-        await sleep(3_000);
+        await host.settled.promise;
         expect(host.reads).toBe(1);
     });
 
     it("makes no attempt when a stop clears the row of a hold", async () => {
-        const { workId, host, handle, begin, row, recordOf } = await start({ down: false });
+        const { workId, host, handle, begin, row, recordOf, looked } = await start({ down: false });
         await leftRow(recordOf("paused", `in-place:${randomUUID()}`));
         begin();
-        await sleep(500);
+        await looked();
         host.before = async (statement) => {
             if (statement !== "read") return;
             await runOutside(() => DBOS.cancelWorkflow(workId));
             unwrapOrThrow(await clearPausesOfWork(rig.pool, workId));
         };
         await expect(handle.getResult()).rejects.toThrow("cancelled");
-        await sleep(3_000);
+        await host.settled.promise;
         expect(host.reads).toBe(0);
         expect(await row()).toBeUndefined();
     });
 
     it("does not write over a hold that another process wrote after the look", async () => {
-        const { workId, host, handle, begin, row, work, recordOf } = await start();
+        const { workId, host, handle, begin, row, work, recordOf, looked } = await start(SHORT_DELAY);
         await leftRow(recordOf("retrying", `in-place:${randomUUID()}`));
         const landed = Promise.withResolvers<undefined>();
         host.before = async (statement) => {
@@ -447,12 +498,12 @@ describe.concurrent("the control of a wait in place", () => {
             host.before = () => undefined;
             await rig.pool.query("UPDATE cortex_paused_work SET state = 'paused', retry_at = NULL WHERE workflow_id = $1", [workId]);
             // The write lands after the time of the next attempt, thus only its answer can stop that attempt.
-            await sleep(6_000);
+            await sleep(host.dueMs - Date.now() + 50);
             landed.resolve(undefined);
         };
         begin();
         await landed.promise;
-        await sleep(3_000);
+        await looked();
         expect(await row()).toMatchObject({ state: "paused" });
         expect(host.reads).toBe(1);
 
@@ -469,7 +520,7 @@ describe.concurrent("the control of a wait in place", () => {
         unwrapOrThrow(await clearPausesOfWork(rig.pool, workId));
         await expect(handle.getResult()).rejects.toThrow();
         const { reads } = host;
-        await sleep(6_000);
+        await host.settled.promise;
         expect(host.reads).toBe(reads);
         expect(await row()).toBeUndefined();
     });
@@ -481,8 +532,7 @@ describe.concurrent("a build in the body of a workflow", () => {
         const started = await start({ down: false, body: buildsAgent });
         const { workId, host, begin, until } = started;
         begin();
-        while (host.reads === 0) await sleep(50);
-        await sleep(500);
+        await host.built.promise;
         host.down = true;
         await DBOS.resumeWorkflow(workId);
         await until("retrying");
@@ -523,11 +573,11 @@ describe.concurrent("a build in the body of a workflow", () => {
     });
 
     it("builds only after the resume when a person held the work", async () => {
-        const { workId, host, handle, begin, work, recordOf } = await start({ down: false, body: buildsAgent });
+        const { workId, host, handle, begin, work, recordOf, looked } = await start({ down: false, body: buildsAgent });
         await leftRow(recordOf("paused", `in-place:${randomUUID()}`));
         host.replayed.resolve(undefined);
         begin();
-        await sleep(TWO_LOOKS_MS);
+        await looked();
         expect(host.reads).toBe(0);
 
         await work.resume(session, workId);
@@ -535,11 +585,11 @@ describe.concurrent("a build in the body of a workflow", () => {
     });
 
     it("builds nothing when a stop comes while a person holds the work", async () => {
-        const { host, handle, begin, row, recordOf } = await start({ down: false, body: buildsAgent });
+        const { host, handle, begin, row, recordOf, looked } = await start({ down: false, body: buildsAgent });
         await leftRow(recordOf("paused", `in-place:${randomUUID()}`));
         host.replayed.resolve(undefined);
         begin();
-        await sleep(TWO_LOOKS_MS);
+        await looked();
         host.stop.abort(new Error("a person stopped the turn"));
         await expect(handle.getResult()).rejects.toThrow("a person stopped the turn");
         expect(host.reads).toBe(0);
