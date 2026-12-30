@@ -226,6 +226,52 @@ export function loadAuth(): Result<StoredAuth, AuthError> {
     return ok(parsed);
 }
 
+function isAuthTempName(entry: string, name: string): boolean {
+    return entry === `${name}.tmp` || (entry.startsWith(`${name}.`) && entry.endsWith(".tmp"));
+}
+
+/** True when the auth folder holds any leftover auth temp file. Missing or unreadable folders return false. */
+export function hasAuthTempFiles(): boolean {
+    const dir = dirname(env.authPath);
+    const name = basename(env.authPath);
+    const entries = Result.fromThrowable(
+        () => readdirSync(dir),
+        () => [],
+    )().unwrapOr([]);
+    return entries.some((entry) => isAuthTempName(entry, name));
+}
+
+/**
+ * Best-effort sweep of leftover auth temp files. Holding the refresh lock excludes any live refresh writer, so
+ * refresh temp files go at any age; login and legacy temp files only go once older than {@link LOCK_STALE_MS}.
+ */
+export function sweepAuthTempFiles(holdingRefreshLock: boolean): void {
+    const dir = dirname(env.authPath);
+    const name = basename(env.authPath);
+    const refreshPrefix = `${name}.refresh.`;
+    const cutoff = Date.now() - LOCK_STALE_MS;
+    const entries = Result.fromThrowable(
+        () => readdirSync(dir),
+        () => [],
+    )().unwrapOr([]);
+    for (const entry of entries) {
+        if (!isAuthTempName(entry, name)) continue;
+        const candidate = join(dir, entry);
+        const isOwnedRefresh = holdingRefreshLock && entry.startsWith(refreshPrefix);
+        if (!isOwnedRefresh) {
+            const stats = Result.fromThrowable(
+                () => statSync(candidate),
+                () => null,
+            )().unwrapOr(null);
+            if (stats === null || !stats.isFile() || stats.mtimeMs >= cutoff) continue;
+        }
+        Result.fromThrowable(
+            () => rmSync(candidate, { force: true }),
+            () => undefined,
+        )().unwrapOr(undefined);
+    }
+}
+
 /**
  * Write `auth.json`. `owner` is the refresh lock that the write holds; a login holds none and passes none. A write that
  * holds a lock makes sure, right before the rename, that the lock file still holds its record: a holder whose lock was
@@ -236,7 +282,8 @@ export function loadAuth(): Result<StoredAuth, AuthError> {
  * fixed name cannot weaken permissions or collide across writers.
  */
 export function saveAuth(auth: StoredAuth, owner?: RefreshLock): Result<void, AuthError> {
-    const tmpPath = `${env.authPath}.${randomUUIDv7()}.tmp`;
+    const kind = owner === undefined ? "login" : "refresh";
+    const tmpPath = `${env.authPath}.${kind}.${randomUUIDv7()}.tmp`;
     const writeFailed = (cause: unknown): AuthError => ({ type: "token_write_failed", cause });
     const cleanup = (e: AuthError): AuthError => {
         try {
@@ -248,6 +295,7 @@ export function saveAuth(auth: StoredAuth, owner?: RefreshLock): Result<void, Au
     };
     return Result.fromThrowable(() => {
         mkdirSync(dirname(env.authPath), { recursive: true });
+        sweepAuthTempFiles(owner !== undefined);
         // Write-then-rename keeps the update atomic: with refresh token
         // rotation, a partially written file would strand a dead token
         // and force a re-login.
@@ -264,33 +312,15 @@ export function saveAuth(auth: StoredAuth, owner?: RefreshLock): Result<void, Au
         .mapErr(cleanup);
 }
 
-export function deleteAuth(): Result<void, AuthError> {
-    return Result.fromThrowable(
-        () => {
-            const dir = dirname(env.authPath);
-            const name = basename(env.authPath);
-            const legacy = `${name}.tmp`;
-            const cutoff = Date.now() - LOCK_STALE_MS;
-            const entries = Result.fromThrowable(
-                () => readdirSync(dir),
-                () => [],
-            )().unwrapOr([]);
-            for (const entry of entries) {
-                if (entry === legacy || (entry.startsWith(`${name}.`) && entry.endsWith(".tmp"))) {
-                    const candidate = join(dir, entry);
-                    const stats = Result.fromThrowable(
-                        () => statSync(candidate),
-                        () => null,
-                    )().unwrapOr(null);
-                    // Skip young temp files so a concurrent login save (which holds no refresh lock) keeps its rename target.
-                    if (stats !== null && stats.isFile() && stats.mtimeMs < cutoff) rmSync(candidate, { force: true });
-                }
-            }
-            // force: a missing file is fine — logout is idempotent.
-            rmSync(env.authPath, { force: true });
-        },
+export function deleteAuth(holdingRefreshLock = false): Result<void, AuthError> {
+    const removed = Result.fromThrowable(
+        // force: a missing file is fine — logout is idempotent.
+        () => rmSync(env.authPath, { force: true }),
         (cause): AuthError => ({ type: "token_write_failed", cause }),
     )();
+    if (removed.isErr()) return removed;
+    sweepAuthTempFiles(holdingRefreshLock);
+    return ok(undefined);
 }
 
 function trustedVerificationUri(uri: string, domain: string): string | null {
@@ -600,7 +630,7 @@ export function tokenWireToStoredAuth(wire: TokenWire, previous: StoredAuth | nu
 
 /** The detail of a failed Auth0 answer: the parsed `error_description`, else the `error` code, else the HTTP status. Never the raw body. */
 function failureDetail(wire: TokenWire | null, status: number): string {
-    return wire?.error_description ?? wire?.error ?? `HTTP ${status}`;
+    return visibleText(wire?.error_description ?? wire?.error ?? `HTTP ${status}`);
 }
 
 /** An answer of Auth0 whose body was read whole within {@link AUTH0_ANSWER_MAX_BYTES}. */

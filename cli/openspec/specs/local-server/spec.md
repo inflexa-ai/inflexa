@@ -2575,7 +2575,7 @@ The lists MUST hold these items:
 - `activeRuns`: each run with a live workflow, by the liveness rule of the busy gate, the newest start first. An item carries `runId`, `analysisId`, `analysisName`, `threadId`, `planTitle`, `doneSteps`, `totalSteps`, and `startedAt`, and `ask` when the run agent of the run has an open ask. `planTitle` and `threadId` are `null` when the run has none. One read MUST give the asks of all the runs of the list. A run whose progress read gives a terminal status ended between the two reads, and the list MUST leave it out.
 - `unseenRuns`: each run that has no seen mark, among the newest 200 terminal runs that ended at or after the seen baseline, the newest end first. An unseen run that is older than these 200 runs is absent. An item carries `runId`, `analysisId`, `analysisName`, `status`, and `completedAt`.
 - `recentThreads`: the newest live conversation threads, the newest update first. An item carries the fields of a thread on the wire and `analysisName`.
-- `waitingPlans`: each plan of the local user that waits for an approval, the newest first, at most 200 items. An item carries `planId`, `analysisId`, `analysisName`, `threadId`, `createdAt`, and `title`. `title` is `null` when the plan has none.
+- `waitingPlans`: each plan of the local user that waits for an approval under the silent-chat rule of `plan-reads` (hiding plans whose chat had no message for 14 days), the newest first, at most 200 items. An item carries `planId`, `analysisId`, `analysisName`, `threadId`, `createdAt`, and `title`. `title` is `null` when the plan has none.
 
 `activeRuns`, `unseenRuns`, and `waitingPlans` MUST each hold at most 200 items. The `limit` query value sets the count of `recentThreads`. A value that is not a positive integer selects 10. A value above 200 selects 200.
 
@@ -2598,6 +2598,12 @@ The SQLite reads are the read of the seen baseline, the read of all local analys
 - **GIVEN** an open ask in analysis `a1` and a run with a live workflow in analysis `a2`
 - **WHEN** a client sends `GET /api/v1/attention`
 - **THEN** `asks` holds the ask with the name of `a1`, and `activeRuns` holds the run with the name of `a2`
+
+#### Scenario: A waiting plan carries its analysis name
+
+- **GIVEN** a waiting plan in analysis `a1` of the local user and a waiting plan whose analysis has no SQLite row
+- **WHEN** a client sends `GET /api/v1/attention`
+- **THEN** `waitingPlans` holds the plan of `a1` with the name of `a1`, and leaves out the plan with no SQLite row
 
 #### Scenario: An ask with no turn is stale
 

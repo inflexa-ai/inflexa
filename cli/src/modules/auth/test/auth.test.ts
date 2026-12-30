@@ -529,6 +529,10 @@ describe("bounded Auth0 answers", () => {
         const device = (await requestDeviceCode(CONFIG))._unsafeUnwrap();
         expect(device.userCode).toBe("AB[2KCD");
         expect(device.verificationUriComplete).not.toContain("\u001b");
+
+        answerWith(() => Response.json({ error: "invalid_request", error_description: "bad\u001b[2K request" }, { status: 400 }));
+        const errResult = (await requestDeviceCode(CONFIG))._unsafeUnwrapErr();
+        expect(errResult).toEqual({ type: "device_code_request_failed", detail: "bad[2K request" });
     });
 
     test("saveAuth uses a fresh private temp file and deleteAuth sweeps stale temp files", async () => {
@@ -536,29 +540,34 @@ describe("bounded Auth0 answers", () => {
         const { env } = await import("../../../lib/env.ts");
         const { deleteAuth, saveAuth } = await import("../auth.ts");
         const staleTmp = env.authPath + ".tmp";
-        const staleUuidTmp = env.authPath + ".01900000-0000-7000-8000-000000000000.tmp";
-        const freshUuidTmp = env.authPath + ".01900000-0000-7000-8000-000000000001.tmp";
+        const staleLoginTmp = env.authPath + ".login.01900000-0000-7000-8000-000000000000.tmp";
+        const freshLoginTmp = env.authPath + ".login.01900000-0000-7000-8000-000000000001.tmp";
+        const freshRefreshTmp = env.authPath + ".refresh.01900000-0000-7000-8000-000000000002.tmp";
         const oldTime = new Date(Date.now() - 60_000);
         mkdirSync(dirname(env.authPath), { recursive: true });
         writeFileSync(staleTmp, "stale", { mode: 0o644 });
         chmodSync(staleTmp, 0o644);
         utimesSync(staleTmp, oldTime, oldTime);
-        writeFileSync(staleUuidTmp, "stale-uuid", { mode: 0o600 });
-        utimesSync(staleUuidTmp, oldTime, oldTime);
-        writeFileSync(freshUuidTmp, "fresh-uuid", { mode: 0o600 });
+        writeFileSync(staleLoginTmp, "stale-login", { mode: 0o600 });
+        utimesSync(staleLoginTmp, oldTime, oldTime);
+        writeFileSync(freshLoginTmp, "fresh-login", { mode: 0o600 });
+        writeFileSync(freshRefreshTmp, "fresh-refresh", { mode: 0o600 });
         try {
             saveAuth(storedAuth())._unsafeUnwrap();
             expect(statSync(env.authPath).mode & 0o777).toBe(0o600);
-            expect(statSync(staleTmp).mode & 0o777).toBe(0o644);
-            deleteAuth()._unsafeUnwrap();
-            expect(existsSync(env.authPath)).toBe(false);
             expect(existsSync(staleTmp)).toBe(false);
-            expect(existsSync(staleUuidTmp)).toBe(false);
-            expect(existsSync(freshUuidTmp)).toBe(true);
+            expect(existsSync(staleLoginTmp)).toBe(false);
+            expect(existsSync(freshLoginTmp)).toBe(true);
+            expect(existsSync(freshRefreshTmp)).toBe(true);
+            deleteAuth(true)._unsafeUnwrap();
+            expect(existsSync(env.authPath)).toBe(false);
+            expect(existsSync(freshRefreshTmp)).toBe(false);
+            expect(existsSync(freshLoginTmp)).toBe(true);
         } finally {
             rmSync(staleTmp, { force: true });
-            rmSync(staleUuidTmp, { force: true });
-            rmSync(freshUuidTmp, { force: true });
+            rmSync(staleLoginTmp, { force: true });
+            rmSync(freshLoginTmp, { force: true });
+            rmSync(freshRefreshTmp, { force: true });
             rmSync(env.authPath, { force: true });
         }
     });

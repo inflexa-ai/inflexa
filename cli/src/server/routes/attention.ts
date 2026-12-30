@@ -213,7 +213,16 @@ export function attentionRoutes<P>(boot: ServerBoot<AttentionRuntime<P>>, opts: 
             waitingPlans: waitingPlanPage.plans.flatMap((plan): AttentionWaitingPlan[] => {
                 const analysisName = names.value.get(plan.analysisId);
                 if (analysisName === undefined) return [];
-                return [{ ...plan, analysisName }];
+                return [
+                    {
+                        planId: plan.planId,
+                        analysisId: plan.analysisId,
+                        analysisName,
+                        threadId: plan.threadId,
+                        createdAt: plan.createdAt,
+                        title: plan.title,
+                    },
+                ];
             }),
         };
         return c.json<Attention>(body);
