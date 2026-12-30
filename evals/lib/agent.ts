@@ -643,7 +643,7 @@ export type CalledViews = { readonly views: readonly FileView[] };
  * For each other file, the script gives what a draw gives for one view, for example its `facts`, because no eval holds it.
  */
 async function calledViews(toolId: string, input: unknown, drawn: (view: unknown) => ScriptedResult, written: WrittenFiles, ctx: ToolContext): Promise<object> {
-    const { view, views, plan } = parseUnknownRecord(input) ?? {};
+    const { view, views, plan, beside } = parseUnknownRecord(input) ?? {};
     if (plan !== undefined) return { shown: true };
     const isLook = toolId === "look";
     const refused = (reason: string): object => (isLook ? { outcome: "refused", reason } : { shown: false, reason });
@@ -652,7 +652,8 @@ async function calledViews(toolId: string, input: unknown, drawn: (view: unknown
     const results: object[] = [];
     const got: PersonGot[] = [];
     const pictures: ToolResultImage[] = [];
-    let isGallery = !isLook && isUnknownArray(views) && views.length > 1;
+    const placed = open?.showsBeside === true && (beside === "apart" || beside === "linked") ? beside : undefined;
+    let isGallery = !isLook && beside === undefined && isUnknownArray(views) && views.length > 1;
     for (const named of isUnknownArray(views) ? views.map((one) => parseUnknownRecord(one)?.view) : [view]) {
         const path = String(parseUnknownRecord(named)?.path);
         const answer = drawn(named);
@@ -671,7 +672,7 @@ async function calledViews(toolId: string, input: unknown, drawn: (view: unknown
         if (isLook && whole.kind !== "table" && whole.kind !== "file") return refused(`you did not see ${path}, thus do not say what it shows: only the app draws this file. The person sees it with \`show\``);
         if (isLook && whole.kind === "table" && whole.chart === null) return refused("the view names no chart; give `chart` with its type and its columns");
         isGallery &&= isPlain;
-        got.push(personGotOf({ isFirst: got.length === 0, hasViews: open !== undefined, isOpen, isPlain, isChart: whole.kind === "table" && whole.chart !== null && whole.form !== "table" }));
+        got.push(personGotOf({ isFirst: got.length === 0, hasViews: open !== undefined, isOpen, isPlain, isChart: whole.kind === "table" && whole.chart !== null && whole.form !== "table", beside: placed }));
         full.push(whole);
         if (whole.kind === "table" && whole.chart !== null && written.has(whole.source.path)) {
             const real = await drawView(whole, undefined, { workspaceFs: workspaceOf(written), session: ctx.session, draw: drawTable, signal: ctx.signal });

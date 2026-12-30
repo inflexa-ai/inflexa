@@ -49,6 +49,34 @@ export const showsNoChart: Grader = (trial) => {
     return { pass: charts.length === 0, detail: `the shown tables and charts: ${JSON.stringify(charts)}` };
 };
 
+/** The person gets two views beside each other, with their filters linked or not. */
+export function opensBeside(paths: readonly [string, string], beside: "apart" | "linked"): Grader {
+    return (trial) => {
+        const pairs = callsOf(trial, ["show"]).map((call) => ({
+            beside: parseUnknownRecord(call.input)?.beside,
+            paths: viewsOf(call).map(({ source }) => source.path),
+        }));
+        const wanted = paths.map(canonicalPath).sort();
+        const pass = pairs.some((pair) => pair.beside === beside && JSON.stringify([...pair.paths].sort()) === JSON.stringify(wanted));
+        return {
+            pass: pass && pairs.every((pair) => pair.beside === undefined || pair.beside === beside),
+            detail: `the shown pairs: ${JSON.stringify(pairs)}`,
+        };
+    };
+}
+
+/** The last chart of the type that the person gets has the title of its y, or none with null. */
+export function titlesY(type: string, title: string | null): Grader {
+    return (trial) => {
+        const charts = callsOf(trial, ["show"])
+            .flatMap(viewsOf)
+            .flatMap((view) => (view.kind === "table" && view.chart?.type === type ? [view] : []));
+        const drawn = charts.at(-1)?.axes.y.title ?? null;
+        const pass = charts.length > 0 && (title === null ? drawn === null : drawn !== null && drawn.toLowerCase().includes(title.toLowerCase()));
+        return { pass, detail: `${String(charts.length)} charts of the type ${type}, and the title of y is ${JSON.stringify(drawn)}` };
+    };
+}
+
 /** The agent sees such a chart, with `look` or with the picture that `show` gives. */
 export const seesChart = (chart: Expected, view: Expected = {}): Grader => anyChart(["look", "show"], chart, view);
 
