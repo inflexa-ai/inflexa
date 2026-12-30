@@ -208,8 +208,7 @@ function deriveHeatmap(block: ChartBlock, rows: readonly ChartRow[], context: Fi
     }
     const data: (number | null)[][] = [];
     const finite: number[] = [];
-    const source = context.file?.heatmapSource;
-    const rowsOfCell: Uint32Array[] | undefined = source === undefined ? undefined : [];
+    const rowsOfCell: Uint32Array[] | undefined = context.counted === true ? [] : undefined;
     for (let xi = 0; xi < xCategories.length; xi++) {
         for (let yi = 0; yi < yCategories.length; yi++) {
             const index = cells.get(pairKey(xCategories[xi], yCategories[yi]));
@@ -276,7 +275,7 @@ function deriveHeatmap(block: ChartBlock, rows: readonly ChartRow[], context: Fi
             ),
         );
     }
-    const strips = trackStrips(block, source ?? rows, context, x.value, xCategories, tracks);
+    const strips = trackStrips(block, rows, context, x.value, xCategories, tracks);
     if (strips.isErr()) return err(strips.error);
 
     const titles = strips.value.map((strip) => strip.title);

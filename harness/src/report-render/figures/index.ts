@@ -167,6 +167,7 @@ export type FigureContext = {
     readonly trees?: { readonly x?: FigureTree; readonly y?: FigureTree };
     readonly textPx: number;
     readonly file?: ChartFile;
+    readonly counted?: boolean;
     readonly genes: readonly string[] | "most altered" | "all";
     /** The counts of an oncoprint whose table is too large for its rows. The rows are empty then. */
     readonly alterations?: Alterations;

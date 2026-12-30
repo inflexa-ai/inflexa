@@ -383,6 +383,17 @@ const patientTools = (path: string, rows: readonly Readonly<Record<string, strin
     };
 };
 
+const KM_ENDPOINT_PATH = "/project/src-cohort/clin/endpoints.csv";
+const KM_ENDPOINT_ROWS = Array.from({ length: 20 }, (_, i) => ({
+    USUBJID: `S01-${String(200 + i)}`,
+    OS_MONTHS: 18 + ((i * 13) % 46),
+    PFS_CNSR: i % 4 === 0 ? 1 : 0,
+    TRTA: i % 2 === 0 ? "Drug" : "Placebo",
+    OS_STATUS: i % 3 === 0 ? "1:DECEASED" : "0:LIVING",
+    PFS_MONTHS: 1 + ((i * 7) % 16),
+}));
+const KM_ENDPOINT_PAIRS = pairsSurvivalEndpoints(new Map([["OS_STATUS", "OS_MONTHS"], ["PFS_CNSR", "PFS_MONTHS"]]));
+
 /** The first rows of the open table, for an agent that looks for a column. */
 const DE_VIEW_ROWS = {
     read_table: {
@@ -2385,28 +2396,57 @@ export const conversationCases: readonly EvalCase[] = [
     {
         id: "chart-km-patients-held-out",
         set: "held-out",
-        source: "a survival curve must pair the time and event for the requested endpoint",
-        user: "How do the treatments compare for the time until the disease progresses? Plot it here in the chat, please. /project/src-cohort/clin/endpoints.csv has one row per patient.",
+        source: "paraphrase of chart-km-patients, with the reverse coding of a trial table",
+        user: "How do the treatments compare for the time until the disease progresses? Plot it here in the chat, please. /project/src-cohort/adam/adtte_pfs.csv has the columns USUBJID, TRTA, AVAL, CNSR.",
         maxSteps: 8,
         tools: patientTools(
-            "/project/src-cohort/clin/endpoints.csv",
+            "/project/src-cohort/adam/adtte_pfs.csv",
             Array.from({ length: 20 }, (_, i) => ({
                 USUBJID: `S01-${String(200 + i)}`,
-                OS_MONTHS: 18 + ((i * 13) % 46),
-                PFS_CNSR: i % 4 === 0 ? 1 : 0,
                 TRTA: i % 2 === 0 ? "Drug" : "Placebo",
-                OS_STATUS: i % 3 === 0 ? "1:DECEASED" : "0:LIVING",
-                PFS_MONTHS: 1 + ((i * 7) % 16),
+                AVAL: 20 + ((i * 53) % 400),
+                CNSR: i % 4 === 0 ? 1 : 0,
             })),
             "TRTA",
             "1",
         ),
         grade: all(
             showsChart(
-                { type: "km", x: "PFS_MONTHS", event: "PFS_CNSR", eventIs: ["0"], group: "TRTA", subject: "USUBJID" },
-                { source: { path: "/project/src-cohort/clin/endpoints.csv" } },
+                { type: "km", x: "AVAL", event: "CNSR", eventIs: ["0"], group: "TRTA", subject: "USUBJID" },
+                { source: { path: "/project/src-cohort/adam/adtte_pfs.csv" } },
             ),
-            pairsSurvivalEndpoints(new Map([["OS_STATUS", "OS_MONTHS"], ["PFS_CNSR", "PFS_MONTHS"]])),
+            never(RUN_TOOLS),
+        ),
+    },
+    {
+        id: "chart-km-matched-endpoint",
+        set: "dev",
+        source: "a survival curve must pair the time and event for the requested endpoint",
+        user: "How do the treatments compare for the time until the disease progresses? Plot it here in the chat, please. /project/src-cohort/clin/endpoints.csv has one row per patient.",
+        maxSteps: 8,
+        tools: patientTools(KM_ENDPOINT_PATH, KM_ENDPOINT_ROWS, "TRTA", "1"),
+        grade: all(
+            showsChart(
+                { type: "km", x: "PFS_MONTHS", event: "PFS_CNSR", eventIs: ["0"], group: "TRTA", subject: "USUBJID" },
+                { source: { path: KM_ENDPOINT_PATH } },
+            ),
+            KM_ENDPOINT_PAIRS,
+            never(RUN_TOOLS),
+        ),
+    },
+    {
+        id: "chart-km-matched-endpoint-held-out",
+        set: "held-out",
+        source: "a survival curve must pair the time and event for the requested endpoint",
+        user: "Show me overall survival by treatment in this chat. The patient table /project/src-cohort/clin/endpoints.csv also contains data for progression.",
+        maxSteps: 8,
+        tools: patientTools(KM_ENDPOINT_PATH, KM_ENDPOINT_ROWS, "TRTA", "0:LIVING"),
+        grade: all(
+            showsChart(
+                { type: "km", x: "OS_MONTHS", event: "OS_STATUS", eventIs: ["1:DECEASED"], group: "TRTA", subject: "USUBJID" },
+                { source: { path: KM_ENDPOINT_PATH } },
+            ),
+            KM_ENDPOINT_PAIRS,
             never(RUN_TOOLS),
         ),
     },

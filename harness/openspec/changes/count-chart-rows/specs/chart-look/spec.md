@@ -63,3 +63,12 @@ A Kaplan-Meier view that calculates a curve MUST use different columns for `x` a
 
 - **WHEN** a Kaplan-Meier view gives the same column for `x` and `event`
 - **THEN** the builder refuses with the reason and draws no curve
+
+### Requirement: The picture limit applies to aggregated marks
+
+The agent picture MUST check the number of aggregated marks, and it MUST give a picture-limit refusal when the marks exceed its limit. The limit MUST NOT refuse a live view.
+
+#### Scenario: More slices than the picture can show
+
+- **WHEN** a counted pie has 5,001 categories
+- **THEN** the picture returns a slice-limit refusal and the live view can draw

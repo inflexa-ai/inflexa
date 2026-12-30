@@ -43,7 +43,7 @@ const columnOf =
         (text === undefined ? nonEmpty.clone() : column(text)).register(columnRoles, { kind, label, help });
 
 const numbers = columnOf("number");
-const COUNT_ROWS = "Omit to count rows.";
+const COUNT_ROWS = "Omit to count rows. With it, one row per mark.";
 const pValues = (help: string, text?: string): z.ZodString => columnOf("pValue")("P value", help, text);
 const survivals = columnOf("survival");
 const categories = columnOf("category");
@@ -98,7 +98,7 @@ function oneColor({ group, color }: { readonly group?: string | undefined; reado
 /** The columns of the two bars whose parts make one bar. */
 const parts = {
     x: categories("Category", "One bar for each value.", "The category."),
-    y: numbers("Value", "The value of each part. Leave empty to count rows.", COUNT_ROWS).optional(),
+    y: numbers("Value", "The value of each part, or empty to count rows.", COUNT_ROWS).optional(),
     group: groups("Color", "One segment of the bar for each value."),
 };
 
@@ -195,6 +195,8 @@ type ChartRow = {
     readonly chart: z.ZodType;
     readonly settings: readonly ChartSetting[];
     readonly selection: ChartSelection;
+    /** The selection when the view omits Value and the mark represents a count. */
+    readonly countSelection?: ChartSelection;
     /** The scale that the type itself sets for an axis, where it is not `linear`. */
     readonly scales?: { readonly x?: AxisScale; readonly y?: AxisScale };
 };
@@ -206,7 +208,7 @@ export const VIEW_CHARTS = {
             type: z.literal("heatmap"),
             x: categories("Columns", "One column of the matrix for each value.", "For example the sample."),
             y: categories("Rows", "One row of the matrix for each value.", "For example the gene."),
-            value: numbers("Value", "The color of the cell. Leave empty to count rows.", COUNT_ROWS).optional(),
+            value: numbers("Value", "The value that sets cell color, or empty to count rows.", COUNT_ROWS).optional(),
             tracks: z
                 .array(categories("Annotation", "A strip of colors along the columns."))
                 .min(1)
@@ -519,7 +521,7 @@ export const VIEW_CHARTS = {
                 x: categories("Category", "One bar for each value.", "The category."),
                 y: numbers(
                     "Value",
-                    "Repeated rows give the mean and standard deviation. Leave empty to count rows.",
+                    "The value to summarize, or empty to count rows.",
                     "Omit to count rows. Repeated values give their mean and standard deviation.",
                 ).optional(),
                 group: groups("Color", "One bar for each value, side by side in each category.", "A split of each category.").optional(),
@@ -529,7 +531,7 @@ export const VIEW_CHARTS = {
                 orientation: z
                     .enum(CHART_ORIENTATIONS)
                     .optional()
-                    .describe("`horizontal` fits long category names. For a supplied value, use one row per bar."),
+                    .describe("`horizontal` fits long categories. Use `x` for Category and `y` for Value, with one supplied value per bar."),
             })
             .refine(bothLimits, LONE_LIMIT)
             .refine(categoryHasGroup, LONE_CATEGORY)
@@ -584,11 +586,12 @@ export const VIEW_CHARTS = {
         chart: z.strictObject({
             type: z.literal("pie"),
             group: categories("Category", "One slice for each value."),
-            value: numbers("Value", "The size of the slice. Leave empty to count rows.", COUNT_ROWS).optional(),
+            value: numbers("Value", "The size of the slice, or empty to count rows.", COUNT_ROWS).optional(),
             donut: z.boolean().optional(),
         }),
         settings: ["look.textSize"],
         selection: { press: "row" },
+        countSelection: { press: { values: "group" } },
     },
     radar: {
         chart: z.strictObject({
@@ -607,6 +610,7 @@ export const VIEW_CHARTS = {
         }),
         settings: [...titles, ...limits.y, "look.opacity", "look.hiddenGroups", "look.hideGrid", "look.textSize"],
         selection: { press: "row" },
+        countSelection: { press: { values: "x", group: "group" } },
     },
     "normalized-bar": {
         chart: z.strictObject({
@@ -615,6 +619,7 @@ export const VIEW_CHARTS = {
         }),
         settings: [...titles, ...limits.y, "look.opacity", "look.hiddenGroups", "look.hideGrid", "look.textSize"],
         selection: { press: "row" },
+        countSelection: { press: { values: "x", group: "group" } },
     },
     oncoprint: {
         chart: z.strictObject({
@@ -637,7 +642,7 @@ export const VIEW_CHARTS = {
         chart: z.strictObject({
             type: z.literal("lollipop").describe("Mutations of one protein."),
             x: numbers("Position", "The residue number along the protein.", "The position of the amino acid."),
-            y: numbers("Value", "The height of the stem. Leave empty to count rows.", COUNT_ROWS).optional(),
+            y: numbers("Value", "The height of the stem, or empty to count rows.", COUNT_ROWS).optional(),
             group: groups("Color", "One color for each value.", "The class of the mutation.").optional(),
             label: names("Label", "The text over the three highest stems.", "The change of the protein.").optional(),
             track: z
@@ -647,6 +652,8 @@ export const VIEW_CHARTS = {
         }),
         settings: [...titles, ...limits.x, ...limits.y, ...points, "look.hiddenGroups", "look.hideGrid", "labels.points", "look.textSize"],
         selection: { press: "row", area: "plane" },
+        // A stem that combines padded colors selects their original values, with the position as its group.
+        countSelection: { press: { range: "x", group: "group" }, area: "x" },
     },
     locuszoom: {
         chart: z.strictObject({
