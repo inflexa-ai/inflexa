@@ -204,6 +204,8 @@ describe("readBody", () => {
             z.object({ error: z.string(), details: z.object({ fieldErrors: z.record(z.string(), z.array(z.string())) }) }),
         );
         expect(body?.error).toBe("validation_error");
+        expect(Object.hasOwn(body?.details.fieldErrors ?? {}, "constructor")).toBe(true);
+        expect(Object.hasOwn(body?.details.fieldErrors ?? {}, "toString")).toBe(true);
         expect(body?.details.fieldErrors.constructor?.length ?? 0).toBeGreaterThan(0);
         expect(body?.details.fieldErrors.toString?.length ?? 0).toBeGreaterThan(0);
     });

@@ -2,7 +2,17 @@ import { err, ok, type Result } from "neverthrow";
 
 import { describeCause } from "../../lib/cause.ts";
 import { deleteLicenseKey } from "../license/store.ts";
-import { deleteAuth, describeAuthError, loadAuth, resolveAuth0Config, revokeRefreshToken, type StoredAuth, withRefreshLock } from "./auth.ts";
+import {
+    deleteAuth,
+    describeAuthError,
+    hasAuthTempFiles,
+    loadAuth,
+    resolveAuth0Config,
+    revokeRefreshToken,
+    sweepAuthTempFiles,
+    type StoredAuth,
+    withRefreshLock,
+} from "./auth.ts";
 
 /** What a sign-out did. A warning is a revocation that did not happen: the local sign-out still happened, unless `signIn` is `kept`. */
 export type SignOutOutcome = {
@@ -36,9 +46,8 @@ export async function deleteStoredSignIn(): Promise<Result<SignOutOutcome, SignO
     );
 
     const warnings: string[] = [];
-    // No file needs no lock: each delete of auth.json holds the lock, thus a refresh that holds it loaded a file that is
-    // still there. The load under the lock is the one that counts.
-    const signIn = loadStoredSignIn() === "absent" ? "absent" : await revokeAndDelete(warnings, failures);
+    // No file and no leftover temp file needs no lock (and makes no config folder).
+    const signIn = loadStoredSignIn() === "absent" && !hasAuthTempFiles() ? "absent" : await revokeAndDelete(warnings, failures);
     const outcome: SignOutOutcome = { keyDeleted, signIn, warnings };
     return failures.length > 0 ? err({ failures, outcome }) : ok(outcome);
 }
@@ -54,7 +63,10 @@ function loadStoredSignIn(): StoredAuth | "absent" | "unreadable" {
 async function revokeAndDelete(warnings: string[], failures: string[]): Promise<SignOutOutcome["signIn"]> {
     const locked = await withRefreshLock(async (): Promise<SignOutOutcome["signIn"]> => {
         const loaded = loadStoredSignIn();
-        if (loaded === "absent") return "absent";
+        if (loaded === "absent") {
+            sweepAuthTempFiles(true);
+            return "absent";
+        }
         if (loaded !== "unreadable") {
             const config = resolveAuth0Config().unwrapOr(null);
             if (config === null) {
@@ -64,7 +76,7 @@ async function revokeAndDelete(warnings: string[], failures: string[]): Promise<
                 if (revoked.isErr()) warnings.push(describeAuthError(revoked.error));
             }
         }
-        const removed = deleteAuth();
+        const removed = deleteAuth(true);
         if (removed.isErr()) {
             failures.push(describeAuthError(removed.error));
             return "kept";

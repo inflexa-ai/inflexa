@@ -71,6 +71,25 @@ describe("inflexa auth logout", () => {
         expect(out.exitCode ?? 0).toBe(0);
     });
 
+    test("an orphan temp file with no auth.json is swept by logout under the refresh lock", async () => {
+        const refreshOrphan = `${env.authPath}.refresh.01900000-0000-7000-8000-000000000010.tmp`;
+        const staleLoginOrphan = `${env.authPath}.login.01900000-0000-7000-8000-000000000011.tmp`;
+        const oldTime = new Date(Date.now() - 60_000);
+        mkdirSync(dirname(env.authPath), { recursive: true });
+        writeFileSync(refreshOrphan, "orphan-refresh", { mode: 0o600 });
+        writeFileSync(staleLoginOrphan, "orphan-login", { mode: 0o600 });
+        utimesSync(staleLoginOrphan, oldTime, oldTime);
+        try {
+            const out = await captureConsole(logout);
+            expect(out.exitCode ?? 0).toBe(0);
+            expect(existsSync(refreshOrphan)).toBe(false);
+            expect(existsSync(staleLoginOrphan)).toBe(false);
+        } finally {
+            rmSync(refreshOrphan, { force: true });
+            rmSync(staleLoginOrphan, { force: true });
+        }
+    });
+
     test("a key and a sign-in: the key file and auth.json both go", async () => {
         await awaitOk(saveLicenseKey("lk_live"));
         writeStoredSignIn();
