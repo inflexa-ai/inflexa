@@ -15,13 +15,14 @@ import { TOOL_OUTPUT_KEEP_MAX, TOOL_RESULT_CAP } from "../../../loop/tool-output
 import { decodeTable } from "../../../report-model/production-resolver.js";
 import { resolveReportAssetFromInstallation } from "../../../report-render/asset-lookup.js";
 import { createDrawView, type DrawView } from "../../../report-render/picture.js";
+import type { ViewFacts } from "../../../report-render/view-facts.js";
 import type { HostTaskAnswer, ViewCardTask } from "../../../workspace/decode-tasks.js";
 import { readToolResultImages } from "../../define-tool.js";
 import { CalledViewSchema } from "../called-view.js";
 import { drawView } from "../draw-view.js";
 import { FIGURE_CASES } from "../__fixtures__/figures.js";
 import { seriesOf } from "../../../report-render/test/options.js";
-import { tableView, csvOf, calledOf, viewOf, heatmapRows, HEATMAP, paddedCsv, MIB, LESS, drawingFolder } from "./drawings.js";
+import { tableView, csvOf, calledOf, viewOf, heatmapRows, HEATMAP, paddedCsv, MIB, LESS, drawingFolder, type ViewText } from "./drawings.js";
 
 const { root, tools, refusalOf, drawnCard, writeCase } = drawingFolder();
 
@@ -211,8 +212,7 @@ describe("the rows and the facts of a view", () => {
         });
     });
 
-    it("scenario: A member that the picture leaves out", async () => {
-        await writeFile(join(root, "genes.csv"), csvOf(GENE_ROWS));
+    describe("scenario: A member that the picture leaves out", () => {
         const set = { axes: { x: { min: -2, max: 2 } }, labels: { top: 3 }, look: { hiddenGroups: ["Up"] } };
         const selection = { rule: { kind: "row", row: 0, name: "UP1" } };
         const open = ViewTurnReferenceSchema.parse({
@@ -223,8 +223,16 @@ describe("the rows and the facts of a view", () => {
         });
         const messages: ModelMessage[] = [{ role: "user", content: "Hide the ones that go up" }, ...referenceRecords([open])];
 
-        expect((await drawnCard(viewOf("genes.csv", VOLCANO, set))).facts.leftOut).toEqual([]);
-        expect((await drawnCard(viewOf("genes.csv", VOLCANO, set), undefined, messages)).facts.leftOut).toEqual(["selection"]);
+        type LeftOutCase = readonly [name: string, view: ViewText, turn: readonly ModelMessage[] | undefined, leftOut: ViewFacts["leftOut"]];
+        // A picture starts a process, thus each test draws one.
+        it.each<LeftOutCase>([
+            ["a volcano plot leaves out no member", viewOf("genes.csv", VOLCANO, set), undefined, []],
+            ["the picture leaves out the selection of the open view", viewOf("genes.csv", VOLCANO, set), messages, ["selection"]],
+        ])("%s", async (_name, view, turn, leftOut) => {
+            await writeFile(join(root, "genes.csv"), csvOf(GENE_ROWS));
+
+            expect((await drawnCard(view, undefined, turn)).facts.leftOut).toEqual(leftOut);
+        });
     });
 
     it("the text size of a figure that the harness draws whole is in its picture", async () => {
