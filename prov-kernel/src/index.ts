@@ -16,6 +16,7 @@ export type {
     ProvActModel,
     ProvModelId,
     ProvSubject,
+    ProvText,
     ProvRunRef,
     ProvRunOutcome,
     ProvPlanApprovalRef,
@@ -54,6 +55,9 @@ export type { ProvDigest, ProvDocumentModel, ProvDocumentModelOptions } from "./
 
 export { applyProvEvent, applyProvEventDelta } from "./events.js";
 export type { ProvEvent, ProvEventError } from "./events.js";
+
+export { keepAllTexts } from "./phi_filter.js";
+export type { PhiFilter } from "./phi_filter.js";
 
 export { createFoldV1, divideDelta, FOLD_V1 } from "./fold.js";
 export type { AmendedAttribute, DivideDeltaError, Fold, Folded, FoldEntry, FoldError } from "./fold.js";

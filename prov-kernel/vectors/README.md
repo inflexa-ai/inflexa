@@ -115,6 +115,8 @@ These rules apply to each predicate, and to each object in it that has a table o
 | `writer`? | a text: the recorder that wrote the entry, for a diagnosis only |
 | `delta` | an object: one PROV-JSON chunk. A reader of the entry does not do a check of the PROV-JSON |
 
+A record of a `delta` can say what the host left out. `inflexa:phiFilter` is the version of its filter, and `inflexa:leftOut` names each text that is not in the entry. The host applies the filter before the signature, thus a reader has no rule for the two: they are attributes as each other one. Refer to "The filter of the texts" in [`SPEC.md`](../SPEC.md).
+
 `snapshot`: the digest of a document that is the fold of the log up to one leaf.
 
 | Field | Value |

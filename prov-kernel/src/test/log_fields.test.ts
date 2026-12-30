@@ -1,8 +1,13 @@
 import { describe, expect, test } from "bun:test";
+
+import { z } from "zod";
+
 import { createProvDocumentModel, defaultProvDigest } from "../document.js";
 import { applyProvEventDelta, type ProvEvent } from "../events.js";
+import { keepAllTexts } from "../phi_filter.js";
 import { createFoldV1 } from "../fold.js";
-import type { ProvCommandRef, ProvFileIdentity, ProvFileVersion, ProvReadFacts } from "../types.js";
+import { type JsonObject, jsonObject } from "../predicates.js";
+import type { ProvCommandRef, ProvFileIdentity, ProvFileKey, ProvFileVersion, ProvReadFacts, ProvScriptRunRef } from "../types.js";
 import { parseProvJson, type ParsedProvJson, relationRecords } from "./prov-json.js";
 
 /** The fields that only the recorder of a log gives. Each test reads the document that the fold makes from the deltas of its events. */
@@ -17,7 +22,7 @@ const recorder = createProvDocumentModel({ mintActionId: () => "action", now: ()
 function documentOf(events: readonly ProvEvent[]): ParsedProvJson {
     const fold = createFoldV1();
     for (const [order, event] of events.entries()) {
-        fold.add({ eventId: String(order), scope: "s", order, delta: applyProvEventDelta(recorder, event)._unsafeUnwrap() });
+        fold.add({ eventId: String(order), scope: "s", order, delta: applyProvEventDelta(recorder, event, keepAllTexts)._unsafeUnwrap() });
     }
     const { document, amended } = fold.result()._unsafeUnwrap();
     expect(amended).toEqual([]);
@@ -104,7 +109,7 @@ describe("the identity of a file", () => {
         // A JavaScript caller can leave both out, and the type of the key refuses it.
         // @ts-expect-error -- the test gives a key with no hash and no identity.
         const event: ProvEvent = { type: "input_used", ...by, step, input: { path, identity, source: "project" } };
-        expect(applyProvEventDelta(recorder, event)._unsafeUnwrapErr()).toEqual({ type: "prov_apply_failed", cause: new Error(message) });
+        expect(applyProvEventDelta(recorder, event, keepAllTexts)._unsafeUnwrapErr()).toEqual({ type: "prov_apply_failed", cause: new Error(message) });
     });
 });
 
@@ -276,7 +281,108 @@ describe("what a read received", () => {
         const used = usedOf([
             { type: "command_executed", ...by, model, step, command: { ...command, scriptPath: scriptFile.path, outputs: [scriptFile], inputs } },
         ]);
-        expect(used).toEqual([expect.objectContaining({ "inflexa:digest": digest })]);
+        expect(used).toEqual([expect.objectContaining({ "inflexa:digest": digest, "prov:role": "script" })]);
+    });
+
+    /** The path of each file that the activity of an event used, and its role. */
+    function rolesOf(event: ProvEvent): string[] {
+        const doc = documentOf([event]);
+        const paths = new Map(Object.entries(doc.entity ?? {}).map(([id, file]) => [id, z.looseObject({ "inflexa:path": z.string().optional() }).parse(file)]));
+        return relationRecords(doc, "used")
+            .map(
+                (record) =>
+                    `${paths.get(z.string().parse(record["prov:entity"]))?.["inflexa:path"] ?? ""} ${z.string().default("-").parse(record["prov:role"])}`,
+            )
+            .sort();
+    }
+    const ran = (fields: Pick<ProvCommandRef, "scriptPath" | "programs"> & Partial<Pick<ProvCommandRef, "inputs" | "outputs">>): ProvEvent => ({
+        type: "command_executed",
+        ...by,
+        model,
+        step,
+        command: { ...command, inputs: [], ...fields },
+    });
+    const data = { path: "/project/p1/genes.csv", identity: project("version:1"), source: "project" } as const;
+
+    test("only the script of a command has a role, for each read of it", () => {
+        const { path } = scriptFile;
+        const own = { ...scriptFile, source: "own" } as const;
+        const other = { path, identity: { analysisId: "a2" }, source: "artifact" } as const;
+        const part = (first: number): ProvReadFacts => ({ ranges: { unit: "bytes", spans: [[first, first + 9]] } });
+
+        const [asData, asScript] = [`${data.path} -`, `${path} script`];
+        expect(rolesOf(ran({ scriptPath: path, inputs: [data, own] }))).toEqual([asData, asScript]);
+        expect(rolesOf(ran({ scriptPath: path, inputs: [0, 20].map((first) => ({ ...own, read: part(first) })) }))).toEqual([asScript, asScript]);
+        expect(rolesOf(ran({ scriptPath: path, outputs: [scriptFile], inputs: [other] }))).toEqual([`${path} -`, asScript]);
+        expect(rolesOf(ran({ scriptPath: "gone.R", inputs: [data] }))).toEqual([asData]);
+        // Two versions of the script of one other analysis, and of the project.
+        const versionsOf = (identity: ProvFileIdentity) =>
+            (["version:1", "version:2"] as const).map((version) => ({ path, identity: { ...identity, version }, source: "artifact" }) as const);
+        expect(rolesOf(ran({ scriptPath: path, inputs: versionsOf({ analysisId: "a2" }) }))).toEqual([asScript, asScript]);
+        expect(rolesOf(ran({ scriptPath: path, inputs: versionsOf({}) }))).toEqual([asScript, asScript]);
+    });
+
+    test("the script is one path of one analysis, in each combination of two outputs and two inputs with the path", () => {
+        const { path } = scriptFile;
+        const file = (maker: string, identity?: ProvFileIdentity): { maker: string; key: ProvFileKey } => ({
+            maker,
+            key: identity === undefined ? { path, hash: sha("0f") } : { path, identity },
+        });
+        const files = [
+            file("no identity"),
+            file("own", { analysisId }),
+            file("own", { analysisId, version: "version:2" }),
+            file("a2", { analysisId: "a2" }),
+            file("a3", { analysisId: "a3" }),
+            file("project", project("version:1")),
+        ];
+        const groups = [[], ...files.map((one) => [one]), ...files.flatMap((one) => files.map((other) => [one, other]))];
+        for (const outputs of groups) {
+            for (const inputs of groups) {
+                const makers = new Set([...outputs, ...inputs].map(({ maker }) => maker));
+                makers.delete("no identity");
+                const script = makers.has("own") ? "own" : makers.size === 1 ? [...makers][0] : undefined;
+                const isScript = ({ maker }: { maker: string }): boolean => maker === "no identity" || maker === script;
+                const written = outputs.find(isScript);
+                // A command reads the script that it wrote. When an input is the script, that is the file it read. A stored document has the two.
+                const reads = written !== undefined && (written.maker === "no identity" || !inputs.some(isScript)) ? [...inputs, written] : inputs;
+
+                const event = ran({
+                    scriptPath: path,
+                    outputs: outputs.map(({ key }) => key),
+                    inputs: inputs.map(({ key }) => ({ ...key, source: "artifact" }) as const),
+                });
+                const delta = applyProvEventDelta(recorder, event, keepAllTexts)._unsafeUnwrap();
+                const recordsOf = (section: string): JsonObject[] =>
+                    Object.values(jsonObject.parse(delta[section] ?? {})).map((record) => jsonObject.parse(record));
+                const given = recordsOf("used").map((relation) => JSON.stringify([relation["prov:entity"], relation["prov:role"] ?? null]));
+                const expected = reads.map((read) => JSON.stringify([recorder.fileQName(read.key), read.maker === script ? "script" : null]));
+                const name = JSON.stringify({ outputs: outputs.map(({ maker }) => maker), inputs: inputs.map(({ maker }) => maker) });
+                expect([name, given.sort()]).toEqual([name, [...new Set(expected)].sort()]);
+                const [activity] = recordsOf("activity");
+                expect([name, activity["inflexa:unresolvedScript"]]).toEqual([name, [...outputs, ...inputs].some(isScript) ? undefined : path]);
+            }
+        }
+    });
+
+    test("only the script of a script run has a role", () => {
+        const script = { path: "scripts/a.js", hash: sha("0e"), identity: made, size: 1 };
+        const run = { invocationId: "c1", script, reads: [data], writes: [], tools: [], ok: true };
+        const rolesOfRun = (reads: ProvScriptRunRef["reads"]): string[] => rolesOf({ type: "script_run", ...person, model, script: { ...run, reads } });
+        expect(rolesOfRun([data])).toEqual([`${data.path} -`, `${script.path} script`]);
+        const part = { ranges: { unit: "bytes", spans: [[0, 9]] } } as const;
+        expect(rolesOfRun([{ path: script.path, identity: made, read: part }])).toEqual([`${script.path} script`, `${script.path} script`]);
+    });
+
+    test.each<[string, ProvCommandRef["programs"], unknown]>([
+        ["a pipe", ["sh", "samtools", "samtools"], ["sh", "samtools"]],
+        ["one program", ["Rscript"], "Rscript"],
+        ["no program", [], "none"],
+        ["a host that did not see them", "unknown", "unknown"],
+        ["a recorder that does not ask", undefined, undefined],
+    ])("the programs of a command: %s", (_name, programs, expected) => {
+        const [activity] = Object.values(documentOf([ran({ programs })]).activity ?? {});
+        expect(jsonObject.parse(activity)["inflexa:program"]).toEqual(expected);
     });
 });
 
@@ -545,7 +651,7 @@ describe("a read with a fact that no record keeps", () => {
             "a read of a file with an identity names a second analysis",
         ],
     ])("the kernel refuses the event when %s", (_name, input, message) => {
-        expect(applyProvEventDelta(recorder, { type: "input_used", ...by, step, input })._unsafeUnwrapErr()).toEqual({
+        expect(applyProvEventDelta(recorder, { type: "input_used", ...by, step, input }, keepAllTexts)._unsafeUnwrapErr()).toEqual({
             type: "prov_apply_failed",
             cause: new Error(message),
         });
@@ -586,6 +692,26 @@ describe("a text of the host with a fixed form", () => {
         ["a path below a folder", run("/project/p1/Jane"), "a folder of a run"],
         ["the name of a folder", run("/project/Jane Doe 1950-01-02"), "a folder of a run"],
         ["the folder above the folders", run("/project/.."), "a folder of a run"],
+        ...["/home/jane/run.sh", "", "a\nb", "a".repeat(256)].map((program): [string, ProvEvent, string] => [
+            `the program ${JSON.stringify(program.slice(0, 20))}`,
+            {
+                type: "command_executed",
+                ...by,
+                model,
+                step,
+                command: { kind: "command", command: "x", exitCode: 0, programs: [program], outputs: [], inputs: [] },
+            },
+            "a program of a command",
+        ]),
+        // A build with no types can give these, and each log keeps a program because it is a name.
+        ...["sh -c Maria", ["sh", 123], ["sh", null], null, { 0: "sh" }].map((programs): [string, ProvEvent, string] => {
+            const command: ProvCommandRef = { kind: "command", command: "x", exitCode: 0, outputs: [], inputs: [] };
+            return [
+                `the programs ${JSON.stringify(programs)}, which are no list of names`,
+                { type: "command_executed", ...by, model, step, command: Object.assign<ProvCommandRef, { programs: unknown }>(command, { programs }) },
+                "a program of a command",
+            ];
+        }),
         ["the number of a person as a digest", read({ digest: "phone:5551234567" }), "the digest of a read"],
         ...["7", "version:", "sha256:Jane Doe", "unknown:ENOENT: /home/jane"].flatMap((version) =>
             file(version).map((event, index): [string, ProvEvent, string] => [
@@ -595,7 +721,7 @@ describe("a text of the host with a fixed form", () => {
             ]),
         ),
     ])("the kernel refuses %s", (_name, event, name) => {
-        expect(applyProvEventDelta(recorder, event)._unsafeUnwrapErr()).toEqual({
+        expect(applyProvEventDelta(recorder, event, keepAllTexts)._unsafeUnwrapErr()).toEqual({
             type: "prov_apply_failed",
             cause: new Error(`${name} does not have its form`),
         });
@@ -623,7 +749,7 @@ describe("a text of the host with a fixed form", () => {
         ],
         ["each word of the reads of a step", ["complete", "cut", "damaged", "too_long"].map(reads)],
     ])("the kernel takes %s", (_name, events) => {
-        for (const event of events) expect(applyProvEventDelta(recorder, event).isOk()).toBe(true);
+        for (const event of events) expect(applyProvEventDelta(recorder, event, keepAllTexts).isOk()).toBe(true);
     });
 });
 
@@ -636,9 +762,9 @@ test("two paths that are not well-formed Unicode never give one name, also when 
         command: { kind: "command", command: "x", exitCode: 0, outputs: [], inputs: [{ path, hash: sha("0a"), source: "own" }] },
     });
     // The digest reads a lone surrogate as U+FFFD.
-    expect(applyProvEventDelta(recorder, readOf("\ufffd")).isOk()).toBe(true);
+    expect(applyProvEventDelta(recorder, readOf("\ufffd"), keepAllTexts).isOk()).toBe(true);
     for (const path of ["\ud800", "\udfff"]) {
-        expect(applyProvEventDelta(recorder, readOf(path))._unsafeUnwrapErr()).toEqual({
+        expect(applyProvEventDelta(recorder, readOf(path), keepAllTexts)._unsafeUnwrapErr()).toEqual({
             type: "prov_apply_failed",
             cause: new Error("the event has no canonical text"),
         });

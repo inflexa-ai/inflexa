@@ -19,7 +19,7 @@ An entry of the provenance log is permanent, and a text in it can hold the name 
 - A command takes an optional list of the programs that ran (`inflexa:program`), or the word `unknown`.
 - The lineage model gives the keys that are left out on each node that can have a text.
 
-The documents that a host stores with `applyProvEvent` do not change by one byte.
+The documents that a host stores with `applyProvEvent` do not change by one byte, because no file in them has an identity.
 
 ## Capabilities
 

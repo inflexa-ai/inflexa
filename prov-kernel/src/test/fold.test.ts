@@ -11,8 +11,9 @@ import { MAX_ENTRY_PAYLOAD } from "../dsse.js";
 import { applyProvEvent, applyProvEventDelta, type ProvEvent } from "../events.js";
 import { createFoldV1, divideDelta, type Fold, type Folded, type FoldEntry, type FoldError } from "../fold.js";
 import { deriveLineageModel } from "../lineage.js";
+import { keepAllTexts } from "../phi_filter.js";
 import { type JsonObject, jsonObject, openStatement, signStatement } from "../predicates.js";
-import { entryOf, GOLDEN_ANALYSIS, GOLDEN_NAMES, goldenEntries, goldenEvents, logEntries, otherEntries } from "./golden_history.js";
+import { entryOf, filterEntries, GOLDEN_ANALYSIS, GOLDEN_NAMES, goldenEntries, goldenLogEvents, logEntries, otherEntries } from "./golden_history.js";
 import { entry, makeAuthor, utf8 } from "./log_entries.js";
 import type { ProvRunOutcome } from "../types.js";
 import { parseProvJson } from "./prov-json.js";
@@ -90,7 +91,7 @@ const download = (threadId: string): ProvEvent => ({
     download: {
         invocationId: "call-1",
         threadId,
-        files: [{ path: "/project/s1/a.csv", hash: "sha256:aaa", size: 1, source: { kind: "url", url: `https://example.org/${threadId}` } }],
+        files: [{ path: "/project/s1/a.csv", hash: "sha256:aaa", identity: {}, size: 1, source: { kind: "url", url: `https://example.org/${threadId}` } }],
     },
 });
 /** A failed comparison of a large text prints the whole text, thus the tests of the division compare digests. */
@@ -159,9 +160,10 @@ describe("the corpus", () => {
     });
 
     test.each([
-        ["the golden history of a kernel after 0.12.0", goldenEntries],
-        ["the events that the golden history after 0.12.0 does not have", otherEntries],
-        ["the events and the attributes that only a log has", logEntries],
+        ["the golden history with a filter that keeps each text", goldenEntries],
+        ["the events that the golden history with a filter does not have", otherEntries],
+        ["the events and the attributes that only a log with a filter has", logEntries],
+        ["a host that changed its filter between two entries", filterEntries],
     ])("each event of %s gives its committed delta", (history, entries) => {
         const committed = corpus.accept.find(({ name }) => name === history)?.entries;
         expect(entries().map(({ delta }) => canonicalText(delta))).toEqual((committed ?? []).map(({ delta }) => canonicalText(delta)));
@@ -180,6 +182,18 @@ describe("the corpus", () => {
         visit("fold.ts");
         expect([...seen]).toContain("canonical.ts");
     });
+});
+
+test("one version of one file from two addresses has one source with the two addresses, and one derivation", () => {
+    const { document } = foldAll([entryOf(download("t1"), "chat:t1", 0), entryOf(download("t2"), "chat:t2", 0)]);
+    const { entity = {}, wasDerivedFrom = {} } = parseProvJson(document);
+    const sources = Object.entries(entity).filter(([id]) => id.startsWith("inflexa:source-"));
+    const urls = ["https://example.org/t1", "https://example.org/t2"];
+    expect(sources.map(([, source]) => source)).toEqual([
+        { "prov:type": "inflexa:DownloadSource", "prov:label": urls, "inflexa:url": urls, "inflexa:phiFilter": "keep-all" },
+    ]);
+    const derivations = Object.values(wasDerivedFrom).filter((relation) => jsonObject.parse(relation)["prov:usedEntity"] === sources[0][0]);
+    expect(derivations).toHaveLength(1);
 });
 
 describe("the arrival", () => {
@@ -351,22 +365,24 @@ describe("the delta of one event", () => {
         const recorder = createProvDocumentModel({ mintActionId: () => current, now: () => new Date(1_700_000_300_000 + order * 1000) });
         const doc = recorder.freshDocument({ analysisId: GOLDEN_ANALYSIS, ...GOLDEN_NAMES });
         const entries = goldenEntries();
-        for (const [index, event] of goldenEvents.entries()) {
+        for (const [index, event] of goldenLogEvents.entries()) {
             order = index;
             current = entries[index].eventId.replace(/[^a-z0-9]+/g, "-");
             applyProvEvent(recorder, doc, event);
         }
+        // Only a delta says which filter its texts passed.
         const { document } = foldAll(entries);
-        expect(statementsOf(document)).toEqual(statementsOf(doc.unified(PROV_UNIFY_OPTIONS).serialize("json")));
+        const unmarked: unknown = JSON.parse(document, (key, value: unknown) => (key === "inflexa:phiFilter" ? undefined : value));
+        expect(statementsOf(JSON.stringify(unmarked))).toEqual(statementsOf(doc.unified(PROV_UNIFY_OPTIONS).serialize("json")));
         expect(deriveLineageModel(document)._unsafeUnwrap().nodes.length).toBeGreaterThan(20);
     });
 
     test("two recorders with different earlier events give one delta", () => {
         const recorder = createProvDocumentModel({ mintActionId: () => "a", now: () => new Date(1000) });
         const report: ProvEvent = { type: "session_created", ...by, model, session: { threadId: "t1", kind: "report" } };
-        const first = applyProvEventDelta(recorder, report)._unsafeUnwrap();
-        applyProvEventDelta(recorder, start(1000))._unsafeUnwrap();
-        expect(applyProvEventDelta(recorder, report)._unsafeUnwrap()).toEqual(first);
+        const first = applyProvEventDelta(recorder, report, keepAllTexts)._unsafeUnwrap();
+        applyProvEventDelta(recorder, start(1000), keepAllTexts)._unsafeUnwrap();
+        expect(applyProvEventDelta(recorder, report, keepAllTexts)._unsafeUnwrap()).toEqual(first);
         expect(Object.keys(jsonObject.parse(first.entity))).toContain(`inflexa:analysis-${GOLDEN_ANALYSIS}`);
         expect(Object.keys(jsonObject.parse(first.wasGeneratedBy))).toHaveLength(1);
     });
@@ -385,7 +401,7 @@ describe("the delta of one event", () => {
 
     test("an event with no step gives an error value", () => {
         const file = { path: "a", hash: "sha256:a", size: 1, producer: "command" } as const;
-        const result = applyProvEventDelta(createProvDocumentModel(), { type: "file_written", ...by, model, file, generation: "step" });
+        const result = applyProvEventDelta(createProvDocumentModel(), { type: "file_written", ...by, model, file, generation: "step" }, keepAllTexts);
         expect(result._unsafeUnwrapErr().type).toBe("prov_apply_failed");
     });
 });

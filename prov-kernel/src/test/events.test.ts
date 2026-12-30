@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createProvDocumentModel, defaultProvDigest, PROV_UNIFY_OPTIONS, type ProvDocumentModel } from "../document.js";
 import { applyProvEvent, applyProvEventDelta, type ProvEvent } from "../events.js";
+import { keepAllTexts } from "../phi_filter.js";
 import type { ProvActor, ProvDownloadSource } from "../types.js";
 import { parseProvJson, relationRecords } from "./prov-json.js";
 
@@ -692,7 +693,7 @@ describe("a download", () => {
         ["repository", (repository) => ({ kind: "repository", host: "github.com", repository, commit: "0a1b2c", path: "de.R" })],
     ])("the kernel refuses a download with an empty %s or a `|` in it", (_field, sourceOf) => {
         for (const field of ["", "a|b"]) {
-            expect(applyProvEventDelta(makeModel(), downloadOf(sourceOf(field)))._unsafeUnwrapErr()).toEqual({
+            expect(applyProvEventDelta(makeModel(), downloadOf(sourceOf(field)), keepAllTexts)._unsafeUnwrapErr()).toEqual({
                 type: "prov_apply_failed",
                 cause: new Error("a field of a download source is empty or holds a `|`"),
             });

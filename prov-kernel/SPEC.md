@@ -85,6 +85,8 @@ because a log entry is permanent, and the message of an error can hold the name 
 | the ranges of a read | `bytes=` or `pages=`, and a list of `{first}-{last}` with commas |
 | the reason of an unidentified read, and `inflexa:reads` | at most 64 lowercase letters, hyphens, and underscores, with a letter at each end |
 | a folder of a run | `/project/{sourceId}`. The id has characters of `[A-Za-z0-9._-]`, and it is not `.` or `..` |
+| a program of a command | 1 to 255 Unicode code points, with no `/` and no control character (the category Cc) |
+| the version of a filter | 1 to 100 characters of `[A-Za-z0-9._+-]` |
 
 A producer of a log entry must also refuse an event with a text that is not well-formed
 Unicode. The digest function reads each lone surrogate as U+FFFD, thus two such paths have
@@ -127,12 +129,23 @@ The model identifier is the vendor-qualified `{provider}/{model}` name.
 | report | `inflexa:report-{digest(threadId)}` | `prov:type` `inflexa:Report`, `inflexa:threadId`, optional `inflexa:parentThreadId` |
 | report version | `inflexa:report-version-{digest(versionId)}` | `prov:type` `inflexa:ReportVersion`, `inflexa:versionId`, `inflexa:threadId` |
 | repository commit | `inflexa:commit-{digest("{host}\|{repository}\|{commit}")}` | `prov:type` `inflexa:RepositoryCommit`, `prov:label` `{host}/{repository}@{commit}`, `inflexa:host`, `inflexa:repository`, `inflexa:commit` |
-| download source | `inflexa:source-{digest("{accession}\|{dataset}\|{version}\|{url}")}` | `prov:type` `inflexa:DownloadSource`, `prov:label` and `inflexa:url` the URL, optional `inflexa:accession`, optional `inflexa:dataset` and `inflexa:version` |
+| download source | `inflexa:source-{sourceDigest}` | `prov:type` `inflexa:DownloadSource`, `prov:label` and `inflexa:url` the URL, optional `inflexa:accession`, optional `inflexa:dataset` and `inflexa:version` |
 
-For the download source, each absent field contributes the empty string. A field before
-the last one must not be empty and must have no `|`. The kernel refuses an event with
-such a field, thus no two sources give one entity. `applyProvEventDelta` then gives an
-error and no delta. `applyProvEvent` throws, and the document of the caller can keep a
+The digest of a download source has two forms:
+
+```
+sourceDigest = digest( "{accession}|{dataset}|{version}|{url}" )    for a file with no identity
+sourceDigest = fileDigest                                          for a file with an identity
+```
+
+The second form is for a log entry. An address is a text, and a reader who guesses it could
+find it in a digest, also when the entry does not hold it. Thus two files from one address
+have two sources, and one version of one file from two addresses has one source with the two.
+
+In the first form, each absent field contributes the empty string. In the two forms, and in
+the digest of a commit, a field before the last one must not be empty and must have no `|`.
+The kernel refuses an event with such a field, thus no two sources of a file with no identity
+give one entity. `applyProvEventDelta` then gives an error and no delta. `applyProvEvent` throws, and the document of the caller can keep a
 part of the statements of the event.
 
 The file digest has two forms:
@@ -236,7 +249,7 @@ groupDigest = digest( sort(map(outputs, fileDigest)).join("|") )    with no key
 Sort the per-output `fileDigest` strings lexicographically, join them with
 `|`, then digest the joined string. The command activity carries `prov:type`
 `inflexa:Command` with `inflexa:command`, optional `inflexa:args`,
-`inflexa:exitCode`, optional `inflexa:durationMs`, and optional
+`inflexa:exitCode`, optional `inflexa:durationMs`, optional `inflexa:program`, and optional
 `inflexa:unresolvedScript`. `inflexa:args` is the argument vector as POSIX shell
 text, and it is present **only when the vector has at least one element** — an
 empty vector emits no attribute. Join the text of each element with one space:
@@ -245,6 +258,11 @@ empty vector emits no attribute. Join the text of each element with one space:
   `A-Z a-z 0-9 _ @ % + = : , . / -` is its own text.
 - Each other element is in single quotes, with each single quote in it as
   `'\''`. Thus `["A B"]` is `'A B'`, and `["A", "B"]` is `A B`.
+
+`inflexa:program` has the name of each program that ran for the command, with no folder: each
+different name one time, in the order of its first occurrence in the event. It is `none` when no
+program ran, and `unknown` when the host did not see them. The two words are a status only when
+they are the only value.
 
 A command activity
 carries **no formal time**: its observation timestamp is replay-unstable, and
@@ -267,6 +285,11 @@ key tells the two apart. The call activity carries
 `prov:type` `inflexa:FileToolWrite` for a call that wrote a file and
 `inflexa:FileToolRead` for a call that read one, `inflexa:tool`, `inflexa:invocationId`,
 and the optional `inflexa:threadId`.
+
+A call that wrote the script of a template also carries `inflexa:template`,
+`inflexa:templateLabel`, `inflexa:templateSettings`, `inflexa:templateOverrides`, and the
+optional `inflexa:method`, `inflexa:methodLabel`, `inflexa:snapshot`, and
+`inflexa:environmentMatch`. The settings and the overrides are JSON text.
 
 A call, a script run, and a download have a start time only when the event gives
 `startedAtMs`, and they never have an end time. Only a producer that keeps its first event
@@ -307,12 +330,28 @@ A command ref can name a `scriptPath` with no hash. The builder resolves the
 path against the file keys that it already holds: the group's **outputs** and its
 **inputs**. A resolved script has one `used` edge from the command activity to the
 script's file entity, under the same `inflexa:used-cmd-…-{fileDigest}` id scheme as
-every other command read. The edge of an input is there already. If an input and an output
-have the path and one analysis, the command read the input and wrote a later version. Thus an
-output with an identity gets the edge only when no input has the path and the analysis of the
-output. An output with no identity always gets it, as in each stored document. A
-path that matches neither list has no key, thus it gives no entity and no edge. The path
-is then on the command activity as the `inflexa:unresolvedScript` attribute.
+every other command read. The edge of an input is there already.
+
+`scriptPath` names no analysis and no version. Thus these files with the path are the script:
+
+| Files with the path | The script |
+|-|-|
+| a file with no identity | always |
+| files with an identity, and one of them is of the analysis of the event | the files of that analysis, in each version |
+| files with an identity, all of one other analysis, or all with no analysis | these files, in each version |
+| files with an identity of two or more others | none of these files, because nobody knows which one it is |
+
+If an input is the script, the command read the input, and an output with the path is a later
+version. Of the outputs, only the first one that is the script can get an edge. If that output has
+an identity, it gets the edge only when no input is the script. If it has no identity, it always
+gets the edge, as in each stored document. If no file is the script, there is no key, thus no entity
+and no edge. The path is then on the command activity as the `inflexa:unresolvedScript` attribute.
+
+The `used` relation to a script with an identity has `prov:role` `script`, from a command and
+from a script run. The role is not in the id of the relation. Each read of the script has the
+role, for example each of two parts or of two versions that the activity read. The script of a script run is the file
+with the key of the saved script. The relation to a script with no identity has no role, as in
+each stored document.
 
 ## Time serialization
 
@@ -340,11 +379,11 @@ PROV-JSON attribute values encode per JSON type of the supplied value:
 
 | Value type | Encoding | Dialect attributes |
 |-|-|-|
-| string | plain JSON string | `inflexa:path`, `inflexa:hash`, `inflexa:name`, `inflexa:slug`, `inflexa:command`, `inflexa:args`, `inflexa:tool`, `inflexa:source`, `inflexa:fileId`, `inflexa:analysisId`, `inflexa:status`, `inflexa:runId`, `inflexa:stepId`, `inflexa:planSummary`, `inflexa:unresolvedScript`, `inflexa:invocationId`, `inflexa:version`, `inflexa:commit`, `inflexa:model`, `inflexa:threadId`, `inflexa:parentThreadId`, `inflexa:sessionKind`, `inflexa:blockId`, `inflexa:blockKind`, `inflexa:title`, `inflexa:outputPath`, `inflexa:outputHash`, `inflexa:scriptHash`, `inflexa:documentHash`, `inflexa:versionId`, `inflexa:digest`, `inflexa:ranges`, `inflexa:unidentified`, `inflexa:reads`, `inflexa:folder`, `prov:label`, `prov:type` (the type name is a plain string) |
+| string | plain JSON string | each attribute that no other row names, `prov:label` and `prov:type` included (the type name is a plain string) |
 | boolean | plain JSON boolean | `inflexa:replaced`, `inflexa:ok`, `inflexa:modelRecorded` |
 | integral number | `{"$": "n", "type": T}`, where T is the integer type below | `inflexa:size`, `inflexa:exitCode`, `inflexa:durationMs` |
 | non-integral number | `{"$": "n", "type": "xsd:double"}` | none in the dialect |
-| multiple values | JSON array of the encoded values | the model agent's `prov:type`, a derivation's `inflexa:source`, a script run's `inflexa:tool`, a run's `inflexa:folder`, an activity's `inflexa:askedModel`. One value is a plain value and no array |
+| multiple values | JSON array of the encoded values | the model agent's `prov:type`, a derivation's `inflexa:source`, a script run's `inflexa:tool`, a run's `inflexa:folder`, a command's `inflexa:program`, an activity's `inflexa:askedModel`, the `inflexa:leftOut` of a record. One value is a plain value and no array |
 
 The value `$` is always a JSON string. An integral number has all its digits,
 no exponent, and the first of these types whose range holds it: `xsd:int`
@@ -399,7 +438,8 @@ the formal time argument. `aDigest = digest(agentQName)`.
 | script run used file | `inflexa:used-script-{scriptDigest}-{readKey}` |
 | download informed by step | `inflexa:informed-download-{downloadDigest}` |
 | download associated with agent | `inflexa:assoc-download-{downloadDigest}-{aDigest}` |
-| file derived from source | `inflexa:deriv-source-{fileDigest}-{digest(sourceKey)}` |
+| file derived from a commit, and file with no identity derived from a download source | `inflexa:deriv-source-{fileDigest}-{digest(sourceKey)}` |
+| file with an identity derived from a download source | `inflexa:deriv-source-{fileDigest}` |
 | run informed by plan approval | `inflexa:informed-approval-{runId}` |
 | model delegation | `inflexa:delegation-{digest(modelQn)}-{digest(responsibleQn)}` |
 | model association | `{assocIdBase}-{digest(modelQn)}` |
@@ -415,7 +455,7 @@ a file with an identity.
 
 `sourceKey` is the QName of the source entity. For a repository it is the QName of
 the commit, `|`, and the path of the file in the repository. Thus two sources of
-one file give two derivations.
+one file with no identity give two derivations.
 
 `assocIdBase` is the agent-association id of the same activity without its
 `-{aDigest}` suffix. Thus the actor association and the model association of
@@ -461,8 +501,8 @@ forms, and a reader must accept them:
   with no digest.
 - `inflexa:source-{digest}` and `inflexa:commit-{digest}` with an empty field or a `|` in
   a field before the last one. Two sources can then have one entity.
-- `inflexa:deriv-source-{fileDigest}` as the id of the derivation of a file from its
-  source. A document that a later kernel continues can say one derivation under this id
+- `inflexa:deriv-source-{fileDigest}` as the id of the derivation of a file with no identity
+  from its source. A document that a later kernel continues can say one derivation under this id
   and under the new one. Take two derivations with the same ends as one edge.
 - An input that a person added: the entity
   `inflexa:input-{digest("{anchorId}|{path}")}` with `prov:type` `inflexa:Input`,
@@ -620,7 +660,7 @@ Payload: the step ref, the command ref, and the model of the act.
    id `genId`
 6. per input: the statements of a read, id
    `inflexa:used-cmd-{runId}-{stepId}-{groupDigest}-{readKey}`, then the
-   resolved script edge per the script-resolution rules
+   resolved script edge, per the script-resolution rules. The edge to the script has its role
 
 **The statements of a read** of a command and of a script run depend on the key of the
 file:
@@ -717,7 +757,7 @@ Only when the payload holds the saved script:
 5. `wasAttributedTo(script, actor)`, id `inflexa:attr-{fileDigest}-{aDigest}`
 6. `wasDerivedFrom(script, analysis)`, id `inflexa:deriv-{fileDigest}`
 7. `used(scriptRun, script)`, id `inflexa:used-script-{scriptDigest}-{readKey}`,
-   with the facts of the read
+   with the facts of the read, and the role of a script
 
 For each file that the script read, in payload order:
 
@@ -768,8 +808,7 @@ For each file that the download wrote, in payload order:
 7. `wasAttributedTo(file, actor)`, id `inflexa:attr-{fileDigest}-{aDigest}`
 8. the source entity: the commit entity for a repository, else the download
    source entity
-9. `wasDerivedFrom(file, source)`, id
-   `inflexa:deriv-source-{fileDigest}-{digest(sourceKey)}`, with
+9. `wasDerivedFrom(file, source)`, with the id of "Relation identifiers", and with
    `inflexa:repositoryPath` for a repository
 10. `wasDerivedFrom(file, analysis)`, id `inflexa:deriv-{fileDigest}`
 
@@ -854,6 +893,50 @@ equal to the first, `unified()` keeps the two, and the guard is the only dedupe.
 The delta of one event has no earlier document. There, a
 `report_version_recorded` with `replaced` true is not the first declaration of
 its version, because `replaced` says that an earlier entry made the version.
+
+## The filter of the texts
+
+The delta of a log entry passes a filter that the host gives. A log entry is permanent, and only
+the host knows if a text can hold the name of a person. A document of `applyProvEvent` passes no
+filter.
+
+Each key of a delta holds a fact, a name, or a text. `src/keys.ts` has the table of all keys, and
+these keys hold a text:
+
+| Record | Keys with a text |
+|-|-|
+| analysis | `inflexa:name`, `inflexa:slug` |
+| run | `inflexa:planSummary` |
+| command | `inflexa:command`, `inflexa:args` |
+| call that wrote the script of a template | `inflexa:templateSettings`, `inflexa:templateOverrides` |
+| `inflexa:SetReportTitle` action | `inflexa:title` |
+| download source | `inflexa:url`, `prov:label` |
+
+The `prov:label` of each other record is a name or a fact. The name of a file, a script, a step,
+a template, or a program is a name, and each log keeps it.
+
+The filter reads the merged records of one event, after `unified()`:
+
+1. The filter keeps a text or leaves it out. It changes no text. If a key has more than one
+   text and the filter leaves one of them out, the key goes with all its texts.
+2. A record that had a text gets `inflexa:phiFilter`, the version of the filter, also when the
+   filter kept each text.
+3. A record that lost a text gets `inflexa:leftOut` with each absent key, sorted by its UTF-16
+   code units.
+4. A record that had no text gets none of the two.
+
+No QName and no relation id of a delta comes from a text. Thus two filters give the same records
+and the same relations. A producer must refuse the event in these cases:
+
+- A record has a key that is not in the table, or a `prov:label` and no type. The same is true for a
+  `prov:label` on a record with a type that is not `prov:Person`, `prov:SoftwareAgent`, `inflexa:Model`,
+  `inflexa:RepositoryCommit`, or `inflexa:DownloadSource`.
+- A file with no identity has a download source, because its QName has the digest of the address.
+- The version of the filter does not have its form. This also applies to an event with no text.
+
+A document can hold the entries of two filters. Then one record can have more than one
+`inflexa:phiFilter`, and it can have a text and also the key of this text in `inflexa:leftOut`.
+A reader shows the text when it is there. Else it says that the host left the text out.
 
 ## The chain rule
 

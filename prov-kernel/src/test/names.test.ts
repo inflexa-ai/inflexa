@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { createProvDocumentModel } from "../document.js";
-import { applyProvEventDelta, type ProvEvent } from "../events.js";
+import { createProvDocumentModel, PROV_UNIFY_OPTIONS } from "../document.js";
+import { applyProvEvent, type ProvEvent } from "../events.js";
 import type { ProvCommandRef, ProvDownloadSource, ProvFileIdentity, ProvFileKey, ProvStepRef } from "../types.js";
 import { goldenEvents, logEvents, otherEvents } from "./golden_history.js";
-import { parseProvJson, relationRecords } from "./prov-json.js";
+import { parseProvJson, type ParsedProvJson, relationRecords } from "./prov-json.js";
 
 /**
  * A search for two facts with one name, over each combination of some short texts. The digest is injective, thus each shared
@@ -21,11 +21,20 @@ const base = { analysisId: "a1", actor: { kind: "system", label: "host", version
 const llm = "vendor/model";
 const file = { path: "p", hash: "sha256:0a", size: 1 };
 
-/** The names with `prefix` that the delta of an event declares, or `null` when the kernel refuses the event. */
+/** The document of one event. A delta has the same names, but it refuses a source whose name has its address. */
+function documentOf(event: ProvEvent): ParsedProvJson {
+    const doc = model.freshDocument({ analysisId: event.analysisId });
+    applyProvEvent(model, doc, event);
+    return parseProvJson(doc.unified(PROV_UNIFY_OPTIONS).serialize("json"));
+}
+
+/** The names with `prefix` that an event declares, or `null` when the kernel refuses the event. */
 function namesOf(event: ProvEvent, prefix: RegExp): string[] | null {
-    const delta = applyProvEventDelta(model, event);
-    if (delta.isErr()) return null;
-    return Object.values(delta.value).flatMap((section) => Object.keys(section ?? {}).filter((id) => prefix.test(id)));
+    try {
+        return Object.values(documentOf(event)).flatMap((section) => Object.keys(section ?? {}).filter((id) => prefix.test(id)));
+    } catch {
+        return null;
+    }
 }
 
 type Named<Fact> = { fact: Fact; name: string };
@@ -304,11 +313,11 @@ describe("two facts never have one name", () => {
     /** The pairs of ends of each relation of the events, each one time. */
     function endsOf(events: readonly ProvEvent[]): Named<string>[] {
         const ends = events.flatMap((event) => {
-            const delta = parseProvJson(JSON.stringify(applyProvEventDelta(model, event)._unsafeUnwrap()));
-            const { prefix: _, entity: __, activity: ___, agent: ____, ...relations } = delta;
+            const document = documentOf(event);
+            const { prefix: _, entity: __, activity: ___, agent: ____, ...relations } = document;
             return Object.keys(relations).flatMap((section) => {
                 const names = Object.keys(relations[section] ?? {});
-                return relationRecords(delta, section).flatMap((record, index) => {
+                return relationRecords(document, section).flatMap((record, index) => {
                     if (names[index].startsWith("_:")) return [];
                     const formal = Object.entries(record).filter(([name]) => name.startsWith("prov:"));
                     return [{ fact: JSON.stringify([section, formal]), name: names[index] }];

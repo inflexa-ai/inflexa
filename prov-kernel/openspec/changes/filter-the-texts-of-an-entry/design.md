@@ -39,9 +39,10 @@ Each event becomes key-value pairs in one place, `applyProvEventDelta`. A filter
 
 ### One table: `PROV_KEYS`
 
-Each line has `holds` (`fact`, `name`, or `text`) and an optional `form`, which the PHI audit reads. `prov:label` has one class for each `prov:type`, because it holds an address on the source of a download and a name on each other record. A record with two types takes the strongest class. A label on a record with no type, or with a type that has no line, is as a key with no line: it does not compile, and the walk refuses it.
+Each line has `holds` (`fact`, `name`, or `text`) and an optional `form`, which the PHI audit reads. `prov:label` has one class for each `prov:type`, because it holds an address on the source of a download and a name on each other record. A record with two types takes the strongest class. A label on a record with no type, or with one type that has no line, is as a key with no line: it does not compile, and the walk refuses it.
 
 - `TextKey` is each key whose line has a text. `PhiFilter["decide"]` has each `TextKey` as a required field, thus a new text key breaks the build of each host with its own rules.
+- The compiler examines the keys of an object where the code writes it. An object that has another type first can bring a key past it. The walk refuses such a key, and the test of P1 shows it for each event.
 - `Attributes` is the type of the attributes of a builder. `Statements` is a `ProvDocument` whose methods take only `Attributes`. A `ProvDocument` is one, thus no code runs for it, and no builder changes its form.
 - A text has the type `ProvText`: a `string` with an optional mark. Each plain `string` is one, thus no caller of today changes. A fact, a name, and each part of a digest take only a string with no mark. Thus `digest(source.url)` and `"inflexa:path": source.url` do not compile. A template text loses the mark, thus the compiler finds only the direct use. A test finds each other one.
 
@@ -65,11 +66,24 @@ For a file with an identity, the source is `inflexa:source-{fileDigest}`, and th
 
 ### The role of the script
 
-`prov:role` `script` is on the `used` relation from a command, or from a script run of a chat, to the script. The name of the relation does not change, thus a file that is the script and also an input stays one relation. The source is `scriptPath`, which the hook of the sandbox gives, and not the text of the command. Only a script with an identity gets it.
+`prov:role` `script` is on the `used` relation from a command, or from a script run of a chat, to the script. The name of the relation does not change, thus a file that is the script and also an input stays one relation. Only a script with an identity gets it. The source is `scriptPath`: a word of the command line that the hook of the sandbox confirms as a read. The kernel trusts the host for this.
+
+**The script is a place: one path of one analysis. It is not a version**, because the hook gives a path only.
+
+| Files with the path | The script |
+| --- | --- |
+| A file with no identity | always, with no role, as in each stored document |
+| Files with an identity, and one of them is of the analysis of the event | each version of that analysis |
+| Files with an identity, all of one other analysis, or all of a project | each version of it |
+| Files with an identity of two or more others | nobody knows: no role, and `inflexa:unresolvedScript` when no other file is the script |
+
+Of the outputs, only the first one that is the script can get the link. With an identity, it gets the link only when no input is the script, because then the command read the input, and the output is a later version. With no identity, it always gets it.
+
+The role says that the command read this file at the path of its script. This is true for each version, because the relation of each version says that the command read it at this path. An entry is permanent, thus a role on a file at another place, which is only possible, must not be in it.
 
 ### The programs
 
-`ProvCommandRef.programs` is a list or `unknown`, and `inflexa:program` has each name one time. It has the form of `folders` of a run: an empty list is `none`, and an absent field is no attribute. A name has 1 to 255 characters, no `/`, and no control character. A file system permits 255 bytes, thus each real name passes. The words `none` and `unknown` are a status only when they are the only value. Thus a command whose one program has such a name reads as the status, and this is accepted.
+`ProvCommandRef.programs` is a list or `unknown`, and `inflexa:program` has each name one time. It has the form of `folders` of a run: an empty list is `none`, and an absent field is no attribute. A name has 1 to 255 characters, no `/`, and no control character. A file system permits 255 bytes, thus the length refuses no real name. A name with a control character is possible, and a program in a sandbox can select it. The event is then refused, because such a name can break the text of each reader. Thus the host gives `unknown` for a list with such a name, else the log loses the command. The words `none` and `unknown` are a status only when they are the only value. Thus a command whose one program has such a name reads as the status, and this is accepted.
 
 ### The lineage model says what is left out
 
@@ -87,24 +101,24 @@ A call with no settings gives `settings: []`, which says that the template has n
 
 | # | Rule | Place | Test | Findings |
 | --- | --- | --- | --- | --- |
-| P1 | One table says what each key holds. No other list of keys exists | `PROV_KEYS` | each key of each delta is in the table, and each key of the table is in a delta or in a list with its reason | |
-| P2 | A new key with no line in the table does not compile | `Attributes`, `Statements` | `@ts-expect-error` for a key and for a label with no line | |
-| P3 | A new text key breaks the build of a host with its own rules | `PhiFilter` | `@ts-expect-error` for a filter with one rule too few | |
-| P4 | Nothing passes beside the filter | `applyProvEventDelta` | a marker in each text of each event, and a filter that leaves all out: the marker is in no part of the delta | |
-| P5 | A delta has no key that is not in the table | `filterTexts` | a delta with an unknown key gives `prov_apply_failed`, and the error does not have the key | |
-| P6 | No value changes | `filterTexts` | `keepAllTexts` gives each text byte for byte. No fact and no name differs between two filters | |
-| P7 | A rule that fails leaves the text out | `filterTexts` | a rule that throws, that is absent, and that gives another value | |
-| P8 | A record with a text names the filter and the absent keys | `filterTexts` | the two filters, a record with no text, a text with two values | |
-| P9 | No name comes from a text | `appendDownloadSource`, `filterTexts` | two events that differ only in their texts have the same names. A download with no identity is refused | |
-| P10 | A text in a digest or under the key of a name does not compile | `ProvText`, `Attributes` | `@ts-expect-error` for each of the two | |
-| P11 | The version has its form | `applyProvEventDelta` | an empty version, one with a space, and one that is too long | |
-| P12 | Names stay | `PROV_KEYS` | P6, with the filter that leaves all out | |
-| P13 | The link to the script has the role | `appendCommandExecuted`, `appendScriptRun` | a script that the command read, one that it wrote, one of another analysis with the same path, one that nobody knows, one of a script run | |
-| P14 | The programs have a place | `appendCommandExecuted` | a list with a name two times, an empty list, `unknown`, no field, a wrong name | |
-| P15 | The audit takes its keys from the table | `phi_audit.ts` | its tests of before, with no change | |
-| P16 | A stored document does not change | the condition on `identity` | `golden-document.json`, and the tests of a host with a stored document | |
-| P17 | The fold and the verifier need no change | none | no diff in `fold.ts`, and none in a published vector | |
-| P18 | A reader sees that a text is left out | `lineage.ts` | a call with settings that are left out | |
+| P1 | One table says what each key holds. No other list of keys exists | `PROV_KEYS`, `src/keys.ts:32` | each key of each delta is in the table, and each key of the table is in a delta or in a list with its reason | T7, C18, T9 |
+| P2 | A new key with no line in the table does not compile | `Attributes`, `IdAttributes`, and `Marks`, `src/keys.ts:143`, and `Statements`, `src/document.ts:193` | `@ts-expect-error` for a key and for a label with no line, for a key of a read, and for a mark. The test of P1 finds a key that comes past the types | C1, K7, T7, C18 |
+| P3 | A new text key breaks the build of a host with its own rules | `TextKey`, `src/keys.ts:136`, and `PhiFilter`, `src/phi_filter.ts:11` | `@ts-expect-error` for a filter with one rule too few | T3, C20 |
+| P4 | Nothing passes beside the filter | `applyProvEventDelta`, `src/events.ts:241` | a marker in each text of each event, and a filter that leaves all out: the marker is in no part of the delta | C4, K14, T4 |
+| P5 | A delta has no key that is not in the table | `filterRecord`, `src/phi_filter.ts:63` | a delta with an unknown key on an entity, an agent, an activity, and a relation gives `prov_apply_failed`, and the error does not have the key. The same for a label with no type, and with one type that has no line | K8, C16, K20 |
+| P6 | No value changes | `filterRecord`, `src/phi_filter.ts:58` | `keepAllTexts` gives each text of each event byte for byte, against the document with no filter. No fact and no name differs between two filters | C22 |
+| P7 | A rule that fails leaves the text out | `isKept`, `src/phi_filter.ts:50` | a rule that throws, that is absent, and that gives another value | |
+| P8 | A record with a text names the filter and the absent keys | `filterRecord`, `src/phi_filter.ts:72` | the two filters, a record with no text, a text with two values | C3, K1, K10 |
+| P9 | No name comes from a text | `appendDownloadSource`, `src/document.ts:936`, and `filterRecord`, `src/phi_filter.ts:68` | two events that differ only in their texts have the same names. A download with no identity is refused | T1, K11 |
+| P10 | A text in a digest or under the key of a name does not compile | `ProvText`, `src/types.ts:15`, and `digest`, `src/document.ts:301` | `@ts-expect-error` for the type of a part, for a key, and for a mark. The test of P9 is the proof for the builders, because it also finds a text that lost its mark | K7 |
+| P11 | The version has its form | `filterTexts`, `src/phi_filter.ts:80` | an empty version, one with a space, one that is too long, and one that is no text, each for an event with a text and for one with none. A version that changes between two reads | C3, K1, C17 |
+| P12 | Names stay | `PROV_KEYS`, `src/keys.ts:32` | P6, with the filter that leaves all out | |
+| P13 | The link to the script has the role | `appendCommandExecuted`, `src/document.ts:755` and `:760`, and `appendScriptRun`, `src/document.ts:892` and `:894` | a script that the command read, one that it wrote, each combination of two outputs and two inputs with the path, against the table above. Two versions of the script of one other analysis, and of a project. A script of a script run, and each part that was read | C2, K2, K4, C15, K15, K16, K17, K18, K19, K21 |
+| P14 | The programs have a place | `appendCommandExecuted`, `src/document.ts:709` and `:734` | a list with a name two times, an empty list, `unknown`, no field, a wrong name, and a value that is no list of names | K3, K5, T8, C19 |
+| P15 | The audit takes its keys from the table | `src/phi_audit.ts:471` | its tests of before, with no change, and one test for each key that the allowlist examines | K9 |
+| P16 | A stored document does not change | the condition on `identity`, `src/document.ts:936` and `:1011` | `golden-document.json`, and the tests of a host with a stored document | T5 |
+| P17 | The fold and the verifier need no change | none | no diff in `fold.ts`, and none in a published vector. A new row has two filters | |
+| P18 | A reader sees that a text is left out | `src/lineage.ts:201` and `:306` | a call with settings that are left out, an analysis, and a download source | |
 
 ### The names, and what goes into them
 
