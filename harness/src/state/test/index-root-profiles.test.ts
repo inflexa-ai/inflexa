@@ -42,6 +42,7 @@ import {
     type IndexRootProfileEnd,
     type IndexRootProfileEnding,
     type LastProfileAttempt,
+    type NotesLanding,
 } from "../index-root-profiles.js";
 
 const RESULT = profileResult([fileItem("counts.csv", null)]);
@@ -1335,6 +1336,64 @@ describe("the ledger of the index root profiles", () => {
             const read = await readBoundedIndexRootProfiles(removesAfterTheFirstStatement, ["src"], 1, [{ indexRootId: "src", protected: false }]);
 
             expect(read._unsafeUnwrap()).toEqual([]);
+        });
+
+        describe("the notes that an end writes", () => {
+            const endLanding = (workflowId: string, land: NotesLanding) =>
+                withTransaction(pool, "test.end", (client) =>
+                    endIndexRootProfile(
+                        client,
+                        "src",
+                        workflowId,
+                        {
+                            status: "completed",
+                            result: wordsOf("new words"),
+                            attempt: { digest: "a", listedAt: "2026-12-01 10:00:00+00", succeeded: true },
+                            rewritten: true,
+                        },
+                        `${workflowId}-next`,
+                        land,
+                    ),
+                );
+            const landing =
+                (whole: boolean): NotesLanding =>
+                (client) =>
+                    replaceProfileNotes(client, "src", [[groupNote("group/new")]]).map(() => whole);
+
+            beforeEach(async () => {
+                await move(["r1"]);
+                await claim("src", "wf-1");
+                await claimWords("wf-1");
+            });
+
+            it("are there with the result", async () => {
+                expect((await endLanding("wf-1", landing(true)))._unsafeUnwrap().kind).toBe("ended");
+
+                expect([await notes(), await leftKeys(), (await read("src"))?.result]).toEqual([["group/new"], [], wordsOf("new words")]);
+            });
+
+            it("go with the result when one of them fails, and the row stays as it was", async () => {
+                const before = await stored("src");
+                const fails: NotesLanding = (client) =>
+                    landing(true)(client).andThen(() => tryMutation("test.land", () => client.query("SELECT 1 / 0")).map(() => true));
+
+                expect((await endLanding("wf-1", fails))._unsafeUnwrapErr()).toMatchObject({ type: "mutation_failed", op: "test.land" });
+
+                expect([await notes(), await leftKeys(), await stored("src")]).toEqual([NOTES, ["r1"], before]);
+            });
+
+            it("count as no success and keep the words shut when they need a repair", async () => {
+                (await endLanding("wf-1", landing(false)))._unsafeUnwrap();
+
+                expect(await stored("src")).toMatchObject({ status: "completed", attempt_failures: 1 });
+                expect(await leftKeys()).toEqual(["r1"]);
+            });
+
+            it("are not written by an attempt that lost its row", async () => {
+                expect((await endLanding("wf-other", landing(true)))._unsafeUnwrap()).toEqual({ kind: "lost" });
+
+                expect(await notes()).toEqual(NOTES);
+            });
         });
 
         it("takes 1,000 files of an index root that the host protects later, in one claim", async () => {

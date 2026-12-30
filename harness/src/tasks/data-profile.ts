@@ -5,9 +5,9 @@
  * attempt are in `index-root-profile.ts`.
  */
 
-import type { Connectable } from "../lib/db-result.js";
+import type { Connectable, DbError } from "../lib/db-result.js";
 import type { ScriptRuntime } from "../tools/script/run-script.js";
-import { errorMessageOf } from "../lib/thrown.js";
+import { errorMessageOf, errorNameOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
@@ -46,6 +46,7 @@ import {
     readFactsCover,
     type AttemptedListing,
     type IndexRootProfileEnding,
+    type NotesLanding,
     type LastProfileAttempt,
     type WaitingWords,
 } from "../state/index-root-profiles.js";
@@ -74,7 +75,7 @@ import {
     readWordsOnLostGroups,
     saveProfileFacts,
     withKeysOfNotedFiles,
-    writeProfileNotes,
+    prepareProfileNotes,
     type NotedProfile,
 } from "./profile-notes.js";
 import {
@@ -345,8 +346,8 @@ export type ProfileAttempt = {
     readonly workflowId: string;
     readonly deps: DataProfileDeps;
     readonly logger: Logger;
-    /** Settle the row of the profile, and give up its run session. */
-    readonly settle: (end: IndexRootProfileEnding) => Promise<void>;
+    /** Settle the row of the profile, with the notes that `land` writes in the same transaction, and give up its run session. */
+    readonly settle: (end: IndexRootProfileEnding, land?: NotesLanding) => Promise<void>;
 };
 
 /** The revoke of the run authorization of a profile. */
@@ -391,8 +392,21 @@ function claimedWordsOf(indexRootId: string, waiting: WaitingWords): ClaimedWord
     return waiting.groups === "all" ? "all" : [...waiting.groups].map((key) => itemIdOf(indexRootId, key));
 }
 
+const END_NOT_STORED = "ProfileEndNotStored";
+
+/** The database did not take the end of a profile, and a later try can pass. It says nothing about the files. */
+export function profileEndNotStored(cause: DbError): Error {
+    return Object.assign(new Error("The database did not take the end of the profile.", { cause }), { name: END_NOT_STORED });
+}
+
+/** Whether an error is a {@link profileEndNotStored}. A replay of the failed step gives an error of no class, and its name stays. */
+export function isProfileEndNotStored(err: unknown): boolean {
+    return errorNameOf(err) === END_NOT_STORED;
+}
+
 /** Whether a failure after the first model request counts against the files (index-root-data-profile spec). */
 function countsAsFailure(err: unknown, hasPaidCall: boolean): boolean {
+    if (isProfileEndNotStored(err)) return false;
     const reason = pauseReasonOf(err);
     return reason === undefined || (reason.timeRepairs && hasPaidCall);
 }
@@ -403,11 +417,11 @@ function countsAsFailure(err: unknown, hasPaidCall: boolean): boolean {
  * last one asks no model ({@link restsAfter}). `settle` ends each path but a cancel.
  */
 export async function runProfileBody({ indexRootId, runSession, workflowId, deps, logger, settle }: ProfileAttempt): Promise<void> {
-    const writeNotes = (
+    const prepareNotes = (
         profile: NotedProfile,
         older: { readonly keepsOlder: boolean; readonly outputFolders: readonly string[]; readonly skipParquet?: boolean },
-    ): Promise<boolean> =>
-        writeProfileNotes({
+    ): Promise<NotesLanding> =>
+        prepareProfileNotes({
             pool: deps.pool,
             embedding: deps.embedding,
             readAccess: deps.workspaceFs.readAccess,
@@ -455,9 +469,9 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
         if (summary.count === 0) {
             logger.warn("no file to describe");
             logProfileMonitoring(logger, { repairRounds: 0, absorb: "none" });
-            const landed = await writeNotes("empty", older);
+            const land = await prepareNotes("empty", older);
             const held = older.keepsOlder ? unwrapOrThrow(await readIndexRootProfiles(deps.pool, [indexRootId]))[0]?.result : undefined;
-            await settle({ status: "completed", result: held ?? null, attempt: null, rewritten: landed && !older.keepsOlder });
+            await settle({ status: "completed", result: held ?? null, attempt: null, rewritten: !older.keepsOlder }, land);
             return;
         }
         // The step of the earlier release recorded no `hasFacts`, and its attempt with nothing to do ended here.
@@ -539,10 +553,9 @@ export async function runProfileBody({ indexRootId, runSession, workflowId, deps
                     { name: PROFILE_NOTES_READ_STEP },
                 );
             }
-            const landed = await writeNotes({ result, memberPaths: resolution.memberPaths, madeKeys }, { ...older, skipParquet: !reads.first });
-            const succeeded = isWhole && landed;
+            const land = await prepareNotes({ result, memberPaths: resolution.memberPaths, madeKeys }, { ...older, skipParquet: !reads.first });
             logProfileMonitoring(logger, { result, ...monitoring });
-            await settle({ status: "completed", result, attempt: listing === null ? null : { ...listing, succeeded }, rewritten: rewrites && landed });
+            await settle({ status: "completed", result, attempt: listing === null ? null : { ...listing, succeeded: isWhole }, rewritten: rewrites }, land);
         };
 
         // The scan kept nothing, thus no file is there to describe. The accounting of the quarantine is the whole finding.

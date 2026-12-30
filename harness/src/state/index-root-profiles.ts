@@ -94,8 +94,8 @@ export type LastProfileAttempt = {
 export type IndexRootProfileEnding =
     /**
      * `attempt`: `null` for an index root with no file, and for a listing with no recorded time. `succeeded`: false when a
-     * text has no embedding or a part did not land. `rewritten`: none of the
-     * words that the attempt claimed is there any more, because it wrote them again, or it covers no file.
+     * part before the end did not land. `rewritten`: the end leaves none of the words that the attempt claimed, because its
+     * notes hold them again, or it covers no file. Both hold only when the {@link NotesLanding} of the end is whole.
      */
     | {
           readonly status: "completed";
@@ -112,6 +112,13 @@ export type IndexRootProfileEnd =
     | { readonly kind: "lost" }
     | { readonly kind: "ended"; readonly startedAt: string; readonly completedAt: string }
     | { readonly kind: "next"; readonly startedAt: string; readonly completedAt: string };
+
+/**
+ * The write of the notes of a profile and of the group of each file, in the transaction of its end. The groups decide who
+ * reads the words of the notes and of the result, thus no reader can see one of them without the others. `false`: the notes
+ * are there, but a later attempt must repair them.
+ */
+export type NotesLanding = (client: TransactionQuerier) => ResultAsync<boolean, DbError>;
 
 const DEAD_WORKFLOW_ERROR = "The workflow of the profile stopped before the profile ended; the next trigger profiles the index root again";
 
@@ -291,6 +298,8 @@ const DELETE_LEFT = `WITH held AS (
  * ({@link DELETE_REWRITTEN}). With no result, it deletes each left file of the index root. Each other end keeps them,
  * because its older notes can still be there, thus the words stay shut. A failed end that counts against no listing
  * gives back the claims of the workflow.
+ *
+ * `land` runs under the lock of the row, and only when the attempt still holds it.
  */
 export function endIndexRootProfile(
     client: TransactionQuerier,
@@ -298,16 +307,40 @@ export function endIndexRootProfile(
     workflowId: string,
     end: IndexRootProfileEnding,
     nextWorkflowId: string,
+    land: NotesLanding = () => okAsync(true),
 ): ResultAsync<IndexRootProfileEnd, DbError> {
-    return tryMutation("indexRootProfiles.end", async (): Promise<IndexRootProfileEnd> => {
-        const locked = await client.query<{ requested: boolean; started_at: Date | null }>(
+    return lockRunningRow(client, indexRootId, workflowId).andThen((row): ResultAsync<IndexRootProfileEnd, DbError> =>
+        row === undefined
+            ? okAsync({ kind: "lost" })
+            : land(client).andThen((whole) => writeEnd(client, indexRootId, workflowId, end, nextWorkflowId, row, whole)),
+    );
+}
+
+type RunningRow = { readonly requested: boolean; readonly started_at: Date | null };
+
+function lockRunningRow(client: TransactionQuerier, indexRootId: string, workflowId: string): ResultAsync<RunningRow | undefined, DbError> {
+    return tryMutation("indexRootProfiles.end.lock", async () => {
+        const { rows } = await client.query<RunningRow>(
             `SELECT requested, started_at FROM cortex_index_root_profiles
              WHERE index_root_id = $1 AND workflow_id = $2 AND status = 'running' FOR UPDATE`,
             [indexRootId, workflowId],
         );
-        const row = locked.rows[0];
-        if (row === undefined) return { kind: "lost" };
-        if (end.status === "completed" && end.rewritten) {
+        return rows[0];
+    });
+}
+
+/** `row`: the locked row. `whole`: the notes of the attempt need no repair. */
+function writeEnd(
+    client: TransactionQuerier,
+    indexRootId: string,
+    workflowId: string,
+    end: IndexRootProfileEnding,
+    nextWorkflowId: string,
+    row: RunningRow,
+    whole: boolean,
+): ResultAsync<IndexRootProfileEnd, DbError> {
+    return tryMutation("indexRootProfiles.end", async (): Promise<IndexRootProfileEnd> => {
+        if (end.status === "completed" && end.rewritten && whole) {
             if (end.result === null) await client.query(DELETE_LEFT, [indexRootId]);
             else await client.query(DELETE_REWRITTEN, [indexRootId, workflowId]);
         }
@@ -348,7 +381,7 @@ export function endIndexRootProfile(
                 writesAttempt,
                 listing?.digest ?? null,
                 listing?.listedAt ?? null,
-                end.status === "completed" && end.attempt?.succeeded === true,
+                end.status === "completed" && end.attempt?.succeeded === true && whole,
             ],
         );
         const { at } = presentFirst(rows, "the row that the end holds locked");

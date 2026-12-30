@@ -12,6 +12,11 @@
  * A group note of an index root can have no words: the facts of a scan write it ({@link writeFactsGroups}), and so does a
  * profile for a group that no agent described. It has no embedding.
  *
+ * A replace of the notes of a profile locks words with more than one statement in one transaction. Thus it first takes
+ * each key whose words it can change, also a key with no row, in one statement and in the order below (see
+ * `LOCK_REPLACED_WORDS`), and after that statement it waits for no lock of a word. Else the end of a profile can deadlock
+ * with another end, or with the words of a step.
+ *
  * Order of the row locks. A statement takes: the record of the analysis or the profile row of the drive; then the
  * output rows, by path; then the words, those on keys by `file_key COLLATE "C"` and those on outputs by path; then the
  * group notes, by key; then the listed rows, by path. A removal of a drive locks the profile row first, thus it waits for
@@ -295,22 +300,59 @@ const REPLACE_PROFILE_GROUPS = `INSERT INTO cortex_group_notes AS n (owner_id, o
     ON CONFLICT (owner_id, owner_kind, target, key) DO UPDATE SET ${setsOf("n", GROUP_FIELDS)}`;
 
 /**
- * The end of a replace of the drive `$1` with the generation `$2`: delete the older group and dimension notes of the
- * drive, and the older words that a profile of any drive wrote on a key that this drive lists outside the output folders
- * `$3`, because no profile describes a file in one. It deletes nothing when the profile row holds a newer generation.
- * Words of a step have no generation. The `EXISTS` is inside the choice of the words, thus the profile row is locked
- * before the first word.
+ * The words `w` that {@link deleteOlderSql} can delete: a profile of any drive wrote them before the generation
+ * `generation`, and the drive `$1` lists their key outside the folders `folders`, because no profile describes a file in
+ * one.
  *
  * The folders are tested only for the keys with older words: a scalar subquery of each such word reads the listed files
  * by the key alone. Thus no plan reads the files of the drive for each word, also with no statistics.
  */
-const DELETE_OLDER = `WITH chosen AS (
+function olderWordsSql(generation: string, folders: string): string {
+    return `w.file_key = ANY(ARRAY(SELECT file_key FROM cortex_listed_files WHERE index_root_id = $1 AND file_key IS NOT NULL))
+          AND w.index_root_id IS NOT NULL AND w.generation < ${generation}::bigint
+          AND (SELECT bool_or(l.index_root_id = $1 AND ${outsideFoldersSql("l.path", folders)}) FROM cortex_listed_files l WHERE l.file_key = w.file_key)`;
+}
+
+/**
+ * The lock of each key whose words a replace of the drive `$1` can change, in one statement and in the order of the keys:
+ * the keys of its new notes `$2`, and those of {@link olderWordsSql} for the generation `$3` and the folders `$4`. The
+ * second part is empty when `$5` is true, for a replace that keeps the older words. It does nothing when the profile row
+ * holds a newer generation.
+ *
+ * Only an insert locks a key with no row, thus each key goes through one, and a row that exists is locked and does not
+ * change. A new note of a key with no row goes in with no vector and no digest, and the page after it writes both. A key
+ * of an older word only goes in with empty words, and only when its row went during the statement. The statement gives
+ * these keys, and {@link DELETE_RETURNED_WORDS} deletes their rows, thus a row that went stays gone.
+ */
+const LOCK_REPLACED_WORDS = `WITH noted AS (SELECT * FROM json_to_recordset($2::json) AS r(file_key text, ${WORD_RECORD})),
+    wanted AS (
+        SELECT file_key, target, title, words, kind, watch_out FROM noted
+        UNION ALL
+        SELECT w.file_key, 'item', NULL, '', 'other', NULL FROM cortex_file_notes w
+        WHERE NOT $5::boolean AND ${olderWordsSql("$3", "$4")} AND w.file_key NOT IN (SELECT file_key FROM noted)),
+    inserted AS (
+        INSERT INTO cortex_file_notes (file_key, index_root_id, generation, target, title, words, kind, watch_out)
+        SELECT file_key, $1, $3::bigint, target, title, words, kind, watch_out FROM wanted
+        WHERE ${generationHeld("$3::bigint")}
+        ORDER BY file_key COLLATE "C"
+        ON CONFLICT (file_key) DO UPDATE SET file_key = EXCLUDED.file_key WHERE false
+        RETURNING file_key)
+    SELECT file_key FROM inserted WHERE file_key NOT IN (SELECT file_key FROM noted)`;
+
+/** The rows that {@link LOCK_REPLACED_WORDS} put back: `$1` their keys, `$2` the generation of the replace. */
+const DELETE_RETURNED_WORDS = "DELETE FROM cortex_file_notes WHERE file_key = ANY($1::text[]) AND generation = $2::bigint";
+
+/**
+ * The end of a replace of the drive `$1` with the generation `$2`: delete the older group and dimension notes of the
+ * drive, and the words of {@link olderWordsSql} for the output folders `$3`. It deletes nothing when the profile row
+ * holds a newer generation. Words of a step have no generation. The `EXISTS` is inside the choice of the words, thus the
+ * profile row is locked before the first word. `wordLock` is the locking clause of the words.
+ */
+function deleteOlderSql(wordLock: string): string {
+    return `WITH chosen AS (
         SELECT w.file_key FROM cortex_file_notes w
-        WHERE ${generationHeld("$2::bigint")}
-          AND w.file_key = ANY(ARRAY(SELECT file_key FROM cortex_listed_files WHERE index_root_id = $1 AND file_key IS NOT NULL))
-          AND w.index_root_id IS NOT NULL AND w.generation < $2::bigint
-          AND (SELECT bool_or(l.index_root_id = $1 AND ${outsideFoldersSql("l.path", "$3")}) FROM cortex_listed_files l WHERE l.file_key = w.file_key)
-        ORDER BY w.file_key COLLATE "C" FOR UPDATE),
+        WHERE ${generationHeld("$2::bigint")} AND ${olderWordsSql("$2", "$3")}
+        ORDER BY w.file_key COLLATE "C" ${wordLock}),
     words AS (DELETE FROM cortex_file_notes n USING chosen c WHERE n.file_key = c.file_key RETURNING 1),
     held_groups AS (
         SELECT owner_id, owner_kind, target, key FROM cortex_group_notes
@@ -322,13 +364,27 @@ const DELETE_OLDER = `WITH chosen AS (
         WHERE n.owner_id = h.owner_id AND n.owner_kind = h.owner_kind AND n.target = h.target AND n.key = h.key
         RETURNING 1)
     SELECT ((SELECT count(*) FROM groups) + (SELECT count(*) FROM words))::int AS deleted`;
+}
 
-/** The delete of {@link DELETE_OLDER}, also for the completion of a drive with no file to describe. */
-export function deleteOlderProfileNotes(q: Querier, indexRootId: string, generation: string, outputFolders: readonly string[]): ResultAsync<number, DbError> {
+/** For a transaction that holds no lock of a word: it waits for each older word that another writer holds. */
+const DELETE_OLDER_WAITS = deleteOlderSql("FOR UPDATE");
+
+/**
+ * For a replace, after `LOCK_REPLACED_WORDS`, which locked each older word that was there. Thus a word that another writer
+ * holds now became one of them later. It is left to that writer, because a wait for it can deadlock.
+ */
+const DELETE_OLDER_SKIPS = deleteOlderSql("FOR UPDATE SKIP LOCKED");
+
+function deleteOlder(q: Querier, text: string, indexRootId: string, generation: string, outputFolders: readonly string[]): ResultAsync<number, DbError> {
     return tryMutation("fileNotes.deleteOlderProfile", async () => {
-        const { rows } = await q.query<{ deleted: number }>({ text: DELETE_OLDER, values: [indexRootId, generation, outputFolders] });
+        const { rows } = await q.query<{ deleted: number }>({ text, values: [indexRootId, generation, outputFolders] });
         return presentFirst(rows, "the count of a delete").deleted;
     });
+}
+
+/** The delete of the older notes for the completion of a drive with no file to describe, which holds no lock of a word. */
+export function deleteOlderProfileNotes(q: Querier, indexRootId: string, generation: string, outputFolders: readonly string[]): ResultAsync<number, DbError> {
+    return deleteOlder(q, DELETE_OLDER_WAITS, indexRootId, generation, outputFolders);
 }
 
 /** What a replace of the notes of a profile did: the notes that it wrote, skipped, and deleted, and its generation. */
@@ -376,32 +432,42 @@ async function replace(
         return started.generation;
     });
     if (generation.isErr()) return err(generation.error);
+    const writable: ReturnType<typeof writableNotes<NoteWrite<ProfileNote>>>[] = [];
+    for await (const page of pages) writable.push(writableNotes(page));
+    // One key can be in two pages, and one statement can insert a key only once.
+    const noted = writableNotes(writable.flatMap(({ kept }) => kept.filter(({ note }) => note.target === "item"))).kept;
+    const locked = await tryMutation("fileNotes.replaceProfile.lock", async () => {
+        const records = JSON.stringify(noted.map(({ note }) => recordOf({ note, embedding: null, textDigest: null })));
+        const values = [indexRootId, records, generation.value, outputFolders, keepsOlder];
+        const { rows } = await q.query<{ file_key: string }>({ text: LOCK_REPLACED_WORDS, values });
+        if (rows.length > 0) await q.query({ text: DELETE_RETURNED_WORDS, values: [rows.map((row) => row.file_key), generation.value] });
+    });
+    if (locked.isErr()) return err(locked.error);
     let written = 0;
     let refused = 0;
-    for await (const page of pages) {
-        const writable = writableNotes(page);
-        const result = await writeProfilePage(q, indexRootId, generation.value, writable.kept);
+    for (const { kept, refused: skipped } of writable) {
+        const result = await writeProfilePage(q, indexRootId, generation.value, kept);
         if (result.isErr()) return err(result.error);
         written += result.value;
-        refused += writable.refused;
+        refused += skipped;
     }
     if (keepsOlder) return ok({ deleted: 0, generation: generation.value, written, refused });
-    const deleted = await deleteOlderProfileNotes(q, indexRootId, generation.value, outputFolders);
+    const deleted = await deleteOlder(q, DELETE_OLDER_SKIPS, indexRootId, generation.value, outputFolders);
     if (deleted.isErr()) return err(deleted.error);
     return ok({ deleted: deleted.value, generation: generation.value, written, refused });
 }
 
 /**
- * Replace the notes of the profile of a drive with the notes of the pages. Each statement commits alone, thus no
- * transaction or lock stays open while the caller makes the next page, for example with a call to the embedding
- * provider. The caller can give the pages lazily, thus the memory of the call stays bounded by a page.
+ * Replace the notes of the profile of a drive with the notes of the pages. The end of a profile runs it in its transaction,
+ * thus the caller makes each vector before it: no request to the embedding provider can hold the locks of the words.
  *
  * The replace takes a new generation and sets it on the profile row at its start, also when it gives no page. With no
- * row the start fails. A page writes only while the row holds no newer generation. The words about a file replace the
- * words that its key has, of any writer. At the end, when no newer replace started, the older notes go: see
- * `DELETE_OLDER`. The caller sets `keepsOlder` when its listing does not prove that the other files are gone, and it
- * gives in `outputFolders` the folders, below the root, whose files the profile does not describe. An error, or a throw
- * of `pages`, stops the replace before its delete.
+ * row the start fails. It reads each page before its first write, because it locks the keys of all pages first. A page
+ * writes only while the row holds no newer generation. The words about a file replace the words that its key has, of any
+ * writer. At the end, when no newer replace started, the older notes go: see
+ * `DELETE_OLDER_SKIPS`. The caller sets `keepsOlder` when its listing does not prove that the other files are gone, and it
+ * gives in `outputFolders` the folders, below the root, whose files the profile does not describe. An error stops the
+ * replace before its delete, and a throw of `pages` stops it before its first write.
  */
 export function replaceProfileNotes(
     q: Querier,

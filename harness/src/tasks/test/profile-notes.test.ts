@@ -24,7 +24,7 @@ import { makeSession } from "../../providers/__fixtures__/session.js";
 import { syncIndexRootItems } from "../index-root-items.js";
 import { profileWordsOf } from "../__fixtures__/profile-words.js";
 import type { KeyedFile } from "../index-root-items.js";
-import { profileNotes, withKeysOfNotedFiles, writeProfileNotes, type NotedProfile } from "../profile-notes.js";
+import { prepareProfileNotes, profileNotes, withKeysOfNotedFiles, type NotedProfile } from "../profile-notes.js";
 import { QUIET_LOOK } from "../__fixtures__/look-ports.js";
 
 const ROOT = "/project/src1";
@@ -244,7 +244,7 @@ describe("the write of the notes of a profile", () => {
     ): Promise<boolean> {
         const workspaceFs = await syncItems(indexRootId);
         const root = `/project/${indexRootId}`;
-        return writeProfileNotes({
+        const land = await prepareProfileNotes({
             keepsOlder,
             outputFolders: [],
             pool: querier,
@@ -255,6 +255,7 @@ describe("the write of the notes of a profile", () => {
             profile: profileUnder(root),
             logger: silentLogger,
         });
+        return (await land(querier)).unwrapOr(false);
     }
 
     /** The read of the digests of the words on the listed files, the last read before a replace. */
@@ -353,7 +354,7 @@ describe("the write of the notes of a profile", () => {
         ]);
     });
 
-    it("embeds nothing and reports a failure when the stored digests do not read", async () => {
+    it("embeds each text again when the stored digests do not read", async () => {
         let requests = 0;
         const embedding: EmbeddingProvider = {
             dimensions: 3,
@@ -369,8 +370,13 @@ describe("the write of the notes of a profile", () => {
             },
         };
 
-        expect(await write("d-digests", embedding, failing)).toBe(false);
-        expect(requests).toBe(0);
+        await write("d-digests", embedding);
+        const { length: stored } = await profileWordsOf(pool, "d-digests");
+        requests = 0;
+
+        expect(await write("d-digests", embedding, failing)).toBe(true);
+        expect(requests).toBe(1);
+        expect(await profileWordsOf(pool, "d-digests")).toHaveLength(stored);
 
         // An index root with no file has no text, thus its old notes go also now.
         await write("d-digests", embedding);
@@ -400,7 +406,7 @@ describe("the write of the notes of a profile", () => {
         const group = groupItem("tables", `${root}/t/t{}.parquet`, GROUP_NOTE, { members: 2, files: 2 });
         const embedded: string[] = [];
 
-        await writeProfileNotes({
+        const land = await prepareProfileNotes({
             keepsOlder: false,
             outputFolders: [],
             pool,
@@ -419,6 +425,7 @@ describe("the write of the notes of a profile", () => {
             }),
             logger: silentLogger,
         });
+        (await land(pool))._unsafeUnwrap();
 
         expect((await itemsOf("d-parquet")).map(({ path, columns }) => [path, columns])).toEqual([
             ["broken.parquet", null],
