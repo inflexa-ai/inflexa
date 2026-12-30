@@ -16,7 +16,7 @@ import pytest
 
 from data_reader import room, service
 from data_reader.errors import ReadError
-from data_reader.limits import DECODER_MEMORY, GIB, LARGE_DECODER_MEMORY, MIB, READ_BYTES, READS_AT_ONCE
+from data_reader.limits import DECODER_MEMORY, GIB, LARGE_DECODER_MEMORY, MIB, READ_BYTES, READ_SECONDS, READS_AT_ONCE
 from data_reader.r import CHAR, HAS_ATTRIBUTES, HAS_TAG, INTEGER, NOTHING, PAIRS, REAL, SYMBOL
 from data_reader.room import Room, machine_memory
 from tests.client import Reader, until
@@ -197,14 +197,14 @@ def names(host: Host) -> dict[str, str]:
 
 @pytest.fixture(scope="module")
 def small_machine(host: Host) -> Iterator[Reader]:
-    reader = Reader(f"{host.url}/keys", "tests.hostile_reader", MACHINE_MEMORY=str(2 * GIB))
+    reader = Reader(f"{host.url}/keys", "tests.hostile_reader", MACHINE_MEMORY=str(2 * GIB), READ_SECONDS=str(READ_SECONDS))
     yield reader
     reader.close()
 
 
 @pytest.fixture(scope="module")
 def large_machine(host: Host) -> Iterator[Reader]:
-    reader = Reader(f"{host.url}/keys", "tests.hostile_reader", MACHINE_MEMORY=str(8 * GIB))
+    reader = Reader(f"{host.url}/keys", "tests.hostile_reader", MACHINE_MEMORY=str(8 * GIB), READ_SECONDS=str(READ_SECONDS))
     yield reader
     reader.close()
 
