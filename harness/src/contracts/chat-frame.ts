@@ -14,7 +14,7 @@ import type {
     TextSupersededEvent,
     TurnOriginOfFrame,
 } from "./chat-events.js";
-import type { KnownChatPart } from "./chat-parts.js";
+import type { CompactionPart, KnownChatPart } from "./chat-parts.js";
 import type { ChatMessage, MessagePart, TextPart, ToolCallPart } from "./message.js";
 import { isKnownPartType, isReconciling } from "./part-registry.js";
 import { EventSourceSchema } from "./schemas/chat-events.js";
@@ -226,9 +226,35 @@ export function applyChatFrame(messages: ChatMessage[], frame: ChatFrame, assist
     }
     if (frame.type === "iteration") return { messages, terminal: null, assistantId };
 
+    if (isCompactionFrame(frame)) return { messages: applyCompaction(messages, frame, assistantId), terminal: null, assistantId };
+
     const partFrame = frame;
     const next = updateAssistant(messages, assistantId, (parts) => applyPartFrame(parts, partFrame));
     return { messages: next, terminal: null, assistantId };
+}
+
+type CompactionFrame = CompactionPart & { source?: EventSource };
+
+/** `checkChatPart` checked the payload where the frame arrived, thus the type of the frame proves its part. */
+function isCompactionFrame(frame: Exclude<ChatFrame, FinishEvent | ChatErrorEvent | IterationEvent | MessageStartEvent>): frame is CompactionFrame {
+    return frame.type === "data-compaction";
+}
+
+/**
+ * Show a pass as the stored thread shows its marker: a divider message with the id of the pass, before the opening of
+ * the turn for a pass at its start. A failed pass stores no marker, thus its part goes to the reply.
+ */
+function applyCompaction(messages: ChatMessage[], frame: CompactionFrame, assistantId: string): ChatMessage[] {
+    const { source: _source, ...part } = frame;
+    if (part.status === "failed") {
+        const others = messages.filter((message) => message.id !== part.id);
+        return updateAssistant(others, assistantId, (parts) => upsertPart(parts, part));
+    }
+    const divider: ChatMessage = { id: part.id, role: "system", parts: [part] };
+    if (messages.some((message) => message.id === part.id)) return messages.map((message) => (message.id === part.id ? divider : message));
+    let at = messages.length;
+    if (part.trigger === "turn-start") while (messages[at - 1]?.role === "user") at -= 1;
+    return [...messages.slice(0, at), divider, ...messages.slice(at)];
 }
 
 function applyPartFrame(parts: MessagePart[], frame: Exclude<ChatFrame, FinishEvent | ChatErrorEvent | IterationEvent | MessageStartEvent>): MessagePart[] {

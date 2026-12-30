@@ -919,7 +919,7 @@ The round sink MUST store the round of a pass in one transaction: the marker and
 
 ### Requirement: A turn-start pass lands before the opening
 
-The sink MUST write the round of a turn-start pass with `appendTurn`, before the opening, with no turn record, because the turn record, the paged read, and the tail retract read the user message as the first row of a turn. Thus a tail retract of that turn keeps the marker. The rows of a mid-turn pass belong to their turn, and a tail retract removes them with it.
+The sink MUST write the round of a turn-start pass with `appendTurn`, before the opening, with no turn record, because the turn record, the paged read, and the tail retract read the user message as the first row of a turn. Thus a tail retract of that turn keeps the marker. When this write fails, the turn MUST emit the pass again as `failed`, because the stream said `done` before the write and the store holds no divider. The rows of a mid-turn pass belong to their turn, and a tail retract removes them with it.
 
 #### Scenario: A reload shows a turn-start divider before the user message
 
@@ -941,7 +941,13 @@ The sink MUST write the round of a turn-start pass with `appendTurn`, before the
 
 ### Requirement: A marker starts a new assistant message
 
-After a marker round, the recorder MUST give the later rounds of the turn a new assistant id, and the stream MUST announce the new id before the next event (see the chat-frame-translation capability). Thus the replay gives two assistant messages around the divider, with two different ids.
+After a marker round, the recorder MUST give the later rounds of the turn a new assistant id, and the stream MUST announce the new id before the next event (see the chat-frame-translation capability). This holds for a turn-start pass and for a mid-turn pass, also when the turn recovers. Thus the replay gives two assistant messages around the divider, with two different ids, and the live reply has the id of the stored reply. When the turn showed no assistant message before the marker, the `message-start` of the new id MUST carry the origin of the turn.
+
+#### Scenario: A client that read the stream shows what a reload shows
+
+- **GIVEN** a thread with two turns, a third turn that starts with a turn-start pass, and a fourth turn
+- **WHEN** one client folds each frame of the turns, and a second client reloads the thread
+- **THEN** the two clients hold the same messages in the same order, with one divider
 
 #### Scenario: A reload shows the divider between two rounds
 

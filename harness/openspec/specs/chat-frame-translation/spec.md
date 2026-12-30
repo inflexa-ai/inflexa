@@ -107,6 +107,29 @@ A stored row that holds no `durationMs` MUST still read. Its tool-call part MUST
 - **WHEN** the replay reads it
 - **THEN** the tool-call part has no `durationMs` key
 
+### Requirement: A live compaction is the stored divider
+
+`applyChatFrame` MUST show a `data-compaction` frame as the stored thread shows the marker of the pass: one `system` message with the id of the pass and that one part. A later emission with the same id replaces the part. A pass with the trigger `turn-start` MUST come before the messages of the person that opened the turn. Each other pass comes after the messages that the turn holds. A `failed` pass stores no marker, thus its part MUST go into the reply, and no divider stays.
+
+Thus a client that joins the live messages and the stored messages by id shows each divider one time.
+
+#### Scenario: A pass during a turn
+
+- **GIVEN** an assistant message with a text
+- **WHEN** `applyChatFrame` applies the `running` frame and then the `done` frame of a pass
+- **THEN** a `system` message with the id of the pass comes after the assistant message, and it holds the `done` part
+
+#### Scenario: A pass at the start of a turn
+
+- **GIVEN** a list that ends with the user message of a new turn
+- **WHEN** `applyChatFrame` applies the frames of a pass with the trigger `turn-start`
+- **THEN** the divider comes before that user message
+
+#### Scenario: A failed pass
+
+- **WHEN** `applyChatFrame` applies the `running` frame and then the `failed` frame of a pass
+- **THEN** the reply holds the `failed` part, and the list holds no `system` message
+
 ### Requirement: The live path and the reload path give the same messages
 
 A test MUST give one sequence of loop events to one display recorder. The reload path is the display recorder, the stored shape, and the replay. The live path reads the events that the same recorder forwards: `toChatFrame`, then the sub-agent activity tracker, and then `applyChatFrame` for the frame and for each part that the tracker gives. A `message-start` gives the live path the id of the next message. The two paths MUST get the same clock. The two message lists MUST be equal, and the ids of the messages MUST be equal.
@@ -116,7 +139,7 @@ Each known difference MUST have its own test. The tests MUST NOT hide a differen
 - A call that did not finish: the replay gives `incomplete`, and the live message gives no outcome.
 - A call of a sub-agent that did not finish: the replay gives `incomplete` on its entry, and the live entry gives no outcome.
 - An ask with the status `pending` at the end of the turn: the replay gives `aborted`, and the live message keeps `pending`.
-- A compaction: the replay gives a divider message between two assistant messages. The live path gives the same two assistant messages, and the first live message holds the compaction part.
+- A failed compaction: the live reply holds its part, and the replay shows nothing, because no marker exists.
 - A turn that forwards no event: the live user message keeps the id that the client gave it.
 - A round with no streamed text: the replay takes the text of the model reply, and the live path shows no text.
 - The text of two rounds with no part between them: the replay keeps two text parts, and the live message joins them.

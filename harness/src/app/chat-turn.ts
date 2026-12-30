@@ -24,7 +24,7 @@ import { finalText, runLoop, type AgentFinish, type AgentRound, type LoopInbox, 
 import { addChatUsage, hasReportedUsage, type AgentRunUsage } from "../loop/metrics.js";
 import { isTurnCredentialMissing } from "../loop/turn-credentials.js";
 import type { AgentDefinition, EmitFn, LoopMessage } from "../loop/types.js";
-import { syntheticUserMessage, withTurnStart } from "../memory/ai-sdk-message-storage.js";
+import { compactionMarkerOf, syntheticUserMessage, withTurnStart } from "../memory/ai-sdk-message-storage.js";
 import type { ConversationDisplayRecorder } from "../memory/conversation-display-recorder.js";
 import { deriveThreadTitle } from "../memory/derive-thread-title.js";
 import { conversationRecordTurn, createThreadHistory, type ConversationTurn, type TurnClose, type TurnItems } from "../memory/thread-history.js";
@@ -325,8 +325,8 @@ export type TurnTransport = {
     readonly durably: <T>(name: string, write: () => Promise<T>) => Promise<T>;
     /** The key of the group of the turn at an index, thus a write that runs again stores nothing. */
     readonly groupKey?: (index: number) => string;
-    /** Called when the display starts a new assistant message, after a marker. */
-    readonly announce?: (messageId: string) => Promise<void>;
+    /** Called when the display starts a new assistant message, after a marker. `first` is true when the turn showed none before it. */
+    readonly announce?: (messageId: string, first: boolean) => Promise<void>;
     /** Model middleware inside the step of each model call. */
     readonly modelMiddleware?: readonly LanguageModelMiddleware[];
     /** Model middleware inside the step of each request of a pass of the observation log. A pass takes no message of the inbox. */
@@ -445,6 +445,18 @@ export async function runOpenTurn(
                     ...logger.errorFields(appended.error.cause),
                 });
             }
+            if (DBOS.isInWorkflow() && !(await DBOS.patch(TURN_START_ANNOUNCE_PATCH))) return;
+            await transport.announce?.(recorder.assistantMessageId(), true);
+            const marker = round.messages.map(compactionMarkerOf).find((found) => found !== undefined);
+            if (appended.isErr() && marker !== undefined) {
+                // The loop said `done` before this write, and no stored divider can take the place of the live one.
+                const { id, trigger, tokensBefore, durationMs } = marker;
+                await transport.emit({
+                    type: "data-compaction",
+                    source: session.provenance,
+                    data: { id, status: "failed", trigger, tokensBefore, durationMs },
+                });
+            }
             return;
         }
         const author = params.author === undefined ? {} : { author: params.author };
@@ -457,7 +469,7 @@ export async function runOpenTurn(
             ),
         );
         await flush();
-        if (recorder.assistantMessageId() !== assistantBefore) await transport.announce?.(recorder.assistantMessageId());
+        if (recorder.assistantMessageId() !== assistantBefore) await transport.announce?.(recorder.assistantMessageId(), false);
     };
 
     const provider = providerOfThread(deps.provider, prepared.model, turn.threadId, logger);
@@ -592,6 +604,9 @@ export function userTextOf(message: ModelMessage): string {
 
 /** The patch of the passes of the observation log in the body of a turn workflow. */
 const OBSERVATION_LOG_PATCH = "observation-log";
+
+/** The patch of the frames after the write of a turn-start pass in the body of a turn workflow. */
+const TURN_START_ANNOUNCE_PATCH = "turn-start-announce";
 
 /** The patch of post-observation silent memory extraction in the body of a turn workflow. */
 const MEMORY_OBSERVER_EXTRACT_PATCH = "memory-observer-extract";

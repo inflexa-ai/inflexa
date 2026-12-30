@@ -253,6 +253,35 @@ describe("the live path and the replay of one turn", () => {
         expect(presentAt(shown, 1).usage).toEqual(USAGE);
         expect(replayed).toEqual(shown);
     });
+
+    it("gives the same divider between the two assistant messages of a turn that compacts", async () => {
+        const figures = { tokensBefore: 162_000, durationMs: 21_000 };
+        const pair: ModelMessage[] = [syntheticUserMessage("Reply with the summary."), { role: "assistant", content: "The user compares two groups." }];
+        const exchange = pair.map((message) => markCompactionExchange(message, "c-1"));
+        const rounds: Round[] = [
+            round([{ type: "text-delta", text: "before" }]),
+            {
+                events: [{ type: "data-compaction", source: ROOT, data: { id: "c-1", status: "running", tokensBefore: figures.tokensBefore } }],
+                model: exchange,
+            },
+            {
+                events: [{ type: "data-compaction", source: ROOT, data: { id: "c-1", status: "done", ...figures } }],
+                model: [summaryMarkerMessage("The user compares two groups.", { kind: "summary", id: "c-1", ...figures })],
+            },
+            round([{ type: "text-delta", text: "after" }]),
+        ];
+        const compaction = { type: "data-compaction", id: "c-1", status: "done", ...figures } satisfies MessagePart;
+
+        const { shown, replayed } = await bothPaths(rounds);
+
+        expect(replayed.map((message) => message.parts)).toEqual([
+            [{ type: "text", text: USER_TEXT }],
+            [{ type: "text", text: "before" }],
+            [compaction],
+            [{ type: "text", text: "after" }],
+        ]);
+        expect(shown).toEqual(replayed);
+    });
 });
 
 // Each test below pins one difference that the two paths have today. A change that removes a difference changes its test.
@@ -302,39 +331,19 @@ describe("the known differences between the live path and the replay", () => {
         expect(presentAt(replayed, 1).parts).toEqual([{ type: "data-ask", ...ASK, status: "aborted" }]);
     });
 
-    it("a compaction: the replay gives a divider between the two assistant messages, and the first live message holds the part", async () => {
-        const figures = { tokensBefore: 162_000, durationMs: 21_000 };
-        const pair: ModelMessage[] = [syntheticUserMessage("Reply with the summary."), { role: "assistant", content: "The user compares two groups." }];
-        const exchange = pair.map((message) => markCompactionExchange(message, "c-1"));
-        const rounds: Round[] = [
-            round([{ type: "text-delta", text: "before" }]),
-            {
-                events: [{ type: "data-compaction", source: ROOT, data: { id: "c-1", status: "running", tokensBefore: figures.tokensBefore } }],
-                model: exchange,
-            },
-            {
-                events: [{ type: "data-compaction", source: ROOT, data: { id: "c-1", status: "done", ...figures } }],
-                model: [summaryMarkerMessage("The user compares two groups.", { kind: "summary", id: "c-1", ...figures })],
-            },
-            round([{ type: "text-delta", text: "after" }]),
+    it("a failed compaction: the live reply holds its part, and the replay shows nothing", async () => {
+        const failed = { type: "data-compaction", id: "c-1", status: "failed", tokensBefore: 162_000 } satisfies MessagePart;
+        const { type, ...data } = failed;
+        const rounds = [
+            round([
+                { type: "text-delta", text: "before" },
+                { type, source: ROOT, data },
+            ]),
         ];
-        const compaction = { type: "data-compaction", id: "c-1", status: "done", ...figures } satisfies MessagePart;
 
         const { shown, replayed } = await bothPaths(rounds);
-
-        // The loop emits `done` before the marker round, thus `done` replaces `running` in the first message.
-        expect(shown.map((message) => message.parts)).toEqual([
-            [{ type: "text", text: USER_TEXT }],
-            [{ type: "text", text: "before" }, compaction],
-            [{ type: "text", text: "after" }],
-        ]);
-        expect(replayed.map((message) => message.role)).toEqual(["user", "assistant", "system", "assistant"]);
-        expect(replayed.filter((message) => message.role !== "system").map((message) => message.id)).toEqual(shown.map((message) => message.id));
-        expect(replayed.slice(1).map((message) => message.parts)).toEqual([
-            [{ type: "text", text: "before" }],
-            [compaction],
-            [{ type: "text", text: "after" }],
-        ]);
+        expect(presentAt(shown, 1).parts).toEqual([{ type: "text", text: "before" }, failed]);
+        expect(presentAt(replayed, 1).parts).toEqual([{ type: "text", text: "before" }]);
     });
 
     it("a round that streamed no text: the replay takes the text of the model reply, and the live path shows none", async () => {
