@@ -43,7 +43,7 @@
     "dependencies": {
         "@clack/core": "1.4.3",
         "@clack/prompts": "^1.7.0",
-        "@inflexa-ai/harness": "^0.70.0",
+        "@inflexa-ai/harness": "0.71.0",
         "@inflexa-ai/prov-kernel": "^0.14.0",
         "@inflexa-ai/tsprov": "0.7.0",
         "@opentelemetry/api": "^1.9.1",
