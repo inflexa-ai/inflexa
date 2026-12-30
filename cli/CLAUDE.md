@@ -37,13 +37,19 @@ bun run typecheck    # inflexa-typecheck (typecheck.config.ts)
 bun run lint         # Run oxlint (oxlint.config.ts)
 bun run format       # Format all of src/
 bun run docs:gen     # Generate the CLI reference package (dist-docs/, untracked)
-bun run test         # bun test — the whole suite in one process, exactly what CI runs
+bun run test         # bun test — the whole suite in one process
 ```
 
 The suite is plain `bun test`. It runs in one process, each test file shares that
 process, and it takes about 60 seconds and less than 1 GiB. The arguments pass
 straight through, for example `bun run test src/lib/test/lock.test.ts`, `-t <name>`, and
 `--watch`.
+
+CI runs the suite in two parts, each with
+`bun test --parallel=4 --no-isolate --shard=<part>/2 --timings=test-timings.json`. The
+same options without `--shard` give the fastest full run on your machine. The files of a
+worker share one process, as in `bun test`. Each worker has its own sandbox, its own
+database, and its own ports, because `src/test_support/preload.ts` runs in each process.
 
 **`[test].preload` in `bunfig.toml` must never get
 `"@opentui/solid/runtime-plugin-support"` again.** Its catch-all `onResolve` leaks
