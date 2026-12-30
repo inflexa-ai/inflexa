@@ -143,8 +143,8 @@ async function seedStepOutput(): Promise<void> {
     }
 }
 
-async function record(fileKey: string | null, version = "v"): Promise<void> {
-    (await recordStoredFiles(pool, PLACE, [{ path: STEP_PATH, version, sizeBytes: 9, fileKey }]))._unsafeUnwrap();
+async function record(fileKey: string | null, version = "v", place = PLACE): Promise<void> {
+    (await recordStoredFiles(pool, place, [{ path: STEP_PATH, version, sizeBytes: 9, fileKey }]))._unsafeUnwrap();
 }
 
 async function stepWords(fileKey: string): Promise<void> {
@@ -506,7 +506,7 @@ describe("a record of stored files and another transaction", () => {
         await know("k1");
         await leave("src1", "k1");
 
-        await whileItWaits(lockRow("cortex_file_notes"), () => record("k1"), lockRow("cortex_left_files"));
+        await whileItWaits(lockRow("cortex_file_notes"), () => record("k1", "v", { ...PLACE, folder: "" }), lockRow("cortex_left_files"));
 
         expect(await keysIn("cortex_left_files")).toEqual([]);
     });

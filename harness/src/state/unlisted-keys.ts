@@ -17,8 +17,8 @@
  * 6. the left files, by `file_key COLLATE "C"`, then by index root
  * 7. the kept keys, by `file_key COLLATE "C"`, then by index root
  *
- * - A look takes 2, 3, 6, and 7. It deletes the left files of its listed keys before it writes those of the keys that
- *   left. A key that leaves is listed until the look commits, thus {@link eraseGoneKeys} takes nothing of it.
+ * - A look takes 2, 3, 6, and 7. It deletes the left files of the keys that it lists outside of the output folders before it
+ *   writes those of the keys that left. A key that leaves is listed until the look commits, thus {@link eraseGoneKeys} takes nothing of it.
  * - `recordStoredFiles` takes 1, 2, 3, 4, 6, and 7.
  * - `writeDownloads` takes its advisory locks, then 2, 5, and 7.
  * - A removal of a drive takes 2, 4, 5, and 6, then 3 and 7 by cascade. Its lock of the profile row stops each other
