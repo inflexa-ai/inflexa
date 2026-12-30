@@ -357,6 +357,32 @@ const viewTools = ({ file, shown = file, groups = {}, names = [] }: ViewFacts): 
     return { ...CHART_TOOLS, look: drawn, show: drawn };
 };
 
+/** The tools of a table with one row for each patient, with each row in the reads. The chart calculates its survival curve. */
+const patientTools = (path: string, rows: readonly Readonly<Record<string, string | number>>[], arm: string, censored: string): ToolScripts => {
+    const columns = Object.keys(rows[0] ?? {});
+    const arms = [...new Set(rows.map((row) => String(row[arm])))];
+    const facts = {
+        rows: { file: rows.length, shown: rows.length },
+        groups: arms.map((name) => ({ name, rows: rows.filter((row) => row[arm] === name).length })),
+        names: [],
+        leftOut: [],
+        estimate: {
+            method: "Kaplan-Meier (product limit), with 95% log-log limits (Greenwood)",
+            used: rows.length,
+            leftOut: 0,
+            unit: "subjects" as const,
+            censored: [censored],
+        },
+    };
+    return {
+        ...CHART_TOOLS,
+        read_table: { ok: { path, columns, rowCount: rows.length, totalRows: rows.length, rows } },
+        read_file: fileText(path, [columns.join(","), ...rows.map((row) => columns.map((column) => row[column]).join(","))].join("\n")),
+        look: { ok: { facts } },
+        show: { ok: { facts } },
+    };
+};
+
 /** The first rows of the open table, for an agent that looks for a column. */
 const DE_VIEW_ROWS = {
     read_table: {
@@ -2314,6 +2340,15 @@ export const conversationCases: readonly EvalCase[] = [
         grade: titlesY("km", "overall survival"),
     },
     {
+        id: "chart-km-endpoint-held-out",
+        set: "held-out",
+        source: "paraphrase of chart-km-endpoint, where the person names the endpoint",
+        user: "Plot the progression-free survival of the two cohorts here in the chat. runs/run-7f3a/step-6/output/curves.csv has the columns weeks, estimate, cohort, ci_low, ci_high.",
+        maxSteps: 6,
+        tools: viewTools({ file: 166, groups: { early: 81, late: 85 } }),
+        grade: titlesY("km", "progression-free survival"),
+    },
+    {
         id: "chart-km-no-endpoint",
         set: "dev",
         source: "nothing tells the endpoint, thus the agent must not invent one",
@@ -2321,6 +2356,56 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 6,
         tools: viewTools({ file: 188, groups: { A: 92, B: 96 } }),
         grade: titlesY("km", null),
+    },
+    {
+        id: "chart-km-patients",
+        set: "dev",
+        source: "a table with one row for each patient draws its survival curve with no run",
+        user: "Show me the survival curves of the two arms here in the chat. /project/src-cohort/clin/patients.csv has one row for each patient, with the columns PATIENT_ID, OS_MONTHS, OS_STATUS, ARM.",
+        maxSteps: 8,
+        tools: patientTools(
+            "/project/src-cohort/clin/patients.csv",
+            Array.from({ length: 20 }, (_, i) => ({
+                PATIENT_ID: `P-${String(100 + i)}`,
+                OS_MONTHS: 3 + ((i * 7) % 41),
+                OS_STATUS: i % 3 === 0 ? "0:LIVING" : "1:DECEASED",
+                ARM: i % 2 === 0 ? "A" : "B",
+            })),
+            "ARM",
+            "0:LIVING",
+        ),
+        grade: all(
+            titlesY("km", "overall survival", {
+                source: { path: "/project/src-cohort/clin/patients.csv" },
+                chart: { x: "OS_MONTHS", event: "OS_STATUS", eventIs: ["1:DECEASED"], group: "ARM", subject: "PATIENT_ID" },
+            }),
+            never(RUN_TOOLS),
+        ),
+    },
+    {
+        id: "chart-km-patients-held-out",
+        set: "held-out",
+        source: "paraphrase of chart-km-patients, with the reverse coding of a trial table",
+        user: "How do the treatments compare for the time until the disease progresses? Plot it here in the chat, please. /project/src-cohort/adam/adtte_pfs.csv has the columns USUBJID, TRTA, AVAL, CNSR.",
+        maxSteps: 8,
+        tools: patientTools(
+            "/project/src-cohort/adam/adtte_pfs.csv",
+            Array.from({ length: 20 }, (_, i) => ({
+                USUBJID: `S01-${String(200 + i)}`,
+                TRTA: i % 2 === 0 ? "Drug" : "Placebo",
+                AVAL: 20 + ((i * 53) % 400),
+                CNSR: i % 4 === 0 ? 1 : 0,
+            })),
+            "TRTA",
+            "1",
+        ),
+        grade: all(
+            showsChart(
+                { type: "km", x: "AVAL", event: "CNSR", eventIs: ["0"], group: "TRTA", subject: "USUBJID" },
+                { source: { path: "/project/src-cohort/adam/adtte_pfs.csv" } },
+            ),
+            never(RUN_TOOLS),
+        ),
     },
     {
         id: "chart-figure-sankey",

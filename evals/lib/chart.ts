@@ -32,7 +32,10 @@ const isViewOf = (view: FileView | undefined, path: string, expected: Expected):
 
 function anyChart(tools: readonly string[], chart: Expected, view: Expected): Grader {
     return (trial) => {
-        const views = callsOf(trial, tools).flatMap(viewsOf);
+        // `look` draws the chart of a view in each form, and `show` draws none in the form of a table.
+        const views = callsOf(trial, tools).flatMap((call) =>
+            viewsOf(call).filter((one) => call.tool === "look" || one.kind !== "table" || one.form !== "table"),
+        );
         const pass = views.some((one) => one.kind === "table" && one.chart !== null && holds(one, { ...view, chart }));
         return { pass, detail: `the views of ${tools.join(" and ")}: ${JSON.stringify(views)}` };
     };
@@ -65,15 +68,17 @@ export function opensBeside(paths: readonly [string, string], beside: "apart" | 
     };
 }
 
-/** The last chart of the type that the person gets has the title of its y, or none with null. */
-export function titlesY(type: string, title: string | null): Grader {
+/** The last chart of the type that the person gets has the title of its y, or none with null, in a view with the members of `view`. */
+export function titlesY(type: string, title: string | null, view: Expected = {}): Grader {
     return (trial) => {
         const charts = callsOf(trial, ["show"])
             .flatMap(viewsOf)
-            .flatMap((view) => (view.kind === "table" && view.chart?.type === type ? [view] : []));
-        const drawn = charts.at(-1)?.axes.y.title ?? null;
-        const pass = charts.length > 0 && (title === null ? drawn === null : drawn !== null && drawn.toLowerCase().includes(title.toLowerCase()));
-        return { pass, detail: `${String(charts.length)} charts of the type ${type}, and the title of y is ${JSON.stringify(drawn)}` };
+            .flatMap((one) => (one.kind === "table" && one.form !== "table" && one.chart?.type === type ? [one] : []));
+        const last = charts.at(-1);
+        const drawn = last?.axes.y.title ?? null;
+        const pass =
+            last !== undefined && holds(last, view) && (title === null ? drawn === null : drawn !== null && drawn.toLowerCase().includes(title.toLowerCase()));
+        return { pass, detail: `${String(charts.length)} charts of the type ${type}, and the last one is ${JSON.stringify(last)}` };
     };
 }
 
