@@ -155,6 +155,11 @@ jobs:
         with:
           bun-version-file: .bun-version
 
+      # Bun links each package from its cache, and a link cannot go to another drive. The home folder
+      # is on C:, and the repository and the folder of the runner are on D:.
+      - name: Keep the cache of Bun on the drive of the repository
+        run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -166,7 +171,7 @@ jobs:
           bun run harness:local
 
       - name: Run tests
-        run: bun test src/db src/lib/test/paths.test.ts src/lib/test/source_entry.test.ts src/modules/staging src/modules/project/test/file_keys.test.ts src/server/routes/test/sources_win32.test.ts
+        run: bun test --parallel=4 --no-isolate --timings=test-timings.json src/db src/lib/test/paths.test.ts src/lib/test/source_entry.test.ts src/modules/staging src/modules/project/test/file_keys.test.ts src/server/routes/test/sources_win32.test.ts
 
   harness-part:
     name: test (harness, part ${{ matrix.part }})
