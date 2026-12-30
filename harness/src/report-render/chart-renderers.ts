@@ -385,6 +385,11 @@ function scaledAxes(axes: unknown, scale: number): unknown {
     const axis = { ...axisFields };
     if (typeof axis.nameGap === "number") axis.nameGap = axis.nameGap * scale;
     if (typeof axis.offset === "number") axis.offset = axis.offset * scale;
+    const axisLabel = parseUnknownRecord(axis.axisLabel);
+    if (axisLabel !== undefined && typeof axisLabel.fontSize === "number") axis.axisLabel = { ...axisLabel, fontSize: axisLabel.fontSize * scale };
+    const nameTextStyle = parseUnknownRecord(axis.nameTextStyle);
+    if (nameTextStyle !== undefined && typeof nameTextStyle.fontSize === "number")
+        axis.nameTextStyle = { ...nameTextStyle, fontSize: nameTextStyle.fontSize * scale };
     return axis;
 }
 
@@ -759,11 +764,41 @@ export function exportOption(option: Record<string, unknown>, textPx: number, wi
     if (gridFields !== undefined && gridFields.containLabel === true) {
         // The legacy containment holds the labels alone, and a name at the edge of a short export is cut.
         out.grid = { ...gridFields, containLabel: false, outerBoundsMode: "auto", outerBoundsContain: "all" };
+    } else if (!Array.isArray(out.grid) && hasRotatedCategoryAxis(out.xAxis)) {
+        // Rotated x-axis labels extend past `left: "10%"` unless ECharts fits the grid box inside the canvas.
+        out.grid = { ...gridFields, outerBoundsMode: "same", outerBoundsContain: "all" };
     }
     if (holdsBottomLegend(out)) {
         const grid = parseUnknownRecord(out.grid) ?? {};
-        out.grid = { ...grid, outerBoundsMode: "auto", outerBounds: { left: 0, right: 0, top: 0, bottom: Math.round(textPx * LEGEND_BAND_LINES) } };
+        const mode = typeof grid.outerBoundsMode === "string" ? grid.outerBoundsMode : "auto";
+        let legendPx = Math.round(textPx * LEGEND_BAND_LINES);
+        if (mode === "same") {
+            const needed = legendBand(legendLines(out, textPx, widthPx), textPx);
+            const maxLegendPx = Math.floor(heightPx * (1 - PANEL_MIN_SHARE));
+            if (needed > maxLegendPx) {
+                out.legend = { ...parseUnknownRecord(out.legend), type: "scroll" };
+                legendPx = Math.min(legendBand(1, textPx), maxLegendPx);
+            } else {
+                legendPx = needed;
+            }
+        }
+        const next: Record<string, unknown> = {
+            ...grid,
+            outerBoundsMode: mode,
+            outerBounds: { left: 0, right: 0, top: 0, bottom: legendPx },
+        };
+        if (mode === "same") next.bottom = legendPx;
+        out.grid = next;
     }
     if (holdsFacetLegend(out)) facetOverLegend(out, textPx, widthPx, heightPx);
     return out;
+}
+
+function hasRotatedCategoryAxis(axes: unknown): boolean {
+    const list = Array.isArray(axes) ? axes : [axes];
+    return list.some((axis) => {
+        const fields = parseUnknownRecord(axis);
+        const rotate = parseUnknownRecord(fields?.axisLabel)?.rotate;
+        return fields?.type === "category" && typeof rotate === "number" && rotate !== 0;
+    });
 }

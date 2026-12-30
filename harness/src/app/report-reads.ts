@@ -44,7 +44,7 @@ export type ReportReadsDeps = {
     readonly versions: Pick<ReportVersionStore, "getThreadView">;
     readonly makeResolver: (scope: ReportResolverScope) => Promise<ReferenceResolver>;
     readonly readAccess: ReadAccess;
-    readonly resolveAsset?: ResolveReportAsset;
+    readonly resolveAsset: ResolveReportAsset;
     readonly logger?: Logger;
 };
 

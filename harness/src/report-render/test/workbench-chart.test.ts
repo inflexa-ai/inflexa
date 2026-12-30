@@ -10,7 +10,7 @@ import { renderChartSvg } from "../chart-export.js";
 import { deriveView } from "../derive-view.js";
 import { CHART_PALETTE, chartPageSize, MUTED_CHART_COLOR } from "../design.js";
 import { BELOW_RESOLUTION_SYMBOL } from "../figures/dense.js";
-import type { ChartRow, EchartOption } from "../chart.js";
+import { isGuideCarrier, type ChartRow, type EchartOption } from "../chart.js";
 import { viewTable, type ChartView, type ViewTable } from "../view-rows.js";
 import { workbenchChart, type WorkbenchChart } from "../workbench-chart.js";
 import { optionArray, optionAt, optionList, pointRows, seriesOf } from "./options.js";
@@ -388,7 +388,7 @@ describe("the colors of a volcano plot", () => {
         workbenchChart(viewOf(chart, more), { table: TABLE, trees: {} }, PAGE)._unsafeUnwrap();
     const guidesOf = ({ option }: WorkbenchChart): unknown[] =>
         seriesOf(option)
-            .filter(({ id }) => id === undefined)
+            .filter(({ id }) => id === undefined || isGuideCarrier(id))
             .flatMap(({ markLine }) => optionList(parseUnknownRecord(markLine)?.data ?? []))
             .map((line) => [parseUnknownRecord(line)?.xAxis, parseUnknownRecord(line)?.yAxis]);
     const refusalOf = (chart: TableInput["chart"], rows: readonly ChartRow[]): string =>

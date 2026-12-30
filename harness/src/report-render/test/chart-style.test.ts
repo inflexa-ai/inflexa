@@ -6,7 +6,7 @@ import { parseHTML } from "linkedom";
 
 import type { ChartBlock } from "../../contracts/report-blocks.js";
 import { chartSvg } from "../block-picture.js";
-import { drawableOption } from "../chart-draw.js";
+import { drawableOption, formatChartTemplate } from "../chart-draw.js";
 import { loadChartRuntime, renderChartSvg } from "../chart-export.js";
 import { DEFAULT_CHART_OPTS, deriveChart, type EchartOption } from "../chart.js";
 import { CHART_EXPORT_SIZES, CHART_FONT_STACK, CHART_INK, chartDocumentSize, chartPageSize, DARK_CHART_STYLE, ECHARTS_DARK_THEME_NAME } from "../design.js";
@@ -129,5 +129,35 @@ describe("the option of a style", () => {
         expect(svg).toContain(`fill="${CHART_INK}"`);
         expect(svg).toContain(CHART_FONT_STACK);
         expect(svg).not.toContain("Inter");
+    });
+
+    it("keeps literal $& and template braces in tooltip and mark labels", () => {
+        expect(formatChartTemplate("{b}<br/>{a}: {c}", { seriesName: "S$&1{b}", name: "A$&B", value: "$&<x>" }, true)).toBe(
+            "A$&amp;B<br/>S$&amp;1{b}: $&amp;&lt;x&gt;",
+        );
+        expect(formatChartTemplate("{b}", { dataType: "edge", name: "0 > 1", data: { name: "Alpha > Beta" } }, true)).toBe("Alpha &gt; Beta");
+        const graphDrawn = drawableOption(
+            { series: [{ type: "graph", data: [], links: [{ source: 0, target: 1, name: "Alpha > Beta", tooltip: { formatter: "{b}" } }] }] },
+            DARK_CHART_STYLE,
+        );
+        const linkTooltip = optionOf(optionOf(optionList(optionOf(optionList(graphDrawn.series)[0]).links)[0]).tooltip);
+        expect(typeof linkTooltip.formatter).toBe("function");
+        const svg = renderChartSvg(
+            echarts,
+            {
+                xAxis: { type: "value" },
+                yAxis: { type: "value" },
+                series: [
+                    {
+                        type: "scatter",
+                        name: "S$&1{b}",
+                        markLine: { data: [{ yAxis: 1, label: { show: true, formatter: "cut $& {b}" } }] },
+                        data: [[1, 1]],
+                    },
+                ],
+            },
+            CHART_EXPORT_SIZES.double,
+        )._unsafeUnwrap();
+        expect(svg).toContain("cut $&amp; {b}");
     });
 });

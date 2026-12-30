@@ -18,6 +18,7 @@ import { imageBox } from "../../../report-render/figure-image.js";
 import { readAccessOver } from "../../../workspace/__fixtures__/read-access.js";
 import { readToolResultImages } from "../../define-tool.js";
 import { memorySession, sessionContext, type MemorySession } from "../__fixtures__/session.js";
+import { resolveReportAssetFromInstallation } from "../../../report-render/asset-lookup.js";
 import { createLookAtBlockTool, LOOK_BLOCK_LIMIT, type LookAtBlockResult } from "../look-at-block.js";
 import { createPreviewReportTool } from "../preview-report.js";
 
@@ -76,7 +77,12 @@ beforeAll(async () => {
 
 afterAll(() => rm(root, { recursive: true, force: true }));
 
-const over = ({ gateway }: MemorySession) => ({ gateway, makeResolver: () => Promise.resolve(createFixtureResolver()), readAccess: readAccessOver(root) });
+const over = ({ gateway }: MemorySession) => ({
+    gateway,
+    makeResolver: () => Promise.resolve(createFixtureResolver()),
+    readAccess: readAccessOver(root),
+    resolveAsset: resolveReportAssetFromInstallation,
+});
 
 async function look(session: MemorySession, ...blockIds: string[]): Promise<LookAtBlockResult> {
     return (await createLookAtBlockTool(over(session)).execute({ blockIds }, sessionContext("t1").ctx))._unsafeUnwrap();

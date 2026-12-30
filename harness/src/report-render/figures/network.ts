@@ -252,8 +252,10 @@ function deriveNetwork(block: ChartBlock, rows: readonly ChartRow[], context: Fi
         links: edges.map(({ from, to, weight }) => ({
             source: from,
             target: to,
+            name: weight === undefined ? `${nodes[from]?.name ?? ""} > ${nodes[to]?.name ?? ""}` : undefined,
             value: weight,
             lineStyle: { width: weight === undefined ? 1 : rounded(scaled(weight, weights, EDGE_WIDTH_PX)) },
+            tooltip: weight === undefined ? NAME_TOOLTIP : undefined,
         })),
         [SERIES_ROWS_MEMBER]: nodes.map((node) => Uint32Array.from(node.rows)),
         [SERIES_LINKS_MEMBER]: edges.map((edge) => Uint32Array.from(edge.rows)),

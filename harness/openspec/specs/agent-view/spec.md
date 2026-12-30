@@ -184,7 +184,7 @@ Another sheet and another image MUST start with no state of the open one, but th
 
 ### Requirement: The first view of a call is the one that the agent shows now
 
-The live view of the first view of a call MUST hold an `update`: the members that the agent named, and the ones that a named one ends. An `update` with no member shows the file and changes nothing. A live view of each other view MUST have no `update`: the person opens it from its card. The harness MUST NOT say in what tab a view opens, because the app decides that.
+The live view of the first view of a call MUST hold an `update`: the members that the agent named, and the ones that a named one ends. An `update` with no member shows the file and changes nothing. A live view of each other view MUST have no `update`: the person opens it from its card. The one exception is the second view inside `beside` on the live view of the first card, which holds its own `update`. The harness MUST NOT say in what tab a view opens, because the app decides that.
 
 An `update` MUST have the members of the kind of its view, with no default. A member of another kind, a selection, and a selected region MUST NOT be in it. When only the `update` is wrong, a reader MUST read it as absent and keep the view.
 

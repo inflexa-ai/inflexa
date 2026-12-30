@@ -249,4 +249,28 @@ describe("the rows with no category", () => {
             ["No group", 5.5],
         ]);
     });
+
+    it("keeps ungrouped rows in an overlaid histogram and drops empty color cells in a report scatter", () => {
+        const hist = reportOf({ chartType: "histogram", encoding: { x: "value", group: "batch" } }, [
+            { value: 1, batch: "b1" },
+            { value: 2, batch: "b1" },
+            { value: 1.5 },
+        ]);
+        const histSeries = seriesOf(hist);
+        expect(histSeries).toHaveLength(2);
+        expect(histSeries[1]?.name).toBeUndefined();
+        expect(histSeries[1]?.barGap).toBe("-100%");
+        expect(histSeries[1]?.data).toEqual([
+            [1.1666666666666665, 0],
+            [1.5, 1],
+            [1.8333333333333333, 0],
+        ]);
+
+        const scatter = reportOf({ chartType: "scatter", encoding: { x: "value", y: "value", color: "batch" } }, [
+            { value: 1, batch: 2 },
+            { value: 3, batch: "" },
+            { value: 4 },
+        ]);
+        expect(seriesOf(scatter)[0]?.data).toEqual([[1, 1, 2]]);
+    });
 });

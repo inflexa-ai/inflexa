@@ -32,6 +32,7 @@ import { createPreviewReportTool } from "../preview-report.js";
 import { createRecordVersionTool, type RecordVersionResult } from "../record-version.js";
 import { readAccessOver } from "../../../workspace/__fixtures__/read-access.js";
 import { memorySession, sessionContext } from "../__fixtures__/session.js";
+import { resolveReportAssetFromInstallation } from "../../../report-render/asset-lookup.js";
 import { createLookAtBlockTool } from "../look-at-block.js";
 
 const ANALYSIS_ID = "analysis-001";
@@ -178,7 +179,12 @@ function ctxForThread(threadId: string): ToolContext {
 
 /** Look at the chart of `docWithChart`. */
 async function look(gateway: ReportSessionStateGateway, threadId: string, root: string): Promise<void> {
-    const tool = createLookAtBlockTool({ gateway, makeResolver: () => Promise.resolve(createFixtureResolver()), readAccess: readAccessOver(root) });
+    const tool = createLookAtBlockTool({
+        gateway,
+        makeResolver: () => Promise.resolve(createFixtureResolver()),
+        readAccess: readAccessOver(root),
+        resolveAsset: resolveReportAssetFromInstallation,
+    });
     const looked = (await tool.execute({ blockIds: ["ch1"] }, ctxForThread(threadId)))._unsafeUnwrap();
     if (looked.outcome !== "looked") throw new Error(looked.outcome);
 }

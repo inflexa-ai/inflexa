@@ -58,8 +58,7 @@ export type LookAtBlockToolDeps = {
     readonly gateway: ReportSessionStateGateway;
     readonly makeResolver?: (scope: ReportResolverScope) => Promise<ReferenceResolver>;
     readonly readAccess: ReadAccess;
-    /** The lookup of the picture library and of its fonts. Absent, the installation of the harness gives them. */
-    readonly resolveAsset?: ResolveReportAsset;
+    readonly resolveAsset: ResolveReportAsset;
     readonly logger?: Logger;
 };
 

@@ -3,7 +3,8 @@ import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock, ChartComposition, ChartTransform } from "../../contracts/report-blocks.js";
-import { deriveChartOption, deriveChart, transformColumn, type ChartRow, type EchartOption } from "../chart.js";
+import { deriveChartOption, deriveChart, GUIDE_CARRIER_ID, transformColumn, type ChartRow, type EchartOption } from "../chart.js";
+import { loadChartRuntime } from "../chart-export.js";
 import { MANHATTAN_P_THRESHOLD, VOLCANO_EFFECT_THRESHOLD, VOLCANO_P_THRESHOLD } from "../chart-presets.js";
 import { exportOption } from "../chart-renderers.js";
 import {
@@ -1179,8 +1180,12 @@ describe("the preset expansion", () => {
         expect(asArr(up.data)[0]).toEqual({ value: [2.94, 3], name: "CA9" });
         const names = asObj(asArr(option.series).at(-1));
         expect([names.name, asArr(names.data).map((item) => asObj(item).name)]).toEqual([POINT_NAMES, ["CA9"]]);
-        // The up category holds a point, thus it carries the guides and the empty down category does not.
-        expect(asArr(asObj(up.markLine).data)).toEqual([
+        // The guide lines ride their own silent series, thus hiding the first legend entry keeps them visible.
+        const guides = asArr(option.series)
+            .map(asObj)
+            .find((entry) => entry.id === GUIDE_CARRIER_ID);
+        if (guides === undefined) throw new Error("expected a guide carrier series");
+        expect(asArr(asObj(guides.markLine).data)).toEqual([
             {
                 yAxis: -Math.log10(VOLCANO_P_THRESHOLD),
                 label: { show: true, position: "insideEndTop", formatter: `p ${VOLCANO_P_THRESHOLD}`, color: CHART_INK },
@@ -1221,9 +1226,11 @@ describe("the preset expansion", () => {
     it("derives a manhattan with the genome-wide and the suggestive guide lines and one series per chromosome", () => {
         const option = derive(chartBlock("manhattan", { x: "position", y: "p", group: "chrom" }), rows);
         const series = asArr(option.series);
-        // The chromosome names ride one series after the points.
-        expect(series.map((entry) => asObj(entry).name)).toEqual(["1", "2", "Chromosome names"]);
-        expect(asArr(asObj(asObj(series[0]).markLine).data)).toEqual([
+        const guideSeries = series.map(asObj).find((entry) => entry.id === GUIDE_CARRIER_ID);
+        if (guideSeries === undefined) throw new Error("expected a guide carrier series");
+        // The chromosome names ride one series after the points, and the silent guide carrier has no name.
+        expect(series.filter((entry) => asObj(entry).id !== GUIDE_CARRIER_ID).map((entry) => asObj(entry).name)).toEqual(["1", "2", "Chromosome names"]);
+        expect(asArr(asObj(guideSeries.markLine).data)).toEqual([
             // The genome-wide label sits under its line, clear of the lead names above it.
             { yAxis: -Math.log10(MANHATTAN_P_THRESHOLD), label: { show: true, position: "insideEndTop", formatter: "p 5e-8", color: CHART_INK } },
             { yAxis: 5, label: { show: false } },
@@ -1260,7 +1267,12 @@ describe("the volcano classification", () => {
 
     it("gives three series, and it mutes the null series alone", () => {
         const series = asArr(derive(chartBlock("volcano", { x: "lfc", y: "p", label: "gene" }), rows).series);
-        expect(series.map((entry) => asObj(entry).name)).toEqual(["Down (1)", "Up (1)", "Below a threshold (3)", POINT_NAMES]);
+        expect(series.filter((entry) => asObj(entry).id !== GUIDE_CARRIER_ID).map((entry) => asObj(entry).name)).toEqual([
+            "Down (1)",
+            "Up (1)",
+            "Below a threshold (3)",
+            POINT_NAMES,
+        ]);
         expect(asObj(asObj(series[0]).itemStyle).color).toBe(CHART_PALETTE[0]);
         expect(asObj(asObj(series[1]).itemStyle).color).toBe(CHART_PALETTE[1]);
         expect(asObj(asObj(series[2]).itemStyle).color).toBe(MUTED_CHART_COLOR);
@@ -1284,8 +1296,10 @@ describe("the volcano classification", () => {
         expect(names(series[1])).toEqual(["BIGP"]);
         expect(names(series[0])).toEqual([]);
         expect(names(series[2])).toEqual(["CA9", "TP53", "ACTB", "ONLINE"]);
-        // The guides read the same pair, thus the split lands on the drawn lines.
-        expect(asArr(asObj(asObj(series[1]).markLine).data)).toEqual([
+        // The guides ride their own silent series, so hiding the first legend series keeps them drawn.
+        const guides = series.map(asObj).find((entry) => entry.id === GUIDE_CARRIER_ID);
+        if (guides === undefined) throw new Error("expected a guide carrier series");
+        expect(asArr(asObj(guides.markLine).data)).toEqual([
             { yAxis: -Math.log10(0.5), label: { show: true, position: "insideEndTop", formatter: "p 0.5", color: CHART_INK } },
             { xAxis: -3, label: { show: false } },
             { xAxis: 3, label: { show: false } },
@@ -1295,9 +1309,12 @@ describe("the volcano classification", () => {
     it("keeps the guides off an empty classified series", () => {
         const block: ChartBlock = { ...chartBlock("volcano", { x: "lfc", y: "p" }), thresholds: { significance: 0.5, effect: 3 } };
         const series = asArr(derive(block, rows).series);
-        // The down category holds no row, thus the guides ride the first category that draws a point.
+        // The guides ride their own silent series rather than a legend-toggleable category series.
+        const guides = series.map(asObj).find((entry) => entry.id === GUIDE_CARRIER_ID);
+        if (guides === undefined) throw new Error("expected a guide carrier series");
         expect("markLine" in asObj(series[0])).toBe(false);
-        expect(asArr(asObj(asObj(series[1]).markLine).data).length).toBe(3);
+        expect("markLine" in asObj(series[1])).toBe(false);
+        expect(asArr(asObj(guides.markLine).data).length).toBe(3);
     });
 
     it("refuses a thresholds member beside a chart type that reads none", () => {
@@ -1535,9 +1552,85 @@ describe("the chart text", () => {
         const series = asArr(derive(composedBlock(threeGuides), nsFirst).series);
         expect(asObj(series[0]).name).toBe("ns");
         expect(asObj(series[0]).itemStyle).toEqual({ color: MUTED_CHART_COLOR });
-        // The runtime strokes a guide in the item color of its carrier, thus a muted carrier greys each guide.
+        // The guides ride a silent carrier series, thus hiding the first legend entry keeps them visible.
+        const guides = series.map(asObj).find((entry) => entry.id === GUIDE_CARRIER_ID);
+        if (guides === undefined) throw new Error("expected a guide carrier series");
         expect("markLine" in asObj(series[0])).toBe(false);
-        expect(asArr(asObj(asObj(series[1]).markLine).data).length).toBe(3);
+        expect("markLine" in asObj(series[1])).toBe(false);
+        expect(asArr(asObj(guides.markLine).data).length).toBe(3);
+    });
+
+    it("keeps the guide lines drawn in the SVG when the first legend series is hidden", async () => {
+        const option = derive(
+            composedBlock({
+                series: [{ form: "scatter", encoding: { x: "lfc", y: "p", group: "sig" } }],
+                annotations: [{ kind: "reference-line", axis: "y", value: 0.5 }],
+            }),
+            [
+                { gene: "A", lfc: 1, p: 0.2, sig: "first" },
+                { gene: "B", lfc: 2, p: 0.8, sig: "second" },
+            ],
+        );
+        const runtime = await loadChartRuntime();
+        const chart = runtime.init(null, undefined, { renderer: "svg", ssr: true, width: 400, height: 300 });
+        try {
+            chart.setOption({ ...option, animation: false, legend: { ...asObj(option.legend), selected: { first: false } } });
+            expect(chart.renderToSVGString()).toContain("stroke-dasharray");
+        } finally {
+            chart.dispose();
+        }
+    });
+
+    it("gives each facet panel a distinct guide carrier id and keeps grouped bar widths unchanged", async () => {
+        const faceted = derive(
+            composedBlock({
+                series: [{ form: "scatter", encoding: { x: "lfc", y: "p", group: "sig" } }],
+                facet: "sig",
+                annotations: [{ kind: "reference-line", axis: "y", value: 0.5 }],
+            }),
+            [
+                { gene: "A", lfc: 1, p: 0.2, sig: "first" },
+                { gene: "B", lfc: 2, p: 0.8, sig: "second" },
+            ],
+        );
+        const carrierIds = asArr(faceted.series).flatMap((entry) => {
+            const id = asObj(entry).id;
+            return typeof id === "string" && id.endsWith(GUIDE_CARRIER_ID) ? [id] : [];
+        });
+        expect(new Set(carrierIds).size).toBe(2);
+
+        const bars = (annotations: ChartComposition["annotations"]) =>
+            derive(
+                composedBlock({
+                    series: [{ form: "bar", encoding: { x: "gene", y: "p", group: "sig" } }],
+                    annotations,
+                }),
+                [
+                    { gene: "A", lfc: 1, p: 0.2, sig: "first" },
+                    { gene: "A", lfc: 1, p: 0.8, sig: "second" },
+                ],
+            );
+        const runtime = await loadChartRuntime();
+        const barWidths = (option: EchartOption): string[] => {
+            const chart = runtime.init(null, undefined, { renderer: "svg", ssr: true, width: 400, height: 300 });
+            try {
+                chart.setOption({ ...option, animation: false });
+                return chart
+                    .renderToSVGString()
+                    .split("<path ")
+                    .slice(1)
+                    .filter((part) => part.includes('fill="#'))
+                    .map((part) => part.split('d="')[1]?.split('"')[0] ?? "");
+            } finally {
+                chart.dispose();
+            }
+        };
+        const guided = bars([{ kind: "reference-line", axis: "y", value: 0.5 }]);
+        const carrier = asArr(guided.series)
+            .map(asObj)
+            .find((entry) => entry.id === GUIDE_CARRIER_ID);
+        expect(carrier?.type).toBe("scatter");
+        expect(barWidths(guided)).toEqual(barWidths(bars([])));
     });
 
     it("keeps the guide lines on the first series when every series is muted", () => {

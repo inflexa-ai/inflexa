@@ -111,7 +111,7 @@ export type ReportSessionAgentDeps = {
      */
     readonly makeResolver?: (scope: ReportResolverScope) => Promise<ReferenceResolver>;
     /** The lookup of the picture library and its fonts. Omitted, the installation of the harness gives them. */
-    readonly resolveAsset?: ResolveReportAsset;
+    readonly resolveAsset: ResolveReportAsset;
     /**
      * The provenance seam -- the acts of the session as typed events. The tools that change the draft, preview
      * the report, and record a version each emit through the session member. An unbound member emits nothing.

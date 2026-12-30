@@ -55,6 +55,8 @@ type HostCase = {
     readonly starts: readonly ReturnType<typeof Promise.withResolvers<undefined>>[];
     /** Runs before a statement of the wait. A test fails or delays the statement here. `lose`: it runs, and its answer is lost. */
     before: (statement: Statement) => Promise<"lose" | undefined> | "lose" | undefined;
+    /** Runs around the SQL execution of a statement of the wait. */
+    around?: <T>(statement: Statement, run: () => Promise<T>) => Promise<T>;
     readonly stop: AbortController;
     /** The executions of the body. */
     executions: number;
@@ -83,7 +85,8 @@ function hostOf(workId: string): { host: HostCase; pauseOf: () => WorkPause; rea
             const statement = statementOf(query);
             if (statement === "read") host.looks[reader] = (host.looks[reader] ?? 0) + 1;
             const fate = statement === undefined ? undefined : await host.before(statement);
-            const answer = await rig.pool.query<R>(query, values);
+            const run = () => rig.pool.query<R>(query, values);
+            const answer = statement !== undefined && host.around !== undefined ? await host.around(statement, run) : await run();
             if (fate === "lose") throw new Error("the connection ended before the answer");
             return answer;
         },
@@ -510,6 +513,52 @@ describe.concurrent("the control of a wait in place", () => {
         host.down = false;
         await work.resume(session, workId);
         expect(await handle.getResult()).toEqual(["answer 2"]);
+    });
+
+    it("stays held when a resume write is refused by a concurrent hold", async () => {
+        const { workId, host, handle, begin, row, work, recordOf, looked } = await start({ down: false });
+        await leftRow(recordOf("paused", `in-place:${randomUUID()}`));
+        let refused = false;
+        host.before = async (statement) => {
+            if (statement !== "write" || refused) return;
+            refused = true;
+            // Change the row to a new topic with no resume message so the conditional resume write returns false.
+            await rig.pool.query("UPDATE cortex_paused_work SET state = 'paused', topic = $2, retry_at = NULL WHERE workflow_id = $1", [
+                workId,
+                `in-place:${randomUUID()}`,
+            ]);
+        };
+        begin();
+        await looked();
+        await work.resume(session, workId);
+        await looked();
+        expect(refused).toBe(true);
+        expect(await row()).toMatchObject({ state: "paused" });
+        expect(host.reads).toBe(0);
+
+        await work.resume(session, workId);
+        expect(await handle.getResult()).toEqual(["answer 1"]);
+    });
+
+    it("serializes reads and writes of two waits on one workflow so no look runs out of turn", async () => {
+        const { host, handle, begin, until } = await start({ width: 2, ...SHORT_DELAY });
+        let active = 0;
+        let overlap = 0;
+        host.around = async (_statement, run) => {
+            active += 1;
+            overlap = Math.max(overlap, active);
+            try {
+                await sleep(25);
+                return await run();
+            } finally {
+                active -= 1;
+            }
+        };
+        begin();
+        await until("retrying");
+        host.down = false;
+        await handle.getResult();
+        expect(overlap).toBe(1);
     });
 
     it("ends at a stop, and writes no row after it", async () => {

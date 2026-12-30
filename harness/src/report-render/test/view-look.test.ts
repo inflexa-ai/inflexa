@@ -4,7 +4,7 @@ import { ViewSchema, type ViewInput } from "../../contracts/view.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { FIGURE_CASES } from "../../tools/display/__fixtures__/figures.js";
 import { loadChartRuntime, type ChartRuntime } from "../chart-export.js";
-import { deriveChartOption, type ChartRow, type EchartOption } from "../chart.js";
+import { deriveChartOption, GUIDE_CARRIER_ID, type ChartRow, type EchartOption } from "../chart.js";
 import { CHART_EXPORT_SIZES, CHART_PALETTE } from "../design.js";
 import { exportOption } from "../chart-renderers.js";
 import { POINT_NAMES } from "../figures/dense.js";
@@ -238,7 +238,7 @@ describe("the hidden groups of a view", () => {
         expect(drawnLayout(echarts, chart.option, PAGE).guides).toHaveLength(3);
         const app = workbenchChart(viewOf(VOLCANO, { look: { hiddenGroups: ["Down"] } }), { table: tableOf(GENES), trees: {} }, PAGE)._unsafeUnwrap();
         expect(app.colors.get("Up")).toBe(CHART_PALETTE[1]);
-        expect(app.rows.map((rows) => rows?.length)).toStrictEqual([0, 3, 1, undefined]);
+        expect(app.rows.map((rows) => rows?.length)).toStrictEqual([0, 3, 1, undefined, undefined]);
     });
 
     it("a chart whose groups are all hidden draws no point and no name", () => {
@@ -523,7 +523,7 @@ describe("the look of a view", () => {
         const rows = [...GENES, { gene: "ZERO", effect: 2, p: 0, depth: 1, arm: "A" }];
         const { option, facts } = drawn(viewOf(VOLCANO, { look: { pointSize: 4, opacity: 0.3, hideGuides: true, hideGrid: true } }), rows);
 
-        const points = seriesOf(option).filter(({ id }) => id !== POINT_NAMES);
+        const points = seriesOf(option).filter(({ id }) => id !== POINT_NAMES && id !== GUIDE_CARRIER_ID);
         expect(points.map(({ symbolSize }) => symbolSize)).toEqual([8, 8, 8, 8]);
         expect(points.map((series) => optionAt(series, "itemStyle").opacity)).toEqual([0.3, 0.3, 0.3, 0.3]);
         expect(guidesIn(option)).toEqual([]);

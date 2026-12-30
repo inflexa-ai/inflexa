@@ -14,6 +14,7 @@ import { join } from "node:path";
 
 import { unwrapOrThrow } from "../src/lib/result.js";
 import { buildReportView, type ViewInput } from "../src/report-render/build-view.js";
+import { resolveReportAssetFromInstallation } from "../src/report-render/asset-lookup.js";
 import { createReportFiles } from "../src/report-render/export-files.js";
 import { FIXTURE_DOCUMENT, FIXTURE_VALUES, readFixtureFigure } from "../src/report-render/fixture.js";
 import { GALLERY_DATA_HINT, GALLERY_DOCUMENT, hasGalleryData, loadGallery } from "../src/report-render/gallery/gallery.js";
@@ -33,7 +34,7 @@ if (built.isErr()) throw new Error(`The view did not build: ${JSON.stringify(bui
 
 const dir = join(tmpdir(), `inflexa-report-${String(name)}`);
 await mkdir(dir, { recursive: true });
-const files = createReportFiles();
+const files = createReportFiles(resolveReportAssetFromInstallation);
 const contents = {
     "report.json": JSON.stringify(built.value),
     "report.html": unwrapOrThrow(await files.html(built.value)),

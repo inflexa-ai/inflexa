@@ -4,6 +4,8 @@ import { join } from "node:path";
 
 import { TOOL_OUTPUT_KEEP_MAX } from "../../../loop/tool-output.js";
 import { resolveReportAssetFromInstallation } from "../../../report-render/asset-lookup.js";
+import { GUIDE_CARRIER_ID } from "../../../report-render/chart.js";
+import { POINT_NAMES } from "../../../report-render/figures/dense.js";
 import { createDrawView } from "../../../report-render/picture.js";
 import { drawView } from "../draw-view.js";
 import { optionArray, seriesOf } from "../../../report-render/test/options.js";
@@ -154,8 +156,13 @@ describe("a view has a bounded draw", () => {
         expect(card.markup).not.toContain("<image");
         expect(card.figure?.type).toBe("volcano");
         const series = seriesOf(card.figure?.option ?? {});
-        expect(series.map(({ name }) => name)).toEqual(["Down (6,167)", "Up (6,166)", "Below a threshold (2,667)", "Point names"]);
-        expect(optionArray(series[3] ?? {}, "data")).toHaveLength(8);
+        expect(series.filter(({ id }) => id !== GUIDE_CARRIER_ID).map(({ name }) => name)).toEqual([
+            "Down (6,167)",
+            "Up (6,166)",
+            "Below a threshold (2,667)",
+            "Point names",
+        ]);
+        expect(optionArray(series.find(({ id }) => id === POINT_NAMES) ?? {}, "data")).toHaveLength(8);
         expect(facts.groups.map(({ rows }) => rows)).toEqual([6_167, 6_166, 2_667]);
         expect(JSON.stringify(card).length).toBeLessThanOrEqual(TOOL_OUTPUT_KEEP_MAX);
     });

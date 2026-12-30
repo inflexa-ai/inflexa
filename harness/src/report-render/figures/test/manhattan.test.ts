@@ -104,7 +104,7 @@ describe("the Manhattan figure", () => {
 
     it("names each chromosome under the middle of its points, and hides the position ticks", () => {
         const option = derive();
-        const names = seriesOf(option)[3];
+        const names = seriesOf(option).find((entry) => entry.name === "Chromosome names");
         if (names === undefined) throw new Error("the option holds no chromosome-name series");
         expect(names.silent).toBe(true);
         expect(names.symbolSize).toBe(0);

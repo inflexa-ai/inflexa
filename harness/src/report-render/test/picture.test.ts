@@ -50,7 +50,7 @@ async function decodeOfTable(): Promise<string> {
 
 /** How a drawing of `svg` ended: `drawn`, or the sentence of its refusal. */
 async function endOfDrawing(svg: Uint8Array, widthPx: number): Promise<string> {
-    return (await createDrawSvg()(svg, widthPx)).match(
+    return (await createDrawSvg(resolveReportAssetFromInstallation)(svg, widthPx)).match(
         () => "drawn",
         (refusal) => refusal,
     );

@@ -9,7 +9,7 @@ import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
 import { VOLCANO_EFFECT_THRESHOLD, VOLCANO_P_THRESHOLD } from "../../chart-presets.js";
-import { deriveChartOption, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
+import { deriveChartOption, GUIDE_CARRIER_ID, type ChartOpts, type ChartRow, type EchartOption } from "../../chart.js";
 import { exportOption } from "../../chart-renderers.js";
 import { CHART_PALETTE, MUTED_CHART_COLOR } from "../../design.js";
 import { BELOW_RESOLUTION_SYMBOL, DENSE_NULL_SYMBOL_PX, DENSE_NULL_Z, DENSE_SIGNAL_SYMBOL_PX, niceCeiling, POINT_NAMES } from "../dense.js";
@@ -208,7 +208,7 @@ describe("the volcano figure", () => {
         // Under the tighter cuts `Kal1`, `sesB`, and `Oadh` stay down, the unnamed gene stays up, and `Ant2` falls to null.
         expect(names).toEqual(["Down (3)", "Up (1)", "Below a threshold (13)"]);
         const guides = seriesOf(option)
-            .slice(0, 3)
+            .filter(({ id }) => id === GUIDE_CARRIER_ID)
             .flatMap((series) => markLineData(series));
         expect(guides.map((guide) => (Array.isArray(guide) ? undefined : (optionOf(guide).yAxis ?? optionOf(guide).xAxis)))).toEqual([
             -Math.log10(1e-60),
@@ -216,7 +216,7 @@ describe("the volcano figure", () => {
             3,
         ]);
         const defaults = seriesOf(derive())
-            .slice(0, 3)
+            .filter(({ id }) => id === GUIDE_CARRIER_ID)
             .flatMap((series) => markLineData(series));
         expect(defaults.map((guide) => (Array.isArray(guide) ? undefined : (optionOf(guide).yAxis ?? optionOf(guide).xAxis)))).toEqual([
             -Math.log10(VOLCANO_P_THRESHOLD),
@@ -257,11 +257,9 @@ describe("the volcano figure", () => {
         ...more,
     });
     const layersOf = (rows: readonly ChartRow[], column: string): unknown[] =>
-        seriesOf(derive(block({ x: "log2FoldChange", y: "padj", group: column }), rows)).map(({ name, symbol, itemStyle }) => [
-            name,
-            symbol === BELOW_RESOLUTION_SYMBOL,
-            parseUnknownRecord(itemStyle)?.color,
-        ]);
+        seriesOf(derive(block({ x: "log2FoldChange", y: "padj", group: column }), rows))
+            .filter(({ id }) => id !== GUIDE_CARRIER_ID)
+            .map(({ name, symbol, itemStyle }) => [name, symbol === BELOW_RESOLUTION_SYMBOL, parseUnknownRecord(itemStyle)?.color]);
 
     it("gives a layer to a group only when one of its rows draws", () => {
         expect(layersOf([gene("Ghost", ""), gene("Real", 0.001)], "process")).toEqual([["Real", false, CHART_PALETTE[0]]]);

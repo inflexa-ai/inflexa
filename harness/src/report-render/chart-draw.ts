@@ -59,8 +59,125 @@ export function drawableOption(option: Readonly<EchartOption>, style: ChartStyle
         const axes = drawable[key];
         if (axes !== undefined) drawable[key] = isUnknownArray(axes) ? axes.map(boundAxis) : boundAxis(axes);
     }
-    if (isUnknownArray(drawable.series)) drawable.series = drawable.series.map((series) => paintedSeries(series, style));
+    if (drawable.tooltip !== undefined) drawable.tooltip = safeTooltip(drawable.tooltip);
+    if (isUnknownArray(drawable.series)) drawable.series = drawable.series.map((series) => safeSeriesFormatters(paintedSeries(series, style)));
     return drawable;
+}
+
+const PLACEHOLDERS = ["{a}", "{b}", "{c}", "{d}"] as const;
+
+function hasTemplatePlaceholder(text: string): boolean {
+    return PLACEHOLDERS.some((token) => text.includes(token));
+}
+
+function escapeHtml(text: string): string {
+    return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+
+function formattedValue(value: unknown): string {
+    if (value === undefined || value === null) return "";
+    if (isUnknownArray(value)) return value.map((entry) => formattedValue(entry)).join(",");
+    return typeof value === "string" ? value : textOf(value);
+}
+
+/**
+ * ECharts `formatTpl` substitutes placeholders through `String.prototype.replace`, which interprets `$&` and re-scans
+ * earlier values for `{b}`. A single-pass scan keeps literal characters in series names, item names, and values.
+ */
+export function formatChartTemplate(template: string, params: unknown, encode: boolean): string {
+    const fields = parseUnknownRecord(params) ?? {};
+    const data = parseUnknownRecord(fields.data);
+    const tokenValue = (key: string): string => {
+        let raw = "";
+        if (key === "a") raw = typeof fields.seriesName === "string" ? fields.seriesName : textOf(fields.seriesName);
+        else if (key === "b") {
+            // Graph links address nodes by index, so `{b}` otherwise formats "0 > 1" instead of the link name.
+            const named = fields.dataType === "edge" && typeof data?.name === "string" ? data.name : fields.name;
+            raw = typeof named === "string" ? named : textOf(named);
+        } else if (key === "c") raw = formattedValue(fields.value);
+        else if (key === "d") raw = fields.percent === undefined ? "" : textOf(fields.percent);
+        return encode ? escapeHtml(raw) : raw;
+    };
+    let out = "";
+    for (let i = 0; i < template.length; i += 1) {
+        const key = template.charAt(i) === "{" && template.charAt(i + 2) === "}" ? template.charAt(i + 1) : "";
+        if (key === "a" || key === "b" || key === "c" || key === "d") {
+            out += tokenValue(key);
+            i += 2;
+        } else {
+            out += template.charAt(i);
+        }
+    }
+    return out;
+}
+
+function safeTemplate(template: string, encode: boolean): (params: unknown) => string {
+    return (params) => formatChartTemplate(template, params, encode);
+}
+
+function safeTooltip(tooltip: unknown): unknown {
+    const fields = parseUnknownRecord(tooltip);
+    if (fields === undefined || typeof fields.formatter !== "string" || !hasTemplatePlaceholder(fields.formatter)) return tooltip;
+    return { ...fields, formatter: safeTemplate(fields.formatter, true) };
+}
+
+function safeLabel(label: unknown, literalOnly: boolean): unknown {
+    const fields = parseUnknownRecord(label);
+    if (fields === undefined || typeof fields.formatter !== "string") return label;
+    const text = fields.formatter;
+    if (literalOnly) return { ...fields, formatter: () => text };
+    return hasTemplatePlaceholder(text) ? { ...fields, formatter: safeTemplate(text, false) } : label;
+}
+
+function safeItemFormatters(item: unknown): unknown {
+    const fields = parseUnknownRecord(item);
+    if (fields === undefined) return item;
+    let out = fields;
+    if (fields.tooltip !== undefined) out = { ...out, tooltip: safeTooltip(fields.tooltip) };
+    if (fields.label !== undefined) out = { ...out, label: safeLabel(fields.label, false) };
+    return out;
+}
+
+function safeMarkLabelEntries(mark: unknown): unknown {
+    const fields = parseUnknownRecord(mark);
+    if (fields === undefined) return mark;
+    let out = fields;
+    if (fields.tooltip !== undefined) out = { ...out, tooltip: safeTooltip(fields.tooltip) };
+    if (isUnknownArray(fields.data)) {
+        out = {
+            ...out,
+            data: fields.data.map((entry: unknown) => {
+                if (isUnknownArray(entry)) {
+                    return entry.map((point: unknown) => {
+                        const pointFields = parseUnknownRecord(point);
+                        return pointFields?.label === undefined ? point : { ...pointFields, label: safeLabel(pointFields.label, true) };
+                    });
+                }
+                const entryFields = parseUnknownRecord(entry);
+                return entryFields?.label === undefined ? entry : { ...entryFields, label: safeLabel(entryFields.label, true) };
+            }),
+        };
+    }
+    return out;
+}
+
+function safeSeriesFormatters(series: unknown): unknown {
+    const fields = parseUnknownRecord(series);
+    if (fields === undefined) return series;
+    let out = fields;
+    if (fields.tooltip !== undefined) out = { ...out, tooltip: safeTooltip(fields.tooltip) };
+    if (fields.label !== undefined) out = { ...out, label: safeLabel(fields.label, false) };
+    if (fields.markLine !== undefined) out = { ...out, markLine: safeMarkLabelEntries(fields.markLine) };
+    if (fields.markArea !== undefined) out = { ...out, markArea: safeMarkLabelEntries(fields.markArea) };
+    if (isUnknownArray(fields.data)) {
+        const hasObject = fields.data.some((entry) => parseUnknownRecord(entry) !== undefined);
+        if (hasObject) out = { ...out, data: fields.data.map(safeItemFormatters) };
+    }
+    if (isUnknownArray(fields.links)) {
+        const hasObject = fields.links.some((entry) => parseUnknownRecord(entry) !== undefined);
+        if (hasObject) out = { ...out, links: fields.links.map(safeItemFormatters) };
+    }
+    return out;
 }
 
 /** The members of an option that hold a color, or a list of colors. Each other text is data or a name. */

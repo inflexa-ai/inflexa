@@ -6,7 +6,6 @@ import { err, ok, type Result } from "neverthrow";
 
 import type { ReportView, ReportViewChart } from "../contracts/report-view.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
-import { resolveReportAssetFromInstallation } from "./asset-lookup.js";
 import { CHART_RUNTIME_ASSET, DOCUMENT_FONT_ASSETS, PAGE_SCRIPT_ASSET, type ResolveReportAsset } from "./assets.js";
 import { chartPng, chartSvg, PICTURE_SCALE } from "./block-picture.js";
 import { plottedPoints } from "./chart-export.js";
@@ -28,7 +27,7 @@ export type ReportFiles = {
 /** The pictures that draw at the same time for one file. */
 const DRAWS_AT_ONCE = 2;
 
-export function createReportFiles(resolveAsset: ResolveReportAsset = resolveReportAssetFromInstallation): ReportFiles {
+export function createReportFiles(resolveAsset: ResolveReportAsset): ReportFiles {
     const draw = createDrawSvg(resolveAsset);
     const fontFaces = once(() => pageFontFaces(resolveAsset));
     const chartFont = once(async () => fontFace(PAGE_FONT, await readFile(resolveAsset(PAGE_FONT.asset.specifier))));
