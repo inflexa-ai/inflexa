@@ -1065,4 +1065,446 @@ describe("the OAuth sign-in of an MCP server", () => {
             status: "not_signed_in",
         });
     });
+
+    async function withCustomOAuthServer(
+        handlers: {
+            readonly onToken: (req: IncomingMessage, res: import("node:http").ServerResponse, base: string, body: string) => void;
+            readonly onMcp: (req: IncomingMessage, res: import("node:http").ServerResponse, base: string, body: string) => void;
+        },
+        run: (mcpUrl: string) => Promise<void>,
+    ): Promise<void> {
+        let base = "";
+        const server = createServer((req, res) => {
+            const url = new URL(req.url ?? "/", base);
+            if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+                req.resume();
+                res.writeHead(200, { "content-type": "application/json" });
+                res.end(JSON.stringify({ resource: `${base}/mcp`, authorization_servers: [base] }));
+                return;
+            }
+            if (url.pathname.startsWith("/.well-known/oauth-authorization-server")) {
+                req.resume();
+                res.writeHead(200, { "content-type": "application/json" });
+                res.end(
+                    JSON.stringify({
+                        issuer: base,
+                        authorization_endpoint: `${base}/authorize`,
+                        token_endpoint: `${base}/token`,
+                        registration_endpoint: `${base}/register`,
+                        response_types_supported: ["code"],
+                        grant_types_supported: ["authorization_code", "refresh_token"],
+                        code_challenge_methods_supported: ["S256"],
+                        token_endpoint_auth_methods_supported: ["none"],
+                    }),
+                );
+                return;
+            }
+            if (url.pathname === "/register" && req.method === "POST") {
+                req.resume();
+                res.writeHead(201, { "content-type": "application/json" });
+                res.end(JSON.stringify({ client_id: "c-1", redirect_uris: ["http://127.0.0.1:1/callback"] }));
+                return;
+            }
+            if (url.pathname === "/authorize") {
+                const target = new URL(url.searchParams.get("redirect_uri") ?? "http://127.0.0.1:1/callback");
+                target.searchParams.set("code", "code-1");
+                res.writeHead(302, { location: target.toString() });
+                res.end();
+                return;
+            }
+            if ((url.pathname === "/token" || url.pathname === "/mcp") && req.method === "POST") {
+                let body = "";
+                req.setEncoding("utf8");
+                req.on("data", (chunk: string) => {
+                    body += chunk;
+                });
+                req.on("end", () => {
+                    if (url.pathname === "/token") handlers.onToken(req, res, base, body);
+                    else handlers.onMcp(req, res, base, body);
+                });
+                return;
+            }
+            res.writeHead(404);
+            res.end();
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        try {
+            const addr = server.address();
+            if (addr === null || typeof addr === "string") throw new Error("expected a local address");
+            base = `http://127.0.0.1:${addr.port}`;
+            await run(`${base}/mcp`);
+        } finally {
+            await new Promise<void>((resolve) => {
+                server.closeAllConnections();
+                server.close(() => resolve());
+            });
+        }
+    }
+
+    function replyMcpJsonRpc(res: import("node:http").ServerResponse, reqBody: string): void {
+        const msg = safeParseJsonAs(reqBody, z.object({ id: z.number().optional(), method: z.string() }));
+        if (!msg.success || msg.data.id === undefined) {
+            res.writeHead(202);
+            res.end();
+            return;
+        }
+        const result =
+            msg.data.method === "initialize"
+                ? { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "t", version: "1" } }
+                : { tools: [{ name: "whoami", inputSchema: { type: "object", properties: {} } }] };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.data.id, result }));
+    }
+
+    async function signInAt(mcpUrl: string) {
+        let deliver: (cb: McpAuthorizationCallback) => void = () => undefined;
+        const callback = new Promise<McpAuthorizationCallback>((resolve) => {
+            deliver = resolve;
+        });
+        const provider = memoryProvider("http://127.0.0.1:1/callback", (u) => deliver({ code: u.searchParams.get("code") ?? "" }));
+        const result = await signInToMcpServer({ url: mcpUrl, provider, waitForCallback: () => callback });
+        return { provider, result };
+    }
+
+    it("strips raw body and error_description from failed OAuth token responses before SDK logging or error reporting", async () => {
+        const secret = "token-endpoint-secret";
+        const warnSpy = spyOn(console, "warn").mockImplementation(() => undefined);
+        const { logger, records } = captureLogger();
+        try {
+            for (const body of [
+                { status: 400, contentType: "text/plain", text: `raw failure echoing ${secret}`, expectedCode: "server_error" },
+                {
+                    status: 400,
+                    contentType: "application/json",
+                    text: JSON.stringify({ error: "invalid_grant", error_description: `bad token ${secret}` }),
+                    expectedCode: "invalid_grant",
+                },
+                {
+                    status: 200,
+                    contentType: "application/json",
+                    text: JSON.stringify({ access_token: secret, error: null }),
+                    expectedCode: "server_error",
+                },
+                {
+                    status: 200,
+                    contentType: "application/json",
+                    text: JSON.stringify({ error: { message: secret } }),
+                    expectedCode: "server_error",
+                },
+                {
+                    status: 200,
+                    contentType: "text/plain",
+                    text: JSON.stringify({ error: "invalid_grant", error_description: secret }),
+                    expectedCode: "invalid_grant",
+                },
+                {
+                    status: 200,
+                    contentType: "text/plain",
+                    text: `not json ${secret}`,
+                    expectedCode: "server_error",
+                },
+                {
+                    status: 400,
+                    contentType: "application/json",
+                    text: JSON.stringify({ error: "tok_secret_value_123" }),
+                    expectedCode: "server_error",
+                },
+            ]) {
+                let failToken = false;
+                await withCustomOAuthServer(
+                    {
+                        onToken: (_req, res) => {
+                            if (failToken) {
+                                res.writeHead(body.status, { "content-type": body.contentType, "dpop-nonce": "nonce-1" });
+                                res.end(body.text);
+                                return;
+                            }
+                            res.writeHead(200, { "content-type": "application/json" });
+                            res.end(JSON.stringify({ access_token: "access-1", token_type: "Bearer", refresh_token: "refresh-1", expires_in: 3600 }));
+                        },
+                        onMcp: (_req, res, base, reqBody) => {
+                            if (failToken) {
+                                res.writeHead(401, { "www-authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"` });
+                                res.end();
+                                return;
+                            }
+                            replyMcpJsonRpc(res, reqBody);
+                        },
+                    },
+                    async (mcpUrl) => {
+                        const { provider, result } = await signInAt(mcpUrl);
+                        expect(result).toEqual({ status: "authorized" });
+
+                        failToken = true;
+                        connections = createMcpConnections({ logger });
+                        const catalog = await catalogWithTransport({ kind: "http", url: mcpUrl, headers: {}, auth: Object.freeze(provider) });
+                        const tools = await connections.toolsFor(["remote"], catalog, OWNER);
+                        expect(tools.direct).toEqual([]);
+                        expect(tools.unavailable).toHaveLength(1);
+                        await connections.close();
+                        connections = undefined;
+
+                        const warnings = warnSpy.mock.calls.map((args) => args.map(String).join(" ")).join("\n");
+                        expect(warnings).toContain(body.expectedCode);
+                        expect(warnings).not.toContain(secret);
+                        expect(records.join("\n")).not.toContain(secret);
+
+                        const failedSignIn = await signInToMcpServer({ url: mcpUrl, provider, waitForCallback: () => Promise.reject(new Error("no browser")) });
+                        expect(failedSignIn.status).toBe("failed");
+                        if (failedSignIn.status === "failed") expect(failedSignIn.reason).not.toContain(secret);
+                        const warningsAfter = warnSpy.mock.calls.map((args) => args.map(String).join(" ")).join("\n");
+                        expect(warningsAfter).not.toContain(secret);
+                    },
+                );
+            }
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+
+    it("preserves dpop-nonce on sanitized errors and preserves Location on OAuth 307 redirects", async () => {
+        const { fetchOAuth } = await import("../oauth.js");
+        let base = "";
+        const server = createServer((req, res) => {
+            req.resume();
+            if (req.url === "/err") {
+                res.writeHead(400, { "content-type": "application/json", "dpop-nonce": "nonce-42" });
+                res.end(JSON.stringify({ error: "invalid_grant", error_description: "hidden-secret" }));
+                return;
+            }
+            if (req.url === "/redir") {
+                res.writeHead(307, { location: `${base}/err`, "content-type": "text/plain" });
+                res.end("redirect body");
+                return;
+            }
+            res.writeHead(404);
+            res.end();
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        try {
+            const addr = server.address();
+            if (addr === null || typeof addr === "string") throw new Error("expected a local address");
+            base = `http://127.0.0.1:${addr.port}`;
+
+            const errRes = await fetchOAuth(`${base}/err`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" } });
+            expect(errRes.status).toBe(400);
+            expect(errRes.headers.get("dpop-nonce")).toBe("nonce-42");
+            expect(await errRes.text()).toBe(JSON.stringify({ error: "invalid_grant" }));
+
+            const redirRes = await fetchOAuth(`${base}/redir`, { method: "POST", redirect: "manual" });
+            expect(redirRes.status).toBe(307);
+            expect(redirRes.headers.get("location")).toBe(`${base}/err`);
+            expect(await redirRes.text()).toBe(JSON.stringify({ error: "server_error" }));
+        } finally {
+            await new Promise<void>((resolve) => {
+                server.closeAllConnections();
+                server.close(() => resolve());
+            });
+        }
+    });
+
+    it("replaces an echoed lowercase token in the error field and bounds endless OAuth bodies", async () => {
+        const { sanitizeOAuthResponse } = await import("../oauth.js");
+        const echoed = await sanitizeOAuthResponse(
+            new Response(JSON.stringify({ error: "tok_secret_value_123" }), { status: 400, headers: { "content-type": "application/json" } }),
+            true,
+        );
+        expect(await echoed.text()).toBe(JSON.stringify({ error: "server_error" }));
+
+        for (const status of [400, 200]) {
+            let cancelled = false;
+            const stream = new ReadableStream<Uint8Array>({
+                pull: (controller) => {
+                    controller.enqueue(new Uint8Array(16 * 1024));
+                },
+                cancel: () => {
+                    cancelled = true;
+                },
+            });
+            const bounded = await sanitizeOAuthResponse(new Response(stream, { status, headers: { "content-type": "application/json" } }), true);
+            expect(cancelled).toBe(true);
+            expect(await bounded.text()).toBe(JSON.stringify({ error: "server_error" }));
+        }
+    });
+
+    it("refuses an insecure revocation endpoint and does not follow a revocation redirect", async () => {
+        let base = "";
+        let redirectedHit = false;
+        let mode: "http" | "redirect" = "http";
+        const server = createServer((req, res) => {
+            req.resume();
+            if (req.url?.startsWith("/.well-known/oauth-authorization-server") === true) {
+                res.writeHead(200, { "content-type": "application/json" });
+                res.end(
+                    JSON.stringify({
+                        issuer: base,
+                        authorization_endpoint: `${base}/authorize`,
+                        token_endpoint: `${base}/token`,
+                        response_types_supported: ["code"],
+                        revocation_endpoint: mode === "http" ? "http://remote.example/revoke" : `${base}/revoke-redir`,
+                    }),
+                );
+                return;
+            }
+            if (req.url === "/revoke-redir") {
+                res.writeHead(307, { location: `${base}/revoked` });
+                res.end();
+                return;
+            }
+            if (req.url === "/revoked") {
+                redirectedHit = true;
+                res.writeHead(200);
+                res.end();
+                return;
+            }
+            res.writeHead(404);
+            res.end();
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        try {
+            const addr = server.address();
+            if (addr === null || typeof addr === "string") throw new Error("expected a local address");
+            base = `http://127.0.0.1:${addr.port}`;
+            const provider = memoryProvider("http://127.0.0.1:1/callback", () => undefined);
+            await provider.saveTokens({ access_token: "tok-1", token_type: "Bearer" });
+
+            expect(await revokeMcpSignIn({ url: base, provider })).toMatchObject({ status: "failed", reason: "the revocation endpoint is not HTTPS" });
+            mode = "redirect";
+            expect(await revokeMcpSignIn({ url: base, provider })).toMatchObject({ status: "failed", reason: "the revocation endpoint answered 307" });
+            expect(redirectedHit).toBe(false);
+
+            const mismatchedIssuer = memoryProvider("http://127.0.0.1:1/callback", () => undefined);
+            await mismatchedIssuer.saveTokens({ access_token: "tok-1", token_type: "Bearer", issuer: "https://other-issuer.example" });
+            expect(await revokeMcpSignIn({ url: base, provider: mismatchedIssuer })).toMatchObject({
+                status: "failed",
+                reason: "the revocation issuer does not match the token issuer",
+            });
+            expect(redirectedHit).toBe(false);
+        } finally {
+            await new Promise<void>((resolve) => {
+                server.closeAllConnections();
+                server.close(() => resolve());
+            });
+        }
+    });
+
+    it("keeps a newer sign-in connection open when a stale handle sharing readHeaders fails", async () => {
+        fixture = await startMcpOAuthFixture({ stateful: true });
+        const first = await signedIn(fixture);
+        const second = await signedIn(fixture);
+        let active = "a";
+        const sharedReadHeaders = () => Promise.resolve({ "X-Custom-Mcp": "stable" });
+        const authA = Object.freeze({
+            ...first.provider,
+            tokens: () => (active === "a" ? Promise.resolve(first.provider.stored()) : Promise.reject(new SignInRequired())),
+        });
+        connections = createMcpConnections();
+
+        const toolsA = await connections.toolsFor(
+            ["remote"],
+            await catalogWithTransport({ kind: "http", url: fixture.url, readHeaders: sharedReadHeaders, auth: authA }),
+            OWNER,
+        );
+        expect((await toolsA.direct[0]?.execute({}, makeToolContext().ctx))?._unsafeUnwrap()).toMatchObject({ text: "access-1" });
+
+        active = "b";
+        const toolsB = await connections.toolsFor(
+            ["remote"],
+            await catalogWithTransport({ kind: "http", url: fixture.url, readHeaders: sharedReadHeaders, auth: Object.freeze(second.provider) }),
+            OWNER,
+        );
+        expect((await toolsB.direct[0]?.execute({}, makeToolContext().ctx))?._unsafeUnwrap()).toMatchObject({ text: "access-2" });
+        expect(connections.size()).toBe(1);
+
+        expect((await toolsA.direct[0]?.execute({}, makeToolContext().ctx))?._unsafeUnwrapErr()).toMatchObject({ retryable: false });
+        expect(connections.size()).toBe(1);
+    });
+
+    it("retires the previous sign-in idle connection when readHeaders stays the same and auth changes", async () => {
+        fixture = await startMcpOAuthFixture({ stateful: true });
+        const first = await signedIn(fixture);
+        const second = await signedIn(fixture);
+        const sharedReadHeaders = () => Promise.resolve({ "X-Custom-Mcp": "stable" });
+        connections = createMcpConnections();
+
+        const toolsA = await connections.toolsFor(
+            ["remote"],
+            await catalogWithTransport({ kind: "http", url: fixture.url, readHeaders: sharedReadHeaders, auth: Object.freeze(first.provider) }),
+            OWNER,
+        );
+        expect((await toolsA.direct[0]?.execute({}, makeToolContext().ctx))?._unsafeUnwrap()).toMatchObject({ text: "access-1" });
+        expect(connections.size()).toBe(1);
+
+        const toolsB = await connections.toolsFor(
+            ["remote"],
+            await catalogWithTransport({ kind: "http", url: fixture.url, readHeaders: sharedReadHeaders, auth: Object.freeze(second.provider) }),
+            OWNER,
+        );
+        expect((await toolsB.direct[0]?.execute({}, makeToolContext().ctx))?._unsafeUnwrap()).toMatchObject({ text: "access-2" });
+        expect(connections.size()).toBe(1);
+    });
+
+    it("does not send configured MCP headers to /token even after an MCP redirect points to /token before refresh", async () => {
+        const refreshCustomHeaders: (string | string[] | undefined)[] = [];
+        let redirectNext = true;
+        await withCustomOAuthServer(
+            {
+                onToken: (req, res, base, body) => {
+                    if (req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded") === true && body.includes("grant_type=refresh_token")) {
+                        refreshCustomHeaders.push(req.headers["x-custom-mcp"]);
+                        res.writeHead(200, { "content-type": "application/json" });
+                        res.end(JSON.stringify({ access_token: "access-2", token_type: "Bearer", refresh_token: "refresh-2", expires_in: 3600 }));
+                        return;
+                    }
+                    if (req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded") === true) {
+                        res.writeHead(200, { "content-type": "application/json" });
+                        res.end(JSON.stringify({ access_token: "access-1", token_type: "Bearer", refresh_token: "refresh-1", expires_in: 3600 }));
+                        return;
+                    }
+                    res.writeHead(401, { "www-authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"` });
+                    res.end();
+                },
+                onMcp: (_req, res, _base, reqBody) => {
+                    if (redirectNext) {
+                        redirectNext = false;
+                        res.writeHead(307, { location: "/token" });
+                        res.end();
+                        return;
+                    }
+                    replyMcpJsonRpc(res, reqBody);
+                },
+            },
+            async (mcpUrl) => {
+                const { provider } = await signInAt(mcpUrl);
+                connections = createMcpConnections();
+                const catalog = await catalogWithTransport({
+                    kind: "http",
+                    url: mcpUrl,
+                    headers: { "X-Custom-Mcp": "secret-header" },
+                    auth: Object.freeze(provider),
+                });
+                await connections.toolsFor(["remote"], catalog, OWNER);
+                expect(refreshCustomHeaders).toEqual([undefined]);
+            },
+        );
+    });
+
+    it("strips MCP transport headers from static header configuration", async () => {
+        fixture = await startMcpOAuthFixture({ stateful: true });
+        const { provider } = await signedIn(fixture);
+        connections = createMcpConnections();
+        const catalog = await catalogWithTransport({
+            kind: "http",
+            url: fixture.url,
+            headers: {
+                ...bearerHeaders(provider.stored()?.access_token),
+                "MCP-Session-ID": "unused",
+                "MCP-Protocol-Version": "unused",
+            },
+        });
+        const tools = await connections.toolsFor(["remote"], catalog, OWNER);
+        expect(tools.unavailable).toEqual([]);
+        const output = await tools.direct[0]?.execute({}, makeToolContext().ctx);
+        expect(output?._unsafeUnwrap()).toMatchObject({ text: "access-1" });
+    });
 });
