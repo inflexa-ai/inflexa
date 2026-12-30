@@ -1645,13 +1645,6 @@ describe("the call records of a cut reply", () => {
         expect(await stopBeside(50)).toEqual({ folded: ["late"], output: { type: "json", value: { marked: true } } });
     });
 
-    it("do not hold a stop for a call that ignores it, and the model reads that the call started", async () => {
-        expect(await stopBeside(60_000)).toEqual({ folded: [], output: { type: "error-text", value: STOPPED_TOOL_RESULT } });
-        expect(STOPPED_TOOL_RESULT).toBe(
-            "Stopped: this call started, and it was stopped before it gave a result. Nobody knows if it finished. Look at what it did before you run it again.",
-        );
-    }, 10_000);
-
     /** A tool that runs `body`, and its reads of the abort. */
     const toolOf = (id: string, concurrent: boolean, body: (signal: AbortSignal) => Promise<void>, folded: string[] = []): Tool =>
         defineTool({
@@ -1753,7 +1746,15 @@ describe("the call records of a cut reply", () => {
         expect((await runBeside([wraps, fails])).outputs).toEqual([STOPPED, NOT_RUN]);
     });
 
-    it("end the wait for a call beside a failure of the host when a person stops the turn", async () => {
+    // Each of the next two tests waits the whole time that a stop gives to a call, thus they wait side by side.
+    it.concurrent("do not hold a stop for a call that ignores it, and the model reads that the call started", async () => {
+        expect(await stopBeside(60_000)).toEqual({ folded: [], output: { type: "error-text", value: STOPPED_TOOL_RESULT } });
+        expect(STOPPED_TOOL_RESULT).toBe(
+            "Stopped: this call started, and it was stopped before it gave a result. Nobody knows if it finished. Look at what it did before you run it again.",
+        );
+    }, 10_000);
+
+    it.concurrent("end the wait for a call beside a failure of the host when a person stops the turn", async () => {
         const stop = new AbortController();
         const ignores = toolOf("ignores", true, async (signal) => {
             await aborted(signal);
