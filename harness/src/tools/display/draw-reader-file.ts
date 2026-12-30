@@ -53,7 +53,7 @@ export type ImageShown = {
     readonly width: number;
     readonly height: number;
     /** The side of a pixel of the full image, and not of the picture. Null: the file does not say it. */
-    readonly micrometers: number | null;
+    readonly fullPixelMicrometers: number | null;
     /** The part that the picture shows, in pixels of the full image. */
     readonly shown: { readonly x: readonly [number, number]; readonly y: readonly [number, number] };
     readonly plane: number;
@@ -220,7 +220,7 @@ async function drawImage(view: ViewOf<"image">, ask: AskFile): Promise<Result<Dr
                 image: shortText(image.name),
                 images: names.slice(0, ERROR_NAMES).map((name) => shortText(name)),
                 ...full,
-                micrometers: image.micrometers,
+                fullPixelMicrometers: image.micrometers,
                 shown: header.box,
                 plane,
                 planes: image.planes,
