@@ -19,8 +19,12 @@ GRAY = {"photometric": "minisblack"}
 
 def picture(height: int, width: int, kind: str = "u2", seed: int = 0) -> Array:
     """A smooth field with noise, whose values fit into 7 bits."""
-    y, x = np.mgrid[0:height, 0:width]
-    values: Array = (x // 9 + y // 7 + np.random.default_rng(seed).integers(0, 9, (height, width))) % 128
+    y, x = np.ogrid[0:height, 0:width]
+    values: Array = np.random.default_rng(seed).integers(0, 9, (height, width))
+    # A large picture has some hundred MiB of these numbers, thus no step makes a second copy.
+    values += x // 9
+    values += y // 7
+    values %= 128
     return values.astype(kind)
 
 

@@ -1,6 +1,7 @@
 """The levels that the reader makes, and the memory that they need."""
 
 import io
+import itertools
 from typing import Any
 
 import numpy as np
@@ -14,9 +15,15 @@ from tests.test_hostile_images import tiff
 def mean_of(data: Array, scale: int) -> Array:
     """The mean of each square. The squares at the edge are filled with `NaN`, which the mean leaves out."""
     height, width = (-(-size // scale) for size in data.shape)
-    filled = np.full((height * scale, width * scale), np.nan)
-    filled[: data.shape[0], : data.shape[1]] = data
-    means: Array = np.nanmean(filled.reshape(height, scale, width, scale), axis=(1, 3))
+    means = np.empty((height, width))
+    # The numbers of a whole plane need some GiB, thus this goes over one part of it at a time.
+    step = max(1, 2048 // scale)
+    for top, left in itertools.product(range(0, height, step), range(0, width, step)):
+        part = data[top * scale : (top + step) * scale, left * scale : (left + step) * scale]
+        rows, columns = (-(-size // scale) for size in part.shape)
+        filled = np.full((rows * scale, columns * scale), np.nan)
+        filled[: part.shape[0], : part.shape[1]] = part
+        means[top : top + step, left : left + step] = np.nanmean(filled.reshape(rows, scale, columns, scale), axis=(1, 3))
     return means
 
 
