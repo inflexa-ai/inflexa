@@ -178,7 +178,11 @@ describe("/mcp", () => {
     test("auth and logout of a server with no OAuth are 400, and logout of an OAuth server deletes its tokens", async () => {
         await send("POST", "/mcp", { name: "lims", entry: { type: "stdio", command: "lims-mcp" } });
         await send("POST", "/mcp", { name: "remote", entry: { type: "http", url: "https://mcp.example/mcp", auth: "oauth" } });
-        await fixture.tokenStore.write("https://mcp.example/mcp", { tokens: { access_token: "a", token_type: "Bearer" } });
+        await fixture.tokenStore.update("https://mcp.example/mcp", () => ({
+            action: "write",
+            entry: { tokens: { access_token: "a", token_type: "Bearer" } },
+            result: undefined,
+        }));
 
         expect((await send("POST", "/mcp/lims/auth")).status).toBe(400);
         expect((await send("DELETE", "/mcp/lims/auth")).status).toBe(400);

@@ -45,9 +45,29 @@ The CLI MUST store the tokens and the client registration of a server under the 
 
 ### Requirement: Logout revokes and removal deletes
 
-`inflexa mcp logout <name>` MUST revoke the tokens where the server supports revocation, and it MUST delete them. `inflexa mcp rm <name>` MUST delete the tokens, the client registration and the config entry.
+`inflexa mcp logout <name>` MUST remove the stored entry under the store lock first, then revoke the captured tokens where the server supports revocation. If no tokens were stored, logout MUST return `not_signed_in`. A new sign-in that completes during revocation stays stored. `inflexa mcp rm <name>` MUST delete the tokens, the client registration and the config entry.
 
 #### Scenario: Remove a server
 
 - **WHEN** the user runs `inflexa mcp rm lims`
 - **THEN** no token, client registration or config entry of `lims` remains
+
+### Requirement: A tool connection belongs to one sign-in
+
+Each interactive sign-in keeps its client registration in memory, returns no stored tokens, and on token save writes one complete entry with a fresh UUIDv7 `signInId`. Token refreshes keep the same `signInId`. A legacy stored entry that has tokens and no `signInId` receives one on its first catalog read; if locking or writing that id fails for one endpoint, the catalog MUST treat only that endpoint as signed out and keep all other endpoints usable.
+
+Every non-interactive provider MUST bind to one `signInId` (or to `null`, which accepts no stored entry). Reads of `tokens()` and `clientInformation()` run without the lock, and a read whose stored entry does not match the bound `signInId` MUST fail with `SignInRequired`. A token write whose stored entry does not match the bound `signInId` MUST NOT overwrite the store; instead, the provider revokes the dropped tokens outside the store lock on a best-effort basis using the client registration captured for that sign-in.
+
+The CLI process MUST share one token store between the customization service and the harness runtime. Per-store updates and removals MUST serialize both within the process and across CLI processes through an advisory lock file beside `mcp-tokens.json`, checking lock ownership right before each write or delete. The lock covers store operations only, not the HTTP token refresh round-trip.
+
+#### Scenario: Switch sign-in while a tool handle is open
+
+- **GIVEN** a tool connection opened under sign-in A
+- **WHEN** sign-in A is removed or replaced by sign-in B
+- **THEN** the next call on tool handle A fails with `SignInRequired` without sending sign-in B's token, and a late token refresh from A never overwrites sign-in B
+
+#### Scenario: Legacy entry on an unwritable store
+
+- **GIVEN** one endpoint has stored tokens without a `signInId` and locking or persisting the new id fails, while another endpoint is healthy
+- **WHEN** the catalog lists its MCP servers
+- **THEN** the healthy endpoint remains available and only the unwritable endpoint has no usable sign-in

@@ -32,7 +32,7 @@ export type FileCatalogOpts = {
     readonly templatesDir?: string;
     readonly credentials: CredentialReader;
     /** The OAuth provider of an HTTP server that signs in. Absent: no server signs in. */
-    readonly mcpAuth?: (server: string, url: string) => McpOAuthProvider;
+    readonly mcpAuth?: (server: string, url: string, signInId: string | undefined) => McpOAuthProvider;
     /** Identifies the current interactive sign-in for an OAuth server. When it changes, the catalog replaces the provider. */
     readonly mcpSignInId?: (server: string, url: string) => Promise<string | undefined>;
     /** The config of the moment. Each read of the catalog reads it again, thus an edit applies with no restart. */
@@ -135,7 +135,7 @@ export function createFileCatalog(opts: FileCatalogOpts): FileCatalog {
                   const cached = oauthProviders.get(key);
                   // Reuse one provider per sign-in so token refreshes keep the connection while a new sign-in opens another.
                   if (cached !== undefined && cached.signInId === signInId) return cached.provider;
-                  const provider = createAuth(server, url);
+                  const provider = createAuth(server, url, signInId);
                   oauthProviders.set(key, { signInId, provider });
                   return provider;
               };

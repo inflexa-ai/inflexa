@@ -120,7 +120,7 @@ import { clearAgentSwitch, createSwappableProvider, installAgentSwitch, type Age
 import { messageOf } from "../../lib/cause.ts";
 import { createFileCatalog } from "../customization/catalog.ts";
 import { createCredentialReader, modelKeySourceOpts, readModelKeyAccount } from "../customization/credentials.ts";
-import { createMcpOAuthProvider, createMcpTokenStore } from "../customization/mcp_tokens.ts";
+import { createMcpOAuthProvider, readMcpSignInId, sharedMcpTokenStore } from "../customization/mcp_tokens.ts";
 
 // The embedded-harness composition root. Boots lazily on the first profile
 // trigger (never from a passive flow — no-litter policy) and holds a process
@@ -1484,15 +1484,15 @@ async function bootHarnessRuntimeOnce(
 
         // The agent catalog of the user: the agent files, the built-in and the custom skills, and the `agents`, `mcp`,
         // `connectors`, and `credentials` blocks of the config, read again at each use.
-        const mcpTokenStore = createMcpTokenStore();
+        const mcpTokenStore = sharedMcpTokenStore();
         const catalog = createFileCatalog({
             builtinSkillsDir,
             userSkillsDir: env.userSkillsDir,
             agentsDir: env.agentsDir,
             templatesDir: env.templatesDir,
             credentials: createCredentialReader(),
-            mcpAuth: (server, url) => createMcpOAuthProvider({ server, url, store: mcpTokenStore }),
-            mcpSignInId: async (_server, url) => (await mcpTokenStore.read(url))?.signInId,
+            mcpAuth: (server, url, signInId) => createMcpOAuthProvider({ server, url, store: mcpTokenStore, signInId: signInId ?? null }),
+            mcpSignInId: (_server, url) => readMcpSignInId(mcpTokenStore, url),
         });
         // Hand the harness the resolved inputs and let it own the ordered boot
         // tail — init state → assert the connection budget →
