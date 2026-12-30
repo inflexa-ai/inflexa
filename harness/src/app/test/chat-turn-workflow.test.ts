@@ -4562,14 +4562,18 @@ describe("the hooks of the host at the start of a turn", () => {
         });
         try {
             await turns.stop(turnId);
+
+            expect(atCancel.map((item) => item.wake)).toEqual([false, false]);
+            // The message came after the hold, thus it opens the next turn.
+            expect((await DBOS.getWorkflowStatus(wakeTurnIdOf(queued)))?.status).toBe("PENDING");
         } finally {
             spy.mockRestore();
+            if (queued !== "") {
+                await turns.stop(wakeTurnIdOf(queued));
+                // The stop does not wait for the body, and a body that still runs builds its agent in the next test.
+                await executionLeft(wakeTurnIdOf(queued));
+            }
         }
-
-        expect(atCancel.map((item) => item.wake)).toEqual([false, false]);
-        // The message came after the hold, thus it opens the next turn.
-        expect((await DBOS.getWorkflowStatus(wakeTurnIdOf(queued)))?.status).toBe("PENDING");
-        await turns.stop(wakeTurnIdOf(queued));
     }, 30_000);
 
     it("keeps a waiting wake turn when its items cannot be held at the stop, and a second stop ends it", async () => {
