@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { FileViewSchema, MAX_VIEW_NAMES, ViewSelectionRuleSchema } from "../../contracts/view.js";
+import { FileViewSchema, MAX_VIEW_NAMES, VIEW_CHARTS, ViewSelectionRuleSchema } from "../../contracts/view.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { countMarkRuleOf } from "../count-chart-rows.js";
 import { deriveView } from "../derive-view.js";
@@ -115,16 +115,45 @@ it("selects exactly the source rows of a counted stem with padded colors", () =>
 });
 
 it("counts the numeric positions in a CSV column with a nonnumeric cell", () => {
-    const table = viewTable(["position"], [{ position: "7" }, { position: "-" }, { position: " 7" }, { position: "9" }], false);
-    const view = viewOf({ type: "lollipop", x: "position" });
+    const table = viewTable(
+        ["position", "color"],
+        [
+            { position: "7", color: "X" },
+            { position: "-", color: "X" },
+            { position: " 7", color: "X" },
+            { position: "7", color: "Y" },
+            { position: "9", color: "X" },
+            { position: "9", color: "X " },
+        ],
+        false,
+    );
+    const view = viewOf({ type: "lollipop", x: "position", group: "color" });
     const result = workbenchChart(view, { table, trees: {} }, { widthPx: 700, heightPx: 450 });
     if (result.isErr()) throw new Error(result.error);
     const drawn = result.value;
-    expect(drawn.facts.counted).toEqual({ used: 3, leftOut: 1 });
+    expect(drawn.facts.counted).toEqual({ used: 5, leftOut: 1 });
+    const marks = marksOf(drawn).sort((a, b) => (a.rows[0] ?? 0) - (b.rows[0] ?? 0));
+    expect(marks).toEqual([{ rows: [0, 2], value: 2 }, { rows: [3], value: 1 }, { rows: [4, 5], value: 2 }]);
+    for (const { rows } of marks) expect(rowsOfMark(view, table, rows)).toEqual(rows);
+});
+
+it("offers a position area for a counted numeric column and none for a text column", () => {
+    const chart = { type: "lollipop" as const, x: "position" };
+    const numeric = viewTable(["position"], [{ position: 7 }, { position: 9 }, { position: 7 }], true);
+    const mixed = viewTable(["position"], [{ position: "7" }, { position: "-" }, { position: "9" }], false);
+    const areaOf = (table: ViewTable): "x" | undefined => {
+        const column = table.columns.get(chart.x);
+        if (column === undefined) throw new Error("the table must have the position column");
+        return VIEW_CHARTS.lollipop.countArea(column.kind);
+    };
+    const area = areaOf(numeric);
+    if (area === undefined) throw new Error("a numeric position column must have an area rule");
+    const range = viewOf(chart, { filters: [{ kind: "range", column: chart[area], from: 7, to: 7 }] });
+    const drawn = workbenchChart(viewOf(chart), { table: numeric, trees: {} }, { widthPx: 700, heightPx: 450 })._unsafeUnwrap();
     const stem = marksOf(drawn).find(({ value }) => value === 2);
-    if (stem === undefined) throw new Error("the chart must count each numeric spelling of the position");
-    expect(stem.rows).toEqual([0, 2]);
-    expect(rowsOfMark(view, table, stem.rows)).toEqual(stem.rows);
+    if (stem === undefined) throw new Error("the chart must count each row at position 7");
+    expect(shownRows(range, numeric)._unsafeUnwrap()).toEqual([...stem.rows]);
+    expect(areaOf(mixed)).toBeUndefined();
 });
 
 it("names the Position column when no cell gives a numeric position", () => {
@@ -201,7 +230,7 @@ describe.each(CASES)("$type counts filtered rows", ({ type, roles, used, marks }
 it("refuses a count chart when all required cells are blank", () => {
     const table = viewTable(["category"], [{ category: "" }], true);
     expect(deriveView(viewOf({ type: "pie", group: "category" }), { table, trees: {} })._unsafeUnwrapErr()).toBe(
-        "no row has the categories or position needed for the count; nothing was drawn",
+        "no row has the categories needed for the count; nothing was drawn",
     );
 });
 

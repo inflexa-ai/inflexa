@@ -186,7 +186,7 @@ export type AxisScale = "linear" | "log" | "neg_log10";
  * number in its bin (`range`), in the `group` of a second role. A drag selects a box or a lasso on the `plane` of the two
  * axes, or a range of `x`.
  *
- * When the facts give a count, use `countMarkRuleOf` for presses and `countArea` for the position range of a counted stem.
+ * When the facts give a count, use `countMarkRuleOf` for presses. Pass the Position column kind to `countArea` for a counted stem.
  */
 export type ChartSelection = {
     readonly press: "row" | ({ readonly group?: string } & ({ readonly values: string } | { readonly range: string }));
@@ -197,7 +197,7 @@ type ChartRow = {
     readonly chart: z.ZodType;
     readonly settings: readonly ChartSetting[];
     readonly selection: ChartSelection;
-    readonly countArea?: ChartSelection["area"];
+    readonly countArea?: (kind: "number" | "text") => "x" | undefined;
     /** The scale that the type itself sets for an axis, where it is not `linear`. */
     readonly scales?: { readonly x?: AxisScale; readonly y?: AxisScale };
 };
@@ -650,7 +650,7 @@ export const VIEW_CHARTS = {
         }),
         settings: [...titles, ...limits.x, ...limits.y, ...points, "look.hiddenGroups", "look.hideGrid", "labels.points", "look.textSize"],
         selection: { press: "row", area: "plane" },
-        countArea: "x",
+        countArea: (kind: "number" | "text"): "x" | undefined => (kind === "number" ? "x" : undefined),
     },
     locuszoom: {
         chart: z.strictObject({
