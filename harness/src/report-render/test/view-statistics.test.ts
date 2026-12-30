@@ -1,4 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
+
+import { z } from "zod";
 
 import { FileViewSchema, updateWith, ViewChartSchema, viewWith } from "../../contracts/view.js";
 import { endedBy } from "../../contracts/view-ends.js";
@@ -14,6 +17,15 @@ const ROC = { type: "roc", score: "score", class: "outcome", positive: "1" } as 
 const QQ = { type: "qq", p: "p" } as const;
 const LINE = { type: "line", x: "day", y: "value", group: "arm", aggregate: "mean" } as const;
 
+const reference = z.object({
+    rows: z.array(z.record(z.string(), z.union([z.number(), z.string()]))),
+    points: z.array(z.array(z.number())),
+});
+const references = parseJsonAs(
+    readFileSync(new URL("../__fixtures__/chart-statistics.json", import.meta.url), "utf8"),
+    z.object({ roc: reference.extend({ auc: z.number() }), qq: reference, line: reference }),
+);
+
 function viewOf(chart: object, members: object = {}): ChartView {
     const view = FileViewSchema.parse({ kind: "table", source: { path: "/a/rows.csv" }, chart, ...members });
     if (view.kind !== "table" || view.chart === null) throw new Error("the test needs a chart");
@@ -28,7 +40,41 @@ const draw = (chart: object, rows: readonly ChartRow[]) => deriveView(viewOf(cha
 const refusal = (chart: object, rows: readonly ChartRow[]) => deriveView(viewOf(chart), tablesOf(rows))._unsafeUnwrapErr();
 const statisticsOf = (facts: unknown) => parseJsonAs(JSON.stringify(facts), ViewFactsSchema).statistics;
 
+function expectPoints(actual: readonly number[][], expected: readonly number[][]): void {
+    expect(actual).toHaveLength(expected.length);
+    for (const [index, point] of expected.entries()) {
+        expect(actual[index]).toHaveLength(point.length);
+        for (const [axis, value] of point.entries()) expect(actual[index]?.[axis]).toBeCloseTo(value, 12);
+    }
+}
+
 describe("charts from raw observations", () => {
+    it("agrees with scikit-learn on Wisconsin Diagnostic Breast Cancer", () => {
+        const { rows, points, auc } = references.roc;
+        const chart = draw({ ...ROC, positive: "malignant" }, rows);
+        expectPoints(optionNumberRows(seriesOf(chart.option)[0]?.data), points);
+        const fact = statisticsOf(chart.facts);
+        if (fact?.kind !== "roc") throw new Error("the chart needs ROC statistics");
+        expect(fact.auc).toBeCloseTo(auc, 12);
+    });
+
+    it("agrees with qqman on the Pearson correlation tests of airquality", () => {
+        const { rows, points } = references.qq;
+        expectPoints(optionNumberRows(seriesOf(draw(QQ, rows).option)[0]?.data), points);
+    });
+
+    it("agrees with R aggregate on ChickWeight", () => {
+        const { rows, points } = references.line;
+        const chart = draw({ ...LINE, x: "x", group: "group" }, rows);
+        const means = seriesOf(chart.option)
+            .flatMap(({ name, data }) => {
+                const group = Number(z.string().parse(name));
+                return optionNumberRows(data).map(([time = Number.NaN, mean = Number.NaN]) => [group, time, mean]);
+            })
+            .sort(([a = 0, x = 0], [b = 0, y = 0]) => a - b || x - y);
+        expectPoints(means, points);
+    });
+
     it("reads only the columns of the raw chart", () => {
         expect(chartColumns(viewOf(ROC).chart)).toEqual(["score", "outcome"]);
         expect(chartColumns(viewOf(QQ).chart)).toEqual(["p"]);
@@ -64,15 +110,16 @@ describe("charts from raw observations", () => {
             [1, 1],
         ]);
         expect(statisticsOf(chart.facts)).toEqual({ kind: "roc", used: 4, leftOut: 2, positive: "1", auc: 0.875 });
+        expect(statisticsOf(draw({ ...ROC, positive: "1.0" }, rows).facts)).toMatchObject({ positive: "1.0", auc: 0.875 });
         expect(statisticsOf(draw({ ...ROC, positive: "0" }, rows).facts)).toMatchObject({ positive: "0", auc: 0.125 });
         expect(columnSvgs(chart.option).single).toContain("AUC = 0.875");
     });
 
     it("refuses a missing positive class, one class, and more than two classes", () => {
         const oneClass = [{ score: 2, outcome: 1 }];
-        expect(refusal({ ...ROC, positive: "2" }, oneClass)).toContain('the positive class "2" has no row with a finite score');
-        expect(refusal(ROC, oneClass)).toContain("ROC needs exactly two classes");
-        expect(refusal(ROC, [...oneClass, { score: 1, outcome: 0 }, { score: 0, outcome: 2 }])).toContain("ROC needs exactly two classes");
+        expect(refusal({ ...ROC, positive: "2" }, oneClass)).toContain('the positive class "2" is absent, and the column "outcome" holds "1"');
+        expect(refusal(ROC, oneClass)).toContain('ROC needs exactly two classes, and the column "outcome" holds "1"');
+        expect(refusal(ROC, [...oneClass, { score: 1, outcome: 0 }, { score: 0, outcome: 2 }])).toContain('the column "outcome" holds "1", "0", "2"');
     });
 
     it("maps filtered, unsorted QQ points and ties back to the file", () => {
@@ -83,7 +130,7 @@ describe("charts from raw observations", () => {
             { p: 0, keep: 1 },
             { p: 0.02, keep: 1 },
             { p: 1, keep: 1 },
-            { p: -0.5, keep: 1 },
+            { p: "", keep: 1 },
         ];
         const view = viewOf(QQ, { filters: [{ kind: "number", column: "keep", test: "equals", value: 1 }] });
         const tables = tablesOf(rows);
@@ -108,6 +155,10 @@ describe("charts from raw observations", () => {
         expect(optionNumberRows(seriesOf(chart.option)[0]?.data)[0]?.[0]).toBeCloseTo(-Math.log10(probability), 12);
     });
 
+    it.each([-0.5, 1.5, Number.POSITIVE_INFINITY, "-Inf"])("refuses a QQ column with %s among valid p values", (p) => {
+        expect(refusal(QQ, [{ p: 0.01 }, { p }])).toContain('The column "p" holds');
+    });
+
     it("draws one mean at each x in each group and keeps its contributing rows", () => {
         const rows = [
             { day: "Day 2", value: 4, arm: "a" },
@@ -125,10 +176,32 @@ describe("charts from raw observations", () => {
             ["Day 2", 4],
         ]);
         expect(series.find(({ name }) => name === "b")?.data).toEqual([["Day 1", 8]]);
+        expect(series.find(({ name }) => name === "b")?.showSymbol).toBe(true);
         const index = series.findIndex(({ name }) => name === "a");
         expect(chart.seriesRows[index]).toEqual([Uint32Array.of(2, 3), Uint32Array.of(0)]);
         expect(chart.seriesGroups[index]).toBe("a");
         expect(statisticsOf(chart.facts)).toEqual({ kind: "line", used: 5, leftOut: 2 });
+    });
+
+    it("retains blank groups, source labels, and palette colors after filters", () => {
+        const rows = [
+            { ["constructor"]: 1, value: 2, arm: "a", group: "up", keep: 1 },
+            { ["constructor"]: 1, value: 4, arm: "a", group: "down", keep: 1 },
+            { ["constructor"]: 1, value: 7, arm: "", group: "down", keep: 1 },
+            { ["constructor"]: 1, value: 99, arm: "a", group: "up", keep: 0 },
+        ];
+        const view = viewOf({ ...LINE, x: "constructor" }, { filters: [{ kind: "number", column: "keep", test: "equals", value: 1 }] });
+        const chart = deriveView(view, tablesOf(rows))._unsafeUnwrap();
+        const series = seriesOf(chart.option);
+        const arm = chart.seriesGroups.indexOf("a");
+        const blank = chart.seriesGroups.indexOf(null);
+        expect(optionNumberRows(series[arm]?.data)).toEqual([[1, 3]]);
+        expect(optionNumberRows(series[blank]?.data)).toEqual([[1, 7]]);
+        expect(chart.option.xAxis).toMatchObject({ name: "constructor" });
+        const source = rows.map(({ group: _group, ...row }) => row);
+        const app = workbenchChart(view, tablesOf(rows), { widthPx: 640, heightPx: 480 })._unsafeUnwrap();
+        const appWithoutOtherGroup = workbenchChart(view, tablesOf(source), { widthPx: 640, heightPx: 480 })._unsafeUnwrap();
+        expect(app.colors.get("a")).toBe(appWithoutOtherGroup.colors.get("a"));
     });
 
     it("draws the line mean without groups and refuses unusable rows", () => {
@@ -159,6 +232,8 @@ describe("charts from raw observations", () => {
         expect(accepted.facts.statistics).toMatchObject({ used: 200_000, auc: 0.5 });
         const tooLong = deriveView(viewOf(ROC), { table: { ...table, rowCount: 200_001 }, trees: {} });
         expect(tooLong._unsafeUnwrapErr()).toContain("at most 200,000 matching rows");
+        const qq = deriveView(viewOf({ type: "qq", p: "score" }), { table: { ...table, rowCount: 200_001 }, trees: {} });
+        expect(qq._unsafeUnwrapErr()).toContain("Compute the QQ quantiles over all rows under study");
     });
 
     it("keeps the points of finished ROC, QQ, and line views", () => {
@@ -187,7 +262,7 @@ describe("charts from raw observations", () => {
             if (next.kind !== "table") throw new Error("the test needs table axes");
             return next.axes;
         }
-        expect(change(QQ, { ...QQ, p: "adjusted" })).toEqual({ x: free, y: free });
+        expect(change(QQ, { ...QQ, p: "p2" })).toEqual({ x: free, y: free });
         expect(change(ROC, { ...ROC, positive: "0" })).toEqual({ x: free, y: free });
         expect(change(LINE, { type: "line", x: "day", y: "value", group: "arm" })).toEqual({ x, y: free });
     });

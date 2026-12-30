@@ -19,6 +19,7 @@ None.
 
 ### Modified Capabilities
 
+- `chart-look`: Accept raw columns and define the calculations.
 - `view-look`: Derive these plots and their facts for the workbench and the agent.
 
 ## Impact

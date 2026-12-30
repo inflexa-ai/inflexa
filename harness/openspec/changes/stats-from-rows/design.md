@@ -12,7 +12,7 @@ The workbench and the agent picture use the same table view builder. The ROC and
 
 ## Decisions
 
-- A raw view names the source roles. The schema requires either raw fields or finished coordinates for ROC and QQ. A numeric class is compared in its text form, so `positive: "1"` matches the number 1. Exclude missing classes and unusable scores before checking which classes occur. A line opts into means because repeated x values can also describe a finished path.
+- A raw view names the source roles. The schema requires either raw fields or finished coordinates for ROC and QQ. A numeric class uses the existing value matching, so `positive: "1.0"` matches the number 1. Text classes use exact matches. Exclude missing classes and unusable scores before checking which classes occur. A line opts into means because repeated x values can also describe a finished path.
 - Calculate before rendering, as for Kaplan–Meier. Send coordinates through the existing renderers. Keep the coordinate-to-source row mapping for QQ and use the existing group selection for a line.
 - Serialize `facts.statistics` with `kind`, `used`, and `leftOut` for every raw calculation and also `positive` and `auc` for ROC. Use the ROC figure's statistics label to put the AUC in the rendered chart.
 - Follow scikit-learn's binary ROC threshold rule and qqman's p-value range and plotting positions. Reference data will establish the points independently.

@@ -406,8 +406,12 @@ export const VIEW_CHARTS = {
     qq: {
         chart: z
             .strictObject({
-                type: z.literal("qq").describe("Give `p` to calculate the quantiles from p values, or give the finished coordinates in `x` and `y`."),
-                p: pValues("Raw or adjusted p values strictly between 0 and 1.", "Calculate the expected and observed -log10(p) from this column.").optional(),
+                type: z
+                    .literal("qq")
+                    .describe(
+                        "Give `p` for raw p values. For large tables, compute quantiles over all rows under study, then thin the finished `x` and `y` coordinates. Keep all p values when you compute ranks.",
+                    ),
+                p: pValues("Unadjusted p values, with plotted values strictly between 0 and 1.", "Use the unadjusted p values.").optional(),
                 x: numbers("Expected -log10(P)", "The quantile under the null hypothesis.", "The expected -log10(p).").optional(),
                 y: numbers("Observed -log10(P)", "The quantile of the test at the same rank.", "The observed -log10(p).").optional(),
                 low: numbers("Lower limit", "The lower end of the band under the null hypothesis.", "The lower limit of the band, with `high`.").optional(),
@@ -422,6 +426,7 @@ export const VIEW_CHARTS = {
                 },
             ),
         settings: [...titles, ...limits.x, ...limits.y, ...points, "look.hideGuides", "look.hideGrid", "look.textSize"],
+        // A region needs source columns for both axes. With raw p values, only point selection has source rows.
         selection: { press: "row", area: "plane" },
     },
     pca: {
@@ -450,7 +455,7 @@ export const VIEW_CHARTS = {
                 type: z.literal("roc").describe("Give `score`, `class`, and `positive` for raw rows, or `x` and `y` for a finished curve."),
                 score: numbers("Score", "A higher score indicates the positive class.").optional(),
                 class: groups("Class", "The observed class of each row.").optional(),
-                positive: nonEmpty.optional().describe("The exact text of the positive class, for example `1` for the number 1. Read the class values first."),
+                positive: nonEmpty.optional().describe("The positive class value. For a numeric column, the text gives the number, for example `1.0` for 1."),
                 x: numbers("False positive rate", "1 minus the specificity.", "The false positive rate.").optional(),
                 y: numbers("True positive rate", "The sensitivity.", "The true positive rate.").optional(),
                 group: groups("Group", "One finished curve for each value.", "The curve. Put the AUC into its name.").optional(),

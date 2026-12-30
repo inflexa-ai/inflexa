@@ -28,7 +28,7 @@ export const count = z.int().min(0);
 const name = z.string().max(MAX_NAME_CHARS);
 const statisticsRows = { used: count, leftOut: count };
 
-/** What the agent reads beside the picture. `leftOut` names what the view sets and the picture does not show, `cut` says what of the table is past the limit of the picture, `offLogAxis` counts the points at 0 or less, which have no place on a log axis of the view, and `estimate` says how the chart calculated a curve: the rows that it used and left out, `subjects` only when a column proves one row for each, and the values that it read as censored. */
+/** What the agent reads beside the picture. `leftOut` names what the view sets and the picture does not show, `cut` says what of the table is past the limit of the picture, `offLogAxis` counts the points at 0 or less, which have no place on a log axis of the view, and `estimate` gives the Kaplan-Meier method and row counts. `statistics` gives the row counts of a raw ROC, QQ, or line of means, and the positive class and AUC for ROC. */
 export const ViewFactsSchema = z.object({
     rows: z.object({ file: count, shown: count }),
     readSample: ReadSampleSchema.optional(),

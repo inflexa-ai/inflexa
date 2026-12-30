@@ -81,15 +81,16 @@ export function chartProblem(blockId: string, detail: string): RenderProblem {
  */
 export function pValueFault(blockId: string, rows: readonly ChartRow[], column: string): RenderProblem | undefined {
     for (const row of rows) {
-        const cell = row[column];
-        const p = toNumber(cell);
-        if (isInfinite(cell) || (p !== null && (p < 0 || p > 1)))
-            return chartProblem(
-                blockId,
-                `The column "${column}" holds ${String(p ?? cell)}, and a p value is from 0 to 1. Give the p value itself, not its logarithm.`,
-            );
+        const fault = pValueRangeFault(column, row[column]);
+        if (fault !== undefined) return chartProblem(blockId, fault);
     }
     return undefined;
+}
+
+export function pValueRangeFault(column: string, cell: string | number | undefined): string | undefined {
+    const p = toNumber(cell);
+    if (!isInfinite(cell) && (p === null || (p >= 0 && p <= 1))) return undefined;
+    return `The column "${column}" holds ${String(p ?? cell)}, and a p value is from 0 to 1. Give the p value itself, not its logarithm.`;
 }
 
 /** The words for an infinite number that Python, R, and JavaScript write. */
@@ -114,11 +115,7 @@ export function toNumber(cell: unknown): number | null {
 }
 
 export function arithmeticMean(values: readonly number[]): number {
-    const sum = values.reduce((total, value) => total + value, 0);
-    if (Number.isFinite(sum)) return sum / values.length;
-    // The total can overflow even though the mean is within the range of the inputs.
-    const scale = values.reduce((largest, value) => Math.max(largest, Math.abs(value)), 0);
-    return (values.reduce((total, value) => total + value / scale, 0) / values.length) * scale;
+    return values.reduce((total, value) => total + value, 0) / values.length;
 }
 
 /**
