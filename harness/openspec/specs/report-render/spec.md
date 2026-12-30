@@ -591,7 +591,7 @@ A `km` chart MUST draw the Kaplan-Meier figure of `survminer` and of the KMunica
 - The number-at-risk table draws under the plot, with one row for each group. Each group name takes the color of its curve. The table prints one count at each tick of the time axis.
 - A dashed gray line marks the survival 0.5 from time 0 to the largest median. A dashed drop line goes from 0.5 to the time axis at the median of each curve.
 - The statistics print at the top right of the plot.
-- The survival axis holds 0 to 1. The time axis starts at 0 and ends at the last time of the table.
+- The survival axis holds 0 to 1. Its title is the declared label of the column, then the name of a column with more than one word, then "Event-free probability". The time axis starts at 0 and ends at the last time of the table.
 - The tick step of the time axis is the smallest nice step at or over one fifth of the last time. Thus the span from 0 to the last time holds five steps at most. A nice step is 1, 2, 2.5, or 5 times a power of ten. For example, a last time of 1,022 days gives the step 250 and the ticks 0, 250, 500, 750, and 1,000.
 - The legend names each group at the top of the chart. A figure of one curve draws no legend.
 
@@ -600,7 +600,8 @@ The figure MUST refuse each of these faults, and the problem names the cause:
 - a block with no `x` channel or no `y` channel
 - a channel with a transform or an order
 - a survival under 0 or over 1, because the axis holds 0 to 1
-- a bound on the wrong side of its survival.
+- a bound on the wrong side of its survival
+- a survival that rises over the time of a group, for example a column of events.
 
 The figure computes these summaries from the rows of one group:
 
