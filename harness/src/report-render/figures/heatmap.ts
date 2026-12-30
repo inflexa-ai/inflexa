@@ -30,6 +30,7 @@ import { declaredForColumn } from "../../contracts/report-reference.js";
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
 import { CHART_BODY_PX, CHART_BODY_MAX_PX, CHART_INK, CHART_PAGE_TEXT_PX, CHART_SLOT_LIMIT, COLOR_SCALE_BAND_PCT, MUTED_CHART_COLOR } from "../design.js";
 import type { RenderProblem } from "../types.js";
+import { shortText } from "../view-facts.js";
 import {
     axisNameFields,
     categoricalPalette,
@@ -466,12 +467,7 @@ function trackStrips(
             const key = cellKey(category);
             const prior = held.get(key);
             if (prior !== undefined && cellKey(prior) !== cellKey(value)) {
-                return err(
-                    chartProblem(
-                        block.id,
-                        `The track column "${track}" holds two values, "${String(prior)}" and "${String(value)}", for the x category "${String(category)}". A track holds one value for each x category.`,
-                    ),
-                );
+                return err(chartProblem(block.id, heatmapTrackConflict(track, category, prior, value)));
             }
             held.set(key, value);
         }
@@ -493,4 +489,9 @@ function trackStrips(
         });
     }
     return ok(strips);
+}
+
+export function heatmapTrackConflict(track: string, category: Cell, prior: Cell, value: Cell): string {
+    const text = (cell: Cell): string => shortText(String(cell), 80);
+    return `The track column "${text(track)}" holds two values, "${text(prior)}" and "${text(value)}", for the x category "${text(category)}". A track holds one value for each x category.`;
 }

@@ -1,9 +1,10 @@
 import { err, ok, type Result } from "neverthrow";
 
-import type { ViewChart } from "../contracts/view.js";
+import { MAX_VIEW_NAMES, type ViewChart, type ViewSelectionRule } from "../contracts/view.js";
 import { nullProtoRecord } from "../lib/null-proto.js";
 import type { Cell, ChartRow, SeriesRows } from "./chart.js";
 import { noGroupName, toNumber } from "./figures/common.js";
+import { heatmapTrackConflict } from "./figures/heatmap.js";
 import { shortText, type ViewFacts } from "./view-facts.js";
 import { cellOf, chartColumns, type ViewTable } from "./view-rows.js";
 
@@ -66,6 +67,9 @@ export function countChartRows(chart: ViewChart, { columns }: ViewTable, shown: 
     };
 
     const { first, second } = roles;
+    if (chart.type === "lollipop" && columns.get(first)?.kind !== "number") {
+        return err("a count lollipop takes a numeric Position column; nothing was drawn");
+    }
     const label = chart.type === "lollipop" ? chart.label : undefined;
     const tracks = chart.type === "heatmap" ? (chart.tracks ?? []) : [];
     const marks: CountedMark[] = [];
@@ -110,9 +114,7 @@ export function countChartRows(chart: ViewChart, { columns }: ViewTable, shown: 
             if (value === undefined) continue;
             const previous = mark.row[track];
             if (previous !== undefined && previous !== value) {
-                return err(
-                    `The track column "${shortText(track, 80)}" holds two values for the x category "${shortText(String(a), 80)}". A track holds one value for each x category.`,
-                );
+                return err(heatmapTrackConflict(track, a, previous, value));
             }
             mark.row[track] = value;
         }
@@ -134,6 +136,35 @@ export function countChartRows(chart: ViewChart, { columns }: ViewTable, shown: 
         noGroup,
         facts: { used, leftOut: shown.length - used },
     });
+}
+
+type CountMarkRule = Extract<ViewSelectionRule, { kind: "range" | "values" }>;
+
+/** Make the press rule from the original cells of a count mark. Places index the supplied table. */
+export function countMarkRuleOf(chart: ViewChart, { columns }: ViewTable, places: Uint32Array): CountMarkRule | undefined {
+    const roles = countRoles(chart);
+    const row = places.at(0);
+    if (roles === undefined || row === undefined) return undefined;
+    const { first, second } = roles;
+    const category = columns.get(first);
+    const color = second === undefined ? undefined : columns.get(second);
+    if (category === undefined || (second !== undefined && color === undefined)) return undefined;
+    const value = cellOf(category, row);
+    if (value === undefined) return undefined;
+    const split = color === undefined ? undefined : cellOf(color, row);
+    const group = second === undefined ? undefined : { column: second, value: split === undefined ? null : String(split) };
+    if (chart.type !== "lollipop") return { kind: "values", column: first, values: [String(value)], group };
+    if (typeof value !== "number") return undefined;
+    if (color?.kind === "text" && second !== undefined && typeof split === "string") {
+        const colors = new Set([split]);
+        for (const place of places) {
+            const name = color.values[place];
+            if (name !== undefined) colors.add(name);
+            if (colors.size > MAX_VIEW_NAMES) return undefined;
+        }
+        if (colors.size > 1) return { kind: "values", column: second, values: [...colors].sort(), group: { column: first, value: String(value) } };
+    }
+    return { kind: "range", column: first, from: value, to: value, group };
 }
 
 const NO_PLACES = new Uint32Array();

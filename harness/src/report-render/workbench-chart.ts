@@ -33,7 +33,8 @@ export type WorkbenchChart = {
     readonly option: EchartOption;
     /**
      * The places in the file of the items of a series, by their `dataIndex`: one place for a point, and a list of places,
-     * in ascending order, for a bar, a bin, a box, or a whisker. A series whose items stand for no row has none.
+     * in ascending order, for an aggregate mark such as a bar, a bin, a box, a whisker, or a counted stem.
+     * A series whose items stand for no row has none.
      */
     readonly rows: readonly (SeriesRows | undefined)[];
     /**
