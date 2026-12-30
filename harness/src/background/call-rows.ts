@@ -38,7 +38,7 @@ export const SWEEP_INTERRUPTED_SQL = `UPDATE cortex_background_calls
   RETURNING call_id, short_id, thread_id, tool`;
 
 /** The threads of the calls that the sweep marks. The sweep takes their event locks before it marks a call. */
-const SWEEP_THREADS_SQL = `SELECT DISTINCT thread_id FROM cortex_background_calls
+export const SWEEP_THREADS_SQL = `SELECT DISTINCT thread_id FROM cortex_background_calls
   WHERE state = 'running' AND class = 'memory'
     AND ((executor_id = $1 AND incarnation <> $2) OR lease_expires_at < clock_timestamp())`;
 
