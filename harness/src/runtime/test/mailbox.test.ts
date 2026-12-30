@@ -53,7 +53,9 @@ class Probe extends DurableObject {
     }
 }
 
-const mailbox = registerObject(Probe, { name: "MailboxProbe", methods: { hold: {}, parked: {}, twoSteps: {} } }, () => dbosClientFor(rig.pool, silentLogger));
+const mailbox = registerObject(Probe, { name: "MailboxProbe", methods: { hold: {}, parked: {}, twoSteps: {} }, waitSliceMs: 200 }, () =>
+    dbosClientFor(rig.pool, silentLogger),
+);
 
 /** The count of the `onWait` calls of a step, and how its wait ended. */
 let slices = 0;
