@@ -727,7 +727,7 @@ describe("an AuthProvider of the host", () => {
         expect(connections.size()).toBe(2);
     });
 
-    it("aborts a retired in-flight connection during pool close", async () => {
+    async function retireInFlightCall() {
         const started = Promise.withResolvers<undefined>();
         const release = Promise.withResolvers<undefined>();
         let callCount = 0;
@@ -744,23 +744,32 @@ describe("an AuthProvider of the host", () => {
         const first = await signedIn(fixture);
         const second = await signedIn(fixture);
         let token = first.provider.stored()?.access_token;
-        connections = createMcpConnections();
+        const pool = createMcpConnections();
+        connections = pool;
         const catalog = await catalogWithTransport({
             kind: "http",
             url: fixture.url,
             readHeaders: () => Promise.resolve(bearerHeaders(token)),
         });
-        const tools = await connections.toolsFor(["remote"], catalog, OWNER);
+        const tools = await pool.toolsFor(["remote"], catalog, OWNER);
         const whoami = tools.direct[0];
         const firstCall = whoami?.execute({}, makeToolContext().ctx);
         try {
             await started.promise;
-
             token = second.provider.stored()?.access_token;
             expect((await whoami?.execute({}, makeToolContext().ctx))?._unsafeUnwrap()).toMatchObject({ text: "access-2" });
-            expect(connections.size()).toBe(1);
+            expect(pool.size()).toBe(1);
+            return { pool, firstCall, release };
+        } catch (failure) {
+            release.resolve(undefined);
+            throw failure;
+        }
+    }
 
-            await connections.close();
+    it("aborts a retired in-flight connection during pool close", async () => {
+        const { pool, firstCall, release } = await retireInFlightCall();
+        try {
+            await pool.close();
             if (firstCall === undefined) throw new Error("expected first call promise");
             let timer: ReturnType<typeof setTimeout> | undefined;
             const settled = await Promise.race([
@@ -773,55 +782,28 @@ describe("an AuthProvider of the host", () => {
                 if (timer !== undefined) clearTimeout(timer);
             });
             expect(settled.isErr()).toBe(true);
-            expect(connections.size()).toBe(0);
+            expect(pool.size()).toBe(0);
         } finally {
             release.resolve(undefined);
         }
     });
 
     it("closes a retired connection only after its in-flight call finishes", async () => {
-        const started = Promise.withResolvers<undefined>();
-        const release = Promise.withResolvers<undefined>();
-        let callCount = 0;
-        fixture = await startMcpOAuthFixture({
-            stateful: true,
-            beforeToolCall: async () => {
-                callCount += 1;
-                if (callCount === 1) {
-                    started.resolve(undefined);
-                    await release.promise;
-                }
-            },
-        });
-        const first = await signedIn(fixture);
-        const second = await signedIn(fixture);
-        let token = first.provider.stored()?.access_token;
         const closeSpy = spyOn(Client.prototype, "close");
-        connections = createMcpConnections();
+        let release: ((value: undefined) => void) | undefined;
         try {
-            const catalog = await catalogWithTransport({
-                kind: "http",
-                url: fixture.url,
-                readHeaders: () => Promise.resolve(bearerHeaders(token)),
-            });
-            const tools = await connections.toolsFor(["remote"], catalog, OWNER);
-            const whoami = tools.direct[0];
-            const firstCall = whoami?.execute({}, makeToolContext().ctx);
-            await started.promise;
-
-            token = second.provider.stored()?.access_token;
-            expect((await whoami?.execute({}, makeToolContext().ctx))?._unsafeUnwrap()).toMatchObject({ text: "access-2" });
-            expect(connections.size()).toBe(1);
+            const retired = await retireInFlightCall();
+            release = retired.release.resolve;
             expect(closeSpy).toHaveBeenCalledTimes(0);
 
-            release.resolve(undefined);
-            expect((await firstCall)?._unsafeUnwrap()).toMatchObject({ text: "access-1" });
+            release(undefined);
+            expect((await retired.firstCall)?._unsafeUnwrap()).toMatchObject({ text: "access-1" });
             await new Promise<void>((resolve) => {
                 setImmediate(resolve);
             });
             expect(closeSpy).toHaveBeenCalledTimes(1);
         } finally {
-            release.resolve(undefined);
+            release?.(undefined);
             closeSpy.mockRestore();
         }
     });
