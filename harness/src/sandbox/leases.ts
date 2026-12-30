@@ -84,9 +84,6 @@ import type {
     ToolchainSource,
 } from "./types.js";
 
-/** The poll of a consumer that waits for its grant. */
-const GRANT_POLL_MS = 1_000;
-
 export const DEFAULT_IDLE_PERIOD_MS = 15 * 60_000;
 
 /** The timeout of a command that gives none. A step has no deadline of its own, thus each command has one. */
@@ -498,7 +495,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
 
     const mailbox = registerObject(
         SandboxLease,
-        { name: LEASE_OBJECT, methods: { start: {}, release: {}, tick: {} }, waitSliceMs: waitTimes.mailboxSliceMs },
+        { name: LEASE_OBJECT, methods: { start: {}, release: {}, tick: {} }, waitSliceMs: waitTimes.mailboxSliceMs, pollMs: waitTimes.mailboxPollMs },
         config.dbosClient,
     );
 
@@ -606,7 +603,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
             if (grant.kind === "released") return { kind: "refused", reason: "released" };
             if (grant.kind === "granted") return start(lease, binding, askedAtMs === undefined ? undefined : Date.now() - askedAtMs);
             await throwIfCanceled();
-            await sleep(GRANT_POLL_MS);
+            await sleep(waitTimes.grantPollMs);
         }
     };
 

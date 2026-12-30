@@ -104,7 +104,7 @@ describe("the delays of a wait that records no pause", () => {
 
     it("uses these delays, reads its row each 2 s, and reads a cancel each 10 s when no one gives other times", () => {
         expect(Array.from({ length: 12 }, (_, attempt) => DEFAULT_WAIT_TIMES.outageDelayMs(attempt)).every((delay) => delay === 5_000)).toBe(true);
-        expect(DEFAULT_WAIT_TIMES).toMatchObject({ inPlacePollMs: 2_000, mailboxSliceMs: 10_000 });
+        expect(DEFAULT_WAIT_TIMES).toMatchObject({ inPlacePollMs: 2_000, mailboxSliceMs: 10_000, mailboxPollMs: 200, grantPollMs: 1_000 });
     });
 
     it("gives two workflows different delays after the first minute", () => {
