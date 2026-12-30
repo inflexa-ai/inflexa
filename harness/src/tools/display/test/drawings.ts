@@ -53,6 +53,21 @@ export function heatmapRows(genes: number, samples: number): ChartRow[] {
     }));
 }
 
+export const VOLCANO = { type: "volcano", x: "effect", y: "padj", label: "gene" } as const;
+export const GENE_ROWS = [
+    { gene: "UP1", effect: 3, padj: 0.001 },
+    { gene: "UP2", effect: 2, padj: 0.01 },
+    { gene: "UP3", effect: 4, padj: 0.0001 },
+    { gene: "DOWN1", effect: -3, padj: 0.002 },
+    { gene: "DOWN2", effect: -2, padj: 0.02 },
+    { gene: "FLAT1", effect: 0.1, padj: 0.9 },
+    { gene: "FLAT2", effect: 0.2, padj: 0.8 },
+    { gene: "FLAT3", effect: 3, padj: 0.7 },
+    { gene: "FLAT4", effect: -0.1, padj: 0.001 },
+    { gene: "FLAT5", effect: 0, padj: 1 },
+    { gene: "MITO", effect: 5, padj: 0.0001 },
+];
+
 export const HEATMAP = { type: "heatmap", x: "sample", y: "gene", value: "z" } as const;
 
 export function paddedCsv(rows: readonly ChartRow[], bytes: number): string {
