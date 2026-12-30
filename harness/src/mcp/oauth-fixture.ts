@@ -35,8 +35,6 @@ export type McpOAuthFixtureOpts = {
     /** True: omit `www-authenticate` on HTTP 401 responses. */
     readonly bare401?: boolean;
     readonly beforeToolCall?: () => Promise<void>;
-    /** Called for each request to `/token` with the received headers. */
-    readonly onTokenRequest?: (headers: IncomingMessage["headers"]) => void;
     /** Called for each OAuth endpoint request with its pathname and headers. */
     readonly onOAuthRequest?: (pathname: string, headers: IncomingMessage["headers"]) => void;
     /** Called for each MCP endpoint request with its headers and URL. */
@@ -150,7 +148,6 @@ export async function startMcpOAuthFixture(opts: McpOAuthFixtureOpts = {}): Prom
         }
         if (url.pathname === "/token" && request.method === "POST") {
             opts.onOAuthRequest?.(url.pathname, request.headers);
-            opts.onTokenRequest?.(request.headers);
             const form = new URLSearchParams(await bodyOf(request));
             const grantType = form.get("grant_type");
             if (grantType === "refresh_token") {

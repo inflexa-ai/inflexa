@@ -29,6 +29,7 @@ import type { Logger } from "../lib/logger.js";
 import { errorMessageOf, errorNameOf } from "../lib/thrown.js";
 import type { Tool, ToolError } from "../tools/define-tool.js";
 import { mcpToolNames } from "./names.js";
+import { fetchOAuth, isFormPost } from "./oauth.js";
 import { mcpOutputOf, type McpToolOutput } from "./result.js";
 
 /** The time that a connect or a listing of tools can take before the server counts as absent. */
@@ -50,6 +51,7 @@ const PROTOCOL_REDIRECT_MESSAGE = "the server redirected from HTTP to HTTPS; con
 
 const TRANSPORT_HEADERS: ReadonlySet<string> = new Set(["accept", "content-type", "last-event-id"]);
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+const MAX_MCP_TARGETS = 8;
 
 class InvalidMcpHeaderError extends Error {
     override readonly name = "InvalidMcpHeaderError";
@@ -85,7 +87,9 @@ class HttpToHttpsRedirectError extends Error {
 
 function parseHeaders(values: Readonly<Record<string, string>>): Headers {
     try {
-        return new Headers(values);
+        const headers = new Headers(values);
+        stripTransportHeaders(headers);
+        return headers;
     } catch {
         throw new InvalidMcpHeaderError();
     }
@@ -148,7 +152,6 @@ async function liveHeaders(
         throw new HeaderSourceError();
     }
     const headers = parseHeaders(values);
-    stripTransportHeaders(headers);
     return { headers, fingerprint: hashHeaders(headers), secrets: secretValuesOf(headers) };
 }
 
@@ -187,18 +190,30 @@ function transportOf(
     }
     const url = new URL(transport.url);
     const { readHeaders } = transport;
-    const mcpTargets = new Set<string>([endpointKey(url)]);
-    const nonMcpTargets = new Set<string>();
+    const configuredKey = endpointKey(url);
+    const mcpTargets = new Set<string>([configuredKey]);
+    const isOAuthDiscovery = (candidate: URL): boolean => candidate.pathname.startsWith("/.well-known/");
+    const rememberMcpTarget = (key: string): void => {
+        if (mcpTargets.has(key)) return;
+        if (mcpTargets.size >= MAX_MCP_TARGETS) {
+            for (const existing of mcpTargets) {
+                if (existing !== configuredKey) {
+                    mcpTargets.delete(existing);
+                    break;
+                }
+            }
+        }
+        mcpTargets.add(key);
+    };
     // Pass auth unwrapped so the SDK classifies OAuthClientProvider natively, including frozen providers and refresh.
     return new StreamableHTTPClientTransport(url, {
         authProvider: transport.auth,
         fetch: async (target, init) => {
             const requested = requestUrlOf(target);
             const targetKey = endpointKey(requested);
-            // OAuth discovery and token endpoints share this fetch function; send configured headers only to MCP targets.
-            if (!mcpTargets.has(targetKey)) {
-                nonMcpTargets.add(targetKey);
-                return fetch(target, init);
+            // OAuth discovery and form-encoded token/revocation calls never receive configured MCP headers.
+            if (isOAuthDiscovery(requested) || isFormPost(target, init) || !mcpTargets.has(targetKey)) {
+                return fetchOAuth(target, init);
             }
             let headers: Headers;
             if (readHeaders !== undefined) {
@@ -228,9 +243,8 @@ function transportOf(
                         if (requested.protocol === "http:" && nextUrl.protocol === "https:") {
                             throw new HttpToHttpsRedirectError();
                         }
-                        const nextKey = endpointKey(nextUrl);
-                        if (nextUrl.origin === url.origin && !nonMcpTargets.has(nextKey) && !nextUrl.pathname.startsWith("/.well-known/")) {
-                            mcpTargets.add(nextKey);
+                        if (nextUrl.origin === url.origin && !isOAuthDiscovery(nextUrl)) {
+                            rememberMcpTarget(endpointKey(nextUrl));
                         }
                     }
                 }
@@ -558,9 +572,9 @@ export function createMcpConnections(deps: McpConnectionsDeps = {}): McpConnecti
                 (connection) =>
                     connection.headerId === headerId &&
                     connection.ownerKey === ownerKey &&
-                    connection.authId === authId &&
                     connection.url === url &&
-                    connection.headerFingerprint !== headerFingerprint,
+                    ((connection.authId !== 0 && authId !== 0 && connection.authId < authId) ||
+                        (connection.authId === authId && connection.headerFingerprint !== headerFingerprint)),
             );
         }
         const known = connections.get(key);
