@@ -3,6 +3,7 @@ import {
     AttrValue,
     Literal,
     PROV_LABEL,
+    PROV_ROLE,
     ProvActivity,
     ProvAgent,
     ProvAssociation,
@@ -15,6 +16,7 @@ import {
     ProvInvalidation,
     ProvUsage,
     type ProvRecord,
+    type QualifiedName,
 } from "@inflexa-ai/tsprov";
 import { PROV_UNIFY_OPTIONS } from "./document.js";
 import { z } from "zod";
@@ -84,6 +86,11 @@ export type LineageActivityNode = {
     /** The tool-call id of a file-tool call action — present on a `file_tool` activity written as a call. */
     invocationId?: string;
     unresolvedScript?: string;
+    /**
+     * The name of each program that ran for the command, sorted. Empty when none ran, `unknown` when the host did not see them, and
+     * absent when the recorder did not ask.
+     */
+    programs?: string[] | "unknown";
     /** Each model that the requests asked for, sorted, when another model answered. */
     askedModels?: string[];
     /** Nobody recorded the model of the activity, or of one reply of a step. */
@@ -121,9 +128,10 @@ export type LineageEdgeKind = "used" | "generated" | "informed" | "derived" | "a
  * One relation as an edge, in the PROV assertion orientation (formal argument 0 to formal argument
  * 1): a `generated` edge points entity to activity, a `used` edge activity to entity. The id is the
  * relation's deterministic dialect id; an anonymous lifecycle relation gets the value-derived
- * fallback `{kind}:{from}->{to}`.
+ * fallback `{kind}:{from}->{to}`. `role` says what a read file was for: `script` when the activity ran it. A script with no
+ * identity has none, thus an edge with no role does not say that the file was data.
  */
-export type LineageEdge = { id: string; kind: LineageEdgeKind; from: string; to: string };
+export type LineageEdge = { id: string; kind: LineageEdgeKind; from: string; to: string; role?: string };
 
 export type LineageModel = { nodes: LineageNode[]; edges: LineageEdge[] };
 
@@ -165,9 +173,15 @@ function dialectTypes(record: ProvRecord): string[] {
         .map((t) => t.slice("inflexa:".length));
 }
 
-function provLabel(record: ProvRecord): string | undefined {
-    const values = record.getAttribute(PROV_LABEL);
-    return values.length > 0 ? String(values[0]) : undefined;
+/** A value as its text, for example a formal time as its ISO string, because dialect times are always UTC. */
+function valueText(value: AttrValue | undefined): string | undefined {
+    if (value === undefined) return undefined;
+    // The text of a `Literal` is its PROV-N form, with the quotes and the language.
+    return value instanceof Literal ? value.value : String(value);
+}
+
+function provText(record: ProvRecord, name: QualifiedName): string | undefined {
+    return valueText(record.getAttribute(name)[0]);
 }
 
 /** The QName's localpart, for example `file-18bvqsvo19q9p` from `inflexa:file-…`. */
@@ -235,7 +249,7 @@ function toEntityNode(record: ProvEntity): LineageNode {
     const producer = attrString(record, "producer");
     const source = attrString(record, "source");
     const fileId = attrString(record, "fileId");
-    const node: LineageFileNode = { kind, qn, label: path ?? provLabel(record) ?? localpart(qn) };
+    const node: LineageFileNode = { kind, qn, label: path ?? provText(record, PROV_LABEL) ?? localpart(qn) };
     if (path !== undefined) node.path = path;
     if (hash !== undefined) node.hash = hash;
     if (size !== undefined) node.size = size;
@@ -270,11 +284,12 @@ function activityKindOf(types: string[], qn: string): { activity: LineageActivit
     return { activity: "action", actionType: types[0] };
 }
 
-/** A formal time as its ISO string; dialect times are always UTC. */
-function timeString(value: AttrValue | undefined): string | undefined {
-    if (value === undefined) return undefined;
-    // `Literal` is the one AttrValue without a `toString` of its own — its value already is the string.
-    return value instanceof Literal ? value.value : String(value);
+/** The words `none` and `unknown` are a status only when they are the only value, because a program can have such a name. */
+function programsOf(record: ProvRecord): LineageActivityNode["programs"] {
+    const names = attrStrings(record, "program");
+    if (names.length === 0) return undefined;
+    if (names.length > 1) return names;
+    return names[0] === "none" ? [] : names[0] === "unknown" ? "unknown" : names;
 }
 
 function toActivityNode(record: ProvActivity): LineageActivityNode {
@@ -294,14 +309,15 @@ function toActivityNode(record: ProvActivity): LineageActivityNode {
                 : activity === "step"
                   ? (stepId ?? localpart(qn))
                   : (actionType ?? localpart(qn));
-    const startTime = timeString(record.getStartTime());
-    const endTime = timeString(record.getEndTime());
+    const startTime = valueText(record.getStartTime());
+    const endTime = valueText(record.getEndTime());
     const status = attrString(record, "status");
     const durationMs = attrNumber(record, "durationMs");
     const args = attrString(record, "args");
     const exitCode = attrNumber(record, "exitCode");
     const invocationId = attrString(record, "invocationId");
     const unresolvedScript = attrString(record, "unresolvedScript");
+    const programs = programsOf(record);
     const askedModels = attrStrings(record, "askedModel");
     const leftOut = attrStrings(record, "leftOut");
     const planSummary = attrString(record, "planSummary");
@@ -320,6 +336,7 @@ function toActivityNode(record: ProvActivity): LineageActivityNode {
     if (tool !== undefined) node.tool = tool;
     if (invocationId !== undefined) node.invocationId = invocationId;
     if (unresolvedScript !== undefined) node.unresolvedScript = unresolvedScript;
+    if (programs !== undefined) node.programs = programs;
     if (askedModels.length > 0) node.askedModels = askedModels;
     if (attrs(record, "modelRecorded").includes(false)) node.modelRecorded = false;
     if (planSummary !== undefined) node.planSummary = planSummary;
@@ -383,7 +400,7 @@ function toAgentNode(record: ProvAgent): LineageAgentNode {
     const version = attrString(record, "version");
     const commit = attrString(record, "commit");
     const model = attrString(record, "model");
-    const node: LineageAgentNode = { kind: "agent", qn, agent: agentKindOf(record), label: provLabel(record) ?? email ?? localpart(qn) };
+    const node: LineageAgentNode = { kind: "agent", qn, agent: agentKindOf(record), label: provText(record, PROV_LABEL) ?? email ?? localpart(qn) };
     if (email !== undefined) node.email = email;
     if (version !== undefined) node.version = version;
     if (commit !== undefined) node.commit = commit;
@@ -441,7 +458,10 @@ function modelOf(doc: ProvDocument): LineageModel {
         const id = record.identifier ? String(record.identifier) : ends;
         // The kernel 0.12.0 gave the derivation of a downloaded file an id without the source, thus a document that a later
         // kernel continues can say one derivation under two ids.
-        edges.set(spec.kind === "derived" ? ends : id, { id, kind: spec.kind, from: fromQn, to: toQn });
+        const edge: LineageEdge = { id, kind: spec.kind, from: fromQn, to: toQn };
+        const role = provText(record, PROV_ROLE);
+        if (role !== undefined) edge.role = role;
+        edges.set(spec.kind === "derived" ? ends : id, edge);
         endpointRoles.set(fromQn, spec.fromRole);
         endpointRoles.set(toQn, spec.toRole);
     }
