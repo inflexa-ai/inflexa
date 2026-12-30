@@ -29,7 +29,7 @@ import { loadChartRuntime, plottedPoints, renderChartSvg } from "../../report-re
 import type { RegionCount } from "../../report-render/view-rows.js";
 import { parseUnknownRecord, UnknownArraySchema } from "../../lib/unknown-containers.js";
 import { projectFileHash } from "../../provenance/types.js";
-import type { WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
+import type { WorkspaceRead, WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { normalizeEchartSpec } from "../display/normalize-echart-spec.js";
@@ -44,7 +44,8 @@ export const TABLE_READ_CAP_BYTES = 16 * 1024 * 1024;
 
 /** What one call of a file tool did to files. `run_script` reads it from the call record of a nested call. */
 export type ScriptFileEffect = {
-    readonly reads?: readonly ScriptRead[];
+    /** `read` is for the lineage of a step only. */
+    readonly reads?: readonly (ScriptRead & Pick<WorkspaceRead, "read">)[];
     readonly writes?: readonly ScratchFile[];
 };
 
@@ -72,7 +73,14 @@ const ARCHIVE_READ_CAP_BYTES = 64 * 1024 * 1024;
  * The bytes of one read: the file on disk, its hash, and the entry inside it that the read names. The decode worker
  * opens the entry, thus the main thread holds only the file.
  */
-type ReadBytes = { readonly bytes: Buffer; readonly size: number; readonly hash: string; readonly archive: ArchiveEntryRef | undefined };
+type ReadBytes = FileOfRead & { readonly bytes: Buffer; readonly archive: ArchiveEntryRef | undefined };
+
+/** The file on disk that a read opened, with the version that the host gave with its bytes. */
+export type FileOfRead = { readonly hash: string; readonly size: number; readonly version: string };
+
+export function readEffect(path: string, { hash, size, version }: FileOfRead): ScriptFileEffect {
+    return { reads: [{ path, hash, size, read: { version, size } }] };
+}
 
 /** The arguments of one file read of a script tool. */
 type ScriptFileRead = {
@@ -116,7 +124,7 @@ async function readScriptFile(args: ScriptFileRead): Promise<Result<ReadBytes, s
     }
     const archive = kind === undefined || entry === undefined ? undefined : { kind, entry, entryCap: maxBytes };
     const hash = file.target.root.kind === "index_root" ? projectFileHash(file.version) : computeSha256(file.content);
-    return ok({ bytes: file.content, size: file.content.byteLength, hash, archive });
+    return ok({ bytes: file.content, size: file.content.byteLength, hash, version: file.version, archive });
 }
 
 /**
@@ -198,9 +206,7 @@ export const TABLE_CELL_BUDGET = 500_000;
  * that held them. A read of an entry names the compressed file, thus its hash is the hash of that file. `note` names
  * the cut of a read that stopped at the cell budget.
  */
-export type TableRows = {
-    readonly hash: string;
-    readonly size: number;
+export type TableRows = FileOfRead & {
     readonly columns: string[];
     readonly rows: Row[];
     readonly totalRows: number;
@@ -261,10 +267,11 @@ export async function readTableRows(args: {
     recordReadBytes(file.size);
     if (table.cut) recordReadRefusal("over_budget");
     const note = table.cut ? cutNote(path, args.offset ?? 0, table.rows.length, table.columns, table.totalRows) : undefined;
-    return ok({ hash: file.hash, size: file.size, columns: table.columns, rows: table.rows, totalRows: table.totalRows, note });
+    const { hash, size, version } = file;
+    return ok({ hash, size, version, columns: table.columns, rows: table.rows, totalRows: table.totalRows, note });
 }
 
-/** Count the rows of each region of one table, in the order of the places. A refusal is a line for the agent. */
+/** Count the rows of each region of one table, in the order of the places, with the file that held them. A refusal is a line for the agent. */
 export async function countRegionRows(args: {
     readonly workspaceFs: Pick<WorkspaceFilesystem, "readFile">;
     readonly session: AgentSession;
@@ -272,7 +279,7 @@ export async function countRegionRows(args: {
     readonly places: readonly TableRegionPlace[];
     readonly mostNames: number;
     readonly signal: AbortSignal | undefined;
-}): Promise<Result<RegionCount[], string>> {
+}): Promise<Result<{ readonly counts: RegionCount[]; readonly file: FileOfRead }, string>> {
     const { workspaceFs, session, path, places, mostNames } = args;
     const named = namedTable(path, undefined);
     if (named.isErr()) return err(named.error);
@@ -286,7 +293,7 @@ export async function countRegionRows(args: {
     return decoded.andThen(({ file, answer }) => {
         if (answer.kind !== "counts") return err(tableRefusal({ path, entry: file.archive?.entry, tooLarge }, answer));
         recordReadBytes(file.size);
-        return ok(answer.counts);
+        return ok({ counts: answer.counts, file });
     });
 }
 
@@ -421,11 +428,10 @@ function createReadTableTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof rea
                 signal: ctx.signal,
             });
             if (table.isErr()) return refused(table.error);
-            const { hash, size, rows, totalRows, note } = table.value;
+            const { rows, totalRows, note } = table.value;
             const relative = await recordedPath(deps, ctx.session, path);
-            const effect: ScriptFileEffect = { reads: [{ path: relative, hash, size }] };
             const output = { path: relative, columns: table.value.columns, rowCount: rows.length, totalRows, rows };
-            return ok(withToolCallRecord(note === undefined ? output : { ...output, note }, effect));
+            return ok(withToolCallRecord(note === undefined ? output : { ...output, note }, readEffect(relative, table.value)));
         },
     });
 }
@@ -474,8 +480,7 @@ function createListArchiveTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof l
                 (bytes) => ({ kind: "archive-list", bytes, path, archive: kind }),
             );
             if (listed.isErr()) return refused(listed.error);
-            const { hash, size } = listed.value.file;
-            const { answer } = listed.value;
+            const { file, answer } = listed.value;
             if (answer.kind === "entry") {
                 const { refusal } = answer;
                 if (refusal.kind === "too_large") {
@@ -486,8 +491,7 @@ function createListArchiveTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof l
                 return refused(`${path} did not open${refusal.kind === "unparsable" ? `: ${refusal.detail}` : ""}`);
             }
             const relative = await recordedPath(deps, ctx.session, path);
-            const effect: ScriptFileEffect = { reads: [{ path: relative, hash, size }] };
-            return ok(withToolCallRecord({ path: relative, entries: answer.entries }, effect));
+            return ok(withToolCallRecord({ path: relative, entries: answer.entries }, readEffect(relative, file)));
         },
     });
 }
@@ -565,7 +569,7 @@ export function createReadPdfTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeo
             );
             if (decoded.isErr()) return refused(decoded.error);
             const { file, answer } = decoded.value;
-            const { hash, size, archive } = file;
+            const { archive } = file;
             if (answer.kind === "entry")
                 return refused(entryRefusal(path, archive?.entry ?? path, PDF_READ_CAP_BYTES, answer.refusal, "an analysis run reads it"));
             if (answer.kind === "unreadable") {
@@ -575,8 +579,7 @@ export function createReadPdfTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeo
             const { text } = answer;
             recordReadBytes(file.size);
             const relative = await recordedPath(deps, ctx.session, path);
-            const effect: ScriptFileEffect = { reads: [{ path: relative, hash, size }] };
-            return ok(withToolCallRecord({ path: relative, totalPages: text.totalPages, pages: text.pages }, effect));
+            return ok(withToolCallRecord({ path: relative, totalPages: text.totalPages, pages: text.pages }, readEffect(relative, file)));
         },
     });
 }

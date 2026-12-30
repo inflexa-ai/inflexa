@@ -59,14 +59,22 @@ export type CommandAct = ActCall & {
     readonly durationMs?: number;
     readonly scriptPath?: string;
     /**
-     * The paths are relative to the analysis, or absolute outside its tree. `null` when nobody knows the files of the command. A
+     * The paths are relative to the analysis, or absolute outside its tree. A word says why nobody knows the files of the command. A
      * capture misses changes, thus an absent path is no proof that the command did not change it.
      */
-    readonly files: { readonly reads: readonly FileUse[]; readonly writes: readonly FileUse[] } | null;
+    readonly files: { readonly reads: readonly FileUse[]; readonly writes: readonly FileUse[] } | "disabled" | "truncated" | "no-frame";
 };
 
-/** One act of the step that can change its files. */
-export type StepAct = ToolWriteAct | CommandAct;
+/** A file whose bytes a read tool gave to the agent. `path` is relative to the analysis, or canonical under another root. */
+export type ToolReadAct = {
+    readonly kind: "tool_read";
+    readonly path: string;
+    /** What the host said when the tool read the file. `null` in a record from before the log. */
+    readonly version: string | null;
+    readonly size: number | null;
+};
+
+export type StepAct = ToolWriteAct | CommandAct | ToolReadAct;
 
 // ── Input classification ────────────────────────────────────────────
 

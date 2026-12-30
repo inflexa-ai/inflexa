@@ -45,6 +45,9 @@ export type ProjectSibling = {
     readonly outputsProtected: boolean;
 };
 
+/** An analysis and the place of its outputs. */
+export type PlacedAnalysis = Pick<ProjectSibling, "analysisId" | "output">;
+
 export type ProjectView = {
     readonly project: { readonly indexRoots: readonly ProjectIndexRoot[] };
     /** The place of the outputs of the own analysis. `null` when no index root holds them, and for a session of an index root. */
@@ -63,7 +66,15 @@ export type ProjectView = {
 };
 
 /** The analyses that a call asks the port to name, for example the analysis of a path that the list does not name. */
-export type ProjectViewAsk = { readonly analysisIds: readonly string[] };
+export type ProjectViewAsk = {
+    readonly analysisIds: readonly string[];
+    /**
+     * Name each analysis of the project whose outputs are in one of these folders too. The provenance log asks for them. A host
+     * that keeps outputs in an index root and has a log must answer: without the answer, the log names an output as a file of the
+     * project, and a name in the log is permanent.
+     */
+    readonly outputFolders?: readonly OutputFolder[];
+};
 
 /**
  * The port of the embedder. It resolves the view with the credential of the session, which the harness forwards
@@ -84,6 +95,7 @@ export type ViewSession = Pick<AgentSession, "identity" | "scope" | "auth">;
 export type ReaderSession = Omit<ViewSession, "scope"> & { readonly scope: ReadScope };
 
 export const MAX_LISTED_SIBLINGS = 50;
+/** Also the most output folders of one ask. */
 export const MAX_ASKED_ANALYSES = 50;
 
 /** The empty view: a project with no index roots and no other analyses. */
@@ -134,7 +146,7 @@ export function checkProjectView(rawView: unknown, scope: ReadScope, ask: Projec
         return err({ kind: "invalid", reason: `the view has the wrong form: ${z.prettifyError(parsed.error)}` });
     }
     const view: ProjectView = parsed.data;
-    const askCount = ask?.analysisIds.length ?? 0;
+    const askCount = (ask?.analysisIds.length ?? 0) + (ask?.outputFolders?.length ?? 0);
     if (askCount > MAX_ASKED_ANALYSES) return err({ kind: "invalid", reason: `an ask names more than ${MAX_ASKED_ANALYSES} analyses` });
     if (view.siblings.length > MAX_LISTED_SIBLINGS + askCount) {
         return err({ kind: "invalid", reason: `the view lists ${view.siblings.length} siblings, past ${MAX_LISTED_SIBLINGS} and the ask` });

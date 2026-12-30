@@ -38,12 +38,11 @@ export async function keptFacts(pool: Querier, analysisId: string): Promise<Kept
     return rows.map(({ event_id, gap, delta }) => ({ eventId: event_id, gap, delta: delta === null ? null : parseJsonAs(delta, z.json()) }));
 }
 
-/** What {@link keptFacts} gives for these facts. */
+/** What {@link keptFacts} gives for these facts. An expected fact that is a gap would equal each other gap, thus it is an error of the test. */
 export function asKept(facts: readonly ProvFact[]): KeptFact[] {
     return facts.map((fact) => {
         const entry = entryOf(fact, actors);
-        return entry.kind === "entry"
-            ? { eventId: entry.eventId, gap: null, delta: parseJsonAs(JSON.stringify(entry.delta), z.json()) }
-            : { eventId: entry.eventId, gap: entry.reason, delta: null };
+        if (entry.kind === "gap") throw new Error(`the expected fact ${fact.type} is a gap`, { cause: entry });
+        return { eventId: entry.eventId, gap: null, delta: parseJsonAs(JSON.stringify(entry.delta), z.json()) };
     });
 }

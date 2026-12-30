@@ -7,6 +7,9 @@ import type { RegionPlace, TableRegionPlace } from "../../../contracts/file-regi
 import type { AgentSession } from "../../../auth/types.js";
 import { ChatPartSchema } from "../../../contracts/schemas/chat-parts.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
+import { ProvenanceCollector } from "../../../provenance/collector.js";
+import { projectFileHash } from "../../../provenance/types.js";
+import { createWorkspaceReadLineage } from "../../../provenance/workspace-reads.js";
 import { REGION_UNITS } from "../../../prompts/region-units.js";
 import { listFileRegions, makeFileRegion, type RegionFile } from "../../../state/file-regions.js";
 import { memoryHost } from "../../../workspace/__fixtures__/read-access.js";
@@ -15,6 +18,7 @@ import type { AskDataReader } from "../../../workspace/data-reader.js";
 import type { HostFiles } from "../../../workspace/host-files.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../workspace/project-view.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
+import { readToolCallRecord } from "../../define-tool.js";
 import { createDrawFileRegionTool, createReadFileRegionsTool, type CanMakeRegion } from "../file-regions.js";
 
 let pool: Pool;
@@ -213,6 +217,32 @@ describe("read_file_regions on a table", () => {
         const found = one._unsafeUnwrap();
         expect(found).toMatchObject({ regions: [{ place: { rule: { values: firstGenes(25) } }, today: { count: 25, names: firstGenes(25) } }] });
         expect(JSON.stringify(found)).not.toContain("hiddenNames");
+    });
+
+    it("a step has a read of a table whose rows a region counts, and of no other file (scenario: A read tool counts the rows of a table)", async () => {
+        const collector = new ProvenanceCollector({ stepId: "s1", runId: "r1", dependsOn: [] });
+        const tool = createReadFileRegionsTool({ workspaceFs, pool, lineage: createWorkspaceReadLineage({ collector, analysisId: "A" }) });
+        const readAll = async (projectId: string, paths: readonly string[]): Promise<void> => {
+            for (const path of paths) {
+                const { ctx } = contextOf(projectId);
+                const result = (await tool.execute({ path }, ctx))._unsafeUnwrap();
+                const record = readToolCallRecord(result);
+                if (record !== undefined) tool.foldCallRecord?.(record, { model: "m" }, ctx.session, "c1");
+            }
+        };
+        await drawn(onDrive("p-lineage", "a.tif"), "Tumor", image);
+        await drawn(onDrive("p-lineage", "book.xlsx"), "Up", up);
+        await readAll("p-lineage", ["/project/src1/a.tif", "/project/src1/book.xlsx", table, "/project/src1/gone.csv"]);
+        expect(collector.getActs()).toEqual([]);
+
+        await drawn(onDrive("p-lineage", "de.csv"), "Up", up);
+        await readAll("p-lineage", [table]);
+
+        const { version } = (await workspaceFs.readFile({ session: contextOf("p-lineage").ctx.session, path: table }))
+            .map((file) => (file.kind === "ok" ? file : undefined))
+            ._unsafeUnwrap() ?? { version: "no file" };
+        expect(collector.getActs()).toEqual([{ kind: "tool_read", path: table, version, size: DE.length }]);
+        expect(collector.getTrackedInputs()).toMatchObject([{ path: table, hash: projectFileHash(version) }]);
     });
 
     it("scenario: A column that is gone from the table", async () => {

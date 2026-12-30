@@ -1,6 +1,18 @@
 import { describe, expect, test } from "bun:test";
 
-import { type Bytes, type FilePlace, fileOf, type FileRead, type NamedFile, placeOf, type Received, sourceOf, type WrittenFile } from "../file-name.js";
+import {
+    type Bytes,
+    type FilePlace,
+    fileOf,
+    type FileRead,
+    type NamedFile,
+    placesOf,
+    possibleOutputFolders,
+    type Received,
+    sourceOf,
+    type WrittenFile,
+} from "../file-name.js";
+import type { ProjectView } from "../../workspace/project-view.js";
 
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
 const B = "bbbbbbbb-0000-4000-8000-000000000002";
@@ -15,6 +27,20 @@ const sibling = (analysisId: string, folder: string, indexRootId = "root-1") => 
     outputsProtected: false,
 });
 const noOutputs = { output: null, siblings: [] };
+const placeOf = (path: string, analysisId: string, { output, siblings }: Pick<ProjectView, "output" | "siblings">): FilePlace | null =>
+    placesOf(analysisId, [{ analysisId, output }, ...siblings])(path);
+
+describe("the folders that can be the output folder of an analysis", () => {
+    test("are the folders above each `runs` of the path, and none has a path that no item can have", () => {
+        expect(possibleOutputFolders(`a/${output}`)).toEqual(["a"]);
+        expect(possibleOutputFolders(output)).toEqual([""]);
+        expect(possibleOutputFolders(`w/conversation-sessions/runs/${output}`)).toEqual(["w", "w/conversation-sessions/runs"]);
+        expect(possibleOutputFolders("w/reports/r/x.csv")).toEqual([]);
+        const [atLimit, pastLimit] = ["x".repeat(1_024), "x".repeat(1_025)];
+        expect(possibleOutputFolders(`${atLimit}/${output}`)).toEqual([atLimit]);
+        expect(possibleOutputFolders(`${pastLimit}/${output}`)).toEqual([]);
+    });
+});
 
 describe("the place of a path", () => {
     test("one output has one name in its own tree, in the tree of a sibling, and in the output folder of its maker", () => {
@@ -61,10 +87,19 @@ describe("the place of a path", () => {
 
     test.each([
         ["a folder that starts with the same letters", [sibling(A, "work")], `/project/root-1/work-2/${output}`],
+        ["a folder with another character at the place of the slash", [sibling(A, "work")], `/project/root-1/work-${output}`],
         ["an output folder of another source folder", [sibling(A, "work", "root-2")], `/project/root-1/work/${output}`],
         ["two analyses with one output folder", [sibling(A, "work"), sibling(B, "work")], `/project/root-1/work/${output}`],
     ])("%s gives no maker", (_name, siblings, path) => {
         expect(placeOf(path, "c", { output: null, siblings })).toEqual({ path });
+    });
+
+    test("a record of the harness says so, in the tree of an analysis, in an index root, and in an output folder", () => {
+        const siblings = [sibling(A, "work")];
+        for (const path of [`/${A}/.sandbox/x.json`, "/project/root-1/.sandbox/x.json", "/project/root-1/work/.sandbox/x.json"])
+            expect([path, placeOf(path, B, { output: null, siblings })?.isRecord]).toEqual([path, true]);
+        for (const path of [`/${A}/data/.sandbox/x.json`, "/project/root-1/other/.sandbox/x.json", `/project/root-1/work/${output}`])
+            expect([path, placeOf(path, B, { output: null, siblings })?.isRecord]).toEqual([path, undefined]);
     });
 
     test("each spelling of a path gives one place", () => {
@@ -97,18 +132,17 @@ const write = (place: typeof own, hash: `sha256:${string}`, isLast: boolean): Wr
 const read = (place: FilePlace, { item, size, reader = "r", ...received }: Read): FileRead => fileOf(place, { kind: "read", item, size, received, reader });
 
 describe("the name of a file", () => {
-    test("an output of a step has no version, for its maker and for a reader with and without its item", () => {
+    test("an output of a step has no version, for its maker and for a reader", () => {
         const identity = { analysisId: A, runId: R };
         const facts = { read: { version: "version:7" } } as const;
 
         expect(write(own, sha("0a"), true)).toEqual({ path: output, hash: sha("0a"), size: 9, identity });
         expect(read(own, { version: "7", size: 10, item: itemOf(own, sha("0a"), 10) })).toEqual({ path: output, hash: sha("0a"), identity, ...facts });
-        expect(read(own, { version: "7", size: 10, item: "none" })).toEqual({ path: output, identity, ...facts });
         // A host that gives no size leaves nothing to compare.
         expect(read(own, { version: "7", size: null, item: itemOf(own, sha("0a"), 10) })).toEqual({ path: output, hash: sha("0a"), identity, ...facts });
         // The item of a synthesis has no hash.
         expect(read(own, { version: "7", size: 10, item: itemOf(own, null, 10) })).toEqual({ path: output, identity, ...facts });
-        expect(read(own, { version: null, size: 10, item: "none" })).toEqual({ path: output, identity, read: {} });
+        expect(read(own, { version: null, size: 10, item: itemOf(own, null, 10) })).toEqual({ path: output, identity, read: {} });
     });
 
     test.each([
@@ -130,12 +164,12 @@ describe("the name of a file", () => {
         expect(seen).toEqual({ ...file, read: { version: "version:7" } });
     });
 
-    test("a read of a file of a step that did not end has the version of the read, and not the name of the last bytes", () => {
-        const before = read(own, { version: "7", size: 9, item: "not-ended" });
+    test("a file of a step has the version of the read when no output speaks for it, and not the name of the last bytes", () => {
+        const before = read(own, { version: "7", size: 9, item: null });
         expect(before).toEqual({ path: output, identity: { analysisId: A, version: "version:7" }, read: { version: "version:7" } });
         expect(before.identity).not.toEqual(write(own, sha("0b"), true).identity);
 
-        const unknown = read(own, { version: null, size: 9, item: "not-ended" });
+        const unknown = read(own, { version: null, size: 9, item: null });
         expect(unknown).toMatchObject({ identity: { version: "unknown:r" }, read: { unidentified: "no-version" } });
     });
 
@@ -180,8 +214,8 @@ describe("the name of a file", () => {
     });
 
     test("a file of the project, and a file below `imports/` with no item, have the version of the host", () => {
-        expect(read(project, { version: "7", size: 10, item: "none" }).identity).toEqual({ version: "version:7" });
-        expect(read(imported, { version: "7", size: null, item: "none" }).identity).toEqual({ analysisId: A, version: "version:7" });
+        expect(read(project, { version: "7", size: 10, item: null }).identity).toEqual({ version: "version:7" });
+        expect(read(imported, { version: "7", size: null, item: null }).identity).toEqual({ analysisId: A, version: "version:7" });
     });
 
     test("a downloaded file has the name of a later read of it", () => {
@@ -189,13 +223,7 @@ describe("the name of a file", () => {
         const file = fileOf(project, { kind: "downloaded", version: "7", size: 10, source });
 
         expect(file).toEqual({ path: project.path, identity: { version: "version:7" }, size: 10, source });
-        expect(read(project, { version: "7", size: 10, item: "none", download: source })).toMatchObject({ identity: file.identity, download: source });
-    });
-
-    test("a read keeps the ranges and the digest of the reader", () => {
-        const ranges = { unit: "bytes", spans: [[0, 9]] } as const;
-        const seen = read(project, { version: "7", size: 10, item: "none", ranges, digest: sha("0d") });
-        expect(seen.read).toEqual({ version: "version:7", ranges, digest: sha("0d") });
+        expect(read(project, { version: "7", size: 10, item: null, download: source })).toMatchObject({ identity: file.identity, download: source });
     });
 
     test("no value that changes a name has a default", () => {
@@ -209,23 +237,21 @@ describe("the name of a file", () => {
             // @ts-expect-error -- `item` is absent
             { kind: "read", size: 9, received, reader: "r" },
             // @ts-expect-error -- `size` is absent
-            { kind: "read", item: "none", received, reader: "r" },
+            { kind: "read", item: null, received, reader: "r" },
             // @ts-expect-error -- `version` is absent
-            { kind: "read", item: "none", size: 9, received: {}, reader: "r" },
+            { kind: "read", item: null, size: 9, received: {}, reader: "r" },
             // @ts-expect-error -- `reader` is absent
-            { kind: "read", item: "none", size: 9, received },
+            { kind: "read", item: null, size: 9, received },
             // @ts-expect-error -- `reader` is absent
             { kind: "unidentified", reason: "version-changed", received },
             // @ts-expect-error -- `reason` is absent
             { kind: "unidentified", received, reader: "r" },
-            // @ts-expect-error -- `null` does not say if the step ended
-            { kind: "read", item: null, size: 9, received, reader: "r" },
             // @ts-expect-error -- a hash of another form
             { kind: "written", hash: "md5:0a", size: 9, isLast: true },
             // @ts-expect-error -- a reason of an identified read
             { kind: "own", hash: sha("0a"), isLast: true, received, reason: "version-changed" },
         ];
-        expect(incomplete).toHaveLength(11);
+        expect(incomplete).toHaveLength(10);
         // @ts-expect-error -- no step makes a file of the project
         expect(fileOf(project, { kind: "own", hash: sha("0a"), isLast: true, received }).identity.analysisId).toBeUndefined();
     });
@@ -233,7 +259,7 @@ describe("the name of a file", () => {
 
 describe("a read that nobody can identify", () => {
     test("a read with no version has the reason, and two readers give two files", () => {
-        const reads = ["r1/s1", "r1/s2"].map((reader) => read(project, { version: null, size: 10, item: "none", reader }));
+        const reads = ["r1/s1", "r1/s2"].map((reader) => read(project, { version: null, size: 10, item: null, reader }));
 
         expect(reads.map(({ identity }) => identity.version)).toEqual(["unknown:r1/s1", "unknown:r1/s2"]);
         expect(reads.map((seen) => seen.read)).toEqual([{ unidentified: "no-version" }, { unidentified: "no-version" }]);
@@ -258,7 +284,7 @@ describe("a read that nobody can identify", () => {
 });
 
 describe("the source of a file", () => {
-    const seen: Read = { version: "7", size: 12, item: "none" };
+    const seen: Read = { version: "7", size: 12, item: null };
     test.each<[string, NamedFile, ReturnType<typeof sourceOf>]>([
         ["a file of the project", read(project, seen), "project"],
         ["a file of the project with no version", read(project, { ...seen, version: null }), "project"],
@@ -285,12 +311,10 @@ test("one name has one content and one run", () => {
             contents.flatMap(({ hash, size, version }): { file: NamedFile; content: string }[] => {
                 const { analysisId } = place;
                 const bytes = { hash, isLast: hash === last };
-                const item = analysisId === undefined || last === undefined ? "none" : itemOf(place, last, 10);
-                // The step removed the file, thus a reader saw its bytes only before the end of the step.
-                const seen = item === "none" && place.path.startsWith("runs/") ? "not-ended" : item;
+                const item = analysisId === undefined || last === undefined ? null : itemOf(place, last, 10);
                 const files = [
-                    read(place, { version, size, item: seen }),
-                    read(place, { version, size, item: "not-ended" }),
+                    read(place, { version, size, item }),
+                    read(place, { version, size, item: null }),
                     fileOf(place, { kind: "unidentified", reason: "version-changed", received: { version }, reader: `r/${version}` }),
                     ...(analysisId === undefined
                         ? []

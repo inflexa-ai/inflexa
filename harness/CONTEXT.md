@@ -344,7 +344,9 @@ fact after the operation. Its `err` goes to the log, and the operation continues
 - **`ArtifactRegistry`** (`execution/artifact-registry.ts`) — post-step artifact
   recording with content-attested lineage. `resultsOf` gives the files of a step that
   are its results, and the harness asks after the machine of the step is gone.
-  `versionsRead` gives the version of each file that the step could read.
+  `versionsRead` gives the version of each file that the step could read. The
+  optional `readsOf` gives the record of the host of what the step received, for
+  the provenance log.
   `register` takes the manifest of the step, and `sync` copies its bytes to
   permanent storage. Each one is session-scoped, and the adapter authenticates for each run off the session. OSS
   realization: `createNoopArtifactRegistry` registers nothing outside and reports

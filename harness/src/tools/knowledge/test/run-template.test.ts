@@ -189,7 +189,7 @@ describe("run_template", () => {
             const acts = collector.getActs();
             expect(acts.flatMap((act) => (act.kind === "tool_write" ? [act.path] : []))).toEqual([...landed]);
             expect(acts.flatMap((act) => (act.kind === "command" ? [[act.command, ...act.args]] : []))).toEqual(command === undefined ? [] : [[...command]]);
-            expect(new Set(acts.map(({ callId, kind }) => (kind === "command" ? callId : "write")))).toEqual(
+            expect(new Set(acts.map((act) => (act.kind === "command" ? act.callId : "write")))).toEqual(
                 new Set(command === undefined ? ["write"] : ["write", "c1"]),
             );
         },
@@ -205,7 +205,7 @@ describe("run_template", () => {
         const out = (await tool.execute({ slots: { counts_path: COUNTS } }, ctx))._unsafeUnwrap();
         tool.foldCallRecord?.(readToolCallRecord(out), { model: "test-model" }, ctx.session, "c1");
 
-        expect(collector.getActs().map(({ kind, looks }) => [kind, looks])).toEqual([
+        expect(collector.getActs().map((act) => [act.kind, act.kind === "tool_read" ? undefined : act.looks])).toEqual([
             ["tool_write", { [SCRIPT_PATH]: "file:1" }],
             ["command", { [SCRIPT_PATH]: "file:2" }],
         ]);
@@ -516,7 +516,7 @@ describe("the template of a step reaches the agent of the step", () => {
         rmSync(workspaceRoot, { recursive: true, force: true });
 
         const looks = { looked: "gone" } as const;
-        expect(lineageCollector.getActs().map((act) => [act.kind, act.looks])).toEqual([
+        expect(lineageCollector.getActs().map((act) => [act.kind, act.kind === "tool_read" ? undefined : act.looks])).toEqual([
             ["tool_write", looks],
             ["command", looks],
             ["tool_write", looks],

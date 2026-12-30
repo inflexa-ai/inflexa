@@ -4,17 +4,28 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { okAsync, type ResultAsync } from "neverthrow";
 import type { Pool, QueryConfig } from "pg";
 
+import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { planRecording, rowsRead } from "../../__tests__/setup/plan-work.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { indexFilesOf } from "../../input-scan/companions.js";
+import type { FolderShape } from "../../input-scan/datasets.js";
 import type { DbError } from "../../lib/db-result.js";
 import { presentAt } from "../../lib/present.js";
 import type { Querier } from "../db.js";
 import { queryEmbeddedDigests, readProfileWords, setListedGroups } from "../file-notes.js";
-import { isItemPath } from "../file-rows.js";
+import { isItemPath, ITEM_PAGE_ROWS, PATH_MAX_BYTES } from "../file-rows.js";
 import { deleteIndexRootProfiles, ensureIndexRootRow } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
 import { queryDatasets } from "../outputs.js";
-import { deleteListedFiles, readListedPage, upsertListedFiles, writeListedColumns, writeListedKeys, type ListedFile } from "../listed-files.js";
+import {
+    deleteListedFiles,
+    queryListedFilePaths,
+    readListedPage,
+    upsertListedFiles,
+    writeListedColumns,
+    writeListedKeys,
+    type ListedFile,
+} from "../listed-files.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -610,4 +621,101 @@ describe("the plan of a page", () => {
         await fill("src2", large);
         for (const read of reads) expect(await mostListedRows(read)).toBeLessThanOrEqual(2 * page);
     }, 120_000);
+});
+
+describe("queryListedFilePaths", () => {
+    const at = (indexRootId: string, ...paths: string[]) => paths.map((path) => ({ indexRootId, path }));
+    const dataset = (path: string, shape: FolderShape | { readonly dataset: "indexed" }): ListedFile => ({
+        ...listed(path),
+        kind: "dataset",
+        members: 2,
+        ...shape,
+    });
+    const indexed = (path: string): ListedFile => dataset(path, { dataset: "indexed" });
+
+    it("gives the files that their index root lists, also one with its index, and no folder dataset", async () => {
+        await look(
+            "src1",
+            listed("a.csv"),
+            indexed("a.bam"),
+            dataset("cells.zarr", { dataset: "zarr" }),
+            dataset("matrix", { dataset: "10x" }),
+            dataset("series", { dataset: "dicom", anySliceName: true }),
+        );
+        await look("src2", listed("b.csv"));
+        const places = at("src1", "a.csv", "b.csv", "a.bam", "cells.zarr", "cells.zarr/0", "matrix", "series", "a\u0000b", "a\ud800b");
+
+        expect((await queryListedFilePaths(pool, places))._unsafeUnwrap()).toEqual(at("src1", "a.csv", "a.bam"));
+        expect((await queryListedFilePaths(pool, at("src2", "b.csv")))._unsafeUnwrap()).toEqual(at("src2", "b.csv"));
+    });
+
+    it("gives an index file only when its index root lists the data file with an index", async () => {
+        const longest = `${"p".repeat(PATH_MAX_BYTES - ".bam".length)}.bam`;
+        await look("src1", indexed("a.bam"), indexed(longest), listed("plain.bam"), dataset("matrix", { dataset: "10x" }));
+        await look("src2", indexed("other.bam"));
+        const shown = at("src1", "a.bam.bai", "a.bai", `${longest}.bai`);
+        const hidden = at("src1", "plain.bam.bai", "plain.bai", "other.bam.bai", "other.bai", "matrix.idx", "a.bam.md5", "a.bam/b.bai", "a\u0000.bam.bai");
+
+        expect((await queryListedFilePaths(pool, [...hidden, ...shown]))._unsafeUnwrap()).toEqual(shown);
+        expect((await queryListedFilePaths(pool, at("src2", "a.bam.bai", "other.bai")))._unsafeUnwrap()).toEqual(at("src2", "other.bai"));
+    });
+
+    it("gives each file of a listing one time, also when a data file and its index files are asked together", async () => {
+        const paths = [
+            "a.bam",
+            "a.bam.bai",
+            "a.bai",
+            "b.BAM",
+            "b.bai",
+            "c.cram",
+            "c.crai",
+            "d.vcf.gz",
+            "d.vcf.gz.tbi",
+            "e.fa.gz",
+            "e.fa.gz.fai",
+            "e.fa.gz.gzi",
+        ];
+        const dataFiles = [...indexFilesOf(paths.map((path) => ({ path }))).keys()];
+        expect(dataFiles).toEqual(["a.bam", "b.BAM", "c.cram", "d.vcf.gz", "e.fa.gz"]);
+        await look("src1", ...dataFiles.map(indexed));
+
+        expect((await queryListedFilePaths(pool, at("src1", ...paths)))._unsafeUnwrap()).toEqual(at("src1", ...paths));
+    });
+
+    it("gives an index file one time when the rows of two pages show it", async () => {
+        await look("src1", indexed("ref.fa"), indexed("ref.fasta"));
+        // The page ends after `ref.fai`, `ref`, and `ref.fa`, and `ref.fasta` is in the next one.
+        const places = at("src1", ...Array.from({ length: ITEM_PAGE_ROWS - 3 }, (_, n) => `f${String(n)}`), "ref.fai");
+        const { querier, calls } = countingQuerier(pool);
+
+        expect((await queryListedFilePaths(querier, places))._unsafeUnwrap()).toEqual(at("src1", "ref.fai"));
+        expect(calls()).toBe(2);
+    });
+
+    it("sends one statement for each page and none for an empty list, and reads no other file with no statistics", async () => {
+        const all = 5 * ITEM_PAGE_ROWS;
+        await pool.query({
+            text: `INSERT INTO cortex_listed_files (index_root_id, path, version, shape, members, size_bytes, modified_at)
+                   SELECT 'src1', 'f' || n, 'v1', 'file', NULL::int, 1, now() FROM generate_series(1, $1::int) n
+                   UNION ALL SELECT 'src1', 'f' || n || '.vcf.gz', 'v1', 'indexed', 2, 1, now() FROM generate_series(1, $1::int) n`,
+            values: [all],
+        });
+        const places = Array.from({ length: ITEM_PAGE_ROWS + 1 }, (_, n) => ({ indexRootId: "src1", path: `f${String(n + 1)}` }));
+        const { querier, calls } = countingQuerier(pool);
+
+        expect((await queryListedFilePaths(querier, []))._unsafeUnwrap()).toEqual([]);
+        expect(calls()).toBe(0);
+        expect((await queryListedFilePaths(querier, places))._unsafeUnwrap()).toHaveLength(places.length);
+        expect(calls()).toBe(2);
+
+        const recording = planRecording(pool);
+        (await queryListedFilePaths(recording.querier, places))._unsafeUnwrap();
+        expect(recording.statements.map(({ plan }) => rowsRead(plan, "cortex_listed_files"))).toEqual([ITEM_PAGE_ROWS, 1]);
+
+        // Each index file is two places: its own path, and the one path that its data file can have.
+        const indexes = places.slice(0, ITEM_PAGE_ROWS).map(({ indexRootId, path }) => ({ indexRootId, path: `${path}.vcf.gz.tbi` }));
+        const ofIndexes = planRecording(pool);
+        expect((await queryListedFilePaths(ofIndexes.querier, indexes))._unsafeUnwrap()).toEqual(indexes);
+        expect(ofIndexes.statements.map(({ plan }) => rowsRead(plan, "cortex_listed_files"))).toEqual([ITEM_PAGE_ROWS / 2, ITEM_PAGE_ROWS / 2]);
+    });
 });

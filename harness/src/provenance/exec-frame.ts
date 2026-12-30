@@ -112,7 +112,7 @@ export function feedExecFrame(args: FeedExecFrameArgs): void {
             logger.warn("the list of the files of this command passed the limit — the lineage of the step is incomplete", { callId });
             collector.supersedeAll();
         }
-        collector.recordAct({ ...act, files: null });
+        collector.recordAct({ ...act, files: provenance === undefined ? "no-frame" : provenance.disabled ? "disabled" : "truncated" });
         collector.recordCommandExecution(cmd, [...cmdArgs], code, duration, [], by, scriptPath, []);
         return;
     }

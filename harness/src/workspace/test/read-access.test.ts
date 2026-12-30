@@ -9,7 +9,7 @@ import type { AgentSession } from "../../auth/types.js";
 import type { LogFields, Logger } from "../../lib/logger.js";
 import { hostDirectoryOf, resolveSessionRoot } from "../disk-roots.js";
 import { createReadAccess, type ReadAccess } from "../read-access.js";
-import { EMPTY_PROJECT_VIEW, type ProjectView, type ResolveProjectView } from "../project-view.js";
+import { EMPTY_PROJECT_VIEW, type ProjectSibling, type ProjectView, type ResolveProjectView } from "../project-view.js";
 import { diskReads } from "../__fixtures__/read-access.js";
 
 type Record_ = { msg: string; fields?: LogFields };
@@ -221,6 +221,48 @@ describe("ReadAccess: each root, each operation", () => {
         const decisions = (await accessFor(recordingLogger().logger, counting).allows(sessionOf(), [...others, "/C/z.csv"]))._unsafeUnwrap();
         expect(decisions.at(-1)?.kind).toBe("ok");
         expect(asks).toEqual([50, 1]);
+    });
+
+    it("gives the analyses of the asked output folders only, with one view for each page of the ask", async () => {
+        const asks: number[] = [];
+        const sibling = (analysisId: string, output: ProjectSibling["output"]): ProjectSibling => ({
+            analysisId,
+            name: analysisId,
+            output,
+            outputsProtected: false,
+        });
+        const [asked, notAsked] = [sibling("C", { indexRootId: "ir1", folder: "out/50" }), sibling("E", { indexRootId: "ir1", folder: "out/c" })];
+        const port: ResolveProjectView = (_session, ask) => {
+            asks.push(ask?.outputFolders?.length ?? 0);
+            return Promise.resolve({ ...EMPTY_PROJECT_VIEW, siblings: [sibling("B", null), notAsked, asked] });
+        };
+        const folders = Array.from({ length: 51 }, (_, index) => ({ indexRootId: "ir1", folder: `out/${index}` }));
+        const siblings = (await accessFor(recordingLogger().logger, port).outputsIn(sessionOf(), folders))._unsafeUnwrap();
+        expect(siblings).toEqual([{ analysisId: "C", output: asked.output }]);
+        expect(asks).toEqual([50, 1]);
+
+        const own = { indexRootId: "ir1", folder: "out/a" };
+        const ofOwn: ResolveProjectView = () => Promise.resolve({ ...EMPTY_PROJECT_VIEW, output: own });
+        const access = accessFor(recordingLogger().logger, ofOwn);
+        expect((await access.outputsIn(sessionOf(), [own]))._unsafeUnwrap()).toEqual([{ analysisId: "A", output: own }]);
+        expect((await access.outputsIn(sessionOf(), folders))._unsafeUnwrap()).toEqual([]);
+    });
+
+    it("no question about the folders goes to the host after an abort", async () => {
+        const limit = new AbortController();
+        const answers: (() => void)[] = [];
+        const port: ResolveProjectView = () => new Promise((resolve) => answers.push(() => resolve(EMPTY_PROJECT_VIEW)));
+        const folders = Array.from({ length: 1_000 }, (_, index) => ({ indexRootId: "ir1", folder: `out/${String(index)}` }));
+
+        const asked = accessFor(recordingLogger().logger, port).outputsIn(sessionOf(), folders, limit.signal);
+        while (answers.length === 0) await Bun.sleep(1);
+        const started = answers.length;
+        limit.abort();
+        for (const answer of answers) answer();
+
+        expect((await asked)._unsafeUnwrapErr()).toMatchObject({ kind: "port_failed" });
+        expect({ started, after: answers.length }).toEqual({ started, after: started });
+        expect(started).toBeLessThan(20);
     });
 
     it("a reader asks one time for the analyses that its view does not list, and decides each path from the answers", async () => {

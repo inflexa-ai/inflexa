@@ -1,5 +1,5 @@
 /**
- * The facts of what a step made (provenance-recorder spec), with the real engine, the real body of a step, and the real tools of its
+ * The facts of what a step made and read (provenance-recorder spec), with the real engine, the real body of a step, and the real tools of its
  * agent. The model is a script, and the sandbox is a fake that keeps the result of each exec id, as the server does. The recorder
  * keeps the rows and sends nothing.
  */
@@ -24,7 +24,7 @@ import type { ArtifactRegistry } from "../../../../execution/artifact-registry.j
 import { createNoopArtifactRegistry } from "../../../../execution/noop-artifact-registry.js";
 import { computeSha256 } from "../../../../lib/fs-helpers.js";
 import type { ProvFact } from "../../../../provenance/event-map.js";
-import { Sha256Schema } from "../../../../provenance/file-name.js";
+import { type FileRead, Sha256Schema } from "../../../../provenance/file-name.js";
 import type { ProvFactKeeper } from "../../../../provenance/recorder.js";
 import { fakeLeases, leaseOverClient } from "../../../../sandbox/__fixtures__/leases.js";
 import { execPastDeadline } from "../../../../sandbox/__fixtures__/lost-exec.js";
@@ -33,7 +33,7 @@ import type { ExecResult } from "../../../../sandbox/types.js";
 import { insertRun, queryStepsByRun, upsertAnalysis } from "../../../../state/index.js";
 import { queryDatasets } from "../../../../state/outputs.js";
 import { callTools, reply, scriptedModel, text, toolCall } from "../../../../testing.js";
-import { EMPTY_PROJECT_VIEW } from "../../../../workspace/project-view.js";
+import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../../workspace/project-view.js";
 import { runSandboxStepBody, type SandboxStepDeps, type SandboxStepInput, type SandboxStepResult } from "../../../sandbox-step.js";
 
 setDefaultTimeout(60_000);
@@ -44,6 +44,7 @@ if (DBOS.isInitialized()) await DBOS.shutdown();
 
 const STEP = "de";
 const SUMMARY = "The table is in out.csv.";
+const DIGEST = `blake3-256k:${"0a".repeat(32)}`;
 
 /** A place of the second command, or of the end of the step, where the first execution stops. */
 type CrashPlace = "before the second command ran" | "after the second command ran" | "after the facts were kept";
@@ -79,15 +80,22 @@ type StepOpts = {
     /** The name and the text of each file that the second command writes beside its table. */
     readonly more?: Readonly<Record<string, string>>;
     readonly hasLog?: boolean;
-    readonly register?: ArtifactRegistry["register"];
+    readonly registry?: Partial<Pick<ArtifactRegistry, "register" | "versionsRead" | "readsOf">>;
+    /** The files outside the folder of the step that the second command reads, by the id of the analysis. */
+    readonly readsOutside?: (analysisId: string) => readonly string[];
+    readonly view?: ProjectView;
+    /** The machine that a release does not remove. The real release only logs it. */
+    readonly hasMachineLeft?: boolean;
 };
 
 /**
  * Run a step to its end: it writes a script, runs it, edits it, and runs it again. With a crash, the first execution stops at the
  * place, and a second one continues the step.
  */
-async function runStep({ crash, cutOff, more = {}, hasLog = true, register }: StepOpts = {}) {
+async function runStep({ crash, cutOff, more = {}, hasLog = true, registry, readsOutside, view = EMPTY_PROJECT_VIEW, hasMachineLeft = false }: StepOpts = {}) {
     const [analysisId, runId] = [randomUUID(), randomUUID()];
+    const readFiles = makeFakeWorkspaceFs();
+    const workspaceFs = { ...readFiles, readAccess: { ...readFiles.readAccess, view: () => okAsync(view) } };
     const dir = join(workspaceRoot, "runs", runId, STEP);
     await mkdir(join(dir, "work"), { recursive: true });
     (await upsertAnalysis(rig.pool, analysisId))._unsafeUnwrap();
@@ -121,7 +129,9 @@ async function runStep({ crash, cutOff, more = {}, hasLog = true, register }: St
             }
             if (isSecond && cutOff === "the deadline passes") return await execPastDeadline(...args);
             const entry = (name: string) => ({ path: `/${analysisId}/runs/${runId}/${STEP}/work/${name}`, layers: ["inotify", "preload"] });
-            const provenance = { disabled: false, reads: [entry("de.R")], writes: written.map(([name]) => entry(name)), deletes: [] };
+            const outside = isSecond ? (readsOutside?.(analysisId) ?? []) : [];
+            const reads = [entry("de.R"), ...outside.map((path) => ({ path, layers: ["preload"] }))];
+            const provenance = { disabled: false, reads, writes: written.map(([name]) => entry(name)), deletes: [] };
             result =
                 isSecond && cutOff === "the machine dies"
                     ? { execId, exitCode: null, durationMs: null, stdout: "", stderr: "", timedOut: false, syntheticFailure: { reason: "sandbox-lost" } }
@@ -135,7 +145,7 @@ async function runStep({ crash, cutOff, more = {}, hasLog = true, register }: St
     const recorder = keepingRecorder(rig.pool);
     const provRecorder: ProvFactKeeper = {
         ...recorder,
-        record: (facts) => recorder.record(facts).andThen(() => ResultAsync.fromSafePromise(crashAt("after the facts were kept"))),
+        recordOnce: (...args) => recorder.recordOnce(...args).andThen(() => ResultAsync.fromSafePromise(crashAt("after the facts were kept"))),
     };
     const { provider } = scriptedModel([
         callTools(toolCall("c1", "write_file", { path: "de.R", content: "one" })),
@@ -148,7 +158,7 @@ async function runStep({ crash, cutOff, more = {}, hasLog = true, register }: St
         reply([text("done")]),
     ]);
     const roots = { resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot), resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) };
-    const registry = createNoopArtifactRegistry(roots);
+    const leases = fakeLeases(leaseOverClient({ exec }, { sandboxId: "sbx-step-facts", host: "127.0.0.1", port: 8765, backend: "docker" }));
     cases.set(runId, {
         input: {
             setup: testStepSetup(),
@@ -173,13 +183,16 @@ async function runStep({ crash, cutOff, more = {}, hasLog = true, register }: St
             runAuthorizer: createLocalRunAuthorizer(),
             provider,
             embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
-            leases: fakeLeases(leaseOverClient({ exec }, { sandboxId: "sbx-step-facts", host: "127.0.0.1", port: 8765, backend: "docker" })),
-            artifactRegistry: register === undefined ? registry : { ...registry, register },
-            workspaceFs: makeFakeWorkspaceFs(),
+            leases: {
+                ...leases,
+                hasLiveSandbox: (of) => Promise.resolve(hasMachineLeft && of.analysisId === analysisId && of.leaseKey === `${runId}-${STEP}`),
+            },
+            artifactRegistry: { ...createNoopArtifactRegistry(roots), ...registry },
+            workspaceFs,
             resolveWorkspaceRoot: roots.resolveWorkspaceRoot,
             model: "test-model",
             services: testCatalogServices(),
-            agentDeps: { provider, pool: rig.pool, toolchainSource: "store", workspaceFs: makeFakeWorkspaceFs(), model: "test-model" },
+            agentDeps: { provider, pool: rig.pool, toolchainSource: "store", workspaceFs, model: "test-model" },
             resolveStepDir: () => Promise.resolve(dir),
             provRecorder: hasLog ? provRecorder : undefined,
         },
@@ -202,7 +215,16 @@ async function runStep({ crash, cutOff, more = {}, hasLog = true, register }: St
 }
 
 /** The facts of the step with no crash. After a cut off, nobody knows what the second command did. */
-function expectedOf({ analysisId, runId }: Awaited<ReturnType<typeof runStep>>, { cutOff, more = {} }: StepOpts = {}): ProvFact[] {
+function expectedOf(
+    { analysisId, runId }: Awaited<ReturnType<typeof runStep>>,
+    {
+        cutOff,
+        more = {},
+        inputs = [],
+        files = [],
+        word = "no-host-record",
+    }: Pick<StepOpts, "cutOff" | "more"> & { readonly inputs?: readonly FileRead[]; readonly files?: readonly FileRead[]; readonly word?: string } = {},
+): ProvFact[] {
     const place = { analysisId, runId, stepId: STEP };
     const by = { model: "scripted-model" };
     const file = (name: string, content: string, isOutput: boolean) => {
@@ -234,10 +256,12 @@ function expectedOf({ analysisId, runId }: Awaited<ReturnType<typeof runStep>>, 
                   { type: "step_file_written", ...place, file: table, by: "step" },
               ] satisfies ProvFact[])
             : ([
-                  { ...ran, callId: "c4", inputs: [{ ...last, read: {} }], outputs: tables },
+                  { ...ran, callId: "c4", inputs: [{ ...last, read: {} }, ...inputs], outputs: tables },
                   ...tables.map((file): ProvFact => ({ type: "step_file_written", ...place, file, by: "command" })),
               ] satisfies ProvFact[])),
         { type: "step_file_written", ...place, file: summary, by: "step" },
+        ...files.map((file): ProvFact => ({ type: "step_file_read", ...place, file })),
+        { type: "step_reads", ...place, reads: cutOff === undefined ? word : "no-frame" },
     ];
 }
 
@@ -283,22 +307,62 @@ describe("the facts of a step", () => {
     });
 
     it("keeps no fact of a step whose registration the host refuses (scenario: A registration that the host refuses)", async () => {
-        const run = await runStep({ register: () => errAsync({ reason: "the host refuses the files", suspend: false }) });
+        const run = await runStep({ registry: { register: () => errAsync({ reason: "the host refuses the files", suspend: false }) } });
 
         expect((await queryStepsByRun(rig.pool, run.runId))._unsafeUnwrap()).toMatchObject([{ stepId: STEP, status: "failed" }]);
         expect(run.kept).toEqual([]);
     });
 
     it("names a file as an output also when the host did not store it (scenario: A file that the host did not store)", async () => {
-        const run = await runStep({
-            register: ({ runId, stepId }) => {
-                const notCounted = [{ path: `runs/${runId}/${stepId}/work/out.csv`, error: "the file is too large" }];
-                return okAsync({ registered: [], failed: [], failedCount: 0, notCounted });
-            },
-        });
+        const register: ArtifactRegistry["register"] = ({ runId, stepId }) => {
+            const notCounted = [{ path: `runs/${runId}/${stepId}/work/out.csv`, error: "the file is too large" }];
+            return okAsync({ registered: [], failed: [], failedCount: 0, notCounted });
+        };
+        const run = await runStep({ registry: { register } });
 
         expect(run.outcome).toBe("complete");
         expect(run.kept).toEqual(asKept(expectedOf(run)));
+    });
+
+    it("has each file outside the folder that a command read, with the version of the first execution (scenario: A step reads files of other places)", async () => {
+        const other = randomUUID();
+        const view: ProjectView = {
+            ...EMPTY_PROJECT_VIEW,
+            project: { indexRoots: [{ indexRootId: "s1", name: "s1", root: { hostPath: "/s1" }, protected: false }] },
+            siblings: [{ analysisId: other, name: "other", output: null, outputsProtected: false }],
+        };
+        // The files change between the two executions, and the second one must not name the new versions.
+        let executions = 0;
+        const registry: StepOpts["registry"] = {
+            versionsRead: (_step, paths) => {
+                if (paths.includes("/project/s1/counts.csv")) executions++;
+                return okAsync(paths.map(() => ({ kind: "version", version: `v${String(executions)}`, size: 5 })));
+            },
+            readsOf: () => {
+                const counts = { indexRootId: "s1", path: "counts.csv", version: `v${String(executions)}`, size: 5, digest: DIGEST };
+                return okAsync({ kind: "known", files: [counts], isEndMissing: false });
+            },
+        };
+        const readsOutside = (analysisId: string) => ["/project/s1/counts.csv", `/${other}/data/x.csv`, `/${analysisId}/data/own.csv`, "/usr/lib/R/x.so"];
+
+        const run = await runStep({ crash: "after the facts were kept", registry, readsOutside, view });
+
+        const read = (path: string, analysisId?: string): FileRead => ({
+            path,
+            identity: { analysisId, version: "version:v1" },
+            read: { version: "version:v1" },
+        });
+        const [counts, ...ofAnalyses] = [read("/project/s1/counts.csv"), read("data/x.csv", other), read("data/own.csv", run.analysisId)];
+        const whole = { ...counts, read: { ...counts.read, digest: DIGEST } };
+        expect({ outcome: run.outcome, executions }).toEqual({ outcome: "complete", executions: 2 });
+        expect(run.kept).toEqual(asKept(expectedOf(run, { inputs: [counts, ...ofAnalyses], files: [whole, ...ofAnalyses], word: "complete" })));
+    });
+
+    it("does not call the reads complete when the machine of the step stays (scenario: The word of the reads of a step)", async () => {
+        const run = await runStep({ registry: { readsOf: () => okAsync({ kind: "known", files: [], isEndMissing: false }) }, hasMachineLeft: true });
+
+        expect(run.outcome).toBe("complete");
+        expect(run.kept).toEqual(asKept(expectedOf(run, { word: "end-missing" })));
     });
 
     it("does the same durable operations with a log and with none (scenario: A step on a host with no log)", async () => {

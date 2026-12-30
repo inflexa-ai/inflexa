@@ -194,6 +194,16 @@ describe("feedExecFrame", () => {
         expect(collector.getAnalysisInputs()).toHaveLength(0);
     });
 
+    test.each<[string, ProvenanceFrame | undefined]>([
+        ["no-frame", undefined],
+        ["disabled", { disabled: true, reads: [], writes: [], deletes: [] }],
+        ["truncated", { disabled: false, truncated: true, reads: [], writes: [], deletes: [] }],
+    ])("the act of a command says why nobody knows its files: %s", (word, provenance) => {
+        const collector = new ProvenanceCollector({ stepId: "s", runId: "r" });
+        feedExecFrame({ callId: "c1", by: { model: "test-model" }, collector, mountRoot: "/a1", command: ["ls"], exitCode: 0, durationMs: 1, provenance });
+        expect(collector.getActs()).toMatchObject([{ kind: "command", callId: "c1", files: word }]);
+    });
+
     test.each([{ disabled: true }, { disabled: false, truncated: true }])(
         "the report of an absent list holds no command line, because it can have a password: %j",
         (flags) => {

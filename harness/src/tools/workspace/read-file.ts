@@ -171,7 +171,7 @@ export function createReadFileTool(
                                 returnedBytes: result.content.length,
                                 fromAnalysis: result.target.fromAnalysis,
                             },
-                            result,
+                            { ...result, size: result.totalSize },
                             null,
                         ),
                     );

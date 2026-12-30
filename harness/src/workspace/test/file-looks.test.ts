@@ -136,4 +136,19 @@ describe("the looks at the files of a step", () => {
         expect(Math.max(...opened.map((path) => path.length))).toBeLessThan(300);
         expect((user + system) / 1000).toBeLessThan(1_000);
     });
+
+    it("a list that is too long keeps the looks of its start, and it does not fill the memory (scenario: A list of too many paths)", async () => {
+        const forged = Array.from({ length: 4_000 }, (_, index) => own(`${String(index)}/${"folder-with-a-name/".repeat(98)}x.csv`));
+        const used = process.cpuUsage();
+
+        const looks = await createFileLooks({ root, folder: FOLDER })(forged);
+
+        const { user, system } = process.cpuUsage(used);
+        expect([looks[forged[0] ?? ""], looks[forged[3_999] ?? ""]]).toEqual(["gone", undefined]);
+        expect(JSON.stringify(looks).length).toBeLessThan(24 * 1024 * 1024);
+        expect((user + system) / 1000).toBeLessThan(3_000);
+
+        const usual = Array.from({ length: 20_000 }, (_, index) => own(`output/${"d".repeat(60)}/${String(index)}.csv`));
+        expect(Object.keys(await createFileLooks({ root, folder: FOLDER })(usual))).toHaveLength(20_003);
+    });
 });

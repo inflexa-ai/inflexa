@@ -169,7 +169,7 @@ export function createGrepTool(
                     if (!regex.test(line)) continue;
                     matches.push({ file, line: index + 1, preview: cutText(line, DEFAULT_MAX_MATCH_BYTES) });
                 }
-                if (matches.length > before && lineage !== undefined) reads.push(lineage.readOf({ target, version }, whole ? bytes : null));
+                if (matches.length > before && lineage !== undefined) reads.push(lineage.readOf({ target, version, size }, whole ? bytes : null));
             }
 
             /** The next files inside the limits, or the limit that stops the search. */

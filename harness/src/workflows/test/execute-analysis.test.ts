@@ -1509,9 +1509,9 @@ describe("executeAnalysis body", () => {
 
         const updates = synthesisStepUpdates(pool);
         expect(updates.length).toBe(1);
-        const [status, completedAt, durationMs, error, runId, stepId] = presentAt(updates, 0).values ?? [];
+        const [status, durationMs, error, runId, stepId] = presentAt(updates, 0).values ?? [];
         expect(status).toBe("completed");
-        expect(typeof completedAt).toBe("string");
+        expect(presentAt(updates, 0).text).toContain("completed_at = ");
         // The run agent ends the run between the two bracketing DBOS.now() reads, thus one tick elapses.
         expect(durationMs).toBe(FAKE_CLOCK_STEP_MS);
         expect(error).toBeNull();
@@ -1561,7 +1561,7 @@ describe("executeAnalysis body", () => {
 
         const updates = synthesisStepUpdates(pool);
         expect(updates.length).toBe(1);
-        const [status, , , error] = presentAt(updates, 0).values ?? [];
+        const [status, , error] = presentAt(updates, 0).values ?? [];
         expect(status).toBe("failed");
         expect(error).toBe("synth boom");
         const runWrites = runStatusWrites(pool);
@@ -2811,7 +2811,7 @@ describe("executeAnalysis DAG detail", () => {
             });
     }
 
-    /** The terminal write of the synthesis row: `status`, `completed_at`, then `duration_ms`. */
+    /** The terminal write of the synthesis row. Its values start with `status` and `duration_ms`. */
     const synthesisStepUpdates = (pool: FakePool): Array<{ text: string; values?: readonly unknown[] }> =>
         pool.queries.filter((q) => STEP_STATUS_WRITE_PARAM.test(q.text) && (q.values ?? []).includes("synthesis"));
 
@@ -2869,7 +2869,7 @@ describe("executeAnalysis DAG detail", () => {
         });
         const [, , , , running, completed] = entries;
         const updates = synthesisStepUpdates(pool);
-        const [, , durationMs] = presentAt(updates, 0).values ?? [];
+        const [, durationMs] = presentAt(updates, 0).values ?? [];
         expect(running?.startedAt).toEqual(expect.any(String));
         expect(running).not.toHaveProperty("durationMs");
         expect(completed).toMatchObject({ startedAt: running?.startedAt, durationMs });

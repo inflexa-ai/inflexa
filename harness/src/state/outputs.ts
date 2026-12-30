@@ -86,10 +86,33 @@ export type StoredFile = { readonly path: string; readonly version: string; read
 export const RECORD_OF_ANALYSIS = `record AS (INSERT INTO cortex_analysis_projects (analysis_id, project_id) VALUES ($1, $2) ON CONFLICT (analysis_id) DO NOTHING)`;
 
 /**
+ * The nearest output of the asked file `k.path`, for {@link namesFile}: the output at the path, else the folder dataset of
+ * a step with the longest path above it. `analysisIdSql` is SQL text, for example `$1` or the name of a column, and never a
+ * value, because it goes into the statement as it is.
+ *
+ * The folders of a dataset are the prefixes of the path, and a running `string_agg` builds them: a slice for each prefix
+ * costs the square of the count of segments. The read asks for one prefix at a time, the longest first, and stops at an
+ * output. With the prefixes as one array, the planner can read each output of the analysis for each file, because the
+ * index of the runs also starts with the analysis.
+ */
+export function nearestOutputSql(analysisIdSql: string): string {
+    return `SELECT o.*
+            FROM (SELECT p.n, string_agg(p.part, '/') OVER (ORDER BY p.n) AS path
+                  FROM unnest(string_to_array(k.path, '/')) WITH ORDINALITY AS p(part, n) ORDER BY p.n DESC) AS at
+            CROSS JOIN LATERAL (
+                SELECT path, shape, any_slice_name, run_id, step_id, size_bytes, hash, stored_version FROM cortex_outputs
+                WHERE analysis_id = ${analysisIdSql} AND path = at.path
+                  AND (path = k.path OR (origin = 'step' AND shape IN ('zarr', '10x', 'dicom')))
+                LIMIT 1
+            ) AS o
+            ORDER BY at.n DESC LIMIT 1`;
+}
+
+/**
  * Whether the row of the nearest output names the asked file: the output is at the path, or the file is a member of the
  * folder of the output.
  */
-function namesFile(row: { path: string; item: string; shape: "file" | DatasetKind; any_slice_name: boolean }): boolean {
+export function namesFile(row: { path: string; item: string; shape: "file" | DatasetKind; any_slice_name: boolean }): boolean {
     if (row.item === row.path) return true;
     if (row.shape === "file" || row.shape === "indexed") return false;
     const shape: FolderShape = row.shape === "dicom" ? { dataset: row.shape, anySliceName: row.any_slice_name } : { dataset: row.shape };
@@ -875,18 +898,9 @@ export function queryArtifactOrigins(pool: Querier, analysisId: string, paths: r
                 step_id: string | null;
                 size: string | null;
             }>({
-                // The folders of a dataset are the prefixes of the path. The array of them is the key of the index scan.
-                // A running `string_agg` builds them: a slice for each prefix costs the square of the count of segments.
                 text: `SELECT k.path, i.path AS item, i.shape, i.any_slice_name, i.run_id, i.step_id, i.size_bytes AS size
                        FROM unnest($2::text[]) AS k(path)
-                       CROSS JOIN LATERAL (
-                           SELECT path, shape, any_slice_name, run_id, step_id, size_bytes FROM cortex_outputs
-                           WHERE analysis_id = $1
-                             AND path = ANY(ARRAY(SELECT string_agg(p.part, '/') OVER (ORDER BY p.n)
-                                                  FROM string_to_table(k.path, '/') WITH ORDINALITY AS p(part, n)))
-                             AND (path = k.path OR (origin = 'step' AND shape IN ('zarr', '10x', 'dicom')))
-                           ORDER BY length(path) DESC LIMIT 1
-                       ) AS i`,
+                       CROSS JOIN LATERAL (${nearestOutputSql("$1")}) AS i`,
                 values: [analysisId, page],
             });
             return result.rows.filter(namesFile).map((r) => ({

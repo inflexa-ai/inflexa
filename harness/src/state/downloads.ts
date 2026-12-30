@@ -338,13 +338,14 @@ const READ_SOURCES = `SELECT k.index_root_id, k.path, d.version, d.size_bytes::t
 /**
  * The row of each file of the list that has one, whatever its version, and one row for a file that the list names two
  * times. The caller compares `version` with the version of the file now. The host lists a whole folder to give one
- * version, thus a caller asks it only for a file with a row.
+ * version, thus a caller asks it only for a file with a row. After an abort of `signal` no further page starts.
  */
-export function readDownloadSources(q: Querier, files: readonly ProjectFile[]): ResultAsync<DownloadedFile[], DbError> {
+export function readDownloadSources(q: Querier, files: readonly ProjectFile[], signal?: AbortSignal): ResultAsync<DownloadedFile[], DbError> {
+    const op = "downloads.readSources";
     const unique = [...new Map(files.map((file) => [JSON.stringify([file.indexRootId, file.path]), file] as const)).values()];
     const indexRootIds = [...new Set(unique.map((file) => file.indexRootId))];
-    return eachPage(unique, (page) =>
-        tryQuery("downloads.readSources", async () => {
+    const ask = (page: readonly ProjectFile[]): ResultAsync<DownloadedFile[], DbError> =>
+        tryQuery(op, async () => {
             const { rows } = await q.query<{
                 index_root_id: string;
                 path: string;
@@ -363,6 +364,6 @@ export function readDownloadSources(q: Querier, files: readonly ProjectFile[]): 
                 downloadedAt: row.downloaded_at.toISOString(),
                 reason: row.reason,
             }));
-        }),
-    ).map((pages) => pages.flat());
+        });
+    return eachPage(unique, ask, { op, signal }).map((pages) => pages.flat());
 }

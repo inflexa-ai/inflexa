@@ -51,8 +51,9 @@ import {
     MAX_ASKED_ANALYSES,
     resolveProjectViewOf,
     type OutputFolder,
+    type PlacedAnalysis,
     type ProjectView,
-    type ProjectSibling,
+    type ProjectViewAsk,
     type ProjectViewFailure,
     type ResolveProjectView,
     type ReaderSession,
@@ -204,6 +205,8 @@ export type ReadAccess = {
     view(session: ReaderSession): ResultAsync<ProjectView, ProjectViewFailure>;
     /** The reader of a session over its view and over those of `analysisIds` that the list of the view does not name. */
     reader(session: DecisionSession, analysisIds: readonly string[]): ResultAsync<SessionReader, ProjectViewFailure>;
+    /** The analyses of the project whose outputs the host keeps in one of these folders, also the own analysis. After an abort of `signal` no further question goes to the port. */
+    outputsIn(session: ReaderSession, folders: readonly OutputFolder[], signal?: AbortSignal): ResultAsync<readonly PlacedAnalysis[], ProjectViewFailure>;
 };
 
 export type ReadAccessDeps = {
@@ -446,20 +449,27 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         return ok(decisions);
     }
 
-    function viewFor(session: ReaderSession, analysisIds?: readonly string[]): ResultAsync<ProjectView, ProjectViewFailure> {
-        return resolveProjectViewOf(deps.resolveProjectView, session, analysisIds === undefined ? undefined : { analysisIds }, logger);
+    function viewFor(session: ReaderSession, ask?: ProjectViewAsk): ResultAsync<ProjectView, ProjectViewFailure> {
+        return resolveProjectViewOf(deps.resolveProjectView, session, ask, logger);
     }
 
-    /** The siblings that the port names when it is asked for `ids`. After the first failure no more ask starts. */
-    async function siblingsOf(session: ReaderSession, ids: readonly string[]): Promise<Result<ProjectSibling[], ProjectViewFailure>> {
-        const asks: string[][] = [];
-        for (let start = 0; start < ids.length; start += MAX_ASKED_ANALYSES) asks.push(ids.slice(start, start + MAX_ASKED_ANALYSES));
+    /** What `namedIn` takes from the views that the port gives when it is asked for `asked`, in pages. After the first failure or an abort no more ask starts. */
+    async function askInPages<T, A>(
+        session: ReaderSession,
+        asked: readonly T[],
+        askOf: (page: readonly T[]) => ProjectViewAsk,
+        namedIn: (view: ProjectView, page: readonly T[]) => A[],
+        signal?: AbortSignal,
+    ): Promise<Result<A[], ProjectViewFailure>> {
+        const pages: T[][] = [];
+        for (let start = 0; start < asked.length; start += MAX_ASKED_ANALYSES) pages.push(asked.slice(start, start + MAX_ASKED_ANALYSES));
         const failures: ProjectViewFailure[] = [];
         const answers = await allWithConcurrency(
-            asks.map((ask) => async () => {
+            pages.map((page) => async () => {
+                if (signal?.aborted === true) failures.push({ kind: "port_failed", cause: signal.reason });
                 if (failures.length > 0) return [];
-                const view = await viewFor(session, ask);
-                if (view.isOk()) return view.value.siblings.filter((sibling) => ask.includes(sibling.analysisId));
+                const view = await viewFor(session, askOf(page));
+                if (view.isOk()) return namedIn(view.value, page);
                 failures.push(view.error);
                 return [];
             }),
@@ -473,9 +483,11 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
         const listed = await viewFor(session);
         if (listed.isErr()) return err(listed.error);
         const known = new Set([ownIdOf(session), ...listed.value.siblings.map((sibling) => sibling.analysisId)]);
-        const asked = await siblingsOf(
+        const asked = await askInPages(
             session,
             analysisIds.filter((id) => !known.has(id)),
+            (page) => ({ analysisIds: page }),
+            ({ siblings }, page) => siblings.filter(({ analysisId }) => page.includes(analysisId)),
         );
         if (asked.isErr()) return err(asked.error);
         const view: ProjectView = { ...listed.value, siblings: [...listed.value.siblings, ...asked.value] };
@@ -881,5 +893,24 @@ export function createReadAccess(deps: ReadAccessDeps): ReadAccess {
 
         view: (session) => viewFor(session),
         reader: (session, analysisIds) => new ResultAsync(readerOf(session, analysisIds)),
+        outputsIn: (session, folders, signal) => {
+            const keyOf = ({ indexRootId, folder }: OutputFolder): string => JSON.stringify([indexRootId, folder]);
+            const ownId = ownIdOf(session);
+            return new ResultAsync(
+                askInPages(
+                    session,
+                    folders,
+                    (page) => ({ analysisIds: [], outputFolders: page }),
+                    ({ output: ownOutput, siblings }, page) => {
+                        const own = ownId === undefined ? [] : [{ analysisId: ownId, output: ownOutput }];
+                        const asked = new Set(page.map(keyOf));
+                        return [...own, ...siblings].flatMap(({ analysisId, output }) =>
+                            output !== null && asked.has(keyOf(output)) ? [{ analysisId, output }] : [],
+                        );
+                    },
+                    signal,
+                ),
+            );
+        },
     };
 }
