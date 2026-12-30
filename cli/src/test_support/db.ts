@@ -10,6 +10,9 @@ import { findProjectByRef, getAnalysis, listItems } from "../db/primary_query.ts
 import type { Analysis } from "../types/analysis.ts";
 import { assertTestSandbox } from "./sandbox.ts";
 
+/** The connection of the last {@link freshDb}. */
+let fresh: Database | undefined;
+
 /**
  * Drops the shared SQLite connection and deletes the on-disk database (plus its WAL sidecars), so the
  * next {@link db} call reopens and re-migrates an empty database. The sandbox directory itself is
@@ -21,6 +24,14 @@ export function resetDb(): void {
     // the suite — the full data-loss WHY lives in src/test_support/sandbox.ts.
     assertTestSandbox(env.dbPath);
 
+    // The last close moves the WAL into the database file and waits for the disk. The file goes in the next step, and a disk
+    // that stands still for 5 seconds would fail the test. The connection has the settings of the product until here.
+    try {
+        fresh?.run("PRAGMA synchronous = OFF");
+    } catch {
+        // The test closed it, or a transaction is open. Then the close waits for the disk, and nothing else changes.
+    }
+    fresh = undefined;
     closeDb();
     for (const suffix of ["", "-wal", "-shm"]) {
         rmSync(env.dbPath + suffix, { force: true });
@@ -48,6 +59,7 @@ export function freshDb(): Database {
     }
     const conn = db()._unsafeUnwrap();
     migrated ??= conn.serialize();
+    fresh = conn;
     return conn;
 }
 
