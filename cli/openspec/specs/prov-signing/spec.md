@@ -109,7 +109,17 @@ The system SHALL refuse a key file that exists but does not read, is not UTF-8 t
 
 ### Requirement: The first write of the key is atomic and durable
 
-The system SHALL write a new key so that the key file is absent or complete at each moment, and the process that makes the key SHALL sync the file before the file gets its name, and the folder of the file (on a platform that can sync a folder) before that process signs. When more processes start at the same time with no key file, each SHALL use the one key that the file holds.
+The system SHALL write a new key so that the key file is absent or complete at each moment, and the process that makes the key SHALL sync the file before the file gets its name, and the folder of the file (on a platform that can sync a folder) before that process signs. On macOS, the sync of the folder SHALL empty the cache of the drive, because a plain sync stops there. A volume that has no such flush gets the plain sync, and each other failure of the flush is an error of the write. A process that found no key file SHALL sign nothing before a good sync of the folder, also when another call of the same process or another process made the key. After a sync that failed, it SHALL sync the folder again, and it MUST NOT remove the key, because another process can use it already. When more processes start at the same time with no key file, each SHALL use the one key that the file holds.
+
+#### Scenario: The sync of the folder fails
+
+- **WHEN** the key file gets its name, and the sync of its folder fails
+- **THEN** each call of the process gives an error and signs nothing until a sync of the folder is good, and then it uses the key of the file
+
+#### Scenario: Another load makes the key
+
+- **WHEN** a load of a process found no key file, and another process or another load then makes the key
+- **THEN** no load of the process gives that key before a sync of the folder is good
 
 #### Scenario: A kill during the first write
 

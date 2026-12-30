@@ -13,11 +13,15 @@ import {
     type Stats,
 } from "node:fs";
 import { access, lstat, mkdir, open, opendir, readlink, realpath, rename, rm, rmdir, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";
+import { constants as osConstants } from "node:os";
 import { dirname } from "node:path";
 
 import { randomUUIDv7 } from "bun";
+import { dlopen, FFIType, read, type Pointer } from "bun:ffi";
 import { type Result, ResultAsync, ok, err } from "neverthrow";
 import PQueue from "p-queue";
+
+import { present } from "./present.ts";
 
 /**
  * Filesystem error for operations that can fail with an OS-level I/O error.
@@ -147,7 +151,8 @@ export function writeFileResultAsync(path: string, data: string | Uint8Array, op
 
 /**
  * {@link writeFileResultAsync}, then a flush of the file to the disk before the result. A caller that renames the
- * file over an old one needs the data on disk first: else a crash after the rename can leave an empty file.
+ * file over an old one needs the data on disk first: else a crash after the rename can leave an empty file. On macOS the data
+ * stops at the cache of the drive, and a {@link syncFolderResult} after this call empties it.
  */
 export function writeFileDurableResultAsync(path: string, data: string, op: string): ResultAsync<void, FsError> {
     return ResultAsync.fromPromise(
@@ -164,16 +169,59 @@ export function writeFileDurableResultAsync(path: string, data: string, op: stri
     );
 }
 
-/** Writes the entries of the folder `dir` to the disk, thus a rename in it outlives a power loss. It throws when the folder does not open or does not sync. */
-export function syncFolder(dir: string): void {
+/**
+ * The C library of macOS. The path is absolute and never comes from a setting: for a name with no folder, `dlopen` looks in the
+ * working folder first, thus a file in a project folder would run in this process. Exported for the test.
+ */
+export const DARWIN_C_LIBRARY = "/usr/lib/libSystem.B.dylib";
+
+/** The command of `<fcntl.h>` on macOS that empties the cache of the drive. `fsync` stops at that cache. */
+const F_FULLFSYNC = 51;
+
+/** The answers of a volume that has no full flush, for example a network folder. Each other error says that the drive did not write its cache. */
+const NO_FULL_FLUSH: ReadonlySet<number> = new Set([osConstants.errno.ENOTSUP, osConstants.errno.ENOTTY, osConstants.errno.EINVAL]);
+
+type DarwinLibrary = { readonly fcntl: (fd: number, command: number) => number; readonly __error: () => Pointer | bigint | null };
+let darwin: DarwinLibrary | undefined;
+
+/** The `errno` of the full flush of macOS, or `null` for a flush that is good. */
+function fullFlushErrno(fd: number): number | null {
+    // `fcntl` is variadic in C. Two fixed arguments are correct only for a command with no argument, as `F_FULLFSYNC` is.
+    darwin ??= dlopen(DARWIN_C_LIBRARY, {
+        fcntl: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+        __error: { args: [], returns: FFIType.ptr },
+    }).symbols;
+    // The place of `errno` comes before the flush, because each call of the system between the flush and the read can change its value.
+    const place = present(darwin.__error(), "the place of errno");
+    return darwin.fcntl(fd, F_FULLFSYNC) === 0 ? null : read.i32(place, 0);
+}
+
+/**
+ * Writes the entries of the folder `dir` to the disk, thus a rename in it outlives a power loss. On macOS, a file outlives it too
+ * when it had its `fsync` before this call, because the full flush empties the whole cache of the drive. A volume with no full flush
+ * gets an `fsync`, which is the most that it gives. After each other failure of the full flush, an `fsync` can be a false success.
+ */
+export function syncFolderResult(dir: string, op: string): Result<void, FsError> {
     // Windows gives no sync of a folder handle: `fsyncSync` calls `FlushFileBuffers`, which needs write access, and the
     // folder opens for read only, thus the sync fails with EPERM.
-    if (process.platform === "win32") return;
-    const fd = openSync(dir, "r");
+    if (process.platform === "win32") return ok(undefined);
     try {
-        fsyncSync(fd);
-    } finally {
-        closeSync(fd);
+        const fd = openSync(dir, "r");
+        try {
+            if (process.platform === "darwin") {
+                const errno = fullFlushErrno(fd);
+                if (errno === null) return ok(undefined);
+                if (!NO_FULL_FLUSH.has(errno)) {
+                    return err({ type: "io_failed", op, cause: new Error(`the drive did not write its cache for ${dir} (errno ${String(errno)})`) });
+                }
+            }
+            fsyncSync(fd);
+            return ok(undefined);
+        } finally {
+            closeSync(fd);
+        }
+    } catch (cause) {
+        return err({ type: "io_failed", op, cause });
     }
 }
 

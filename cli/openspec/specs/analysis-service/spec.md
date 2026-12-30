@@ -68,7 +68,7 @@ For a folder that cannot be reached, the delete SHALL refuse with 409 `conflict`
 
 A person can lose a drive. A delete with `folder=lost` SHALL then delete the analysis without its folder, with `workspace` `{ kind: "left" }`. The server SHALL first write the signed PROV-JSON export to `deleted-analyses/<slug>-<id>.json` in the data folder, whatever export the request names, and give its path as `exportPath`. The folder SHALL be for the owner only, and the files SHALL be on the disk before the purge. A failed export SHALL refuse a delete that keeps the files. A delete with `workspace=delete` SHALL go on after a failed export, because the person gave the history up with the files. For a folder that can be reached again, `folder=lost` SHALL refuse with 409 `conflict` and delete nothing, because the person was told that the files stay. The terminal UI SHALL send it only after the refusal, and only after the person confirms a second question whose default is to cancel.
 
-A delete that keeps the files SHALL refuse with 409 `conflict` when the disk does not take the export, and the message SHALL say that the person can delete the files too. The delete SHALL look for the folder one time, before the export, and the disposal SHALL use that answer. A folder that goes away between the look and its removal SHALL fail the disposal.
+A delete that keeps the files SHALL refuse with 409 `conflict` when the export cannot be signed or when the disk does not take it, and the message SHALL say that the person can delete the files too. The delete SHALL look for the folder one time, before the export, and the disposal SHALL use that answer. A folder that goes away between the look and its removal SHALL fail the disposal.
 
 The delete flow SHALL ask the user which mode to use, defaulting to keeping the files, and SHALL run the disposal BEFORE deleting the row: the filesystem operation is the one that realistically fails, and attempting it first means such a failure leaves both the row and the tree untouched. A failed disposal SHALL abort the deletion and say so. A delete that keeps the files and asks for a provenance export SHALL refuse before it changes anything when a workspace folder is on disk and the signing key file is damaged or cannot be read (`prov-signing`), because the row holds the only copy of the signed history. The refusal SHALL give the message of the damaged key, and SHALL say that the person can delete the analysis anyway if they delete its files too. Deletion SHALL be gated on the same workspace-quiescence predicate as rename.
 
@@ -137,6 +137,13 @@ The delete flow SHALL ask the user which mode to use, defaulting to keeping the 
 - **GIVEN** an analysis with a workspace folder on disk, and a damaged or unreadable `prov_key.json`
 - **WHEN** a client deletes it with the files kept and with a PROV-JSON or a PROV-N export
 - **THEN** the server refuses with 409 `conflict`, with the path of the key file and the remedy
+- **AND** the row, the stored conversations, and the workspace folder stay
+
+#### Scenario: An export that cannot be signed refuses the delete
+
+- **GIVEN** an analysis with a workspace folder on disk, and no key file
+- **WHEN** a client deletes it with the files kept and with a PROV-JSON export, and the disk does not take the new key
+- **THEN** the server refuses with 409 `conflict`, and the log of the server has the reason
 - **AND** the row, the stored conversations, and the workspace folder stay
 
 #### Scenario: A delete with no export ignores the key
