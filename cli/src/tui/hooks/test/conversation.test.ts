@@ -5,7 +5,6 @@ import {
     toChatFrame,
     type ChatFrame,
     type ChatMessage,
-    type CompactionPart,
     type FileReferencePart,
     type MessagePart,
     type PlanPart,
@@ -1601,86 +1600,21 @@ describe("send() handles data-ask parts: reconcile-by-id + the pending-asks stor
     });
 });
 
-describe("send() handles data-compaction parts: one part updated in place by its id", () => {
-    function compactionParts(): CompactionPart[] {
-        return (messages[1]?.parts ?? []).filter((p: Part): p is CompactionPart => p.type === "data-compaction");
-    }
-
-    test("running then done under one id gives one compaction part with the status and the figures of the second emission", async () => {
-        const server = fakeServer(done(), (emit) => {
-            void emit({
-                type: "data-compaction",
-                source: ROOT,
-                data: { id: "c-1", status: "running", tokensBefore: 162_000 },
-            });
-            void emit({
-                type: "data-compaction",
-                source: ROOT,
-                data: {
-                    id: "c-1",
-                    status: "done",
-                    tokensBefore: 162_000,
-                    tokensAfter: 14_000,
-                    durationMs: 21_000,
-                },
-            });
-        });
-        await run(server, "?");
-
-        expect(compactionParts()).toEqual([
-            {
-                type: "data-compaction",
-                id: "c-1",
-                status: "done",
-                tokensBefore: 162_000,
-                tokensAfter: 14_000,
-                durationMs: 21_000,
-            },
-        ]);
-    });
-
-    test("the card keeps its part while the text after it streams, and it settles in place", async () => {
-        // The emission order of a compaction round: the part runs, the round streams, then the part settles.
-        let running: Part | undefined;
+describe("a compaction in the transcript", () => {
+    test("a compaction at the start of a turn opens no message, and the reply lands under the id that the stream names after it", async () => {
         const server = fakeServer(done(), async (emit) => {
-            await emit({ type: "text-delta", text: "before " });
-            await emit({
-                type: "data-compaction",
-                source: ROOT,
-                data: { id: "c-1", status: "running", tokensBefore: 162_000 },
-            });
-            running = messages[1]?.parts[1];
-            await emit({ type: "text-delta", text: "af" });
-            await emit({ type: "text-delta", text: "ter" });
-            // A delta changes only the stream signal: the card keeps its part, thus its component keeps its state.
-            expect(messages[1]?.parts[1]).toBe(running);
-            expect(streamText()).toBe("after");
-            await emit({
-                type: "data-compaction",
-                source: ROOT,
-                data: { id: "c-1", status: "done", tokensBefore: 162_000, tokensAfter: 14_000 },
-            });
-            // The settled part takes the slot of the running one, and the text after it keeps streaming.
-            expect(messages[1]?.parts[1]).not.toBe(running);
-            expect(streamText()).toBe("after");
+            const data = { id: "c-1", tokensBefore: 162_000, trigger: "turn-start" };
+            await emit({ type: "message-start", messageId: "reply-0", role: "assistant", source: ROOT });
+            await emit({ type: "data-compaction", source: ROOT, data: { ...data, status: "running" } });
+            await emit({ type: "data-compaction", source: ROOT, data: { ...data, status: "done", durationMs: 21_000 } });
+            await emit({ type: "message-start", messageId: "reply-1", role: "assistant", source: ROOT });
+            await emit({ type: "text-delta", text: "the reply" });
         });
         await run(server, "?");
 
-        expect(messages[1]?.parts.map((p) => (p.type === "text" ? p.text : p.type))).toEqual(["before ", "data-compaction", "after"]);
-        expect(compactionParts().map((p) => p.status)).toEqual(["done"]);
-    });
-
-    test("an invalid compaction part is dropped at receipt", async () => {
-        const server = fakeServer(done(), (emit) => {
-            void emit({
-                type: "data-compaction",
-                source: ROOT,
-                data: { id: "c-1", status: "paused", tokensBefore: "many" },
-            });
-        });
-        await run(server, "?");
-
-        expect(compactionParts()).toEqual([]);
+        expect(messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+        expect(messages[1]?.id).toBe("reply-1");
+        expect(messages[1]?.parts.map((part) => (part.type === "text" ? part.text : part.type))).toEqual(["the reply"]);
     });
 
     test("a reloaded divider mounts as a system message with one compaction part", async () => {

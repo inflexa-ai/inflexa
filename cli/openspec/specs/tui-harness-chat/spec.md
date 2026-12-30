@@ -156,7 +156,7 @@ The frame reducer of the TUI MUST consume the harness `contracts/` vocabulary di
 - The server translates each event with `toChatFrame` of the harness. The TUI applies each frame of the top-level agent with `applyChatFrame` of the harness. Thus the assistant message of the turn holds the harness parts that a reload of the turn gives.
 - A text delta changes only the streaming signal. The text part in the store takes the text when a later part arrives, or when the turn completes.
 - `tool-started` and `tool-finished` become one tool-call part. The part carries the call detail of the harness and the outcome of the call: `ok`, `error`, or `denied`. The reducer MUST treat the detail as opaque display text, and it MUST NOT parse it.
-- `data-compaction` becomes one compaction part of the turn. A later emission with the same id replaces that part in place.
+- `data-compaction` applies nothing. The transcript shows no compaction, thus the frame opens no message.
 - Each other data part stays in the message as the harness gives it. The renderer shows a part with no renderer as a tagged mention, thus the reducer hides no part.
 - A user `message-start` and a notification `message-start` end the assistant message before them. A message of this client with the same id moves to that place. A message of a different client or of the inbox lands there. An assistant `message-start` names the next assistant message.
 - The server also sends the frames of a sub-agent. A sub-agent frame, whose call path is deeper than the top-level agent, becomes the activity line of the running tool call. It never becomes a part.
@@ -220,12 +220,11 @@ A turn that returns, the ordinary interrupt included, MUST carry what it spent b
 - **WHEN** the turn completes
 - **THEN** the rollup of the outcome is absent, not zero
 
-#### Scenario: A compaction shows its progress in the turn
+#### Scenario: A compaction opens no message
 
-- **GIVEN** a turn whose root loop compacts before its second request
+- **GIVEN** a turn whose root loop compacts at its start
 - **WHEN** the harness emits the `data-compaction` part with `running`, and then with `done` under the same id
-- **THEN** the turn shows one compaction part, first as `Summarizing earlier conversation…` and then as the divider
-- **AND** the turn shows no tagged mention of the part
+- **THEN** the turn shows its reply under the id that the stream names after the compaction, and no other assistant message
 
 #### Scenario: An unregistered thread type surfaces as a rendered refusal
 
