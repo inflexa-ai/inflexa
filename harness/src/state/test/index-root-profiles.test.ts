@@ -13,7 +13,7 @@ import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { planRecording, workOf } from "../../__tests__/setup/plan-work.js";
 import { setupDbosForTests } from "../../__tests__/setup/dbos.js";
 import { completeEmpty } from "../__fixtures__/index-root-profiles.js";
-import { fileItem, profileResult } from "../../contracts/__fixtures__/data-profile.js";
+import { fileItem, groupItem, overview, profileResult } from "../../contracts/__fixtures__/data-profile.js";
 import type { DataProfileResult } from "../../contracts/data-profile.js";
 import { tryMutation, withTransaction, type TransactionQuerier } from "../../lib/db-result.js";
 import type { Querier } from "../db.js";
@@ -1262,6 +1262,79 @@ describe("the ledger of the index root profiles", () => {
             (await completeEmpty(pool, "src", true))._unsafeUnwrap();
 
             expect([await leftKeys(), await wordsWait()]).toEqual([["r1"], true]);
+        });
+
+        const wordsOf = (words: string): DataProfileResult =>
+            profileResult([groupItem("reads", "r{n}", { description: words, kind: "result-table" })], { overview: overview({ summary: words }) });
+
+        it.each([
+            [
+                "wrote the words again",
+                (): Promise<unknown> => end("src", "wf-1", { status: "completed", result: wordsOf("new words"), attempt: null, rewritten: true }),
+            ],
+            ["left no words", (): Promise<unknown> => end("src", "wf-1", { status: "completed", result: null, attempt: null, rewritten: true })],
+            [
+                "found no file",
+                async (): Promise<unknown> => {
+                    await workflow(pool, "wf-1", "ERROR");
+                    return (await completeEmpty(pool, "src"))._unsafeUnwrap();
+                },
+            ],
+        ])("gives the words of a profile only with the rights of that profile: one that %s", async (_name, ends) => {
+            await pool.query("UPDATE cortex_index_root_profiles SET result = $1::jsonb WHERE index_root_id = 'src'", [JSON.stringify(wordsOf("shut words"))]);
+            await move(["r1"]);
+            await claim("src", "wf-1");
+            await claimWords("wf-1");
+            const viewRoots = [
+                { indexRootId: "src", protected: false },
+                { indexRootId: "clinic", protected: true },
+            ];
+            const readWith = async (q: Querier): Promise<string> =>
+                JSON.stringify((await readBoundedIndexRootProfiles(q, ["src"], 1, viewRoots))._unsafeUnwrap());
+            expect(await readWith(pool)).not.toContain("shut words");
+
+            let ended: Promise<unknown> | undefined;
+            const endsAfterTheFirstStatement: Querier = {
+                query: async (...args) => {
+                    const answer = await pool.query(...args);
+                    ended ??= ends();
+                    await ended;
+                    return answer;
+                },
+            };
+
+            expect(await readWith(endsAfterTheFirstStatement)).not.toContain("shut words");
+            expect(ended).toBeDefined();
+        });
+
+        it("fails and gives no words when it finds no stable profile", async () => {
+            const changesAfterEachStatement: Querier = {
+                query: async (...args) => {
+                    const answer = await pool.query(...args);
+                    await pool.query("UPDATE cortex_index_root_profiles SET listed_at = clock_timestamp() WHERE index_root_id = 'src'");
+                    return answer;
+                },
+            };
+
+            const read = await readBoundedIndexRootProfiles(changesAfterEachStatement, ["src"], 1, [{ indexRootId: "src", protected: false }]);
+
+            expect(read._unsafeUnwrapErr()).toMatchObject({ type: "query_failed", op: "indexRootProfiles.readBounded" });
+        });
+
+        it("gives no row for a removed profile", async () => {
+            let removed: Promise<unknown> | undefined;
+            const removesAfterTheFirstStatement: Querier = {
+                query: async (...args) => {
+                    const answer = await pool.query(...args);
+                    removed ??= (async () => (await deleteIndexRootProfiles(pool, ["src"]))._unsafeUnwrap())();
+                    await removed;
+                    return answer;
+                },
+            };
+
+            const read = await readBoundedIndexRootProfiles(removesAfterTheFirstStatement, ["src"], 1, [{ indexRootId: "src", protected: false }]);
+
+            expect(read._unsafeUnwrap()).toEqual([]);
         });
 
         it("takes 1,000 files of an index root that the host protects later, in one claim", async () => {

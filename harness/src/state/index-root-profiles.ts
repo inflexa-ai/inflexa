@@ -25,7 +25,7 @@
  * The times are `TIMESTAMPTZ` from the database clock, and each accessor gives them as ISO 8601 text.
  */
 
-import { okAsync, type ResultAsync } from "neverthrow";
+import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 
 import type { DataProfileItem, DataProfileResult, WithheldReason } from "../contracts/data-profile.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
@@ -760,7 +760,12 @@ export type BoundedIndexRootProfile = {
 type BoundedRow = Omit<ProfileRow, "revision" | "workflow_id" | "requested" | "words_wait"> & {
     has_result: boolean;
     kept_files: number | null;
+    /** The `xmin` of the row: another value after each write of it. */
+    row_version: string;
 };
+
+/** The most times that {@link readBoundedIndexRootProfiles} reads the rows while writes change them. */
+const BOUNDED_READS = 3;
 
 const NOTHING_SHUT: ShutParts = { overview: false, items: new Map() };
 
@@ -808,6 +813,8 @@ function withoutShutWords(result: DataProfileResult, shut: ShutParts): Pick<Boun
  * The rights are those of the search (`word-rights.ts`): a file that a protected index root of the view lists has its name
  * and its counts only, also when the profile of an open index root describes it. The stored result keeps the words, thus
  * they are there again when the index root is open again.
+ *
+ * When a write changes a row during each read of it, the read fails.
  */
 export function readBoundedIndexRootProfiles(
     pool: Querier,
@@ -816,30 +823,69 @@ export function readBoundedIndexRootProfiles(
     viewRoots: readonly ViewRoot[],
 ): ResultAsync<BoundedIndexRootProfile[], DbError> {
     if (indexRootIds.length === 0) return okAsync([]);
+    return readRowsWithShutParts(pool, indexRootIds, fullResults, viewRoots, BOUNDED_READS).map(({ rows, parts }) =>
+        rows.map((row): BoundedIndexRootProfile => {
+            const shut = parts.get(row.index_root_id) ?? NOTHING_SHUT;
+            const { result, withheldItems } = row.result === null ? { result: null, withheldItems: NOTHING_SHUT.items } : withoutShutWords(row.result, shut);
+            return {
+                indexRootId: row.index_root_id,
+                status: row.status,
+                error: row.error !== null && shut.overview ? WITHHELD_ERROR : row.error,
+                startedAt: row.started_at?.toISOString() ?? null,
+                completedAt: row.completed_at?.toISOString() ?? null,
+                hasResult: row.has_result,
+                result,
+                withheld: shut.overview ? "protected_files" : null,
+                withheldItems,
+                fileCount: row.kept_files,
+            };
+        }),
+    );
+}
+
+/**
+ * The rows of a bounded read, and the shut parts of the rows that hold words. These are two statements, thus two
+ * snapshots, and a read pool gives no transaction. A write that rewrites or removes words deletes their left files in the
+ * transaction that updates or deletes the profile row, thus a row with the same version after the second statement still
+ * has its left files. When a row changed or went, all is read again, at most `reads` times in all.
+ */
+function readRowsWithShutParts(
+    pool: Querier,
+    indexRootIds: readonly string[],
+    fullResults: number,
+    viewRoots: readonly ViewRoot[],
+    reads: number,
+): ResultAsync<{ readonly rows: readonly BoundedRow[]; readonly parts: ReadonlyMap<string, ShutParts> }, DbError> {
     return readBoundedRows(pool, indexRootIds, fullResults).andThen((rows) => {
-        const asked = rows.flatMap(({ index_root_id, result, error }) =>
-            result === null && error === null ? [] : [{ indexRootId: index_root_id, items: result === null ? [] : askedItems(index_root_id, result) }],
-        );
-        const shutParts = asked.length === 0 ? okAsync<ReadonlyMap<string, ShutParts>, DbError>(new Map()) : queryShutParts(pool, viewRoots, asked);
-        return shutParts.map((parts) =>
-            rows.map((row): BoundedIndexRootProfile => {
-                const shut = parts.get(row.index_root_id) ?? NOTHING_SHUT;
-                const { result, withheldItems } =
-                    row.result === null ? { result: null, withheldItems: NOTHING_SHUT.items } : withoutShutWords(row.result, shut);
-                return {
-                    indexRootId: row.index_root_id,
-                    status: row.status,
-                    error: row.error !== null && shut.overview ? WITHHELD_ERROR : row.error,
-                    startedAt: row.started_at?.toISOString() ?? null,
-                    completedAt: row.completed_at?.toISOString() ?? null,
-                    hasResult: row.has_result,
-                    result,
-                    withheld: shut.overview ? "protected_files" : null,
-                    withheldItems,
-                    fileCount: row.kept_files,
-                };
+        const withWords = rows.filter(({ result, error }) => result !== null || error !== null);
+        if (withWords.length === 0) return okAsync({ rows, parts: new Map<string, ShutParts>() });
+        const asked = withWords.map(({ index_root_id, result }) => ({
+            indexRootId: index_root_id,
+            items: result === null ? [] : askedItems(index_root_id, result),
+        }));
+        return queryShutParts(pool, viewRoots, asked).andThen((parts) =>
+            readRowsUnchanged(pool, withWords).andThen((unchanged) => {
+                if (unchanged) return okAsync({ rows, parts });
+                if (reads > 1) return readRowsWithShutParts(pool, indexRootIds, fullResults, viewRoots, reads - 1);
+                return errAsync<never, DbError>({
+                    type: "query_failed",
+                    op: "indexRootProfiles.readBounded",
+                    cause: new Error("A write changed a profile row during each read of it"),
+                });
             }),
         );
+    });
+}
+
+/** Whether each of the rows is still there with its version. */
+function readRowsUnchanged(pool: Querier, rows: readonly BoundedRow[]): ResultAsync<boolean, DbError> {
+    return tryQuery("indexRootProfiles.readBounded.versions", async () => {
+        const { rows: now } = await pool.query<Pick<BoundedRow, "index_root_id" | "row_version">>({
+            text: "SELECT index_root_id, xmin::text AS row_version FROM cortex_index_root_profiles WHERE index_root_id = ANY($1::text[])",
+            values: [rows.map((row) => row.index_root_id)],
+        });
+        const versions = new Map(now.map((row) => [row.index_root_id, row.row_version] as const));
+        return rows.every((row) => versions.get(row.index_root_id) === row.row_version);
     });
 }
 
@@ -849,7 +895,7 @@ function readBoundedRows(pool: Querier, indexRootIds: readonly string[], fullRes
             text: `SELECT p.index_root_id, ${STATUS_READ}, p.started_at, p.completed_at,
                           p.result IS NOT NULL AS has_result,
                           CASE WHEN count(*) FILTER (WHERE p.result IS NOT NULL) OVER (ORDER BY asked.ord) <= $2 THEN p.result END AS result,
-                          p.result -> 'partition' -> 'keptFiles' AS kept_files
+                          p.result -> 'partition' -> 'keptFiles' AS kept_files, p.xmin::text AS row_version
                    FROM (
                        SELECT index_root_id, min(ord) AS ord
                        FROM unnest($1::text[]) WITH ORDINALITY AS u(index_root_id, ord)
