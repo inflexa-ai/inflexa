@@ -1,7 +1,6 @@
 import { StatusString } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
-import { errAsync, okAsync, ResultAsync } from "neverthrow";
-import { z } from "zod";
+import { okAsync, ResultAsync } from "neverthrow";
 
 /** The count of the runs and of the chat turns whose durable workflow is live. */
 export type LiveDurableWork = { runs: number; turns: number };
@@ -124,26 +123,4 @@ export function listLiveTurns(pool: Querier, threadIds: readonly string[]): Resu
             startedAt: new Date(Number(row.created_at)).toISOString(),
         })),
     );
-}
-
-/** The `pg` error of a read of a table that does not exist. */
-const UNDEFINED_TABLE = z.object({ code: z.literal("42P01") });
-
-/**
- * The id of each workflow whose DBOS status is live. The boot reads it after the sweep of the old ephemeral rows and
- * before DBOS launches: work that is live before the launch is work that a recovery resumes.
- *
- * It has no limit, because a cut list puts a wrong fact in a signed document, and the live set is small. On the first
- * boot of a data root DBOS has not made its table, thus nothing is live.
- */
-export function listLiveWorkflowIds(pool: Querier): ResultAsync<string[], unknown> {
-    return ResultAsync.fromPromise(
-        pool.query<{ workflow_uuid: string }>({
-            text: `SELECT workflow_uuid FROM dbos.workflow_status WHERE status = ANY($1::text[])`,
-            values: [LIVE_WORKFLOW_STATUSES],
-        }),
-        (cause) => cause,
-    )
-        .map((result) => result.rows.map((row) => row.workflow_uuid))
-        .orElse((cause) => (UNDEFINED_TABLE.safeParse(cause).success ? okAsync([]) : errAsync(cause)));
 }

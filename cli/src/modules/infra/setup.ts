@@ -2173,7 +2173,11 @@ async function promptManualDirectConnection(answered: ConnectionAnswers): Promis
         answered.provider ??
         (
             await promptText("Provider slug (e.g. openai, anthropic, google)", {
-                validate: (v) => (v.trim() === "" ? "Enter a provider slug." : undefined),
+                validate: (v) => {
+                    const slug = v.trim().toLowerCase();
+                    if (slug === "") return "Enter a provider slug.";
+                    return isVendorSlug(slug) ? undefined : "Use a lowercase vendor slug (e.g. anthropic, openai, deepseek).";
+                },
             })
         )
             .trim()

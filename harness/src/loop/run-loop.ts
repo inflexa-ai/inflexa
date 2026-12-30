@@ -64,7 +64,7 @@ import { DEFAULT_PROMPT_CACHE, withPromptCacheBreakpoint, withSystemPromptBreakp
 import type { BoundModel, ChatProvider, PromptCachePolicy, ProviderOptions, ReasoningPolicy } from "../providers/types.js";
 import type { AskRequest } from "../tools/approval/contract.js";
 import { accountingMiddleware, rollupMiddleware } from "./accounting.js";
-import { replyModelsMiddleware } from "./reply-models.js";
+import { readReplyModelsMiddleware, recordReplyModelsMiddleware } from "./reply-models.js";
 import { createCallPolicy, type CallPolicy, type CallPolicyState, type ToolMask } from "./call-policy.js";
 import { createRunScriptTool } from "../tools/script/run-script.js";
 import { LOG_MAX_TOKENS, OBSERVE_MIN_TOKENS, REFLECT_AT_TOKENS, type CompactionPolicy } from "./compaction.js";
@@ -1087,10 +1087,10 @@ async function runSeries(
             model: bound.model,
             middleware: [
                 rollupMiddleware(target.rollups),
-                replyModelsMiddleware(asked, { onCall: (toolCallId, by) => callModels.set(toolCallId, by) }),
+                readReplyModelsMiddleware((toolCallId, by) => callModels.set(toolCallId, by)),
                 preemptedMiddleware((preempted) => open.preempted.push(...preempted)),
                 durableCalls({ name: modelStepName(agent.id), retriesAllowed: false, durableStream: target.textStream }),
-                ...(record === undefined ? [] : [replyModelsMiddleware(asked, { onReply: record })]),
+                recordReplyModelsMiddleware(asked, bound.providerSlug, record),
                 accountingMiddleware({
                     session,
                     agentId: target.metricAgentId,

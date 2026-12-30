@@ -138,6 +138,7 @@ export type ModelRetry = {
 /** The model of one run, under the retry envelope of its provider, and the call settings of each request. */
 export type BoundModel = {
     readonly model: LanguageModelV4;
+    readonly providerSlug?: string;
     readonly settings: {
         readonly maxOutputTokens?: number;
         readonly reasoning: ReasoningPolicy;

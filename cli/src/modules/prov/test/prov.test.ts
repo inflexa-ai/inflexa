@@ -39,8 +39,7 @@ import {
     verifyProvenance,
     verifyPayload,
 } from "@inflexa-ai/prov-kernel";
-import { createProvenanceSeam, createReplyProvider } from "../../harness/prov_bridge.ts";
-import { buildChatSession } from "../../harness/turn.ts";
+import { createProvenanceSeam } from "../../harness/prov_bridge.ts";
 import { provModel, serializeProvenance } from "../document.ts";
 import { updateAnalysisProvenance } from "../../../db/primary_mutation.ts";
 import { createAnalysis } from "../../analysis/analysis.ts";
@@ -61,7 +60,6 @@ import {
     appendRunStarted,
     appendStepCompleted,
     freshDocument,
-    repliesOf,
 } from "../../../test_support/prov_events.ts";
 
 /** The parts of a serialized PROV-JSON document that these tests read. A read of any other part is a type error. */
@@ -1239,10 +1237,10 @@ describe("provenance recorder handles execution events (bus → flush → signed
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
         insertTestAnalysis(analysis);
 
-        const { emitRunEvent, emitSessionEvent } = createProvenanceSeam(repliesOf("anthropic"));
+        const { emitRunEvent, emitSessionEvent } = createProvenanceSeam();
         const step = { type: "step_completed", analysisId: "a1", runId: "r1", status: "completed", atMs: 1 } as const;
-        const moved = { model: "claude-small", askedModel: "claude-test" };
-        emitRunEvent({ ...step, stepId: "moved", models: [{ model: "claude-test" }, moved] });
+        const moved = { provider: "anthropic", model: "claude-small", askedModel: "claude-test" };
+        emitRunEvent({ ...step, stepId: "moved", models: [{ provider: "anthropic", model: "claude-test" }, moved] });
         emitRunEvent({ ...step, stepId: "waited", models: [{ model: null }] });
         emitSessionEvent({ type: "preview", analysisId: "a1", threadId: "t1", documentHash: "h", by: { model: null } });
         emitSessionEvent({ type: "create-session", analysisId: "a1", threadId: "t1", sessionKind: "conversation" });
@@ -1283,12 +1281,10 @@ describe("provenance recorder handles execution events (bus → flush → signed
             rmSync(keyFolder, { recursive: true, force: true });
         });
 
-        const by = { model: "m" } as const;
-        /** One process of the program: its connection, and the work that was live before its start. */
-        const processOf = (slug: string, resumed: readonly string[]) => {
-            const replies = createReplyProvider(slug, () => new Set(resumed));
-            return { turnStarted: replies.workStarted, ...createProvenanceSeam(replies) };
-        };
+        const byAnthropic = { provider: "anthropic", model: "m" } as const;
+        const byOpenai = { provider: "openai", model: "m" } as const;
+        const legacyBy = { model: "m" } as const;
+        const processOf = () => createProvenanceSeam();
         const endProcess = async (): Promise<void> => {
             await flushProvenanceAsync();
             resetProvenanceRecorderForTests();
@@ -1300,17 +1296,17 @@ describe("provenance recorder handles execution events (bus → flush → signed
             return {
                 provn,
                 modelsOf: (text) =>
-                    (["anthropic/m", "openai/m"] as const).filter((id) =>
+                    (["anthropic/m", "openai/m", "unknown/m"] as const).filter((id) =>
                         lines.some((line) => line.includes("wasAssociatedWith(") && line.includes(text) && line.includes(modelAgentQName(id))),
                     ),
                 isUnrecorded: (text) => lines.some((line) => line.includes("activity(") && line.includes(text) && line.includes("modelRecorded")),
             };
         };
         const started = { type: "run_started", analysisId: "a1", runId: "r1", planSummary: "p", stepCount: 2, atMs: 10 } as const;
-        const step = { type: "step_completed", analysisId: "a1", runId: "r1", status: "completed", models: [by] } as const;
+        const step = { type: "step_completed", analysisId: "a1", runId: "r1", status: "completed", models: [byAnthropic] } as const;
 
         test("a run that no restart touched names its model, also after a long wait for a person", async () => {
-            const only = processOf("anthropic", []);
+            const only = processOf();
             only.emitRunEvent(started);
             only.emitRunEvent({ ...step, stepId: "s1", atMs: 20 });
             only.emitRunEvent({ ...step, stepId: "s2", atMs: 7 * 24 * 3_600_000 });
@@ -1321,36 +1317,36 @@ describe("provenance recorder handles execution events (bus → flush → signed
             expect(provn).not.toContain("modelRecorded");
         });
 
-        test("a run that goes on over another provider names no model after the change, and keeps the names from before it", async () => {
-            const first = processOf("anthropic", []);
+        test("a run that goes on over another provider keeps each reply's recorded provider and model", async () => {
+            const first = processOf();
             first.emitRunEvent(started);
             first.emitRunEvent({ ...step, stepId: "s1", atMs: 20 });
             await endProcess();
 
-            const second = processOf("openai", ["r1"]);
+            const second = processOf();
             second.emitRunEvent(started);
-            second.emitRunEvent({ ...step, stepId: "s1", atMs: 20 });
-            second.emitRunEvent({ ...step, stepId: "s2", atMs: 2_000 });
+            second.emitRunEvent({ ...step, stepId: "s1", atMs: 20, models: [legacyBy] });
+            second.emitRunEvent({ ...step, stepId: "s2", atMs: 2_000, models: [byOpenai] });
             second.emitRunEvent({ ...started, runId: "r2", atMs: 3_000 });
-            second.emitRunEvent({ ...step, runId: "r2", stepId: "s1", atMs: 4_000 });
+            second.emitRunEvent({ ...step, runId: "r2", stepId: "s1", atMs: 4_000, models: [byOpenai] });
 
             const { modelsOf, isUnrecorded } = await statementsOf();
             expect(modelsOf("step-r1-s1")).toEqual(["anthropic/m"]);
             expect(isUnrecorded("step-r1-s1")).toBe(false);
-            expect(modelsOf("step-r1-s2")).toEqual([]);
-            expect(isUnrecorded("step-r1-s2")).toBe(true);
+            expect(modelsOf("step-r1-s2")).toEqual(["openai/m"]);
+            expect(isUnrecorded("step-r1-s2")).toBe(false);
             expect(modelsOf("step-r2-s1")).toEqual(["openai/m"]);
         });
 
         test("a resumed step that ends again at another time records its new end", async () => {
-            const first = processOf("anthropic", []);
+            const first = processOf();
             first.emitRunEvent(started);
             first.emitRunEvent({ ...step, stepId: "s1", status: "canceled", atMs: 20 });
             await endProcess();
 
-            const second = processOf("openai", ["r1"]);
+            const second = processOf();
             second.emitRunEvent(started);
-            second.emitRunEvent({ ...step, stepId: "s1", atMs: 2_000 });
+            second.emitRunEvent({ ...step, stepId: "s1", atMs: 2_000, models: [{ model: null }] });
 
             const { provn, isUnrecorded } = await statementsOf();
             expect(isUnrecorded("step-r1-s1")).toBe(true);
@@ -1358,47 +1354,98 @@ describe("provenance recorder handles execution events (bus → flush → signed
             expect(provn).not.toContain('inflexa:status="canceled"');
         });
 
-        test("a chat turn that goes on over another provider names no model, and the next turn names the new one", async () => {
-            const session = (turnId: string) => ({ ...buildChatSession("a1", "p1", "t1"), turnId });
-            const write = (invocationId: string, path = `${invocationId}.md`) =>
+        test("a chat turn keeps each recorded provider and model across restart, and uses unknown/m only without a provider", async () => {
+            const write = (invocationId: string, by: { readonly provider?: string; readonly model: string | null }, path = `${invocationId}.md`) =>
                 ({ type: "write-file", analysisId: "a1", by, threadId: "t1", path, hash: `hash-${path}`, size: 1, tool: "write_file", invocationId }) as const;
-            const first = processOf("anthropic", []);
-            first.turnStarted("turn-1");
-            first.emitSessionEvent(write("before"), session("turn-1"));
+            const first = processOf();
+            first.emitSessionEvent(write("before", byAnthropic));
             await endProcess();
 
-            const second = processOf("openai", ["turn-1"]);
-            second.turnStarted("turn-1");
-            second.emitSessionEvent(write("before"), session("turn-1"));
-            second.emitSessionEvent(write("after"), session("turn-1"));
-            second.turnStarted("turn-2");
-            second.emitSessionEvent(write("next"), session("turn-2"));
-            // Background work of the resumed turn ends after the next turn of the thread started.
-            second.emitSessionEvent(write("late"), session("turn-1"));
+            const second = processOf();
+            second.emitSessionEvent(write("before", legacyBy));
+            second.emitSessionEvent(write("after", byOpenai));
+            second.emitSessionEvent(write("next", byOpenai));
+            second.emitSessionEvent(write("late", legacyBy));
+            second.emitSessionEvent(write("unrecorded", { model: null }));
 
             const { provn, modelsOf, isUnrecorded } = await statementsOf();
-            /** The activity of a call, by its invocation id. */
             const callOf = (invocationId: string): string => {
                 const line = present(provn.split("\n").find((text) => text.includes(`invocationId="${invocationId}"`)));
                 return line.slice(line.indexOf("(") + 1, line.indexOf(","));
             };
             expect(modelsOf(callOf("before"))).toEqual(["anthropic/m"]);
             expect(isUnrecorded(callOf("before"))).toBe(false);
+            expect(modelsOf(callOf("after"))).toEqual(["openai/m"]);
             expect(modelsOf(callOf("next"))).toEqual(["openai/m"]);
-            for (const id of ["after", "late"]) {
-                expect(modelsOf(callOf(id))).toEqual([]);
-                expect(isUnrecorded(callOf(id))).toBe(true);
-            }
+            expect(modelsOf(callOf("late"))).toEqual(["unknown/m"]);
+            expect(isUnrecorded(callOf("late"))).toBe(false);
+            expect(modelsOf(callOf("unrecorded"))).toEqual([]);
+            expect(isUnrecorded(callOf("unrecorded"))).toBe(true);
         });
 
-        test("the late cancel of a run that no recovery resumed names no model", async () => {
-            // The workflow of the run ended before this process, and only the cancel of its row was left.
-            const second = processOf("openai", []);
-            second.emitRunEvent({ ...step, stepId: "s1", status: "canceled", atMs: 2_000 });
+        test("the late cancel of a run with no recorded model names no model, and with an invalid provider uses unknown/m", async () => {
+            const second = processOf();
+            second.emitRunEvent({ ...step, stepId: "s1", status: "canceled", atMs: 2_000, models: [{ model: null }] });
+            second.emitRunEvent({ ...step, stepId: "s2", status: "canceled", atMs: 2_000, models: [{ provider: "Bad Provider", model: "m" }] });
 
             const { modelsOf, isUnrecorded } = await statementsOf();
             expect(modelsOf("step-r1-s1")).toEqual([]);
             expect(isUnrecorded("step-r1-s1")).toBe(true);
+            expect(modelsOf("step-r1-s2")).toEqual(["unknown/m"]);
+            expect(isUnrecorded("step-r1-s2")).toBe(false);
+        });
+
+        test("an old step that started before the update and ends again after it can add unknown/m beside the earlier provider/model", async () => {
+            const first = processOf();
+            first.emitRunEvent(started);
+            first.emitRunEvent({ ...step, stepId: "s1", status: "canceled", atMs: 20, models: [byAnthropic] });
+            await endProcess();
+
+            const second = processOf();
+            second.emitRunEvent({
+                ...step,
+                stepId: "s1",
+                status: "completed",
+                atMs: 2_000,
+                durationMs: 1_990,
+                models: [legacyBy, { provider: "openai", model: "m2" }],
+            });
+
+            const { provn, modelsOf } = await statementsOf();
+            expect(provn).toContain('inflexa:status="completed"');
+            expect(provn).not.toContain('inflexa:status="canceled"');
+            expect(modelsOf("step-r1-s1")).toEqual(["anthropic/m", "unknown/m"]);
+            expect(
+                provn
+                    .split("\n")
+                    .some((line) => line.includes("wasAssociatedWith(") && line.includes("step-r1-s1") && line.includes(modelAgentQName("openai/m2"))),
+            ).toBe(true);
+        });
+
+        test("a repeat of a held step with one unknown and one known model adds the known model and skips unknown/m", async () => {
+            const first = processOf();
+            first.emitRunEvent(started);
+            first.emitRunEvent({ ...step, stepId: "s1", status: "completed", atMs: 20, models: [byAnthropic] });
+            await endProcess();
+
+            const second = processOf();
+            second.emitRunEvent({
+                ...step,
+                stepId: "s1",
+                status: "completed",
+                atMs: 20,
+                models: [legacyBy, { provider: "openai", model: "m2" }],
+            });
+
+            const { provn, modelsOf, isUnrecorded } = await statementsOf();
+            const lines = provn.split("\n");
+            const knownQn = modelAgentQName("openai/m2");
+            const unknownQn = modelAgentQName("unknown/m");
+            expect(modelsOf("step-r1-s1")).toEqual(["anthropic/m"]);
+            expect(isUnrecorded("step-r1-s1")).toBe(false);
+            expect(lines.some((line) => line.includes("wasAssociatedWith(") && line.includes("step-r1-s1") && line.includes(knownQn))).toBe(true);
+            expect(lines.some((line) => line.includes("actedOnBehalfOf(") && line.includes(knownQn))).toBe(true);
+            expect(lines.some((line) => line.includes(unknownQn))).toBe(false);
         });
 
         test("a repeat of a command adds its new input, and keeps the model on record", async () => {
@@ -1417,7 +1464,7 @@ describe("provenance recorder handles execution events (bus → flush → signed
             Bus.emit("inflexa", { type: "prov.input_used", analysisId: "a1", actor: system, step: { runId: "r0", stepId: "s0" }, input: input("second") });
             ranCommand("anthropic/m", ["first"]);
             await endProcess();
-            ranCommand(null, ["first", "second"]);
+            ranCommand("unknown/m", ["first", "second"]);
 
             const { provn, modelsOf } = await statementsOf();
             const commandQn = commandQName({ runId: "r1", stepId: "s1" }, [output]);
@@ -1428,12 +1475,11 @@ describe("provenance recorder handles execution events (bus → flush → signed
         });
 
         test("a repeated write of a file that a step read already keeps its size and its producer", async () => {
-            const session = { ...buildChatSession("a1", "p1", "t1"), turnId: "turn-1" };
             const write = (path: string) =>
                 ({
                     type: "write-file",
                     analysisId: "a1",
-                    by,
+                    by: byAnthropic,
                     threadId: "t1",
                     path,
                     hash: `hash-${path}`,
@@ -1441,11 +1487,11 @@ describe("provenance recorder handles execution events (bus → flush → signed
                     tool: "run_template",
                     invocationId: "c1",
                 }) as const;
-            const resumed = processOf("openai", ["turn-1"]);
-            resumed.emitSessionEvent(write("volcano.py"), session);
+            const resumed = processOf();
+            resumed.emitSessionEvent(write("volcano.py"));
             const read = { path: "helpers.py", hash: "hash-helpers.py", source: "artifact" as const };
             Bus.emit("inflexa", { type: "prov.input_used", analysisId: "a1", actor: system, step: { runId: "r0", stepId: "s0" }, input: read });
-            resumed.emitSessionEvent(write("helpers.py"), session);
+            resumed.emitSessionEvent(write("helpers.py"));
 
             const { provn } = await statementsOf();
             const entity = present(provn.split("\n").find((line) => line.includes(`entity(${fileQName(read)}`)));
@@ -1478,13 +1524,37 @@ describe("provenance recorder handles execution events (bus → flush → signed
             expect(provn).toContain('inflexa:path="helpers.py"');
         });
 
-        test("each file of one call of a resumed turn is recorded, and an act with no id of its work names no model", async () => {
-            const session = { ...buildChatSession("a1", "p1", "t1"), turnId: "turn-1" };
+        test("a repeat with a known model after an upgrade adds a new file, and keeps the first build on the system agent", async () => {
+            const wrote = (build: string, model: ProvModelId, name: string) =>
+                Bus.emit("inflexa", {
+                    type: "prov.file_written",
+                    analysisId: "a1",
+                    actor: { kind: "system", label: "inflexa cli", version: `${build}-version`, commit: `${build}-commit` },
+                    generation: "call",
+                    model,
+                    file: { path: name, hash: `hash-${name}`, size: 1, producer: "file_tool" },
+                    call: { tool: "run_template", invocationId: "c1", threadId: "t1" },
+                });
+            wrote("old", "anthropic/m", "volcano.py");
+            await endProcess();
+            wrote("new", "anthropic/m", "volcano.py");
+            wrote("new", "anthropic/m", "helpers.py");
+
+            const { provn } = await statementsOf();
+            const actor = present(provn.split("\n").find((line) => line.includes("agent(inflexa:agent-system")));
+            expect(actor).toContain('inflexa:version="old-version"');
+            expect(actor).toContain('inflexa:commit="old-commit"');
+            expect(actor).not.toContain("new-version");
+            expect(actor).not.toContain("new-commit");
+            expect(provn).toContain('inflexa:path="helpers.py"');
+        });
+
+        test("each file of one call of a resumed turn is recorded, and an act with no recorded provider uses unknown/m", async () => {
             const write = (path: string) =>
                 ({
                     type: "write-file",
                     analysisId: "a1",
-                    by,
+                    by: legacyBy,
                     threadId: "t1",
                     path,
                     hash: `hash-${path}`,
@@ -1492,15 +1562,14 @@ describe("provenance recorder handles execution events (bus → flush → signed
                     tool: "run_template",
                     invocationId: "c1",
                 }) as const;
-            const resumed = processOf("openai", ["turn-1"]);
-            resumed.emitSessionEvent(write("volcano.py"), session);
-            resumed.emitSessionEvent(write("helpers.py"), session);
-            const unread = createProvenanceSeam(createReplyProvider("openai", () => null));
-            unread.emitSessionEvent({ ...write("other.py"), invocationId: "c2" }, { ...session, turnId: "turn-9" });
+            const resumed = processOf();
+            resumed.emitSessionEvent(write("volcano.py"));
+            resumed.emitSessionEvent(write("helpers.py"));
+            resumed.emitSessionEvent({ ...write("other.py"), invocationId: "c2" });
 
             const { provn, modelsOf } = await statementsOf();
             for (const path of ["volcano.py", "helpers.py", "other.py"]) expect(provn).toContain(`inflexa:path="${path}"`);
-            expect(modelsOf("inflexa:call-")).toEqual([]);
+            expect(modelsOf("inflexa:call-")).toEqual(["unknown/m"]);
         });
     });
 

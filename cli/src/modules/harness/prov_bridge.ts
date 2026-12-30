@@ -1,6 +1,5 @@
 import { okAsync, ResultAsync } from "neverthrow";
 import type {
-    ActSession,
     AnsweredBy,
     ArtifactRegistrationInput,
     ArtifactRegistry,
@@ -31,6 +30,7 @@ import type {
 import { provModel } from "../prov/document.ts";
 import { currentUserActor, systemActor } from "../prov/prov.ts";
 import { messageOf } from "../../lib/cause.ts";
+import { isVendorSlug } from "../infra/setup_answers.ts";
 
 // The cli↔harness provenance bridge: the whole `ProvenanceSeam` over ONE signed analysis document.
 // The run emit and the artifact registry translate execution facts into `prov.*` bus events, the
@@ -68,42 +68,17 @@ import { messageOf } from "../../lib/cause.ts";
 // across events. Files, command-scoped inputs, and command activities all originate here; step
 // lifecycle stays at the scheduler.
 
-/** Which provider answered the replies of a piece of work: a run by its run id, and a chat turn by its turn id. */
-export type ReplyProvider = {
-    /** Note that the body of a run or of a chat turn runs in this process. A recovery notes its resumed work too. */
-    readonly workStarted: (id: string) => void;
-    /** The provider slug for work that started in this process, else `null`. */
-    readonly ofWork: (id: string | undefined) => string | null;
-};
-
 /**
- * One connection answers each reply of a process, because a change of the connection starts a new process. No reply
- * records its provider. Thus only work that started in this process has a known provider: other work can hold replies of
- * the connection of an earlier process. `resumed` gives the ids of the workflows that were live before the launch of
- * DBOS, which are the ones that a recovery can resume, or `null` when nobody could read them. A pause or an approval
- * waits in its process, thus it changes nothing.
+ * The model of one act as the document names it. The harness gives ids with no vendor, and `provider` comes from the
+ * reply record (never derived from the model id). A null model stays null: nobody recorded it. A recorded model with
+ * an absent or invalid provider slug uses `unknown` so the model name stays on record.
  */
-export function createReplyProvider(slug: string, resumed: () => ReadonlySet<string> | null): ReplyProvider {
-    const started = new Set<string>();
-    return {
-        workStarted: (id) => {
-            if (resumed()?.has(id) === false) started.add(id);
-        },
-        ofWork: (id) => (id !== undefined && started.has(id) ? slug : null),
-    };
-}
-
-/**
- * The model of one act as the document names it. The harness gives ids with no vendor, and `provider` is the slug of the
- * connection, which is a configured fact and never comes from the id. A null model stays null: nobody recorded it, and
- * the configured model would be a guess. The document has no name for a model without its provider, thus an unknown
- * provider also gives a null model.
- */
-function actModel(provider: string | null, by: AnsweredBy): ProvActModel {
-    if (provider === null) return { model: null };
-    const named = (model: string): ProvModelId => `${provider}/${model}`;
-    const act: ProvActModel = { model: by.model === null ? null : named(by.model) };
-    if (by.askedModel !== undefined) act.askedModel = named(by.askedModel);
+function actModel({ provider, model, askedModel }: AnsweredBy): ProvActModel {
+    if (model === null) return { model: null };
+    const prefix = provider !== undefined && isVendorSlug(provider) ? provider : "unknown";
+    const named = (id: string): ProvModelId => `${prefix}/${id}`;
+    const act: ProvActModel = { model: named(model) };
+    if (askedModel !== undefined) act.askedModel = named(askedModel);
     return act;
 }
 
@@ -291,13 +266,12 @@ function callOf(producer: Extract<CollectorProducer, { type: "file_tool" }>): Pr
  *     `source: "artifact"` read then keys onto the SAME file QName the producing run emitted, chaining
  *     lineage across runs for free.
  */
-export function createBusArtifactRegistry(replies: ReplyProvider): Pick<ArtifactRegistry, "register" | "sync"> {
+export function createBusArtifactRegistry(): Pick<ArtifactRegistry, "register" | "sync"> {
     const registerOnBus = (input: ArtifactRegistrationInput): ExternalRegistrationResult => {
         // One actor stamp for the whole step — `systemActor()` is pure over pkg version + build
         // commit, so a single value across the step's events is identical to re-reading per event.
         const actor = systemActor();
         const step: ProvStepRef = { runId: input.runId, stepId: input.stepId };
-        const provider = replies.ofWork(input.runId);
         // Manifest entries + collector output records both key on the STEP-relative path; scope to the
         // analysis-scoped form for the event, the QName seed, and the ledger write-back key (fact #2).
         const scopePath = (relativePath: string): string => `runs/${input.runId}/${input.stepId}/${relativePath}`;
@@ -327,7 +301,7 @@ export function createBusArtifactRegistry(replies: ReplyProvider): Pick<Artifact
                 type: "prov.file_written",
                 analysisId: input.resourceId,
                 actor,
-                ...actModel(provider, version.producer.by),
+                ...actModel(version.producer.by),
                 file,
                 generation: "call",
                 call: callOf(version.producer),
@@ -386,7 +360,7 @@ export function createBusArtifactRegistry(replies: ReplyProvider): Pick<Artifact
             if (files.length === 0) continue;
 
             const producer = record.producer;
-            const by = actModel(provider, producer.by);
+            const by = actModel(producer.by);
             if (producer.type === "file_tool") {
                 const call = callOf(producer);
                 for (const file of files) {
@@ -473,11 +447,10 @@ export function createBusArtifactRegistry(replies: ReplyProvider): Pick<Artifact
  * This mapping NEVER reads a clock; doing so would diverge across replays and defeat the merge. The
  * mapping is fire-and-forget; the harness guards the call site so a throw here never fails the run.
  */
-export function createRunProvenanceEmitter(replies: ReplyProvider): (event: RunProvenanceEvent) => void {
+export function createRunProvenanceEmitter(): (event: RunProvenanceEvent) => void {
     return (event: RunProvenanceEvent): void => {
         switch (event.type) {
             case "run_started":
-                replies.workStarted(event.runId);
                 Bus.emit("inflexa", {
                     type: "prov.run_started",
                     analysisId: event.analysisId,
@@ -488,8 +461,7 @@ export function createRunProvenanceEmitter(replies: ReplyProvider): (event: RunP
             case "step_completed": {
                 const outcome: ProvStepOutcome = { runId: event.runId, stepId: event.stepId, status: event.status, completedAtMs: event.atMs };
                 if (event.durationMs !== undefined) outcome.durationMs = event.durationMs;
-                const provider = replies.ofWork(event.runId);
-                const models = event.models.map((by) => actModel(provider, by));
+                const models = event.models.map(actModel);
                 Bus.emit("inflexa", {
                     type: "prov.step_completed",
                     analysisId: event.analysisId,
@@ -534,14 +506,13 @@ type ReportBlockAct = Extract<SessionProvenanceEvent, { blockId: string }>;
  *
  * The session of the act names its run or its turn. Only an act with no model can come without a session.
  */
-export function createSessionEmit(replies: ReplyProvider): (event: SessionProvenanceEvent, session?: ActSession) => void {
-    return (event, session): void => {
-        const provider = replies.ofWork(session?.runFrame?.runId ?? session?.turnId);
+export function createSessionEmit(): (event: SessionProvenanceEvent) => void {
+    return (event): void => {
         const actor = systemActor();
         const analysisId = event.analysisId;
 
         function emitBlockAct(type: ReportBlockMember, { by, threadId, blockId, blockKind }: ReportBlockAct): void {
-            Bus.emit("inflexa", { type, analysisId, actor, ...actModel(provider, by), block: { threadId, blockId, blockKind } });
+            Bus.emit("inflexa", { type, analysisId, actor, ...actModel(by), block: { threadId, blockId, blockKind } });
         }
 
         switch (event.type) {
@@ -550,7 +521,7 @@ export function createSessionEmit(replies: ReplyProvider): (event: SessionProven
                 // A root session has no parent, thus the key stays absent rather than carrying
                 // `undefined` into the record.
                 if (event.parentThreadId !== undefined) session.parentThreadId = event.parentThreadId;
-                const by = event.by === undefined ? {} : actModel(provider, event.by);
+                const by = event.by === undefined ? {} : actModel(event.by);
                 Bus.emit("inflexa", { type: "prov.session_created", analysisId, actor, ...by, session });
                 return;
             }
@@ -571,7 +542,7 @@ export function createSessionEmit(replies: ReplyProvider): (event: SessionProven
                     type: "prov.report_title_set",
                     analysisId,
                     actor,
-                    ...actModel(provider, event.by),
+                    ...actModel(event.by),
                     title: { threadId: event.threadId, title: event.title },
                 });
                 return;
@@ -580,7 +551,7 @@ export function createSessionEmit(replies: ReplyProvider): (event: SessionProven
                     type: "prov.report_derivation_run",
                     analysisId,
                     actor,
-                    ...actModel(provider, event.by),
+                    ...actModel(event.by),
                     derivation: {
                         threadId: event.threadId,
                         outputPath: event.outputPath,
@@ -596,7 +567,7 @@ export function createSessionEmit(replies: ReplyProvider): (event: SessionProven
                     type: "prov.report_previewed",
                     analysisId,
                     actor,
-                    ...actModel(provider, event.by),
+                    ...actModel(event.by),
                     preview: { threadId: event.threadId, documentHash: event.documentHash },
                 });
                 return;
@@ -605,7 +576,7 @@ export function createSessionEmit(replies: ReplyProvider): (event: SessionProven
                     type: "prov.report_version_recorded",
                     analysisId,
                     actor,
-                    ...actModel(provider, event.by),
+                    ...actModel(event.by),
                     version: { threadId: event.threadId, versionId: event.versionId, replaced: event.replaced },
                 });
                 return;
@@ -620,7 +591,7 @@ export function createSessionEmit(replies: ReplyProvider): (event: SessionProven
                     type: "prov.file_written",
                     analysisId,
                     actor,
-                    ...actModel(provider, event.by),
+                    ...actModel(event.by),
                     file: { path: event.path, hash: event.hash, size: event.size, producer: "file_tool" },
                     generation: "call",
                     call,
@@ -640,7 +611,7 @@ export function createSessionEmit(replies: ReplyProvider): (event: SessionProven
                 // `undefined` into the record. The same holds for a session that kept no copy of the script.
                 if (event.threadId !== undefined) script.threadId = event.threadId;
                 if (event.script !== undefined) script.script = { path: event.script.path, hash: event.script.hash, size: event.script.size };
-                Bus.emit("inflexa", { type: "prov.script_run", analysisId, actor, ...actModel(provider, event.by), script });
+                Bus.emit("inflexa", { type: "prov.script_run", analysisId, actor, ...actModel(event.by), script });
                 return;
             }
             case "download": {
@@ -649,7 +620,7 @@ export function createSessionEmit(replies: ReplyProvider): (event: SessionProven
                     files: event.files.map((file) => ({ path: file.path, hash: file.hash, size: file.size, source: { ...file.source } })),
                 };
                 if (event.threadId !== undefined) download.threadId = event.threadId;
-                Bus.emit("inflexa", { type: "prov.files_downloaded", analysisId, actor, ...actModel(provider, event.by), download });
+                Bus.emit("inflexa", { type: "prov.files_downloaded", analysisId, actor, ...actModel(event.by), download });
                 return;
             }
             case "approve-plan":
@@ -679,8 +650,8 @@ export type CliProvenanceSeam = {
 };
 
 /** The whole {@link ProvenanceSeam} for the composition root. */
-export function createProvenanceSeam(replies: ReplyProvider): CliProvenanceSeam {
-    return { emitRunEvent: createRunProvenanceEmitter(replies), emitSessionEvent: createSessionEmit(replies) } satisfies ProvenanceSeam;
+export function createProvenanceSeam(): CliProvenanceSeam {
+    return { emitRunEvent: createRunProvenanceEmitter(), emitSessionEvent: createSessionEmit() } satisfies ProvenanceSeam;
 }
 
 // The one installed seam. A process runs one embedded runtime, thus one seam. It is a module
