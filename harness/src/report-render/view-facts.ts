@@ -26,6 +26,7 @@ export function shortText(text: string, limit = MAX_NAME_CHARS): string {
 
 export const count = z.int().min(0);
 const name = z.string().max(MAX_NAME_CHARS);
+const statisticsRows = { used: count, leftOut: count };
 
 /** What the agent reads beside the picture. `leftOut` names what the view sets and the picture does not show, `cut` says what of the table is past the limit of the picture, `offLogAxis` counts the points at 0 or less, which have no place on a log axis of the view, and `estimate` says how the chart calculated a curve: the rows that it used and left out, `subjects` only when a column proves one row for each, and the values that it read as censored. */
 export const ViewFactsSchema = z.object({
@@ -49,5 +50,12 @@ export const ViewFactsSchema = z.object({
         .array(z.enum(LEFT_OUT))
         .max(LEFT_OUT.length)
         .refine((members) => new Set(members).size === members.length),
+    statistics: z
+        .discriminatedUnion("kind", [
+            z.object({ kind: z.literal("roc"), ...statisticsRows, positive: name, auc: z.number().min(0).max(1) }),
+            z.object({ kind: z.literal("qq"), ...statisticsRows }),
+            z.object({ kind: z.literal("line"), ...statisticsRows }),
+        ])
+        .optional(),
 });
 export type ViewFacts = z.infer<typeof ViewFactsSchema>;

@@ -16,14 +16,24 @@ import type { Alterations } from "./alterations.js";
 import { onePathLayers } from "./chart-export.js";
 import { countChartRows, countedMarkRows } from "./count-chart-rows.js";
 import { kmEstimate, type KmEstimate } from "./km-estimate.js";
-import { deriveChart, LARGE_SCATTER_THRESHOLD, type Cell, type ChartRow, type DerivedChart, type EchartOption, type MarkSettings } from "./chart.js";
+import {
+    deriveChart,
+    LARGE_SCATTER_THRESHOLD,
+    type Cell,
+    type ChartInputs,
+    type ChartRow,
+    type DerivedChart,
+    type EchartOption,
+    type MarkSettings,
+} from "./chart.js";
 import { SCATTER_CROWD_ROWS } from "./design.js";
-import { toNumber, type ChartGroup } from "./figures/common.js";
+import { statisticText, toNumber, type ChartGroup } from "./figures/common.js";
 import { groupTests } from "./p-brackets.js";
 import type { RenderTrack } from "./types.js";
 import { MAX_FACT_GROUPS, MAX_FACT_NAMES, shortText, type ViewFacts } from "./view-facts.js";
 import { drawSettings, groupHider, isInPlot, type ChartSize, type LookedChart } from "./view-look.js";
 import { allRows, cellOf, chartColumns, chartParts, chartRows, shownRows, viewTable, type ChartView, type ViewTable } from "./view-rows.js";
+import { statisticSourceRows, viewStatistics, type CalculatedChart } from "./view-statistics.js";
 
 /**
  * The tables of a view: its own, the ones of the trees of a heatmap, and the one of the tests of a bar chart or a box
@@ -92,7 +102,10 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
     const estimate = view.chart.type === "km" && view.chart.event !== undefined ? kmEstimate(view.chart, table, shown.value) : undefined;
     if (estimate?.isErr() === true) return err(estimate.error);
     const estimated = estimate?._unsafeUnwrap();
-    const rows = estimated?.rows ?? aggregated?.rows ?? chartRows(table, shown.value);
+    const statistics = viewStatistics(view.chart, table, shown.value);
+    if (statistics.isErr()) return err(statistics.error);
+    const calculated = statistics.value;
+    const rows = calculated?.rows ?? estimated?.rows ?? aggregated?.rows ?? chartRows(table, shown.value);
     const block = blockOf(view);
     const chartBlock =
         aggregated === undefined
@@ -106,14 +119,22 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
                   },
               };
     const derived =
-        estimated === undefined
-            ? deriveChart(rankBars(view, table, chartBlock, rows), rows, aggregated?.columns ?? chartColumns(view.chart), inputs)
-            : deriveChart(estimatedBlock(view, estimated), rows, undefined, inputs);
+        calculated !== undefined
+            ? deriveStatistic(view, calculated, inputs)
+            : estimated === undefined
+              ? deriveChart(rankBars(view, table, chartBlock, rows), rows, aggregated?.columns ?? chartColumns(view.chart), inputs)
+              : deriveChart(estimatedBlock(view, estimated), rows, undefined, inputs);
     if (derived.isErr()) return err(derived.error.detail);
     const texts = textFault(view, table);
     if (texts !== undefined) return err(texts);
     const seriesOfMarks = derived.value.seriesRows;
-    const seriesRowsOfView = aggregated === undefined ? seriesOfMarks : seriesOfMarks.map((row) => countedMarkRows(row, aggregated.places));
+    const places = calculated?.places;
+    const seriesRowsOfView =
+        aggregated !== undefined
+            ? seriesOfMarks.map((row) => countedMarkRows(row, aggregated.places))
+            : places === undefined
+              ? seriesOfMarks
+              : seriesOfMarks.map((row) => statisticSourceRows(row, places));
     // The name of the rows with no group is a name of the chart, and no value of the column.
     const noGroup = estimated?.noGroup ?? aggregated?.noGroup;
     const statedGroups = derived.value.statedGroups.map((name) => (name !== undefined && name === noGroup ? null : name));
@@ -136,6 +157,7 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
         offLogAxis: offLogAxis === 0 ? undefined : offLogAxis,
         counted: aggregated?.facts,
         estimate: estimated?.facts,
+        statistics: calculated?.facts,
     };
     return ok({
         ...derived.value,
@@ -146,6 +168,21 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
         facts,
         countedMarks: aggregated?.rows.length,
     });
+}
+
+function deriveStatistic(view: ChartView, { rows, encoding, facts }: CalculatedChart, inputs: ChartInputs): ReturnType<typeof deriveChart> {
+    const block = blockOf(view);
+    const titles = block.binding.columnLabels ?? {};
+    if (facts.kind === "roc") {
+        const columnLabels = { fpr: "False positive rate", tpr: "True positive rate" };
+        const calculatedStatistics = [{ label: "AUC", value: facts.auc, text: statisticText(facts.auc, "AUC") }];
+        return deriveChart({ ...block, encoding, binding: { ...block.binding, columnLabels } }, rows, undefined, { ...inputs, calculatedStatistics });
+    }
+    const columnLabels: Record<string, string> =
+        facts.kind === "line" && view.chart.type === "line"
+            ? { x: titles[view.chart.x] ?? view.chart.x, mean: `Mean of ${titles[view.chart.y] ?? view.chart.y}` }
+            : {};
+    return deriveChart({ ...block, encoding, binding: { ...block.binding, columnLabels } }, rows, Object.values(encoding), inputs);
 }
 
 /**

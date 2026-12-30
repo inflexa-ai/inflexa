@@ -9,7 +9,7 @@ import { chartScale, ChartSettingsSchema, survivalFault } from "../view-charts.j
 import { CHART_SETTINGS, FileViewSchema, rolesOf, VIEW_CHARTS, ViewUpdateSchemas, type ChartSelection } from "../view.js";
 
 /** The members of a chart that name no column of its table: the extras of one type. */
-const EXTRAS = new Set(["type", "trees", "thresholds", "tests", "orientation", "arrangement", "donut", "genes", "track", "eventIs"]);
+const EXTRAS = new Set(["type", "trees", "thresholds", "tests", "orientation", "arrangement", "donut", "genes", "track", "eventIs", "positive", "aggregate"]);
 
 function placesIn(value: unknown, prefix = ""): string[] {
     const members = parseUnknownRecord(value);

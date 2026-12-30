@@ -113,6 +113,14 @@ export function toNumber(cell: unknown): number | null {
     return null;
 }
 
+export function arithmeticMean(values: readonly number[]): number {
+    const sum = values.reduce((total, value) => total + value, 0);
+    if (Number.isFinite(sum)) return sum / values.length;
+    // The total can overflow even though the mean is within the range of the inputs.
+    const scale = values.reduce((largest, value) => Math.max(largest, Math.abs(value)), 0);
+    return (values.reduce((total, value) => total + value / scale, 0) / values.length) * scale;
+}
+
 /**
  * The name that a cell gives to a node, a patient, or a lane: the text exactly as the cell holds it, or `undefined` for an
  * empty cell. Two names that differ only in their spaces stay apart, because a caller finds its rows by the name.

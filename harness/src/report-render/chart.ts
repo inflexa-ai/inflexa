@@ -78,6 +78,7 @@ import {
 } from "./design.js";
 import {
     applyFigureRules,
+    arithmeticMean,
     axisNameFields,
     categoryAxisTitle,
     categoryName,
@@ -330,6 +331,7 @@ const REPORT_MARKS: MarkSettings = { means: false, samples: null, arrangement: "
  */
 export type ChartInputs = {
     readonly statistics?: readonly RenderStatistic[];
+    readonly calculatedStatistics?: readonly FigureStatistic[];
     readonly track?: RenderTrack;
     readonly trees?: RenderTrees;
     /** Absent when the rows are the whole file. */
@@ -724,7 +726,7 @@ function deriveFigure(
         labels,
         meanings,
         columns,
-        statistics: statistics.value,
+        statistics: inputs.calculatedStatistics === undefined ? statistics.value : [...statistics.value, ...inputs.calculatedStatistics],
         track: track.value,
         trees: trees.value,
         textPx: CHART_PAGE_TEXT_PX,
@@ -1264,7 +1266,7 @@ function deriveMeanBars(
 /** The mean of some values, and their sample standard deviation where they are two or more. */
 function meanOf(values: readonly number[]): { mean: number; sd: number | undefined } {
     const n = values.length;
-    const mean = values.reduce((sum, value) => sum + value, 0) / n;
+    const mean = arithmeticMean(values);
     const squares = values.reduce((sum, value) => sum + (value - mean) ** 2, 0);
     return { mean, sd: n < 2 ? undefined : Math.sqrt(squares / (n - 1)) };
 }
