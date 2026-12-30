@@ -50,8 +50,8 @@ beforeAll(async () => {
 });
 afterAll(() => rm(root, { recursive: true, force: true }));
 
-async function pngOf(widthPx: number): Promise<Uint8Array<ArrayBuffer>> {
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"><rect width="4" height="3" fill="#ff0000"/></svg>';
+async function pngOf(widthPx: number, rows = 3): Promise<Uint8Array<ArrayBuffer>> {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="${String(rows)}"><rect width="4" height="${String(rows)}" fill="#ff0000"/></svg>`;
     return new Uint8Array((await createDrawSvg()(new TextEncoder().encode(svg), widthPx))._unsafeUnwrap());
 }
 
@@ -157,7 +157,7 @@ describe("look at an image with channels", () => {
             image: {
                 image: "scan",
                 width: 5_000,
-                micrometersPerPixel: 2.5,
+                micrometers: 0.5,
                 plane: 2,
                 planes: 5,
                 channels: [{ place: 0, name: "DAPI", range: [1, 9] }, {}, {}],
@@ -165,6 +165,24 @@ describe("look at an image with channels", () => {
             },
             leftOut: [],
         });
+    });
+
+    // The numbers of the real reader for `S01_fluorescence.ome.tiff` of the sample project: a picture of the whole image, then of a part.
+    it.each([
+        ["the whole image", null, { x: [0, 1_024], y: [0, 1_024] }, 768, 0.5],
+        ["a small part", { center: [256, 192], zoom: 2 }, { x: [0, 512], y: [0, 384] }, 1_024, 0.5],
+        ["a file with no size", null, { x: [0, 1_024], y: [0, 1_024] }, 768, null],
+    ])("scenario: The size of a pixel is the one of the file, for %s", async (_name, camera, box, width, micrometers) => {
+        const drawn = await pngOf(width, width === 768 ? 4 : 3);
+        const { result } = await look(
+            { kind: "image", path: "stain.ome.tif", camera },
+            answers({
+                facts: () => imageFacts(channels("DAPI"), { levels: [{ width: 1_024, height: 1_024 }], micrometers }),
+                picture: () => bytesOf({ width, height: 768, box, pixel: (box.x[1] ?? 0) / width, ranges: [[0, 30_000]] }, { png: drawn }),
+            }),
+        );
+
+        expect(result).toMatchObject({ outcome: "looked", image: { width: 1_024, height: 1_024, shown: box, micrometers } });
     });
 
     it("scenario: One stain alone, zoomed in, over the open view", async () => {

@@ -93,6 +93,8 @@ def test_the_slide_of_an_svs_file(file: File) -> None:
         ({"resolution": (20_000, 10_000), "resolutionunit": "CENTIMETER"}, None),
         ({"resolution": (20_000, 19_810), "resolutionunit": "CENTIMETER"}, 0.5),
         ({"resolution": (20_000, 19_700), "resolutionunit": "CENTIMETER"}, None),
+        ({"ome": True, "metadata": {"axes": "YX", "PhysicalSizeX": 0.5, "PhysicalSizeY": 0.75}}, None),
+        ({"ome": True, "metadata": {"axes": "YX"}}, None),
         ({}, None),
     ],
 )
