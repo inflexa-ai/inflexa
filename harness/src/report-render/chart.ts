@@ -1495,7 +1495,7 @@ function derivePointForm(
         };
         if (name !== undefined) entry.name = categoryName(name);
         if (form === "line") {
-            entry.showSymbol = false;
+            entry.showSymbol = points.length === 1;
         } else {
             entry.large = true;
             entry.largeThreshold = LARGE_SCATTER_THRESHOLD;

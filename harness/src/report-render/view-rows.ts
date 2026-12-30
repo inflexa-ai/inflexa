@@ -35,21 +35,26 @@ export function viewTable(
     rows: readonly ChartRow[],
     hasTypes: boolean,
     categories: ReadonlyMap<string, readonly string[]> = new Map(),
+    textColumns?: ReadonlySet<string>,
 ): ViewTable {
     const withCategories = (column: ViewColumn): ViewColumn => {
         const stored = (categories.get(column.name) ?? []).filter((text) => !isMissing(text));
         return column.kind === "text" && stored.length > 0 ? { ...column, categories: stored } : column;
     };
-    return { rowCount: rows.length, columns: new Map(names.map((name) => [name, withCategories(columnOf(name, rows, hasTypes))])) };
+    return {
+        rowCount: rows.length,
+        columns: new Map(names.map((name) => [name, withCategories(columnOf(name, rows, hasTypes, textColumns?.has(name) ?? false))])),
+    };
 }
 
 const isMissing = (text: string): boolean => readTableCell(text).kind === "missing";
 
-function columnOf(name: string, rows: readonly ChartRow[], hasTypes: boolean): ViewColumn {
+function columnOf(name: string, rows: readonly ChartRow[], hasTypes: boolean, literalText: boolean): ViewColumn {
     const cellAt = (index: number): string | number | undefined => {
         const row = rows[index];
         return row !== undefined && Object.hasOwn(row, name) ? row[name] : undefined;
     };
+    if (literalText) return { name, kind: "text", values: textsOf(rows.length, cellAt, true) };
     const numbers = new Float64Array(rows.length);
     for (let index = 0; index < rows.length; index += 1) {
         const cell = cellAt(index);
@@ -57,15 +62,15 @@ function columnOf(name: string, rows: readonly ChartRow[], hasTypes: boolean): V
         if (typeof cell === "number") numbers[index] = cell;
         else if (read === undefined || read.kind === "missing") numbers[index] = Number.NaN;
         else if (read.kind === "number" && !hasTypes) numbers[index] = read.value;
-        else return { name, kind: "text", values: textsOf(rows.length, cellAt) };
+        else return { name, kind: "text", values: textsOf(rows.length, cellAt, false) };
     }
     return { name, kind: "number", values: numbers };
 }
 
-function textsOf(count: number, cellAt: (index: number) => string | number | undefined): (string | undefined)[] {
+function textsOf(count: number, cellAt: (index: number) => string | number | undefined, literalText: boolean): (string | undefined)[] {
     return Array.from({ length: count }, (_, index) => {
         const cell = cellAt(index);
-        return cell === undefined || (typeof cell === "string" && isMissing(cell)) ? undefined : String(cell);
+        return cell === undefined || (!literalText && typeof cell === "string" && isMissing(cell)) ? undefined : String(cell);
     });
 }
 

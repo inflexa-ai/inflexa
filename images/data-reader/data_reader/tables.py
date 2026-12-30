@@ -88,8 +88,11 @@ class Loaded:
     """A table in memory, as the rows of an answer over groups. `load` gives the kind of the column at a place, and its entries as values of
     JSON."""
 
-    def __init__(self, count: int, names: Sequence[str], load: Callable[[int], tuple[str, Iterable[Any]]]) -> None:
+    def __init__(
+        self, count: int, names: Sequence[str], load: Callable[[int], tuple[str, Iterable[Any]]], *, missing_text: Sequence[str] = MISSING
+    ) -> None:
         self.count, self._names, self._load = count, names, load
+        self._missing_text = missing_text
 
     def answer(self, read: Read) -> bytes:
         return json.dumps(aggregate(self, read)).encode()
@@ -101,7 +104,7 @@ class Loaded:
         kind, cells = self._load(place_of(self._names, name))
         if kind == "text":
             shown = ("" if cell is None else str(cell) for cell in cells)
-            return table.grouped(["" if cell in MISSING else cell for cell in shown])
+            return table.grouped(["" if cell in self._missing_text else cell for cell in shown])
         # The texts of the numbers that JSON does not have are the ones of Python too.
         return np.fromiter((math.nan if cell is None else float(cell) for cell in cells), dtype="f8", count=self.count)
 

@@ -26,6 +26,7 @@ FASTQ_BYTES = 64 * MIB
 FASTQ_READS = 100_000
 FASTQ_QUALITY_POSITIONS = 10_000
 PHRED_SCORES = 94
+GMT_GENE = re.compile(r"[^\t]+")
 FASTQ_BASES = re.compile(rb"[A-Za-z.]*")
 
 Format = Literal["gmt", "biom", "fastq"]
@@ -47,7 +48,7 @@ class Table(NamedTuple):
             def load(at: int) -> tuple[Kind, Iterator[Cell]]:
                 return self.columns[at][1], (row[at] for row in self.rows)
 
-            return tables.Loaded(len(self.rows), [name for name, _ in self.columns], load).answer(read)
+            return tables.Loaded(len(self.rows), [name for name, _ in self.columns], load, missing_text=()).answer(read)
         raise ReadError("not_found", "name")
 
 
@@ -93,19 +94,16 @@ def answer(remote: Remote, form: Format, read: Read, report: Report) -> bytes:
 def _gmt(data: bytes) -> Table:
     memberships: dict[tuple[Cell, ...], None] = {}
     for raw in io.BytesIO(data.removeprefix(b"\xef\xbb\xbf")):
-        line = raw.rstrip(b"\r\n")
+        line = raw.rstrip(b"\r\n").decode()
         if not line:
             continue
-        if line.count(b"\t") > GMT_ROWS + 1:
-            raise ReadError("too-large", "address_space")
-        fields = line.decode().split("\t")
-        if len(fields) < 3 or not fields[0]:
+        name_end = line.find("\t")
+        description_end = line.find("\t", name_end + 1)
+        if name_end <= 0 or description_end < 0:
             raise ReadError("unsupported", "layout")
-        name, _, *genes = fields
-        for gene in genes:
-            if not gene:
-                continue
-            memberships[name, gene] = None
+        name = line[:name_end]
+        for match in GMT_GENE.finditer(line, description_end + 1):
+            memberships[name, match[0]] = None
             if len(memberships) > GMT_ROWS:
                 raise ReadError("too-large", "address_space")
 
