@@ -85,7 +85,7 @@ Before the placeholder returns, the harness MUST write a row for the call. The r
 
 ### Requirement: A sweep marks the calls of a dead process as interrupted
 
-At its start, a process MUST mark each `running` in-memory call of its executor with an earlier incarnation as `interrupted`. Any process MUST mark a `running` call whose lease expired as `interrupted`. Each mark MUST write one `call.interrupted` item without the wake flag. The sweep MUST read only live rows, thus its cost grows with the live calls and not with the history. A late end of a dead call MUST write nothing.
+At its start, a process MUST mark each `running` in-memory call of its executor with an earlier incarnation as `interrupted`. Any process MUST mark a `running` call whose lease expired as `interrupted`. Each mark MUST write one `call.interrupted` item without the wake flag. The sweep MUST find its rows through an index of the live calls, and its work MUST NOT grow with the calls that ended. A late end of a dead call MUST write nothing.
 
 #### Scenario: A restart interrupts the calls of the process
 
@@ -101,7 +101,7 @@ At its start, a process MUST mark each `running` in-memory call of its executor 
 
 #### Scenario: The sweep ignores the history
 
-- **GIVEN** 200,000 terminal call rows and 8 live rows
+- **GIVEN** a history of calls that ended, and a few live calls
 - **WHEN** the sweep runs
 - **THEN** the plan reads the live rows through an index, and the terminal rows are not read
 

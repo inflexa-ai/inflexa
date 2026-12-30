@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { SWEEP_INTERRUPTED_SQL } from "../../background/call-rows.js";
+import { SWEEP_INTERRUPTED_SQL, SWEEP_THREADS_SQL } from "../../background/call-rows.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -42,7 +42,7 @@ describe("the tables of the inbox and of the background calls", () => {
             `INSERT INTO cortex_background_calls (call_id, short_id, thread_id, turn_id, tool_call_id, tool, class, state, executor_id, incarnation, lease_expires_at)
              SELECT 'old-' || g, 'o' || g, 't-old', 'turn', 'c', 'lookup', 'memory', (ARRAY['done', 'canceled', 'interrupted', 'failed'])[1 + g % 4],
                     'host-' || (g % 20), 'old', clock_timestamp() - interval '1 day'
-               FROM generate_series(1, 200000) AS g`,
+               FROM generate_series(1, 20000) AS g`,
         );
         await pool.query(
             `INSERT INTO cortex_background_calls (call_id, short_id, thread_id, turn_id, tool_call_id, tool, class, state, executor_id, incarnation, lease_expires_at)
@@ -50,21 +50,15 @@ describe("the tables of the inbox and of the background calls", () => {
                FROM generate_series(1, 8) AS g`,
         );
         await pool.query("ANALYZE cortex_background_calls");
-        const client = await pool.connect();
-        let plan: string;
-        try {
-            await client.query("BEGIN");
-            const explained = await client.query<{ "QUERY PLAN": string }>(`EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) ${SWEEP_INTERRUPTED_SQL}`, [
-                "host-x",
-                "incarnation-x",
-                ["t-live", "t-old"],
-            ]);
-            plan = explained.rows.map((row) => row["QUERY PLAN"]).join("\n");
-        } finally {
-            await client.query("ROLLBACK");
-            client.release();
+        const sweep = ["host-x", "incarnation-x"];
+        for (const [sql, params] of [
+            [SWEEP_THREADS_SQL, sweep],
+            [SWEEP_INTERRUPTED_SQL, [...sweep, ["t-live", "t-old"]]],
+        ] as const) {
+            const { rows } = await pool.query<{ "QUERY PLAN": string }>(`EXPLAIN (COSTS OFF) ${sql}`, [...params]);
+            const plan = rows.map((row) => row["QUERY PLAN"]).join("\n");
+            expect(plan).toContain("idx_cortex_background_calls_live_thread");
+            expect(plan).not.toContain("Seq Scan");
         }
-        expect(plan).toContain("idx_cortex_background_calls_live");
-        expect(plan).not.toContain("Seq Scan");
     });
 });
