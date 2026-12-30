@@ -3,6 +3,7 @@
 import io
 import json
 import math
+import re
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
@@ -25,6 +26,7 @@ FASTQ_BYTES = 64 * MIB
 FASTQ_READS = 100_000
 FASTQ_LINE = 10_000
 PHRED_SCORES = 94
+FASTQ_BASES = re.compile(rb"[A-Za-z.]*")
 
 Format = Literal["gmt", "biom", "fastq"]
 Kind = Literal["text", "number", "integer"]
@@ -103,10 +105,12 @@ def _gmt(data: bytes) -> Table:
         if line.count(b"\t") > SCIENCE_TABLE_ROWS + 1:
             raise ReadError("too-large", "address_space")
         fields = line.decode().split("\t")
-        if len(fields) < 3 or not fields[0] or not all(fields[2:]):
+        if len(fields) < 3 or not fields[0]:
             raise ReadError("unsupported", "layout")
         name, _, *genes = fields
         for gene in genes:
+            if not gene:
+                continue
             memberships[name, gene] = None
             if len(memberships) > SCIENCE_TABLE_ROWS:
                 raise ReadError("too-large", "address_space")
@@ -125,6 +129,10 @@ def _ids(axis: object) -> list[str]:
     for entry in axis:
         if not isinstance(entry, dict) or not isinstance(name := entry.get("id"), str) or not name:
             raise ReadError("unsupported", "layout")
+        try:
+            name.encode()
+        except UnicodeEncodeError:
+            raise ReadError("unsupported", "layout") from None
         ids.append(name)
     if len(set(ids)) != len(ids):
         raise ReadError("unsupported", "layout")
@@ -222,15 +230,21 @@ def _fastq(remote: Remote) -> tuple[list[Table], ReadSample]:
     positions = np.arange(FASTQ_LINE)
     lines = _fastq_lines(remote)
     count, longest, truncated = 0, 0, False
+    blank = False
     try:
         for header in lines:
+            if not header:
+                blank = True
+                continue
             if count == FASTQ_READS:
                 truncated = True
                 break
-            sequence, separator, scores = (next(lines, None) for _ in range(3))
-            if not header.startswith(b"@") or len(header) < 2 or not sequence or not separator or not separator.startswith(b"+"):
+            if blank or not header.startswith(b"@") or len(header) < 2:
                 raise ReadError("unsupported", "layout")
-            if scores is None or len(sequence) != len(scores) or min(scores) < 33 or max(scores) > 126 or not sequence.isalpha():
+            sequence, separator, scores = (next(lines, None) for _ in range(3))
+            if sequence is None or not separator or not separator.startswith(b"+") or scores is None:
+                raise ReadError("unsupported", "layout")
+            if len(sequence) != len(scores) or (scores and (min(scores) < 33 or max(scores) > 126)) or not FASTQ_BASES.fullmatch(sequence):
                 raise ReadError("unsupported", "layout")
             size = len(sequence)
             longest = max(longest, size)

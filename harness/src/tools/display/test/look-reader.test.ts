@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { ModelMessage } from "ai";
-import { err, ok, okAsync, type Result } from "neverthrow";
+import { err, ok, okAsync, ResultAsync, type Result } from "neverthrow";
 
+import { within } from "../../../lib/async-utils.js";
 import { resolveReportAssetFromInstallation } from "../../../report-render/asset-lookup.js";
 import { createDrawSvg } from "../../../report-render/picture.js";
 import type { Querier } from "../../../state/db.js";
@@ -34,6 +35,7 @@ beforeAll(async () => {
         "own/ct/notes.txt": "a note",
         "own/study.h5ad": "HDF",
         "own/sets.gmt": "A\tdescription\tG1\tG2\nB\tdescription\tG2\n",
+        "own/counts.csv": "sample,count\nA,2\nB,3\n",
         "own/reads.fq": "@read\nAC\n+\nII\n",
         "own/abundance.biom": "{}",
         "own/filtered/barcodes.tsv.gz": "gz",
@@ -671,6 +673,58 @@ describe("charts of named scientific tables", () => {
         expect(result).toMatchObject({ shown: true, views: [{ path: "sets.gmt", facts: { rows: { file: 3, shown: 3 } } }] });
         expect(emitted).toMatchObject([{ type: "data-presentation" }]);
         expect(readToolResultImages(result)).toHaveLength(1);
+    });
+
+    it.each([
+        [{ ...view, sheet: "Other" }, 'the file has no table "Other"; its tables are "Sets"'],
+        [{ ...view, chart: { ...view.chart, x: "member" } }, 'the table lacks "member"; its columns are "set", "gene"'],
+    ])("refuses an invalid chart of a GMT file that is open (%j)", async (invalid, reason) => {
+        const { ask } = reader(memberships);
+        const tool = createShowTool({
+            pool: NO_REGIONS,
+            workspaceFs: projectFiles(root),
+            resolveAsset: resolveReportAssetFromInstallation,
+            askDataReader: ask,
+        });
+        const { ctx, emitted } = makeToolContext();
+        const messages = messageWith({ kind: "table", source: { path: "/analysis-001/sets.gmt" } });
+        const result = (await tool.execute(tool.inputSchema.parse({ views: [{ view: invalid }] }), { ...ctx, messages }))._unsafeUnwrap();
+        expect(result).toHaveProperty("shown", false);
+        expect(result).toHaveProperty("reason", expect.stringContaining(`/analysis-001/sets.gmt: ${reason}`));
+        expect(emitted).toEqual([]);
+    });
+
+    it("draws an independent chart while a reader request is pending", async () => {
+        const requested = Promise.withResolvers<undefined>();
+        const release = Promise.withResolvers<undefined>();
+        const tool = createLookTool({
+            pool: NO_REGIONS,
+            workspaceFs: projectFiles(root),
+            resolveAsset: resolveReportAssetFromInstallation,
+            askDataReader: (_session, question) =>
+                new ResultAsync(
+                    (async () => {
+                        requested.resolve(undefined);
+                        await release.promise;
+                        return memberships(question);
+                    })(),
+                ),
+            readerOpts: QUICK,
+        });
+        const { ctx } = makeToolContext();
+        const pending = tool.execute(tool.inputSchema.parse({ view }), ctx);
+        const independent = { kind: "table", path: "counts.csv", chart: { type: "bar", x: "sample", y: "count" } };
+        try {
+            const drawn = await within(
+                2_500,
+                requested.promise.then(() => look(independent, undefined)),
+            );
+            if (drawn === undefined) throw new Error("the independent chart did not finish while the reader request was pending");
+            expect(drawn.result).toMatchObject({ outcome: "looked", facts: { rows: { shown: 2 } } });
+        } finally {
+            release.resolve(undefined);
+            expect((await pending)._unsafeUnwrap()).toMatchObject({ outcome: "looked" });
+        }
     });
 
     it("reports the FASTQ sample for a named table", async () => {

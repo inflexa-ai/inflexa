@@ -16,6 +16,7 @@ Scientists need to see the membership, abundance, and read quality in their file
 
 - `data-reader-tables`: Named science tables and bounded reads.
 - `view-look`: Draw a chart from the reader's named rows.
+- `script-tools`: Report the read sample in FASTQ measurements.
 
 ## Impact
 

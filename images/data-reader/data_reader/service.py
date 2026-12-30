@@ -48,7 +48,7 @@ STATUS: dict[Code, int] = {
 _CELL_FORMATS = ("h5ad", "h5mu", "loom", "10x", "h5seurat", "rds", "rdata", "10x-folder", "fcs")
 _IMAGE_FORMATS = ("ome-tiff", "tiff", "imagej", "svs", "ndpi", "czi", "nd2", "lif", "mrxs", "lsm", "qptiff", "leica-scn", "biorad-scn")
 _RUN_FORMATS = ("thermo-raw", "mzml", "mzxml", "mgf")
-_TABLE_FORMATS = ("xlsx", "xlsb", "xls", "ods", "sas7bdat", "xpt", "sav", "dta", "parquet", "csv")
+_TABLE_FORMATS = ("xlsx", "xlsb", "xls", "ods", "sas7bdat", "xpt", "sav", "dta", "parquet", "csv", "gmt", "biom", "fastq")
 _FORMATS = (*_CELL_FORMATS, *_IMAGE_FORMATS, *_RUN_FORMATS, *_TABLE_FORMATS, "cool", "mcool", "bam", "vcf", "nifti", "dicom")
 # The first ending that fits a name gives its format.
 _ENDINGS = {
@@ -66,6 +66,9 @@ _ENDINGS = {
     ".nii": "nifti",
     ".nii.gz": "nifti",
     ".dcm": "dicom",
+    ".fq": "fastq",
+    ".fq.gz": "fastq",
+    ".fastq.gz": "fastq",
     **{f".{name}": name for name in _FORMATS},
 }
 _LAYOUTS = ("by_cell", "by_feature", "dense", "none", "tiles", "strips", "planes", "made")

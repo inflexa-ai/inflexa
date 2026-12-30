@@ -12,7 +12,8 @@ Use the named table protocol for GMT, BIOM 1.0 JSON, and FASTQ. Use the existing
 
 - Decode each supported file into named tables with stable column names. Use the existing table row encoder and aggregation engine.
 - Bound source bytes, the number of derived rows, and the length of records. Scan at most the first 100,000 FASTQ reads and report the size of the sample.
-- Select a named table with `View.sheet`. Page for all the typed rows that the chart uses. Refuse an incomplete input or an input that exceeds the drawing budgets. Carry the FASTQ sample metadata in the chart facts. The app lane reads the same optional field in the reader facts.
+- Select a named table with `View.sheet`. Page for all the typed rows that the chart uses before it takes a drawing slot. Refuse an incomplete input or an input that exceeds the drawing budgets.
+- Carry the FASTQ sample metadata in the chart facts and the output of `measure_rows`. The app lane reads the same optional field in the reader facts.
 
 ## Risks / Trade-offs
 

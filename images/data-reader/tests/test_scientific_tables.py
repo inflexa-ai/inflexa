@@ -31,6 +31,7 @@ def test_gmt_demo(reader: Reader, host: Host) -> None:
         "viewer": "table",
         "tables": [{"name": "Sets", "rows": 27, "columns": [{"name": "set", "kind": "text"}, {"name": "gene", "kind": "text"}]}],
     }
+    reader.logged(format="gmt", result="ok")
     assert rows(reader, grant, "Sets", [1, 0], first=9, count=2).json == {
         "from": 9,
         "count": 2,
@@ -47,11 +48,17 @@ def test_gmt_deduplicates_memberships(reader: Reader, host: Host) -> None:
     assert rows(reader, grant, "Sets", [2]).refusal == (404, "not_found")
 
 
+def test_gmt_ignores_empty_gene_fields(reader: Reader, host: Host) -> None:
+    grant = put(host, "padded.gmt", b"Set\tdescription\tGene1\t\tGene2\t\n")
+    assert rows(reader, grant, "Sets", [0, 1]).json["columns"] == [["Set", "Set"], ["Gene1", "Gene2"]]
+
+
 def test_biom_demo(reader: Reader, host: Host) -> None:
     name = "abundance.biom"
     copyfile(DEMO / name, host.folder / name)
     grant = host.grant(name)
     answer = reader.read(grant, "facts").json
+    reader.logged(format="biom", result="ok")
     assert [(table["name"], table["rows"]) for table in answer["tables"]] == [("Abundance", 48), ("Taxa", 8), ("Samples", 6)]
     assert rows(reader, grant, "Abundance", [0, 1, 2], count=2).json["columns"] == [["Taxon_A", "Taxon_A"], ["S01", "S02"], [50, 29]]
     assert rows(reader, grant, "Taxa", [0], count=1).json["columns"] == [["Taxon_A"]]
@@ -67,11 +74,46 @@ def test_dense_biom_keeps_ids_with_zero_counts(reader: Reader, host: Host) -> No
     assert rows(reader, grant, "Samples", [0]).json["columns"] == [["S1", "S2"]]
 
 
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"data": [[0, 0, -1]]},
+        {"data": [[0, 0, float("inf")]]},
+        {"data": [[0, 0, 1], [0, 0, 2]]},
+        {"shape": [2, 1], "rows": [{"id": "T"}, {"id": "T"}]},
+    ],
+)
+def test_biom_requires_a_valid_matrix(reader: Reader, host: Host, changes: dict[str, object]) -> None:
+    data = {"matrix_type": "sparse", "shape": [1, 1], "rows": [{"id": "T"}], "columns": [{"id": "S"}], "data": [[0, 0, 1]], **changes}
+    assert reader.read(put(host, "invalid.biom", json.dumps(data).encode()), "facts").refusal == (422, "unsupported")
+
+
+def test_biom_requires_utf8_ids(reader: Reader, host: Host) -> None:
+    data = {"matrix_type": "sparse", "shape": [1, 1], "rows": [{"id": "\ud800"}], "columns": [{"id": "S"}], "data": [[0, 0, 1]]}
+    assert reader.read(put(host, "invalid-id.biom", json.dumps(data).encode()), "facts").refusal == (422, "unsupported")
+
+
+@pytest.mark.parametrize("layout", ["dense", "sparse"])
+def test_biom_matrix_limit(reader: Reader, host: Host, layout: str) -> None:
+    width = 500
+    height = SCIENCE_TABLE_ROWS // width + 1
+    entries = [[1] * width] * height if layout == "dense" else [[*divmod(at, width), 1] for at in range(SCIENCE_TABLE_ROWS + 1)]
+    data = {
+        "matrix_type": layout,
+        "shape": [height, width],
+        "rows": [{"id": str(at)} for at in range(height)],
+        "columns": [{"id": str(at)} for at in range(width)],
+        "data": entries,
+    }
+    assert reader.read(put(host, "large-matrix.biom", json.dumps(data).encode()), "facts").refusal == (422, "too-large")
+
+
 def test_fastq_demo(reader: Reader, host: Host) -> None:
     name = "reads.fastq.gz"
     copyfile(DEMO / name, host.folder / name)
     grant = host.grant(name)
     facts = reader.read(grant, "facts").json
+    reader.logged(format="fastq", result="ok")
     assert facts["readSample"] == {"count": 400, "truncated": False}
     assert [table["name"] for table in facts["tables"]] == ["Quality by position", "Read length", "GC", "Duplicates"]
     assert rows(reader, grant, "Quality by position", list(range(6)), count=1).json["columns"] == [[1], [400], [36.7], [36], [37], [38]]
@@ -87,6 +129,32 @@ def test_fastq_with_no_called_bases_and_variable_lengths(reader: Reader, host: H
     assert rows(reader, grant, "GC", [0, 1]).json["columns"] == [[100], [1]]
 
 
+def test_fastq_counts_empty_reads(reader: Reader, host: Host) -> None:
+    grant = put(host, "trimmed.fastq", b"@a\n\n+\n\n@b\nA\n+\nI\n@c\n\n+\n\n")
+    assert reader.read(grant, "facts").json["readSample"] == {"count": 3, "truncated": False}
+    assert rows(reader, grant, "Read length", [0, 1]).json["columns"] == [[0, 1], [2, 1]]
+    assert rows(reader, grant, "Quality by position", [0, 1]).json["columns"] == [[1], [1]]
+    assert rows(reader, grant, "GC", [0, 1]).json["columns"] == [[0], [1]]
+    assert rows(reader, grant, "Duplicates", [0, 1]).json["columns"] == [[1, 2], [1, 1]]
+
+
+def test_fastq_counts_a_dot_as_an_uncalled_base(reader: Reader, host: Host) -> None:
+    grant = put(host, "uncalled.fastq", b"@a\nG.\n+\nII\n")
+    assert rows(reader, grant, "Read length", [0, 1]).json["columns"] == [[2], [1]]
+    assert rows(reader, grant, "GC", [0, 1]).json["columns"] == [[100], [1]]
+
+
+def test_fastq_accepts_blank_final_lines(reader: Reader, host: Host) -> None:
+    grant = put(host, "padded.fastq", b"@a\nG\n+\nI\n\n\r\n")
+    assert reader.read(grant, "facts").json["readSample"] == {"count": 1, "truncated": False}
+
+
+def test_fastq_interpolates_quartiles_and_rounds_gc_ties_up(reader: Reader, host: Host) -> None:
+    grant = put(host, "statistics.fq", b"@a\n" + b"G" + b"A" * 7 + b"\n+\n" + b"!" * 8 + b'\n@b\nN\n+\n"\n')
+    assert rows(reader, grant, "Quality by position", list(range(6)), count=1).json["columns"] == [[1], [2], [0.5], [0.25], [0.5], [0.75]]
+    assert rows(reader, grant, "GC", [0, 1]).json["columns"] == [[13], [1]]
+
+
 @pytest.mark.parametrize(
     ("name", "data"),
     [
@@ -94,6 +162,8 @@ def test_fastq_with_no_called_bases_and_variable_lengths(reader: Reader, host: H
         ("bad.biom", b'{"matrix_type":"sparse","shape":[1,1],"rows":[{"id":"T"}],"columns":[{"id":"S"}],"data":[[1,0,1]]}'),
         ("bad.fastq", b"@read\nAC\n+\nI\n"),
         ("cut.fq", b"@read\nAC\n+\n"),
+        ("cut-empty.fq", b"@read\n\n+\n"),
+        ("inside.fq", b"@a\nG\n+\nI\n\n@b\nA\n+\nI\n"),
         ("cut.fastq.gz", gzip.compress(b"@read\nAC\n+\nII\n")[:-4]),
     ],
 )
@@ -120,7 +190,7 @@ def test_fastq_line_limit(reader: Reader, host: Host) -> None:
 
 @pytest.mark.parametrize("extra", [0, 1])
 def test_fastq_read_limit(reader: Reader, host: Host, extra: int) -> None:
-    grant = put(host, "many.fastq.gz", gzip.compress(b"@read\nA\n+\nI\n" * (FASTQ_READS + extra)))
+    grant = put(host, "many.fastq.gz", gzip.compress(b"@read\nA\n+\nI\n" * (FASTQ_READS + extra) + b"\n"))
     facts = reader.read(grant, "facts").json
     assert facts["readSample"] == {"count": FASTQ_READS, "truncated": extra == 1}
 
