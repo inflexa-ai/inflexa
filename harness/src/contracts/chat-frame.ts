@@ -264,6 +264,8 @@ function applyPartFrame(parts: MessagePart[], frame: Exclude<ChatFrame, FinishEv
         case "text-superseded":
             return removeSupersededText(parts, frame);
         case "tool-started":
+            // A step emits `tool-started` at-least-once across crash replay; ignore duplicates by id so a finished part stays intact.
+            if (parts.some((p) => p.type === "tool-call" && p.toolCallId === frame.toolUseId)) return parts;
             return [
                 ...parts,
                 {

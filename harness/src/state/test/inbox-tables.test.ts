@@ -38,6 +38,13 @@ describe("the tables of the inbox and of the background calls", () => {
     });
 
     it("sweeps through the index of the live calls, and reads no terminal row", async () => {
+        const { rows: indexes } = await pool.query<{ indexname: string }>(
+            `SELECT indexname FROM pg_indexes
+              WHERE schemaname = current_schema() AND tablename = 'cortex_background_calls'
+                AND indexname IN ('idx_cortex_background_calls_live', 'idx_cortex_background_calls_live_thread')`,
+        );
+        expect(indexes.map((row) => row.indexname)).toEqual(["idx_cortex_background_calls_live_thread"]);
+
         await pool.query(
             `INSERT INTO cortex_background_calls (call_id, short_id, thread_id, turn_id, tool_call_id, tool, class, state, executor_id, incarnation, lease_expires_at)
              SELECT 'old-' || g, 'o' || g, 't-old', 'turn', 'c', 'lookup', 'memory', (ARRAY['done', 'canceled', 'interrupted', 'failed'])[1 + g % 4],

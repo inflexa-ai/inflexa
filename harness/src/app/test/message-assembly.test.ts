@@ -175,6 +175,38 @@ describe("assembleMessages", () => {
         expect(seenInputs[0]?.userMessage).not.toContain("AKIAIOSFODNN7EXAMPLE");
     });
 
+    test("keeps user input free of credentials after character normalization", async () => {
+        const seenInputs: MemoryReadTurnInput[] = [];
+        const { userMessage } = await assembleMessages({
+            threadId: "t",
+            threadType: "conversation",
+            analysisId: "a",
+            userId: "user-1",
+            userInput: "my key is AKIA\u0000IOSFODNN7EXAMPLE keep it safe",
+            rosterContext: ROSTER,
+            history: stubHistory([]),
+            memory: stubMemory({ onReadTurn: (input) => seenInputs.push(input) }),
+        });
+        expect(userMessage.content).toBe("my key is [REDACTED: AWS Access Key] keep it safe");
+        expect(seenInputs[0]?.userMessage).toBe("my key is [REDACTED: AWS Access Key] keep it safe");
+    });
+
+    test("keeps user input free of credentials across normalization", async () => {
+        const seenInputs: MemoryReadTurnInput[] = [];
+        const { userMessage } = await assembleMessages({
+            threadId: "t",
+            threadType: "conversation",
+            analysisId: "a",
+            userId: "user-1",
+            userInput: "prefix\u0007AKIAIOSFODNN7EXAMPLE suffix",
+            rosterContext: ROSTER,
+            history: stubHistory([]),
+            memory: stubMemory({ onReadTurn: (input) => seenInputs.push(input) }),
+        });
+        expect(userMessage.content).toBe("prefix[REDACTED: AWS Access Key] suffix");
+        expect(seenInputs[0]?.userMessage).toBe("prefix[REDACTED: AWS Access Key] suffix");
+    });
+
     test("does NOT redact a 40-mer in the user input", async () => {
         const fortyMer = "ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT";
         expect(fortyMer.length).toBe(40);

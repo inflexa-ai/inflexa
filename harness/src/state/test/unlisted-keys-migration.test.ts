@@ -94,7 +94,7 @@ describe("the migration of the keys of the files that left", () => {
     });
 
     it("changes nothing on a second run", async () => {
-        await pool.query("DELETE FROM cortex_migration WHERE name = $1", [MIGRATION]);
+        await pool.query("DELETE FROM cortex_migration WHERE name >= $1", [MIGRATION]);
 
         await initCortexState(pool);
 

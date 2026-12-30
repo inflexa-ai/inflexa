@@ -319,6 +319,26 @@ describe("applyChatFrame", () => {
         });
     });
 
+    test("keeps one tool-call part when tool-started replays before or after tool-finished", () => {
+        const { messages } = applyMany(
+            [],
+            [
+                { type: "tool-started", toolUseId: "tu_1", name: "searchGene", source: SOURCE },
+                { type: "tool-started", toolUseId: "tu_1", name: "searchGene", source: SOURCE },
+                { type: "tool-finished", toolUseId: "tu_1", name: "searchGene", outcome: "ok", source: SOURCE },
+                { type: "tool-started", toolUseId: "tu_1", name: "searchGene", source: SOURCE },
+            ],
+        );
+        expect(presentAt(messages, 0).parts).toEqual([
+            {
+                type: "tool-call",
+                toolCallId: "tu_1",
+                toolName: "searchGene",
+                outcome: "ok",
+            },
+        ]);
+    });
+
     test("stamps the duration of tool-finished on the tool-call part", () => {
         const { messages } = applyMany(
             [],

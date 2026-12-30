@@ -225,6 +225,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261228120000_keep_the_provenance_events",
             "20261229120000_remember_the_purged_analyses",
             "20261230090000_ask_about_the_files_that_left",
+            "20261231090000_drop_the_unused_live_background_calls_index",
         ]);
     }, 20_000);
 });

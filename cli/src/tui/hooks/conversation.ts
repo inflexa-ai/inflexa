@@ -570,6 +570,7 @@ export function applyServerFrame(frame: ChatFrame): void {
             applyFrame(frame);
             return;
         case "tool-started":
+            if (assistantId !== null && turnToolCall(assistantId, frame.toolUseId) !== undefined) return;
             openTools.set(frame.toolUseId, Date.now());
             // A new call starts with no innermost agent known, so the depth bar drops. Without this
             // reset the first call's deepest nesting would gate every later call's activity line.

@@ -212,12 +212,13 @@ function generationHeld(generation: string): string {
 /**
  * The write of one page of the words of the steps: `$1` the analysis, `$2` its project, `$3` the rows. One statement
  * reads the key of each output under the lock of its row, and it writes on the key, else on the output.
+ * The array gives the planner a page-sized index condition when it lacks statistics for the outputs.
  */
 const UPSERT_STEP_WORDS = `WITH ${RECORD_OF_ANALYSIS},
     input AS (SELECT * FROM json_to_recordset($3::json) AS r(path text, ${WORD_RECORD})),
     held AS (
         SELECT o.path, o.file_key FROM cortex_outputs o
-        WHERE o.analysis_id = $1 AND o.path IN (SELECT path FROM input)
+        WHERE o.analysis_id = $1 AND o.path = ANY(ARRAY(SELECT path FROM input))
         ORDER BY o.path FOR NO KEY UPDATE),
     keyed AS (
         INSERT INTO cortex_file_notes AS n (file_key, analysis_id, ${WORD_FIELDS.join(", ")}, embedding)

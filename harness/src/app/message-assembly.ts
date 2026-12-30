@@ -231,7 +231,7 @@ export async function assembleMessages(args: AssembleMessagesArgs): Promise<Asse
 
 /** The user input as the message of the turn. Sanitization applies one time, here, to the new user input only. */
 export function sanitizedUserMessage(userInput: string): ModelMessage {
-    return { role: "user", content: normalizeUnicode(redactSecrets(userInput)) };
+    return { role: "user", content: redactSecrets(normalizeUnicode(redactSecrets(userInput))) };
 }
 
 /** The view of the thread before the turn, with a not-run result for each stored call that has no result. */
