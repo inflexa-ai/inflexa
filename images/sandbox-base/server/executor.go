@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -87,10 +88,11 @@ type resourceUsage struct {
 }
 
 type provenancePayload struct {
-	Disabled bool              `json:"disabled,omitempty"`
-	Reads    []ProvenanceEntry `json:"reads,omitempty"`
-	Writes   []ProvenanceEntry `json:"writes,omitempty"`
-	Deletes  []ProvenanceEntry `json:"deletes,omitempty"`
+	Disabled  bool              `json:"disabled,omitempty"`
+	Truncated bool              `json:"truncated,omitempty"`
+	Reads     []ProvenanceEntry `json:"reads,omitempty"`
+	Writes    []ProvenanceEntry `json:"writes,omitempty"`
+	Deletes   []ProvenanceEntry `json:"deletes,omitempty"`
 }
 
 // execTempRoot holds the temporary directory of each exec.
@@ -280,10 +282,11 @@ func (e *executor) run(rootCtx context.Context, req execSubmitRequest, traceID s
 
 	provResult := provTracker.Stop()
 	prov := &provenancePayload{
-		Disabled: provenanceDisabled,
-		Reads:    provResult.Reads,
-		Writes:   provResult.Writes,
-		Deletes:  provResult.Deletes,
+		Disabled:  provenanceDisabled,
+		Truncated: provResult.Incomplete,
+		Reads:     provResult.Reads,
+		Writes:    provResult.Writes,
+		Deletes:   provResult.Deletes,
 	}
 
 	stdout := stdoutBuilder.String()
@@ -583,17 +586,23 @@ func trimPartialRune(s string) string {
 	return s
 }
 
-// capturePipe reads a sub-process pipe line-by-line into builder, emits the
-// debug-level per-line log if SANDBOX_LOG_LEVEL=debug, and tees stderr lines
-// into the ring buffer if provided.
+// maxCapturedLineBytes caps how much of one line goes into the stderr ring
+// buffer and debug log. Larger lines still stream through capturingBuilder.
+const maxCapturedLineBytes = 1024 * 1024
+
+// capturePipe reads a sub-process pipe into builder without stopping on long
+// lines, emits the debug-level per-line log if SANDBOX_LOG_LEVEL=debug, and
+// tees stderr lines into the ring buffer if provided.
 func capturePipe(pipe io.ReadCloser, kind, traceID, execID string, pid int, builder *capturingBuilder, stderrBuf *stderrRingBuffer, stderrBufMu *sync.Mutex, wg *sync.WaitGroup) {
 	defer wg.Done()
-	scanner := bufio.NewScanner(pipe)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
-		// SAFETY: capturingBuilder writes only to a strings.Builder, whose Write always returns a nil error.
-		_, _ = builder.Write([]byte(line + "\n"))
+	reader := bufio.NewReaderSize(pipe, 64*1024)
+	var lineBuf []byte
+	lineTruncated := false
+	flushLine := func() {
+		line := strings.TrimSuffix(string(lineBuf), "\r")
+		if lineTruncated {
+			line = trimPartialRune(line) + " [truncated]"
+		}
 		if stderrBuf != nil {
 			stderrBufMu.Lock()
 			stderrBuf.add(line)
@@ -606,9 +615,42 @@ func capturePipe(pipe io.ReadCloser, kind, traceID, execID string, pid int, buil
 				TraceID: traceID, ExecID: execID, PID: pid, Data: line + "\n",
 			})
 		}
+		lineBuf = lineBuf[:0]
+		lineTruncated = false
 	}
-	if err := scanner.Err(); err != nil {
-		log.Printf("[sandbox-server] %s scanner error for exec %s pid %d: %v", kind, execID, pid, err)
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		if len(chunk) > 0 {
+			// SAFETY: capturingBuilder writes only to a strings.Builder, whose Write always returns a nil error.
+			_, _ = builder.Write(chunk)
+			content := chunk
+			if err == nil {
+				content = bytes.TrimSuffix(content, []byte{'\n'})
+			}
+			if room := maxCapturedLineBytes - len(lineBuf); room > 0 {
+				take := min(len(content), room)
+				lineBuf = append(lineBuf, content[:take]...)
+				if take < len(content) {
+					lineTruncated = true
+				}
+			} else if len(content) > 0 {
+				lineTruncated = true
+			}
+		}
+		if err == nil {
+			flushLine()
+			continue
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if len(lineBuf) > 0 || lineTruncated {
+			flushLine()
+		}
+		if !errors.Is(err, io.EOF) {
+			log.Printf("[sandbox-server] %s read error for exec %s pid %d: %v", kind, execID, pid, err)
+		}
+		return
 	}
 }
 

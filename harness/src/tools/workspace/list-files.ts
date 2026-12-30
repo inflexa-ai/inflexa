@@ -13,14 +13,14 @@ import { z } from "zod";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { Querier } from "../../state/db.js";
-import { downloadSourcesOf, projectFileOf } from "./download-sources.js";
+import { downloadFactsOf, projectFileOf } from "./download-sources.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { MAX_LIST_PAGE } from "../../workspace/host-files.js";
 import { withAnalysisId, type FromAnalysis } from "../../workspace/read-access.js";
 
 type ListedEntry =
     | { readonly name: string; readonly type: "directory" }
-    | { readonly name: string; readonly type: "file"; readonly size: number; readonly source?: string };
+    | { readonly name: string; readonly type: "file"; readonly size: number; readonly source?: string; readonly reason?: string };
 
 type ListFilesOutput =
     | {
@@ -55,7 +55,7 @@ export function createListFilesTool(fs: WorkspaceFilesystem, pool: Querier, work
             `command. It gives at most ${MAX_LIST_PAGE} entries, and \`more\` tells how to get the next ones. ` +
             "It does not recurse: a listing of '/project' gives the folder of each source and no file, and the data profile names the files below. Its scope is those roots and nothing else: it never reaches another directory, including the host process's " +
             "current working directory. Missing and out-of-scope paths return a data variant, not an error. A listing of another analysis carries " +
-            "`fromAnalysis`, and a file that a download gave carries its `source`. A relative path resolves against your working directory; a file that you did not make in this step has an absolute '/<analysisId>/...' path.",
+            "`fromAnalysis`, and a file that a download gave carries its `source` and the `reason` that the call gave for it. A relative path resolves against your working directory; a file that you did not make in this step has an absolute '/<analysisId>/...' path.",
         inputSchema: ListFilesInputSchema,
         view: {
             input: (input) => input,
@@ -68,13 +68,15 @@ export function createListFilesTool(fs: WorkspaceFilesystem, pool: Querier, work
             const result = unwrapOrThrow(await fs.list({ session: ctx.session, path, workingDir, cursor }));
             switch (result.kind) {
                 case "ok": {
-                    const sources = await downloadSourcesOf(
+                    const downloads = await downloadFactsOf(
                         pool,
                         result.entries.map((entry) => (entry.type === "file" ? projectFileOf(entry.file.target, entry.file.version) : undefined)),
                     );
-                    const entries = result.entries.map((entry, index): ListedEntry =>
-                        entry.type === "file" ? { name: entry.name, type: "file", size: entry.file.size, source: sources[index] } : entry,
-                    );
+                    const entries = result.entries.map((entry, index): ListedEntry => {
+                        if (entry.type !== "file") return entry;
+                        const download = downloads[index];
+                        return { name: entry.name, type: "file", size: entry.file.size, source: download?.source, reason: download?.reason };
+                    });
                     const more =
                         result.nextCursor === null
                             ? undefined

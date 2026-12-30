@@ -28,9 +28,13 @@ import {
     type AskStatus,
     type PendingAsk,
     type PendingByAnalysesInput,
+    type StoredAsk,
 } from "./queries.js";
 
-export type { AnswerOutcome, AskScopeOfRow, PendingAsk, PendingByAnalysesInput } from "./queries.js";
+export type { AnswerOutcome, AskScopeOfRow, PendingAsk, PendingByAnalysesInput, StoredAsk } from "./queries.js";
+
+/** Outcome of raising an ask: the stored ask and its status, or `mismatch` when an existing row for the id holds a different request or scope. */
+export type AskRaiseOutcome = { readonly kind: AskStatus | "mismatch"; readonly ask: StoredAsk };
 
 /** Construction deps: the harness application pool the ledger lives in. */
 export type AskGatewayDeps = {
@@ -57,9 +61,9 @@ export type AskGateway = {
     /**
      * Raise an ask under a known id, for a workflow that waits for the answer itself. A standing grant of the user,
      * in the analysis or in each analysis in the organization, settles it at once as `resolved`. Else the row waits as `pending`. A second
-     * raise of the same id changes nothing.
+     * raise of the same id changes nothing and returns the stored row, or `mismatch` if scope or request fields differ.
      */
-    raise(id: string, request: AskRequest, scope: AskScope): Promise<"granted" | "pending">;
+    raise(id: string, request: AskRequest, scope: AskScope): Promise<AskRaiseOutcome>;
     /** Mark a pending ask `expired`. */
     expire(id: string): Promise<void>;
     /** Mark a pending ask `aborted`. */
@@ -94,7 +98,7 @@ export const DEFAULT_SWEEP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export function createAskGateway(deps: AskGatewayDeps): AskGateway {
     const { pool } = deps;
 
-    async function raise(id: string, request: AskRequest, scope: AskScope): Promise<"granted" | "pending"> {
+    async function raise(id: string, request: AskRequest, scope: AskScope): Promise<AskRaiseOutcome> {
         const now = new Date().toISOString();
         const row: AskRow = {
             id,
@@ -112,12 +116,20 @@ export function createAskGateway(deps: AskGatewayDeps): AskGateway {
             workflowId: scope.workflowId ?? null,
             createdAt: now,
         };
-        if (unwrapOrThrow(await selectGrant(pool, scope.analysisId, scope.userId, scope.orgId, request.grantKey ?? request.command))) {
-            unwrapOrThrow(await insertGrantedAsk(pool, row, now));
-            return "granted";
-        }
-        unwrapOrThrow(await insertPendingAsk(pool, row));
-        return "pending";
+        const stored = unwrapOrThrow(await selectGrant(pool, scope.analysisId, scope.userId, scope.orgId, request.grantKey ?? request.command))
+            ? unwrapOrThrow(await insertGrantedAsk(pool, row, now))
+            : unwrapOrThrow(await insertPendingAsk(pool, row));
+        const matches =
+            stored.analysisId === row.analysisId &&
+            stored.userId === row.userId &&
+            (stored.orgId ?? "") === row.orgId &&
+            stored.workflowId === row.workflowId &&
+            stored.command === row.command &&
+            stored.detail === row.detail &&
+            (stored.grantKey ?? stored.command) === (row.grantKey ?? row.command) &&
+            (stored.grantScope ?? "analysis") === (row.grantScope ?? "analysis");
+        if (!matches) return { kind: "mismatch", ask: stored };
+        return { kind: stored.status, ask: stored };
     }
 
     async function expire(id: string): Promise<void> {

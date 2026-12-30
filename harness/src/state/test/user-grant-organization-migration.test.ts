@@ -59,8 +59,12 @@ describe("the migration of user grants into organizations", () => {
 
         expect(await grants()).toStrictEqual([{ ...local, org_id: "local" }]);
         const gateway = createAskGateway({ pool });
-        expect(await gateway.raise("local-ask", request, { analysisId: "local-analysis", userId: "local", orgId: "local" })).toBe("granted");
-        expect(await gateway.raise("hosted-ask", request, { analysisId: "hosted-analysis", userId: "user-1", orgId: "org-1" })).toBe("pending");
+        expect(await gateway.raise("local-ask", request, { analysisId: "local-analysis", userId: "local", orgId: "local" })).toMatchObject({
+            kind: "resolved",
+        });
+        expect(await gateway.raise("hosted-ask", request, { analysisId: "hosted-analysis", userId: "user-1", orgId: "org-1" })).toMatchObject({
+            kind: "pending",
+        });
         const { rows } = await pool.query("SELECT id, org_id FROM cortex_asks ORDER BY id");
         expect(rows).toEqual([
             { id: "hosted-ask", org_id: "org-1" },
@@ -94,7 +98,7 @@ describe("the migration of user grants into organizations", () => {
 
         const gateway = createAskGateway({ pool });
         const request: AskRequest = { title: "Download", command: "download", grantScope: "user" };
-        expect(await gateway.raise("empty-org-ask", request, { analysisId: "analysis-1", userId: "user-1", orgId: "" })).toBe("pending");
+        expect(await gateway.raise("empty-org-ask", request, { analysisId: "analysis-1", userId: "user-1", orgId: "" })).toMatchObject({ kind: "pending" });
         expect(await gateway.answer("empty-org-ask", { kind: "always" })).toBe("applied");
 
         const { rows } = await pool.query("SELECT org_id, status, reply FROM cortex_asks WHERE id = 'empty-org-ask'");

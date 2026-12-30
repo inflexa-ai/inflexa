@@ -47,12 +47,20 @@ export function lockThreadEvents(client: TransactionQuerier, threadIds: readonly
 /**
  * One statement that runs a change and sends the signal of each thread that it changed, thus the signal commits with
  * the change. `change` is an INSERT, an UPDATE, or a DELETE with no RETURNING clause, of a table with a `thread_id`.
+ * When the caller requests columns from the change, a left join also returns changed rows that have no thread to signal.
  */
-export function withThreadSignalSql(change: string, kind: ThreadEventKind): string {
-    return `WITH changed AS (${change} RETURNING thread_id),
+export function withThreadSignalSql(change: string, kind: ThreadEventKind, returning?: string): string {
+    const changedColumns = returning === undefined ? "thread_id" : `thread_id, ${returning}`;
+    const notify = `pg_notify('${SIGNAL_CHANNEL}', sent.target)`;
+    const result =
+        returning === undefined
+            ? `SELECT ${notify} FROM sent`
+            : `SELECT changed.*, CASE WHEN sent.target IS NOT NULL THEN ${notify} END
+                 FROM changed LEFT JOIN sent ON sent.target = 'thread:' || changed.thread_id`;
+    return `WITH changed AS (${change} RETURNING ${changedColumns}),
        sent AS (INSERT INTO cortex_signals (target, kind, payload)
                 SELECT DISTINCT 'thread:' || thread_id, '${kind}', 'null'::jsonb FROM changed WHERE thread_id IS NOT NULL RETURNING target)
-  SELECT pg_notify('${SIGNAL_CHANNEL}', target) FROM sent`;
+  ${result}`;
 }
 
 /** Send the signal of each thread that changed, in the transaction of the change. */

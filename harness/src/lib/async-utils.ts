@@ -4,7 +4,8 @@
 
 import { setTimeout as timerSleep } from "node:timers/promises";
 
-import PQueue from "p-queue";
+import { errorOf } from "./thrown.js";
+import { textOf } from "./unknown-text.js";
 
 /** Promise-based delay. */
 export function sleep(ms: number): Promise<void> {
@@ -30,12 +31,50 @@ export async function within<T>(ms: number, work: PromiseLike<T>, end?: AbortSig
  * The input is an array of thunks and not an array of promises, because a promise is already running when
  * it is made, and a cap over a set of started promises caps nothing.
  *
- * `concurrency` must be a number at or above 1. p-queue throws a `TypeError` for any other value.
+ * `concurrency` must be an integer at or above 1, or `Infinity`. Any other value throws a `TypeError`.
  *
- * The failure behavior is that of `Promise.all`. The first rejection rejects the whole call, and each
- * task that the queue already started still runs to completion.
+ * The failure behavior is that of `Promise.all`. The first rejection rejects the whole call, no
+ * queued task starts after it, and each task that already started still runs to completion.
  */
 export function allWithConcurrency<R>(tasks: ReadonlyArray<() => R | PromiseLike<R>>, concurrency: number): Promise<Awaited<R>[]> {
-    const queue = new PQueue({ concurrency });
-    return Promise.all(tasks.map((task) => queue.add(task)));
+    if (!((Number.isInteger(concurrency) || concurrency === Number.POSITIVE_INFINITY) && concurrency >= 1)) {
+        throw new TypeError(`Expected concurrency to be an integer from 1 and up (or Infinity), got ${concurrency}`);
+    }
+    const results = new Array<Awaited<R>>(tasks.length);
+    if (tasks.length === 0) return Promise.resolve(results);
+    let next = 0;
+    let done = 0;
+    const state = { failed: false };
+    const settled = Promise.withResolvers<Awaited<R>[]>();
+    const finish = (): void => {
+        if (!state.failed && done === tasks.length) settled.resolve(results);
+    };
+    const fail = (cause: unknown): void => {
+        if (state.failed) return;
+        state.failed = true;
+        settled.reject(errorOf(cause) ?? new Error(textOf(cause), { cause }));
+    };
+    const workers = Math.min(concurrency, tasks.length);
+    const run = async (): Promise<void> => {
+        while (!state.failed && next < tasks.length) {
+            const index = next;
+            next += 1;
+            const task = tasks[index];
+            if (task === undefined) {
+                done += 1;
+                finish();
+                continue;
+            }
+            try {
+                results[index] = await task();
+            } catch (cause) {
+                fail(cause);
+                return;
+            }
+            done += 1;
+            finish();
+        }
+    };
+    for (let i = 0; i < workers; i += 1) void run();
+    return settled.promise;
 }

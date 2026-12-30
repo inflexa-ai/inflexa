@@ -168,6 +168,8 @@ export type InputScanManifest = {
     readonly truncated: boolean;
     /** The ceiling that bound, when `truncated`. */
     readonly scanLimit?: number;
+    /** Which bound stopped the walk when `truncated`. */
+    readonly scanLimitKind?: "files" | "pages";
     /** True when the shape list itself was capped; the remainder is folded into `unstructured`. */
     readonly shapesTruncated: boolean;
     readonly formats: readonly FormatCount[];

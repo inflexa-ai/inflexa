@@ -30,7 +30,7 @@ import {
 } from "../../workspace/file-search.js";
 import { withAnalysisId, type FromAnalysis, type ReadAccess } from "../../workspace/read-access.js";
 import { defineTool, type Tool } from "../define-tool.js";
-import { downloadSourcesOf, projectFileOf } from "./download-sources.js";
+import { downloadFactsOf, projectFileOf, type DownloadFact } from "./download-sources.js";
 
 /** The facts of a hit that stands for more than one file. */
 export type WorkspaceSearchFacts =
@@ -66,6 +66,8 @@ export type WorkspaceSearchHit = {
     readonly format?: string;
     /** Where a downloaded file came from. */
     readonly source?: string;
+    /** The reason stored when the file was downloaded. */
+    readonly reason?: string;
     /** Present on a hit of another analysis. */
     readonly fromAnalysis?: FromAnalysis;
     readonly facts?: WorkspaceSearchFacts;
@@ -115,7 +117,7 @@ function factsOf({ facts, shape }: FileHit): WorkspaceSearchFacts | undefined {
     return facts.kind === "group" ? { name: facts.name, pathPattern: facts.pattern, count: facts.files } : { name: facts.name, seenIn: facts.seenIn };
 }
 
-function hitView({ hit, target }: ReadableFileHit, source: string | undefined): WorkspaceSearchHit {
+function hitView({ hit, target }: ReadableFileHit, download: DownloadFact | undefined): WorkspaceSearchHit {
     const place: Pick<WorkspaceSearchHit, "path" | "pattern" | "analysisId" | "indexRootId"> = !isPattern(hit)
         ? { path: target.canonical }
         : hit.owner.kind === "analysis"
@@ -136,7 +138,8 @@ function hitView({ hit, target }: ReadableFileHit, source: string | undefined): 
         sizeBytes: hit.sizeBytes ?? undefined,
         dataType: hit.kind ?? undefined,
         format: hit.format ?? undefined,
-        source,
+        source: download?.source,
+        reason: download?.reason,
         fromAnalysis: target.fromAnalysis,
         facts: factsOf(hit),
     };
@@ -152,11 +155,11 @@ export function createWorkspaceSearchTool(
 ): Tool<z.infer<typeof WorkspaceSearchInputSchema>, WorkspaceSearchOutput> {
     const logger = (opts.logger ?? createNoopLogger()).named("workspace-search");
     const viewsOf = async (hits: readonly ReadableFileHit[]): Promise<WorkspaceSearchHit[]> => {
-        const sources = await downloadSourcesOf(
+        const downloads = await downloadFactsOf(
             pool,
             hits.map(({ hit, target }) => (hit.version === null ? undefined : projectFileOf(target, hit.version))),
         );
-        return hits.map((readable, index) => hitView(readable, sources[index]));
+        return hits.map((readable, index) => hitView(readable, downloads[index]));
     };
     return defineTool({
         id: "workspace_search",
@@ -166,7 +169,7 @@ export function createWorkspaceSearchTool(
             "First come the files that hold each word of the query in the name, the path, a column name, or the description, and `why` says where each word is. Then come the nearest descriptions by meaning, with no `why`. When there are more of both than `limit`, each kind gets half of the places. The search gives only the nearest matches by meaning, thus there can be few or none. " +
             "Each hit gives the facts of a file: its description, type, size, and the run and step that made it; read the file separately to see its contents. " +
             "`score` is the cosine similarity. Its scale depends on the embedding model, thus compare it only between the hits of one search, and judge a hit with no `why` by its description. " +
-            "A hit with `fromAnalysis` is an output of another analysis, and `source` names where a downloaded file came from. " +
+            "A hit with `fromAnalysis` is an output of another analysis, and `source` and `reason` describe a downloaded file. " +
             "A hit with a `path` is a file, or a dataset of many files when `facts` names a `dataset`. A hit without one is a pattern over many files (a group, a dimension): use its facts, then list the tree for its members. " +
             "`descriptionOf`: `group` means that the description speaks for all files of the group of this file. " +
             "`columnsReadFrom` names the one file of a group whose header was read: open another file of the group before you rely on its columns. " +

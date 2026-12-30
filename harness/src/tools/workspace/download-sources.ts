@@ -29,7 +29,12 @@ export async function downloadsOf(pool: Querier, files: readonly (VersionedProje
     });
 }
 
-/** The source of each file of {@link downloadsOf}, as a tool shows it. */
-export async function downloadSourcesOf(pool: Querier, files: readonly (VersionedProjectFile | undefined)[]): Promise<readonly (string | undefined)[]> {
-    return (await downloadsOf(pool, files)).map((download) => (download === undefined ? undefined : describeSource(download.source)));
+/** The source and stored reason of a downloaded project file, as a tool shows them. */
+export type DownloadFact = { readonly source: string; readonly reason?: string };
+
+/** The source and stored reason of each file of {@link downloadsOf}, as a tool shows them. */
+export async function downloadFactsOf(pool: Querier, files: readonly (VersionedProjectFile | undefined)[]): Promise<readonly (DownloadFact | undefined)[]> {
+    return (await downloadsOf(pool, files)).map((download) =>
+        download === undefined ? undefined : { source: describeSource(download.source), reason: download.reason ?? undefined },
+    );
 }

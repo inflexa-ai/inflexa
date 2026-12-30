@@ -21,6 +21,7 @@ import type { FileNote } from "../../../contracts/file-notes.js";
 import { replaceProfileNotes, setOutputGroups, upsertStepNotes, type NoteWrite, type ProfileNote } from "../../../state/file-notes.js";
 import type { FileHitType } from "../../../state/file-search.js";
 import { upsertListedFiles, type ListedFile } from "../../../state/listed-files.js";
+import { writeDownloads } from "../../../state/downloads.js";
 import { recordStoredFiles, setAnalysisProject, upsertStepOutputs, type OutputOf } from "../../../state/outputs.js";
 import type { OutputFolder, ProjectView, ProjectViewAsk, ReaderSession } from "../../../workspace/project-view.js";
 import { createReadAccess } from "../../../workspace/read-access.js";
@@ -489,6 +490,32 @@ describe("workspace_search over the view of the session", () => {
             { word: "de", place: "name", text: "de.csv" },
             { word: "padj", place: "column", text: "Padj" },
         ]);
+    });
+
+    it("includes the source and stored reason for a downloaded project file", async () => {
+        const url = "https://ftp.ensembl.org/pub/ref.fa.gz";
+        await driveFiles("src1", [{ path: "raw/ref.fa.gz" }]);
+        (
+            await writeDownloads(pool, [
+                {
+                    fileKey: "src1:raw/ref.fa.gz",
+                    indexRootId: "src1",
+                    path: "raw/ref.fa.gz",
+                    version: "v1",
+                    sizeBytes: 10,
+                    requestKey: url,
+                    requestPath: "raw/ref.fa.gz",
+                    requestFiles: 1,
+                    source: { kind: "url", url },
+                    analysisId: "B",
+                    reason: "Reference genome",
+                },
+            ])
+        )._unsafeUnwrap();
+
+        const hits = await search({ indexRoots: ["src1"] }, { query: "ref.fa.gz" });
+
+        expect(presentFirst(hits)).toMatchObject({ path: "/project/src1/raw/ref.fa.gz", source: url, reason: "Reference genome" });
     });
 });
 

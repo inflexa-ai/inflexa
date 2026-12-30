@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 
 import { countingQuerier } from "../../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../../__tests__/setup/postgres.js";
+import { SIGNAL_CHANNEL } from "../../../inbox/signals.js";
+import { signalTargetOfThread } from "../../../inbox/thread-events.js";
 import type { AskRequest } from "../contract.js";
 import { askPartOf, createAskGateway, type AskGateway, type AskScope } from "../gateway.js";
-import { abortPendingAsksOfRun, insertPendingAsk, type AskRow } from "../queries.js";
+import { abortPendingAsksOfRun, insertGrantedAsk, insertPendingAsk, selectAsk, type AskRow } from "../queries.js";
 import { uuidv7 } from "../uuidv7.js";
 
 const AskStateRowSchema = z.object({ status: z.string(), reply: z.json() });
@@ -46,9 +48,10 @@ async function raise(
     analysisId = "analysis-A",
     userId = USER_A,
     orgId = "org-1",
-): Promise<{ readonly id: string; readonly raised: "granted" | "pending" }> {
+): Promise<{ readonly id: string; readonly raised: "granted" | "pending" | "mismatch" | "rejected" | "aborted" | "expired" }> {
     const id = uuidv7();
-    return { id, raised: await gateway.raise(id, request, scope(analysisId, userId, orgId)) };
+    const outcome = await gateway.raise(id, request, scope(analysisId, userId, orgId));
+    return { id, raised: outcome.kind === "resolved" ? "granted" : outcome.kind };
 }
 
 /** A pool that answers every other member as the pool does, and answers `query` with `replacement`. */
@@ -67,6 +70,25 @@ function countingPoolOf(base: Pool): { pool: Pool; calls: () => number } {
     return { pool: poolWithQuery(base, replacement), calls: counted.calls };
 }
 
+function rowOf(id: string, analysisId: string, userId: string, createdAt: string): AskRow {
+    return {
+        id,
+        analysisId,
+        userId,
+        orgId: "org-1",
+        threadId: null,
+        runId: null,
+        stepId: null,
+        title: "t",
+        command: `c-${id}`,
+        detail: null,
+        grantKey: null,
+        grantScope: null,
+        workflowId: null,
+        createdAt,
+    };
+}
+
 async function selectRow(id: string): Promise<{ status: string; reply: unknown } | undefined> {
     const res = await pool.query({ text: `SELECT status, reply FROM cortex_asks WHERE id = $1`, values: [id] });
     const row: unknown = res.rows[0];
@@ -83,7 +105,14 @@ describe("createAskGateway — the raise of a turn", () => {
         const { id, raised } = await raise(REQUEST);
 
         expect(raised).toBe("pending");
-        expect(await gateway.raise(id, { ...REQUEST, command: "a different command" }, scope())).toBe("pending");
+        expect(await gateway.raise(id, { ...REQUEST, command: "a different command" }, scope())).toMatchObject({ kind: "mismatch" });
+        expect(await gateway.raise(id, REQUEST, scope("other-analysis"))).toMatchObject({ kind: "mismatch" });
+        expect(await gateway.raise(id, REQUEST, scope("analysis-A", USER_B))).toMatchObject({ kind: "mismatch" });
+        expect(await gateway.raise(id, REQUEST, scope("analysis-A", USER_A, "other-org"))).toMatchObject({ kind: "mismatch" });
+        expect(await gateway.raise(id, { ...REQUEST, detail: "other detail" }, scope())).toMatchObject({ kind: "mismatch" });
+        expect(await gateway.raise(id, { ...REQUEST, grantKey: "other-key" }, scope())).toMatchObject({ kind: "mismatch" });
+        expect(await gateway.raise(id, { ...REQUEST, grantScope: "user" }, scope())).toMatchObject({ kind: "mismatch" });
+        expect(await gateway.raise(id, REQUEST, { ...scope(), workflowId: "other-wf" })).toMatchObject({ kind: "mismatch" });
         expect(await countAsks()).toBe(1);
         expect((await gateway.pending()).map((ask) => [ask.id, ask.command])).toEqual([[id, REQUEST.command]]);
     });
@@ -178,12 +207,20 @@ describe("createAskGateway — standing grants", () => {
         expect(await countAsks(`WHERE status = 'resolved'`)).toBe(beforeResolved + 1);
     });
 
+    it("returns the stored status on replay when a standing grant arrives after a pending row exists", async () => {
+        const { id } = await raise(GRANTED);
+        await grant({ ...GRANTED, command: "other command", grantKey: GRANTED.command });
+
+        expect(await gateway.raise(id, GRANTED, scope())).toMatchObject({ kind: "pending" });
+        expect(await selectRow(id)).toMatchObject({ status: "pending" });
+    });
+
     it("keeps the grant across a simulated restart (fresh gateway, same pool)", async () => {
         await grant(GRANTED);
 
         const restarted = createAskGateway({ pool });
 
-        expect(await restarted.raise(uuidv7(), GRANTED, scope())).toBe("granted");
+        expect(await restarted.raise(uuidv7(), GRANTED, scope())).toMatchObject({ kind: "resolved", ask: { reply: { kind: "always" } } });
         expect(await restarted.pending()).toHaveLength(0);
     });
 
@@ -404,28 +441,158 @@ describe("createAskGateway — sweep", () => {
     });
 });
 
+describe("the insert of an ask", () => {
+    const CREATED_AT = "2026-10-01T10:00:00.000Z";
+    const RESOLVED_AT = "2026-10-01T10:05:00.000Z";
+    const ORIGINAL = { title: "Run a command", command: "rm -rf /tmp/scratch", detail: "irreversible" };
+    const CHANGED = { title: "Run another command", command: "ls /tmp", detail: null };
+
+    const original: AskRow = { ...rowOf("ask-1", "a1", "u1", CREATED_AT), ...ORIGINAL };
+    const changed: AskRow = { ...original, ...CHANGED };
+    const storedOf = (row: AskRow, status: "pending" | "resolved", reply: { kind: "always" } | null) => ({
+        status,
+        reply,
+        analysisId: row.analysisId,
+        userId: row.userId,
+        orgId: row.orgId,
+        workflowId: row.workflowId,
+        title: row.title,
+        command: row.command,
+        detail: row.detail,
+        grantKey: row.grantKey ?? row.command,
+        grantScope: row.grantScope,
+    });
+
+    async function askSignals(threadId: string): Promise<number> {
+        const res = await pool.query({
+            text: "SELECT count(*)::int AS n FROM cortex_signals WHERE target = $1 AND kind = 'ask'",
+            values: [signalTargetOfThread(threadId)],
+        });
+        return CountRowSchema.parse(res.rows[0]).n;
+    }
+
+    async function backendPid(client: PoolClient): Promise<number> {
+        const res = await client.query("SELECT pg_backend_pid() AS n");
+        return CountRowSchema.parse(res.rows[0]).n;
+    }
+
+    async function untilBlockedBy(blockedPid: number, blockerPid: number, timeoutMs = 3_000): Promise<void> {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            const res = await pool.query({
+                text: "SELECT 1 WHERE $2::int = ANY(pg_blocking_pids($1::int))",
+                values: [blockedPid, blockerPid],
+            });
+            if (res.rowCount === 1) return;
+            await Bun.sleep(10);
+        }
+        throw new Error(`backend ${blockedPid} did not wait for backend ${blockerPid} in ${timeoutMs} ms`);
+    }
+
+    it("gives a new pending ask in one statement", async () => {
+        const { querier, calls } = countingQuerier(pool);
+
+        expect((await insertPendingAsk(querier, original))._unsafeUnwrap()).toEqual(storedOf(original, "pending", null));
+        expect(calls()).toBe(1);
+    });
+
+    it("gives a new granted ask in one statement, with a null detail", async () => {
+        const { querier, calls } = countingQuerier(pool);
+
+        expect((await insertGrantedAsk(querier, changed, RESOLVED_AT))._unsafeUnwrap()).toEqual(storedOf(changed, "resolved", { kind: "always" }));
+        expect(calls()).toBe(1);
+    });
+
+    it("gives the original pending ask to a second pending insert of the id, in two statements", async () => {
+        (await insertPendingAsk(pool, original))._unsafeUnwrap();
+        const { querier, calls } = countingQuerier(pool);
+
+        expect((await insertPendingAsk(querier, changed))._unsafeUnwrap()).toEqual(storedOf(original, "pending", null));
+        expect(calls()).toBe(2);
+        expect(await countAsks()).toBe(1);
+    });
+
+    it("gives the original pending ask to a granted insert of the id, in two statements, and does not resolve it", async () => {
+        (await insertPendingAsk(pool, original))._unsafeUnwrap();
+        const { querier, calls } = countingQuerier(pool);
+
+        expect((await insertGrantedAsk(querier, changed, RESOLVED_AT))._unsafeUnwrap()).toEqual(storedOf(original, "pending", null));
+        expect(calls()).toBe(2);
+        expect(await selectRow(original.id)).toEqual({ status: "pending", reply: null });
+    });
+
+    it("gives the original resolved ask to a pending insert of the id, in two statements, and does not open it again", async () => {
+        (await insertGrantedAsk(pool, original, RESOLVED_AT))._unsafeUnwrap();
+        const { querier, calls } = countingQuerier(pool);
+
+        expect((await insertPendingAsk(querier, changed))._unsafeUnwrap()).toEqual(storedOf(original, "resolved", { kind: "always" }));
+        expect(calls()).toBe(2);
+        expect(await selectRow(original.id)).toEqual({ status: "resolved", reply: { kind: "always" } });
+    });
+
+    it("reads the stored ask of an id, and gives null for an unknown id", async () => {
+        (await insertPendingAsk(pool, original))._unsafeUnwrap();
+
+        expect((await selectAsk(pool, original.id))._unsafeUnwrap()).toEqual(storedOf(original, "pending", null));
+        expect((await selectAsk(pool, "no-such-ask"))._unsafeUnwrap()).toBeNull();
+    });
+
+    it("gives the original ask to an insert that waited for an uncommitted insert of the id", async () => {
+        const winner = await pool.connect();
+        try {
+            const loser = await pool.connect();
+            try {
+                await winner.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+                (await insertGrantedAsk(winner, original, RESOLVED_AT))._unsafeUnwrap();
+                await loser.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+                const winnerPid = await backendPid(winner);
+                const loserPid = await backendPid(loser);
+
+                const losing = insertPendingAsk(loser, changed);
+                await untilBlockedBy(loserPid, winnerPid);
+                await winner.query("COMMIT");
+
+                expect((await losing)._unsafeUnwrap()).toEqual(storedOf(original, "resolved", { kind: "always" }));
+                await loser.query("COMMIT");
+                expect(await countAsks()).toBe(1);
+            } finally {
+                // A failure can leave a transaction open or a statement blocked, thus the pool must not get the connection back.
+                loser.release(true);
+            }
+        } finally {
+            winner.release(true);
+        }
+    });
+
+    it("notifies the thread of a new pending ask, and sends no second signal for a duplicate", async () => {
+        const threadId = `thread-${uuidv7()}`;
+        const target = signalTargetOfThread(threadId);
+        const listener = await pool.connect();
+        try {
+            // The channel is common to the whole database, thus only the target of this thread counts.
+            const notified = new Promise<void>((resolve) => {
+                listener.on("notification", (message) => {
+                    if (message.payload === target) resolve();
+                });
+            });
+            await listener.query(`LISTEN ${SIGNAL_CHANNEL}`);
+
+            expect((await insertPendingAsk(pool, { ...original, threadId }))._unsafeUnwrap()).toEqual(storedOf(original, "pending", null));
+            await notified;
+            expect(await askSignals(threadId)).toBe(1);
+
+            expect((await insertPendingAsk(pool, { ...changed, threadId }))._unsafeUnwrap()).toEqual(storedOf(original, "pending", null));
+            expect(await askSignals(threadId)).toBe(1);
+        } finally {
+            // The connection still listens, thus the pool must not get it back.
+            listener.release(true);
+        }
+    });
+});
+
 // ── The reads over a list of analyses, and the scope of one ask ───────
 
 describe("createAskGateway — pendingByAnalyses", () => {
-    function rowOf(id: string, analysisId: string, userId: string, createdAt: string): AskRow {
-        return {
-            id,
-            analysisId,
-            userId,
-            orgId: "org-1",
-            threadId: null,
-            runId: null,
-            stepId: null,
-            title: "t",
-            command: `c-${id}`,
-            detail: null,
-            grantKey: null,
-            grantScope: null,
-            workflowId: null,
-            createdAt,
-        };
-    }
-
     async function seed(rows: readonly AskRow[]): Promise<void> {
         for (const row of rows) (await insertPendingAsk(pool, row))._unsafeUnwrap();
     }

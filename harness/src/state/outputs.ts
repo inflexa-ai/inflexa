@@ -17,6 +17,7 @@
 
 import { okAsync, type ResultAsync } from "neverthrow";
 import type { QueryConfig } from "pg";
+import { z } from "zod";
 
 import { datasetFileOf, ZARR_FILES } from "../contracts/file-regions.js";
 import { isMemberOf, type FolderDatasetKind, type FolderShape } from "../input-scan/datasets.js";
@@ -565,6 +566,16 @@ export function setAnalysisProject(q: Querier, analysisId: string, projectId: st
             values: [analysisId, projectId],
         });
         return (rowCount ?? 0) > 0;
+    });
+}
+
+const AnalysisProjectRowSchema = z.object({ project_id: z.string() });
+
+export function getAnalysisProject(q: Querier, analysisId: string): ResultAsync<string | null, DbError> {
+    return tryQuery("outputs.getAnalysisProject", async () => {
+        const { rows } = await q.query("SELECT project_id FROM cortex_analysis_projects WHERE analysis_id = $1", [analysisId]);
+        const row = rows[0];
+        return row === undefined ? null : AnalysisProjectRowSchema.parse(row).project_id;
     });
 }
 

@@ -34,6 +34,9 @@ import type { FormatCount, InputScan, InputScanManifest, ScannedFile } from "./t
  */
 export const MAX_SCANNED_FILES = 100_000;
 
+/** Pages requested before the scan reports truncation on empty or sparse pages with an advancing cursor. */
+export const MAX_SCANNED_PAGES = 200;
+
 /** Formats of one set whose first bytes the scan reads. The members of a further format keep what their names say. */
 const MAX_FORMATS_READ_PER_SET = 16;
 
@@ -60,6 +63,8 @@ export type TreeListing = {
     readonly datasets: readonly FolderDataset<ListedInput>[];
     /** The walk stopped before its end, for example at its ceiling. */
     readonly truncated: boolean;
+    /** Which ceiling stopped the walk when `truncated`. */
+    readonly limitKind?: "files" | "pages";
     /** The host refused a page, thus the listing says nothing about the files that it does not hold. */
     readonly refused: boolean;
     /** The folders that can be a dataset, and whose metadata was not read. Their files are in `files`. */
@@ -75,12 +80,14 @@ async function listInputs({
     root,
     signal,
     limit = MAX_SCANNED_FILES,
-}: ScanInputTreeArgs): Promise<Pick<TreeListing, "truncated" | "refused"> & { readonly files: ListedInput[] }> {
+}: ScanInputTreeArgs): Promise<Pick<TreeListing, "truncated" | "limitKind" | "refused"> & { readonly files: ListedInput[] }> {
     const files: ListedInput[] = [];
     let refused = false;
     let cursor: string | null = null;
+    let pages = 0;
     do {
         signal?.throwIfAborted();
+        pages += 1;
         const step = Math.min(MAX_LIST_PAGE, limit - files.length);
         const listed: Awaited<ReturnType<WorkspaceFilesystem["list"]>> = await fs.list({ session, path: root, recursive: true, cursor, limit: step });
         const listing = unwrapOrThrow(listed);
@@ -92,9 +99,11 @@ async function listInputs({
             if (entry.type === "file") files.push({ path: root === "" ? entry.name : `${root}/${entry.name}`, file: entry.file });
         }
         cursor = listing.nextCursor;
-    } while (cursor !== null && files.length < limit);
+    } while (cursor !== null && files.length < limit && pages < MAX_SCANNED_PAGES);
     files.sort((a, b) => (a.path < b.path ? -1 : 1));
-    return { files, truncated: cursor !== null, refused };
+    const truncated = cursor !== null;
+    const limitKind = truncated ? (files.length >= limit ? "files" : "pages") : undefined;
+    return { files, truncated, limitKind, refused };
 }
 
 /** The files that one read speaks for. The first one that is not empty is read. */
@@ -116,8 +125,8 @@ function readGroups({ sets, leftoverMembers, readout }: DetectedSets): (readonly
 
 /** List a tree and find its datasets. */
 export async function listTree(args: ScanInputTreeArgs): Promise<TreeListing> {
-    const { files, truncated, refused } = await listInputs(args);
-    if (refused) return { files, datasets: [], truncated, refused, unreadCandidates: [], unlisted: [] };
+    const { files, truncated, limitKind, refused } = await listInputs(args);
+    if (refused) return { files, datasets: [], truncated, limitKind, refused, unreadCandidates: [], unlisted: [] };
     const found = await findDatasets({ root: args.root, files }, async (wanted, length) => {
         const read = await args.fs.readAccess.firstBytes(
             args.session,
@@ -127,7 +136,7 @@ export async function listTree(args: ScanInputTreeArgs): Promise<TreeListing> {
         );
         return read.map((outcome) => (outcome.kind === "ok" ? outcome.value : undefined));
     });
-    return { files: found.files, datasets: found.datasets, truncated, refused, unreadCandidates: found.unread, unlisted: [] };
+    return { files: found.files, datasets: found.datasets, truncated, limitKind, refused, unreadCandidates: found.unread, unlisted: [] };
 }
 
 /** The files and the datasets with their formats: from the bytes of the file that speaks for each group, else from the name. */
@@ -183,7 +192,13 @@ function formatCensus(files: readonly ScannedFile[]): FormatCount[] {
 }
 
 /** Assemble a manifest from an already-listed file set. Pure. */
-export function buildManifest(root: string, files: readonly ScannedFile[], truncated: boolean, limit: number = MAX_SCANNED_FILES): InputScan {
+export function buildManifest(
+    root: string,
+    files: readonly ScannedFile[],
+    truncated: boolean,
+    limit: number = MAX_SCANNED_FILES,
+    limitKind: "files" | "pages" = "files",
+): InputScan {
     const observed = observeShapes(files);
     const base: InputScanManifest = {
         root,
@@ -196,13 +211,13 @@ export function buildManifest(root: string, files: readonly ScannedFile[], trunc
         valueOverlaps: observed.valueOverlaps,
         unstructured: observed.unstructured,
     };
-    const manifest: InputScanManifest = truncated ? { ...base, scanLimit: limit } : base;
+    const manifest: InputScanManifest = truncated ? { ...base, scanLimit: limitKind === "pages" ? MAX_SCANNED_PAGES : limit, scanLimitKind: limitKind } : base;
     return { files, manifest, positionValues: observed.positionValues };
 }
 
 /** Observe the shapes of a listed tree. No model, no container. */
 export async function scanListing(args: ScanInputTreeArgs, listing: TreeListing): Promise<InputScan> {
-    return buildManifest(args.root, await withFormats(args, listing), listing.truncated, args.limit ?? MAX_SCANNED_FILES);
+    return buildManifest(args.root, await withFormats(args, listing), listing.truncated, args.limit ?? MAX_SCANNED_FILES, listing.limitKind ?? "files");
 }
 
 export async function scanInputTree(args: ScanInputTreeArgs): Promise<InputScan> {
@@ -238,7 +253,11 @@ export function renderInputScanManifest(manifest: InputScanManifest): string {
     const lines: string[] = [];
     lines.push(`Input scan of ${manifest.root} — ${manifest.fileCount} files, ${formatBytes(manifest.totalBytes)}.`);
     if (manifest.truncated) {
-        lines.push(`INCOMPLETE: the walk stopped at its ${manifest.scanLimit ?? MAX_SCANNED_FILES}-file ceiling, so this describes part of the tree.`);
+        const limitText =
+            manifest.scanLimitKind === "pages"
+                ? `${manifest.scanLimit ?? MAX_SCANNED_PAGES}-page ceiling`
+                : `${manifest.scanLimit ?? MAX_SCANNED_FILES}-file ceiling`;
+        lines.push(`INCOMPLETE: the walk stopped at its ${limitText}, so this describes part of the tree.`);
     }
     lines.push(`Formats: ${manifest.formats.map((f) => `${f.format} (${f.count})`).join(", ") || "none"}`);
     lines.push("");

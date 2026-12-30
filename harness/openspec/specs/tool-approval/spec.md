@@ -171,6 +171,8 @@ The terminal part MUST carry `reply`, the kind of the reply that the ledger row 
 
 The part MUST NOT carry the feedback of a rejection, because that text is for the model.
 
+When an approval insert conflicts with an existing row for the same ask id, the ledger MUST keep the existing row without updating it and return the stored status, reply, scope, and text. `AskGateway.raise` MUST compare the stored analysis, user, organization (treating `NULL` and empty string as equal), workflow, command, detail, grant key, and grant scope (treating `NULL` and `"analysis"` as equal) against the request and return `mismatch` if any differs; the workflow approval MUST deny the call without approving or running the new request, and MUST abort a mismatched pending row owned by the same workflow. A workflow approval MUST distinguish repeated uses of the same `toolCallId` within its loop using a separate repeat prefix (`ask-repeat:<count>:<toolCallId>`) so a `once` answer covers only one invocation and cannot collide with another tool call id. On replay, a workflow approval MUST accept both the earlier recorded string outcome (`"granted"` or `"pending"`) and the structured `AskRaiseOutcome`, and for a stored `resolved` row it MUST approve only when the stored reply is `once` or `always`.
+
 #### Scenario: The pending part names the exact command
 
 - **WHEN** a call of a turn waits for an approval

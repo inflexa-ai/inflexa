@@ -2903,6 +2903,46 @@ describe("the wake turns of a chat turn workflow", () => {
         expect((await transcriptOf(threadId)).filter((message) => message.role === "system")).toHaveLength(20);
     });
 
+    it("wakes a thread in the current analysis project after an analysis move", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        provider = scriptedModel([reply([text("Awake in p2.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        (await setAnalysisProject(rig.pool, ANALYSIS, "p2"))._unsafeUnwrap();
+        (await putItem(rig.pool, doneItemOf(threadId, "moved-wake")))._unsafeUnwrap();
+
+        await turns.background.wake(threadId);
+        const turnId = wakeTurnIdOf("call.done:moved-wake");
+        await DBOS.retrieveWorkflow(turnId).getResult();
+
+        const status = await DBOS.getWorkflowStatus(turnId);
+        expect(status?.input).toMatchObject([{ projectId: "p2" }]);
+    });
+
+    it("releases the thread and holds the wake item when reading the analysis project fails", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        provider = scriptedModel([reply([text("Later.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        (await putItem(rig.pool, doneItemOf(threadId, "project-read-fail")))._unsafeUnwrap();
+        await rig.pool.query("ALTER TABLE cortex_analysis_projects RENAME TO cortex_analysis_projects_hidden");
+        try {
+            await turns.background.wake(threadId);
+        } finally {
+            await rig.pool.query("ALTER TABLE cortex_analysis_projects_hidden RENAME TO cortex_analysis_projects");
+        }
+
+        const { rows } = await rig.pool.query<{ active_turn_id: string | null }>("SELECT active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1", [
+            threadId,
+        ]);
+        expect(rows).toEqual([{ active_turn_id: null }]);
+        expect((await itemsOf(threadId, "call.done")).map((item) => item.state)).toEqual(["new"]);
+
+        await turns.background.wake(threadId);
+        await DBOS.retrieveWorkflow(wakeTurnIdOf("call.done:project-read-fail")).getResult();
+        expect((await itemsOf(threadId, "call.done")).map((item) => item.state)).toEqual(["taken"]);
+    });
+
     it("holds the items when the thread used its wake turns of the hour, and the next user turn takes them", async () => {
         credentialAfterRestart = makeLocalAuth();
         const threadId = `thread-${rig.nextWorkflowId()}`;

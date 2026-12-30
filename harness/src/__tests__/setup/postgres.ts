@@ -200,7 +200,7 @@ async function openSchema(schemaName: string, makeTables: (pool: Pool) => Promis
     // The search_path is a startup parameter, so every connection handed out
     // resolves tables in the test schema before falling back to public (where
     // pgvector lives), with no query to race.
-    const pool = new Pool({ ...base.options, options: `-c search_path=${schemaName},public` });
+    const pool = new Pool({ ...base.options, password: base.options.password, options: `-c search_path=${schemaName},public` });
 
     const drop = async (): Promise<void> => {
         await pool.end().catch(() => {
