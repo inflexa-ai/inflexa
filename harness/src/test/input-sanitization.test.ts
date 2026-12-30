@@ -279,7 +279,8 @@ describe("redactSplitSecrets", () => {
     });
 
     it("reads a long text in a time that does not grow with the square of its length", () => {
-        const start = performance.now();
+        // The time of the processor, because the wall clock also counts the other programs of the machine.
+        const start = process.cpuUsage();
         for (const unit of [
             "sk- sk-ant- eyJ. ghp_ AKIA Bearer redis://u: ",
             "sk-",
@@ -291,7 +292,7 @@ describe("redactSplitSecrets", () => {
         ]) {
             redactSplitSecrets(unit.repeat(200_000 / unit.length));
         }
-        expect(performance.now() - start).toBeLessThan(5_000);
+        expect(process.cpuUsage(start).user / 1_000).toBeLessThan(5_000);
     });
 });
 
