@@ -8,7 +8,7 @@
 import { err, ok, type Result } from "neverthrow";
 
 import type { ChartBlock } from "../contracts/report-blocks.js";
-import type { ArtifactTableReference } from "../contracts/report-reference.js";
+import { declaredForColumn, type ArtifactTableReference } from "../contracts/report-reference.js";
 import { rolesOf } from "../contracts/view.js";
 import { isUnknownArray } from "../lib/unknown-array.js";
 import { parseUnknownRecord } from "../lib/unknown-containers.js";
@@ -16,16 +16,7 @@ import type { Alterations } from "./alterations.js";
 import { onePathLayers } from "./chart-export.js";
 import { countChartRows, countedMarkRows } from "./count-chart-rows.js";
 import { kmEstimate, type KmEstimate } from "./km-estimate.js";
-import {
-    deriveChart,
-    LARGE_SCATTER_THRESHOLD,
-    type Cell,
-    type ChartInputs,
-    type ChartRow,
-    type DerivedChart,
-    type EchartOption,
-    type MarkSettings,
-} from "./chart.js";
+import { deriveChart, LARGE_SCATTER_THRESHOLD, type Cell, type ChartRow, type DerivedChart, type EchartOption, type MarkSettings } from "./chart.js";
 import { SCATTER_CROWD_ROWS } from "./design.js";
 import { statisticText, toNumber, type ChartGroup } from "./figures/common.js";
 import { groupTests } from "./p-brackets.js";
@@ -106,24 +97,30 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
     if (statistics.isErr()) return err(statistics.error);
     const calculated = statistics.value;
     const rows = calculated?.rows ?? estimated?.rows ?? aggregated?.rows ?? chartRows(table, shown.value);
-    const block = blockOf(view);
-    const chartBlock =
-        aggregated === undefined
-            ? block
-            : {
-                  ...block,
-                  encoding: { ...block.encoding, [aggregated.value]: aggregated.column },
-                  binding: {
-                      ...block.binding,
-                      columnLabels: { ...block.binding.columnLabels, [aggregated.column]: view.chart.type === "normalized-bar" ? "Share" : "Count" },
-                  },
-              };
-    const derived =
-        calculated !== undefined
-            ? deriveStatistic(view, calculated, inputs)
-            : estimated === undefined
-              ? deriveChart(rankBars(view, table, chartBlock, rows), rows, aggregated?.columns ?? chartColumns(view.chart), inputs)
-              : deriveChart(estimatedBlock(view, estimated), rows, undefined, inputs);
+    let columns: readonly string[] | undefined;
+    let block = blockOf(view);
+    if (calculated !== undefined) {
+        block = statisticBlock(view, block, calculated);
+        columns = Object.values(calculated.encoding);
+    } else if (estimated !== undefined) {
+        block = estimatedBlock(view, block, estimated);
+    } else {
+        if (aggregated !== undefined) {
+            block = {
+                ...block,
+                encoding: { ...block.encoding, [aggregated.value]: aggregated.column },
+                binding: {
+                    ...block.binding,
+                    columnLabels: { ...block.binding.columnLabels, [aggregated.column]: view.chart.type === "normalized-bar" ? "Share" : "Count" },
+                },
+            };
+        }
+        block = rankBars(view, table, block, rows);
+        columns = aggregated?.columns ?? chartColumns(view.chart);
+    }
+    const roc = calculated?.facts;
+    const calculatedStatistics = roc?.kind === "roc" ? [{ label: "AUC", value: roc.auc, text: statisticText(roc.auc, "AUC") }] : undefined;
+    const derived = deriveChart(block, rows, columns, { ...inputs, calculatedStatistics });
     if (derived.isErr()) return err(derived.error.detail);
     const texts = textFault(view, table);
     if (texts !== undefined) return err(texts);
@@ -170,19 +167,17 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
     });
 }
 
-function deriveStatistic(view: ChartView, { rows, encoding, facts }: CalculatedChart, inputs: ChartInputs): ReturnType<typeof deriveChart> {
-    const block = blockOf(view);
-    const titles = block.binding.columnLabels ?? {};
+function statisticBlock(view: ChartView, block: ViewBlock, { encoding, facts }: CalculatedChart): ViewBlock {
+    let columnLabels = block.binding.columnLabels;
     if (facts.kind === "roc") {
-        const columnLabels = { fpr: "False positive rate", tpr: "True positive rate" };
-        const calculatedStatistics = [{ label: "AUC", value: facts.auc, text: statisticText(facts.auc, "AUC") }];
-        return deriveChart({ ...block, encoding, binding: { ...block.binding, columnLabels } }, rows, undefined, { ...inputs, calculatedStatistics });
+        columnLabels = { fpr: "False positive rate", tpr: "True positive rate" };
+    } else if (view.chart.type === "line") {
+        const source = view.chart.y;
+        columnLabels = { ...columnLabels, [encoding.y]: `Mean of ${declaredForColumn(columnLabels, source) ?? source}` };
+    } else {
+        columnLabels = undefined;
     }
-    const columnLabels: Record<string, string> =
-        facts.kind === "line" && view.chart.type === "line"
-            ? { x: titles[view.chart.x] ?? view.chart.x, mean: `Mean of ${titles[view.chart.y] ?? view.chart.y}` }
-            : {};
-    return deriveChart({ ...block, encoding, binding: { ...block.binding, columnLabels } }, rows, Object.values(encoding), inputs);
+    return { ...block, encoding, binding: { ...block.binding, columnLabels } };
 }
 
 /**
@@ -246,8 +241,7 @@ function markFault(view: ChartView, table: ViewTable, shown: readonly number[]):
 type ViewBlock = ChartBlock & { readonly chartType: string };
 
 /** The block of a calculated curve. Its columns are no columns of the file, and only its time has the name of one. */
-function estimatedBlock(view: ChartView, { time, encoding }: KmEstimate): ViewBlock {
-    const block = blockOf(view);
+function estimatedBlock(view: ChartView, block: ViewBlock, { time, encoding }: KmEstimate): ViewBlock {
     const label = view.columnNames.find(({ column }) => column === time)?.name ?? time;
     return { ...block, binding: { ...block.binding, columnLabels: { time: label } }, encoding };
 }

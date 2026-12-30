@@ -2,25 +2,30 @@ import { err, ok, type Result } from "neverthrow";
 
 import type { ViewChart } from "../contracts/view.js";
 import type { Cell, ChartRow, SeriesRows } from "./chart.js";
-import { arithmeticMean, cellName, toNumber } from "./figures/common.js";
+import { arithmeticMean, cellName, pValueRangeFault, toNumber } from "./figures/common.js";
 import { shortText, type ViewFacts } from "./view-facts.js";
-import { cellOf, type ViewColumn, type ViewTable } from "./view-rows.js";
+import { cellOf, setTest, type ViewColumn, type ViewTable } from "./view-rows.js";
 
 const MAX_STATISTIC_ROWS = 200_000;
 
 export type CalculatedChart = {
     readonly rows: readonly ChartRow[];
-    readonly encoding: Readonly<Record<string, string>>;
+    readonly encoding: { readonly x: string; readonly y: string; readonly group?: string };
     readonly places?: SeriesRows;
     readonly facts: NonNullable<ViewFacts["statistics"]>;
 };
 
 export function viewStatistics(chart: ViewChart, table: ViewTable, shown: readonly number[]): Result<CalculatedChart | undefined, string> {
     const column = (name: string | undefined): ViewColumn | undefined => (name === undefined ? undefined : table.columns.get(name));
-    const bounded = (): Result<readonly number[], string> =>
-        shown.length <= MAX_STATISTIC_ROWS
-            ? ok(shown)
-            : err(`the ${chart.type} calculation takes at most ${MAX_STATISTIC_ROWS.toLocaleString("en-US")} matching rows; nothing was drawn`);
+    const bounded = (): Result<readonly number[], string> => {
+        if (shown.length <= MAX_STATISTIC_ROWS) return ok(shown);
+        const limit = `the ${chart.type} calculation takes at most ${MAX_STATISTIC_ROWS.toLocaleString("en-US")} matching rows; nothing was drawn`;
+        return err(
+            chart.type === "qq"
+                ? `${limit}. Compute the QQ quantiles over all rows under study. Pass the finished x and y coordinates. Keep the full set of p values when you compute ranks.`
+                : limit,
+        );
+    };
 
     switch (chart.type) {
         case "roc": {
@@ -28,7 +33,6 @@ export function viewStatistics(chart: ViewChart, table: ViewTable, shown: readon
             const score = column(chart.score);
             const observed = column(chart.class);
             if (score === undefined || observed === undefined) return err("ROC from raw rows needs the score and class columns; nothing was drawn");
-            if (score === observed) return err("ROC needs different columns for score and class; nothing was drawn");
             const positive = chart.positive;
             if (positive === undefined) return err("ROC from raw rows needs the positive class value; nothing was drawn");
             return bounded().andThen((places) => rocFromRows(score, observed, positive, places));
@@ -58,19 +62,22 @@ function rocFromRows(score: ViewColumn, observed: ViewColumn, positive: string, 
     const classes = new Set<string>();
     const samples: { score: number; positive: boolean }[] = [];
     let positives = 0;
+    const matchesPositive = setTest(observed, [positive]);
+    const held = (): string =>
+        `the column "${shortText(observed.name)}" holds ${[...classes].map((label) => `"${shortText(label, 60)}"`).join(", ")} among rows with scores`;
     for (const index of shown) {
         const value = toNumber(cellOf(score, index));
         const label = cellName(cellOf(observed, index));
         if (value === null || label === undefined) continue;
-        const isPositive = label === positive;
+        const isPositive = matchesPositive(index);
         classes.add(label);
-        if (classes.size > 2) return err("ROC needs exactly two classes among rows with scores; nothing was drawn");
+        if (classes.size > 2) return err(`ROC needs exactly two classes, and ${held()}; nothing was drawn`);
         samples.push({ score: value, positive: isPositive });
         if (isPositive) positives += 1;
     }
     if (samples.length === 0) return err("ROC has no rows with a finite score and a class; nothing was drawn");
-    if (positives === 0) return err(`the positive class "${shortText(positive)}" has no row with a finite score; nothing was drawn`);
-    if (classes.size !== 2) return err("ROC needs exactly two classes among rows with scores; nothing was drawn");
+    if (positives === 0) return err(`the positive class "${shortText(positive)}" is absent, and ${held()}; nothing was drawn`);
+    if (classes.size !== 2) return err(`ROC needs exactly two classes, and ${held()}; nothing was drawn`);
 
     const negatives = samples.length - positives;
     samples.sort((a, b) => b.score - a.score);
@@ -116,7 +123,10 @@ export function statisticSourceRows(rows: SeriesRows | undefined, places: Series
 function qqFromRows(column: ViewColumn, shown: readonly number[]): Result<CalculatedChart, string> {
     const samples: { p: number; place: number }[] = [];
     for (const [place, index] of shown.entries()) {
-        const p = toNumber(cellOf(column, index));
+        const cell = cellOf(column, index);
+        const fault = pValueRangeFault(column.name, cell);
+        if (fault !== undefined) return err(fault);
+        const p = toNumber(cell);
         if (p !== null && p > 0 && p < 1) samples.push({ p, place });
     }
     const used = samples.length;
@@ -159,12 +169,20 @@ function lineMeans(x: ViewColumn, y: ViewColumn, group: ViewColumn | undefined, 
         used += 1;
     }
     if (used === 0) return err("a line of means needs a row with x and a finite y value; nothing was drawn");
-    const encoding: Record<string, string> = { x: "x", y: "mean" };
-    if (group !== undefined) encoding.group = "group";
+    let meanColumn = "mean";
+    while (meanColumn === x.name || meanColumn === group?.name) meanColumn += "+";
+    const encoding: { x: string; y: string; group?: string } = { x: x.name, y: meanColumn };
+    if (group !== undefined) encoding.group = group.name;
+    const rows: ChartRow[] = [];
+    for (const point of points) {
+        const mean = arithmeticMean(point.values);
+        if (!Number.isFinite(mean)) return err("a mean is outside the finite numeric range of the chart; nothing was drawn");
+        const row = { [x.name]: point.x, [meanColumn]: mean };
+        if (group !== undefined && point.group !== undefined) row[group.name] = point.group;
+        rows.push(row);
+    }
     return ok({
-        rows: points.map(({ x, group, values }): ChartRow =>
-            group === undefined ? { x, mean: arithmeticMean(values) } : { x, group, mean: arithmeticMean(values) },
-        ),
+        rows,
         encoding,
         places: points.map(({ places }) => Uint32Array.from(places)),
         facts: { kind: "line", used, leftOut: shown.length - used },
