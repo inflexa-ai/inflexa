@@ -9,7 +9,7 @@ import { defineTool, withToolCallRecord } from "../../tools/define-tool.js";
 import { runLoop } from "../run-loop.js";
 
 /** Run one script, and give the model of each call as the call and its record saw it, and the models of each reply. */
-async function modelsOf(script: readonly ScriptedReply[], askedModel?: string) {
+async function modelsOf(script: readonly ScriptedReply[], askedModel?: string, providerSlug?: string) {
     const called: [string, AnsweredBy][] = [];
     const folded: AnsweredBy[] = [];
     const replies: (readonly AnsweredBy[])[] = [];
@@ -28,7 +28,7 @@ async function modelsOf(script: readonly ScriptedReply[], askedModel?: string) {
     const { provider } = scriptedModel(script, { modelId: "big-5" });
     const agent = { id: "test-agent", systemPrompt: "", model: "big-5", tools: [act], maxIterations: 5 };
     await runLoop(agent, [{ role: "user", content: "go" }], makeSession(), {
-        provider,
+        provider: providerSlug === undefined ? provider : { ...provider, bind: (binding) => ({ ...provider.bind(binding), providerSlug }) },
         askedModel,
         signal: new AbortController().signal,
         emit: () => undefined,
@@ -126,5 +126,18 @@ describe("the model that wrote a call", () => {
     it("keeps the asked model of the work that the run continues", async () => {
         const { called } = await modelsOf([callTools(act("a")), done], "huge-6");
         expect(called).toEqual({ a: { model: "big-5", askedModel: "huge-6" } });
+    });
+
+    it("records a valid provider slug alongside model and askedModel, and drops an invalid slug", async () => {
+        const valid = await modelsOf([{ ...callTools(act("a")), modelId: "small-4" }, done], "huge-6", "deepseek");
+        expect(valid.called).toEqual({ a: { provider: "deepseek", model: "small-4", askedModel: "huge-6" } });
+        expect(valid.replies).toEqual([
+            [{ provider: "deepseek", model: "small-4", askedModel: "huge-6" }],
+            [{ provider: "deepseek", model: "big-5", askedModel: "huge-6" }],
+        ]);
+
+        const invalid = await modelsOf([{ ...callTools(act("a")), modelId: "small-4" }, done], "huge-6", "Bad Provider");
+        expect(invalid.called).toEqual({ a: { model: "small-4", askedModel: "huge-6" } });
+        expect(invalid.replies[0]).toEqual([{ model: "small-4", askedModel: "huge-6" }]);
     });
 });

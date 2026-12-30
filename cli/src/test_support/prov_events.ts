@@ -15,13 +15,7 @@ import type {
     ProvStepRef,
     ProvUsedInputRef,
 } from "../types/prov.ts";
-import type { ReplyProvider } from "../modules/harness/prov_bridge.ts";
 import { cliProvDigest, provModel, provSubject } from "../modules/prov/document.ts";
-
-/** The replies of a process that started each piece of work with an id. */
-export function repliesOf(slug: string): ReplyProvider {
-    return { workStarted: () => undefined, ofWork: (id) => (id === undefined ? null : slug) };
-}
 
 // Statement production goes through `applyProvEvent` (the kernel's sole supported producer); these
 // helpers keep the per-builder call shape the prov fixtures were written against, so a document reads

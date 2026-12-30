@@ -23,7 +23,6 @@ import { fakeCollector } from "../../../test_support/fake_collector.ts";
 import { refuse, refusingRunAuthorizer, refusingStepFiles } from "../../../test_support/harness_stubs.ts";
 import type { StampedEvent } from "../../../types/events.ts";
 import { keyedDiskFiles } from "../disk_file_keys.ts";
-import { repliesOf } from "../../../test_support/prov_events.ts";
 import { createBusArtifactRegistry, createProvenanceSeam, installProvenanceSeam } from "../prov_bridge.ts";
 import { buildExecuteAnalysisDeps, buildSandboxStepDeps, type RunEngineComposition } from "../run_deps.ts";
 import { present } from "../../../lib/present.ts";
@@ -60,7 +59,7 @@ function testComposition(overrides: { sandbox?: string } = {}): RunEngineComposi
         resolveProjectView,
         conversation: { provider: makeProvider("claude-test"), model: "claude-test" },
         sandbox: { provider: makeProvider(sandboxModel), model: sandboxModel },
-        artifactRegistry: { ...refusingStepFiles, ...createBusArtifactRegistry(repliesOf("anthropic")) },
+        artifactRegistry: { ...refusingStepFiles, ...createBusArtifactRegistry() },
         farmLockFile: (resource) => `/tmp/store/farms/${resource.resourceId}/inflexa.lock`,
         imagePackagesFile: "/tmp/store/image-packages.json",
         extendAnalysisFarm: () => okAsync([]),
@@ -126,7 +125,7 @@ describe("run-engine provenance wiring", () => {
 
     test("buildExecuteAnalysisDeps carries the provenance seam, whose run emit lands run events on the bus", () => {
         // `sandboxStepCallable` + `runAuthorizer` are stored, never invoked by the builder.
-        installProvenanceSeam(createProvenanceSeam(repliesOf("anthropic")));
+        installProvenanceSeam(createProvenanceSeam());
         const deps = buildExecuteAnalysisDeps(testComposition(), unusedCallable, refusingRunAuthorizer);
 
         expect(present(deps.provenance).emitRunEvent).toBeInstanceOf(Function);

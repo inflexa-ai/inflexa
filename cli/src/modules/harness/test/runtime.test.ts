@@ -59,6 +59,7 @@ import type { StampedEvent } from "../../../types/events.ts";
 import { buildChatSession } from "../turn.ts";
 import { freshDb } from "../../../test_support/db.ts";
 import { captureLog } from "../../../test_support/log_capture.ts";
+import { buildAgentSession } from "../../../test_support/builders.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 
 const VM_DOCKER: DetectedExecutor = { executor: { kind: "vm", bindOwnership: "masked" }, ociRuntime: undefined, podmanVersion: undefined };
@@ -346,7 +347,6 @@ function recordingSeams(calls: string[]): BootSeams {
             calls.push("backfillMessageIds");
             return okAsync({ rows: 0, ids: 0 });
         },
-        liveWorkflowIds: () => okAsync([]),
         registerNotificationSweep: () => {
             calls.push("registerNotificationSweep");
         },
@@ -1423,26 +1423,39 @@ describe("bootHarnessRuntime — the usage-recorder seam", () => {
         expect(runtime.chatTurns === lastChatTurns).toBe(true);
     });
 
-    test.each([
-        ["the turn that was live before the launch names no model", ["turn-old"], [null, "anthropic/m"]],
-        ["a failed read of the live workflows names no model", null, [null, null]],
-    ])("%s", async (_name, live, models) => {
-        const liveWorkflowIds: BootSeams["liveWorkflowIds"] = () => (live === null ? errAsync(new Error("no database")) : okAsync(live));
-        await awaitOk(bootHarnessRuntime({ seams: { ...recordingSeams([]), liveWorkflowIds }, config: testConfig() }));
+    test("a turn emits the recorded provider and model directly without checking live workflows", async () => {
+        await awaitOk(bootHarnessRuntime({ seams: recordingSeams([]), config: testConfig() }));
         const recorded: unknown[] = [];
         const listen = (event: StampedEvent): void => void (event.type === "prov.report_previewed" && recorded.push(event.model));
         Bus.on("inflexa", listen);
         onTestFinished(() => void Bus.off("inflexa", listen));
 
-        for (const turnId of ["turn-old", "turn-new"]) {
-            await lastCore?.onTurnStarted?.({ analysisId: "a1", threadId: "t1", turnId, origin: "user" });
-            lastCore?.provenance?.emitSessionEvent?.(
-                { type: "preview", analysisId: "a1", threadId: "t1", documentHash: "h", by: { model: "m" } },
-                { ...buildChatSession("a1", "p1", "t1"), turnId },
-            );
-        }
+        await lastCore?.onTurnStarted?.({ analysisId: "a1", threadId: "t1", turnId: "turn-old", origin: "user" });
+        lastCore?.provenance?.emitSessionEvent?.(
+            { type: "preview", analysisId: "a1", threadId: "t1", documentHash: "h", by: { provider: "anthropic", model: "m" } },
+            { ...buildChatSession("a1", "p1", "t1"), turnId: "turn-old" },
+        );
+        lastCore?.provenance?.emitSessionEvent?.(
+            { type: "preview", analysisId: "a1", threadId: "t1", documentHash: "h", by: { model: "m" } },
+            { ...buildChatSession("a1", "p1", "t1"), turnId: "turn-legacy" },
+        );
 
-        expect(recorded).toEqual(models);
+        expect(recorded).toEqual(["anthropic/m", "unknown/m"]);
+    });
+
+    test("the booted providers bind the configured connection's provider slug", async () => {
+        const runtime = (
+            await bootHarnessRuntime({
+                seams: recordingSeams([]),
+                config: testConfig({ model: null }),
+                connection: directConnection({ agents: { conversation: "deepseek-chat", sandbox: "deepseek-chat" } }),
+            })
+        )._unsafeUnwrap();
+        const session = buildAgentSession();
+
+        expect(runtime.conversation.provider.bind({ session, live: false }).providerSlug).toBe("deepseek");
+        expect(runtime.sandbox.provider.bind({ session, live: false }).providerSlug).toBe("deepseek");
+        expect(lastCore?.conversation.observer.provider.bind({ session, live: false }).providerSlug).toBe("deepseek");
     });
 
     test("a turn that a recovery runs after a restart gets the local credential", async () => {

@@ -640,4 +640,37 @@ describe("the refusal fallback of the anthropic arm", () => {
         expect(outcome.failure).toBeUndefined();
         expect(outcome.finishReason).toBe("content-filter");
     });
+
+    it("binds providerSlug across all wire arms and warns once on an invalid slug without logging its value", () => {
+        const session = makeSession();
+        const arms: readonly AiSdkProviderConfig[] = [
+            { kind: "anthropic", model: "claude-test", apiKey: "k" },
+            { kind: "openai", model: "gpt-test", apiKey: "k" },
+            { kind: "openai-compatible", name: "custom", baseURL: "https://example.test/v1", model: "m-test", apiKey: "k" },
+        ];
+        for (const config of arms) {
+            const provider = createConfiguredAiSdkProvider({ config, providerSlug: "deepseek" });
+            expect(provider.bind({ session, live: false }).providerSlug).toBe("deepseek");
+            expect(provider.withModel?.("other").bind({ session, live: false }).providerSlug).toBe("deepseek");
+        }
+
+        const warnings: string[] = [];
+        const logger = {
+            named: () => logger,
+            with: () => logger,
+            debug: () => undefined,
+            info: () => undefined,
+            warn: (msg: string) => {
+                warnings.push(msg);
+            },
+            error: () => undefined,
+            errorFields: () => ({}),
+        };
+        const badSlug = "Secret-Bad Provider";
+        const provider = createConfiguredAiSdkProvider({ config: { ...BASE }, providerSlug: badSlug, logger });
+        provider.bind({ session, live: false });
+        provider.withModel?.("other").bind({ session, live: false });
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).not.toContain(badSlug);
+    });
 });

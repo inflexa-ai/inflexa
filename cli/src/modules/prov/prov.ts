@@ -1,5 +1,15 @@
 import { ok, err, type Result } from "neverthrow";
-import { ProvActivity, ProvAgent, type ProvDocument, type ProvRecord } from "@inflexa-ai/tsprov";
+import {
+    PROV_ATTR_AGENT,
+    PROV_ATTR_DELEGATE,
+    ProvActivity,
+    ProvAgent,
+    ProvAssociation,
+    ProvDelegation,
+    QualifiedName,
+    type ProvDocument,
+    type ProvRecord,
+} from "@inflexa-ai/tsprov";
 import { applyProvEvent, computeChainHash, signHexDigest, PROV_UNIFY_OPTIONS, type ProvEvent } from "@inflexa-ai/prov-kernel";
 import type { BusEvent, StampedEvent } from "../../types/events.ts";
 import type { ProvActor } from "../../types/prov.ts";
@@ -129,31 +139,49 @@ function toKernelEvent(event: StampedProvEvent): ProvEvent {
 }
 
 /**
- * Append an act. Recovered work emits its earlier acts again, and their model is not known then. A second record of such
- * an act would say `modelRecorded = false` of an act whose model the first record names. Thus a repeat adds each of its
- * records but the activity and the agents: it can hold another file of the same call or a new read, and the flush merges equal
- * records. Each build is the same agent, thus after an upgrade the agent of a repeat would name the new build for the act.
+ * Append an act. On a repeat of a held activity that has a model, the recorder skips already-held agents so the repeat does
+ * not add a new build onto `inflexa:agent-system`. When the event also carries a null or `unknown/<model>` entry, the repeat
+ * skips the held activity and any `unknown/<model>` agent, association, or delegation, while still adding new files, reads,
+ * and known models.
  */
 function appendAct(doc: ProvDocument, event: ProvEvent): void {
-    const isModelUnknown = "model" in event && (Array.isArray(event.model) ? event.model.includes(null) : event.model === null);
-    if (!isModelUnknown) {
+    if (!("model" in event) || event.model === undefined) {
         applyProvEvent(provModel, doc, event);
         return;
     }
+    const isUnknown = (value: string | null): boolean => value === null || value.startsWith("unknown/");
+    const isModelUnknown = typeof event.model === "string" || event.model === null ? isUnknown(event.model) : event.model.some(isUnknown);
     const act = provModel.freshDocument({ analysisId: event.analysisId });
     applyProvEvent(provModel, act, event);
     if (!act.getRecords(ProvActivity).some((activity) => holdsActivity(doc, activity))) {
         applyProvEvent(provModel, doc, event);
         return;
     }
+    const unknownModelAgents = new Set<string>();
+    if (isModelUnknown) {
+        for (const agent of act.getRecords(ProvAgent)) {
+            if (agent.identifier !== null && agent.getAttribute("inflexa:model").some((value) => String(value).startsWith("unknown/"))) {
+                unknownModelAgents.add(agent.identifier.uri);
+            }
+        }
+    }
     for (const record of act.getRecords()) {
-        if (!isHeldInRepeat(doc, record)) doc.addRecord(record);
+        if (!isHeldInRepeat(doc, record, isModelUnknown, unknownModelAgents)) doc.addRecord(record);
     }
 }
 
-function isHeldInRepeat(doc: ProvDocument, record: ProvRecord): boolean {
-    if (record instanceof ProvActivity) return holdsActivity(doc, record);
-    return record instanceof ProvAgent && record.identifier !== null && doc.getRecord(record.identifier).length > 0;
+function isHeldInRepeat(doc: ProvDocument, record: ProvRecord, skipHeldActivity: boolean, unknownModelAgents: ReadonlySet<string>): boolean {
+    if (record instanceof ProvActivity) return skipHeldActivity && holdsActivity(doc, record);
+    if (record instanceof ProvAssociation) {
+        return record.getAttribute(PROV_ATTR_AGENT).some((agent) => agent instanceof QualifiedName && unknownModelAgents.has(agent.uri));
+    }
+    if (record instanceof ProvDelegation) {
+        return record.getAttribute(PROV_ATTR_DELEGATE).some((delegate) => delegate instanceof QualifiedName && unknownModelAgents.has(delegate.uri));
+    }
+    if (record instanceof ProvAgent) {
+        return record.identifier !== null && (unknownModelAgents.has(record.identifier.uri) || doc.getRecord(record.identifier).length > 0);
+    }
+    return false;
 }
 
 /** True when the document holds the activity with its type, its end, and its status. A step that ends again with another time or status is a new end. */

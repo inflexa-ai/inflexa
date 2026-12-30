@@ -374,9 +374,7 @@ applies to the direct-endpoint validation above.
 
 ### Requirement: No provider identity is ever derived from a model id
 
-The CLI SHALL contain no mapping from model-id substrings or families to provider slugs. The
-`modelProvider()` derivation and its `unknown/` fallback SHALL be removed; every consumer of the
-model's vendor identity (provenance, telemetry) SHALL read the connection's configured `provider`.
+The CLI SHALL contain no mapping from model-id substrings or families to provider slugs. Every consumer of the model's vendor identity (provenance, telemetry) SHALL read the recorded or configured provider slug, never a family sniffing heuristic. When a recorded reply has a model id but no valid provider slug, provenance uses `unknown/<model>` without guessing a vendor.
 The family-preference ranking used to pick a cliproxy default model MAY remain as a ranking
 heuristic only — its output is a model id, never a provider identity.
 
@@ -384,8 +382,7 @@ heuristic only — its output is a model id, never a provider identity.
 
 - **WHEN** a run executes over a direct connection `{ provider: "deepseek", baseURL: … }` with
   model `some-alias-v2`
-- **THEN** the provenance model identity is `deepseek/some-alias-v2` — taken from config, with no
-  family sniffing and no `unknown/` fallback in the codebase
+- **THEN** the provenance model identity is `deepseek/some-alias-v2` — taken from the recorded provider, with no family sniffing
 
 ### Requirement: Setup detects and adopts ecosystem provider environment
 

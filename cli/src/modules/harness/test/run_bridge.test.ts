@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import type { RunObservation, RunProvenanceEvent } from "@inflexa-ai/harness";
 
 import { captureBusEvents } from "../../../test_support/bus_spy.ts";
-import { repliesOf } from "../../../test_support/prov_events.ts";
 import { createRunProvenanceEmitter } from "../prov_bridge.ts";
 import { emitRunObservation } from "../run_bridge.ts";
 import { present } from "../../../lib/present.ts";
@@ -88,7 +87,7 @@ describe("run observation bridge", () => {
 
     test("the run and provenance families are independent", () => {
         const provEvents: RunProvenanceEvent[] = [];
-        const emitProv = createRunProvenanceEmitter(repliesOf("anthropic"));
+        const emitProv = createRunProvenanceEmitter();
 
         emitRunObservation(observation({ status: "completed" }));
         // Only `run.observed` — observing a run emits no provenance whatsoever.

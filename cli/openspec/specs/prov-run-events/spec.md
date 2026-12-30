@@ -58,11 +58,11 @@ cancels, because no replay fires them again:
 convention model ecosystems use — e.g. `anthropic/claude-opus-4-8`,
 `openai/gpt-5`), enforced as a template-literal string type. The model part is
 the id of the model that answered, as the harness names it (never the configured one);
-a model that nobody recorded, or whose provider is not known, is `null`; the provider part is the model
-connection's CONFIGURED provider slug (see `model-connection`) — an OPEN
-vocabulary with no closed union to keep in step with any provider list, and
-never derived from the model id: an unattestable provider is a configuration
-error surfaced at boot, not a recorded guess. The payload SHALL
+a model that nobody recorded is `null`. A recorded model whose provider is absent
+or not a valid vendor slug uses `unknown` as its provider prefix (never derived
+from the model id). The provider part is the provider slug recorded with the
+reply, using the open vocabulary of `model-connection`. The bridge SHALL NOT
+infer a provider from the model id. The payload SHALL
 NOT carry API keys, credentialed URLs, or prompt content.
 
 The domain types SHALL live in `src/types/prov.ts` and the events in
@@ -92,7 +92,7 @@ the tool of a call + the model id.
 #### Scenario: The model reference never carries credentials
 
 - **WHEN** any `prov.step_completed`, `prov.command_executed`, or `prov.file_written` event is emitted
-- **THEN** its `model` carries only the configured provider slug and the resolved model id — no API key, no credentialed URL, no prompt content
+- **THEN** its `model` carries only the recorded provider slug (or `unknown`) and the resolved model id — no API key, no credentialed URL, no prompt content
 
 ### Requirement: Document builders append deterministic, PROV-valid execution records
 
@@ -211,7 +211,7 @@ Recording SHALL be replay-idempotent: re-emitting an execution-level event (as D
 workflow re-execution does on recovery) MUST NOT structurally duplicate PROV
 records — after `unified()`, the document SHALL contain one record set per
 deterministic identifier (elements AND relations) regardless of how many times the
-same event was recorded. Additionally, a conflicting single-valued attribute
+same event was recorded. A step that started before this change and ends again after it can add `unknown/<model>` beside the earlier `<provider>/<model>` because its old checkpoint has no provider. Additionally, a conflicting single-valued attribute
 MUST NOT prevent persistence: the cli's `unified()` invocations on the persistence
 and export paths SHALL pass the kernel's `PROV_UNIFY_OPTIONS`, which keep the
 last-recorded value of a formal attribute, of `inflexa:status`, and of

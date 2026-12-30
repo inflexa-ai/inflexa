@@ -288,9 +288,9 @@ The harness MUST emit one `download` session event for each `download` call that
 
 ### Requirement: Each act names the model that wrote its call
 
-Each session event of a tool call MUST carry `by`, with the model that wrote that call. `askedModel` MUST stand beside it when the run started with another model, and a dated id of the asked model is no other model. `model` and `askedModel` MUST be ids with no vendor, also when the host configures `vendor/model`: a vendor on one side only is no other model. A call of a script MUST have the model that wrote the script. A provider can move a reply to another model in the middle. Then a call before the move and a call after it MUST each name their own model.
+Each session event of a tool call MUST carry `by`, with the model that wrote that call. A recorded `askedModel` MUST stand beside it when the request named a different model. A dated id of the requested model is the same model. `model` and `askedModel` MUST be ids with no vendor, also when the host configures `vendor/model`. A call of a script MUST have the model that wrote the script. A provider can move a reply to another model in the middle. Then a call before the move and a call after it MUST each name their own model.
 
-The harness MUST read the model from the reply, which the step cache holds, thus a replay names the same model. A reply that names no model MUST give `model: null`. The harness MUST NOT put the configured model or the model of another reply there.
+The harness MUST read the answering model from the reply. The harness MUST store the requested model and any valid provider slug from the local model binding with the reply. If the host supplies an invalid provider slug to `createConfiguredAiSdkProvider`, the harness MUST warn once at provider construction without logging the raw value and MUST omit `provider` from the reply attribution. A replay MUST read these facts from the reply checkpoint. A reply that names no model MUST give `model: null`. Older replies without a provider MUST remain readable. The harness MUST leave facts missing from a stored reply unknown and MUST NOT substitute facts from the current configuration or another reply.
 
 `create-session` MUST carry `by` only when an agent started the session. `approve-plan` MUST NOT carry it, because a person approves. The record of a command and of a file write that goes to the artifact registry MUST carry `by` too.
 
@@ -299,11 +299,23 @@ The harness MUST read the model from the reply, which the step cache holds, thus
 - **WHEN** the model `big-5` writes the call `before`, and the provider then moves the reply to `small-4`, which writes the call `after`
 - **THEN** `before` has the model `big-5`, and `after` has the model `small-4` with the asked model `big-5`
 
+#### Scenario: The connection changes before replay
+
+- **GIVEN** a checkpoint that records a reply over one provider
+- **WHEN** a restart replays the reply with a different provider and model configured
+- **THEN** the replay gives each call the provider and model from the checkpoint, including the original requested model if another model answered
+
 #### Scenario: A stored reply with no model
 
 - **GIVEN** a run whose stored reply names no model, and which a restart continues
 - **WHEN** the act of the stored reply and the act of the next reply emit
 - **THEN** the first one has `model: null`, and the second one names its model
+
+#### Scenario: An older checkpoint has only the answering model
+
+- **GIVEN** a checkpoint that records the answering model without the requested model or provider
+- **WHEN** a restart replays the reply with a provider and a different model configured
+- **THEN** the call names the recorded answering model and omits the requested model and provider
 
 ### Requirement: The end of a step names each model that answered
 
