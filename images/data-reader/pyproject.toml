@@ -33,6 +33,7 @@ dev = [
     "openpyxl",
     "pysam",
     "pytest",
+    "pytest-xdist",
     "rdata",
     "ruff",
     "tifffile",

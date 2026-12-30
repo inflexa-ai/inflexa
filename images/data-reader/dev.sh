@@ -24,7 +24,8 @@ case "${1:-}" in
     ;;
   test)
     build
-    docker run --rm "$check" python -m pytest -p no:cacheprovider "${@:2}"
+    # A worker with the largest pictures needs about 1 GiB, and its reader the same, thus a machine with many cores gets no more workers.
+    docker run --rm "$check" python -m pytest -p no:cacheprovider --numprocesses auto --maxprocesses 4 --dist worksteal "${@:2}"
     ;;
   image)
     docker build --quiet --target runtime --tag data-reader . >/dev/null
