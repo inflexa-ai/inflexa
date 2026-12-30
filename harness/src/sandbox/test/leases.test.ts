@@ -19,6 +19,7 @@ import { z } from "zod";
 import { executionLeft } from "../../__tests__/setup/dbos-crash.js";
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { createCapturingLogger, silentLogger } from "../../__tests__/setup/logger.js";
+import { SHORT_WAIT_TIMES } from "../../__tests__/setup/wait-times.js";
 import { createWork } from "../../app/work.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
@@ -241,6 +242,7 @@ const leases = createSandboxLeases({
     get pauseRetryDelaysMs() {
         return pauseRetryDelaysMs;
     },
+    waitTimes: SHORT_WAIT_TIMES,
     logger: logs,
     dbosClient: () => dbosClientFor(livePool(), silentLogger),
     fetch: async () => {
@@ -295,6 +297,7 @@ const consumer = DBOS.registerWorkflow(
                 userId: "u-1",
                 emit: () => Promise.resolve(),
                 showWaitAfterMs: 0,
+                waitTimes: SHORT_WAIT_TIMES,
             }),
             leaseKey: caseId,
             session:
@@ -736,8 +739,8 @@ describe("an outage of the host at the start of a machine", () => {
     }
 
     it("shows the wait in the stream of the consumer, with the end of the timer", async () => {
-        // The consumer reads the pause each 10 s, thus the wait is longer than that, with a margin for a late read.
-        pauseRetryDelaysMs = [15_000];
+        // The consumer reads the pause after each slice of its wait, thus the wait is much longer than a slice.
+        pauseRetryDelaysMs = [2_000];
         backend.refusals.push(OUTAGE);
         const run = start(rig.nextWorkflowId("an-"), acquireAndRelease);
 

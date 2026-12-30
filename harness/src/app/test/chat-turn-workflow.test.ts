@@ -17,6 +17,7 @@ import { bindSessionEmit } from "../../provenance/seam.js";
 import { z } from "zod";
 
 import { executionLeft, recoverAtCrashPoint } from "../../__tests__/setup/dbos-crash.js";
+import { SHORT_WAIT_TIMES } from "../../__tests__/setup/wait-times.js";
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { forSubAgent, type AuthContext } from "../../auth/types.js";
@@ -438,7 +439,7 @@ const pausingResearcher = registerSubAgent<{ readonly brief: string }, string>(
         );
         return finalText(messages);
     },
-    (work, waiter, emit) => workPause({ pool: rig.pool, ...work, waiter, emit }),
+    (work, waiter, emit) => workPause({ pool: rig.pool, ...work, waiter, emit, waitTimes: SHORT_WAIT_TIMES }),
 );
 
 const pausingResearch = defineTool({
@@ -620,6 +621,7 @@ const turns = registerChatTurns({
     get askWaitSeconds() {
         return askWaitSeconds;
     },
+    waitTimes: SHORT_WAIT_TIMES,
 });
 
 async function askOf(threadId: string): Promise<{ id: string; status: string } | undefined> {

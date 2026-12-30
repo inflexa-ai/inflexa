@@ -165,6 +165,29 @@ const RECONCILE_FIELD = "reconcileIntervalMs";
 if (typeof Reflect.get(wfQueueRunner.constructor, RECONCILE_FIELD) !== "number") throw new Error(`The queue loop of DBOS has no field ${RECONCILE_FIELD}.`);
 Reflect.set(wfQueueRunner.constructor, RECONCILE_FIELD, TEST_POLL_MS);
 
+/** The longest gap between two attempts of a step in a test. The count of the attempts stays as the code says it. */
+const TEST_RETRY_SECONDS = 0.05;
+
+let hasProductGaps = false;
+
+// DBOS waits 1 second and more between two attempts of a step, and a test of a failure would pay each gap.
+const runStep = DBOS.runStep.bind(DBOS);
+DBOS.runStep = ((step, config = {}) =>
+    runStep(
+        step,
+        hasProductGaps ? config : { ...config, intervalSeconds: Math.min(config.intervalSeconds ?? 1, TEST_RETRY_SECONDS), backoffRate: 1 },
+    )) satisfies typeof DBOS.runStep;
+
+/** Run work with the gaps between two attempts that the product gives, for a test of how long the attempts last. */
+export async function withProductRetryGaps<T>(work: () => Promise<T>): Promise<T> {
+    hasProductGaps = true;
+    try {
+        return await work();
+    } finally {
+        hasProductGaps = false;
+    }
+}
+
 /** Launch the engine for the first time in this process, with the config of the test container. */
 async function launchFirst(basePool: Pool): Promise<void> {
     const env = poolConnectionEnv(basePool);

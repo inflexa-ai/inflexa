@@ -33,8 +33,9 @@ import { z } from "zod";
 
 import { executionLeft } from "../../../../__tests__/setup/dbos-crash.js";
 import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
-import { createCapturingLogger, silentLogger } from "../../../../__tests__/setup/logger.js";
+import { createCapturingLogger, silentLogger, type CapturingLogger } from "../../../../__tests__/setup/logger.js";
 import { asKept, keepingRecorder, keptFacts } from "../../../../__tests__/setup/prov-facts.js";
+import { SHORT_WAIT_TIMES } from "../../../../__tests__/setup/wait-times.js";
 import { reportAtStepsEnd } from "../../../../__tests__/setup/run-agent.js";
 import { noDeadRun, recordingRunLauncher } from "../../../../__tests__/setup/run-launcher.js";
 import { makeFakeWorkspaceFs } from "../../../../agents/sandbox/__fixtures__/deps.js";
@@ -170,6 +171,7 @@ type RunCase = {
     readonly beforeEngineCancel?: () => Promise<void>;
     /** The ids of the steps whose child workflow started, in start order. */
     readonly childStarts: string[];
+    readonly logs: CapturingLogger;
     /** The ids of the steps whose body ended, one for each execution. */
     readonly childEnds: string[];
     /** The body of the run started. The engine takes a run from a queue, thus the body starts some time after the launch. */
@@ -243,6 +245,13 @@ function signingHost(): SigningHost {
 }
 
 const cases = new Map<string, RunCase>();
+/** DBOS tries a step of the dispatch this many times. A wait in place outlasts them. */
+const DISPATCH_ATTEMPTS = 3;
+/** What a body logs one time when it starts to wait for a new credential. */
+const RENEWAL_WAIT = "waits for the renewal of its credential";
+/** The looks that a wait for a new credential must outlast. */
+const RENEWAL_LOOKS = 20;
+
 let rig: DbosTestRig;
 let workspaceRoot: string;
 
@@ -304,6 +313,8 @@ function stepDeps(current: RunCase, stepId: string): SandboxStepDeps {
         leases,
         artifactRegistry: current.artifactRegistry,
         pauseRetryDelaysMs: current.retryDelaysMs,
+        waitTimes: SHORT_WAIT_TIMES,
+        logger: current.logs,
         instances: current.instances,
         workspaceFs: {
             ...makeFakeWorkspaceFs(),
@@ -378,6 +389,8 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
         memory: createPostgresMemory({ pool: rig.pool }),
         synthesisModel: "test-model",
         runCharge: current.runCharge,
+        waitTimes: SHORT_WAIT_TIMES,
+        logger: current.logs,
         runAuthorizer: current.host?.runAuthorizer ?? {
             authorize() {
                 throw new Error("runAuthorizer.authorize not exercised");
@@ -598,6 +611,7 @@ async function prepareRun(
         beforeEngineCancel: values.beforeEngineCancel,
         provRecorder: values.provRecorder,
         childStarts: [],
+        logs: createCapturingLogger(),
         childEnds: [],
         bodyStarted: false,
         bodyEnded: false,
@@ -921,7 +935,7 @@ describe("the pause of a run", () => {
 
     /**
      * Start a run whose step S3 starts while S1 waits in `paused`, under a host that refuses the view of one body. At the
-     * end, the retries of the dispatch of S3 are over: the last one comes 3 s after the first refusal.
+     * end, the body with the refused view waits for the renewal of the credential.
      */
     async function startDuringPause(refusedView: "run" | "step"): Promise<{ runId: string; current: RunCase; row: PauseRecord }> {
         const asked = Promise.withResolvers<undefined>();
@@ -949,7 +963,11 @@ describe("the pause of a run", () => {
         await waitFor("the suspension of the mandate", () => Promise.resolve(mandate.suspended || undefined));
         suspended.resolve(undefined);
         await waitFor("the refused view", () => Promise.resolve(mandate.refusals > 0 || undefined));
-        await sleep(4_000);
+        await waitFor("the wait for the renewal", () => Promise.resolve(current.logs.records.some(({ msg }) => msg.includes(RENEWAL_WAIT)) || undefined));
+        // A wait that ends too early asks for the view again, thus the count holds only when the wait lasts.
+        const { refusals } = mandate;
+        await sleep(RENEWAL_LOOKS * SHORT_WAIT_TIMES.inPlacePollMs);
+        expect(mandate.refusals).toBe(refusals);
         return { runId, current, row };
     }
 
@@ -986,9 +1004,7 @@ describe("the pause of a run", () => {
             const outage = { of, down: true, failures: 0 };
             const { runId, planId, current } = await prepareRun(`run-outage-${of}`, { outage, scripts: { S1: completesStep() } });
             const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
-            await waitFor("the failed view", () => Promise.resolve(outage.failures > 0 || undefined));
-            // The retries of the dispatch end 3 s after the first failure.
-            await sleep(4_000);
+            await waitFor("more failed views than the dispatch has attempts", () => Promise.resolve(outage.failures > DISPATCH_ATTEMPTS || undefined));
             outage.down = false;
 
             expect(await handle.getResult()).toMatchObject({ status: "completed", completedSteps: ["S1"], failedSteps: [] });
@@ -1504,6 +1520,7 @@ describe("the retry of a paused run", () => {
             provRecorder: over.provRecorder,
             beforeEngineCancel: undefined,
             childStarts: [],
+            logs: createCapturingLogger(),
             childEnds: [],
             bodyStarted: false,
             bodyEnded: false,

@@ -19,7 +19,7 @@ import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import type { Pool, QueryConfig, QueryResultRow } from "pg";
 
 import { executionLeft } from "../../__tests__/setup/dbos-crash.js";
-import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
+import { setupDbosForTests, withProductRetryGaps, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { until } from "../../__tests__/setup/host-process.js";
 import { COMMIT_UNANSWERED } from "../../__tests__/setup/run-launcher.js";
 import { silentLogger } from "../../__tests__/setup/logger.js";
@@ -931,7 +931,7 @@ describe("the profile of a source", () => {
             const run = caseOf(indexRootId, [...(await script()), ...(await script())]);
             cases.set(indexRootId, { ...presentCase(indexRootId), runLauncher: launcherAway(isAway) });
 
-            expect(await profiled(indexRootId)).toMatchObject({ status });
+            expect(await withProductRetryGaps(() => profiled(indexRootId))).toMatchObject({ status });
             const calls = run.calls.length;
             expect(calls).toBeGreaterThan(0);
 
