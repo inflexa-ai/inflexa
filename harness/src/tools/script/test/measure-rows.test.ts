@@ -335,6 +335,28 @@ describe("measure_rows of a table", () => {
             ok(read.kind === "facts" ? { viewer: "table", tables: names.map((name) => ({ ...RESULTS, name })) } : ANSWER);
     const SIGNIFICANT = { path: PATH, by: "contrast", measures: ["lfc"], filters: [{ kind: "number", column: "padj", test: "lessThan", value: 0.05 }] };
 
+    test.each([true, false])("reports the scope of FASTQ summary counts (truncated: %s)", async (truncated) => {
+        const path = "reads.fastq.gz";
+        const readSample = { truncated, count: 100_000, qualityPositions: 10_000 };
+        const { ask } = reader(({ read }) =>
+            ok(
+                read.kind === "facts"
+                    ? {
+                          viewer: "table",
+                          readSample,
+                          tables: [{ name: "Read length", rows: 1, columns: [{ name: "reads", kind: "integer" }] }],
+                      }
+                    : {
+                          matching: 1,
+                          parts: 1,
+                          groups: [{ name: null, count: 1, measures: [{ count: 1, sum: readSample.count, above: 1, spread: null }] }],
+                      },
+            ),
+        );
+        const result = (await run(toolOver(ask, { [path]: "v1" }), { path, table: "Read length", measures: ["reads"] }))._unsafeUnwrap();
+        expect(result).toMatchObject({ exact: !truncated, readSample, rows: 1, groups: [{ measures: { reads: { mean: readSample.count } } }] });
+    });
+
     test("counts the rows of each group, with the median and the ends (scenario: Significant genes by contrast)", async () => {
         const { ask, asked } = reader(bookOf(""));
         const value = (await run(toolOver(ask), SIGNIFICANT))._unsafeUnwrap();

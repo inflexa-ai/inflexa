@@ -13,3 +13,11 @@ The agent SHALL draw a table view of GMT, BIOM 1.0 JSON, or FASTQ from the reade
 #### Scenario: A FASTQ sample in the assistant
 - **WHEN** the agent draws a FASTQ table
 - **THEN** its answer gives the read sample count and whether the sample is truncated
+
+#### Scenario: An invalid chart of an open file
+- **WHEN** the agent shows a chart of an open scientific file and names an absent table or column
+- **THEN** it refuses the chart and names the file and its valid tables or columns
+
+#### Scenario: A drawing while the reader works
+- **WHEN** a scientific chart awaits facts or rows from the data reader
+- **THEN** an independent chart can draw before the reader answers
