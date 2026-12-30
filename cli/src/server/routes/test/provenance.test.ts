@@ -1,15 +1,17 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyProvEvent, auditProvPhi, deriveLineageModel, PROV_UNIFY_OPTIONS, signHexDigest } from "@inflexa-ai/prov-kernel";
 import { Hono } from "hono";
+import { err } from "neverthrow";
 import { z } from "zod";
 
 import { db } from "../../../db/primary.ts";
 import { insertAnchor, updateAnalysisProvenance } from "../../../db/primary_mutation.ts";
 import { getAnalysisIntegrity, getAnalysisProvenance } from "../../../db/primary_query.ts";
 import { Bus } from "../../../lib/bus.ts";
+import * as fs from "../../../lib/fs.ts";
 import { present } from "../../../lib/present.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir } from "../../../modules/analysis/output.ts";
@@ -19,6 +21,7 @@ import { flushProvenanceAsync, initProvenanceRecording, resetProvenanceRecorderF
 import { loadOrGenerateKeypair, resetSigningForTests } from "../../../modules/prov/signing.ts";
 import { verifyExportFile } from "../../../modules/prov/verify_file.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { captureLog } from "../../../test_support/log_capture.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import type { ProvActor, ProvCommandRef, ProvStepRef } from "../../../types/prov.ts";
@@ -227,6 +230,20 @@ describe("POST {A}/provenance/export", () => {
         expect(message).toContain("Restore the file from a backup");
         expect(existsSync(output)).toBe(false);
         expect(readFileSync(key, "utf8")).toBe("not json");
+    });
+
+    test("a new key whose folder does not sync refuses the export, writes nothing, and the log has the reason", async () => {
+        const output = join(home, "refused.json");
+        const sync = spyOn(fs, "syncFolderResult").mockImplementation((_dir, op) => err({ type: "io_failed", op, cause: new Error("the drive is gone") }));
+        const log = captureLog();
+        try {
+            expect((await post("export", { format: "prov-json", output })).status).toBe(500);
+        } finally {
+            await log.stop();
+            sync.mockRestore();
+        }
+        expect(existsSync(output)).toBe(false);
+        expect(log.lines.find((text) => text.includes("could not sign a provenance export"))).toContain('"message":"the drive is gone"');
     });
 
     test("an unknown format, relative `output`, or invalid deidentify options is 400 `validation_error`", async () => {

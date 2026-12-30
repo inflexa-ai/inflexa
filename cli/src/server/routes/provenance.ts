@@ -67,7 +67,8 @@ export function provenanceRoutes(): Hono<ServerEnv> {
                     // A 500 with the signing failure named, not the generic text: the person must know that
                     // nothing was written, because provenance is never exported unsigned.
                     case "signing": {
-                        getLogger("server").error({ err: e.error }, "could not sign a provenance export");
+                        const cause = "cause" in e.error ? e.error.cause : undefined;
+                        getLogger("server").error({ err: cause, type: e.error.type }, "could not sign a provenance export");
                         const remedy = e.error.type === "keypair_corrupt" ? ` ${damagedKeyMessage(e.error)}` : "";
                         return apiError(c, "internal_error", `Signing failed (${e.error.type}) — provenance is never exported unsigned.${remedy}`);
                     }

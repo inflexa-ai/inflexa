@@ -1,13 +1,14 @@
 import { Database } from "bun:sqlite";
-import { readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { closeSync, fsyncSync, openSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { randomUUIDv7 } from "bun";
 import { Result, ok, err } from "neverthrow";
 import type { DbError } from "./errors.ts";
 import type { Migration } from "./util.ts";
+import { messageOf } from "../lib/cause.ts";
 import { acquireInstanceLock, instanceLockHolder, releaseInstanceLock } from "../lib/lock.ts";
 import { printable } from "../lib/env.ts";
-import { syncFolder } from "../lib/fs.ts";
+import { syncFolderResult } from "../lib/fs.ts";
 import { getLogger } from "../lib/log.ts";
 import { canonicalPath, isRootPath, parentPathOf, pathBaseName, pathFormOf } from "../lib/paths.ts";
 import { projectNameFromFolder } from "../lib/project_name.ts";
@@ -1223,7 +1224,7 @@ function migrateUnderLock(db: Database, migrations: Migration[], opts: MigrateOp
 
 /**
  * Writes the copy `<file>.pre-14` of the database: `VACUUM INTO` a partial file under a new name, a read of its
- * version, then a rename and a sync of the folder. The partial name is new at each attempt, because `VACUUM INTO`
+ * version, a sync of its content, then a rename and a sync of the folder. The partial name is new at each attempt, because `VACUUM INTO`
  * refuses a target that exists, thus the partial file of a crash does not block the next attempt. A copy at version
  * 14 is no rollback: only a lock that failed open lets another process commit migration 14 before the copy, and then
  * the runner removes the partial file and keeps the earlier copy.
@@ -1249,15 +1250,21 @@ function copyBeforeMigration(db: Database, opts: MigrateOpts): Result<void, DbEr
             copied.close();
         }
         if (copiedVersion < COPY_BEFORE_VERSION) {
-            renameSync(partial, copyPath);
-            // `VACUUM INTO` syncs the content of the copy under `synchronous = NORMAL`, but not the entry of its new
-            // name. Without this sync, a power loss after the commit of migration 14 can leave no `.pre-14` copy.
+            // `VACUUM INTO` syncs the content of the copy only from SQLite 3.40, and macOS 13 has 3.39. A sync on Windows needs write access.
+            const fd = openSync(partial, "r+");
             try {
-                syncFolder(dir);
-            } catch (cause) {
+                fsyncSync(fd);
+            } finally {
+                closeSync(fd);
+            }
+            renameSync(partial, copyPath);
+            // Without this sync, a power loss after the commit of migration 14 can leave no `.pre-14` copy.
+            const synced = syncFolderResult(dir, "sync the folder of the database copy");
+            if (synced.isErr()) {
+                const { cause } = synced.error;
                 return err({
                     type: "migration_failed",
-                    message: `the copy of ${file} is written at ${copyPath}, but the folder ${dir} did not sync, and no migration ran`,
+                    message: `the copy of ${file} is written at ${copyPath}, but the folder ${dir} did not sync, and no migration ran (${messageOf(cause)}). Start inflexa again`,
                     cause,
                 });
             }
@@ -1272,7 +1279,7 @@ function copyBeforeMigration(db: Database, opts: MigrateOpts): Result<void, DbEr
         return err({
             type: "migration_failed",
             message:
-                `the copy of ${file} to ${copyPath} failed, and no migration ran. ` +
+                `the copy of ${file} to ${copyPath} failed, and no migration ran (${messageOf(cause)}). ` +
                 `The copy needs up to ${copyBound(file)} bytes of free space in ${dir} (the size of ${basename(file)} and its WAL). ` +
                 "Free that space, then start inflexa again",
             cause,

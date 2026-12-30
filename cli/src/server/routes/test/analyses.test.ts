@@ -19,7 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { Hono } from "hono";
-import { errAsync, ok, okAsync, ResultAsync } from "neverthrow";
+import { err, errAsync, ok, okAsync, ResultAsync } from "neverthrow";
 import type { AnalysisPurgeOutcome, DbError as PgError, LatestRunSummary } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { z } from "zod";
@@ -52,6 +52,7 @@ import { loadOrGenerateKeypair, resetSigningForTests } from "../../../modules/pr
 import { verifyExportFile } from "../../../modules/prov/verify_file.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { captureLog } from "../../../test_support/log_capture.ts";
 import { shortenLimit, until } from "../../../test_support/until.ts";
 import { stringContaining } from "../../../test_support/matchers.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
@@ -1394,6 +1395,29 @@ describe("DELETE {A} — the ordered delete", () => {
         expect(getAnalysis(a.id)._unsafeUnwrap()).toBeNull();
     });
 
+    test("scenario: An export that cannot be signed refuses the delete (and the log has the reason)", async () => {
+        const a = await seedAnalysis(tmp());
+        const l = ladder();
+        const opts = { ...l.opts, exportProvenance: DEFAULT_ANALYSIS_ROUTE_OPTS.exportProvenance };
+        resetSigningForTests(join(tmp(), "prov_key.json"));
+        const sync = spyOn(fs, "syncFolderResult").mockImplementation((_dir, op) => err({ type: "io_failed", op, cause: new Error("the drive is gone") }));
+        const log = captureLog();
+        try {
+            const refused = await appWith(readyBoot, opts).request(`/api/v1/analyses/${a.id}?workspace=keep&export=prov-json`, { method: "DELETE" });
+            expect(refused.status).toBe(409);
+            expect((await errorBody(refused)).message).toEndWith("To delete the analysis anyway, delete its files too.");
+            expect(l.steps).toEqual(["flush"]);
+            expect(getAnalysis(a.id)._unsafeUnwrap()).not.toBeNull();
+        } finally {
+            await log.stop();
+            sync.mockRestore();
+            resetSigningForTests(null);
+        }
+        const line = log.lines.find((text) => text.includes("could not export the provenance"));
+        expect(line).toContain('"message":"the drive is gone"');
+        expect(line).toContain(a.id);
+    });
+
     describe("with a damaged signing key", () => {
         let key: string;
 
@@ -1492,6 +1516,20 @@ describe("DELETE {A} — the ordered delete", () => {
             expect(deleted).toEqual({ deleted: true, workspace: { kind: "left" }, export: "failed" });
         },
     );
+
+    test("a lost folder whose export is written, but does not sync, stops a delete that keeps the files", async () => {
+        const a = await seedAnalysis(tmp());
+        const l = ladder({ folderError: { type: "workspace_unavailable", message: "gone" }, exported: "written" });
+        const sync = spyOn(fs, "syncFolderResult").mockImplementation((_dir, op) => err({ type: "io_failed", op, cause: new Error("no sync") }));
+        try {
+            const refused = await appWith(readyBoot, l.opts).request(`/api/v1/analyses/${a.id}?workspace=keep&folder=lost`, { method: "DELETE" });
+            expect(refused.status).toBe(409);
+            expect((await errorBody(refused)).message).toStartWith("The analysis was NOT deleted, because its provenance could not be exported.");
+        } finally {
+            sync.mockRestore();
+        }
+        expect(getAnalysis(a.id)._unsafeUnwrap()).not.toBeNull();
+    });
 
     describe("with the real folder of the analysis", () => {
         const UNREACHABLE = "The folder of this analysis cannot be reached now. Connect the drive, then delete it again.";
@@ -1686,7 +1724,10 @@ describe("DELETE {A} — the ordered delete", () => {
         test("a folder that does not take the export refuses the delete", async () => {
             const target = await onDisk();
             mkdirSync(join(target.folder, "provenance.json"));
+            const log = captureLog();
             const response = await target.send(KEEP);
+            await log.stop();
+            expect(log.lines.find((text) => text.includes("could not export the provenance"))).toContain("provenance.json");
             expect(response.status).toBe(409);
             expect((await errorBody(response)).message).toStartWith("The analysis was NOT deleted, because its provenance could not be exported.");
             expect(getAnalysis(target.analysis.id)._unsafeUnwrap()).not.toBeNull();

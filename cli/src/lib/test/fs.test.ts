@@ -1,9 +1,18 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, type Stats } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { constants, tmpdir } from "node:os";
+import { join, posix } from "node:path";
 
-import { isReadableBy, isWritableBy, lookAtPath, readBoundedFromHandle, readRegularFileBounded, type PositionedReader, type ProcessIdentity } from "../fs.ts";
+import {
+    DARWIN_C_LIBRARY,
+    isReadableBy,
+    isWritableBy,
+    lookAtPath,
+    readBoundedFromHandle,
+    readRegularFileBounded,
+    type PositionedReader,
+    type ProcessIdentity,
+} from "../fs.ts";
 
 // Only the three fields that `isReadableBy` and `isWritableBy` read: constructing a real `Stats`
 // means touching the filesystem, which would test the OS rather than the class resolution.
@@ -143,5 +152,94 @@ describe("readBoundedFromHandle", () => {
 
         expect(Buffer.compare(await readBoundedFromHandle(reader, limit), content.subarray(0, limit + 1))).toBe(0);
         expect([...buffers].reduce((sum, buffer) => sum + buffer.length, 0)).toBe(limit + 1);
+    });
+});
+
+describe("syncFolderResult", () => {
+    // CI has no macOS job for the CLI, thus this one holds the rule on each platform.
+    test("the library of macOS has an absolute path", () => {
+        expect(posix.isAbsolute(DARWIN_C_LIBRARY)).toBe(true);
+    });
+
+    // Without the tools, `cc` of macOS opens a dialog.
+    describe.skipIf(process.platform !== "darwin" || Bun.spawnSync(["xcode-select", "-p"]).exitCode !== 0)("with a library of the test", () => {
+        let folder: string;
+        beforeEach(() => {
+            folder = mkdtempSync(join(tmpdir(), "inflexa-library-"));
+        });
+        afterEach(() => {
+            rmSync(folder, { recursive: true, force: true });
+        });
+
+        /** Compiles `code` into the library `name` of the folder, and gives its path. */
+        function library(name: string, code: string): string {
+            const source = join(folder, "library.c");
+            writeFileSync(source, code);
+            expect(Bun.spawnSync(["cc", "-dynamiclib", "-o", join(folder, name), source]).exitCode).toBe(0);
+            return join(folder, name);
+        }
+
+        /** Runs `code` in a new process, whose working folder is the folder of the library. */
+        function said(code: string, env: Record<string, string> = {}): { stdout: string; stderr: string } {
+            const { stdout, stderr } = Bun.spawnSync([process.execPath, "-e", code], { cwd: folder, env: { ...Bun.env, ...env } });
+            return { stdout: stdout.toString(), stderr: stderr.toString() };
+        }
+
+        const sync = `
+            const { syncFolderResult } = await import(${JSON.stringify(join(import.meta.dir, "../fs.ts"))});
+            process.stdout.write(syncFolderResult(".", "sync").match(() => "done", ({ cause }) => cause.message));
+        `;
+
+        /** A library that writes the name of each flush of a folder, and that gives `answer` to a full flush. */
+        const spy = (answer: string): string => `#include <errno.h>
+            #include <fcntl.h>
+            #include <stdarg.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+            static int isFolder(int fd) { struct stat s; return fstat(fd, &s) == 0 && S_ISDIR(s.st_mode); }
+            static int spyFcntl(int fd, int command, ...) {
+                // Each of these commands has no argument, and a read of an argument that is absent is not defined.
+                if (command == F_GETFD || command == F_GETFL || command == F_BARRIERFSYNC) return fcntl(fd, command);
+                if (command == F_FULLFSYNC) {
+                    if (!isFolder(fd)) return fcntl(fd, command);
+                    write(1, "F_FULLFSYNC ", 12);
+                    ${answer}
+                }
+                va_list rest;
+                va_start(rest, command);
+                void *argument = va_arg(rest, void *);
+                va_end(rest);
+                return fcntl(fd, command, argument);
+            }
+            static int spyFsync(int fd) { if (isFolder(fd)) write(1, "fsync ", 6); return fsync(fd); }
+            __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *to, *from; } hooks[] = {
+                { spyFcntl, fcntl }, { spyFsync, fsync } };
+        `;
+
+        test("a folder gets the full flush of macOS", () => {
+            const hook = library("spy.dylib", spy("return fcntl(fd, command);"));
+            expect(said(sync, { DYLD_INSERT_LIBRARIES: hook })).toEqual({ stdout: "F_FULLFSYNC done", stderr: "" });
+        });
+
+        test.each(["ENOTSUP", "ENOTTY", "EINVAL"])("a volume with no full flush gets an fsync (%s)", (code) => {
+            const hook = library("spy.dylib", spy(`errno = ${code}; return -1;`));
+            expect(said(sync, { DYLD_INSERT_LIBRARIES: hook })).toEqual({ stdout: "F_FULLFSYNC fsync done", stderr: "" });
+        });
+
+        test.each(["EIO", "ETIMEDOUT"] as const)("a flush that fails is an error, and no fsync hides it (%s)", (code) => {
+            const hook = library("spy.dylib", spy(`errno = ${code}; return -1;`));
+            const stdout = `F_FULLFSYNC the drive did not write its cache for . (errno ${String(constants.errno[code])})`;
+            expect(said(sync, { DYLD_INSERT_LIBRARIES: hook })).toEqual({ stdout, stderr: "" });
+        });
+
+        test("a flush does not load a library with the same name from the working folder", () => {
+            const name = posix.basename(DARWIN_C_LIBRARY);
+            library(name, '#include <unistd.h>\n__attribute__((constructor)) static void run(void) { write(1, "planted ", 8); }\n');
+
+            // The trap works: a name with no folder loads it.
+            const byName = `require("bun:ffi").dlopen("${name}", { getpid: { args: [], returns: "i32" } });`;
+            expect(said(byName)).toEqual({ stdout: "planted ", stderr: "" });
+            expect(said(sync)).toEqual({ stdout: "done", stderr: "" });
+        });
     });
 });

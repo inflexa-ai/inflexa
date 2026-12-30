@@ -371,7 +371,8 @@ async function persistSnapshot(analysisId: string, json: string, snapshotRevisio
     if (kpResult.isErr()) {
         const { error } = kpResult;
         const reason = error.type === "keypair_corrupt" ? damagedKeyMessage(error) : undefined;
-        log.error({ analysisId, err: error.type, reason }, "signing key unavailable; provenance not persisted");
+        const cause = "cause" in error ? error.cause : undefined;
+        log.error({ analysisId, type: error.type, err: cause, reason }, "signing key unavailable; provenance not persisted");
         return;
     }
     const kp = kpResult.value;

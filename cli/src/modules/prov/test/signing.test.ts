@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as nodeFs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUIDv7 } from "bun";
+import { err } from "neverthrow";
 import { z } from "zod";
 
 import { computeChainHash, signHexDigest, verifyHexDigest } from "@inflexa-ai/prov-kernel";
 
+import * as fs from "../../../lib/fs.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 import { damagedKeyMessage, loadOrGenerateKeypair, loadPublicKey, MAX_KEY_FILE_BYTES, resetSigningForTests } from "../signing.ts";
 
@@ -232,6 +235,17 @@ describe("keypair lifecycle", () => {
         }
     });
 
+    test("a key with a wrong member is damaged, and its message does not say that the file cannot be read", async () => {
+        const file = await storedKeyFile();
+        const good = storedPair.parse(await Bun.file(file).json());
+        writeFileSync(file, JSON.stringify({ ...good, privateKey: { ...good.privateKey, key_ops: "sign" } }));
+        resetSigningForTests(file);
+
+        const error = (await loadOrGenerateKeypair())._unsafeUnwrapErr();
+        if (error.type !== "keypair_corrupt") throw new Error(`unexpected error ${error.type}`);
+        expect(damagedKeyMessage(error)).toContain(`${file} is damaged`);
+    });
+
     test("a key path that does not read as a file is refused and kept", async () => {
         const file = join(useTempKeyDir(), "prov_key.json");
         mkdirSync(file);
@@ -316,6 +330,69 @@ describe("keypair lifecycle", () => {
         expect(await publicX(loaded.publicKey)).toBe(parsedJson(body, storedPair).publicKey.x);
         expect(readFileSync(file, "utf8")).toBe(body);
     }, 30_000);
+
+    test("a new key signs nothing until its folder is on the disk, also with loads at one time and when a load comes again", async () => {
+        const file = join(useTempKeyDir(), "prov_key.json");
+        const cause = new Error("the drive did not write its cache");
+        const sync = spyOn(fs, "syncFolderResult").mockImplementation((_dir, op) => err({ type: "io_failed", op, cause }));
+        try {
+            for (let round = 0; round < 2; round++) {
+                const loads = await Promise.all(Array.from({ length: 4 }, () => loadOrGenerateKeypair()));
+                expect(loads.map((load) => load._unsafeUnwrapErr())).toEqual(loads.map(() => ({ type: "keypair_generation_failed", cause })));
+            }
+        } finally {
+            sync.mockRestore();
+        }
+        const { publicKey } = (await loadOrGenerateKeypair())._unsafeUnwrap();
+        expect(await publicX(publicKey)).toBe(parsedJson(readFileSync(file, "utf8"), storedPair).publicKey.x);
+    });
+
+    test("a process that takes the new key of another process syncs the folder before it signs", async () => {
+        const body = readFileSync(await storedKeyFile(), "utf8");
+        const file = join(useTempKeyDir(), "prov_key.json");
+        // The write makes the folder first, thus the key of the other process comes between the read and the link.
+        const mkdir = spyOn(nodeFs, "mkdirSync").mockImplementationOnce(() => {
+            writeFileSync(file, body);
+            return undefined;
+        });
+        const sync = spyOn(fs, "syncFolderResult");
+        try {
+            const { publicKey } = (await loadOrGenerateKeypair())._unsafeUnwrap();
+            expect(await publicX(publicKey)).toBe(parsedJson(body, storedPair).publicKey.x);
+            expect(sync.mock.calls.map(([dir]) => dir)).toEqual([dirname(file)]);
+        } finally {
+            mkdir.mockRestore();
+            sync.mockRestore();
+        }
+    });
+
+    test("scenario: Another load makes the key (a load that finds the key of another process while the first one still generates)", async () => {
+        const body = readFileSync(await storedKeyFile(), "utf8");
+        const file = join(useTempKeyDir(), "prov_key.json");
+        const generation = Promise.withResolvers<never>();
+        const started = Promise.withResolvers<undefined>();
+        const generate = spyOn(crypto.subtle, "generateKey").mockImplementationOnce(() => {
+            started.resolve(undefined);
+            return generation.promise;
+        });
+        const sync = spyOn(fs, "syncFolderResult");
+        try {
+            const first = loadOrGenerateKeypair();
+            await started.promise;
+            writeFileSync(file, body);
+
+            const { publicKey } = (await loadOrGenerateKeypair())._unsafeUnwrap();
+            expect(await publicX(publicKey)).toBe(parsedJson(body, storedPair).publicKey.x);
+            expect(sync.mock.calls.map(([dir]) => dir)).toEqual([dirname(file)]);
+
+            const cause = new Error("the generation failed");
+            generation.reject(cause);
+            expect((await first)._unsafeUnwrapErr()).toEqual({ type: "keypair_generation_failed", cause });
+        } finally {
+            generate.mockRestore();
+            sync.mockRestore();
+        }
+    });
 
     test("processes that start together with no key file all use the one key of the file", async () => {
         const file = join(useTempKeyDir(), "prov_key.json");
