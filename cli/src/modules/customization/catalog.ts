@@ -33,6 +33,8 @@ export type FileCatalogOpts = {
     readonly credentials: CredentialReader;
     /** The OAuth provider of an HTTP server that signs in. Absent: no server signs in. */
     readonly mcpAuth?: (server: string, url: string) => McpOAuthProvider;
+    /** Identifies the current interactive sign-in for an OAuth server. When it changes, the catalog replaces the provider. */
+    readonly mcpSignInId?: (server: string, url: string) => Promise<string | undefined>;
     /** The config of the moment. Each read of the catalog reads it again, thus an edit applies with no restart. */
     readonly readConfig?: () => Config;
 };
@@ -85,15 +87,22 @@ export function mcpRecordsOf(config: Config): readonly McpServerRecord[] {
     });
 }
 
-async function resolveRecord(name: string, entry: McpServerEntry, opts: Pick<FileCatalogOpts, "credentials" | "mcpAuth">): Promise<McpServerConfig> {
-    const resolveAll = async (values: Readonly<Record<string, string>>): Promise<Record<string, string>> =>
-        Object.fromEntries(
-            await Promise.all(Object.entries(values).map(async ([key, value]) => [key, await resolveCredentialReferences(value, opts.credentials)] as const)),
-        );
+async function resolveRecord(
+    name: string,
+    entry: McpServerEntry,
+    opts: Pick<FileCatalogOpts, "credentials">,
+    readHeadersOf: (name: string, entry: Extract<McpServerEntry, { type: "http" }>) => () => Promise<Readonly<Record<string, string>>>,
+    mcpAuth: ((server: string, url: string) => Promise<McpOAuthProvider>) | undefined,
+): Promise<McpServerConfig> {
     if (entry.type === "stdio") {
+        const env = Object.fromEntries(
+            await Promise.all(
+                Object.entries(entry.env).map(async ([key, value]) => [key, await resolveCredentialReferences(value, opts.credentials)] as const),
+            ),
+        );
         return {
             name,
-            transport: { kind: "stdio", command: entry.command, args: entry.args, env: await resolveAll(entry.env) },
+            transport: { kind: "stdio", command: entry.command, args: entry.args, env },
             approval: entry.approval,
             scriptable: entry.scriptable,
         };
@@ -103,8 +112,8 @@ async function resolveRecord(name: string, entry: McpServerEntry, opts: Pick<Fil
         transport: {
             kind: "http",
             url: entry.url,
-            headers: await resolveAll(entry.headers),
-            auth: entry.auth === "oauth" && opts.mcpAuth !== undefined ? opts.mcpAuth(name, entry.url) : undefined,
+            readHeaders: readHeadersOf(name, entry),
+            auth: entry.auth === "oauth" && mcpAuth !== undefined ? await mcpAuth(name, entry.url) : undefined,
         },
         approval: entry.approval,
         scriptable: entry.scriptable,
@@ -114,6 +123,43 @@ async function resolveRecord(name: string, entry: McpServerEntry, opts: Pick<Fil
 export function createFileCatalog(opts: FileCatalogOpts): FileCatalog {
     const currentConfig = opts.readConfig ?? readConfig;
     const skills: SkillStore = createDirectorySkillStore([opts.builtinSkillsDir, opts.userSkillsDir]);
+    const oauthProviders = new Map<string, { readonly signInId: string | undefined; readonly provider: McpOAuthProvider }>();
+    const headerSources = new Map<string, () => Promise<Readonly<Record<string, string>>>>();
+    const createAuth = opts.mcpAuth;
+    const mcpAuth =
+        createAuth === undefined
+            ? undefined
+            : async (server: string, url: string): Promise<McpOAuthProvider> => {
+                  const key = `${server}\0${url}`;
+                  const signInId = await opts.mcpSignInId?.(server, url);
+                  const cached = oauthProviders.get(key);
+                  // Reuse one provider per sign-in so token refreshes keep the connection while a new sign-in opens another.
+                  if (cached !== undefined && cached.signInId === signInId) return cached.provider;
+                  const provider = createAuth(server, url);
+                  oauthProviders.set(key, { signInId, provider });
+                  return provider;
+              };
+    const readHeadersOf = (name: string, entry: Extract<McpServerEntry, { type: "http" }>): (() => Promise<Readonly<Record<string, string>>>) => {
+        const key = `${name}\0${entry.url}\0${entry.auth ?? ""}`;
+        const cached = headerSources.get(key);
+        if (cached !== undefined) return cached;
+        // Reuse one reader per server and URL so connection keying reuses the pooled connection across catalog reads.
+        const reader = async (): Promise<Readonly<Record<string, string>>> => {
+            const parsed = mcpServerEntrySchema.safeParse(currentConfig().mcp?.[name]);
+            if (!parsed.success || parsed.data.type !== "http" || !parsed.data.enabled || parsed.data.url !== entry.url || parsed.data.auth !== entry.auth) {
+                throw new Error("the MCP server header configuration is no longer active");
+            }
+            return Object.fromEntries(
+                await Promise.all(
+                    Object.entries(parsed.data.headers).map(
+                        async ([header, value]) => [header, await resolveCredentialReferences(value, opts.credentials, { rejectMissing: true })] as const,
+                    ),
+                ),
+            );
+        };
+        headerSources.set(key, reader);
+        return reader;
+    };
 
     const knownReferences = async (config: Config): Promise<KnownReferences> => ({
         builtinIds: BUILTIN_IDS,
@@ -151,7 +197,7 @@ export function createFileCatalog(opts: FileCatalogOpts): FileCatalog {
         mcpServers: async () => {
             const records = mcpRecordsOf(currentConfig());
             const enabled = records.flatMap((record) => ("entry" in record && record.entry.enabled ? [record] : []));
-            return Promise.all(enabled.map((record) => resolveRecord(record.name, record.entry, opts)));
+            return Promise.all(enabled.map((record) => resolveRecord(record.name, record.entry, opts, readHeadersOf, mcpAuth)));
         },
         connectors: () => {
             const settings = currentConfig().connectors ?? {};

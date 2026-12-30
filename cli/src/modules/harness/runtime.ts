@@ -1485,13 +1485,15 @@ async function bootHarnessRuntimeOnce(
 
         // The agent catalog of the user: the agent files, the built-in and the custom skills, and the `agents`, `mcp`,
         // `connectors`, and `credentials` blocks of the config, read again at each use.
+        const mcpTokenStore = createMcpTokenStore();
         const catalog = createFileCatalog({
             builtinSkillsDir,
             userSkillsDir: env.userSkillsDir,
             agentsDir: env.agentsDir,
             templatesDir: env.templatesDir,
             credentials: createCredentialReader(),
-            mcpAuth: (server, url) => createMcpOAuthProvider({ server, url, store: createMcpTokenStore() }),
+            mcpAuth: (server, url) => createMcpOAuthProvider({ server, url, store: mcpTokenStore }),
+            mcpSignInId: async (_server, url) => (await mcpTokenStore.read(url))?.signInId,
         });
         // Hand the harness the resolved inputs and let it own the ordered boot
         // tail — init state → assert the connection budget →

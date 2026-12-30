@@ -120,10 +120,11 @@ function asAuthConfig(source: Exclude<CredentialSourceConfig, { kind: "stored" }
 export const CREDENTIAL_REFERENCE_OPEN = "${cred:";
 
 /**
- * The text with each `${cred:<name>}` reference replaced by the value of the credential. A reference whose credential
- * has no value becomes an empty string, and the server that needs it reports its own failure.
+ * The text with each `${cred:<name>}` reference replaced by the value of the credential. By default, a reference whose
+ * credential has no value becomes an empty string. With `rejectMissing`, a missing or empty value throws so the caller
+ * sends no request with an empty credential.
  */
-export async function resolveCredentialReferences(text: string, reader: CredentialReader): Promise<string> {
+export async function resolveCredentialReferences(text: string, reader: CredentialReader, opts?: { readonly rejectMissing?: boolean }): Promise<string> {
     let out = "";
     let from = 0;
     for (;;) {
@@ -131,7 +132,11 @@ export async function resolveCredentialReferences(text: string, reader: Credenti
         if (start === -1) return out + text.slice(from);
         const end = text.indexOf("}", start + CREDENTIAL_REFERENCE_OPEN.length);
         if (end === -1) return out + text.slice(from);
-        out += text.slice(from, start) + ((await reader.read(text.slice(start + CREDENTIAL_REFERENCE_OPEN.length, end))) ?? "");
+        const value = await reader.read(text.slice(start + CREDENTIAL_REFERENCE_OPEN.length, end));
+        if ((value === undefined || value.length === 0) && opts?.rejectMissing === true) {
+            throw new Error("a referenced credential has no value");
+        }
+        out += text.slice(from, start) + (value ?? "");
         from = end + 1;
     }
 }

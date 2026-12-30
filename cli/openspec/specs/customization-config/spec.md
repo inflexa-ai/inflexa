@@ -30,13 +30,14 @@ The customization config holds the changes to the built-in agents, the MCP serve
 
 ### Requirement: The customization config never holds a secret value
 
-A credential MUST be declared as `credentials.<name>` with one of three sources: an environment variable, a helper command, or `stored`. An MCP `env` or `headers` value MUST name a credential as `${cred:<name>}` to carry a secret. A connector setting names the credential of a slot. A slot with no setting MUST use the credential with the name of the slot. The CLI MUST resolve each reference when it builds the catalog. The CLI MUST NOT write the secret value of a credential, of an MCP server, or of a connector into `config.json`.
+A credential MUST be declared as `credentials.<name>` with one of three sources: an environment variable, a helper command, or `stored`. An MCP `env` or `headers` value MUST name a credential as `${cred:<name>}` to carry a secret. A connector setting names the credential of a slot. A slot with no setting MUST use the credential with the name of the slot. The CLI MUST resolve `stdio` `env` references when it builds the catalog. For each HTTP MCP server, the CLI MUST give a stable `readHeaders` source that reads the current config and resolves each header reference before each request, and MUST reject when a referenced credential has no value. The CLI MUST reuse one OAuth provider per server, URL, and interactive sign-in. The CLI MUST NOT write the secret value of a credential, of an MCP server, or of a connector into `config.json`.
 
 #### Scenario: A header from a credential
 
 - **GIVEN** `credentials.github: { kind: "env", var: "GITHUB_TOKEN" }` and an MCP header `Authorization: "Bearer ${cred:github}"`
-- **WHEN** the CLI builds the catalog
-- **THEN** the server config holds the value of `GITHUB_TOKEN` in the header, and `config.json` holds only the reference
+- **WHEN** the CLI builds the catalog and calls `readHeaders`
+- **THEN** `readHeaders` returns the value of `GITHUB_TOKEN` in the header, and `config.json` holds only the reference
+- **AND** when `GITHUB_TOKEN` is removed, `readHeaders` rejects and sends no empty header
 
 #### Scenario: One credential serves two connectors
 

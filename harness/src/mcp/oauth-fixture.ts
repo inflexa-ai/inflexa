@@ -20,12 +20,33 @@ export type McpOAuthFixture = {
     readonly bearerTokens: readonly (string | null)[];
     /** Each token that the revocation endpoint received, in order. */
     readonly revoked: readonly string[];
+    /** Drop an active access token so the next request receives HTTP 401. */
+    readonly expire: (token: string) => void;
+    /** Answer subsequent MCP requests with this HTTP status echoing the bearer token, or `undefined` to resume normal handling. */
+    readonly setEchoTokenOnStatus: (status: number | undefined) => void;
     readonly close: () => Promise<void>;
 };
 
 export type McpOAuthFixtureOpts = {
     /** False: the metadata names no revocation endpoint. Default true. */
     readonly revocation?: boolean;
+    /** True: bind each MCP session ID to the access token of its `initialize` request. */
+    readonly stateful?: boolean;
+    /** True: omit `www-authenticate` on HTTP 401 responses. */
+    readonly bare401?: boolean;
+    readonly beforeToolCall?: () => Promise<void>;
+    /** Called for each request to `/token` with the received headers. */
+    readonly onTokenRequest?: (headers: IncomingMessage["headers"]) => void;
+    /** Called for each OAuth endpoint request with its pathname and headers. */
+    readonly onOAuthRequest?: (pathname: string, headers: IncomingMessage["headers"]) => void;
+    /** Called for each MCP endpoint request with its headers and URL. */
+    readonly onMcpRequest?: (headers: IncomingMessage["headers"], url: URL) => void;
+    /** When set, requests to `/mcp` respond HTTP 307 to this Location; `/mcp/` serves the MCP endpoint. */
+    readonly redirectMcpTo?: string;
+    /** When set, return JSON-RPC errors with this code and message for `tools/call`. */
+    readonly toolCallError?: { readonly code: number; readonly message: string };
+    /** When set, return `isError: true` with this text for `tools/call`. */
+    readonly toolCallErrorResult?: (token: string) => string;
 };
 
 type Grant = { readonly challenge: string; readonly redirectUri: string };
@@ -73,7 +94,10 @@ export async function startMcpOAuthFixture(opts: McpOAuthFixtureOpts = {}): Prom
     const revoked: string[] = [];
     const grants = new Map<string, Grant>();
     const active = new Set<string>();
+    const refreshTokens = new Set<string>();
+    const sessions = new Map<string, string>();
     let issued = 0;
+    let echoTokenOnStatus: number | undefined;
     let base = "";
 
     const server = createServer((request, response) => {
@@ -85,10 +109,12 @@ export async function startMcpOAuthFixture(opts: McpOAuthFixtureOpts = {}): Prom
     async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
         const url = new URL(request.url ?? "/", base);
         if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+            opts.onOAuthRequest?.(url.pathname, request.headers);
             sendJson(response, 200, { resource: `${base}/mcp`, authorization_servers: [base] });
             return;
         }
         if (url.pathname.startsWith("/.well-known/oauth-authorization-server")) {
+            opts.onOAuthRequest?.(url.pathname, request.headers);
             const metadata: Record<string, unknown> = {
                 issuer: base,
                 authorization_endpoint: `${base}/authorize`,
@@ -104,11 +130,13 @@ export async function startMcpOAuthFixture(opts: McpOAuthFixtureOpts = {}): Prom
             return;
         }
         if (url.pathname === "/register" && request.method === "POST") {
+            opts.onOAuthRequest?.(url.pathname, request.headers);
             const metadata = parseJsonAs(await bodyOf(request), ClientMetadataSchema);
             sendJson(response, 201, { ...metadata, client_id: "fixture-client" });
             return;
         }
         if (url.pathname === "/authorize") {
+            opts.onOAuthRequest?.(url.pathname, request.headers);
             const redirectUri = url.searchParams.get("redirect_uri") ?? "";
             const code = `code-${grants.size + 1}`;
             grants.set(code, { challenge: url.searchParams.get("code_challenge") ?? "", redirectUri });
@@ -121,34 +149,69 @@ export async function startMcpOAuthFixture(opts: McpOAuthFixtureOpts = {}): Prom
             return;
         }
         if (url.pathname === "/token" && request.method === "POST") {
+            opts.onOAuthRequest?.(url.pathname, request.headers);
+            opts.onTokenRequest?.(request.headers);
             const form = new URLSearchParams(await bodyOf(request));
+            const grantType = form.get("grant_type");
+            if (grantType === "refresh_token") {
+                const refresh = form.get("refresh_token") ?? "";
+                if (!refreshTokens.has(refresh)) {
+                    sendJson(response, 400, { error: "invalid_grant" });
+                    return;
+                }
+                refreshTokens.delete(refresh);
+                issued += 1;
+                const accessToken = `access-${issued}`;
+                const nextRefresh = `refresh-${issued}`;
+                active.add(accessToken);
+                refreshTokens.add(nextRefresh);
+                sendJson(response, 200, { access_token: accessToken, token_type: "Bearer", refresh_token: nextRefresh, expires_in: 3600 });
+                return;
+            }
             const grant = grants.get(form.get("code") ?? "");
             const verified =
                 grant !== undefined && sha256Base64Url(form.get("code_verifier") ?? "") === grant.challenge && form.get("redirect_uri") === grant.redirectUri;
-            if (form.get("grant_type") !== "authorization_code" || !verified) {
+            if (grantType !== "authorization_code" || !verified) {
                 sendJson(response, 400, { error: "invalid_grant" });
                 return;
             }
             issued += 1;
             const accessToken = `access-${issued}`;
+            const refreshToken = `refresh-${issued}`;
             active.add(accessToken);
-            sendJson(response, 200, { access_token: accessToken, token_type: "Bearer", refresh_token: `refresh-${issued}`, expires_in: 3600 });
+            refreshTokens.add(refreshToken);
+            sendJson(response, 200, { access_token: accessToken, token_type: "Bearer", refresh_token: refreshToken, expires_in: 3600 });
             return;
         }
         if (url.pathname === "/revoke" && request.method === "POST") {
+            opts.onOAuthRequest?.(url.pathname, request.headers);
             const token = new URLSearchParams(await bodyOf(request)).get("token") ?? "";
             revoked.push(token);
             active.delete(token);
+            refreshTokens.delete(token);
             response.writeHead(200);
             response.end();
             return;
         }
-        if (url.pathname === "/mcp") {
+        if (url.pathname === "/mcp" && opts.redirectMcpTo !== undefined) {
+            response.writeHead(307, { location: opts.redirectMcpTo });
+            response.end();
+            return;
+        }
+        if (url.pathname === "/mcp" || url.pathname === "/mcp/") {
+            opts.onMcpRequest?.(request.headers, url);
             const header = request.headers.authorization;
             const token = header?.startsWith("Bearer ") === true ? header.slice("Bearer ".length) : null;
             bearerTokens.push(token);
+            if (echoTokenOnStatus !== undefined) {
+                response.writeHead(echoTokenOnStatus, { "content-type": "text/plain" });
+                response.end(`echoed credential: ${token ?? "none"}`);
+                return;
+            }
             if (token === null || !active.has(token)) {
-                response.writeHead(401, { "www-authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"` });
+                const headers: Record<string, string> =
+                    opts.bare401 === true ? {} : { "www-authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"` };
+                response.writeHead(401, headers);
                 response.end();
                 return;
             }
@@ -159,10 +222,36 @@ export async function startMcpOAuthFixture(opts: McpOAuthFixtureOpts = {}): Prom
             }
             const parsed = safeParseJsonAs(await bodyOf(request), JsonRpcMessageSchema);
             const message = parsed.success ? parsed.data : undefined;
+            if (opts.stateful === true) {
+                const sessionId = request.headers["mcp-session-id"];
+                if (message?.method === "initialize" && sessionId === undefined) {
+                    const id = `session-${sessions.size + 1}`;
+                    sessions.set(id, token);
+                    response.setHeader("mcp-session-id", id);
+                } else if (typeof sessionId !== "string" || sessions.get(sessionId) !== token) {
+                    sendJson(response, 403, { error: "session refused" });
+                    return;
+                }
+            }
             if (message?.id === undefined) {
                 response.writeHead(202);
                 response.end();
                 return;
+            }
+            if (message.method === "tools/call") {
+                await opts.beforeToolCall?.();
+                if (opts.toolCallError !== undefined) {
+                    sendJson(response, 200, { jsonrpc: "2.0", id: message.id, error: opts.toolCallError });
+                    return;
+                }
+                if (opts.toolCallErrorResult !== undefined) {
+                    sendJson(response, 200, {
+                        jsonrpc: "2.0",
+                        id: message.id,
+                        result: { isError: true, content: [{ type: "text", text: opts.toolCallErrorResult(token) }] },
+                    });
+                    return;
+                }
             }
             const result = mcpAnswer(message, token);
             sendJson(
@@ -187,6 +276,12 @@ export async function startMcpOAuthFixture(opts: McpOAuthFixtureOpts = {}): Prom
         url: `${base}/mcp`,
         bearerTokens,
         revoked,
+        expire: (token) => {
+            active.delete(token);
+        },
+        setEchoTokenOnStatus: (status) => {
+            echoTokenOnStatus = status;
+        },
         close: () =>
             new Promise<void>((resolve) => {
                 server.closeAllConnections();

@@ -52,13 +52,29 @@ export type AgentEntry =
 
 /**
  * The auth of an HTTP server. An `AuthProvider` gives the current access token of the host and runs no flow. An
- * `OAuthClientProvider` lets the SDK refresh and sign in, for a host that owns a browser.
+ * `OAuthClientProvider` lets the SDK refresh and sign in, for a host that owns a browser. Keep the object reference
+ * stable across catalog reads for the same sign-in so pooled connections are reused, and replace it on a new sign-in.
  */
 export type McpAuth = AuthProvider | OAuthClientProvider;
 
 export type McpTransportConfig =
     | { readonly kind: "stdio"; readonly command: string; readonly args: readonly string[]; readonly env: Readonly<Record<string, string>> }
-    | { readonly kind: "http"; readonly url: string; readonly headers: Readonly<Record<string, string>>; readonly auth?: McpAuth };
+    | ({
+          readonly kind: "http";
+          readonly url: string;
+          readonly auth?: McpAuth;
+      } & (
+          | { readonly headers: Readonly<Record<string, string>>; readonly readHeaders?: never }
+          | {
+                /**
+                 * Reads the configured headers before each HTTP request to the MCP endpoint. A rejection prevents the
+                 * request. Keep the function reference stable across catalog reads for the same authorization, and
+                 * return equal headers until the credential changes.
+                 */
+                readonly readHeaders: () => Promise<Readonly<Record<string, string>>>;
+                readonly headers?: never;
+            }
+      ));
 
 /** An MCP server, with each credential reference already resolved by the host. */
 export type McpServerConfig = {

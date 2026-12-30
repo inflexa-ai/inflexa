@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { McpOAuthClientInformation, McpOAuthClientMetadata, McpOAuthDiscoveryState, McpOAuthProvider, McpOAuthTokens } from "@inflexa-ai/harness";
 import { z } from "zod";
 
@@ -10,6 +11,8 @@ export type McpTokenEntry = {
     readonly clientInformation?: McpOAuthClientInformation;
     readonly tokens?: McpOAuthTokens;
     readonly codeVerifier?: string;
+    /** Identifies one interactive sign-in; token refreshes keep it and a new sign-in replaces it. */
+    readonly signInId?: string;
 };
 
 /**
@@ -36,6 +39,7 @@ const McpTokenEntrySchema = z.object({
     clientInformation: ClientInformationSchema.optional(),
     tokens: TokensSchema.optional(),
     codeVerifier: z.string().optional(),
+    signInId: z.string().optional(),
 });
 
 /** The Keychain service of the MCP sign-ins. */
@@ -107,7 +111,7 @@ export function createMcpOAuthProvider(opts: McpOAuthProviderOpts): McpOAuthProv
         },
         saveClientInformation: (clientInformation) => update({ clientInformation, redirectUrl }),
         tokens: async () => (await opts.store.read(opts.url))?.tokens,
-        saveTokens: (tokens) => update({ tokens }),
+        saveTokens: (tokens) => update(opts.redirectUrl === undefined ? { tokens } : { tokens, signInId: randomUUID() }),
         redirectToAuthorization: (authorizationUrl) => {
             opts.openBrowser?.(authorizationUrl);
         },

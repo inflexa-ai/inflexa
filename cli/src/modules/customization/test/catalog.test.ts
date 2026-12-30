@@ -160,20 +160,59 @@ describe("createFileCatalog — MCP servers", () => {
             }),
         );
 
-        expect(await catalog.mcpServers()).toEqual([
-            {
-                name: "github",
-                transport: { kind: "http", url: "https://gh.example/mcp", headers: { Authorization: "Bearer gh-token" }, auth: undefined },
-                approval: "never",
-                scriptable: false,
-            },
-            {
-                name: "lims",
-                transport: { kind: "stdio", command: "lims-mcp", args: ["--ro"], env: { LIMS_TOKEN: "gh-token", LIMS_MODE: "read" } },
-                approval: "never",
-                scriptable: false,
-            },
-        ]);
+        const servers = await catalog.mcpServers();
+        const secondServers = await catalog.mcpServers();
+        const github = servers.find((server) => server.name === "github");
+        const secondGithub = secondServers.find((server) => server.name === "github");
+        const lims = servers.find((server) => server.name === "lims");
+        expect(github?.transport.kind).toBe("http");
+        expect(github?.transport.kind === "http" ? await github.transport.readHeaders?.() : undefined).toEqual({ Authorization: "Bearer gh-token" });
+        expect(
+            github?.transport.kind === "http" && secondGithub?.transport.kind === "http"
+                ? github.transport.readHeaders === secondGithub.transport.readHeaders
+                : false,
+        ).toBe(true);
+        expect(lims).toEqual({
+            name: "lims",
+            transport: { kind: "stdio", command: "lims-mcp", args: ["--ro"], env: { LIMS_TOKEN: "gh-token", LIMS_MODE: "read" } },
+            approval: "never",
+            scriptable: false,
+        });
+    });
+
+    test("an HTTP header server reads updated credentials, rejects missing ones, and stops when disabled", async () => {
+        let token: string | undefined = "first-token";
+        let current = config({
+            mcp: { github: { type: "http", url: "https://gh.example/mcp", headers: { Authorization: "Bearer ${cred:github}" } } },
+        });
+        const reader: CredentialReader = { read: (name) => Promise.resolve(name === "github" ? token : undefined) };
+        const catalog = createFileCatalog({ builtinSkillsDir, userSkillsDir, agentsDir, credentials: reader, readConfig: () => current });
+
+        const [server] = await catalog.mcpServers();
+        if (server?.transport.kind !== "http" || server.transport.readHeaders === undefined) {
+            throw new Error("expected an HTTP server with readHeaders");
+        }
+        expect(await server.transport.readHeaders()).toEqual({ Authorization: "Bearer first-token" });
+
+        token = "second-token";
+        expect(await server.transport.readHeaders()).toEqual({ Authorization: "Bearer second-token" });
+
+        token = undefined;
+        await expect(server.transport.readHeaders()).rejects.toThrow();
+
+        token = "third-token";
+        current = config({ mcp: { github: { type: "http", url: "https://gh.example/mcp", enabled: false } } });
+        await expect(server.transport.readHeaders()).rejects.toThrow();
+    });
+
+    test("an `oauth` entry with no mcpAuth still reads its headers", async () => {
+        const catalog = catalogOver(() =>
+            config({
+                mcp: { lims: { type: "http", url: "https://lims.example/mcp", auth: "oauth", headers: { "X-Api-Key": "${cred:github}" } } },
+            }),
+        );
+        const [server] = await catalog.mcpServers();
+        expect(server?.transport.kind === "http" ? await server.transport.readHeaders?.() : undefined).toEqual({ "X-Api-Key": "gh-token" });
     });
 
     test("a disabled entry, an entry with an invalid name, and an entry that does not parse are left out", async () => {
@@ -197,25 +236,48 @@ describe("createFileCatalog — MCP servers", () => {
         ]);
     });
 
-    test("an `oauth` entry gets the provider of its name and its URL", async () => {
+    test("an `oauth` entry gets the provider of its name, URL, and sign-in, and keeps live readHeaders", async () => {
         const signIns: [string, string][] = [];
-        const provider = createMcpOAuthProvider({
-            server: "lims",
-            url: "https://lims.example/mcp",
-            store: createMcpTokenStore({ platform: "linux", filePath: join(root, "mcp-tokens.json") }),
-        });
-        const catalog = catalogOver(
-            () => config({ mcp: { lims: { type: "http", url: "https://lims.example/mcp", auth: "oauth" } } }),
-            (server, url) => {
+        let signInId = "sign-in-1";
+        let apiKey = "k1";
+        const providers: McpOAuthProvider[] = [];
+        const makeProvider = () =>
+            createMcpOAuthProvider({
+                server: "lims",
+                url: "https://lims.example/mcp",
+                store: createMcpTokenStore({ platform: "linux", filePath: join(root, `mcp-tokens-${providers.length}.json`) }),
+            });
+        const reader: CredentialReader = { read: (name) => Promise.resolve(name === "lims" ? apiKey : undefined) };
+        const catalog = createFileCatalog({
+            builtinSkillsDir,
+            userSkillsDir,
+            agentsDir,
+            credentials: reader,
+            mcpAuth: (server, url) => {
                 signIns.push([server, url]);
-                return provider;
+                const created = makeProvider();
+                providers.push(created);
+                return created;
             },
-        );
+            mcpSignInId: () => Promise.resolve(signInId),
+            readConfig: () =>
+                config({ mcp: { lims: { type: "http", url: "https://lims.example/mcp", auth: "oauth", headers: { "X-Api-Key": "${cred:lims}" } } } }),
+        });
 
-        const [server] = await catalog.mcpServers();
-
+        const [first] = await catalog.mcpServers();
+        const [second] = await catalog.mcpServers();
         expect(signIns).toEqual([["lims", "https://lims.example/mcp"]]);
-        expect(server?.transport).toMatchObject({ kind: "http", auth: provider });
+        expect(first?.transport).toMatchObject({ kind: "http", auth: providers[0] });
+        expect(second?.transport.kind === "http" ? second.transport.auth : undefined).toBe(providers[0]);
+        expect(first?.transport.kind === "http" ? await first.transport.readHeaders?.() : undefined).toEqual({ "X-Api-Key": "k1" });
+        apiKey = "k2";
+        expect(second?.transport.kind === "http" ? await second.transport.readHeaders?.() : undefined).toEqual({ "X-Api-Key": "k2" });
+
+        signInId = "sign-in-2";
+        const [third] = await catalog.mcpServers();
+        expect(signIns).toHaveLength(2);
+        expect(third?.transport.kind === "http" ? third.transport.auth : undefined).toBe(providers[1]);
+        expect(providers[1]).not.toBe(providers[0]);
     });
 });
 
