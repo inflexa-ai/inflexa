@@ -58,11 +58,9 @@ cancels, because no replay fires them again:
 convention model ecosystems use — e.g. `anthropic/claude-opus-4-8`,
 `openai/gpt-5`), enforced as a template-literal string type. The model part is
 the id of the model that answered, as the harness names it (never the configured one);
-a model that nobody recorded, or whose provider is not known, is `null`; the provider part is the model
-connection's CONFIGURED provider slug (see `model-connection`) — an OPEN
-vocabulary with no closed union to keep in step with any provider list, and
-never derived from the model id: an unattestable provider is a configuration
-error surfaced at boot, not a recorded guess. The payload SHALL
+a model that nobody recorded, or whose provider is unknown, is `null`. The provider part is the
+provider slug recorded with the reply. It uses the open vocabulary of `model-connection`.
+The bridge SHALL NOT infer a provider from the model id. The payload SHALL
 NOT carry API keys, credentialed URLs, or prompt content.
 
 The domain types SHALL live in `src/types/prov.ts` and the events in

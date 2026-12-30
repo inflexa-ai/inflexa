@@ -36,7 +36,7 @@ The system MUST maintain a `cortex_step_executions` table with these columns:
 - `child_workflow_id` (TEXT, nullable)
 - `usage` (JSONB, nullable), the token usage rollup of the step
 - `files_not_stored` (JSONB, nullable), the files of the step that the host does not hold: a list of `{ path, error }`
-- `models` (JSONB, nullable), the models that answered in the step: a list of `{ model, askedModel }`. NULL is a step that started before the column
+- `models` (JSONB, nullable), the models that answered in the step: a list of `{ model, askedModel?, provider? }`. NULL identifies a step that started before the column existed.
 
 Primary key MUST be `(run_id, step_id)`. The table MUST have no `exec_id`
 column and no `sandbox_ref` column. The lease table of the sandbox module
