@@ -133,7 +133,11 @@ it("counts the numeric positions in a CSV column with a nonnumeric cell", () => 
     const drawn = result.value;
     expect(drawn.facts.counted).toEqual({ used: 5, leftOut: 1 });
     const marks = marksOf(drawn).sort((a, b) => (a.rows[0] ?? 0) - (b.rows[0] ?? 0));
-    expect(marks).toEqual([{ rows: [0, 2], value: 2 }, { rows: [3], value: 1 }, { rows: [4, 5], value: 2 }]);
+    expect(marks).toEqual([
+        { rows: [0, 2], value: 2 },
+        { rows: [3], value: 1 },
+        { rows: [4, 5], value: 2 },
+    ]);
     for (const { rows } of marks) expect(rowsOfMark(view, table, rows)).toEqual(rows);
 });
 
@@ -169,10 +173,7 @@ it.each([
         { position: "7", color: "X" },
         { position: " 7", color: "X " },
     ],
-    [
-        { position: 7 },
-        { position: 7, color: " " },
-    ],
+    [{ position: 7 }, { position: 7, color: " " }],
 ])("keeps the stem rows when one rule cannot name them exactly", (first, second) => {
     const table = viewTable(["position", "color"], [first, second], true);
     const chart = { type: "lollipop" as const, x: "position", group: "color" };
