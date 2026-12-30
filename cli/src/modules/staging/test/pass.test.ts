@@ -71,13 +71,15 @@ beforeEach(() => {
     profileRows = memoryProfileRows();
 });
 
-afterEach(() => {
+function removeCreated(): void {
     for (const dir of created.splice(0)) {
         // A test sets the mode 000 on an entry; the cleanup needs to read it again.
         if (!noPosixModes && existsSync(dir)) execFileSync("chmod", ["-R", "u+rwx", dir]);
         rmSync(dir, { recursive: true, force: true });
     }
-});
+}
+
+afterEach(removeCreated);
 
 /** No lock: one pass runs at one time in a test, unless the test gives its own lock. */
 const noLock: PublishLock = (_sourceId, fn) => fn();
@@ -643,6 +645,9 @@ describe("the merge of the walk and the records", () => {
         expect(records.writes).toEqual([]);
         expect(records.clears).toHaveLength(0);
         expect(outcome.report.counts).toMatchObject({ files: 5000, unchanged: 5000, staged: 0 });
+
+        // The removal of 5000 files on Windows can pass the 5 seconds of a hook, thus it counts to the limit of this test.
+        removeCreated();
     }, 60_000);
 
     test("scenario: A deleted file leaves the staged files, and its record goes", async () => {
