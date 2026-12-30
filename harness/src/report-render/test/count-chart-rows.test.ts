@@ -114,10 +114,44 @@ it("selects exactly the source rows of a counted stem with padded colors", () =>
     expect(rowsOfMark(view, table, stem.rows)).toEqual(stem.rows);
 });
 
-it("refuses to count lollipop positions from a typed text column", () => {
-    const table = viewTable(["position"], [{ position: "7" }, { position: " 7" }], true);
+it("counts the numeric positions in a CSV column with a nonnumeric cell", () => {
+    const table = viewTable(["position"], [{ position: "7" }, { position: "-" }, { position: " 7" }, { position: "9" }], false);
     const view = viewOf({ type: "lollipop", x: "position" });
-    expect(deriveView(view, { table, trees: {} })._unsafeUnwrapErr()).toBe("a count lollipop takes a numeric Position column; nothing was drawn");
+    const result = workbenchChart(view, { table, trees: {} }, { widthPx: 700, heightPx: 450 });
+    if (result.isErr()) throw new Error(result.error);
+    const drawn = result.value;
+    expect(drawn.facts.counted).toEqual({ used: 3, leftOut: 1 });
+    const stem = marksOf(drawn).find(({ value }) => value === 2);
+    if (stem === undefined) throw new Error("the chart must count each numeric spelling of the position");
+    expect(stem.rows).toEqual([0, 2]);
+    expect(rowsOfMark(view, table, stem.rows)).toEqual(stem.rows);
+});
+
+it("names the Position column when no cell gives a numeric position", () => {
+    const table = viewTable(["residue"], [{ residue: "-" }, { residue: "unmapped" }], false);
+    const view = viewOf({ type: "lollipop", x: "residue" });
+    expect(deriveView(view, { table, trees: {} })._unsafeUnwrapErr()).toBe(
+        'the Position column "residue" has no numeric value after filters; nothing was drawn',
+    );
+});
+
+it.each([
+    [
+        { position: "7", color: "X" },
+        { position: " 7", color: "X " },
+    ],
+    [
+        { position: 7 },
+        { position: 7, color: " " },
+    ],
+])("keeps the stem rows when one rule cannot name them exactly", (first, second) => {
+    const table = viewTable(["position", "color"], [first, second], true);
+    const chart = { type: "lollipop" as const, x: "position", group: "color" };
+    const drawn = workbenchChart(viewOf(chart), { table, trees: {} }, { widthPx: 700, heightPx: 450 })._unsafeUnwrap();
+    const stem = marksOf(drawn).find(({ value }) => value === 2);
+    if (stem === undefined) throw new Error("the chart must count each row of the stem");
+    expect(stem.rows).toEqual([0, 1]);
+    expect(countMarkRuleOf(chart, table, Uint32Array.from(stem.rows))).toBeUndefined();
 });
 
 it("keeps all stem rows when the original colors exceed the selection value limit", () => {

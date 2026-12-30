@@ -18,16 +18,16 @@ Each mark of a chart that counts filtered rows MUST give the places of all its c
 #### Scenario: A person presses a count stem
 
 - **WHEN** a person presses a counted lollipop stem
-- **THEN** the selection uses a range containing the position and the optional Color group
-- **AND** if the stem combines padded colors, the selection uses the original colors as `values` and the position as `group`
-- **AND** if the original colors exceed the selection's value limit, the mark still gives its source rows and has no press rule
-- **AND** an area selection uses the position axis
+- **THEN** the selection uses a range for a numeric Position column or the original values for a text Position column, with the optional Color group
+- **AND** if the stem combines color aliases at one original position, the selection uses the original colors as `values` and the position as `group`
+- **AND** if one rule cannot select exactly the source rows, the mark still gives its source rows and has no press rule
+- **AND** an area selection for a numeric Position column uses the position axis
 
 ## MODIFIED Requirements
 
 ### Requirement: Parts, slices, polygons, and lollipops find their rows
 
-Each part of a stacked or a normalized bar, each slice of a pie, and each polygon of a radar MUST give the list of the places of its rows. Each counted lollipop head MUST give the list of the places of its contributing rows. Each lollipop head with a supplied value and each variant of a locus plot MUST give its place. A row with no number, a slice of 0, and a part of a bar whose total is 0 MUST be in no mark.
+Each part of a stacked or a normalized bar, each slice of a pie, and each polygon of a radar MUST give the list of the places of its rows. Each lollipop head with a supplied value and each variant of a locus plot MUST give its place. A row with no number, a slice of 0, and a part of a bar whose total is 0 MUST be in no mark.
 
 #### Scenario: The rows of the parts of a stacked bar
 
@@ -50,8 +50,3 @@ Each part of a stacked or a normalized bar, each slice of a pie, and each polygo
 - **GIVEN** a lollipop with a supplied Value, which draws its largest value first
 - **WHEN** the app reads the row of a head
 - **THEN** it gets the place of the mutation of this head
-
-#### Scenario: The rows of a counted lollipop head
-
-- **WHEN** the app reads the rows of a counted head
-- **THEN** it gets each contributing row in ascending order

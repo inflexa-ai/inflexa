@@ -67,9 +67,6 @@ export function countChartRows(chart: ViewChart, { columns }: ViewTable, shown: 
     };
 
     const { first, second } = roles;
-    if (chart.type === "lollipop" && columns.get(first)?.kind !== "number") {
-        return err("a count lollipop takes a numeric Position column; nothing was drawn");
-    }
     const label = chart.type === "lollipop" ? chart.label : undefined;
     const tracks = chart.type === "heatmap" ? (chart.tracks ?? []) : [];
     const marks: CountedMark[] = [];
@@ -119,7 +116,13 @@ export function countChartRows(chart: ViewChart, { columns }: ViewTable, shown: 
             mark.row[track] = value;
         }
     }
-    if (used === 0) return err("no row has the categories or position needed for the count; nothing was drawn");
+    if (used === 0) {
+        return err(
+            chart.type === "lollipop"
+                ? `the Position column "${shortText(first, 80)}" has no numeric value after filters; nothing was drawn`
+                : "no row has the categories or position needed for the count; nothing was drawn",
+        );
+    }
 
     const noGroup = unnamed.length === 0 ? undefined : noGroupName([...classes]);
     if (second !== undefined && noGroup !== undefined) for (const row of unnamed) row[second] = noGroup;
@@ -140,7 +143,10 @@ export function countChartRows(chart: ViewChart, { columns }: ViewTable, shown: 
 
 type CountMarkRule = Extract<ViewSelectionRule, { kind: "range" | "values" }>;
 
-/** Make the press rule from the original cells of a count mark. Places index the supplied table. */
+/**
+ * Make the press rule from the original cells of a count mark. Places index the supplied table.
+ * When the facts give a count, an absent rule leaves the mark without a press action.
+ */
 export function countMarkRuleOf(chart: ViewChart, { columns }: ViewTable, places: Uint32Array): CountMarkRule | undefined {
     const roles = countRoles(chart);
     const row = places.at(0);
@@ -154,17 +160,28 @@ export function countMarkRuleOf(chart: ViewChart, { columns }: ViewTable, places
     const split = color === undefined ? undefined : cellOf(color, row);
     const group = second === undefined ? undefined : { column: second, value: split === undefined ? null : String(split) };
     if (chart.type !== "lollipop") return { kind: "values", column: first, values: [String(value)], group };
-    if (typeof value !== "number") return undefined;
-    if (color?.kind === "text" && second !== undefined && typeof split === "string") {
-        const colors = new Set([split]);
-        for (const place of places) {
-            const name = color.values[place];
-            if (name !== undefined) colors.add(name);
-            if (colors.size > MAX_VIEW_NAMES) return undefined;
-        }
-        if (colors.size > 1) return { kind: "values", column: second, values: [...colors].sort(), group: { column: first, value: String(value) } };
+    const positions = category.kind === "text" ? markTexts(category.values, places) : { names: [String(value)], missing: false };
+    const colors = color?.kind === "text" ? markTexts(color.values, places) : { names: [], missing: false };
+    if (positions === undefined || colors === undefined || (colors.missing && colors.names.length > 0)) return undefined;
+    if (colors.names.length > 1) {
+        if (second === undefined || positions.names.length !== 1) return undefined;
+        return { kind: "values", column: second, values: colors.names, group: { column: first, value: String(value) } };
     }
-    return { kind: "range", column: first, from: value, to: value, group };
+    return typeof value === "number"
+        ? { kind: "range", column: first, from: value, to: value, group }
+        : { kind: "values", column: first, values: positions.names, group };
+}
+
+function markTexts(values: readonly (string | undefined)[], places: Uint32Array): { readonly names: string[]; readonly missing: boolean } | undefined {
+    const names = new Set<string>();
+    let missing = false;
+    for (const place of places) {
+        const name = values[place];
+        if (name === undefined) missing = true;
+        else names.add(name);
+        if (names.size > MAX_VIEW_NAMES) return undefined;
+    }
+    return { names: [...names].sort(), missing };
 }
 
 const NO_PLACES = new Uint32Array();

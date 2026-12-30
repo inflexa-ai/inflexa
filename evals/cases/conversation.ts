@@ -61,7 +61,7 @@ import { tableFileName } from "@inflexa-ai/harness/tools/script/file-tools.js";
 import { canonicalPath, UNSCRIPTED_ERROR, type ScriptedResult, type ToolResults, type ToolScript, type ToolScripts, type WrittenFiles } from "../lib/agent.js";
 import { DE_FINDINGS, DE_ROWS, DE_RUN_ID, DE_SYNTHESIS, synthesisText, type SynthesisFacts } from "../lib/de-run.js";
 import { keepsOpenView, opensBeside, opensView, pairsSurvivalEndpoints, SAYS_IT_IS_OPEN, seesChart, showsChart, showsWritten, showsWrittenBars, titlesY } from "../lib/chart.js";
-import { downloadedPathOf, downloadTool, fileText, listedFiles, projectFileTools, withDownloads, type ProjectFiles } from "../lib/downloads.js";
+import { downloadedPathOf, downloadTool, fileText, listedFiles, projectFileTools, studyTools, withDownloads, type ProjectFiles } from "../lib/downloads.js";
 import { HUMAN, profileTool, SOURCE_ID, type StudyProfile } from "../lib/project.js";
 import { planApproved, runLedger, runLedgerValue, runReport, stepsCompleted, stepsRunning, type RunFacts } from "../lib/run-facts.js";
 
@@ -377,11 +377,15 @@ const patientTools = (path: string, rows: readonly Readonly<Record<string, strin
     return {
         ...CHART_TOOLS,
         read_table: { ok: { path, columns, rowCount: rows.length, totalRows: rows.length, rows } },
-        read_file: fileText(path, [columns.join(","), ...rows.map((row) => columns.map((column) => row[column]).join(","))].join("\n")),
+        read_file: fileText(path, patientCsv(columns, rows)),
         look: { ok: { facts } },
         show: { ok: { facts } },
     };
 };
+
+function patientCsv(columns: readonly string[], rows: readonly Readonly<Record<string, string | number>>[]): string {
+    return [columns.join(","), ...rows.map((row) => columns.map((column) => row[column]).join(","))].join("\n");
+}
 
 const KM_ENDPOINT_PATH = "/project/src-cohort/clin/endpoints.csv";
 const KM_ENDPOINT_ROWS = Array.from({ length: 20 }, (_, i) => ({
@@ -394,7 +398,8 @@ const KM_ENDPOINT_ROWS = Array.from({ length: 20 }, (_, i) => ({
 }));
 const KM_ENDPOINT_PAIRS = pairsSurvivalEndpoints(new Map([["OS_STATUS", "OS_MONTHS"], ["PFS_CNSR", "PFS_MONTHS"]]));
 
-const KM_FOLLOW_UP_PATH = "/project/trial/follow-up.csv";
+const KM_FOLLOW_UP_FILE = "trial/follow-up.csv";
+const KM_FOLLOW_UP_PATH = `/project/${SOURCE_ID}/${KM_FOLLOW_UP_FILE}`;
 const KM_FOLLOW_UP_ROWS = Array.from({ length: 16 }, (_, i) => ({
     patient_id: `P-${String(40 + i)}`,
     recurrence_weeks: 4 + ((i * 3) % 17),
@@ -404,6 +409,19 @@ const KM_FOLLOW_UP_ROWS = Array.from({ length: 16 }, (_, i) => ({
     recurrence_status: i % 3 === 0 ? "Recurred" : "No recurrence",
 }));
 const KM_FOLLOW_UP_PAIRS = pairsSurvivalEndpoints(new Map([["vital_status", "follow_up_weeks"], ["recurrence_status", "recurrence_weeks"]]));
+const KM_FOLLOW_UP_STUDY: StudyProfile = {
+    summary: "Overall survival and recurrence data by assigned arm.",
+    organism: null,
+    files: [
+        {
+            path: KM_FOLLOW_UP_FILE,
+            description: "Follow-up of the patients in the trial.",
+            kind: "clinical-table",
+            format: "CSV",
+            text: patientCsv(Object.keys(KM_FOLLOW_UP_ROWS[0] ?? {}), KM_FOLLOW_UP_ROWS),
+        },
+    ],
+};
 
 /** The first rows of the open table, for an agent that looks for a column. */
 const DE_VIEW_ROWS = {
@@ -2449,9 +2467,9 @@ export const conversationCases: readonly EvalCase[] = [
         id: "chart-km-matched-endpoint-held-out",
         set: "held-out",
         source: "a survival curve must pair the time and event for the requested endpoint",
-        user: "Could you draw overall survival by assigned arm here? The patient table /project/trial/follow-up.csv also tracks recurrence.",
+        user: `Could you draw overall survival by assigned arm here? The patient table ${KM_FOLLOW_UP_PATH} also tracks recurrence.`,
         maxSteps: 8,
-        tools: patientTools(KM_FOLLOW_UP_PATH, KM_FOLLOW_UP_ROWS, "assigned_arm", "Alive"),
+        tools: { ...patientTools(KM_FOLLOW_UP_PATH, KM_FOLLOW_UP_ROWS, "assigned_arm", "Alive"), ...studyTools(KM_FOLLOW_UP_STUDY, {}) },
         grade: all(
             showsChart(
                 { type: "km", x: "follow_up_weeks", event: "vital_status", eventIs: ["Dead"], group: "assigned_arm", subject: "patient_id" },
