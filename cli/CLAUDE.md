@@ -45,9 +45,10 @@ process, and it takes about 60 seconds and less than 1 GiB. The arguments pass
 straight through, for example `bun run test src/lib/test/lock.test.ts`, `-t <name>`, and
 `--watch`.
 
-CI runs the suite in two parts, each with
-`bun test --parallel=4 --no-isolate --shard=<part>/2 --timings=test-timings.json`. The
-same options without `--shard` give the fastest full run on your machine. The files of a
+CI runs the suite in three parts, each with
+`bun test --parallel=2 --no-isolate --shard=<part>/3 --timings=test-timings.json`. The
+same options without `--shard`, and with more workers, give the fastest full run on your
+machine. The files of a
 worker share one process, as in `bun test`. Each worker has its own sandbox, its own
 database, and its own ports, because `src/test_support/preload.ts` runs in each process.
 

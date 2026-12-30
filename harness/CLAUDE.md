@@ -867,8 +867,9 @@ no container never meets the reaper guard, and each unit test is such a file.
 - It keeps one container under `--isolate` and `--parallel`.
 - It matches CI, which sets `CORTEX_TEST_PG_URL` to one service container.
 
-CI runs the suite in four parts, each with
-`bun test --parallel=4 --no-isolate --shard=<part>/4 --timings=test-timings.json`. The
+CI runs `src/tools/display/test/` with two workers, because a drawing uses a whole core.
+Each other test runs in one of three parts with four workers. The commands are in
+`.github/workflows/test.yml`. The
 fastest full run on your machine is
 `bun run test:full --parallel=4 --no-isolate --timings=test-timings.json`.
 
