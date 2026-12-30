@@ -9,6 +9,7 @@ The reader SHALL give the existing table facts, rows, and aggregate answers for 
 #### Scenario: GMT memberships
 - **WHEN** a client opens a GMT file
 - **THEN** the Sets table has one row per distinct pair of set and gene
+- **AND** the reader skips empty gene fields
 
 #### Scenario: BIOM abundances
 - **WHEN** a client opens a BIOM 1.0 JSON matrix
@@ -48,6 +49,10 @@ GMT and BIOM SHALL refuse a source over 16 MiB or a table with more than 250,000
 ### Requirement: FASTQ reads give a bounded sample
 
 The reader SHALL process plain and gzip four-line records with Phred+33. It SHALL stop at the first read or decoded byte limit.
+
+#### Scenario: FASTQ from a trimming tool
+- **WHEN** a FASTQ file contains zero-length reads, dots for uncalled bases, or blank lines at the end
+- **THEN** the reader counts the zero-length reads at length zero, excludes dots from the GC denominator, and skips the final blank lines
 
 #### Scenario: FASTQ reaches the read limit
 - **WHEN** the file has more than 100,000 reads

@@ -198,7 +198,7 @@ type Measure = {
 
 type Tables = {
   viewer: 'table'
-  readSample?: { count: number; truncated: boolean } // FASTQ only
+  readSample?: { count: number; truncated: boolean; qualityPositions?: number } // FASTQ only
   tables: {
     name: string
     rows: number
@@ -309,7 +309,7 @@ The files with cells are H5AD, H5MU, Loom, the HDF5 file and the matrix folder o
 
 ### The answers over groups
 
-An `aggregate` counts all rows of a table, or all cells of a file of cells, and never a sample. It does not use `limit` and `region` of the request.
+An `aggregate` counts all rows of a table or all cells of a file of cells. For FASTQ, those rows summarize the reads identified by `readSample` in the facts. An aggregate ignores `limit` and `region`.
 
 - A feature of a large file needs more than one read. Ask for part 0, and then for the other parts that its answer names. A client adds the counts and the sums of all parts, by the name of the group. All parts of one question on one version of the file have the same `parts`.
 - A mean is `sum / count`, and the share of the cells above 0 is `above / count`. A cell that a modality does not have has no number.
@@ -376,9 +376,14 @@ GMT, BIOM 1.0 JSON, and FASTQ files use the same named table requests.
 | FASTQ | GC | `gc_percent`, `reads` (integer) |
 | FASTQ | Duplicates | `copies`, `sequences` (integer) |
 
-- GMT gives each distinct set and gene pair. BIOM gives the nonzero entries of a dense or sparse matrix and lists all taxa and samples. GMT and BIOM accept up to 16 MiB of source data and 250,000 rows per table. BIOM applies the same count limit to dense cells or sparse entries.
-- FASTQ takes plain or gzip four-line records, with Phred+33. The reader samples at most 100,000 reads or 64 MiB of decoded data. It discards a record cut by the decoded byte limit. Each line in the prefix has at most 10,000 bytes. `readSample.count` gives the number of complete reads used and `truncated` tells whether the file has more data.
-- Quality positions start at 1. Quartiles use linear interpolation of sorted scores. GC rounds the proportion of G and C among called A, C, G, and T bases to a whole percent. Records with no called bases do not enter the GC table. Duplicates count distinct full sequences at each copy count.
+- GMT gives each distinct set and gene pair and skips empty gene fields. GMT accepts up to 1,000,000 memberships.
+- BIOM 1.0 JSON gives the nonzero entries of a dense or sparse matrix and lists all taxa and samples. BIOM accepts at most 250,000 rows per table, dense cells, or sparse entries.
+- GMT and BIOM accept up to 16 MiB of source data.
+- If a GMT collection exceeds either limit, the reader refuses facts, rows, and aggregates.
+- FASTQ takes plain or gzip four-line records, with Phred+33. The reader samples at most 100,000 reads or 64 MiB of decoded data. It discards a record cut by the decoded byte limit. `readSample.count` gives the number of complete reads used. The `truncated` flag shows whether the file has more reads.
+- The quality table gives the first 10,000 positions at most. When a read has more positions, `readSample.qualityPositions` gives the number of positions in the quality table. The other tables use each complete read.
+- FASTQ counts an empty sequence with empty quality at length zero. A dot is an uncalled base. The reader skips final blank lines.
+- Quality positions start at 1. Quartiles use linear interpolation of sorted scores. GC rounds the proportion of G and C among called A, C, G, T, and U bases to a whole percent. Records with no called bases do not enter the GC table. Duplicates count distinct full sequences at each copy count.
 
 A data file of SAS, SPSS, or Stata has one table, with the name `""`.
 

@@ -19,7 +19,7 @@ import { TOOL_OUTPUT_KEEP_MAX } from "../../loop/tool-output.js";
 import { isPng, type DrawView } from "../../report-render/picture.js";
 import { chartParts, type ChartView } from "../../report-render/view-rows.js";
 import { count, shortText, ViewFactsSchema, type ViewFacts } from "../../report-render/view-facts.js";
-import type { HostTaskAnswer, ViewCardTask, ViewFile } from "../../workspace/decode-tasks.js";
+import type { HostTaskAnswer, ViewCardTask, ViewFile, ViewTableRows } from "../../workspace/decode-tasks.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { ReadableFile } from "../../workspace/read-access.js";
 import { archiveKindOf, gzipEntryName } from "../script/archive.js";
@@ -122,7 +122,7 @@ const wrongView = (reason: string): DrawRefusal => ({ kind: "wrong_view", reason
 const noPicture = (reason: string): DrawRefusal => ({ kind: "no_picture", reason });
 const tooLarge = (reason: string): DrawRefusal => ({ kind: "too_large", reason });
 
-/** An answer of the data reader has up to 5 MB, and only this many wait for a drawing. */
+/** The number of reader-backed charts that can gather or hold their rows for drawing. */
 const countedDraws = createSlotQueue(READS_AT_ONCE);
 
 /** Draw the chart of a view from its files. `besideChars` is the size of what the stored card holds beside its picture and its option. */
@@ -147,12 +147,8 @@ export async function drawView(
     const read = (path: string, maxBytes: number, tooLarge: string): Promise<Result<ViewFile, string>> =>
         readTableFile({ workspaceFs: deps.workspaceFs, session: deps.session, path, maxBytes, tooLarge });
 
-    const science = isScientificTable(view.source.path);
-    let readTable: Awaited<ReturnType<AskTable>> | undefined;
-    const readFiles = async (): Promise<Result<ViewCardTask["files"], string>> => {
-        if (science && deps.askTable === undefined) return err("this installation has no data reader");
-        readTable = science ? await deps.askTable?.(view) : undefined;
-        const table = readTable === undefined ? await read(view.source.path, TABLE_READ_CAP_BYTES, TOO_LARGE) : readTable.map(({ table }) => table);
+    const readFiles = async (rows?: ViewTableRows): Promise<Result<ViewCardTask["files"], string>> => {
+        const table = rows === undefined ? await read(view.source.path, TABLE_READ_CAP_BYTES, TOO_LARGE) : ok(rows);
         if (table.isErr()) return err(table.error);
         const files: { x?: ViewFile; y?: ViewFile } = {};
         let rest = TABLE_READ_CAP_BYTES - ("rows" in table.value ? table.value.byteLength : table.value.bytes.byteLength);
@@ -171,17 +167,25 @@ export async function drawView(
         return file.map((shared) => ({ table: table.value, trees: files, tests: tests && shared, track: track && shared }));
     };
 
-    const drawn = await drawFrom(view, title, readFiles, deps, besideChars);
-    if (science) {
-        const source = readTable?.unwrapOr(undefined);
-        return source === undefined
-            ? drawn
-            : drawn.map((one) => ({
-                  ...one,
-                  facts: source.readSample === undefined ? one.facts : { ...one.facts, readSample: source.readSample },
-                  counted: source.files,
-              }));
+    if (isScientificTable(view.source.path)) {
+        if (deps.askTable === undefined) return err(noPicture("this installation has no data reader"));
+        const free = await countedDraws.acquire(deps.signal);
+        if (free === undefined) return err(noPicture("the picture did not draw (aborted)"));
+        try {
+            const source = await deps.askTable(view);
+            if (source.isErr()) return err(source.error);
+            const { table, readSample, files } = source.value;
+            const drawn = await drawFrom(view, title, () => readFiles(table), deps, besideChars);
+            return drawn.map((one) => ({
+                ...one,
+                facts: readSample === undefined ? one.facts : { ...one.facts, readSample },
+                counted: files,
+            }));
+        } finally {
+            free();
+        }
     }
+    const drawn = await drawFrom(view, title, () => readFiles(), deps, besideChars);
     if (drawn.isOk() || deps.ask === undefined || chart.type !== "oncoprint" || !(await isForReader(view.source.path, drawn.error, deps))) return drawn;
     const free = await countedDraws.acquire(deps.signal);
     if (free === undefined) return drawn;

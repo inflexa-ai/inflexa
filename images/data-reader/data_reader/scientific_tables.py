@@ -3,9 +3,9 @@
 import io
 import json
 import math
+import re
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
 from typing import Literal, NamedTuple
 
 import numpy as np
@@ -20,11 +20,13 @@ from data_reader.report import Report
 from data_reader.request import Read
 
 SCIENCE_TABLE_BYTES = 16 * MIB
-SCIENCE_TABLE_ROWS = 250_000
+GMT_ROWS = 1_000_000
+BIOM_ROWS = 250_000
 FASTQ_BYTES = 64 * MIB
 FASTQ_READS = 100_000
-FASTQ_LINE = 10_000
+FASTQ_QUALITY_POSITIONS = 10_000
 PHRED_SCORES = 94
+FASTQ_BASES = re.compile(rb"[A-Za-z.]*")
 
 Format = Literal["gmt", "biom", "fastq"]
 Kind = Literal["text", "number", "integer"]
@@ -47,12 +49,6 @@ class Table(NamedTuple):
 
             return tables.Loaded(len(self.rows), [name for name, _ in self.columns], load).answer(read)
         raise ReadError("not_found", "name")
-
-
-@dataclass(frozen=True)
-class ReadSample:
-    count: int
-    truncated: bool
 
 
 def format_of(path: str) -> Format | None:
@@ -85,7 +81,7 @@ def answer(remote: Remote, form: Format, read: Read, report: Report) -> bytes:
             {"name": table.name, "rows": len(table.rows), "columns": [{"name": name, "kind": kind} for name, kind in table.columns]}
             for table in found
         ]
-        return json.dumps({"viewer": "table", "tables": facts, **({"readSample": asdict(sample)} if sample is not None else {})}).encode()
+        return json.dumps({"viewer": "table", "tables": facts, **({"readSample": sample} if sample is not None else {})}).encode()
 
     name = read.name if read.kind == "rows" else read.table
     selected = next((table for table in found if table.name == name), None)
@@ -100,15 +96,17 @@ def _gmt(data: bytes) -> Table:
         line = raw.rstrip(b"\r\n")
         if not line:
             continue
-        if line.count(b"\t") > SCIENCE_TABLE_ROWS + 1:
+        if line.count(b"\t") > GMT_ROWS + 1:
             raise ReadError("too-large", "address_space")
         fields = line.decode().split("\t")
-        if len(fields) < 3 or not fields[0] or not all(fields[2:]):
+        if len(fields) < 3 or not fields[0]:
             raise ReadError("unsupported", "layout")
         name, _, *genes = fields
         for gene in genes:
+            if not gene:
+                continue
             memberships[name, gene] = None
-            if len(memberships) > SCIENCE_TABLE_ROWS:
+            if len(memberships) > GMT_ROWS:
                 raise ReadError("too-large", "address_space")
 
     if not memberships:
@@ -119,12 +117,16 @@ def _gmt(data: bytes) -> Table:
 def _ids(axis: object) -> list[str]:
     if not isinstance(axis, list):
         raise ReadError("unsupported", "layout")
-    if len(axis) > SCIENCE_TABLE_ROWS:
+    if len(axis) > BIOM_ROWS:
         raise ReadError("too-large", "address_space")
     ids: list[str] = []
     for entry in axis:
         if not isinstance(entry, dict) or not isinstance(name := entry.get("id"), str) or not name:
             raise ReadError("unsupported", "layout")
+        try:
+            name.encode()
+        except UnicodeEncodeError:
+            raise ReadError("unsupported", "layout") from None
         ids.append(name)
     if len(set(ids)) != len(ids):
         raise ReadError("unsupported", "layout")
@@ -150,7 +152,7 @@ def _biom(data: bytes) -> list[Table]:
 
     abundance: list[tuple[Cell, ...]] = []
     if layout == "sparse":
-        if len(entries) > SCIENCE_TABLE_ROWS:
+        if len(entries) > BIOM_ROWS:
             raise ReadError("too-large", "address_space")
         seen: set[tuple[int, int]] = set()
         for entry in entries:
@@ -165,7 +167,7 @@ def _biom(data: bytes) -> list[Table]:
             if count := _count(value):
                 abundance.append((taxa[row], samples[col], count))
     elif layout == "dense":
-        if len(taxa) * len(samples) > SCIENCE_TABLE_ROWS:
+        if len(taxa) * len(samples) > BIOM_ROWS:
             raise ReadError("too-large", "address_space")
         if len(entries) != len(taxa):
             raise ReadError("unsupported", "layout")
@@ -190,47 +192,50 @@ class PrefixEnd(Exception):
 
 def _fastq_lines(remote: Remote) -> Iterator[bytes]:
     left = FASTQ_BYTES
-    pending = b""
+    pending = bytearray()
     for chunk in unpacked(remote, (0, remote.size)):
         cut = len(chunk) > left
         piece = chunk[:left]
         left -= len(piece)
         start = 0
         while (end := piece.find(b"\n", start)) != -1:
-            line = (pending + piece[start:end]).removesuffix(b"\r")
-            if len(line) > FASTQ_LINE:
-                raise ReadError("too-large", "address_space")
-            yield line
-            pending = b""
+            line = piece[start:end]
+            if pending:
+                pending.extend(line)
+                line = bytes(pending)
+                pending.clear()
+            yield line.removesuffix(b"\r")
             start = end + 1
-        pending += piece[start:]
-        if len(pending) > FASTQ_LINE + 1:
-            raise ReadError("too-large", "address_space")
+        pending.extend(piece[start:])
         if cut:
             raise PrefixEnd
     if pending:
-        if len(pending) > FASTQ_LINE:
-            raise ReadError("too-large", "address_space")
-        yield pending
+        yield bytes(pending)
 
 
-def _fastq(remote: Remote) -> tuple[list[Table], ReadSample]:
+def _fastq(remote: Remote) -> tuple[list[Table], dict[str, int | bool]]:
     lengths: Counter[int] = Counter()
     gc: Counter[int] = Counter()
     copies: Counter[bytes] = Counter()
-    quality = np.zeros((FASTQ_LINE, PHRED_SCORES), dtype=np.uint32)
-    positions = np.arange(FASTQ_LINE)
+    quality = np.zeros((FASTQ_QUALITY_POSITIONS, PHRED_SCORES), dtype=np.uint32)
+    positions = np.arange(FASTQ_QUALITY_POSITIONS)
     lines = _fastq_lines(remote)
     count, longest, truncated = 0, 0, False
+    blank = False
     try:
         for header in lines:
+            if not header:
+                blank = True
+                continue
             if count == FASTQ_READS:
                 truncated = True
                 break
-            sequence, separator, scores = (next(lines, None) for _ in range(3))
-            if not header.startswith(b"@") or len(header) < 2 or not sequence or not separator or not separator.startswith(b"+"):
+            if blank or not header.startswith(b"@") or len(header) < 2:
                 raise ReadError("unsupported", "layout")
-            if scores is None or len(sequence) != len(scores) or min(scores) < 33 or max(scores) > 126 or not sequence.isalpha():
+            sequence, separator, scores = (next(lines, None) for _ in range(3))
+            if sequence is None or not separator or not separator.startswith(b"+") or scores is None:
+                raise ReadError("unsupported", "layout")
+            if len(sequence) != len(scores) or (scores and (min(scores) < 33 or max(scores) > 126)) or not FASTQ_BASES.fullmatch(sequence):
                 raise ReadError("unsupported", "layout")
             size = len(sequence)
             longest = max(longest, size)
@@ -239,15 +244,19 @@ def _fastq(remote: Remote) -> tuple[list[Table], ReadSample]:
             sequence = sequence.upper()
             copies[sequence] += 1
             strong = sequence.count(b"G") + sequence.count(b"C")
-            called = strong + sequence.count(b"A") + sequence.count(b"T")
+            called = strong + sequence.count(b"A") + sequence.count(b"T") + sequence.count(b"U")
             if called:
                 gc[(200 * strong + called) // (2 * called)] += 1
-            quality[positions[:size], np.frombuffer(scores, dtype=np.uint8) - 33] += 1
+            observed = min(size, FASTQ_QUALITY_POSITIONS)
+            quality[positions[:observed], np.frombuffer(scores, dtype=np.uint8, count=observed) - 33] += 1
     except PrefixEnd:
         truncated = True
 
     if not count:
         raise ReadError("unsupported", "layout")
+    sample: dict[str, int | bool] = {"count": count, "truncated": truncated}
+    if longest > FASTQ_QUALITY_POSITIONS:
+        sample["qualityPositions"] = FASTQ_QUALITY_POSITIONS
     return [
         Table(
             "Quality by position",
@@ -257,7 +266,7 @@ def _fastq(remote: Remote) -> tuple[list[Table], ReadSample]:
         Table("Read length", (("length", "integer"), ("reads", "integer")), sorted(lengths.items())),
         Table("GC", (("gc_percent", "integer"), ("reads", "integer")), sorted(gc.items())),
         Table("Duplicates", (("copies", "integer"), ("sequences", "integer")), sorted(Counter(copies.values()).items())),
-    ], ReadSample(count, truncated)
+    ], sample
 
 
 def _quality_at(position: int, counts: Array) -> tuple[Cell, ...]:
