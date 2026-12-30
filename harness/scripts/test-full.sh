@@ -52,10 +52,11 @@ NAME="cortex-test-pg-$$-$RANDOM"
 trap 'docker rm -f -v "$NAME" >/dev/null 2>&1 || true' EXIT
 
 CID=$(docker run -d --rm --name "$NAME" \
+    --tmpfs /var/lib/postgresql \
     -e POSTGRES_USER=cortex -e POSTGRES_PASSWORD=cortex -e POSTGRES_DB=cortex \
     -p 127.0.0.1::5432 \
     pgvector/pgvector:pg18 \
-    postgres -c fsync=off -c synchronous_commit=off)
+    postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off)
 
 for _ in $(seq 1 60); do
     docker exec "$CID" pg_isready -U cortex -d cortex >/dev/null 2>&1 && break
