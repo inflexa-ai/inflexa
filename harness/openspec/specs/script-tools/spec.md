@@ -522,7 +522,7 @@ When a nested call meets an outage of the host or a refused credential (`HostOut
 
 ### Requirement: A script measures the rows of a file through measure_rows
 
-When the host gives `askDataReader`, the conversation agent MUST have the script tool `measure_rows`. Without it, the agent MUST have no such tool. The tool MUST take a path, a table of the file, a column that splits the answer into groups, genes and columns of values, and the conditions of a view. The file is one of cells, where each cell is one row, or one with a table: Parquet, CSV, TSV, a workbook, or a data frame of R. The folder of a 10x matrix is one file of cells: the data reader gets its matrix, its barcodes, and its features, in this order, and the version of the answer changes with each of them. For each group it MUST give the count of the rows that pass, and for each gene and column the count of the rows with a number, the mean, and the share above 0. An answer in one part MUST also give the smallest number, the median, and the largest one. The answer MUST name the file, its version, and that it is exact.
+When the host gives `askDataReader`, the conversation agent MUST have the script tool `measure_rows`. Without it, the agent MUST have no such tool. The tool MUST take a path, a table of the file, a column that splits the answer into groups, genes and columns of values, and the conditions of a view. The file is one of cells, where each cell is one row, or one with a table: Parquet, CSV, TSV, a workbook, a data frame of R, GMT gene sets, BIOM 1.0 JSON, or a FASTQ summary. The folder of a 10x matrix is one file of cells: the data reader gets its matrix, its barcodes, and its features, in this order, and the version of the answer changes with each of them. For each group it MUST give the count of the rows that pass, and for each gene and column the count of the rows with a number, the mean, and the share above 0. An answer in one part MUST also give the smallest number, the median, and the largest one. The answer MUST name the file and its version. The answer MUST give `exact: true` for a complete source and `exact: false` for a truncated FASTQ sample. For either FASTQ case it MUST also give `readSample` from the reader facts.
 
 #### Scenario: A gene by cell type
 - **GIVEN** a file whose answer has two parts
@@ -584,6 +584,10 @@ When the host gives `askDataReader`, the conversation agent MUST have the script
 #### Scenario: A host with no data reader
 - **WHEN** the host gives no `askDataReader`
 - **THEN** the script tools of the conversation agent do not include `measure_rows`
+
+#### Scenario: Counts of a truncated FASTQ sample
+- **WHEN** a script measures a FASTQ summary based on a truncated sample
+- **THEN** the answer gives the summary table counts with `exact: false` and the read sample count and truncation flag
 
 ### Requirement: An answer about rows is whole or an error
 
