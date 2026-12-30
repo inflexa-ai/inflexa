@@ -2,8 +2,9 @@ import {
     createFoldV1,
     createKeypairSigner,
     divideDelta,
+    keepAllTexts,
     openStatement,
-    type ProvDigest,
+    type PhiFilter,
     type ProvSigner,
     type ProvStatement,
     signStatement,
@@ -20,6 +21,7 @@ import { poolConnectionEnv } from "../../__tests__/setup/dbos.js";
 import { createCapturingLogger, type CapturingLogger } from "../../__tests__/setup/logger.js";
 import { newDatabase } from "../../__tests__/setup/own-database.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { factsWithTexts, keepNoText } from "../../__tests__/setup/prov-facts.js";
 import { NO_WORKFLOWS } from "../../__tests__/setup/workflow-purger.js";
 import { type Connectable, withTransaction } from "../../lib/db-result.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
@@ -32,6 +34,7 @@ import { fileOf } from "../file-name.js";
 import {
     createProvRecorder,
     DEFAULT_PROV_RECORDER_TIMES,
+    type ProvenanceLogOpts,
     type ProvLogError,
     type ProvLogRetry,
     type ProvLogStore,
@@ -69,7 +72,7 @@ const started = (over: { analysisId?: string; runId?: string; atMs?: number; pla
 });
 const reads = (stepId: string, text = "complete", analysisId = A): ProvFact => ({ type: "step_reads", analysisId, runId: R, stepId, reads: text });
 const ended: ProvFact = { type: "run_completed", analysisId: A, runId: R, endedBy: "body", status: "completed", atMs };
-const idOf = (fact: ProvFact): string => entryOf(fact, actors).eventId;
+const idOf = (fact: ProvFact): string => entryOf(fact, actors, keepAllTexts).eventId;
 
 let signer: ProvSigner;
 let key: TrustedKey;
@@ -154,12 +157,12 @@ function databaseWith(before: (statement: string) => void): Database {
     };
 }
 
-type Over = { store?: ProvLogStore; signer?: ProvSigner; digest?: ProvDigest; database?: Database; times?: Partial<ProvRecorderTimes> };
+type Over = { store?: ProvLogStore; signer?: ProvSigner; phiFilter?: PhiFilter; database?: Database; times?: Partial<ProvRecorderTimes> };
 function recorderOf(over: Over = {}): ProvRecorder {
     const recorder = createProvRecorder({
         pool: over.database ?? pool,
         logger,
-        log: { store: over.store ?? storeOf(log), signer: over.signer ?? signer, actors, digest: over.digest },
+        log: { store: over.store ?? storeOf(log), signer: over.signer ?? signer, actors, phiFilter: over.phiFilter ?? keepAllTexts },
         times: { ...times, ...over.times },
     });
     open.push(recorder);
@@ -267,11 +270,44 @@ describe("a kept fact", () => {
         while (log.size() < 3) await Bun.sleep(2);
         expect(await leavesOf()).toEqual([`0 ${idOf(started())}`, `1 ${idOf(ended)}`, `2 ${idOf(reads("s1"))}`]);
     }, 5_000);
+});
 
-    test("the digest of the host names the records", async () => {
-        (await recorderOf({ digest: () => "0123456789ab" }).record([started()]))._unsafeUnwrap();
+describe("the filter of the texts", () => {
+    const keptRows = async (): Promise<unknown[]> => (await pool.query<Record<string, unknown>>("SELECT * FROM cortex_prov_events ORDER BY seq")).rows;
+
+    test("A host that keeps no text: no column of a row has one, and the log gets the version of the filter", async () => {
+        const facts = factsWithTexts(A, "Maria");
+        (await recorderOf({ phiFilter: keepNoText }).record(facts))._unsafeUnwrap();
+        const rows = await keptRows();
+        expect(rows).toHaveLength(facts.length);
+        expect(JSON.stringify(rows)).not.toContain("Maria");
+        expect(errorsOf()).toEqual([]);
+
         await sendAll();
-        expect(payloadOf(log.read(A)[0]?.envelope ?? "{}")).toContain("0123456789ab");
+        const envelopes = log.read(A).map(({ envelope }) => payloadOf(envelope));
+        expect(envelopes.filter((payload) => payload.includes("Maria") || !payload.includes(keepNoText.version))).toEqual([]);
+    });
+
+    test("A new filter: the first content of a fact stays, and its second report is no error", async () => {
+        const fact = started({ planSummary: "The genes of Maria" });
+        (await recorderOf().record([fact]))._unsafeUnwrap();
+        const first = await keptRows();
+        (await recorderOf({ phiFilter: keepNoText }).record([fact]))._unsafeUnwrap();
+
+        expect(await keptRows()).toEqual(first);
+        expect(JSON.stringify(first)).toContain("Maria");
+        expect(errorsOf()).toEqual([]);
+    });
+
+    test.each([undefined, "", "my host 2", "a".repeat(101)])("A build with no version: the recorder does not start with the version '%s'", (version) => {
+        // @ts-expect-error -- a build that does not set its version gives `undefined`.
+        expect(() => recorderOf({ phiFilter: { ...keepNoText, version } })).toThrow("the version of a filter does not have its form");
+    });
+
+    test("a host with a log and no filter does not compile", () => {
+        // @ts-expect-error -- the host must say which texts its log keeps.
+        const opts: ProvenanceLogOpts = { store: storeOf(log), signer, actors };
+        expect(() => createProvRecorder({ pool, logger, log: opts })).toThrow(TypeError);
     });
 });
 
@@ -1046,7 +1082,7 @@ describe("the log", () => {
 
     test("The log has another content for a fact: a gap, and the content stays in the store", async () => {
         const facts = [started(), reads("s1"), ended] as const;
-        const other = entryOf(reads("s1", "another"), actors);
+        const other = entryOf(reads("s1", "another"), actors, keepAllTexts);
         if (other.kind !== "entry") throw new Error("the fact is a gap");
         const { eventId, scope, delta } = other;
         const envelope = (
@@ -1080,7 +1116,7 @@ describe("the log", () => {
 
     test("a gap that the log has with another content ends the work on the fact", async () => {
         const cut: ProvFact = { type: "turn_interrupted", analysisId: A, threadId: "t-1", turnId: "turn-1", runId: null };
-        const { eventId, scope } = entryOf(cut, actors);
+        const { eventId, scope } = entryOf(cut, actors, keepAllTexts);
         const gap = { origin, analysisId: A, eventId, reason: "interrupted", eventIds: [eventId], scope, orders: [7] };
         (await log.append(A, [(await signStatement(signer, { kind: "gap", predicate: gap }))._unsafeUnwrap()]))._unsafeUnwrap();
         (await recorderOf().record([cut]))._unsafeUnwrap();
@@ -1148,7 +1184,7 @@ const large: ProvFact = {
 };
 
 describe("a large fact", () => {
-    const entry = entryOf(large, actors);
+    const entry = entryOf(large, actors, keepAllTexts);
     if (entry.kind !== "entry") throw new Error("the fact is a gap");
     const divided = divideDelta(entry.delta)._unsafeUnwrap();
     const count = divided.length;
@@ -1319,7 +1355,7 @@ describe("a snapshot", () => {
             throughSeq: 2,
             throughLeafHash: log.read(A)[2]?.leafHash ?? "",
             fold: "inflexa.ai/prov/fold/v1",
-            dialect: "0.14.0",
+            dialect: "0.15.0",
             transform: "none",
         });
 
@@ -1370,7 +1406,7 @@ describe("a snapshot", () => {
         const recorder = runningOf({ store });
         await send(recorder, started(), reads("s1"));
         const damaged = { sha256: "0".repeat(64), throughSeq: 1, throughLeafHash: log.read(A)[1]?.leafHash ?? "" };
-        const named = { ...damaged, fold: "inflexa.ai/prov/fold/v1", dialect: "0.14.0", transform: "none" } as const;
+        const named = { ...damaged, fold: "inflexa.ai/prov/fold/v1", dialect: "0.15.0", transform: "none" } as const;
         const statement = { kind: "snapshot", predicate: { origin, analysisId: A, eventId: "snapshot:1", ...named } } as const;
         (await log.append(A, [(await signStatement(signer, statement))._unsafeUnwrap()]))._unsafeUnwrap();
         await send(recorder, ended);

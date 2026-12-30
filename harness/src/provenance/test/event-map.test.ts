@@ -5,6 +5,8 @@ import {
     createProvDocumentModel,
     divideDelta,
     type JsonObject,
+    keepAllTexts,
+    type PhiFilter,
     type ProvSigner,
     type ProvStatement,
     signStatement,
@@ -13,8 +15,10 @@ import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { okAsync } from "neverthrow";
 import { z } from "zod";
 
-import { entryOf, type ProvActors, type ProvEntry, type ProvFact } from "../event-map.js";
+import { factsWithTexts, keepNoText } from "../../__tests__/setup/prov-facts.js";
+import { parseJsonAs } from "../../lib/parse-json.js";
 import { presentAt } from "../../lib/present.js";
+import { entryOf as entryWith, type ProvActors, type ProvEntry, type ProvFact } from "../event-map.js";
 import type { AnsweredBy } from "../answered-by.js";
 import { fileOf } from "../file-name.js";
 
@@ -37,6 +41,8 @@ const accounts: ProvActors = {
 };
 /** A host whose stored runs name no person: the program starts a run. */
 const noAccounts: ProvActors = { ...accounts, starterOf: () => program };
+
+const entryOf = (fact: ProvFact, actors: ProvActors): ProvEntry => entryWith(fact, actors, keepAllTexts);
 
 const run = { analysisId, runId: R };
 const step = { ...run, stepId: "qc" };
@@ -263,15 +269,15 @@ const golden: { readonly [K in ProvFact["type"]]: readonly [Row<K>, ...Row<K>[]]
     ],
     files_downloaded: [
         {
-            fact: { type: "files_downloaded", ...turn, requestKey: "req-1", files: [download] },
-            again: { ...later, files: [{ ...download, size: 1 }] },
-            eventId: `call:${C}/download:${of(`["req-1",[["${projectPath}","version:v7"]]]`)}`,
+            fact: { type: "files_downloaded", ...turn, request: 0, files: [download] },
+            again: { ...later, files: [{ ...download, size: 1, source: { kind: "url", url: "https://example.org/other.csv" } }] },
+            eventId: `call:${C}/download:${of(`["0",[["${projectPath}","version:v7"]]]`)}`,
             scope: "chat:t-1",
             actor: "person",
         },
         {
-            fact: { type: "files_downloaded", ...step, ...call, requestKey: "req-1", files: [download] },
-            eventId: `call:${of(`["${R}","qc","toolu_1"]`)}/download:${of(`["req-1",[["${projectPath}","version:v7"]]]`)}`,
+            fact: { type: "files_downloaded", ...step, ...call, request: 2, files: [download] },
+            eventId: `call:${of(`["${R}","qc","toolu_1"]`)}/download:${of(`["2",[["${projectPath}","version:v7"]]]`)}`,
             scope: inRun,
             actor: "program",
         },
@@ -428,7 +434,6 @@ function leavesOf(fact: ProvFact): (string | number)[] {
 const notInDelta: { readonly [K in ProvFact["type"]]?: readonly (string | number)[] } = {
     run_completed: ["body", "external"],
     command_executed: ["toolu_1", written.size],
-    files_downloaded: ["req-1"],
     report_block: ["toolu_1", "add", "change", "remove", "move"],
     report_title_set: ["toolu_1"],
     report_derivation_run: ["toolu_1"],
@@ -594,9 +599,127 @@ describe("the content of an entry", () => {
         expect(recordsOf(delta, "used")).toHaveLength(1);
     });
 
-    test("the digest of the host names the records", () => {
-        const delta = deltaOf(entryOf(golden.step_file_written[0].fact, accounts, () => "0123abcd"));
-        expect(kernelNameOf(delta, "entity", "inflexa:file-")).toEqual(["inflexa:file-id-0123abcd"]);
+    test("a command says that nobody knows its programs", () => {
+        const [, activity] = presentAt(recordsOf(deltaOf(entryOf(golden.command_executed[0].fact, accounts)), "activity"), 0, "the command");
+        expect(activity["inflexa:program"]).toBe("unknown");
+    });
+});
+
+describe("the texts of an entry", () => {
+    const [facts, others] = ["Maria", "Ion"].map((text) => factsWithTexts(analysisId, text));
+    const textKeys = new Set([...Object.keys(keepAllTexts.decide), "inflexa:phiFilter", "inflexa:leftOut"]);
+    /** The entry with no key that can hold a text, and with no mark of a filter. */
+    const withoutTexts = (entry: ProvEntry): unknown =>
+        parseJsonAs(
+            JSON.stringify(entry, (key, value: unknown) => (textKeys.has(key) ? undefined : value)),
+            z.json(),
+        );
+
+    test.each((facts ?? []).map((fact, index) => [fact.type, fact, presentAt(others ?? [], index, "the fact with another text")] as const))(
+        "are in no part of it when the host leaves them out, and nothing else differs from the entry of a host that keeps them: %s",
+        (_type, fact, other) => {
+            const none = entryWith(fact, accounts, keepNoText);
+            const all = entryWith(fact, accounts, keepAllTexts);
+
+            expect(none.kind).toBe("entry");
+            expect(JSON.stringify(none)).not.toContain("Maria");
+            expect(none).toEqual(entryWith(other, accounts, keepNoText));
+            expect(withoutTexts(none)).toEqual(withoutTexts(all));
+            const kept = JSON.stringify(all);
+            expect(leavesOf(fact).filter((leaf) => String(leaf).includes("Maria") && !kept.includes(String(leaf)))).toEqual([]);
+        },
+    );
+
+    const secrets = [
+        ["a?password=", "hunter2"],
+        ["a/", `ghp_${"Ab1".repeat(12)}`],
+    ] as const;
+    test.each(secrets.flatMap(([before, secret]) => factsWithTexts(analysisId, before + secret).map((fact) => [fact.type, before, secret, fact] as const)))(
+        "have no secret of a listed form when the host keeps them (scenario: A secret in the address of a download): %s, %s",
+        (_type, before, secret, fact) => {
+            const entry = JSON.stringify(entryWith(fact, accounts, keepAllTexts));
+            expect(entry).toContain(`${before}[REDACTED: a secret and the text behind it]`);
+            expect(entry).not.toContain(secret);
+        },
+    );
+
+    test.each(factsWithTexts(analysisId, "a\ud800b").map((fact) => [fact.type, fact] as const))(
+        "cost no fact when they have half of a character (scenario: A text with half of a character): %s",
+        (_type, fact) => {
+            expect(entryWith(fact, accounts, keepNoText).kind).toBe("entry");
+            expect(JSON.stringify(deltaOf(entryWith(fact, accounts, keepAllTexts)))).toContain("a\ufffdb");
+        },
+    );
+
+    const failing = (): never => {
+        throw new Error("the text gives an error");
+    };
+    const failingTemplate = {
+        ...template,
+        overrides: [
+            {
+                slot: "note",
+                get reason(): string {
+                    return failing();
+                },
+            },
+        ],
+    };
+    const failingSource = {
+        kind: "url",
+        get url(): string {
+            return failing();
+        },
+    } as const;
+    const { command: _command, args: _args, ...command } = golden.command_executed[0].fact;
+    test.each<[string, ProvFact, string]>([
+        [
+            "the line of a command",
+            {
+                ...command,
+                get command(): string {
+                    return failing();
+                },
+            },
+            golden.command_executed[0].eventId,
+        ],
+        [
+            "the arguments of a command",
+            {
+                ...command,
+                command: "Rscript",
+                get args(): string[] {
+                    return failing();
+                },
+            },
+            golden.command_executed[0].eventId,
+        ],
+        [
+            "a file of a step",
+            { ...golden.step_file_written[0].fact, by: { callId: "c", tool: "run_template", model: "m", template: failingTemplate } },
+            golden.step_file_written[0].eventId,
+        ],
+        ["a file of a turn", { ...golden.turn_file_written[0].fact, template: failingTemplate }, golden.turn_file_written[0].eventId],
+        ["a download", { ...golden.files_downloaded[0].fact, files: [{ ...download, source: failingSource }] }, golden.files_downloaded[0].eventId],
+    ])("that give an error leave a gap with the name of the fact, and stop no act: %s", (_name, fact, eventId) => {
+        expect(entryOf(fact, accounts)).toMatchObject({ eventId, kind: "gap", reason: "refused" });
+    });
+
+    test("an address that only one of its two rules keeps stays under the key of that rule (scenario: Two rules disagree about an address)", () => {
+        const url = "https://example.org/Maria.csv";
+        const oneRule: PhiFilter = { ...keepNoText, decide: { ...keepNoText.decide, "prov:label": () => "keep" } };
+        const delta = deltaOf(entryWith({ ...golden.files_downloaded[0].fact, files: [{ ...download, source: { kind: "url", url } }] }, accounts, oneRule));
+        const sources = recordsOf(delta, "entity").flatMap(([id, record]) => (id.startsWith("inflexa:source-") ? [record] : []));
+        expect(sources).toMatchObject([{ "prov:label": url, "inflexa:leftOut": "inflexa:url" }]);
+        expect(sources).not.toMatchObject([{ "inflexa:url": url }]);
+    });
+
+    test("each key that can hold a text is absent from some entry, but for the name of an analysis, which no fact has", () => {
+        const leftOut = (facts ?? []).flatMap((fact) => {
+            const delta = deltaOf(entryWith(fact, accounts, keepNoText));
+            return ["entity", "activity"].flatMap((section) => recordsOf(delta, section).flatMap(([, record]) => record["inflexa:leftOut"] ?? []));
+        });
+        expect([...new Set(leftOut), "inflexa:name", "inflexa:slug"].sort()).toEqual(Object.keys(keepAllTexts.decide).sort());
     });
 });
 
@@ -629,7 +752,9 @@ test("two facts never have one eventId, with each text in each id", () => {
         ]),
         ...pairs.flatMap(([stepId, callId]): ProvFact[] => [{ ...golden.command_executed[0].fact, stepId, callId }]),
         ...fewPairs.flatMap(([stepId, callId]): ProvFact[] =>
-            few.map((requestKey) => ({ type: "files_downloaded", ...step, ...call, stepId, callId, requestKey, files: [] })),
+            few.flatMap((path) =>
+                [0, 1].map((request) => ({ type: "files_downloaded", ...step, ...call, stepId, callId, request, files: [{ ...download, path }] }) as const),
+            ),
         ),
         ...fewPairs.flatMap(([stepId, path]): ProvFact[] => [
             ...few.map((hash): ProvFact => ({ type: "step_file_written", ...step, stepId, file: fileAt(path, hash), by: "command" })),
@@ -662,7 +787,10 @@ test("two facts never have one eventId, with each text in each id", () => {
             { type: "script_run", ...turn, reads: [], writes: [fileAt(first, second)], tools: [], ok: true },
             // A path cannot be in the set two times with one hash, thus this row is another set in each case.
             { type: "script_run", ...turn, reads: [], writes: [fileAt(first, second), fileAt("last", "h")], tools: [], ok: true },
-            { type: "files_downloaded", ...turn, requestKey: "k", files: [{ ...download, path: first, identity: { version: `version:${second}` } }] },
+            ...[0, 1].map((request): ProvFact => {
+                const file = { ...download, path: first, identity: { version: `version:${second}` } as const };
+                return { type: "files_downloaded", ...turn, request, files: [file] };
+            }),
             { type: "report_derivation_run", ...turn, threadId: first, outputPath: second, outputHash: "h", scriptHash: "h", sources: [] },
         ]),
         { type: "script_run", ...turn, reads: [], writes: [], tools: [], ok: true },
@@ -694,7 +822,7 @@ const activitiesOf = (facts: readonly ProvFact[], prefix: string): Set<string> =
 
 test.each<[string, Extract<ProvFact, { readonly stepId: string }>, string]>([
     ["a write", { type: "step_file_written", ...step, file: script, by: { callId: "toolu_2", tool: "write_file", model: "claude-x" } }, "inflexa:call-"],
-    ["a download", { type: "files_downloaded", ...step, ...call, requestKey: "k", files: [download] }, "inflexa:download-"],
+    ["a download", { type: "files_downloaded", ...step, ...call, request: 0, files: [download] }, "inflexa:download-"],
     ["a command", { ...golden.command_executed[0].fact, outputs: [], inputs: [] }, "inflexa:cmd-"],
 ])("one call id in two runs with one step id, and in two steps of one run, gives three activities: %s", (_name, fact, prefix) => {
     const facts = [fact, { ...fact, runId: "11111111-0000-4000-8000-000000000002" }, { ...fact, stepId: "qc-2" }];

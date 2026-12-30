@@ -114,6 +114,18 @@ describe("feedExecFrame", () => {
         expect(presentAt(collector.getRecords(), 0).scriptPath).toBeNull();
     });
 
+    test("a script outside the analysis is in the act and not in the record", () => {
+        const collector = new ProvenanceCollector({ stepId: "tmm", runId: "run-001" });
+        const scriptPath = "/project/root-1/de.R";
+        const provenance = { disabled: false, reads: [], writes: [{ path: "/a1/runs/run-001/tmm/output/de.csv", layers: ["inotify"] }], deletes: [] };
+
+        const call = { callId: "c1", by: { model: "test-model" }, collector, mountRoot: MOUNT, command: ["Rscript", scriptPath], exitCode: 0, durationMs: 1 };
+        feedExecFrame({ ...call, scriptPath, provenance });
+
+        expect(collector.getActs()).toMatchObject([{ scriptPath }]);
+        expect(collector.getRecords().map((record) => record.scriptPath)).toEqual([null]);
+    });
+
     test("a read of a dependency is classified by step metadata", () => {
         const collector = new ProvenanceCollector({
             stepId: "de",

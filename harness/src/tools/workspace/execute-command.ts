@@ -69,33 +69,31 @@ const ExecuteCommandInputSchema = z.object({
 /** Extensions that mark an argv token as the thing being run, not a flag or a data path. */
 const SCRIPT_EXTENSIONS = [".py", ".R", ".r", ".sh", ".js", ".ts", ".ipynb"];
 
-/** The first script-like token in an argv, or `undefined` when none looks like one. */
 /** A shell line runs as a one-element argv, which the sandbox runs through `sh -c`. */
 function argvOf(command: string | readonly string[]): readonly string[] {
     return typeof command === "string" ? [command] : command;
 }
 
+/** The first script-like token in an argv, or `undefined` when none looks like one. */
 function scriptToken(command: readonly string[]): string | undefined {
     return command.find((arg) => SCRIPT_EXTENSIONS.some((extension) => arg.endsWith(extension)));
 }
 
 /**
- * The analysis-relative path of the script that an argv runs, resolved against the cwd of the exec. A one-element
- * argv is a shell line, thus its words are the tokens. A script outside the mount is no file of the analysis, and
- * it gives `undefined`.
+ * The path of the script that an argv runs, resolved against the cwd of the exec: relative to the analysis, or absolute
+ * outside it, as the path of a read in a frame. A one-element argv is a shell line, thus its words are the tokens.
  */
-function analysisScriptPath(command: readonly string[], cwd: string, mountRoot: string): string | undefined {
+function scriptPathOf(command: readonly string[], cwd: string, mountRoot: string): string | undefined {
     const tokens = command.length === 1 ? collapseWhitespace(command[0] ?? "").split(" ") : command;
     const token = scriptToken(tokens);
     if (token === undefined) return undefined;
-    const relative = stripMountPrefix(mountRoot, posixPath.resolve(cwd, token));
-    return relative.startsWith("/") ? undefined : relative;
+    return stripMountPrefix(mountRoot, posixPath.resolve(cwd, token));
 }
 
 /** What one exec leaves for the lineage collector of the step. */
 type ExecCallRecord = {
     readonly command: readonly string[];
-    /** The analysis-relative path of the script that the command ran. */
+    /** The path of the script that the command ran, as {@link scriptPathOf} gives it. */
     scriptPath?: string;
     readonly exitCode: number | null;
     readonly durationMs: number | null;
@@ -212,7 +210,7 @@ export function createExecuteCommandTool(
             const command = argvOf(input);
             const effectiveCwd = cwd === undefined ? defaultCwd : cwd.startsWith("/") ? cwd : posixPath.join(defaultCwd, cwd);
 
-            const scriptPath = mountRoot === undefined ? undefined : analysisScriptPath(command, effectiveCwd, mountRoot);
+            const scriptPath = mountRoot === undefined ? undefined : scriptPathOf(command, effectiveCwd, mountRoot);
             const ran = await runSandboxExec({
                 lease,
                 command,

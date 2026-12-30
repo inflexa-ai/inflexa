@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import { createKeypairSigner } from "@inflexa-ai/prov-kernel";
+import { createKeypairSigner, keepAllTexts } from "@inflexa-ai/prov-kernel";
 import { okAsync } from "neverthrow";
 import { Pool } from "pg";
 import { z } from "zod";
@@ -126,6 +126,7 @@ const { runtime, shutdown } = await bootHarness({
             starterOf: (id) => ({ kind: "user", id }),
             providerOf: () => undefined,
         },
+        phiFilter: keepAllTexts,
     },
 });
 // The last work of a harness that stops: a background call that reports facts while the shutdown waits for it.

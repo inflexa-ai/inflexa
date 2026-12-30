@@ -133,6 +133,18 @@ export function stepFacts(
         return [fileOf(place, { kind: "unidentified", reason, received: NO_VERSION, reader: callKeyOf({ runId, stepId, callId }) })];
     };
 
+    /**
+     * The path of the name of a script outside the folder of the step, and `undefined` for a file that the log cannot name. The entry has
+     * only the path of its script. When files of two analyses have the path, the kernel takes the one of the own analysis, else none.
+     * Thus the path of the capture, which no file has, names a script of another analysis then.
+     */
+    const nameOfScript = (script: string, files: readonly NamedFile[]): string | undefined => {
+        const named = outside.inputs.get(script);
+        if (named === undefined || named.identity.analysisId === analysisId) return named?.path;
+        const isShared = files.some(({ path, identity }) => path === named.path && identity.analysisId !== named.identity.analysisId);
+        return isShared ? script : named.path;
+    };
+
     const ofCommands = new Set<string>();
     const commandFacts = (act: CommandAct, index: number): ProvFact[] => {
         const { callId, by, command, args, exitCode, durationMs, files, looks } = act;
@@ -179,7 +191,7 @@ export function stepFacts(
                 args,
                 exitCode,
                 durationMs,
-                scriptPath: script,
+                scriptPath: script === undefined || script.startsWith(stepDir) ? script : nameOfScript(script, [...inputs, ...outputs]),
                 outputs: outputs.map(nameOf),
                 inputs,
             },

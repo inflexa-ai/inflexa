@@ -6,7 +6,8 @@
 
 import { setTimeout as timerSleep } from "node:timers/promises";
 
-import { divideDelta, type ProvDigest, type ProvSigner, type ProvStatement, signStatement } from "@inflexa-ai/prov-kernel";
+import { divideDelta, type PhiFilter, type ProvSigner, type ProvStatement, signStatement } from "@inflexa-ai/prov-kernel";
+import { filterTexts } from "@inflexa-ai/prov-kernel/phi_filter";
 import { err, errAsync, ok, okAsync, Result, ResultAsync } from "neverthrow";
 import PQueue from "p-queue";
 import { z } from "zod";
@@ -75,8 +76,8 @@ export type ProvenanceLogOpts = {
     readonly store: ProvLogStore;
     readonly signer: ProvSigner;
     readonly actors: ProvActors;
-    /** The digest that names the records, for a host whose analyses have a document already. Absent: the one of the kernel. */
-    readonly digest?: ProvDigest;
+    /** Which texts the log keeps, because an entry is permanent and a text can hold the name of a person. The kernel has `keepAllTexts`. */
+    readonly phiFilter: PhiFilter;
 };
 
 export type ProvRecorder = {
@@ -171,7 +172,9 @@ export function createProvRecorder(deps: {
     readonly times?: ProvRecorderTimes;
 }): ProvRecorder {
     const { pool, times = DEFAULT_PROV_RECORDER_TIMES } = deps;
-    const { store, signer, actors, digest } = deps.log;
+    const { store, signer, actors, phiFilter } = deps.log;
+    // The kernel refuses each entry of a filter with a wrong version, and each one would be a gap for ever. Thus the start fails.
+    filterTexts({}, phiFilter);
     const logger = deps.logger.named("prov-recorder");
     const stopping = new AbortController();
     /** Aborted at the limit of the stop, because the pool closes after it. */
@@ -186,7 +189,7 @@ export function createProvRecorder(deps: {
     let isMakingSnapshot = false;
 
     function rowOf(fact: ProvFact): ProvEventRow | undefined {
-        const entry = entryOf(fact, actors, digest);
+        const entry = entryOf(fact, actors, phiFilter);
         const { analysisId, eventId, scope } = entry;
         if (!isUuid(analysisId) || analysisId !== analysisId.toLowerCase()) {
             logger.error("a fact is lost, because no log takes the id of its analysis", { analysisId, eventId });
