@@ -219,7 +219,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({
         kind: z.literal("table"),
         source,
-        sheet: orNull(nonEmpty).describe("The name of the sheet of a workbook. Null is its first sheet."),
+        sheet: orNull(nonEmpty).describe("The name of a workbook sheet or a named table of GMT, BIOM, or FASTQ. Null selects the first table."),
         form,
         chart: orNull(ViewChartSchema).describe("Null lets the app pick the chart from the columns."),
         chosen: z

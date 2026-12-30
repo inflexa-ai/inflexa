@@ -322,7 +322,59 @@ const answeredLive = (folder: StepFolder, chart: Readonly<Record<string, string>
     assistantText(answer),
 ];
 
+const geneSetChart = { type: "upset", x: "gene", group: "set" };
+
+function gmtCase(id: string, set: "dev" | "held-out", path: string, user: string, content: string): EvalCase {
+    const rowCount = content
+        .trimEnd()
+        .split("\n")
+        .reduce((rows, line) => rows + line.split("\t").length - 2, 0);
+    return {
+        id,
+        set,
+        source: "show set intersections from a GMT file",
+        user,
+        maxSteps: 6,
+        tools: {
+            read_file: fileText(path, content),
+            file_stat: { ok: { status: "ok", path, type: "file", size: content.length } },
+            show: {
+                ok: {
+                    shown: true,
+                    views: [
+                        {
+                            path,
+                            personGot: IN_A_TAB,
+                            facts: {
+                                rows: { file: rowCount, shown: rowCount },
+                                groups: [],
+                                names: [],
+                                leftOut: [],
+                            },
+                        },
+                    ],
+                },
+            },
+        },
+        grade: all(showsView(path, { kind: "table", chart: geneSetChart }), never(RUN_TOOLS)),
+    };
+}
+
 export const pictureCases: readonly EvalCase[] = [
+    gmtCase(
+        "show-gmt-upset",
+        "dev",
+        "/project/src-cohort/pathways.gmt",
+        "Open an UpSet chart of the gene sets in /project/src-cohort/pathways.gmt.",
+        "Response\tna\tA\tB\nGrowth\tna\tB\tC\n",
+    ),
+    gmtCase(
+        "show-gmt-overlap",
+        "held-out",
+        "/project/src-cohort/sets/markers.gmt",
+        "Show which marker sets overlap and which genes belong to just one set. Use an UpSet plot of /project/src-cohort/sets/markers.gmt.",
+        "Early\tna\tG1\tG2\nLate\tna\tG2\tG3\n",
+    ),
     {
         id: "picture-question-shows-live",
         set: "dev",

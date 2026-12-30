@@ -198,6 +198,7 @@ type Measure = {
 
 type Tables = {
   viewer: 'table'
+  readSample?: { count: number; truncated: boolean } // FASTQ only
   tables: {
     name: string
     rows: number
@@ -361,6 +362,23 @@ The tables of a workbook are its sheets, also the hidden ones. A chart and a she
 - A time has no zone, because a workbook stores none: `2026-01-31T12:00:05`. A time of a day is `08:30:00`, and a duration is in hours: `30:00:00`. In an ODS file, a duration of a day or more is the text of the file: `PT30H00M00S`. The times of an Excel file are rounded to a millisecond. **A negative time in an Excel file comes without its sign or as another time, because the library gives no more.** Excel shows `####` for most of them.
 - An empty cell, an error such as `#N/A`, and a formula with no stored result are `null`. Rows and columns with only such cells at the edge of a sheet are not there.
 - A workbook above 128 MiB, or with a part that unpacks to more than 256 MiB, gives `too-large`. A text file with the name `.xls` gives `unsupported`.
+
+GMT, BIOM 1.0 JSON, and FASTQ files use the same named table requests.
+
+| Format | Table | Columns in order |
+| --- | --- | --- |
+| GMT | Sets | `set`, `gene` (text) |
+| BIOM | Abundance | `taxon`, `sample` (text), `count` (number) |
+| BIOM | Taxa | `taxon` (text) |
+| BIOM | Samples | `sample` (text) |
+| FASTQ | Quality by position | `position`, `reads` (integer), `mean`, `q1`, `median`, `q3` (number) |
+| FASTQ | Read length | `length`, `reads` (integer) |
+| FASTQ | GC | `gc_percent`, `reads` (integer) |
+| FASTQ | Duplicates | `copies`, `sequences` (integer) |
+
+- GMT gives each distinct set and gene pair. BIOM gives the nonzero entries of a dense or sparse matrix and lists all taxa and samples. GMT and BIOM accept up to 16 MiB of source data and 250,000 rows per table. BIOM applies the same count limit to dense cells or sparse entries.
+- FASTQ takes plain or gzip four-line records, with Phred+33. The reader samples at most 100,000 reads or 64 MiB of decoded data. It discards a record cut by the decoded byte limit. Each line in the prefix has at most 10,000 bytes. `readSample.count` gives the number of complete reads used and `truncated` tells whether the file has more data.
+- Quality positions start at 1. Quartiles use linear interpolation of sorted scores. GC rounds the proportion of G and C among called A, C, G, and T bases to a whole percent. Records with no called bases do not enter the GC table. Duplicates count distinct full sequences at each copy count.
 
 A data file of SAS, SPSS, or Stata has one table, with the name `""`.
 

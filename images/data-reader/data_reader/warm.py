@@ -242,6 +242,22 @@ for _name, _table in (("a.parquet", _parquet()), ("a.csv", b"a,b\nx,1\n"), ("a.t
     if b'"name": "x", "count": 1' not in answer_of(Held(_table), _name, _question, Report()):
         raise RuntimeError("the question about a table did not load")
 
+for _name, _data, _table_name in (
+    ("sets.gmt", b"Set\tdescription\tGene\n", "Sets"),
+    (
+        "abundance.biom",
+        b'{"matrix_type":"sparse","shape":[1,1],"rows":[{"id":"Taxon"}],"columns":[{"id":"Sample"}],"data":[[0,0,1]]}',
+        "Abundance",
+    ),
+    ("reads.fastq.gz", gzip.compress(b"@Read\nAC\n+\nII\n"), "Quality by position"),
+):
+    for _read in (
+        Read("facts", 1),
+        Read("rows", 1, name=_table_name, columns=(0,), count=1),
+        Read("aggregate", 1, table=_table_name),
+    ):
+        answer_of(Held(_data), _name, _read, Report())
+
 for _name in charset.python_encoding.values():
     codecs.lookup(_name)
 

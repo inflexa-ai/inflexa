@@ -38,6 +38,7 @@ export type DataReaderRead =
     /** `limit` is the one of the reads of cells that come after it, because the count of the parts of a gene depends on it. */
     | { readonly kind: "facts"; readonly limit?: number }
     | { readonly kind: "features"; readonly text: string }
+    | { readonly kind: "rows"; readonly table: string; readonly columns: readonly number[]; readonly from: number; readonly count: number }
     | {
           readonly kind: "aggregate";
           /** The name of the table in the facts, or null for a file of cells. */
@@ -109,6 +110,8 @@ export type DataReaderRead =
           readonly window: RegionPair | null;
       }
     | CellsRead;
+
+export const ReadSampleSchema = z.object({ count: z.int().min(0).max(100_000), truncated: z.boolean() });
 
 export type DataReaderFault =
     /** A file is not at the asked version any more. */

@@ -33,6 +33,9 @@ beforeAll(async () => {
         "own/ct/IM2.dcm": "DICM",
         "own/ct/notes.txt": "a note",
         "own/study.h5ad": "HDF",
+        "own/sets.gmt": "A\tdescription\tG1\tG2\nB\tdescription\tG2\n",
+        "own/reads.fq": "@read\nAC\n+\nII\n",
+        "own/abundance.biom": "{}",
         "own/filtered/barcodes.tsv.gz": "gz",
         "own/filtered/genes.tsv": "a gene",
         "own/filtered/matrix.mtx.gz": "gz",
@@ -614,6 +617,134 @@ describe("look at an oncoprint of a table that is too large for the host", () =>
         expect(emitted).toMatchObject([{ type: "data-presentation" }]);
         expect(readToolResultImages(result)).toHaveLength(1);
         expect(asked).toHaveLength(1);
+    });
+});
+
+describe("charts of named scientific tables", () => {
+    const view = { kind: "table", path: "sets.gmt", chart: { type: "upset", x: "gene", group: "set" } };
+    const sets = {
+        name: "Sets",
+        rows: 3,
+        columns: [
+            { name: "set", kind: "text" },
+            { name: "gene", kind: "text" },
+        ],
+    };
+    const memberships = answers({
+        facts: () => ({ viewer: "table", tables: [sets] }),
+        rows: (read) => {
+            if (read.kind !== "rows") throw new Error("expected a row request");
+            return read.from === 0
+                ? {
+                      from: 0,
+                      count: 2,
+                      columns: [
+                          ["G1", "G2"],
+                          ["A", "A"],
+                      ],
+                  }
+                : { from: 2, count: 1, columns: [["G2"], ["B"]] };
+        },
+    });
+
+    it("looks at the complete GMT table when the reader gives a short page", async () => {
+        const { result, picture, reads } = await look(view, memberships);
+        expect(result).toMatchObject({ outcome: "looked", facts: { rows: { file: 3, shown: 3 } } });
+        expect(picture?.length).toBeGreaterThan(1_000);
+        expect(reads).toEqual([
+            { kind: "facts" },
+            { kind: "rows", table: "Sets", columns: [1, 0], from: 0, count: 3 },
+            { kind: "rows", table: "Sets", columns: [1, 0], from: 2, count: 1 },
+        ]);
+    });
+
+    it("shows a live UpSet chart of the GMT file", async () => {
+        const { ask } = reader(memberships);
+        const tool = createShowTool({
+            pool: NO_REGIONS,
+            workspaceFs: projectFiles(root),
+            resolveAsset: resolveReportAssetFromInstallation,
+            askDataReader: ask,
+        });
+        const { ctx, emitted } = makeToolContext();
+        const result = (await tool.execute(tool.inputSchema.parse({ views: [{ view }] }), { ...ctx, messages: messageWith() }))._unsafeUnwrap();
+        expect(result).toMatchObject({ shown: true, views: [{ path: "sets.gmt", facts: { rows: { file: 3, shown: 3 } } }] });
+        expect(emitted).toMatchObject([{ type: "data-presentation" }]);
+        expect(readToolResultImages(result)).toHaveLength(1);
+    });
+
+    it("reports the FASTQ sample for a named table", async () => {
+        const readSample = { count: 100_000, truncated: true };
+        const { result, reads } = await look(
+            { kind: "table", path: "reads.fq", sheet: "Read length", chart: { type: "line", x: "length", y: "reads" } },
+            answers({
+                facts: () => ({
+                    viewer: "table",
+                    readSample,
+                    tables: [
+                        { name: "Quality by position", rows: 0, columns: [] },
+                        {
+                            name: "Read length",
+                            rows: 2,
+                            columns: [
+                                { name: "length", kind: "integer" },
+                                { name: "reads", kind: "integer" },
+                            ],
+                        },
+                    ],
+                }),
+                rows: () => ({
+                    from: 0,
+                    count: 2,
+                    columns: [
+                        [75, 76],
+                        [34_000, 66_000],
+                    ],
+                }),
+            }),
+        );
+        expect(result).toMatchObject({ outcome: "looked", facts: { readSample } });
+        expect(reads[1]).toMatchObject({ kind: "rows", table: "Read length" });
+    });
+
+    it("looks at the BIOM abundance chart from the reader", async () => {
+        const { result } = await look(
+            { kind: "table", path: "abundance.biom", sheet: "Abundance", chart: { type: "normalized-bar", x: "sample", y: "count", group: "taxon" } },
+            answers({
+                facts: () => ({
+                    viewer: "table",
+                    tables: [{ name: "Abundance", rows: 2, columns: [{ name: "taxon" }, { name: "sample" }, { name: "count" }] }],
+                }),
+                rows: () => ({
+                    from: 0,
+                    count: 2,
+                    columns: [
+                        ["S1", "S1"],
+                        [25, 75],
+                        ["A", "B"],
+                    ],
+                }),
+            }),
+        );
+        expect(result).toMatchObject({ outcome: "looked", facts: { rows: { file: 2, shown: 2 } } });
+    });
+
+    it("refuses a response that stops before the last membership", async () => {
+        const { result, picture } = await look(
+            view,
+            answers({
+                facts: () => ({ viewer: "table", tables: [sets] }),
+                rows: () => ({ from: 0, count: 0, columns: [[], []] }),
+            }),
+        );
+        expect(reasonOf(result)).toContain("does not fit the question");
+        expect(picture).toBeUndefined();
+    });
+
+    it("refuses a chart above the cell budget before asking for rows", async () => {
+        const { result, reads } = await look(view, answers({ facts: () => ({ viewer: "table", tables: [{ ...sets, rows: 250_001 }] }) }));
+        expect(reasonOf(result)).toContain("more cells than this chart can read");
+        expect(reads).toEqual([{ kind: "facts" }]);
     });
 });
 
