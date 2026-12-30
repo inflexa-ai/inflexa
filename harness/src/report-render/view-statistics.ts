@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "neverthrow";
 
 import type { ViewChart } from "../contracts/view.js";
+import { nullProtoRecord } from "../lib/null-proto.js";
 import type { Cell, ChartRow, SeriesRows } from "./chart.js";
 import { arithmeticMean, cellName, pValueRangeFault, toNumber } from "./figures/common.js";
 import { shortText, type ViewFacts } from "./view-facts.js";
@@ -177,7 +178,9 @@ function lineMeans(x: ViewColumn, y: ViewColumn, group: ViewColumn | undefined, 
     for (const point of points) {
         const mean = arithmeticMean(point.values);
         if (!Number.isFinite(mean)) return err("a mean is outside the finite numeric range of the chart; nothing was drawn");
-        const row = { [x.name]: point.x, [meanColumn]: mean };
+        const row: ChartRow = nullProtoRecord();
+        row[x.name] = point.x;
+        row[meanColumn] = mean;
         if (group !== undefined && point.group !== undefined) row[group.name] = point.group;
         rows.push(row);
     }
