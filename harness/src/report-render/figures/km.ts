@@ -2,14 +2,14 @@
  * The Kaplan-Meier figure: one step curve for each group, the confidence band as a step band, a tick at each
  * censored row, the number-at-risk table under the plot, the median lines, and the statistics text.
  *
- * The figure plots the precomputed survival of the table, and it fits no curve. It computes two lookups from
+ * The figure plots the survival of its rows, and it fits no curve (`km-estimate.ts` does). It computes two lookups from
  * the rows, and each one reads the rows of one group alone:
  *
  * - The number at risk at each tick of the time axis is the risk of the first row at or after the tick, and 0
  *   past the last row of the group. A risk table that does not sit at the axis ticks misleads, thus the figure
  *   sets the ticks itself and reads the table at them.
- * - The median of a group is the time of the first row whose survival is at or under 0.5. A curve that never
- *   reaches 0.5 has no median, and it takes no median line.
+ * - The median of a group is the time at which its curve crosses 0.5, and the middle of the flat part for a curve that
+ *   is flat at 0.5. A curve that never reaches 0.5 has no median, and it takes no median line.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -28,6 +28,7 @@ import {
     firstAppearance,
     GUIDE_LINE_STYLE,
     plainColumn,
+    SERIES_GROUP_MEMBER,
     statisticsGraphic,
     toNumber,
     valueAxis,
@@ -49,11 +50,17 @@ const KM_TITLE = "Event-free probability";
 /** The survival at which the median line sits. */
 const MEDIAN_SURVIVAL = 0.5;
 
+/** A product of shares can miss 0.5 by a float residue. The tolerance of `quantile.survfit` in R. */
+const SURVIVAL_TOLERANCE = Math.sqrt(Number.EPSILON);
+
 /**
  * The most ticks of the time axis. The step of the axis is the smallest nice step at or over the last time over
  * `MAX_TIME_TICKS - 1`, thus the span from 0 to the last time holds five steps at most.
  */
 const MAX_TIME_TICKS = 6;
+
+/** The least end of the time axis. The arithmetic of the ticks has no digits left for a smaller one. */
+const MIN_TIME_END = 1e-300;
 
 /** The nice steps of the time axis in one decade. */
 const NICE_STEPS = [1, 2, 2.5, 5] as const;
@@ -141,6 +148,8 @@ type KmPoint = {
 /** One group of the table: its name, and its rows in time order. */
 type KmCurve = {
     readonly name: string;
+    /** The value of the group column, null for the rows with none, or `undefined` for a chart with no group column. */
+    readonly group: string | null | undefined;
     readonly points: KmPoint[];
 };
 
@@ -312,20 +321,23 @@ function kmCurves(rows: readonly ChartRow[], columns: KmColumns, blockId: string
             chartProblem(
                 blockId,
                 `The km figure reads an event-free probability, which never rises over the time of a group. The "${columns.survival}" column rises from ${fault.from} to ${fault.to} ${place}. ` +
-                    "A column of events is no curve, thus calculate the curve first.",
+                    "A column of events is no curve: a view takes it as `event`, and a report needs the calculated curve.",
             ),
         );
     }
-    return ok(names.map((name) => ({ name, points: (byName.get(name) ?? []).sort((a, b) => a.time - b.time || b.survival - a.survival) })));
+    const groupNamed = (name: string): KmCurve["group"] => (columns.group === undefined ? undefined : name === "" ? null : name);
+    return ok(
+        names.map((name) => ({ name, group: groupNamed(name), points: (byName.get(name) ?? []).sort((a, b) => a.time - b.time || b.survival - a.survival) })),
+    );
 }
 
-/** The last time of the table, or 1 for a table with no time past zero. */
+/** The last time of the table, or 1 for a table with no time past `MIN_TIME_END`. */
 function timeEnd(curves: readonly KmCurve[]): number {
     let end = 0;
     for (const curve of curves) {
         for (const point of curve.points) end = Math.max(end, point.time);
     }
-    return end > 0 ? end : 1;
+    return end > MIN_TIME_END ? end : 1;
 }
 
 /** The smallest nice step of the time axis at or over the end over `MAX_TIME_TICKS - 1`. */
@@ -416,12 +428,15 @@ function curveSeries(curve: KmCurve, index: number, color: string, columns: KmCo
             data: points.filter((point) => point.censor !== null && point.censor > 0).map((point) => [point.time, point.survival]),
         });
     }
-    return series;
+    return series.map((one) => ({ ...one, [SERIES_GROUP_MEMBER]: curve.group }));
 }
 
-/** The median of one curve: the time of its first row at or under 0.5, or `undefined` where none reaches it. */
-function medianOf(curve: KmCurve): number | undefined {
-    return curve.points.find((point) => point.survival <= MEDIAN_SURVIVAL)?.time;
+/** The median of one curve as `quantile.survfit` of R gives it, or `undefined` where the curve does not reach 0.5. */
+function medianOf({ points }: KmCurve): number | undefined {
+    const reached = points.find(({ survival }) => survival <= MEDIAN_SURVIVAL + SURVIVAL_TOLERANCE);
+    if (reached === undefined || reached.survival < MEDIAN_SURVIVAL - SURVIVAL_TOLERANCE) return reached?.time;
+    const flatEnd = points.find(({ survival }) => survival < MEDIAN_SURVIVAL - SURVIVAL_TOLERANCE) ?? points.at(-1);
+    return reached.time / 2 + (flatEnd ?? reached).time / 2;
 }
 
 /**

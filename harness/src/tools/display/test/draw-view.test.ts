@@ -202,6 +202,31 @@ describe("the chart of a view", () => {
         for (const text of ["treated", "control", "97", "88"]) expect(markup).toContain(`>${text}</text>`);
     });
 
+    it("scenario: A survival curve from one row for each patient", async () => {
+        const patients = Array.from({ length: 24 }, (_, i) => ({
+            PATIENT: `P${String(i)}`,
+            OS_MONTHS: i + 1,
+            OS_STATUS: i % 3 === 0 ? "0:LIVING" : "1:DECEASED",
+            ARM: i % 2,
+        }));
+        await writeFile(join(root, "patients.csv"), csvOf(patients));
+        const km = { type: "km", x: "OS_MONTHS", event: "OS_STATUS", eventIs: ["1:DECEASED"], group: "ARM", subject: "PATIENT" };
+
+        const { markup, facts } = await drawnCard(viewOf("patients.csv", km));
+
+        for (const text of ["Number at risk", "Event-free probability", "OS_MONTHS", "12"]) expect(markup).toContain(`>${text}</text>`);
+        expect(facts.estimate).toEqual({
+            method: "Kaplan-Meier (product limit), with 95% log-log limits (Greenwood)",
+            used: 24,
+            leftOut: 0,
+            unit: "subjects",
+            censored: ["0:LIVING"],
+        });
+        expect(await refusalOf(viewOf("patients.csv", { ...km, eventIs: ["DECEASED"] }))).toBe(
+            '`eventIs` names "DECEASED", and the column OS_STATUS holds "0:LIVING", "1:DECEASED"; nothing was drawn',
+        );
+    });
+
     it("a cell of the file is text in the picture, never markup", async () => {
         await writeFile(join(root, "hostile.csv"), 'gene,sample,z\n<script>alert(1)</script>,"a"" onload=""x",1\nG2,{a|b},2\n');
 

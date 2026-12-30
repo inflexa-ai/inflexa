@@ -113,6 +113,59 @@ A GSEA plot of more than 8 gene sets, and a Sankey diagram of more than 12 categ
 - **WHEN** no row passes the filters of the view
 - **THEN** the result holds a reason with the count of the rows of the file, and no picture
 
+### Requirement: A Kaplan-Meier chart calculates the curve from one row for each subject
+
+A `km` chart MUST take either a finished curve in `y`, or the event of each subject in `event` with the values that mean that it occurred in `eventIs`. The harness MUST calculate the curve, thus an app and the picture of the agent show the same numbers. The curve MUST be the product limit of each group, and at one time the events come before the censored subjects. The limits MUST be the 95% log-log limits with the variance of Greenwood. The number at risk MUST count each subject with a time at or after the tick.
+
+Each value of `event` that `eventIs` does not name is censored. A value of `eventIs` that the column does not hold MUST give a reason with the values of the column, and no picture. A row with no time, a time below 0, or no event MUST NOT count. The rows with no group MUST be a curve of their own, also beside a group that has the name of these rows. A group column with more than 1,000 groups MUST give a reason, and no picture. When `subject` names a column, a subject in more than one row MUST give a reason with the count of such subjects, and no picture. The reason MUST NOT hold an identifier of a subject.
+
+The facts MUST give the method, the used rows of each group, the count of the used rows and of the rows that do not count, and the values that were read as censored. They MUST call the rows subjects only when `subject` names a different one in each used row. A filter MUST calculate the curve again.
+
+#### Scenario: The published values of aml
+
+- **WHEN** a view names the time, the event, and the group of the 23 patients of `aml`
+- **THEN** the curve of the maintained group has the published values, for example 0.9091 at week 9 and 0.1841 at week 48
+
+#### Scenario: A survival curve from one row for each patient
+
+- **GIVEN** a CSV file with one row for each patient, and `OS_STATUS` with `0:LIVING` and `1:DECEASED`
+- **WHEN** the agent draws a `km` with `event` and `eventIs`
+- **THEN** the picture shows one curve for each group with the numbers at risk, and the facts name the method, 24 subjects, and the censored value `0:LIVING`
+
+#### Scenario: A value that the column does not hold
+
+- **WHEN** `eventIs` names `deceased`, and the column holds `Dead` and `Alive`
+- **THEN** the reason names `deceased`, `Dead`, and `Alive`, and nothing is drawn
+
+#### Scenario: A patient with more than one row
+
+- **GIVEN** a clinical table that is joined to its mutations
+- **WHEN** a view names the patient as the `subject`
+- **THEN** the reason gives the count of the repeated subjects and the identifier of none, and nothing is drawn
+
+#### Scenario: Rows that a curve cannot count
+
+- **GIVEN** 5 rows, where one has no time, one has no event, and one has a time below 0
+- **WHEN** the chart is derived
+- **THEN** the facts give 2 used rows and 3 left out
+
+#### Scenario: A curve that is flat at exactly 0.5
+
+- **GIVEN** 20 subjects with an event at each time from 1 to 20
+- **WHEN** the chart is derived
+- **THEN** the median is 10.5, also when the product of the shares misses 0.5 by an error of the numbers
+
+#### Scenario: Rows with no group beside a group with their name
+
+- **GIVEN** rows with an empty group, and rows whose group is `No group`
+- **WHEN** the chart is derived
+- **THEN** the two are two curves with different names, and each one counts only its own rows
+
+#### Scenario: A column with another value in each row as the group
+
+- **WHEN** a view names a column with 1,001 values as the group
+- **THEN** the reason names the column and the limit of 1,000 groups, and nothing is drawn
+
 ### Requirement: A picture has limits, and the agent knows when there is none
 
 A view MUST read at most 16 MiB and at most 500,000 cells in the columns that it uses. The table and the trees of a heatmap MUST share both limits, and a compressed file MUST count with its decompressed bytes. Above a limit, the result MUST name the limit and say that nothing was drawn. A reason MUST be short: it names at most 200 columns, and it says how many it leaves out. The reason for a compressed file MUST name the format of the file inside. A draw that passes the memory or the time of its worker MUST say that the chart has more marks than a picture can hold. An answer of the worker in another form MUST be a reason too. In each of these cases, the result MUST have no picture. A picture of more than 10,000 points MUST keep one point for each pixel and the points at the ends of each axis, also of a log axis. A layer whose points have their own colors or sizes MUST keep them. Each count MUST come from all rows.
