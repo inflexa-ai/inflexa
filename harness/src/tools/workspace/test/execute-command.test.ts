@@ -258,9 +258,16 @@ describe("execute_command lineage", () => {
         ["a token under a relative cwd", ["Rscript", "../scripts/qc.R"], "output", "runs/run-abc/step1/scripts/qc.R"],
         ["a shell line", ["python3 scripts/de.py --fdr 0.05 > out.txt"], undefined, "runs/run-abc/step1/scripts/de.py"],
         ["an absolute token under the mount", ["bash", "/analysis-001/runs/run-abc/shared/run.sh"], undefined, "runs/run-abc/shared/run.sh"],
-        ["a token outside the mount", ["bash", "/usr/local/bin/tool.sh"], undefined, undefined],
+        ["a token of the project", ["Rscript", "/project/root-1/x/../de.R"], undefined, "/project/root-1/de.R"],
+        [
+            "a token of another analysis",
+            ["Rscript", "../../../../analysis-002/runs/run-1/s/scripts/de.R"],
+            undefined,
+            "/analysis-002/runs/run-1/s/scripts/de.R",
+        ],
+        ["a path in quotes, which no word of a shell line is", ['Rscript "/project/root-1/de.R"'], undefined, undefined],
         ["no script token", ["ls", "-la"], undefined, undefined],
-    ])("records the analysis-relative script path of %s", async (_label, command, cwd, expected) => {
+    ])("records the script path of %s, as a read of the frame has it", async (_label, command, cwd, expected) => {
         const client = makeFakeClient({ result: { execId: "wf1:7", exitCode: 0, stdout: "", stderr: "", durationMs: 5, timedOut: false, provenance: frame } });
         const collector = new ProvenanceCollector({ stepId: "step1", runId: "run-abc", dependsOn: [] });
         const { ctx } = makeToolContext();

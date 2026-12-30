@@ -1,3 +1,4 @@
+import type { ProvText } from "@inflexa-ai/prov-kernel";
 import { describe, expect, test } from "bun:test";
 
 import { callKeyOf, hashOf, idText, type Named, setOf } from "../event-id.js";
@@ -12,6 +13,16 @@ describe("the hash of a list", () => {
         ["a lone surrogate", ["\ud800"], "69119aac5ce42bc93c1667db0454297ffaa342c431efa2dfdf48af101c035106"],
     ])("%s", (_name, values, hash) => {
         expect(hashOf(...values)).toBe(hash);
+    });
+
+    test("a text of a fact does not compile in a name, because a reader who guesses the text could find it there", () => {
+        const title: ProvText = "The report of Maria";
+        // @ts-expect-error -- a title is a text.
+        const named: Named = title;
+        // @ts-expect-error -- a list with a title has a text.
+        expect(hashOf("a", [title])).toBe(hashOf("a", [named]));
+        // @ts-expect-error -- a title is no id.
+        expect(idText(title)).toBe(`#${hashOf("The report of Maria")}`);
     });
 });
 

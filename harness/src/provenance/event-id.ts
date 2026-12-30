@@ -2,8 +2,13 @@
 
 import { createHash } from "node:crypto";
 
-/** `JSON.stringify` gives the RFC 8785 text of these values. An object is not one of them, because RFC 8785 sorts its fields. */
-export type Named = string | null | readonly Named[];
+import type { Unmarked } from "@inflexa-ai/prov-kernel/types";
+
+/**
+ * `JSON.stringify` gives the RFC 8785 text of these values. An object is not one of them, because RFC 8785 sorts its fields. A text
+ * with the mark of a `ProvText` is not one either, because a reader who guesses it could find it in the name.
+ */
+export type Named = Unmarked | null | readonly Named[];
 
 /** The SHA-256, in lowercase hex, of the RFC 8785 text of the list of the values. A lone surrogate has a text too, thus each list has a hash. */
 export function hashOf(...values: readonly Named[]): string {
@@ -20,7 +25,7 @@ export function setOf(members: readonly Named[]): Named {
  * An id of a run or of a thread in a readable name. The log refuses a text above 256 bytes and a control character, thus each
  * other id becomes its hash. No readable id has the character `#`, thus no id is equal to the hash of another one.
  */
-export function idText(id: string): string {
+export function idText(id: Unmarked): string {
     // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the published form of an id in an `eventId`: these characters, and at most 100 of them.
     return /^[A-Za-z0-9_-]{1,100}$/.test(id) ? id : `#${hashOf(id)}`;
 }

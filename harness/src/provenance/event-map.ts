@@ -4,13 +4,14 @@ import {
     applyProvEventDelta,
     createProvDocumentModel,
     type JsonObject,
+    type PhiFilter,
     type ProvActModel,
     type ProvActor,
     type ProvCallRef,
-    type ProvDigest,
     type ProvEvent,
     type ProvModelId,
     type ProvStepRef,
+    type ProvText,
 } from "@inflexa-ai/prov-kernel";
 import { Result } from "neverthrow";
 
@@ -19,7 +20,7 @@ import type { ExecuteAnalysisFinalStatus } from "../workflows/execute-analysis.j
 import { runStepDir } from "../workspace/paths.js";
 import { PROJECT_ROOT } from "../workspace/read-access.js";
 import type { AnsweredBy } from "./answered-by.js";
-import { entryCommandLine, entryTemplate, entryText } from "./entry-text.js";
+import { entryCommandLine, entrySource, entryTemplate, entryText } from "./entry-text.js";
 import { callKeyOf, hashOf, idText, setOf } from "./event-id.js";
 import { type DownloadedFile, type FileRead, type NamedFile, sourceOf, type WrittenFile } from "./file-name.js";
 import type { TemplateRender } from "./types.js";
@@ -52,7 +53,7 @@ export type ProvFact =
           readonly type: "run_started";
           /** `null` when the row of an old run names no person. */
           readonly userId: string | null;
-          readonly planSummary?: string;
+          readonly planSummary?: ProvText;
           /** The ids of the source folders that the run can see. `unknown` when the host did not answer. */
           readonly indexRootIds: readonly string[] | "unknown";
           readonly atMs: number;
@@ -77,12 +78,12 @@ export type ProvFact =
     | ({
           readonly type: "command_executed";
           readonly callId: string;
-          readonly command: string;
-          readonly args?: readonly string[];
+          readonly command: ProvText;
+          readonly args?: readonly ProvText[];
           /** `-1` when a signal ended the process, or when its machine died. */
           readonly exitCode: number;
           readonly durationMs?: number;
-          /** The path of the script in the form of the path of a {@link NamedFile}. */
+          /** The path of the script, which one of `inputs` or `outputs` has. When files of two analyses have it, it is the path of the capture, which none of them has. */
           readonly scriptPath?: string;
           readonly outputs: readonly NamedFile[];
           readonly inputs: readonly FileRead[];
@@ -105,7 +106,12 @@ export type ProvFact =
           readonly tools: readonly string[];
           readonly ok: boolean;
       } & TurnCall)
-    | ({ readonly type: "files_downloaded"; readonly requestKey: string; readonly files: readonly DownloadedFile[] } & (TurnCall | StepCall))
+    | ({
+          readonly type: "files_downloaded";
+          /** The position of the request in its call. Two requests can place one version of one file, for example from two addresses. */
+          readonly request: number;
+          readonly files: readonly DownloadedFile[];
+      } & (TurnCall | StepCall))
     | {
           readonly type: "session_created";
           readonly analysisId: string;
@@ -118,7 +124,7 @@ export type ProvFact =
           readonly atMs: number;
       }
     | ({ readonly type: "report_block"; readonly act: keyof typeof BLOCK_EVENTS; readonly blockId: string; readonly blockKind: string } & TurnCall)
-    | ({ readonly type: "report_title_set"; readonly title: string } & TurnCall)
+    | ({ readonly type: "report_title_set"; readonly title: ProvText } & TurnCall)
     | ({
           readonly type: "report_derivation_run";
           readonly outputPath: string;
@@ -167,10 +173,10 @@ export type ProvEntry = EntryName &
     );
 
 /**
- * The entry of a fact. The same fact gives the same name on each host, and the delta has no value of a clock. `digest` is the
- * one of the host, which names the records of the document.
+ * The entry of a fact. The same fact gives the same name on each host, and the delta has no value of a clock. The delta has only the
+ * texts that `phiFilter` keeps, and no name comes from a text. A text that gives an error leaves a gap, and not an error of the act.
  */
-export function entryOf(fact: ProvFact, actors: ProvActors, digest?: ProvDigest): ProvEntry {
+export function entryOf(fact: ProvFact, actors: ProvActors, phiFilter: PhiFilter): ProvEntry {
     const { eventId, scope, event } = mappedOf(fact, actors);
     const name: EntryName = { analysisId: fact.analysisId, eventId, scope };
     if (typeof event === "string") return { ...name, kind: "gap", reason: event };
@@ -178,9 +184,9 @@ export function entryOf(fact: ProvFact, actors: ProvActors, digest?: ProvDigest)
 
     // The kernel reads the clock for each event, and it writes the time only for the facts that have one.
     const atMs = "atMs" in fact ? fact.atMs : 0;
-    const model = createProvDocumentModel({ digest, mintActionId: () => hashOf(fact.analysisId, eventId), now: () => new Date(atMs) });
+    const model = createProvDocumentModel({ mintActionId: () => hashOf(fact.analysisId, eventId), now: () => new Date(atMs) });
     return Result.fromThrowable(event, (cause) => ({ cause }))()
-        .andThen((made) => applyProvEventDelta(model, made))
+        .andThen((made) => applyProvEventDelta(model, made, phiFilter))
         .match<ProvEntry>(
             (delta) => ({ ...name, kind: "entry", delta }),
             ({ cause }) => ({ ...name, kind: "gap", reason: "refused", cause }),
@@ -254,11 +260,11 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
         case "step_reads":
             return { ...ofStep(fact, "reads"), event: () => ({ type: "step_reads", ...byStep(fact), reads: fact.reads }) };
         case "command_executed": {
-            const { command, args, exitCode, durationMs, scriptPath, outputs, inputs } = fact;
+            const { exitCode, durationMs, scriptPath, outputs, inputs } = fact;
             return {
                 ...ofStep(fact, `command:${hashOf(fact.callId)}`),
                 event: () => {
-                    const [program = "", ...words] = entryCommandLine([command, ...(args ?? [])]);
+                    const [program = "", ...words] = entryCommandLine([fact.command, ...(fact.args ?? [])]);
                     return {
                         type: "command_executed",
                         ...byStep(fact),
@@ -270,9 +276,11 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
                             args: words,
                             exitCode,
                             durationMs,
+                            // The capture of the sandbox reports the files of a command, and no programs.
+                            programs: "unknown",
                             scriptPath,
                             outputs: [...outputs],
-                            inputs: inputs.map((input) => ({ ...input, source: isOfStep(input, fact) ? "own" : sourceOf(input) })),
+                            inputs: inputs.map((input) => ({ ...readOf(input), source: isOfStep(input, fact) ? "own" : sourceOf(input) })),
                         },
                     };
                 },
@@ -288,25 +296,33 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
                 return { ...name, event: () => ({ type: "file_written", ...byStep(fact), model, file: written, generation: by }) };
             }
             const { callId, tool } = by;
-            const call = { callKey: callKeyOf({ ...fact, callId }), invocationId: callId, tool, template: by.template && entryTemplate(by.template) };
+            const callRef = { callKey: callKeyOf({ ...fact, callId }), invocationId: callId, tool };
             const written = { ...file, producer: "file_tool" } as const;
-            return { ...name, event: () => ({ type: "file_written", ...byStep(fact), ...madeBy(by), file: written, generation: "call", call }) };
+            return {
+                ...name,
+                event: () => {
+                    const call = { ...callRef, template: by.template && entryTemplate(by.template) };
+                    return { type: "file_written", ...byStep(fact), ...madeBy(by), file: written, generation: "call", call };
+                },
+            };
         }
         case "step_file_read": {
             const { file } = fact;
             const { analysisId: maker = null, version = null } = file.identity;
             return {
                 ...ofStep(fact, `read:${hashOf(maker, file.path, version)}`),
-                event: () => ({ type: "input_used", ...byStep(fact), input: { ...file, source: sourceOf(file) } }),
+                event: () => ({ type: "input_used", ...byStep(fact), input: readOf(file) }),
             };
         }
         case "turn_file_written": {
             const { file, tool } = fact;
-            const call = { ...callRefOf(fact), tool, template: fact.template && entryTemplate(fact.template) };
             const written = { ...file, producer: "file_tool" } as const;
             return {
                 ...ofCall(fact, `file:${hashOf(file.path, file.hash)}`),
-                event: () => ({ type: "file_written", ...byCall(fact), file: written, generation: "call", call }),
+                event: () => {
+                    const call = { ...callRefOf(fact), tool, template: fact.template && entryTemplate(fact.template) };
+                    return { type: "file_written", ...byCall(fact), file: written, generation: "call", call };
+                },
             };
         }
         case "turn_file_read": {
@@ -314,25 +330,27 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
             const call = { ...callRefOf(fact), tool };
             return {
                 ...ofCall(fact, `read:${hashOf(file.identity.analysisId ?? null, file.path)}`),
-                event: () => ({ type: "file_read", ...byCall(fact), call, input: { ...file, source: sourceOf(file) } }),
+                event: () => ({ type: "file_read", ...byCall(fact), call, input: readOf(file) }),
             };
         }
         case "script_run": {
             const { script, writes, tools, ok } = fact;
-            const reads = fact.reads.map((read) => ({ ...read, source: sourceOf(read) }));
             return {
                 ...ofCall(fact, `script:${hashOf(setOf(writes.map(({ path, hash }) => [path, hash])))}`),
-                event: () => ({ type: "script_run", ...byCall(fact), script: { ...callRefOf(fact), script, reads, writes, tools, ok } }),
+                event: () => ({
+                    type: "script_run",
+                    ...byCall(fact),
+                    script: { ...callRefOf(fact), script, reads: fact.reads.map(readOf), writes, tools, ok },
+                }),
             };
         }
         case "files_downloaded": {
-            const { requestKey, files } = fact;
-            const name = ofCall(fact, `download:${hashOf(requestKey, setOf(files.map(({ path, identity }) => [path, identity.version ?? null])))}`);
-            const download = { ...callRefOf(fact), files };
-            if (fact.stepId === undefined) return { ...name, event: () => ({ type: "files_downloaded", ...byCall(fact), download }) };
+            const placed = setOf(fact.files.map(({ path, identity }) => [path, identity.version ?? null]));
             return {
-                ...name,
+                ...ofCall(fact, `download:${hashOf(String(fact.request), placed)}`),
                 event: () => {
+                    const download = { ...callRefOf(fact), files: fact.files.map((file) => ({ ...file, source: entrySource(file.source) })) };
+                    if (fact.stepId === undefined) return { type: "files_downloaded", ...byCall(fact), download };
                     const { step, ...by } = byStep(fact);
                     return { type: "files_downloaded", ...by, ...madeBy(fact), download: { ...download, step } };
                 },
@@ -416,6 +434,11 @@ function ofCall(call: (InTurn | InStep) & Pick<Call, "callId">, fact: string): N
 function callRefOf(call: TurnCall | StepCall): Omit<ProvCallRef, "tool" | "template"> {
     const threadId = call.stepId === undefined ? call.threadId : undefined;
     return { callKey: callKeyOf(call), startedAtMs: call.atMs, invocationId: call.callId, threadId };
+}
+
+/** A read as the kernel takes it. Each read of an entry comes from here, thus no address of a download keeps a secret. */
+function readOf(file: FileRead): FileRead & { readonly source: ReturnType<typeof sourceOf> } {
+    return { ...file, source: sourceOf(file), download: file.download && entrySource(file.download) };
 }
 
 function isOfStep({ path, identity }: NamedFile, { analysisId, runId, stepId }: InStep): boolean {

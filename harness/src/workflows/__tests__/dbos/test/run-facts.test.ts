@@ -388,14 +388,15 @@ describe("a run that ends by itself", () => {
         expect((await keptFacts(rig.pool, run.analysisId)).at(0)).toEqual(asKept([startOf(run, "unknown")])[0]);
     });
 
-    it("goes on with a summary that no log takes, and its start is a gap (scenario: A summary that no log takes)", async () => {
+    it("keeps its start with a corrected summary (scenario: A summary that no log takes)", async () => {
         const run = await launch({ done: "completes" }, { planSummary: "half a pair: \ud800" });
         expect(await endOf(run)).toBe("SUCCESS");
 
         expect((await rowOf(run)).status).toBe("completed");
         const kept = await keptFacts(rig.pool, run.analysisId);
-        expect(kept.map(({ gap }) => gap)).toEqual(["refused", null, null, null]);
+        expect(kept.map(({ gap }) => gap)).toEqual([null, null, null, null]);
         expect(kept.at(0)?.eventId).toBe(`run:${run.runId}/started`);
+        expect(JSON.stringify(kept.at(0)?.delta)).toContain("half a pair: \ufffd");
     });
 
     it("does the same durable operations with a log and with none (scenario: A host with no log runs a plan)", async () => {

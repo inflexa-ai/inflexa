@@ -374,8 +374,10 @@ fact after the operation. Its `err` goes to the log, and the operation continues
   (`execution/dbos-run-launcher.ts`), is shared by each embedder.
 - **`ProvLogStore`** (`provenance/recorder.ts`) — the provenance log of the host.
   `originOf` names the log of an analysis, and `append` adds signed entries. A host
-  gives it to `bootHarness` as a part of `provenanceLog`, with the signer and the
-  actors. The recorder of the harness keeps each fact in `cortex_prov_events` first,
+  gives it to `bootHarness` as a part of `provenanceLog`, with the signer, the
+  actors, and `phiFilter`. This filter says which free texts the log keeps, for
+  example a command line, because an entry is permanent. The harness holds no rule
+  about them. The recorder of the harness keeps each fact in `cortex_prov_events` first,
   and it sends the facts from there. Thus an answer of `retry` only makes them wait.
   An answer of `refused` makes a fact a gap for ever. `read` gives the leaves of an
   analysis in pages, and `writeDocument` keeps a document under its digest. With the

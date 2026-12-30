@@ -5,6 +5,7 @@
  * The `provenance-recorder` spec has the list of the forms.
  */
 
+import type { DownloadSource } from "../downloads/source.js";
 import { isSecretName, redactPrivateKeyBlocks, withoutSecrets } from "../input-sanitization.js";
 import type { TemplateRender } from "./types.js";
 
@@ -93,8 +94,9 @@ function endOfFirst(pattern: RegExp, text: string): number {
     return match === null ? Infinity : match.index + match[0].length;
 }
 
+/** The kernel refuses a text with half of a surrogate pair, and then the log has no entry for the fact. UTF-8 puts U+FFFD in its place. */
 function cutAt(text: string, start: number): string {
-    return start === Infinity ? text : text.slice(0, start) + MARKER;
+    return Buffer.from(start === Infinity ? text : text.slice(0, start) + MARKER).toString();
 }
 
 /** A text that a person or a model wrote, for example a line of a shell, a program, or prose. */
@@ -112,6 +114,11 @@ export function entryCommandLine(argv: readonly string[]): string[] {
         const option = PROXY_OPTION.test(before) ? `${before} ` : "";
         return cutAt(word, Math.min(colon < 0 ? Infinity : colon + 1, startOfSecret(option + word) - option.length));
     });
+}
+
+/** The source of a download. The ledger of the downloads removes only the credentials that a parameter of an address names. */
+export function entrySource(source: DownloadSource): DownloadSource {
+    return source.kind === "repository" ? source : { ...source, url: entryText(source.url) };
 }
 
 /** The facts of a template. A setting with the name of a secret loses its value. */

@@ -1,7 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-import { errAsync, ResultAsync } from "neverthrow";
+import { keepAllTexts } from "@inflexa-ai/prov-kernel";
+import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import type { Pool } from "pg";
 import { z } from "zod";
 
@@ -10,6 +11,7 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { asKept, keepingRecorder, keptFacts } from "../../__tests__/setup/prov-facts.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
+import { presentAt } from "../../lib/present.js";
 import { ProvenanceCollector, type StepAct } from "../../provenance/collector.js";
 import { callKeyOf } from "../../provenance/event-id.js";
 import { entryOf, type ProvActors, type ProvFact } from "../../provenance/event-map.js";
@@ -21,6 +23,7 @@ import { makeSession } from "../../providers/__fixtures__/session.js";
 import { ProvenanceFrameSchema, type ProvenanceFrame } from "../../sandbox/types.js";
 import type { ArtifactManifestEntry } from "../../schemas/artifact-manifest.js";
 import type { FileLook, FileLooks, LookAtFiles } from "../../workspace/file-looks.js";
+import type { ProjectView } from "../../workspace/project-view.js";
 import type { ArtifactRegistry } from "../artifact-registry.js";
 import { keepStepFacts, stepFacts } from "../step-facts.js";
 import type { StepReads } from "../step-reads.js";
@@ -31,6 +34,7 @@ const S = "de";
 const place = { analysisId: A, runId: R, stepId: S };
 const dir = `runs/${R}/${S}/`;
 const by = { model: "test-model" };
+const B = "bbbbbbbb-0000-4000-8000-000000000002";
 const shaOf = (content: string): Sha256 => Sha256Schema.parse(computeSha256(Buffer.from(content)));
 
 const ACTORS: ProvActors = {
@@ -229,7 +233,7 @@ describe("the real frames of the sandbox (scenario: A capture that misses a chan
         "%s: a command read its script only when a program opened it, and its own script has no known bytes (scenario: A script that its command writes again)",
         (name, script, expected) => {
             const reads = recordedFacts(name, script).facts.flatMap((fact) => {
-                const entry = entryOf(fact, ACTORS);
+                const entry = entryOf(fact, ACTORS, keepAllTexts);
                 if (entry.kind === "gap") throw new Error(entry.reason);
                 return Object.entries(UsedSchema.parse(entry.delta["used"])).filter(([id]) => id.startsWith("inflexa:used-cmd-"));
             });
@@ -459,6 +463,101 @@ describe("what a step made", () => {
             });
         },
     );
+});
+
+const DocumentSchema = z.object({
+    used: z.record(z.string(), z.object({ "prov:entity": z.string(), "prov:role": z.string().optional() })),
+    entity: z.record(z.string(), z.object({ "inflexa:analysisId": z.string().optional(), "inflexa:path": z.string().optional() })),
+    activity: z.record(z.string(), z.object({ "inflexa:unresolvedScript": z.string().optional() })),
+});
+/** What the document of a command says of its script: the maker and the path of each read with the role, and the path that no file has. */
+function scriptsIn(delta: unknown): { readonly roles: string[]; readonly unresolved: unknown } {
+    const { used, entity, activity } = DocumentSchema.parse(delta);
+    const roles = Object.values(used).flatMap((link) => {
+        if (link["prov:role"] !== "script") return [];
+        const file = entity[link["prov:entity"]];
+        return [`${file?.["inflexa:analysisId"] ?? "project"} ${String(file?.["inflexa:path"])}`];
+    });
+    const [unresolved] = Object.values(activity).map((command) => command["inflexa:unresolvedScript"]);
+    return { roles, unresolved };
+}
+
+describe("the script of a command", () => {
+    const C = "cccccccc-0000-4000-8000-000000000003";
+    const read = (path: string, analysisId?: string): FileRead => ({ path, identity: { analysisId, version: "version:7" }, read: {} });
+    const own = `${dir}scripts/de.R`;
+    const made = `runs/${R}/qc/scripts/de.R`;
+    const data = "/project/root-1/genes.csv";
+    /** The files outside the folder of the step, by the path that the capture gives. The log can name each one but the last. */
+    const inputs = new Map<string, FileRead>([
+        [made, read(made, A)],
+        [`/${B}/${made}`, read(made, B)],
+        [`/${B}/${own}`, read(own, B)],
+        [`/${B}/data/de.R`, read("data/de.R", B)],
+        [`/${C}/data/de.R`, read("data/de.R", C)],
+        ["data/de.R", read("data/de.R", A)],
+        ["/project/root-1/de.R", read("/project/root-1/de.R")],
+        [`/project/root-1/out/${made}`, read(made, B)],
+        [data, read(data)],
+    ]);
+    /** `writes` are paths in the folder of the step. */
+    function scriptOf(scriptPath: string, reads: Paths, layers: Paths = HOOK, writes: Contents = {}): ReturnType<typeof scriptsIn> {
+        const collector = new ProvenanceCollector({ stepId: S, runId: R });
+        const provenance = {
+            disabled: false,
+            reads: reads.map((path) => ({ path: path.startsWith("/") ? path : `/${A}/${path}`, layers: [...layers] })),
+            writes: Object.keys(writes).map((path) => entry(path, BOTH)),
+            deletes: [],
+        };
+        const looks: FileLooks = Object.fromEntries(Object.keys(writes).map((path) => [`${dir}${path}`, "file:1"]));
+        const call = { collector, mountRoot: `/${A}`, command: ["Rscript de.R"], callId: "c0", by, scriptPath, exitCode: 0, durationMs: 7 };
+        feedExecFrame({ ...call, provenance, looks });
+        const outside: StepReads = { inputs, files: [], record: "complete" };
+        const fact = presentAt(stepFacts(place, collector.getActs(), resultsOf(writes), looks, outside), 0, "the command");
+        const made = entryOf(fact, ACTORS, keepAllTexts);
+        if (made.kind === "gap") throw new Error(made.reason);
+        return scriptsIn(made.delta);
+    }
+
+    test.each<[string, string, string]>([
+        ["of the own step", own, `${A} ${own}`],
+        ["of another step", made, `${A} ${made}`],
+        ["of another analysis", `/${B}/${made}`, `${B} ${made}`],
+        ["of the project", "/project/root-1/de.R", "project /project/root-1/de.R"],
+        ["of another analysis, at its path in the project", `/project/root-1/out/${made}`, `${B} ${made}`],
+    ])("%s has the role, and its data has none", (_name, script, expected) => {
+        expect(scriptOf(script, [script, data])).toEqual({ roles: [expected], unresolved: undefined });
+    });
+
+    test.each<[string, string, Paths, Paths]>([
+        ["a file outside the project", "/usr/lib/x.py", ["/usr/lib/x.py", data], HOOK],
+        ["a file that only the watch saw", "/project/root-1/de.R", ["/project/root-1/de.R", data], ["inotify"]],
+        ["a file that nobody read", "/project/root-1/de.R", [data], HOOK],
+    ])("%s is no script", (_name, script, reads, layers) => {
+        expect(scriptOf(script, reads, layers)).toEqual({ roles: [], unresolved: undefined });
+    });
+
+    test.each([
+        ["the own analysis", "data/de.R"],
+        ["a third analysis", `/${C}/data/de.R`],
+    ])(
+        "a script of another analysis whose path %s also has gives no role, and the entry names its analysis (scenario: Two analyses with one path)",
+        (_name, same) => {
+            const script = `/${B}/data/de.R`;
+            expect(scriptOf(script, [script, same])).toEqual({ roles: [], unresolved: script });
+            expect(scriptOf(script, [same, script])).toEqual({ roles: [], unresolved: script });
+        },
+    );
+
+    test("a script of another analysis whose path the command wrote gives no role to the own output (scenario: Two analyses with one path)", () => {
+        const script = `/${B}/${own}`;
+        expect(scriptOf(script, [script], HOOK, { "scripts/de.R": "own" })).toEqual({ roles: [], unresolved: script });
+        expect(scriptOf(script, [script])).toEqual({ roles: [`${B} ${own}`], unresolved: undefined });
+    });
+
+    test("a script of the own analysis has the role, also when another analysis has its path", () => {
+        expect(scriptOf("data/de.R", [`/${B}/data/de.R`, "data/de.R"])).toEqual({ roles: [`${A} data/de.R`], unresolved: undefined });
+    });
 });
 
 describe("what a command read of its own step", () => {
@@ -997,8 +1096,13 @@ describe("keeping the facts of a step", () => {
         {
             lookAtFiles,
             versionsRead = unused,
+            siblings = [],
             ...over
-        }: { readonly lookAtFiles?: LookAtFiles; readonly versionsRead?: ArtifactRegistry["versionsRead"] } & Partial<ProvFactKeeper> = {},
+        }: {
+            readonly lookAtFiles?: LookAtFiles;
+            readonly versionsRead?: ArtifactRegistry["versionsRead"];
+            readonly siblings?: ProjectView["siblings"];
+        } & Partial<ProvFactKeeper> = {},
     ) {
         const logger = createCapturingLogger();
         await keepStepFacts(
@@ -1018,7 +1122,7 @@ describe("keeping the facts of a step", () => {
                     project: { indexRoots: [{ indexRootId: "s1", name: "s1", root: { hostPath: "/s1" }, protected: false }] },
                     output: null,
                     outputsProtected: false,
-                    siblings: [],
+                    siblings,
                 },
                 acts,
                 leaseKey: "w1",
@@ -1050,6 +1154,23 @@ describe("keeping the facts of a step", () => {
         const facts = madeFacts(place, acts, results, { [`${dir}x.csv`]: "file:1" });
         expect(commandsOf(facts).map(({ reads }) => reads)).toEqual([[unknownTo("x.csv", "c0")], ["x.csv@output"]]);
         expect(kept).toEqual(asKept([...facts, { type: "step_reads", ...place, reads: "no-host-record" }]));
+    });
+
+    test.each([
+        ["of the project", "/project/s1/de.R", "project /project/s1/de.R"],
+        ["of another analysis", `/project/s1/out/runs/${R}/qc/scripts/de.R`, `${B} runs/${R}/qc/scripts/de.R`],
+    ])("the script of a command has its role at the name that the questions of the step give it: %s", async (_name, scriptPath, expected) => {
+        const collector = new ProvenanceCollector({ stepId: S, runId: R });
+        const provenance = { disabled: false, reads: [scriptPath, COUNTS].map((path) => ({ path, layers: HOOK })), writes: [], deletes: [] };
+        feedExecFrame({ collector, mountRoot: `/${A}`, command: ["Rscript"], callId: "c0", by, scriptPath, exitCode: 0, durationMs: 1, provenance });
+        const versionsRead: ArtifactRegistry["versionsRead"] = (_step, paths) => okAsync(paths.map(() => ({ kind: "version", version: "7", size: 5 })));
+
+        const { kept } = await keep(collector.getActs(), [], {
+            versionsRead,
+            siblings: [{ analysisId: B, name: "B", output: { indexRootId: "s1", folder: "out" }, outputsProtected: false }],
+        });
+
+        expect(scriptsIn(presentAt(kept, 0, "the command").delta)).toEqual({ roles: [expected], unresolved: undefined });
     });
 
     test("a defect of the facts is one error, and the log says that it has no facts of the step (scenario: A defect of the facts)", async () => {

@@ -72,7 +72,7 @@ export type FeedExecFrameArgs = {
     readonly callId: string;
     /** The model that wrote the call of the exec. */
     readonly by: AnsweredBy;
-    /** The analysis-relative path of the script that the exec ran, as the caller resolved it against the exec cwd. */
+    /** The path of the script that the exec ran, as the caller resolved it against the exec cwd, in the form of the path of a {@link FileUse}. */
     readonly scriptPath?: string;
     readonly exitCode: number | null;
     readonly durationMs: number | null;
@@ -96,6 +96,8 @@ export function feedExecFrame(args: FeedExecFrameArgs): void {
     const cmdArgs = command.slice(1);
     const code = exitCode ?? -1;
     const duration = durationMs ?? 0;
+    // A record names a script of the analysis only.
+    const ownScriptPath = scriptPath?.startsWith("/") ? undefined : scriptPath;
 
     // Resolved once so the read loop logs unconditionally instead of threading
     // `?.` through every diagnostic.
@@ -113,7 +115,7 @@ export function feedExecFrame(args: FeedExecFrameArgs): void {
             collector.supersedeAll();
         }
         collector.recordAct({ ...act, files: provenance === undefined ? "no-frame" : provenance.disabled ? "disabled" : "truncated" });
-        collector.recordCommandExecution(cmd, [...cmdArgs], code, duration, [], by, scriptPath, []);
+        collector.recordCommandExecution(cmd, [...cmdArgs], code, duration, [], by, ownScriptPath, []);
         return;
     }
 
@@ -142,5 +144,5 @@ export function feedExecFrame(args: FeedExecFrameArgs): void {
         size: 0,
     }));
 
-    collector.recordCommandExecution(cmd, [...cmdArgs], code, duration, writes, by, scriptPath, commandReads);
+    collector.recordCommandExecution(cmd, [...cmdArgs], code, duration, writes, by, ownScriptPath, commandReads);
 }
