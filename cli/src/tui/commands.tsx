@@ -223,6 +223,70 @@ export async function openAnalysis(ws: Workspace, a: Analysis, opts: SessionOpts
     ws.openSession(threadId, workingDir, a);
 }
 
+/**
+ * Verify the exported provenance file or proof bundle of `analysis` locally through `verifyExportFile`
+ * and give the lines of the verdict to `showVerdict`. A verdict is longer than a notice can show, and its reader must
+ * not lose the trust source: that is the first line. Each other outcome is a notice.
+ */
+export async function verifyExportedProvenance(
+    analysis: Analysis,
+    showVerdict: (lines: string[]) => void,
+    clientOpts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): Promise<void> {
+    // Client work (draft 6.2): the server names where the export is, and this process reads the file and
+    // its attestation, the same as `prov verify-file`. The verifier and the kernel load lazily: they pull
+    // tsprov behind them.
+    let verify: typeof import("../modules/prov/verify_file.ts");
+    let kernel: typeof import("@inflexa-ai/prov-kernel");
+    try {
+        verify = await import("../modules/prov/verify_file.ts");
+        kernel = await import("@inflexa-ai/prov-kernel");
+    } catch {
+        notify({ kind: "error", text: "Provenance verification is unavailable." });
+        return;
+    }
+
+    const resolved = (
+        await resolveArtifacts(analysis.id, { entries: [{ kind: "workspace-file", path: "provenance.json" }], materialize: false }, clientOpts)
+    ).match(
+        ({ entries: [entry] }) => entry ?? null,
+        () => null,
+    );
+    if (resolved === null || resolved.path === null) {
+        notify({ kind: "error", text: "Could not resolve this analysis's output directory." });
+        return;
+    }
+    if (resolved.degraded) {
+        notify({ kind: "warn", text: "No exported provenance.json found. Export provenance first." });
+        return;
+    }
+
+    const outcome = await verify.verifyExportFile(resolved.path);
+    outcome.match(
+        (result) => {
+            switch (result.kind) {
+                case "no-attestation":
+                    notify({ kind: "warn", text: "No .sig.json attestation found. The export may be unsigned." });
+                    return;
+                case "no-trust":
+                    notify({ kind: "warn", text: "Cannot confirm. This release has no trust file yet." });
+                    return;
+                case "bundle":
+                case "legacy": {
+                    const verdict = kernel.formatBundleVerdict(result.verdict).split("\n");
+                    showVerdict(result.kind === "bundle" ? [verify.formatTrustLine(result.trust), ...verdict] : verdict);
+                    return;
+                }
+                default: {
+                    const exhaustive: never = result;
+                    throw new Error(`unhandled verify outcome: ${JSON.stringify(exhaustive)}`);
+                }
+            }
+        },
+        (error) => notify({ kind: "error", text: verify.describeVerifyFileError(error) }),
+    );
+}
+
 /** Map a {@link VerifyResult} status to the appropriate notice severity. */
 function noticeKindFor(result: VerifyResult): "info" | "warn" | "error" {
     switch (result.status) {
@@ -2272,41 +2336,10 @@ export const commands: Command[] = [
         category: "Analysis",
         enabled: (ctx) => ctx.analysis !== null,
         run: async (ctx) => {
-            const a = ctx.analysis;
-            if (!a) return;
-
-            // Client work (draft 6.2): the server names where the export is, and this process reads the file and
-            // its attestation, the same as `prov verify-file`. The verifier and the kernel load lazily: they pull
-            // tsprov behind them.
-            let verify: typeof import("../modules/prov/verify_file.ts");
-            let kernel: typeof import("@inflexa-ai/prov-kernel");
-            try {
-                verify = await import("../modules/prov/verify_file.ts");
-                kernel = await import("@inflexa-ai/prov-kernel");
-            } catch {
-                notify({ kind: "error", text: "Provenance verification is unavailable." });
-                return;
-            }
-
-            const resolved = (await resolveArtifacts(a.id, { entries: [{ kind: "workspace-file", path: "provenance.json" }], materialize: false })).match(
-                ({ entries: [entry] }) => entry ?? null,
-                () => null,
+            if (!ctx.analysis) return;
+            await verifyExportedProvenance(ctx.analysis, (lines) =>
+                ctx.openDialog(() => <ResultsDialog title="Provenance of the export" lines={lines} emptyText="" onClose={() => ctx.closeDialog()} />),
             );
-            if (resolved === null || resolved.path === null) {
-                notify({ kind: "error", text: "Could not resolve this analysis's output directory." });
-                return;
-            }
-            if (resolved.degraded) {
-                notify({ kind: "warn", text: "No exported provenance.json found. Export provenance first." });
-                return;
-            }
-
-            const result = await verify.verifyExportFile(resolved.path);
-            if (!result) {
-                notify({ kind: "warn", text: "No .sig.json attestation found. The export may be unsigned." });
-                return;
-            }
-            notify({ kind: noticeKindFor(result), text: kernel.formatVerifyResult(result) });
         },
     },
     // Report session navigation and session id copy. Each analysis has one canonical conversation thread.

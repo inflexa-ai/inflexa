@@ -4,19 +4,20 @@ import {
     auditProvPhi,
     buildAttestation as buildAttestationWithSigner,
     createKeypairSigner,
+    formatBundleVerdict,
     formatPhiAuditReport,
-    formatVerifyResult,
     verifyProvenance,
     type ProvAttestation,
     type ProvSigningError,
 } from "@inflexa-ai/prov-kernel";
 import type { ProvenanceVerification } from "../../api/provenance.ts";
 import { getAnalysisIntegrity } from "../../db/primary_query.ts";
+import { visibleRow } from "../../lib/env.ts";
 import { readFileResult } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { damagedKeyMessage, loadOrGenerateKeypair, loadPublicKey } from "./signing.ts";
 import { fail } from "../../lib/cli.ts";
-import { verifyExportFile } from "./verify_file.ts";
+import { describeVerifyFileError, formatTrustLine, verifyExportFile, verifyOutcomeExitCode } from "./verify_file.ts";
 
 // The cli's verification surface: the storage reads (DB integrity columns, the key file) and the
 // command wiring around `@inflexa-ai/prov-kernel`'s verify/attestation primitives. The read of an
@@ -61,22 +62,51 @@ export async function buildAttestation(provJson: string): Promise<Result<ProvAtt
     return buildAttestationWithSigner(createKeypairSigner(kpResult.value), provJson);
 }
 
-/**
- * CLI action for `inflexa prov verify-file <path>`: verify an exported provenance file against
- * its `.sig.json` attestation. No database or analysis row needed — a colleague who receives the
- * exported files can run this to confirm integrity.
- */
-export async function runVerifyFile(path: string): Promise<void> {
-    if (!existsSync(path)) fail(`File not found: ${path}`);
+/** Options for {@link runVerifyFile}. */
+export type RunVerifyFileOptions = {
+    readonly receipt?: string[];
+    readonly trust?: string;
+};
 
-    const result = await verifyExportFile(path);
-    if (!result) {
-        console.log("No attestation found: the provenance file cannot be verified without a .sig.json attestation.");
-        return;
+/**
+ * CLI action for `inflexa prov verify-file <path>`: verify a proof bundle (directory or ZIP)
+ * offline with `verifyBundle`, or a released legacy export against `<path>.sig.json` with
+ * `verifyLegacyCopy`. Prints the kernel verdict verbatim plus the trust source for bundles, and
+ * exits `0` only on `confirmed`, `2` on `cannot confirm` / valid legacy / missing sidecar / no
+ * release trust file, and `1` on `failed`, damaged/oversized legacy `.sig.json`, or I/O/archive error.
+ */
+export async function runVerifyFile(path: string, options: RunVerifyFileOptions = {}): Promise<void> {
+    const outcome = (
+        await verifyExportFile(path, {
+            trustPath: options.trust,
+            receiptPaths: options.receipt,
+        })
+    ).match(
+        (result) => result,
+        (error) => fail(describeVerifyFileError(error)),
+    );
+
+    switch (outcome.kind) {
+        case "bundle":
+            console.log(`${formatTrustLine(outcome.trust)}\n${formatBundleVerdict(outcome.verdict)}`);
+            break;
+        case "no-trust":
+            console.log("Cannot confirm. This release has no trust file yet. Pass --trust <path> to verify against a trust file.");
+            break;
+        case "legacy":
+            console.log(formatBundleVerdict(outcome.verdict));
+            break;
+        case "no-attestation":
+            console.log(`Cannot confirm. No proof bundle or .sig.json attestation found for ${visibleRow(path)}.`);
+            break;
+        default: {
+            const exhaustive: never = outcome;
+            throw new Error(`unhandled verify outcome: ${JSON.stringify(exhaustive)}`);
+        }
     }
-    console.log(formatVerifyResult(result));
-    if (result.status === "tampered" || result.status === "invalid-attestation" || result.status === "invalid-key" || result.status === "verify-error")
-        process.exitCode = 1;
+
+    const exitCode = verifyOutcomeExitCode(outcome);
+    if (exitCode !== 0) process.exitCode = exitCode;
 }
 
 /**

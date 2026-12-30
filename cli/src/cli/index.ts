@@ -82,6 +82,18 @@ class RootCommand extends Command {
     }
 }
 
+function takesOptionArg(chain: readonly Command[], arg: string, next: string | undefined): boolean {
+    if (next === undefined) return false;
+    const option = chain.flatMap((member) => member.options).find((candidate) => candidate.long === arg || candidate.short === arg);
+    if (option === undefined) return false;
+    const nextIsOption = next.length > 1 && next.startsWith("-");
+    return option.required || (option.optional && !nextIsOption);
+}
+
+function findSubcommand(command: Command, arg: string): Command | undefined {
+    return command.commands.find((candidate) => candidate.name() === arg || candidate.aliases().includes(arg));
+}
+
 /**
  * `argv` with each `--version <v>` of a command that declares its own `--version <value>` joined as
  * `--version=<v>`. The walk descends the command words as Commander dispatches them, and it skips the value
@@ -115,16 +127,14 @@ function joinOwnVersionValues(root: Command, argv: readonly string[]): string[] 
         }
         joined.push(arg);
         if (arg.length > 1 && arg.startsWith("-")) {
-            const option = chain.flatMap((member) => member.options).find((candidate) => candidate.long === arg || candidate.short === arg);
-            const nextIsOption = next !== undefined && next.length > 1 && next.startsWith("-");
-            if (next !== undefined && option !== undefined && (option.required || (option.optional && !nextIsOption))) {
+            if (next !== undefined && takesOptionArg(chain, arg, next)) {
                 joined.push(next);
                 i++;
             }
             continue;
         }
         if (!operandSeen) {
-            const sub = command.commands.find((candidate) => candidate.name() === arg || candidate.aliases().includes(arg));
+            const sub = findSubcommand(command, arg);
             if (sub !== undefined) {
                 command = sub;
                 chain.push(sub);
@@ -134,6 +144,48 @@ function joinOwnVersionValues(root: Command, argv: readonly string[]): string[] 
         operandSeen = true;
     }
     return joined;
+}
+
+/**
+ * Walk `argv` against the registered Commander option and subcommand grammar of `root` and return
+ * the resolved subcommand names (e.g. `["prov", "verify-file"]`). Matches Commander's `--`
+ * behavior: `--` ends option parsing while subsequent words still dispatch subcommands until the
+ * first non-subcommand operand.
+ */
+function resolveCommandPath(root: Command, argv: readonly string[]): string[] {
+    const resolved: string[] = [];
+    const chain: Command[] = [root];
+    let command: Command = root;
+    let operandSeen = false;
+    let optionsEnded = false;
+    for (let i = 0; i < argv.length; i++) {
+        const arg = present(argv[i], "an argument of the command line");
+        if (!optionsEnded && arg === "--") {
+            optionsEnded = true;
+            continue;
+        }
+        if (!optionsEnded && arg.length > 1 && arg.startsWith("-")) {
+            if (takesOptionArg(chain, arg, argv[i + 1])) i++;
+            continue;
+        }
+        if (!operandSeen) {
+            const sub = findSubcommand(command, arg);
+            if (sub !== undefined) {
+                command = sub;
+                chain.push(sub);
+                resolved.push(sub.name());
+                continue;
+            }
+        }
+        operandSeen = true;
+    }
+    return resolved;
+}
+
+/** True when `argv` resolves to an offline provenance command that must never contact the network. */
+export function isOfflineCommand(root: Command, argv: readonly string[]): boolean {
+    const path = resolveCommandPath(root, argv);
+    return path[0] === "prov" && path[1] === "verify-file";
 }
 
 /**
@@ -1386,21 +1438,24 @@ export function buildProgram(): Command {
         },
     );
 
-    // Read-only: attestation read + verify (verify.ts), no database needed.
+    const collectRepeated = (value: string, prev: string[]): string[] => [...prev, value];
+
+    // Read-only: offline bundle (`verifyBundle`) or legacy `.sig.json` (`verifyLegacyCopy`) check, no database needed.
+    // `safeFlags` stays empty: an agent must not approve a forgery by passing `--trust`.
     registerAction(
         prov
             .command("verify-file")
-            .description("Verify an exported provenance file against its .sig.json attestation (no database needed)")
-            .argument("<path>", "Exported provenance file to check against its .sig.json attestation"),
+            .description("Verify a provenance proof bundle (folder or ZIP) or a released .sig.json export offline (no database needed)")
+            .argument("<path>", "Proof bundle folder, proof bundle ZIP, or exported provenance file")
+            .option("--receipt <path>", "Checkpoint receipt file or bundle to check log continuity against (repeatable)", collectRepeated, [])
+            .option("--trust <path>", "Trust file of log public keys (overrides the trust file of this release)"),
         "standalone",
         { kind: "auto", safeFlags: [] },
-        async (path: string) => {
+        async (path: string, options: { receipt?: string[]; trust?: string }) => {
             const { runVerifyFile } = await import("../modules/prov/verify.ts");
-            await runVerifyFile(path);
+            await runVerifyFile(path, options);
         },
     );
-
-    const collectRepeated = (value: string, prev: string[]): string[] => [...prev, value];
 
     // Read-only: audits an exported PROV-JSON file for PHI/PII patterns and path allowlists, no database needed.
     // All three options only shape stdout or filter the read-only inspection.

@@ -165,7 +165,7 @@ describe("POST {A}/provenance/export", () => {
         expect(existsSync(`${output}.sig.json`)).toBe(false);
     });
 
-    test("a de-identified PROV-JSON export omits inflexa:email, signs the de-identified bytes, and passes both audit and verify-file", async () => {
+    test("a de-identified PROV-JSON export omits inflexa:email, signs the de-identified bytes, passes audit, and verifies as legacy integrity-only", async () => {
         const user: ProvActor = { kind: "user", id: "researcher_hospital_org" };
         const doc = provModel.freshDocument(provSubject(ANALYSIS));
         applyProvEvent(provModel, doc, { type: "analysis_created", analysisId: ANALYSIS.id, actor: user });
@@ -183,7 +183,9 @@ describe("POST {A}/provenance/export", () => {
         expect(exported).not.toContain("researcher@hospital.org");
         expect(exported).not.toContain("inflexa:email");
         expect(auditProvPhi(exported)._unsafeUnwrap().passed).toBe(true);
-        expect(await verifyExportFile(output)).toEqual({ status: "valid" });
+        const verified = (await verifyExportFile(output))._unsafeUnwrap();
+        expect(verified.kind).toBe("legacy");
+        if (verified.kind === "legacy") expect(verified.verdict.results.bytes.reasons.map((r) => r.code)).toEqual(["LEGACY_FORMAT"]);
     });
 
     test.each([{}, { deidentify: true }])(
@@ -205,7 +207,9 @@ describe("POST {A}/provenance/export", () => {
             expect(message).toEndWith("Export PROV-JSON instead: it holds each value.");
             expect(existsSync(provn)).toBe(false);
             expect((await post("export", { format: "prov-json", output: json, ...mode })).status).toBe(200);
-            expect(await verifyExportFile(json)).toEqual({ status: "valid" });
+            const verified = (await verifyExportFile(json))._unsafeUnwrap();
+            expect(verified.kind).toBe("legacy");
+            if (verified.kind === "legacy") expect(verified.verdict.results.bytes.reasons.map((r) => r.code)).toEqual(["LEGACY_FORMAT"]);
         },
     );
 
