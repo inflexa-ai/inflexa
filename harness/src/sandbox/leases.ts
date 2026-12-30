@@ -59,7 +59,8 @@ import {
     type LeaseOwnerId,
     type LeaseRecord,
 } from "../state/sandbox-leases.js";
-import { outageDelayMs, readWhenHostAnswers, workPause, type InPlacePause } from "../workflows/pause.js";
+import { readWhenHostAnswers, workPause, type InPlacePause } from "../workflows/pause.js";
+import { DEFAULT_WAIT_TIMES, type WaitTimes } from "../workflows/wait-in-place.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import type { ResolveProjectView } from "../workspace/project-view.js";
 import type { SandboxClient } from "./client.js";
@@ -209,6 +210,7 @@ export type SandboxLeasesConfig = {
     /** Default {@link DEFAULT_IDLE_PERIOD_MS}. */
     readonly idlePeriodMs?: number;
     readonly pauseRetryDelaysMs?: readonly number[];
+    readonly waitTimes?: WaitTimes;
     readonly logger?: Logger;
     /** The DBOS client of the mailbox. */
     readonly dbosClient: () => Promise<DBOSClient>;
@@ -262,6 +264,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
     const logger = (config.logger ?? createNoopLogger()).named("sandbox-leases");
     const { pool, client } = config;
     const idlePeriodMs = config.idlePeriodMs ?? DEFAULT_IDLE_PERIOD_MS;
+    const waitTimes = config.waitTimes ?? DEFAULT_WAIT_TIMES;
     const fetchImpl = config.fetch ?? fetch;
     const nowMs = config.nowMs ?? Date.now;
 
@@ -451,6 +454,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
                     // A host reads the stream of the work. The wait of the consumer mirrors the pause into it.
                     emit: () => Promise.resolve(),
                     retryDelaysMs: config.pauseRetryDelaysMs,
+                    waitTimes,
                     run: { session, authorizer: config.runAuthorizer },
                     logger,
                 });
@@ -492,7 +496,11 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
         }
     }
 
-    const mailbox = registerObject(SandboxLease, { name: LEASE_OBJECT, methods: { start: {}, release: {}, tick: {} } }, config.dbosClient);
+    const mailbox = registerObject(
+        SandboxLease,
+        { name: LEASE_OBJECT, methods: { start: {}, release: {}, tick: {} }, waitSliceMs: waitTimes.mailboxSliceMs },
+        config.dbosClient,
+    );
 
     // ── The consumer ──────────────────────────────────────────────────
 
@@ -718,7 +726,7 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
             } catch (failure) {
                 if (isWorkflowCancellation(failure)) throw failure;
                 if (attempt === 0) logger.error("the release of a lease failed, and it repeats", { leaseKey, ...logger.errorFields(failure) });
-                await sleep(outageDelayMs(attempt));
+                await sleep(waitTimes.outageDelayMs(attempt));
             }
         }
     };

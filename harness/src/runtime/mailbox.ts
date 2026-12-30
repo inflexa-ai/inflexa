@@ -27,7 +27,7 @@ export { DurableObject } from "@dbos-inc/dbos-sdk";
 const POLL_MS = 200;
 
 /** The slice of a wait for a result. A cancel does not reach a step that runs, thus the wait reads the state of its workflow after each slice. */
-const WAIT_SLICE_MS = 10_000;
+export const DEFAULT_MAILBOX_SLICE_MS = 10_000;
 
 type Method = (...args: never[]) => Promise<unknown>;
 
@@ -50,8 +50,8 @@ export async function throwIfCanceled(): Promise<void> {
 }
 
 /** The poll is here and not in `getResult`, because DBOS polls there until the method ends, also when its caller is gone. */
-async function resultOf<R>(handle: WorkflowHandle<R>, onWait: (() => Promise<void>) | undefined): Promise<R> {
-    let sliceEnd = performance.now() + WAIT_SLICE_MS;
+async function resultOf<R>(handle: WorkflowHandle<R>, onWait: (() => Promise<void>) | undefined, sliceMs: number): Promise<R> {
+    let sliceEnd = performance.now() + sliceMs;
     for (;;) {
         const status = (await handle.getStatus())?.status;
         if (status === undefined) throw new Error(`the method ${handle.workflowID} is not in the ledger`);
@@ -59,7 +59,7 @@ async function resultOf<R>(handle: WorkflowHandle<R>, onWait: (() => Promise<voi
         if (performance.now() >= sliceEnd) {
             await throwIfCanceled();
             await onWait?.();
-            sliceEnd = performance.now() + WAIT_SLICE_MS;
+            sliceEnd = performance.now() + sliceMs;
         }
         await sleep(POLL_MS);
     }
@@ -76,10 +76,10 @@ export function methodIdPrefix(objectName: string, objectId: string): string {
  */
 export function registerObject<T extends DurableObject & Record<M, Method>, M extends string>(
     object: DurableObjectClass<T>,
-    config: { readonly name: string; readonly methods: Readonly<Record<M, WorkflowConfig>> },
+    config: { readonly name: string; readonly methods: Readonly<Record<M, WorkflowConfig>>; readonly waitSliceMs?: number },
     client: () => Promise<DBOSClient>,
 ): Mailbox<T, M> {
-    const { name, methods } = config;
+    const { name, methods, waitSliceMs = DEFAULT_MAILBOX_SLICE_MS } = config;
     DBOS.registerDurableObject<DurableObject>(object, { name, workflows: methods });
     const queueName = `${name}-mailbox`;
 
@@ -115,7 +115,7 @@ export function registerObject<T extends DurableObject & Record<M, Method>, M ex
 
     return {
         call: async <K extends M>(objectId: string, method: K, args: Parameters<T[K]>, onWait?: () => Promise<void>): Promise<Awaited<ReturnType<T[K]>>> =>
-            resultOf(await enqueue<ReturnType<T[K]>>(objectId, method, args), onWait),
+            resultOf(await enqueue<ReturnType<T[K]>>(objectId, method, args), onWait, waitSliceMs),
         send: async (objectId, method, args) => {
             await enqueue(objectId, method, args, `${objectId}:${method}`);
         },

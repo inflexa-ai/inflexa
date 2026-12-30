@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 
 import type { DbError } from "../lib/db-result.js";
+import { DEFAULT_MAILBOX_SLICE_MS } from "../runtime/mailbox.js";
 import type { Querier } from "../state/db.js";
 import {
     clearInPlaceWait,
@@ -30,7 +31,37 @@ import {
 export const DEFAULT_SHOW_WAIT_AFTER_MS = 60_000;
 
 /** The interval of the reads of a wait that calls no function of DBOS. */
-export const IN_PLACE_POLL_MS = 2_000;
+const IN_PLACE_POLL_MS = 2_000;
+
+const FIRST_OUTAGE_DELAY_MS = 5_000;
+const LAST_OUTAGE_DELAY_MS = 60_000;
+/** The attempts of the first minute. */
+const SHORT_OUTAGE_ATTEMPTS = 12;
+
+/**
+ * The delay before the next attempt of a workflow that waits out an outage where it can record no pause. An attempt is a
+ * cheap read, thus the delays are shorter than those of the pause of a model request. After the first minute, the random
+ * part keeps the workflows of a restart from one common attempt.
+ */
+export function outageDelayMs(attempt: number, random: () => number = Math.random): number {
+    if (attempt < SHORT_OUTAGE_ATTEMPTS) return FIRST_OUTAGE_DELAY_MS;
+    const longest = Math.min(LAST_OUTAGE_DELAY_MS, FIRST_OUTAGE_DELAY_MS * 2 ** (attempt - SHORT_OUTAGE_ATTEMPTS + 1));
+    return longest * (0.5 + random() / 2);
+}
+
+/** The times of the waits that no row and no message ends. */
+export type WaitTimes = {
+    readonly outageDelayMs: (attempt: number) => number;
+    readonly inPlacePollMs: number;
+    /** The slice of the wait of a consumer for a method of its lease. */
+    readonly mailboxSliceMs: number;
+};
+
+export const DEFAULT_WAIT_TIMES: WaitTimes = {
+    outageDelayMs: (attempt) => outageDelayMs(attempt),
+    inPlacePollMs: IN_PLACE_POLL_MS,
+    mailboxSliceMs: DEFAULT_MAILBOX_SLICE_MS,
+};
 
 /** The work that the row names. */
 export type InPlaceWork = PauseOwner & Pick<PauseRecord, "workflowId" | "workId" | "workKind" | "waiter" | "threadId" | "userId">;

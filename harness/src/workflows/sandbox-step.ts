@@ -108,6 +108,7 @@ import { hasSuccessfulTemplateRun, RUN_TEMPLATE_TOOL_ID, type StepTemplate } fro
 import type { AskGateway } from "../tools/approval/gateway.js";
 import { workflowApproval } from "../tools/approval/workflow-approval.js";
 import { buildPausing, pauseAtGate, viewWhenHostAnswers, workPause } from "./pause.js";
+import type { WaitTimes } from "./wait-in-place.js";
 
 /** The catalog of the analysis of a step, read under the session of its run. */
 function stepCatalogOf(deps: Pick<SandboxStepDeps, "services">, input: Pick<SandboxStepInput, "runSession">): OwnedCatalog {
@@ -333,6 +334,7 @@ export type SandboxStepDeps = {
     readonly artifactRegistry: ArtifactRegistry;
     /** The delays of the timer of an outage. Absent: the default of the pause. */
     readonly pauseRetryDelaysMs?: readonly number[];
+    readonly waitTimes?: WaitTimes;
     /** The run authorizer of the runtime. A pause of the step for a person suspends the run credential through it. */
     readonly runAuthorizer: RunAuthorizer;
     /** The ask ledger. A call of the step agent that needs an approval waits for the answer of the user. Absent: each such call is denied. */
@@ -519,6 +521,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         userId: input.runSession.identity.user,
         emit: safeEmit,
         retryDelaysMs: deps.pauseRetryDelaysMs,
+        waitTimes: deps.waitTimes,
         run: { session: input.runSession, authorizer: deps.runAuthorizer },
         logger,
     });
