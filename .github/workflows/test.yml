@@ -59,31 +59,27 @@ jobs:
   # In each job below, `!cancelled()` lets the tests run when the `tested` job
   # fails. A plain `needs` skips the job, and GitHub accepts a skipped job as a
   # passed required check.
-  cli:
-    name: test (cli)
+  cli-part:
+    name: test (cli, part ${{ matrix.part }})
     needs: tested
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     defaults:
       run:
         working-directory: cli
     steps:
-      # Without a checkout, the working directory of this job does not exist.
-      - name: Name the skipped tests
-        if: needs.tested.outputs.tested == 'true'
-        working-directory: ${{ github.workspace }}
-        run: echo "An earlier run tested this content. The job 'tested before' names it."
-
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        if: needs.tested.outputs.tested != 'true'
 
       # Every job installs the Bun that .bun-version names, so CI and developer
       # machines cannot drift apart unnoticed and a bump is one reviewable edit
       # rather than one edit for each job. The path resolves against the repo root
       # (GITHUB_WORKSPACE) — `uses:` steps ignore the job's working-directory.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        if: needs.tested.outputs.tested != 'true'
         with:
           bun-version-file: .bun-version
 
@@ -91,7 +87,6 @@ jobs:
       # it from npm (not file:../harness), so a plain install resolves it — no
       # in-repo harness build.
       - name: Install dependencies
-        if: needs.tested.outputs.tested != 'true'
         run: bun install --frozen-lockfile
 
       # A change can touch cli, harness, and prov-kernel together, and its
@@ -104,16 +99,40 @@ jobs:
       # release.yml installs them and runs the cli checks against that
       # install before it ships a binary.
       - name: Use the local harness and prov-kernel
-        if: needs.tested.outputs.tested != 'true'
         run: |
           bun install --frozen-lockfile --cwd ../harness
           bun install --frozen-lockfile --cwd ../prov-kernel
           bun run harness:local
           bun run kernel:local
 
+      # The parts work as in the `harness-part` job below. The workers of a part share no module
+      # state, no database, and no port, because the preload gives each process its own.
       - name: Run tests
-        if: needs.tested.outputs.tested != 'true'
-        run: bun test
+        run: bun test --parallel=4 --no-isolate --shard=${{ matrix.part }}/${{ strategy.job-total }} --timings=test-timings.json
+
+  # See the comment of the `harness` job.
+  cli:
+    name: test (cli)
+    needs: [tested, cli-part]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Require each part to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED: ${{ needs.tested.outputs.tested }}
+        run: |
+          if [ "$TESTED" = true ]; then
+            echo "An earlier run tested this content. The job 'tested before' names it."
+            exit 0
+          fi
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name | startswith("test (cli, part ")) | select(.conclusion == "success")] | length')
+          echo "$passed of 2 parts passed"
+          [ "$passed" -eq 2 ]
 
   # The Local files of a project run on native Windows. The suites of the SQLite
   # layer, of the path forms, of the staging module, and of the keys of files
