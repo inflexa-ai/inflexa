@@ -22,6 +22,9 @@ import {
     type ThreadStore,
     type TurnPage,
 } from "@inflexa-ai/harness";
+import { toChatFrame } from "@inflexa-ai/harness/contracts/index.js";
+import { FileViewSchema } from "@inflexa-ai/harness/contracts/view.js";
+import { fileReferenceCard, liveViewOf } from "@inflexa-ai/harness/memory/card-builders.js";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { z } from "zod";
 
@@ -1122,6 +1125,36 @@ describe("POST {T}/chat", () => {
         expect(seen[0]?.references).toEqual(references);
     });
 
+    test("gives the turn the comparison and the chosen roles of a Kaplan–Meier chart", async () => {
+        const seen: RunChatTurnArgs[] = [];
+        const routes = routesWith({
+            runTurn: (args) => {
+                seen.push(args);
+                return Promise.resolve({ kind: "queued", turnId: "turn-running", itemId: "m-1" });
+            },
+        });
+        const chart = { type: "km", x: "days", event: "status", eventIs: ["observed"], subject: "patient" };
+        const chosen = [{ role: "group", column: null, by: "person" }];
+        const compare = {
+            view: { kind: "table", source: { path: "/a1/control.csv" } },
+            linked: true,
+            columns: [{ view: "days", beside: "duration" }],
+        };
+        const reference = {
+            kind: "view",
+            version: 1,
+            showsBeside: true,
+            active: { tab: "compare", view: { kind: "table", source: { path: "/a1/cohort.csv" }, chart, chosen }, compare },
+            screen: { theme: "dark", width: 900, height: 600 },
+        };
+        const response = await routes.request(
+            `/${A}/threads/${T}/chat`,
+            json("POST", { messageId: "m-1", message: "Compare the curves.", references: [reference] }),
+        );
+        expect(response.status).toBe(202);
+        expect(seen[0]?.references).toMatchObject([reference]);
+    });
+
     test("a reference of an unknown kind and a view that the contract cannot read do not refuse the message", async () => {
         const seen: RunChatTurnArgs[] = [];
         const routes = routesWith({
@@ -1343,6 +1376,23 @@ describe("GET {T}/stream", () => {
 
         const frames = await framesOf(await routesWith({ boot: readyBoot(fakeGateway([]), { events }) }).request(`/${A}/threads/${T}/stream`));
         expect(frames).toEqual(events.map(({ cursor, ...body }) => ({ ...body, cursor: encodeThreadCursor(cursor) })));
+    });
+
+    test("streams the second view and its link on a file card from the harness", async () => {
+        const view = FileViewSchema.parse({ kind: "table", source: { path: "/a1/cohort.csv" } });
+        const beside = FileViewSchema.parse({ kind: "table", source: { path: "/a1/control.csv" } });
+        const liveView = liveViewOf(view, {}, { view: beside, update: { form: "chart" }, isLinked: true });
+        const data = fileReferenceCard("Cohort", [{ path: "cohort.csv" }], { liveView, callId: "call-1" });
+        const frame = present(toChatFrame({ type: "data-file-reference", source, data }, source), "the file card frame");
+        const boot = readyBoot(fakeGateway([]), { events: [{ type: "frame", turnId: "turn-1", frame, cursor: cursorAt(0) }] });
+        const response = await routesWith({ boot }).request(`/${A}/threads/${T}/stream`);
+        expect(response.status).toBe(200);
+        expect(await framesOf(response)).toMatchObject([
+            {
+                type: "frame",
+                frame: { type: "data-file-reference", liveView: { beside: { view: beside, update: { form: "chart" }, linked: true } } },
+            },
+        ]);
     });
 
     test("continues after the cursor of `Last-Event-ID`, and refuses a text that is no cursor", async () => {
