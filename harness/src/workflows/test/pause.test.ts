@@ -18,17 +18,8 @@ import type { Connectable } from "../../lib/db-result.js";
 import type { Querier } from "../../state/db.js";
 import { reply, scriptedModel, text } from "../../testing.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView, type ProjectViewFailure } from "../../workspace/project-view.js";
-import {
-    buildPausing,
-    outageDelayMs,
-    pauseReasonOf,
-    pauseTopic,
-    readAfterOutage,
-    readWhenHostAnswers,
-    viewWhenHostAnswers,
-    workPause,
-    type BuildPause,
-} from "../pause.js";
+import { buildPausing, pauseReasonOf, pauseTopic, readAfterOutage, readWhenHostAnswers, viewWhenHostAnswers, workPause, type BuildPause } from "../pause.js";
+import { DEFAULT_WAIT_TIMES, outageDelayMs } from "../wait-in-place.js";
 
 /** A pause whose reads of the host run with no row. */
 const inPlace = <T>(reads: () => Promise<T>): Promise<T> => reads();
@@ -109,6 +100,11 @@ describe("the delays of a wait that records no pause", () => {
         const firstMinute = Array.from({ length: 12 }, (_, attempt) => longest(attempt));
         expect(firstMinute.every((delay) => delay === 5_000)).toBe(true);
         expect([12, 13, 14, 15, 16, 2_000].map(longest)).toEqual([10_000, 20_000, 40_000, 60_000, 60_000, 60_000]);
+    });
+
+    it("uses these delays, reads its row each 2 s, and reads a cancel each 10 s when no one gives other times", () => {
+        expect(Array.from({ length: 12 }, (_, attempt) => DEFAULT_WAIT_TIMES.outageDelayMs(attempt)).every((delay) => delay === 5_000)).toBe(true);
+        expect(DEFAULT_WAIT_TIMES).toMatchObject({ inPlacePollMs: 2_000, mailboxSliceMs: 10_000 });
     });
 
     it("gives two workflows different delays after the first minute", () => {

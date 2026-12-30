@@ -70,6 +70,7 @@ import { setSubAgentCalls } from "../loop/sub-agent.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { buildPausing, readAfterOutage, workPause, type InPlacePause } from "../workflows/pause.js";
+import type { WaitTimes } from "../workflows/wait-in-place.js";
 import type { AskReply } from "../tools/approval/contract.js";
 import type { AnswerOutcome } from "../tools/approval/queries.js";
 import { DEFAULT_ASK_WAIT_SECONDS, sendAskAnswer, workflowApproval } from "../tools/approval/workflow-approval.js";
@@ -279,6 +280,7 @@ export type ChatTurnWorkflowDeps = RunChatTurnDeps & {
     readonly credentialFor?: CredentialFor;
     /** The delays of the timer of an outage. Absent: the default of the pause. */
     readonly pauseRetryDelaysMs?: readonly number[];
+    readonly waitTimes?: WaitTimes;
     /** How long a turn waits for the answer of an ask. Absent: {@link DEFAULT_ASK_WAIT_SECONDS}. */
     readonly askWaitSeconds?: number;
     /** The listener of the signals from other processes. Absent: a message reaches only a turn of this process at once. */
@@ -884,6 +886,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         threadId: input.threadId,
         userId: input.userId,
         retryDelaysMs: deps.pauseRetryDelaysMs,
+        waitTimes: deps.waitTimes,
         logger: deps.logger,
     } as const;
     // A wait in place emits no part.

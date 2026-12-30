@@ -43,7 +43,7 @@ import { modelFailureOf } from "../providers/errors.js";
 import type { Querier } from "../state/db.js";
 import { clearPause, pauseOwnerOf, recordPause, readRunCredentialState, type PauseOwner } from "../state/paused-work.js";
 import type { ProjectView, ProjectViewFailure } from "../workspace/project-view.js";
-import { DEFAULT_SHOW_WAIT_AFTER_MS, IN_PLACE_POLL_MS, joinInPlaceWait, type InPlaceLook, type InPlaceWait } from "./wait-in-place.js";
+import { DEFAULT_SHOW_WAIT_AFTER_MS, DEFAULT_WAIT_TIMES, joinInPlaceWait, type InPlaceLook, type InPlaceWait, type WaitTimes } from "./wait-in-place.js";
 
 /** The delays of the timer of an outage: 1, 5, 15, and 30 minutes. After that, the timer keeps the last delay with no end. */
 export const DEFAULT_PAUSE_RETRY_DELAYS_MS: readonly number[] = [60_000, 300_000, 900_000, 1_800_000];
@@ -53,22 +53,6 @@ export const DEFAULT_PAUSE_RETRY_DELAYS_MS: readonly number[] = [60_000, 300_000
  * `recv` behind, and that `recv` polls no longer than this.
  */
 const PAUSED_WAIT_SECONDS = 60 * 60;
-
-const FIRST_OUTAGE_DELAY_MS = 5_000;
-const LAST_OUTAGE_DELAY_MS = 60_000;
-/** The attempts of the first minute. */
-const SHORT_OUTAGE_ATTEMPTS = 12;
-
-/**
- * The delay before the next attempt of a workflow that waits out an outage where it can record no pause. An attempt is a
- * cheap read, thus the delays are shorter than those of the pause of a model request. After the first minute, the random
- * part keeps the workflows of a restart from one common attempt.
- */
-export function outageDelayMs(attempt: number, random: () => number = Math.random): number {
-    if (attempt < SHORT_OUTAGE_ATTEMPTS) return FIRST_OUTAGE_DELAY_MS;
-    const longest = Math.min(LAST_OUTAGE_DELAY_MS, FIRST_OUTAGE_DELAY_MS * 2 ** (attempt - SHORT_OUTAGE_ATTEMPTS + 1));
-    return longest * (0.5 + random() / 2);
-}
 
 /** The message that ends a wait. */
 export const RESUME_MESSAGE = { kind: "resume" } as const;
@@ -141,6 +125,8 @@ export type PauseScope = PauseOwner & {
     readonly resumable?: boolean;
     /** The time after which the list of the work shows a wait in place. Absent: {@link DEFAULT_SHOW_WAIT_AFTER_MS}. */
     readonly showWaitAfterMs?: number;
+    /** The times of a wait in place. Absent: {@link DEFAULT_WAIT_TIMES}. */
+    readonly waitTimes?: WaitTimes;
     readonly logger?: Logger;
 };
 
@@ -208,6 +194,7 @@ async function waitForMessage(topic: string, delayMs: number | undefined, signal
 export function workPause(scope: PauseScope): WorkPause {
     const log = (scope.logger ?? createNoopLogger()).named("pause");
     const delays = scope.retryDelaysMs ?? DEFAULT_PAUSE_RETRY_DELAYS_MS;
+    const { outageDelayMs, inPlacePollMs } = scope.waitTimes ?? DEFAULT_WAIT_TIMES;
 
     const waitFor = async ({ cause, timeRepairs }: PauseReason, attempt: number, signal?: AbortSignal): Promise<PauseEnd | undefined> => {
         const workflowId = DBOS.workflowID;
@@ -375,7 +362,7 @@ export function workPause(scope: PauseScope): WorkPause {
             }
             readFails = failed !== undefined;
             const left = until - Date.now();
-            const step = left > 0 ? Math.min(left, IN_PLACE_POLL_MS) : IN_PLACE_POLL_MS;
+            const step = left > 0 ? Math.min(left, inPlacePollMs) : inPlacePollMs;
             // The abort of the signal is the one rejection of the sleep, and the loop reads the signal.
             await sleep(step, undefined, { ref: false, signal }).catch(() => undefined);
         }

@@ -166,6 +166,7 @@ import { MAX_PROJECTED_INDEX_ROOTS } from "../app/data-profile-orientation.js";
 import { readSessionProfiles } from "../app/session-profiles.js";
 import { type PlanStep, computeTopologicalLevels, scheduleReady, validatePlanDag } from "./execute-analysis-scheduler.js";
 import { pauseAtGate, readWhenHostAnswers, viewWhenHostAnswers, workPause, type InPlacePause, type WorkPause } from "./pause.js";
+import type { WaitTimes } from "./wait-in-place.js";
 import type { SandboxStepInput, SandboxStepResult } from "./sandbox-step.js";
 import { presentGet } from "../lib/present.js";
 
@@ -334,6 +335,7 @@ export type ExecuteAnalysisDeps = {
     readonly runCharge: RunCharge;
     /** The delays of the timer of an outage. Absent: the default of the pause. */
     readonly pauseRetryDelaysMs?: readonly number[];
+    readonly waitTimes?: WaitTimes;
     /** Run-authorization seam — the terminal path revokes through `revoke`. */
     readonly runAuthorizer: RunAuthorizer;
     /**
@@ -1357,6 +1359,7 @@ async function runPlan(input: ExecuteAnalysisInput, deps: ExecuteAnalysisDeps, p
             userId: input.runSession.identity.user,
             emit: emitStreamPart,
             retryDelaysMs: deps.pauseRetryDelaysMs,
+            waitTimes: deps.waitTimes,
             run: { session: input.runSession, authorizer: deps.runAuthorizer },
             logger,
         });
