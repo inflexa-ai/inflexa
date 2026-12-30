@@ -675,6 +675,80 @@ describe("charts of named scientific tables", () => {
         expect(readToolResultImages(result)).toHaveLength(1);
     });
 
+    it("counts literal identifiers in GMT intersections", async () => {
+        const { ask } = reader(
+            answers({
+                facts: () => ({ viewer: "table", tables: [sets] }),
+                rows: () => ({
+                    from: 0,
+                    count: 3,
+                    columns: [
+                        ["G1", "NA", "NA"],
+                        ["NA", "NA", "B"],
+                    ],
+                }),
+            }),
+        );
+        const tool = createShowTool({
+            pool: NO_REGIONS,
+            workspaceFs: projectFiles(root),
+            resolveAsset: resolveReportAssetFromInstallation,
+            askDataReader: ask,
+        });
+        const { ctx, emitted } = makeToolContext();
+        const result = (await tool.execute(tool.inputSchema.parse({ views: [{ view }] }), { ...ctx, messages: messageWith() }))._unsafeUnwrap();
+        expect(result).toHaveProperty("shown", true);
+        expect(emitted[0]).toHaveProperty("data.content.figure.option.series.0.data", [1, 1]);
+        expect(emitted[0]).toHaveProperty("data.content.figure.option.series.1.data", [2, 1]);
+    });
+
+    it("draws a marker for a single FASTQ read length", async () => {
+        const { emitted } = await showReadLength({ count: 400, truncated: false });
+        expect(emitted[0]).toHaveProperty("data.content.figure.option.series.0.showSymbol", true);
+        expect(emitted[0]).toHaveProperty("data.content.figure.option.series.0.data", [[75, 400]]);
+    });
+
+    it.each([
+        [false, "Read length (400 reads)"],
+        [true, "Read length (first 400 reads)"],
+    ])("shows the FASTQ sample in the card title (truncated: %s)", async (truncated, title) => {
+        const { emitted } = await showReadLength({ count: 400, truncated });
+        expect(emitted[0]).toHaveProperty("data.title", title);
+    });
+
+    async function showReadLength(readSample: { count: number; truncated: boolean }) {
+        const { ask } = reader(
+            answers({
+                facts: () => ({
+                    viewer: "table",
+                    readSample,
+                    tables: [
+                        {
+                            name: "Read length",
+                            rows: 1,
+                            columns: [
+                                { name: "length", kind: "integer" },
+                                { name: "reads", kind: "integer" },
+                            ],
+                        },
+                    ],
+                }),
+                rows: () => ({ from: 0, count: 1, columns: [[75], [400]] }),
+            }),
+        );
+        const tool = createShowTool({
+            pool: NO_REGIONS,
+            workspaceFs: projectFiles(root),
+            resolveAsset: resolveReportAssetFromInstallation,
+            askDataReader: ask,
+        });
+        const { ctx, emitted } = makeToolContext();
+        const view = { kind: "table", path: "reads.fq", sheet: "Read length", chart: { type: "line", x: "length", y: "reads" } };
+        const result = (await tool.execute(tool.inputSchema.parse({ views: [{ view }] }), { ...ctx, messages: messageWith() }))._unsafeUnwrap();
+        expect(result).toMatchObject({ shown: true, views: [{ facts: { readSample } }] });
+        return { emitted };
+    }
+
     it.each([
         [{ ...view, sheet: "Other" }, 'the file has no table "Other"; its tables are "Sets"'],
         [{ ...view, chart: { ...view.chart, x: "member" } }, 'the table lacks "member"; its columns are "set", "gene"'],
@@ -767,7 +841,17 @@ describe("charts of named scientific tables", () => {
             answers({
                 facts: () => ({
                     viewer: "table",
-                    tables: [{ name: "Abundance", rows: 2, columns: [{ name: "taxon" }, { name: "sample" }, { name: "count" }] }],
+                    tables: [
+                        {
+                            name: "Abundance",
+                            rows: 2,
+                            columns: [
+                                { name: "taxon", kind: "text" },
+                                { name: "sample", kind: "text" },
+                                { name: "count", kind: "number" },
+                            ],
+                        },
+                    ],
                 }),
                 rows: () => ({
                     from: 0,
@@ -775,12 +859,14 @@ describe("charts of named scientific tables", () => {
                     columns: [
                         ["S1", "S1"],
                         [25, 75],
-                        ["A", "B"],
+                        ["NA", "B"],
                     ],
                 }),
             }),
         );
-        expect(result).toMatchObject({ outcome: "looked", facts: { rows: { file: 2, shown: 2 } } });
+        if (result.outcome === "refused") throw new Error(result.reason);
+        expect(result).toMatchObject({ facts: { rows: { file: 2, shown: 2 } } });
+        expect(result.facts?.groups).toContainEqual({ name: "NA", rows: 1 });
     });
 
     it("refuses a response that stops before the last membership", async () => {

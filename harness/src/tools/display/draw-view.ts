@@ -175,7 +175,8 @@ export async function drawView(
             const source = await deps.askTable(view);
             if (source.isErr()) return err(source.error);
             const { table, readSample, files } = source.value;
-            const drawn = await drawFrom(view, title, () => readFiles(table), deps, besideChars);
+            const cardTitle = readSample === undefined ? title : fastqTitle(title ?? view.sheet ?? "FASTQ chart", readSample);
+            const drawn = await drawFrom(view, cardTitle, () => readFiles(table), deps, besideChars);
             return drawn.map((one) => ({
                 ...one,
                 facts: readSample === undefined ? one.facts : { ...one.facts, readSample },
@@ -197,6 +198,11 @@ export async function drawView(
     } finally {
         free();
     }
+}
+
+function fastqTitle(title: string, { count, truncated }: NonNullable<ViewFacts["readSample"]>): string {
+    const quantity = `${count.toLocaleString("en-US")} ${count === 1 ? "read" : "reads"}`;
+    return `${title} (${truncated ? "first " : ""}${quantity})`;
 }
 
 /** True when the size of a table is the reason of a refusal, and the data reader counts the rows of its format. */

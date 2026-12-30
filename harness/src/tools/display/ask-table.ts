@@ -26,9 +26,10 @@ import type { DrawRefusal } from "./draw-view.js";
 const ROW_CELLS = 200_000;
 const count = z.int().min(0);
 const cell = z.union([z.string(), z.number(), z.null()]);
+const columnSchema = z.object({ name: z.string(), kind: z.enum(["text", "integer", "number"]) });
 const tables = z.object({
     viewer: z.literal("table"),
-    tables: answerList(z.object({ name: z.string(), rows: count, columns: answerList(z.object({ name: z.string() })) })),
+    tables: answerList(z.object({ name: z.string(), rows: count, columns: answerList(columnSchema) })),
     readSample: ReadSampleSchema.optional(),
 });
 const page = z.object({ from: count, count, columns: answerList(answerList(cell, ROW_CELLS)) });
@@ -117,5 +118,6 @@ async function readTable(view: ChartView, ask: AskFile): Promise<Result<ReadTabl
         }
     }
 
-    return ok({ table: { columns, rows, hasTypes: true, byteLength }, readSample });
+    const textColumns = new Set(table.columns.filter(({ kind }) => kind === "text").map(({ name }) => name));
+    return ok({ table: { columns, rows, hasTypes: true, byteLength, textColumns }, readSample });
 }

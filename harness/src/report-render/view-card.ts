@@ -27,6 +27,7 @@ export type ViewFileRows = {
     readonly rows: ChartRow[];
     readonly hasTypes: boolean;
     readonly categories?: ReadonlyMap<string, readonly string[]>;
+    readonly textColumns?: ReadonlySet<string>;
 };
 
 export type ViewCardInput = {
@@ -101,8 +102,8 @@ export async function viewCard({ title, view, limits, wasm, fonts }: ViewCardInp
     return { kind: "card", card, png: picture.png, facts: { ...facts, cut: facts.cut === undefined ? some : `${facts.cut}, and ${some}` } };
 }
 
-function tableOf({ columns, rows, hasTypes, categories }: ViewFileRows): ViewTable {
-    return viewTable(columns, rows, hasTypes, categories);
+function tableOf({ columns, rows, hasTypes, categories, textColumns }: ViewFileRows): ViewTable {
+    return viewTable(columns, rows, hasTypes, categories, textColumns);
 }
 
 const GROUND = `<rect width="100%" height="100%" fill="${CHART_GROUND}"/>`;

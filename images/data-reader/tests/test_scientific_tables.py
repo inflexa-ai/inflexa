@@ -7,7 +7,7 @@ from shutil import copyfile
 
 import pytest
 
-from data_reader.scientific_tables import BIOM_ROWS, FASTQ_BYTES, FASTQ_READS, SCIENCE_TABLE_BYTES
+from data_reader.scientific_tables import BIOM_ROWS, FASTQ_BYTES, FASTQ_READS, GMT_ROWS, SCIENCE_TABLE_BYTES
 from tests.client import Answer, Reader
 from tests.host import Host
 
@@ -53,6 +53,21 @@ def test_gmt_ignores_empty_gene_fields(reader: Reader, host: Host) -> None:
     assert rows(reader, grant, "Sets", [0, 1]).json["columns"] == [["Set", "Set"], ["Gene1", "Gene2"]]
 
 
+def test_gmt_groups_literal_identifiers(reader: Reader, host: Host) -> None:
+    grant = put(host, "identifiers.gmt", b"NA\tdescription\tNA\tG1\nB\tdescription\tNA\n")
+    groups = reader.read(grant, "aggregate", table="Sets", by="set", measures=[], filters=[], part=0).json["groups"]
+    assert {group["name"]: group["count"] for group in groups} == {"NA": 2, "B": 1}
+    groups = reader.read(grant, "aggregate", table="Sets", by="gene", measures=[], filters=[], part=0).json["groups"]
+    assert {group["name"]: group["count"] for group in groups} == {"NA": 2, "G1": 1}
+
+
+def test_gmt_limits_distinct_memberships(reader: Reader, host: Host) -> None:
+    grant = put(host, "repeated.gmt", b"Set\tdescription" + b"\tGene" * (GMT_ROWS + 1) + b"\n")
+    answer = rows(reader, grant, "Sets", [0, 1])
+    assert answer.status == 200
+    assert answer.json["columns"] == [["Set"], ["Gene"]]
+
+
 def test_biom_demo(reader: Reader, host: Host) -> None:
     name = "abundance.biom"
     copyfile(DEMO / name, host.folder / name)
@@ -76,10 +91,12 @@ def test_biom_demo(reader: Reader, host: Host) -> None:
 
 
 def test_dense_biom_keeps_ids_with_zero_counts(reader: Reader, host: Host) -> None:
-    data = {"matrix_type": "dense", "shape": [1, 2], "rows": [{"id": "T1"}], "columns": [{"id": "S1"}, {"id": "S2"}], "data": [[0, 2.5]]}
+    data = {"matrix_type": "dense", "shape": [1, 2], "rows": [{"id": "T1"}], "columns": [{"id": "S1"}, {"id": "NA"}], "data": [[0, 2.5]]}
     grant = put(host, "dense.biom", json.dumps(data).encode())
-    assert rows(reader, grant, "Abundance", [0, 1, 2]).json["columns"] == [["T1"], ["S2"], [2.5]]
-    assert rows(reader, grant, "Samples", [0]).json["columns"] == [["S1", "S2"]]
+    assert rows(reader, grant, "Abundance", [0, 1, 2]).json["columns"] == [["T1"], ["NA"], [2.5]]
+    assert rows(reader, grant, "Samples", [0]).json["columns"] == [["S1", "NA"]]
+    groups = reader.read(grant, "aggregate", table="Abundance", by="sample", measures=["count"], filters=[], part=0).json["groups"]
+    assert groups[0]["name"] == "NA"
 
 
 @pytest.mark.parametrize(
