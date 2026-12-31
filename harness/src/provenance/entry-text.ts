@@ -152,8 +152,9 @@ export function entrySource(source: DownloadSource): DownloadSource {
 export function entryTemplate(render: TemplateRender): TemplateRender {
     return {
         ...render,
+        label: entryText(render.label),
         settings: render.settings.map((setting) => ({ ...setting, value: settingValue(setting) })),
-        overrides: render.overrides.map(({ slot, reason }) => ({ slot, reason: entryText(reason) })),
+        overrides: render.overrides.map(({ slot, reason }) => ({ slot: entryText(slot), reason: entryText(reason) })),
     };
 }
 
